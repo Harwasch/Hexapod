@@ -1,5 +1,5 @@
 /** Shared marketing identity. Change `name` once to rename both the site and offers. */
-const name = "Hexapod";
+const name = "Rangehand";
 
 /**
  * Offer-page world: a dry California hillside in late summer, flagged with survey ribbon.
