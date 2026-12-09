@@ -22,10 +22,10 @@ const descriptions: Record<OfferPage, string> = {
     "The first five feet around your home kept clear through the year, with a dated record of each visit. Bay Area first, 2027.",
 };
 
-const escape = (value: string) =>
+export const escape = (value: string) =>
   value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
 
-const mark = `<svg class="mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 2.5 20.5 7.3v9.4L12 21.5l-8.5-4.8V7.3Z"/><path d="M12 7v10M7.6 9.6l8.8 4.8M16.4 9.6l-8.8 4.8"/></svg>`;
+export const mark = `<svg class="mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 2.5 20.5 7.3v9.4L12 21.5l-8.5-4.8V7.3Z"/><path d="M12 7v10M7.6 9.6l8.8 4.8M16.4 9.6l-8.8 4.8"/></svg>`;
 
 /** One stroke family for every pictogram: 24 px grid, 1.75 px, currentColor. */
 const icons = {
@@ -172,7 +172,7 @@ function record(slug: OfferSlug): string {
     </div></section>`;
 }
 
-function pricing(slug: OfferSlug): string {
+export function pricing(slug: OfferSlug): string {
   const p = offerPrices.restoration;
   const body =
     slug === "restoration"

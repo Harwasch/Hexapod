@@ -9,6 +9,8 @@ import { defineConfig, loadEnv, type Plugin } from "vite";
 
 import { offerDocument } from "./src/offers/page";
 import { offerEntry } from "./src/offers/routes";
+import { labDocument } from "./src/lab/page";
+import { labEntry } from "./src/lab/routes";
 
 const cesiumSource = fileURLToPath(new URL("./node_modules/cesium/Build/Cesium", import.meta.url));
 const cesiumVersion = (
@@ -189,17 +191,17 @@ export default defineConfig({
     tileProxyDev(),
     {
       name: "offer-pages",
-      transformIndexHtml: { order: "pre", handler: offerDocument },
+      transformIndexHtml: { order: "pre", handler: (html) => labDocument(offerDocument(html)) },
       configureServer(server) {
         server.middlewares.use((req, _res, next) => {
-          const entry = offerEntry(req.url ?? "");
+          const entry = offerEntry(req.url ?? "") ?? labEntry(req.url ?? "");
           if (entry) req.url = entry;
           next();
         });
       },
       configurePreviewServer(server) {
         server.middlewares.use((req, _res, next) => {
-          const entry = offerEntry(req.url ?? "");
+          const entry = offerEntry(req.url ?? "") ?? labEntry(req.url ?? "");
           if (entry) req.url = entry;
           next();
         });
@@ -266,6 +268,9 @@ export default defineConfig({
             offers: resolve(import.meta.dirname, "offers/index.html"),
             restorationOffer: resolve(import.meta.dirname, "offers/restoration/index.html"),
             zone0Offer: resolve(import.meta.dirname, "offers/zone-0/index.html"),
+            // 3D prototypes for the restoration offer (three.js, loaded after first paint).
+            labHillside: resolve(import.meta.dirname, "lab/hillside/index.html"),
+            labRobotEye: resolve(import.meta.dirname, "lab/robot-eye/index.html"),
             // The site finder the landing page opens in a dialog: the app's globe and parcel
             // picker on a page of their own, so the landing page never loads CesiumJS itself.
             finder: resolve(import.meta.dirname, "finder.html"),

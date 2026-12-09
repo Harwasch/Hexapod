@@ -19,8 +19,10 @@ export function inSwath(x: number, z: number, margin = 18): number {
 export function heightAt(x: number, z: number): number {
   const calm = 1 - 0.8 * inSwath(x, z);
   const slope = 36 * smooth(80, -95, z);
-  const far = 120 * smooth(-160, -520, z) + 80 * smooth(200, 560, Math.abs(x)) + 26 * smooth(150, 420, z);
-  const spurs = Math.sin(x * 0.026 + 0.6 + fbm(z * 0.004, 3.1) * 2.4) * 6 * smooth(95, 20, z) * calm;
+  const far =
+    120 * smooth(-160, -520, z) + 80 * smooth(200, 560, Math.abs(x)) + 26 * smooth(150, 420, z);
+  const spurs =
+    Math.sin(x * 0.026 + 0.6 + fbm(z * 0.004, 3.1) * 2.4) * 6 * smooth(95, 20, z) * calm;
   const big = fbm(x * 0.005, z * 0.005) * 18 * (0.35 + 0.65 * smooth(-40, -220, z)) * calm;
   const mid = fbm(x * 0.022 + 4, z * 0.022) * 2.4;
   return slope + far + spurs + big + mid;
