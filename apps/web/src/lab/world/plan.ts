@@ -103,7 +103,8 @@ export function makePlan(): Plan {
       .sort((a, b) => (a.target.x - b.target.x) * dir);
     for (const { target, i } of order) {
       const want = target.x - dir * (TURRET_AHEAD + 0.15);
-      const stop = dir > 0 ? Math.max(x, Math.min(want, X_END)) : Math.min(x, Math.max(want, X_START));
+      const stop =
+        dir > 0 ? Math.max(x, Math.min(want, X_END)) : Math.min(x, Math.max(want, X_START));
       if (Math.abs(stop - x) > 0.01) {
         const d = Math.abs(stop - x) / DRIVE_SPEED;
         segments.push({ kind: "drive", t0: t, t1: t + d, row: k, x0: x, x1: stop });
@@ -147,7 +148,9 @@ export function segmentAt(plan: Plan, t: number): Segment {
     if ((s[mid]?.t0 ?? 0) <= t) lo = mid;
     else hi = mid - 1;
   }
-  return s[lo] as Segment;
+  const seg = s[lo];
+  if (!seg) throw new Error("plan has no segments");
+  return seg;
 }
 
 export function roverAt(plan: Plan, time: number, out: RoverState): RoverState {
