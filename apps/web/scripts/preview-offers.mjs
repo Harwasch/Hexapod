@@ -50,7 +50,7 @@ for (const [source, filename] of [
     .replaceAll('href="/landing.html"', 'href="index.html"')
     .replace(
       '<div class="form-grid">',
-      '<p class="fine" role="note">Preview only: this form sends nothing.</p><div class="form-grid">',
+      '<p class="fine" role="note">Preview: form off</p><div class="form-grid">',
     );
   // Scene pause/replay and drag-to-scrub, as on the site. No fetch, imports or external assets.
   html = html.replace(

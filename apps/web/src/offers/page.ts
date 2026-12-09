@@ -62,7 +62,6 @@ function index(): string {
       ${offerLink("zone-0", "Zone 0 home care", "Bay Area homeowners", `<b>${money(offerPrices.zone0.annual)}</b> / year`)}
     </div>
     <section class="coming" aria-labelledby="coming-title"><h2 id="coming-title">Coming 2027</h2><ul>${["HOA fuel zones", "Utility rights-of-way", "Land-trust monitoring"].map((title) => `<li><svg class="pin" viewBox="0 0 12 20" aria-hidden="true" focusable="false"><path d="M2 19V2"/><path class="pin-flag" d="M2 2l9 2.4L2 7Z"/></svg>${title}</li>`).join("")}</ul></section>
-    <ul class="facts index-facts"><li>${icon("crew")}Field crew + teleoperated carrier</li><li>${icon("record")}A record of every visit</li><li>${icon("visits")}Reserve now, no payment</li></ul>
   </main>`;
 }
 
@@ -214,7 +213,6 @@ function reservation(slug: OfferSlug): string {
       <div class="field wide"><label for="notes">Notes <small>optional</small></label><textarea id="notes" data-field="notes" rows="2" maxlength="3000" placeholder="${slug === "restoration" ? "Species, last treatment, access…" : "Gates, pets, access…"}"></textarea></div>
     </div><div class="honey" aria-hidden="true"><label for="website">Website</label><input id="website" data-field="website" tabindex="-1" autocomplete="off" maxlength="500"></div>
     <button class="submit" type="submit" disabled>Reserve a 2027 slot</button>
-    <p class="fine">No payment. Used only to reply.</p>
     <p id="form-status" role="status" aria-live="polite" tabindex="-1"></p><noscript><p>Turn on JavaScript to send a reservation. Nothing has been sent.</p></noscript></form></section>`;
 }
 
