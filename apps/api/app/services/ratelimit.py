@@ -83,6 +83,9 @@ PUBLIC_PARCELS = Limit(burst=8, per_minute=12)
 #: Scan requests. Three at once, for a person who corrects a mistake and sends again, then one
 #: a minute: a person asks once, and a script gets 1,440 rows a day from one address at most.
 SCAN_REQUESTS = Limit(burst=3, per_minute=1)
+#: Independent from views, so browsing offers cannot spend the form's allowance.
+OFFER_RESERVATIONS = Limit(burst=3, per_minute=1)
+OFFER_VIEWS = Limit(burst=20, per_minute=30)
 #: Historical map tiles (`/imagery/usgs-topo/tiles`): each a few byte-range reads of a USGS
 #: sheet. A lens sweeping a sheet asks a few dozen a second at first, then browsers cache them.
 TOPO_TILE = Limit(burst=200, per_minute=600)
@@ -160,6 +163,8 @@ class RateLimits:
         self.cell_map = TokenBucket(CELL_MAP, clock=clock)
         self.public_parcels = TokenBucket(PUBLIC_PARCELS, clock=clock)
         self.scan_requests = TokenBucket(SCAN_REQUESTS, clock=clock)
+        self.offer_reservations = TokenBucket(OFFER_RESERVATIONS, clock=clock)
+        self.offer_views = TokenBucket(OFFER_VIEWS, clock=clock)
 
 
 #: The header Fly's proxy sets on every request, which is `API_CLIENT_IP_HEADER`'s default.

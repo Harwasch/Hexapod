@@ -53,6 +53,9 @@ export const CESIUM_FREE_PAGES = [
   "view.html",
   "worlds.html",
   "landing.html",
+  "offers/index.html",
+  "offers/restoration/index.html",
+  "offers/zone-0/index.html",
 ];
 export const GLOBE_PAGE = "index.html";
 export const EMBED_PAGE = "globe-embed.html";

@@ -59,6 +59,9 @@ function cleanBuild(): Record<string, string> {
     "view.html": page("view-1.js"),
     "worlds.html": page("worlds-1.js"),
     "landing.html": page("landing-1.js"),
+    "offers/index.html": page("offers-1.js"),
+    "offers/restoration/index.html": page("offers-1.js"),
+    "offers/zone-0/index.html": page("offers-1.js"),
     "assets/index-1.js": `import{a as e}from"./cesium-1.js";import"./helpers-1.js";e();`,
     "assets/cesium-1.js": `const s="uniform float czm_frameNumber;";export{s as a};`,
     "assets/helpers-1.js": `var o=Object.assign;export{o as a};`,
@@ -67,6 +70,7 @@ function cleanBuild(): Record<string, string> {
     "assets/upload-1.js": `export {};`,
     "assets/worlds-1.js": `export {};`,
     "assets/landing-1.js": `export {};`,
+    "assets/offers-1.js": `export {};`,
     "assets/view-1.js": `const later=()=>import("./viewer-1.js");export{later};`,
     "assets/viewer-1.js": `export const spark=1;`,
     // The Land panel, on demand: AppShell's lazy import, never a static one.

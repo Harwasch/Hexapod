@@ -38,7 +38,12 @@ GATING_SCHEMES = {"writeToken", "uploadToken", "phoneKey", "writeOrPhoneKey"}
 #: POST only because its body is a GeoJSON point; it reads county services and writes nothing.
 #: `POST /scan-requests` is the landing page's request form, approved by Harrison on 2026-10-20
 #: ("scan requests go to our own API and database"); its list is read with the write token.
-PUBLIC_OPERATIONS = {"POST /api/v1/public/parcels/near", "POST /api/v1/scan-requests"}
+PUBLIC_OPERATIONS = {
+    "POST /api/v1/public/parcels/near",
+    "POST /api/v1/scan-requests",
+    "POST /api/v1/offers/views",
+    "POST /api/v1/offers/reservations",
+}
 
 
 def no_tiles_source(**overrides: object) -> Settings:

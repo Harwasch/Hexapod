@@ -27,6 +27,7 @@ from app.api.v1 import (
     land_views,
     layers,
     live,
+    offers,
     phone,
     plans,
     public,
@@ -85,6 +86,7 @@ api_v1.include_router(workspace_missions.router)
 api_v1.include_router(research.router)
 api_v1.include_router(public.router)
 api_v1.include_router(scan_requests.router)
+api_v1.include_router(offers.router)
 
 api_v1.include_router(scenarios.router)
 

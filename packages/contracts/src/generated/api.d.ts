@@ -1924,6 +1924,60 @@ export interface paths {
         patch: operations["update_layer_api_v1_layers__layer_id__patch"];
         trace?: never;
     };
+    "/api/v1/offers/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export
+         * @description All refs, or one exact ref. Increase offset until both totals have been exported.
+         */
+        get: operations["export_api_v1_offers_export_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/offers/reservations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reserve */
+        post: operations["reserve_api_v1_offers_reservations_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/offers/views": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Record View */
+        post: operations["record_view_api_v1_offers_views_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/phone/captures": {
         parameters: {
             query?: never;
@@ -9613,6 +9667,165 @@ export interface components {
              */
             type: "offer";
         };
+        /** OfferExport */
+        OfferExport: {
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+            /** Reservations */
+            reservations: components["schemas"]["OfferReservationRead"][];
+            /** Reservationtotal */
+            reservationTotal: number;
+            /** Views */
+            views: components["schemas"]["OfferViewRead"][];
+            /** Viewtotal */
+            viewTotal: number;
+        };
+        /** OfferReceived */
+        OfferReceived: {
+            /**
+             * Status
+             * @default received
+             * @constant
+             */
+            status?: "received";
+        };
+        /** OfferReservationCreate */
+        OfferReservationCreate: {
+            /** Approxacres */
+            approxAcres?: number | null;
+            /** Email */
+            email: string;
+            /** Homecity */
+            homeCity?: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /**
+             * Notes
+             * @default
+             */
+            notes?: string;
+            /**
+             * Offerslug
+             * @enum {string}
+             */
+            offerSlug: "restoration" | "zone-0";
+            /**
+             * Organisation
+             * @default
+             */
+            organisation?: string;
+            /** Priceversion */
+            priceVersion: string;
+            /** Ref */
+            ref?: string | null;
+            /** Role */
+            role: string;
+            /** Sitelocation */
+            siteLocation: string;
+            /** Timing */
+            timing: string;
+            /** Viewid */
+            viewId?: string | null;
+            /**
+             * Website
+             * @default
+             */
+            website?: string;
+        };
+        /** OfferReservationRead */
+        OfferReservationRead: {
+            /** Approxacres */
+            approxAcres?: number | null;
+            /**
+             * Createdat
+             * Format: date-time
+             */
+            createdAt: string;
+            /** Email */
+            email: string;
+            /** Homecity */
+            homeCity?: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /**
+             * Notes
+             * @default
+             */
+            notes?: string;
+            /**
+             * Offerslug
+             * @enum {string}
+             */
+            offerSlug: "restoration" | "zone-0";
+            /**
+             * Organisation
+             * @default
+             */
+            organisation?: string;
+            /** Priceversion */
+            priceVersion: string;
+            /** Ref */
+            ref?: string | null;
+            /** Role */
+            role: string;
+            /** Sitelocation */
+            siteLocation: string;
+            /** Timing */
+            timing: string;
+            /** Viewid */
+            viewId?: string | null;
+        };
+        /** OfferViewCreate */
+        OfferViewCreate: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Offerslug
+             * @enum {string}
+             */
+            offerSlug: "offers" | "restoration" | "zone-0";
+            /** Priceversion */
+            priceVersion: string;
+            /** Ref */
+            ref?: string | null;
+        };
+        /** OfferViewRead */
+        OfferViewRead: {
+            /**
+             * Createdat
+             * Format: date-time
+             */
+            createdAt: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Offerslug
+             * @enum {string}
+             */
+            offerSlug: "offers" | "restoration" | "zone-0";
+            /** Priceversion */
+            priceVersion: string;
+            /** Ref */
+            ref?: string | null;
+        };
         /**
          * OrphanObject
          * @description An object in the bucket that no row accounts for.
@@ -13756,6 +13969,12 @@ export type SchemaObjectiveAssessment = components['schemas']['ObjectiveAssessme
 export type SchemaObservation = components['schemas']['Observation'];
 export type SchemaObservedAtSource = components['schemas']['ObservedAtSource'];
 export type SchemaOffer = components['schemas']['Offer'];
+export type SchemaOfferExport = components['schemas']['OfferExport'];
+export type SchemaOfferReceived = components['schemas']['OfferReceived'];
+export type SchemaOfferReservationCreate = components['schemas']['OfferReservationCreate'];
+export type SchemaOfferReservationRead = components['schemas']['OfferReservationRead'];
+export type SchemaOfferViewCreate = components['schemas']['OfferViewCreate'];
+export type SchemaOfferViewRead = components['schemas']['OfferViewRead'];
 export type SchemaOrphanObject = components['schemas']['OrphanObject'];
 export type SchemaOutline = components['schemas']['Outline'];
 export type SchemaOutlinePoint = components['schemas']['OutlinePoint'];
@@ -22475,6 +22694,186 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LayerRead"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    export_api_v1_offers_export_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+                ref?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OfferExport"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    reserve_api_v1_offers_reservations_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OfferReservationCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OfferReceived"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    record_view_api_v1_offers_views_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OfferViewCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OfferReceived"];
                 };
             };
             /** @description Missing or wrong write token */

@@ -74,6 +74,7 @@ def _problem(
 PUBLIC_BODY_LIMITS: dict[str, int] = {
     "/api/v1/public/": 4_096,
     "/api/v1/scan-requests": 262_144,
+    "/api/v1/offers/": 24_576,
 }
 BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
 
@@ -83,6 +84,8 @@ BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
 PUBLIC_RATE_LIMITS: dict[str, str] = {
     "/api/v1/public/parcels/near": "public_parcels",
     "/api/v1/scan-requests": "scan_requests",
+    "/api/v1/offers/views": "offer_views",
+    "/api/v1/offers/reservations": "offer_reservations",
 }
 
 

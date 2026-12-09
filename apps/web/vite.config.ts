@@ -7,6 +7,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import react from "@vitejs/plugin-react";
 import { defineConfig, loadEnv, type Plugin } from "vite";
 
+import { offerDocument } from "./src/offers/page";
+import { offerEntry } from "./src/offers/routes";
+
 const cesiumSource = fileURLToPath(new URL("./node_modules/cesium/Build/Cesium", import.meta.url));
 const cesiumVersion = (
   JSON.parse(
@@ -179,7 +182,30 @@ function tileProxyDev(): Plugin {
 export default defineConfig({
   base: embedded ? "./" : "/",
   publicDir: embedded ? false : "public",
-  plugins: [react(), cesiumDevAssets(), cesiumBuildAssets(), tileProxyDev()],
+  plugins: [
+    react(),
+    cesiumDevAssets(),
+    cesiumBuildAssets(),
+    tileProxyDev(),
+    {
+      name: "offer-pages",
+      transformIndexHtml: { order: "pre", handler: offerDocument },
+      configureServer(server) {
+        server.middlewares.use((req, _res, next) => {
+          const entry = offerEntry(req.url ?? "");
+          if (entry) req.url = entry;
+          next();
+        });
+      },
+      configurePreviewServer(server) {
+        server.middlewares.use((req, _res, next) => {
+          const entry = offerEntry(req.url ?? "");
+          if (entry) req.url = entry;
+          next();
+        });
+      },
+    },
+  ],
   define: {
     CESIUM_BASE_URL: JSON.stringify(CESIUM_BASE_URL),
     ...(embedded ? { "import.meta.url": "document.baseURI" } : {}),
@@ -237,6 +263,9 @@ export default defineConfig({
             // The landing page: the fleet, its use cases and the request form. Its scenes are
             // three.js, loaded on demand; no CesiumJS, which check-bundle.mjs asserts too.
             landing: resolve(import.meta.dirname, "landing.html"),
+            offers: resolve(import.meta.dirname, "offers/index.html"),
+            restorationOffer: resolve(import.meta.dirname, "offers/restoration/index.html"),
+            zone0Offer: resolve(import.meta.dirname, "offers/zone-0/index.html"),
             // The site finder the landing page opens in a dialog: the app's globe and parcel
             // picker on a page of their own, so the landing page never loads CesiumJS itself.
             finder: resolve(import.meta.dirname, "finder.html"),

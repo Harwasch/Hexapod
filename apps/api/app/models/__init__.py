@@ -51,6 +51,7 @@ from app.models.land_solar import LandSolar, LandSolarBlob
 from app.models.land_survey import LandSurvey
 from app.models.land_view import LandView
 from app.models.layer import Layer
+from app.models.offer import OfferReservation, OfferView
 from app.models.plan import Plan, PlanRevision
 from app.models.research import (
     Evidence,
@@ -124,6 +125,8 @@ __all__ = [
     "LayerSourceType",
     "Membership",
     "ObservedAtSource",
+    "OfferReservation",
+    "OfferView",
     "Plan",
     "PlanRevision",
     "Representation",
