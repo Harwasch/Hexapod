@@ -17,7 +17,10 @@ export function inSwath(x: number, z: number, margin = 18): number {
  * about z = -95, and farther ridges fading into haze behind and to both sides.
  */
 export function heightAt(x: number, z: number): number {
-  const calm = 1 - 0.8 * inSwath(x, z);
+  // Calmer ground over the swath, eased in over 90 m: over 18 m the spurs met it in a 15° crease
+  // that raking light drew as a hard line, and the swath read as a table. Inside it nothing
+  // changes.
+  const calm = 1 - 0.8 * inSwath(x, z, 90);
   const slope = 36 * smooth(80, -95, z);
   const far =
     120 * smooth(-160, -520, z) + 80 * smooth(200, 560, Math.abs(x)) + 26 * smooth(150, 420, z);
@@ -32,7 +35,9 @@ export function heightAt(x: number, z: number): number {
 export function wetness(x: number, z: number): number {
   const gully = -Math.sin(x * 0.026 + 0.6 + fbm(z * 0.004, 3.1) * 2.4) * smooth(95, 20, z);
   const creek = 1 - smooth(4, 26, Math.abs(z - 92 - Math.sin(x * 0.02) * 10));
-  return Math.max(0, gully * 0.9, creek) * (1 - inSwath(x, z, 6));
+  // Faded out over 30 m: a gully runs along the swath's west edge, and a 6 m fade drew the
+  // swath's outline in olive.
+  return Math.max(0, gully * 0.9, creek) * (1 - inSwath(x, z, 30));
 }
 
 const v = new Vector3();

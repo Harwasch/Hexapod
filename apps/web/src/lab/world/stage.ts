@@ -1,0 +1,403 @@
+/**
+ * The stage: renderer, camera, sky, fog, sun and the frame loop the lab pages share.
+ *
+ * Tiers decide the expensive parts once (MSAA, pixel ratio, shadow map), and frame times then
+ * walk quality down a ladder when a device can't hold its budget: pixel ratio first, then
+ * instance counts (the world listens through `onQuality`), then shadows. Never back up, so it
+ * can't oscillate.
+ */
+import {
+  ACESFilmicToneMapping,
+  Color,
+  DirectionalLight,
+  FogExp2,
+  Matrix4,
+  Mesh,
+  PCFShadowMap,
+  PerspectiveCamera,
+  PMREMGenerator,
+  Scene,
+  SphereGeometry,
+  SRGBColorSpace,
+  Vector3,
+  WebGLRenderer,
+  type BufferGeometry,
+  type Material,
+  type Object3D,
+  type WebGLRenderTarget,
+} from "three";
+import {
+  createSkyMaterial,
+  FOG_COLOR,
+  FOG_DENSITY,
+  patchFogChunks,
+  SUN_COLOR,
+  SUN_DIR,
+  SUN_INTENSITY,
+} from "./atmosphere";
+import type { Stage, StageOptions, Tier } from "./contracts";
+
+/** What the stage offers beyond the contract: for the world and the page builders. */
+export interface LabStage extends Stage {
+  sun: DirectionalLight;
+  /** True when the tier came from options or ?tier= (no adaptation then). */
+  forced: boolean;
+  /** Fraction of the tier's instance counts the world should draw (1, then 0.6, then 0.35). */
+  density(): number;
+  /** Called when `density()` drops. */
+  onQuality(cb: (density: number) => void): void;
+  /** Renders a frame synchronously, now (stills, tests). */
+  renderNow(): void;
+}
+
+const materialsOf = (o: Object3D): Material[] => {
+  const material = (o as { material?: Material | Material[] }).material;
+  if (material === undefined) return [];
+  return Array.isArray(material) ? material : [material];
+};
+
+const TIERS: readonly Tier[] = ["high", "mid", "low"];
+const isTier = (v: unknown): v is Tier => TIERS.includes(v as Tier);
+
+/** The tier named in the page URL (?tier=low), if any. */
+export function tierFromUrl(): Tier | undefined {
+  if (typeof location === "undefined") return undefined;
+  const v = new URLSearchParams(location.search).get("tier");
+  return isTier(v) ? v : undefined;
+}
+
+function gpuName(): string {
+  try {
+    const canvas = document.createElement("canvas");
+    const gl = canvas.getContext("webgl2") ?? canvas.getContext("webgl");
+    if (!gl) return "none";
+    const info = gl.getExtension("WEBGL_debug_renderer_info");
+    const name = info
+      ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL))
+      : String(gl.getParameter(gl.RENDERER));
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    return name;
+  } catch {
+    return "unknown";
+  }
+}
+
+/** A first guess from the device; frame times refine it later. */
+export function detectTier(): Tier {
+  const gpu = gpuName();
+  if (gpu === "none" || /swiftshader|llvmpipe|softpipe|software|basic render/i.test(gpu)) {
+    return "low";
+  }
+  const nav = navigator as Navigator & { deviceMemory?: number };
+  const memory = nav.deviceMemory ?? 8;
+  const cores = nav.hardwareConcurrency || 4;
+  const touch =
+    matchMedia("(pointer: coarse)").matches || /Android|iPhone|iPad|Mobile/i.test(nav.userAgent);
+  if (touch) {
+    const oldGpu = /Mali-(T|G[357]\d\b)|Adreno \(TM\) [3-5]\d\d|PowerVR|SGX/i.test(gpu);
+    return memory <= 3 || cores <= 4 || oldGpu ? "low" : "mid";
+  }
+  if (/(HD|UHD) Graphics/i.test(gpu) || cores <= 4 || memory <= 4) return "mid";
+  return "high";
+}
+
+const SETTINGS = {
+  high: { dpr: 1.5, msaa: true, shadowMap: 2048, shadowRadius: 3.2 },
+  mid: { dpr: 1.5, msaa: true, shadowMap: 1024, shadowRadius: 1.6 },
+  low: { dpr: 1.0, msaa: false, shadowMap: 0, shadowRadius: 0 },
+} as const;
+
+/** The quality ladder, applied one rung at a time after a missed budget. */
+const LADDER = ["dpr", "dpr", "density", "density", "shadows"] as const;
+
+export function createStage(opts: StageOptions): Promise<LabStage> {
+  const { canvas } = opts;
+  const fixedTier = opts.tier ?? tierFromUrl();
+  const tier: Tier = fixedTier ?? detectTier();
+  const settings = SETTINGS[tier];
+  const unpatch = patchFogChunks();
+
+  const renderer = new WebGLRenderer({
+    canvas,
+    antialias: settings.msaa,
+    powerPreference: "high-performance",
+    stencil: false,
+  });
+  renderer.outputColorSpace = SRGBColorSpace;
+  renderer.toneMapping = ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.0;
+  renderer.shadowMap.enabled = settings.shadowMap > 0;
+  // PCFSoftShadowMap is gone in three r186: PCF is now a rotated Vogel disk whose softness is
+  // the shadow's radius, so "soft" on high is a wider radius on a bigger map.
+  renderer.shadowMap.type = PCFShadowMap;
+
+  let dprCap: number = settings.dpr;
+  const pixelRatio = () => Math.min(window.devicePixelRatio || 1, dprCap);
+  renderer.setPixelRatio(pixelRatio());
+
+  const scene = new Scene();
+  scene.fog = new FogExp2(FOG_COLOR.clone(), FOG_DENSITY);
+  scene.background = new Color(FOG_COLOR);
+
+  const camera = new PerspectiveCamera(40, 1, 0.3, 4200);
+  camera.position.set(0, 120, 220);
+  camera.lookAt(0, 12, 0);
+
+  // Sky dome, centred on the camera every frame, drawn first.
+  const skyMaterial = createSkyMaterial(false);
+  const skyDensity = skyMaterial.uniforms.uDensity ?? { value: FOG_DENSITY };
+  const sky = new Mesh(new SphereGeometry(2000, 48, 24), skyMaterial);
+  sky.name = "sky";
+  sky.frustumCulled = false;
+  sky.renderOrder = -1000;
+  sky.onBeforeRender = (_r, _s, cam) => {
+    sky.position.copy(cam.position);
+    sky.updateMatrixWorld();
+    const fog = scene.fog;
+    if (fog instanceof FogExp2) skyDensity.value = fog.density;
+  };
+  scene.add(sky);
+
+  // Environment: the same sky with a warm ground below, prefiltered once.
+  const envScene = new Scene();
+  const envMaterial = createSkyMaterial(true);
+  envScene.add(new Mesh(new SphereGeometry(50, 48, 24), envMaterial));
+  const pmrem = new PMREMGenerator(renderer);
+  const envTarget: WebGLRenderTarget = pmrem.fromScene(envScene, 0, 1, 200);
+  pmrem.dispose();
+  envMaterial.dispose();
+  scene.environment = envTarget.texture;
+  scene.environmentIntensity = 0.62;
+
+  const sunDir = SUN_DIR.clone();
+  const sun = new DirectionalLight(SUN_COLOR, SUN_INTENSITY);
+  sun.name = "sun";
+  sun.castShadow = settings.shadowMap > 0;
+  if (sun.castShadow) {
+    sun.shadow.mapSize.set(settings.shadowMap, settings.shadowMap);
+    sun.shadow.radius = settings.shadowRadius;
+    sun.shadow.bias = -0.0004;
+  }
+  scene.add(sun, sun.target);
+
+  const lightBasis = new Matrix4();
+  const lightInverse = new Matrix4();
+  const snapped = new Vector3();
+  const setShadowFocus = (center: Vector3, radius: number) => {
+    const r = Math.max(radius, 2);
+    const shadowCamera = sun.shadow.camera;
+    shadowCamera.left = -r;
+    shadowCamera.right = r;
+    shadowCamera.top = r;
+    shadowCamera.bottom = -r;
+    shadowCamera.near = 1;
+    shadowCamera.far = 2 * r + 500;
+    shadowCamera.updateProjectionMatrix();
+    // Snap the centre to whole shadow texels in light space so a moving camera does not make
+    // shadow edges crawl.
+    lightBasis.lookAt(sunDir, new Vector3(), new Vector3(0, 1, 0));
+    lightInverse.copy(lightBasis).invert();
+    const texel = (2 * r) / Math.max(settings.shadowMap, 1);
+    snapped.copy(center).applyMatrix4(lightInverse);
+    snapped.x = Math.round(snapped.x / texel) * texel;
+    snapped.y = Math.round(snapped.y / texel) * texel;
+    snapped.applyMatrix4(lightBasis);
+    sun.target.position.copy(snapped);
+    sun.position.copy(snapped).addScaledVector(sunDir, r + 300);
+    sun.target.updateMatrixWorld();
+    sun.updateMatrixWorld();
+    sun.shadow.normalBias = 0.02 + r * 0.0008;
+    requestRender();
+  };
+
+  // Frame loop.
+  const callbacks: ((dt: number, clock: number) => void)[] = [];
+  let raf = 0;
+  let last = 0;
+  let clock = 0;
+  let paused = false;
+  let dirty = true;
+  let disposed = false;
+  let pageVisible = document.visibilityState !== "hidden";
+  let onScreen = true;
+  let resolveReady: () => void = () => undefined;
+  const ready = new Promise<void>((resolve) => (resolveReady = resolve));
+  let firstFrame = true;
+
+  // Frames per second, and the adaptive ladder.
+  const frameTimes: number[] = [];
+  let measuredFps = 0;
+  let fpsWindowStart = 0;
+  let fpsFrames = 0;
+  let rung = 0;
+  let density = 1;
+  let settleUntil = performance.now() + 2500;
+  const qualityListeners: ((density: number) => void)[] = [];
+
+  const resize = () => {
+    const width = canvas.clientWidth || window.innerWidth;
+    const height = canvas.clientHeight || window.innerHeight;
+    renderer.setPixelRatio(pixelRatio());
+    renderer.setSize(width, height, false);
+    camera.aspect = width / Math.max(height, 1);
+    camera.updateProjectionMatrix();
+    requestRender();
+  };
+
+  const stepDown = () => {
+    const step = LADDER[rung++];
+    if (!step) return;
+    if (step === "dpr") {
+      dprCap = Math.max(0.75, dprCap - (dprCap > 1 ? 0.25 : 0.15));
+      resize();
+    } else if (step === "density") {
+      density = density > 0.7 ? 0.6 : 0.35;
+      for (const cb of qualityListeners) cb(density);
+    } else if (renderer.shadowMap.enabled) {
+      renderer.shadowMap.enabled = false;
+      sun.castShadow = false;
+      scene.traverse((o) => {
+        for (const m of materialsOf(o)) m.needsUpdate = true;
+      });
+    }
+    settleUntil = performance.now() + 2000;
+    frameTimes.length = 0;
+  };
+
+  const adapt = (now: number, dt: number) => {
+    if (fixedTier || paused || now < settleUntil || dt <= 0) return;
+    frameTimes.push(dt);
+    if (frameTimes.length < 90) return;
+    const sorted = [...frameTimes].sort((a, b) => a - b);
+    const median = sorted[sorted.length >> 1] ?? 0;
+    frameTimes.length = 0;
+    // Under ~50 fps at the median: one rung down.
+    if (median > 1 / 50) stepDown();
+  };
+
+  const render = () => {
+    renderer.render(scene, camera);
+  };
+
+  const frame = (now: number) => {
+    raf = 0;
+    if (disposed) return;
+    const dt = last ? Math.min((now - last) / 1000, 0.1) : 0;
+    last = now;
+    const step = paused ? 0 : dt;
+    clock += step;
+    for (const cb of callbacks) cb(step, clock);
+    render();
+    dirty = false;
+    fpsFrames++;
+    if (now - fpsWindowStart >= 1000) {
+      measuredFps = (fpsFrames * 1000) / Math.max(now - fpsWindowStart, 1);
+      fpsWindowStart = now;
+      fpsFrames = 0;
+    }
+    adapt(now, dt);
+    if (firstFrame) {
+      firstFrame = false;
+      // On screen once the browser has presented it: the next animation frame.
+      requestAnimationFrame(() => resolveReady());
+    }
+    if (!paused) schedule();
+  };
+
+  function schedule() {
+    if (raf || disposed || !pageVisible || !onScreen) return;
+    if (paused && !dirty) return;
+    raf = requestAnimationFrame(frame);
+  }
+
+  function requestRender() {
+    dirty = true;
+    schedule();
+  }
+
+  const halt = () => {
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0;
+    last = 0;
+    fpsFrames = 0;
+    fpsWindowStart = performance.now();
+  };
+
+  const onVisibility = () => {
+    pageVisible = document.visibilityState !== "hidden";
+    if (pageVisible) {
+      settleUntil = performance.now() + 1500;
+      requestRender();
+    } else halt();
+  };
+  document.addEventListener("visibilitychange", onVisibility);
+
+  const intersection =
+    typeof IntersectionObserver === "undefined"
+      ? null
+      : new IntersectionObserver((entries) => {
+          const entry = entries[entries.length - 1];
+          onScreen = entry ? entry.isIntersecting : true;
+          if (onScreen) requestRender();
+          else halt();
+        });
+  intersection?.observe(canvas);
+
+  const resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(resize);
+  resizeObserver?.observe(canvas);
+  window.addEventListener("resize", resize);
+  resize();
+  setShadowFocus(new Vector3(0, 14, 0), 90);
+
+  return Promise.resolve({
+    renderer,
+    scene,
+    camera,
+    tier,
+    sunDir,
+    sun,
+    forced: fixedTier !== undefined,
+    onFrame(cb) {
+      callbacks.push(cb);
+    },
+    setShadowFocus,
+    setPaused(value) {
+      if (paused === value) return;
+      paused = value;
+      last = 0;
+      requestRender();
+    },
+    requestRender,
+    ready,
+    fps: () => measuredFps,
+    density: () => density,
+    onQuality(cb) {
+      qualityListeners.push(cb);
+    },
+    renderNow() {
+      for (const cb of callbacks) cb(0, clock);
+      render();
+      dirty = false;
+      if (firstFrame) {
+        firstFrame = false;
+        requestAnimationFrame(() => resolveReady());
+      }
+    },
+    dispose() {
+      disposed = true;
+      halt();
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("resize", resize);
+      intersection?.disconnect();
+      resizeObserver?.disconnect();
+      scene.traverse((o) => {
+        (o as { geometry?: BufferGeometry }).geometry?.dispose();
+        for (const m of materialsOf(o)) m.dispose();
+      });
+      envTarget.dispose();
+      sun.shadow.dispose();
+      renderer.dispose();
+      unpatch();
+    },
+  });
+}
