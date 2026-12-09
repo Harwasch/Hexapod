@@ -36,7 +36,10 @@ function makeTargets(): Target[] {
   const far = (x: number, z: number) => points.every((p) => Math.hypot(p.x - x, p.z - z) > 0.75);
   const add = (x: number, z: number) => {
     const cx = clamp(x, SWATH.x0 + 1, SWATH.x1 - 1);
-    const cz = clamp(z, SWATH.z0 + 0.4, SWATH.z1 - 0.4);
+    let cz = clamp(z, SWATH.z0 + 0.4, SWATH.z1 - 0.4);
+    // Keep plants off the wheel tracks: at least 0.7 m either side of the row line.
+    const line = rowZ(clamp(Math.floor((SWATH.z1 - cz) / ROW_SPACING), 0, ROWS - 1));
+    if (Math.abs(cz - line) < 0.7) cz = line + (cz >= line ? 0.7 : -0.7);
     if (far(cx, cz)) points.push({ x: cx, z: cz });
   };
   // Row 0, the one the camera rides along: four clusters, so the first minute is busy.
