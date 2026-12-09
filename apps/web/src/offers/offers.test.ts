@@ -36,7 +36,7 @@ describe("offer documents", () => {
     expect(html).toContain(brand.name);
     expect(html).toContain(`$${offerPrices.restoration.light}`);
     expect(html).toContain("teleoperated");
-    expect(html).toContain("Simulated illustration");
+    expect(html).toContain("Simulated pass");
     expect(html).not.toContain("<!-- offer-content -->");
   });
   it("keeps the uninitialised form inert and gives native submits no named personal data", () => {

@@ -12,6 +12,21 @@ name also supplies the existing landing page. `apps/web/src/offers/config.ts` co
 all test prices. Change `offerPrices.version` when changing prices: every visit and
 reservation records the version the visitor saw.
 
+## Design
+
+- **World:** a dry California hillside in late summer, flagged with pink survey ribbon. The colour tokens and the
+  name are in `apps/web/src/brand.ts`. The one typeface is Bricolage Grotesque (OFL), subset to Latin with its
+  weight and width axes and self-hosted at `public/fonts/`.
+- **Copy rule:** one short headline per screen. Everything else is a drawing, a number, a label, a button or a form
+  field. Sentences appear only inside the collapsed FAQ. Run a text audit before adding words.
+- **Hero scenes** (`src/offers/scenes.ts`): drawn SVG on one shared clock of 5 s. Each moving part is a CSS animation
+  placed by its delay, so `main.ts` can pause, replay or scrub everything together. Dragging across the scene, or
+  using the arrow keys, compares before and after. Reduced motion starts on the finished frame, and that frame
+  also renders without JavaScript.
+- **Phones:** a docked "Reserve a 2027 slot" button sits above the safe area and steps aside when the form is on
+  screen or a field has focus. Inputs are at least 16 px, and tap targets at least 44 px.
+- **Design sources:** the skills digest at `~/Documents/hex-business/design-skills/DIGEST.md`.
+
 ## Attribution and storage
 
 Send a link such as `/offers/restoration?ref=eci-josh`. Ref codes accept 1–80 ASCII

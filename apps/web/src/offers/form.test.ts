@@ -53,9 +53,7 @@ describe("reservation browser flow", () => {
       const form = await mount(slug);
       form.dispatchEvent(new Event("submit", { cancelable: true }));
       await vi.waitFor(() =>
-        expect(document.getElementById("form-status")).toHaveTextContent(
-          "Your interest is reserved",
-        ),
+        expect(document.getElementById("form-status")).toHaveTextContent("Reserved for 2027"),
       );
       expect(requests).toHaveLength(2);
       expect(requests[0]?.body.id).toBeTypeOf("string");
@@ -104,7 +102,7 @@ describe("reservation browser flow", () => {
     expect(document.querySelector('button[type="submit"]')).toBeEnabled();
     form.dispatchEvent(new Event("submit", { cancelable: true }));
     await vi.waitFor(() =>
-      expect(document.getElementById("form-status")).toHaveTextContent("Your interest is reserved"),
+      expect(document.getElementById("form-status")).toHaveTextContent("Reserved for 2027"),
     );
     expect(ids).toHaveLength(2);
     expect(ids[0]).toBe(ids[1]);

@@ -1,69 +1,85 @@
 import { brand, brandStyles } from "../brand";
 import { money, offerPrices, type OfferPage, type OfferSlug } from "./config";
-import { scene } from "./scenes";
+import { miniScene, scene } from "./scenes";
 
-const titles: Record<OfferPage, string> = {
-  offers: "Good work. On the ground.",
-  restoration: "Keep the comeback native.",
-  "zone-0": "A little space. A lot of care.",
+/**
+ * Offer pages. Harrison's rule: no subtitles, intros, captions or explainer sentences. Each screen
+ * has one short headline; everything else is a drawing, a number, a label, a button or a form field.
+ * The only sentences live inside the collapsed FAQ.
+ */
+const headlines: Record<OfferPage, string> = {
+  offers: "Pick your ground.",
+  restoration: "It comes back. So do we.",
+  "zone-0": "Five feet. Kept clear.",
+};
+
+const descriptions: Record<OfferPage, string> = {
+  offers:
+    "Planned 2027 field services: invasive follow-up for restoration contractors and Zone 0 care for homeowners. Reserve with no payment.",
+  restoration:
+    "Year-2+ invasive follow-up sweeps for restoration contractors. Hand-pull and cut, no herbicide, a mapped record of every pass. Reserve a 2027 slot.",
+  "zone-0":
+    "The first five feet around your home kept clear through the year, with a dated record of each visit. Bay Area first, 2027.",
 };
 
 const escape = (value: string) =>
   value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
 
-const mark = `<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 3L27 10V22L16 29L5 22V10Z"/><path d="M16 9V23M10 12L16 16L22 12M10 20L16 16L22 20"/></svg>`;
+const mark = `<svg class="mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 2.5 20.5 7.3v9.4L12 21.5l-8.5-4.8V7.3Z"/><path d="M12 7v10M7.6 9.6l8.8 4.8M16.4 9.6l-8.8 4.8"/></svg>`;
+
+/** One stroke family for every pictogram: 24 px grid, 1.75 px, currentColor. */
+const icons = {
+  noSpray: `<path d="M12 3.5c3 4 5 6.8 5 9.5a5 5 0 0 1-10 0c0-2.7 2-5.5 5-9.5Z"/><path d="M4 20 20 4"/>`,
+  crew: `<circle cx="16.5" cy="5" r="2"/><path d="M16.5 8v6l-2 6M16.5 14l2 6M16.5 10l-3.5 3"/><rect x="2.5" y="13" width="9" height="4.5" rx="1"/><circle cx="4.5" cy="19.5" r="1.5"/><circle cx="9.5" cy="19.5" r="1.5"/>`,
+  regrow: `<path d="M12 20v-7M12 15c-4 0-5-3-5-5 3 0 5 1.5 5 5ZM12 13c0-4 2-6 5-6 0 3-1.5 6-5 6Z"/><path d="M4 20h16"/>`,
+  ring: `<rect x="3" y="3" width="18" height="18" rx="4" stroke-dasharray="3 2.4"/><path d="M8.5 15.5v-4.2L12 8.5l3.5 2.8v4.2Z"/>`,
+  visits: `<rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 9.5h17M8 3v4M16 3v4M7.5 14h2M11 14h2M14.5 14h2"/>`,
+  record: `<path d="M6 3.5h9l3.5 3.5v13.5H6Z"/><path d="M14.5 3.5V7.5h4M9 13l2 2 4-4.5"/>`,
+};
+
+const icon = (name: keyof typeof icons) =>
+  `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${icons[name]}</svg>`;
 
 function header(page: OfferPage): string {
-  return `<a class="skip-link" href="#main">Skip to content</a><header class="site-header"><a class="wordmark" href="/landing.html" aria-label="${escape(brand.name)} home">${mark}${escape(brand.wordmark)}</a><nav aria-label="Offers"><a data-offer-link href="/offers" ${page === "offers" ? 'aria-current="page"' : ""}>Field services</a><span class="season">Bookings for 2027 <i></i></span></nav></header>`;
+  const right =
+    page === "offers"
+      ? `<span class="season">2027</span>`
+      : `<a class="nav-link" data-offer-link href="/offers">All offers</a><a class="nav-cta" href="#reserve">Reserve</a>`;
+  return `<a class="skip-link" href="#main">Skip to content</a><header class="site-header"><a class="wordmark" href="/landing.html" translate="no">${mark}<span>${escape(brand.wordmark)}</span></a><nav aria-label="Offers">${right}</nav></header>`;
 }
 
 function footer(): string {
-  return `<footer class="site-footer"><a class="wordmark" href="/landing.html">${mark}${escape(brand.wordmark)}</a><p>Care for the ground. Keep a record.</p><a data-offer-link href="/offers">All field services <span aria-hidden="true">↗</span></a></footer>`;
-}
-
-function icon(kind: "leaf" | "home" | "line"): string {
-  return `<svg class="card-icon" viewBox="0 0 100 90" aria-hidden="true">${kind === "leaf" ? '<path d="M50 77V34M50 58C15 58 20 15 20 15S55 15 50 58M50 45C78 46 83 9 83 9S48 8 50 45"/><path class="icon-ground" d="M8 79Q50 65 92 79"/>' : kind === "home" ? '<rect class="icon-ground" x="8" y="8" width="84" height="74" rx="12"/><path d="M25 39L50 19L75 39V68H25ZM45 68V50H58V68"/>' : '<path d="M5 64Q32 27 51 47T95 22M5 78Q32 41 51 61T95 36M5 50Q32 13 51 33T95 8"/>'}</svg>`;
+  return `<footer class="site-footer"><a class="wordmark" href="/landing.html" translate="no">${mark}<span>${escape(brand.wordmark)}</span></a><a data-offer-link href="/offers">All offers</a></footer>`;
 }
 
 function index(): string {
-  return `<main id="main"><section class="index-intro"><p class="eyebrow">FIELD SERVICES / 2027 SEASON</p><h1>Good work. <br><em>On the ground.</em></h1><div class="intro-note"><p>Practical care for the places that matter.<br>People, a robot carrier, and a record of every pass.</p><span class="availability"><i></i> Two services open for reservations</span></div></section>
-    <section class="offer-grid" aria-label="Available offers">
-      <a class="offer-card restoration-card" data-offer-link href="/offers/restoration"><div class="card-top"><span class="eyebrow">01 / RESTORATION CONTRACTORS</span><span class="arrow" aria-hidden="true">↗</span></div>${icon("leaf")}<div><h2>Keep the <br><em>comeback native.</em></h2><p>Year-2+ invasive follow-up sweeps.<br>Hand-pull. Cut. Measure. Repeat.</p></div><div class="card-bottom"><span>From <b>${money(offerPrices.restoration.light)}</b> / acre-pass</span><span>Explore restoration <span aria-hidden="true">→</span></span></div></a>
-      <a class="offer-card zone-card" data-offer-link href="/offers/zone-0"><div class="card-top"><span class="eyebrow">02 / BAY AREA HOMEOWNERS</span><span class="arrow" aria-hidden="true">↗</span></div>${icon("home")}<div><h2>A little space. <br><em>A lot of care.</em></h2><p>The first five feet around your home.<br>Seasonal upkeep. A dated record.</p></div><div class="card-bottom"><span><b>${money(offerPrices.zone0.annual)}</b> / year</span><span>Explore Zone 0 <span aria-hidden="true">→</span></span></div></a>
-    </section><p class="index-fine">Test prices for planned 2027 services. Reserve interest now; no payment or deposit.</p>
-    <section class="coming-section" aria-labelledby="coming-title"><div class="section-head"><p class="eyebrow">MORE GROUND TO COVER</p><h2 id="coming-title">Next in the field.</h2></div><div class="coming-grid">${["HOA fuel zones", "Utility rights-of-way", "Land-trust monitoring"].map((title, i) => `<article>${icon("line")}<span class="eyebrow">0${i + 3} / COMING 2027</span><h3>${title}</h3><p>In planning. Reservations aren’t open yet.</p></article>`).join("")}</div></section>
-    <aside class="index-note"><span class="eyebrow">PEOPLE FIRST. PROOF WITH EVERY PASS.</span><p>Our field crew leads the work, with a teleoperated robot carrier. Robots take on more as they prove out.</p></aside></main>`;
+  const offerLink = (slug: OfferSlug, title: string, who: string, price: string) =>
+    `<a class="offer-link offer-${slug}" data-offer-link href="/offers/${slug}">${miniScene(slug)}<span class="offer-who">${who}</span><h2>${title}</h2><span class="offer-price">${price}</span><svg class="go" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>`;
+  return `<main id="main" class="index">
+    <h1>${headlines.offers}</h1>
+    <div class="offer-list">
+      ${offerLink("restoration", "Invasive follow-up", "Restoration contractors", `from <b>${money(offerPrices.restoration.light)}</b> / acre-pass`)}
+      ${offerLink("zone-0", "Zone 0 home care", "Bay Area homeowners", `<b>${money(offerPrices.zone0.annual)}</b> / year`)}
+    </div>
+    <section class="coming" aria-labelledby="coming-title"><h2 id="coming-title">Coming 2027</h2><ul>${["HOA fuel zones", "Utility rights-of-way", "Land-trust monitoring"].map((title) => `<li><svg class="pin" viewBox="0 0 12 20" aria-hidden="true" focusable="false"><path d="M2 19V2"/><path class="pin-flag" d="M2 2l9 2.4L2 7Z"/></svg>${title}</li>`).join("")}</ul></section>
+    <ul class="facts index-facts"><li>${icon("crew")}Field crew + teleoperated carrier</li><li>${icon("record")}A record of every visit</li><li>${icon("visits")}Reserve now, no payment</li></ul>
+  </main>`;
 }
 
-const details: Record<
-  OfferSlug,
-  {
-    audience: string;
-    title: string;
-    intro: string;
-    steps: [string, string][];
-    faq: [string, string][];
-  }
-> = {
+interface OfferDetail {
+  facts: [keyof typeof icons, string][];
+  recordTitle: string;
+  faq: [string, string][];
+}
+
+const details: Record<OfferSlug, OfferDetail> = {
   restoration: {
-    audience: "FOR RESTORATION & HABITAT CONTRACTORS",
-    title: "Keep the <br>comeback <em>native.</em>",
-    intro:
-      "You did the hard reset. We handle the year-2+ invasive follow-up sweeps—and leave a measured record of every pass.",
-    steps: [
-      [
-        "Walk the regrowth.",
-        "We agree the treated area, target plants and timing with your team. French broom seedlings, for example.",
-      ],
-      [
-        "Pull. Cut. Return.",
-        "Our field crew hand-pulls or cuts the targets, with a teleoperated robot carrier. No herbicide.",
-      ],
-      [
-        "Show the work.",
-        "A before/after map, plant counts and photos from each measured scan. Ready for your invoice or report.",
-      ],
+    facts: [
+      ["regrow", "Year 2+ treated sites"],
+      ["noSpray", "Hand-pull and cut, no herbicide"],
+      ["crew", "Field crew + teleoperated carrier"],
     ],
+    recordTitle: "Proof with every pass.",
     faq: [
       [
         "Who does the work in 2027?",
@@ -71,11 +87,15 @@ const details: Record<
       ],
       [
         "Is this an initial clearance service?",
-        "This offer is for year-2+ follow-up on already treated invasive sites. Tell us the species, density and access; we’ll confirm whether the site is a fit.",
+        "No. This offer is for year-2+ follow-up on already treated invasive sites, such as French broom seedlings. Tell us the species, density and access; we’ll confirm whether the site is a fit.",
       ],
       [
         "What counts as an acre-pass?",
         "One sweep of one acre. Density sets the test rate; repeat passes are priced separately. We’ll agree scope and a quote before you commit.",
+      ],
+      [
+        "What is in the record?",
+        "A before/after map of the swept area, plant counts and photos from each pass, ready to attach to your invoice or report. The record shown on this page is an illustration.",
       ],
       [
         "What does a reservation mean?",
@@ -84,24 +104,12 @@ const details: Record<
     ],
   },
   "zone-0": {
-    audience: "FOR HOMEOWNERS / BAY AREA FIRST",
-    title: "A little space. <br><em>A lot of care.</em>",
-    intro:
-      "The first five feet around your home, kept ember-ready through the year. Thoughtful upkeep, with a dated scan record after every visit.",
-    steps: [
-      [
-        "Start at the edge.",
-        "A setup visit to walk the first five feet, agree the work and clear dry litter and target plants.",
-      ],
-      [
-        "Keep coming back.",
-        "Two upkeep visits through the year. We revisit the perimeter and address new buildup within the agreed scope.",
-      ],
-      [
-        "Keep the record.",
-        "A dated scan record with photos after each visit, designed to support conversations with an inspector or insurer.",
-      ],
+    facts: [
+      ["ring", "The first 5 ft around your home"],
+      ["visits", "Setup + 2 upkeep visits a year"],
+      ["crew", "Field crew + teleoperated carrier"],
     ],
+    recordTitle: "A dated record, every visit.",
     faq: [
       [
         "What is Zone 0?",
@@ -113,48 +121,116 @@ const details: Record<
       ],
       [
         "What is included in the annual price?",
-        "One setup visit, two upkeep visits and a dated record after each. We confirm property fit and scope before booking. Building repairs, major landscaping and continuous maintenance are not included; check for new litter between visits.",
+        "One setup visit, two upkeep visits and a dated record after each. We confirm property fit and scope before booking. Building repairs, major landscaping and continuous maintenance are not included.",
       ],
       [
         "Where and when will you work?",
         "The planned 2027 service area starts in the Bay Area. The crew leads the work, with a teleoperated robot carrier where suitable. Your reservation helps us plan the route; it does not guarantee a slot.",
       ],
+      [
+        "What does a reservation mean?",
+        "It records your interest at this test price. We’ll contact you about fit and timing. It is not a confirmed booking, contract or payment.",
+      ],
     ],
   },
 };
 
+/** The deliverable, drawn: an example record sheet. Labels and numbers only. */
+function record(slug: OfferSlug): string {
+  const map = (after: boolean) => {
+    const next = (
+      (seed) => () =>
+        (seed = (seed * 9301 + 49297) % 233280) / 233280
+    )(after ? 4 : 4);
+    const marks = Array.from({ length: 18 }, () => {
+      const x = Math.round(14 + next() * 112);
+      const y = Math.round(14 + next() * 62);
+      return after
+        ? `<circle class="rec-dot" cx="${x}" cy="${y}" r="2.6"/>`
+        : `<path class="rec-flag" d="M${x} ${y}v-9l7 2-7 3"/>`;
+    }).join("");
+    return `<svg viewBox="0 0 140 90" aria-hidden="true" focusable="false"><path class="rec-plot" d="M8 12 130 6 134 84 6 86Z"/>${marks}</svg>`;
+  };
+  const zoneMap = (after: boolean) =>
+    `<svg viewBox="0 0 140 90" aria-hidden="true" focusable="false"><rect class="rec-ring" x="22" y="10" width="96" height="70" rx="10"/><rect class="rec-roof" x="42" y="24" width="56" height="42"/>${
+      after
+        ? ""
+        : Array.from({ length: 12 }, (_, i) => {
+            const a = (i / 12) * Math.PI * 2;
+            return `<circle class="rec-litter" cx="${Math.round(70 + Math.cos(a) * 40)}" cy="${Math.round(45 + Math.sin(a) * 29)}" r="2.6"/>`;
+          }).join("")
+    }</svg>`;
+  const draw = slug === "restoration" ? map : zoneMap;
+  const numbers =
+    slug === "restoration"
+      ? `<div><dt>Plants removed</dt><dd>412</dd></div><div><dt>Area swept</dt><dd>3.2 ac</dd></div><div><dt>Pass</dt><dd>2 of 3</dd></div>`
+      : `<div><dt>Ring cleared</dt><dd>5 ft</dd></div><div><dt>Visit</dt><dd>1 of 3</dd></div>`;
+  return `<section class="record" aria-labelledby="record-title"><h2 id="record-title">${details[slug].recordTitle}</h2>
+    <div class="sheet"><div class="sheet-head"><span class="sheet-tag">Example record</span><span>May 14, 2027</span></div>
+      <div class="sheet-maps"><figure>${draw(false)}<figcaption>Before</figcaption></figure><figure>${draw(true)}<figcaption>After</figcaption></figure></div>
+      <dl class="sheet-numbers">${numbers}</dl>
+      <div class="sheet-photos" aria-hidden="true">${[0, 1, 2].map((i) => `<svg viewBox="0 0 60 44" focusable="false"><rect width="60" height="44" rx="4"/><path d="M0 ${30 + i * 2}C14 ${22 + i * 3} 30 ${34 - i * 2} 60 ${24 + i}V44H0Z"/></svg>`).join("")}<span>Photos</span></div>
+    </div></section>`;
+}
+
 function pricing(slug: OfferSlug): string {
   const p = offerPrices.restoration;
-  return `<section class="pricing-section" id="pricing" aria-labelledby="pricing-title"><div class="section-head"><p class="eyebrow">A CLEAR PLACE TO START</p><h2 id="pricing-title">${slug === "restoration" ? "By the acre.<br>By the pass." : "Three visits.<br>One annual plan."}</h2><p>Test pricing for 2027.<br>We’ll confirm fit and scope together.</p></div><div class="price-panel">${slug === "restoration" ? `<div class="price-row"><div><h3>Light</h3><p>Fewer than 1,000 plants / acre</p></div><div><strong>${money(p.light)}</strong><span>/ acre-pass</span></div></div><div class="price-row"><div><h3>Medium</h3><p>1,000–5,000 plants / acre</p></div><div><strong>${money(p.medium)}</strong><span>/ acre-pass</span></div></div><div class="price-row"><div><h3>Heavy</h3><p>More than 5,000 plants / acre</p></div><strong class="quote">Quoted</strong></div><div class="pilot"><span class="eyebrow">2027 SEASON PILOT</span><p><b>${p.pilotAcres} acres · about ${money(p.pilot)}</b></p><p>A seasonal pilot scoped with you. Total depends on density and the agreed number of passes.</p></div>` : `<div class="annual-price"><span class="eyebrow">ZONE 0 / ANNUAL CARE</span><p><strong>${money(offerPrices.zone0.annual)}</strong><span> / year</span></p><ul><li>One setup visit</li><li>Two upkeep visits</li><li>Dated scan records</li></ul><p class="small">Bay Area first · planned for 2027</p></div>`}<a class="button" href="#reserve">Reserve a 2027 slot <span aria-hidden="true">↗</span></a><p class="small price-note">No payment. No deposit. No obligation.</p></div></section>`;
+  const body =
+    slug === "restoration"
+      ? `<h2 id="price-title">Priced by the acre-pass.</h2>
+      <table class="rates"><caption class="sr-only">Test prices per acre-pass, by plant density</caption><thead><tr><th scope="col">Density</th><th scope="col">Plants / acre</th><th scope="col">Per acre-pass</th></tr></thead><tbody>
+        <tr><th scope="row">Light</th><td>&lt;&nbsp;1,000</td><td class="num">${money(p.light)}</td></tr>
+        <tr><th scope="row">Medium</th><td>1,000–5,000</td><td class="num">${money(p.medium)}</td></tr>
+        <tr><th scope="row">Heavy</th><td>&gt;&nbsp;5,000</td><td class="num quoted">Quoted</td></tr></tbody></table>
+      <div class="pilot"><span class="pilot-tag">2027 pilot</span><span class="pilot-size">${p.pilotAcres}&nbsp;acres</span><span class="pilot-price">≈&nbsp;${money(p.pilot)}</span></div>`
+      : `<h2 id="price-title"><span class="big-price">${money(offerPrices.zone0.annual)}</span> a year.</h2>
+      <ol class="visits"><li><span class="visit-dot"></span>Setup visit</li><li><span class="visit-dot"></span>Upkeep visit</li><li><span class="visit-dot"></span>Upkeep visit</li><li><span class="visit-dot is-record"></span>Record after each</li></ol>
+      <p class="area">${icon("ring")}Bay Area first</p>`;
+  return `<section class="price" id="pricing" aria-labelledby="price-title">${body}<p class="terms"><span>Test price${slug === "restoration" ? "s" : ""}, 2027</span><span>No payment</span><span>No deposit</span></p></section>`;
 }
 
 function field(id: string, label: string, type = "text", extra = "", required = true): string {
-  return `<label class="field" for="${id}"><span>${label}${required ? "" : " <small>(optional)</small>"}</span><input id="${id}" data-field="${id}" type="${type}" ${required ? "required" : ""} ${extra}></label>`;
+  return `<div class="field"><label for="${id}">${label}${required ? "" : " <small>optional</small>"}</label><input id="${id}" data-field="${id}" type="${type}" ${required ? "required" : ""} ${extra}></div>`;
+}
+
+function select(id: string, label: string, options: string[], chosen: string): string {
+  return `<div class="field"><label for="${id}">${label}</label><select id="${id}" data-field="${id}" required>${options.map((o) => `<option${o === chosen ? " selected" : ""}>${o}</option>`).join("")}</select></div>`;
 }
 
 function reservation(slug: OfferSlug): string {
-  return `<section class="reserve-section" id="reserve" aria-labelledby="reserve-title"><div class="section-head"><p class="eyebrow">LET’S PLAN THE NEXT PASS</p><h2 id="reserve-title">Reserve a<br><em>2027 slot.</em></h2><p>Tell us a little about your ${slug === "restoration" ? "site" : "home"}. We’ll get in touch to confirm fit, timing and scope.</p><p class="small">A reservation records interest.<br>Your booking is confirmed only after we agree the details.</p></div>
-    <form id="reservation-form" aria-label="Reserve a 2027 slot"><div class="form-grid">
-      ${field("name", "Name", "text", 'autocomplete="name" maxlength="200"')}${field("email", "Email", "email", 'autocomplete="email" maxlength="254"')}
-      ${field("organisation", "Organisation", "text", 'autocomplete="organization" maxlength="200"', false)}
-      <label class="field" for="role"><span>Your role</span><select id="role" data-field="role" required><option value="">Choose your role</option>${(slug === "restoration" ? ["Restoration contractor", "Habitat contractor", "Land manager", "Other"] : ["Homeowner", "Property manager", "Other"]).map((r) => `<option>${r}</option>`).join("")}</select></label>
-      ${field("siteLocation", "Site location (city / county)", "text", 'maxlength="200"')}
-      ${slug === "restoration" ? field("approxAcres", "Approximate acres", "number", 'min="0.01" max="1000000" step="any" inputmode="decimal"') : field("homeCity", "Home address — city only", "text", 'autocomplete="address-level2" maxlength="120"')}
-      <label class="field wide" for="timing"><span>Preferred timing</span><select id="timing" data-field="timing" required><option value="">Choose a window</option><option>Spring 2027</option><option>Summer 2027</option><option>Fall 2027</option><option>Flexible in 2027</option></select></label>
-      <label class="field wide" for="notes"><span>Notes <small>(optional)</small></span><textarea id="notes" data-field="notes" rows="3" maxlength="3000" placeholder="${slug === "restoration" ? "Target species, last treatment, access…" : "Anything we should know about the property…"}"></textarea></label>
+  const roles =
+    slug === "restoration"
+      ? ["Restoration contractor", "Habitat contractor", "Land manager", "Other"]
+      : ["Homeowner", "Property manager", "Other"];
+  return `<section class="reserve" id="reserve" aria-labelledby="reserve-title"><h2 id="reserve-title">Reserve a 2027 slot.</h2>
+    <form id="reservation-form" aria-label="Reserve a 2027 slot" novalidate><div class="form-grid">
+      ${field("name", "Name", "text", 'autocomplete="name" maxlength="200" enterkeyhint="next"')}
+      ${field("email", "Email", "email", 'autocomplete="email" inputmode="email" maxlength="254" spellcheck="false" autocapitalize="off" enterkeyhint="next"')}
+      ${select("role", "Your role", roles, roles[0] ?? "")}
+      ${field("organisation", "Organisation", "text", 'autocomplete="organization" maxlength="200" enterkeyhint="next"', false)}
+      ${field("siteLocation", slug === "restoration" ? "Site (city or county)" : "County", "text", `${slug === "zone-0" ? 'autocomplete="address-level2" ' : ""}maxlength="200" enterkeyhint="next"`)}
+      ${slug === "restoration" ? field("approxAcres", "Acres, roughly", "text", 'inputmode="decimal" pattern="[0-9]+([.][0-9]+)?" maxlength="9" enterkeyhint="next"') : field("homeCity", "Home city", "text", 'autocomplete="address-level2" maxlength="120" enterkeyhint="next"')}
+      ${select("timing", "When", ["Flexible in 2027", "Spring 2027", "Summer 2027", "Fall 2027"], "Flexible in 2027")}
+      <div class="field wide"><label for="notes">Notes <small>optional</small></label><textarea id="notes" data-field="notes" rows="2" maxlength="3000" placeholder="${slug === "restoration" ? "Species, last treatment, access…" : "Gates, pets, access…"}"></textarea></div>
     </div><div class="honey" aria-hidden="true"><label for="website">Website</label><input id="website" data-field="website" tabindex="-1" autocomplete="off" maxlength="500"></div>
-    <p class="form-privacy small">We store your details to respond to this request, along with the offer and referral code. Page visits record the offer and code too. No payment details are collected. Ask us in your reply to delete your enquiry.</p>
-    <button class="button" type="submit" disabled>Reserve a 2027 slot <span aria-hidden="true">↗</span></button><p class="small">No payment or deposit. Test price${slug === "zone-0" ? `: ${money(offerPrices.zone0.annual)} / year` : "s shown above"}.</p>
-    <p id="form-status" role="status" aria-live="polite" tabindex="-1"></p><noscript><p>Please enable JavaScript to send a reservation. Nothing has been sent.</p></noscript></form></section>`;
+    <button class="submit" type="submit" disabled>Reserve a 2027 slot</button>
+    <p class="fine">No payment. Used only to reply.</p>
+    <p id="form-status" role="status" aria-live="polite" tabindex="-1"></p><noscript><p>Turn on JavaScript to send a reservation. Nothing has been sent.</p></noscript></form></section>`;
 }
 
 function offer(slug: OfferSlug): string {
   const d = details[slug];
-  return `<main id="main"><section class="offer-hero"><div class="hero-copy"><a class="back-link" data-offer-link href="/offers">← All field services</a><p class="eyebrow">${d.audience}</p><h1>${d.title}</h1><p class="hero-intro">${d.intro}</p><a class="button" href="#reserve">Reserve a 2027 slot <span aria-hidden="true">↗</span></a><p class="hero-footnote">${slug === "restoration" ? "2027 field season · No herbicide" : `${money(offerPrices.zone0.annual)} / year · Bay Area first`}</p></div>${scene(slug)}</section>
-    <div class="promise-strip"><span>01 / ${slug === "restoration" ? "Follow-up, not a fresh start" : "The first five feet"}</span><span>02 / Crew-led care</span><span>03 / A record with every visit</span></div>
-    <section class="work-section" aria-labelledby="work-title"><div class="section-head"><p class="eyebrow">THE WORK, MADE SIMPLE</p><h2 id="work-title">${slug === "restoration" ? "Less regrowth.<br>More to show for it." : "Care that comes<br>back around."}</h2></div><div class="steps">${d.steps.map(([title, copy], i) => `<article><span class="step-number">0${i + 1}</span><h3>${title}</h3><p>${copy}</p></article>`).join("")}</div></section>
-    ${pricing(slug)}${reservation(slug)}
-    <section class="faq-section" aria-labelledby="faq-title"><div class="section-head"><p class="eyebrow">BEFORE YOU RESERVE</p><h2 id="faq-title">A few good<br>questions.</h2></div><div class="faqs">${d.faq.map(([q, a]) => `<details><summary>${q}<span aria-hidden="true">+</span></summary><p>${a}</p></details>`).join("")}</div></section></main>`;
+  const price =
+    slug === "restoration"
+      ? `from ${money(offerPrices.restoration.light)}`
+      : `${money(offerPrices.zone0.annual)} / yr`;
+  return `<main id="main" class="offer offer-page-${slug}">
+    <section class="hero"><h1>${headlines[slug].replace(". ", ". <br>")}</h1>${scene(slug)}</section>
+    <ul class="facts">${d.facts.map(([name, label]) => `<li>${icon(name)}${label}</li>`).join("")}</ul>
+    ${record(slug)}${pricing(slug)}${reservation(slug)}
+    <section class="faq" aria-labelledby="faq-title"><h2 id="faq-title">Questions</h2>${d.faq.map(([q, a]) => `<details><summary>${q}<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6"/></svg></summary><p>${a}</p></details>`).join("")}</section>
+  </main>
+  <a class="dock" href="#reserve" data-dock><span>Reserve a 2027 slot</span><span class="dock-price">${price}</span></a>`;
 }
 
 /** Rendered by Vite in dev/build and by the offline preview writer; no browser or API needed. */
@@ -162,15 +238,22 @@ export function renderPage(page: OfferPage): string {
   return `${header(page)}${page === "offers" ? index() : offer(page)}${footer()}`;
 }
 
+/** Preloaded so the display face is ready for the first paint; the fallback is metric-matched. */
+const head = `<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="preload" href="/fonts/bricolage-grotesque-latin.woff2" as="font" type="font/woff2" crossorigin><meta name="theme-color" content="${brand.tokens.grass}">`;
+
 export function offerDocument(html: string): string {
   const match = /data-offer-page="(offers|restoration|zone-0)"/.exec(html);
   if (!match) return html;
   const page = match[1] as OfferPage;
   return html
     .replace("<!-- offer-content -->", renderPage(page))
-    .replace("<!-- brand-style -->", `<style>:root{${brandStyles}}</style>`)
+    .replace("<!-- brand-style -->", `${head}<style>:root{${brandStyles}}</style>`)
+    .replace(
+      /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/,
+      `<meta name="description" content="${escape(descriptions[page])}" />`,
+    )
     .replace(
       "<title>Field services</title>",
-      `<title>${escape(titles[page])} | ${escape(brand.name)}</title>`,
+      `<title>${escape(headlines[page])} | ${escape(brand.name)}</title>`,
     );
 }

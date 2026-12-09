@@ -1,22 +1,22 @@
 /** Shared marketing identity. Change `name` once to rename both the site and offers. */
 const name = "Hexapod";
 
+/**
+ * Offer-page world: a dry California hillside in late summer, flagged with survey ribbon.
+ * Colours are the material (grass, hay, loam, flag); one family sets every word.
+ */
 export const brand = {
   name,
   wordmark: name,
   tokens: {
-    paper: "#f5f2e9",
-    surface: "#e9eddf",
-    ink: "#233e32",
-    muted: "#59675b",
-    line: "#cbd2c2",
-    accent: "#ba4e2b",
-    cream: "#fffdf6",
-    moss: "#74895c",
-    lime: "#d9e5a6",
-    heading: 'Georgia, "Times New Roman", serif',
-    body: '"Avenir Next", Avenir, "Segoe UI", sans-serif',
-    mono: '"SFMono-Regular", Consolas, monospace',
+    grass: "#e4c46a",
+    hay: "#f2dd9c",
+    straw: "#f8ecc6",
+    loam: "#2a2217",
+    soil: "#5a4626",
+    flag: "#ff3d8b",
+    sage: "#5e6e3f",
+    font: '"Bricolage", "Bricolage Fallback", system-ui, sans-serif',
   },
 } as const;
 
