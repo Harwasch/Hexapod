@@ -36,13 +36,14 @@ export const CHAPTERS: readonly ChapterSpec[] = [
 ];
 
 // ---------------------------------------------------------------------------------------------
-// Chase: two pulls at close to real speed (each 3.8 s pull plays in about 3 s, about 1.25x) so
-// the reach, grip and lift read; the walking between them runs faster (about 2.6x; a tripod swing
-// still spans about 8 frames), easing in from a standstill. Same 204 frames as three pulls at 3.7x.
+// Chase: two pulls at close to real speed (each 3.8 s pull plays in 3 s, about 1.27x) so the
+// reach, grip and lift read; the walking between them runs faster (about 3.1x; a tripod swing
+// still spans several frames), easing in from a standstill and down into each pull. Same 204
+// frames as the old three pulls at 3.7x, so the render cost does not change.
 
 /** Sim seconds per screen second, before the chase is scaled to its frame count. */
-export const CHASE_WALK_RATE = 2.6;
-export const CHASE_PULL_RATE = 1.25;
+export const CHASE_WALK_RATE = 2.8;
+export const CHASE_PULL_RATE = 1.15;
 /** The chase shows this many whole pulls and hands over walking toward the next. */
 export const CHASE_PULLS = 2;
 
@@ -57,17 +58,28 @@ export function chaseEnd(plan: Plan): number {
   return last.t1 + 0.65 * (next.t0 - last.t1);
 }
 
-function chaseRate(plan: Plan, t: number): number {
+/**
+ * Sim seconds of slow-down before a pull and of speed-up after it. The plan stops the robot dead
+ * for a pull (1 m/s to 0), so the clock eases down to the pull rate first: at the walking rate
+ * the stop jolted the chase camera, which follows the robot, by about 2.4 m/s in a frame.
+ */
+export const CHASE_RAMP = 0.5;
+/** The chase also eases its clock to this fraction over its last sim seconds, so the camera
+ * is nearly still when the overview's climb takes over. */
+const END_EASE = { seconds: 0.6, to: 0.35 } as const;
+
+function chaseRate(plan: Plan, t: number, end: number): number {
   let pulling = 0;
   for (const s of pullSegments(plan)) {
-    if (s.t0 - 0.25 > t) break;
+    if (s.t0 - CHASE_RAMP > t) break;
     pulling = Math.max(
       pulling,
-      smooth(s.t0 - 0.2, s.t0 + 0.2, t) * (1 - smooth(s.t1 - 0.2, s.t1 + 0.2, t)),
+      smooth(s.t0 - CHASE_RAMP, s.t0, t) * (1 - smooth(s.t1, s.t1 + CHASE_RAMP, t)),
     );
   }
   const base = CHASE_WALK_RATE + (CHASE_PULL_RATE - CHASE_WALK_RATE) * pulling;
-  return base * (0.3 + 0.7 * smooth(0, 0.8, t));
+  const out = 1 - (1 - END_EASE.to) * smooth(end - END_EASE.seconds, end, t);
+  return base * (0.3 + 0.7 * smooth(0, 0.8, t)) * out;
 }
 
 export interface ChaseClock {
@@ -86,7 +98,7 @@ export function chaseClock(plan: Plan, frames: number): ChaseClock {
   for (let i = 1; i <= n; i++) {
     const a = Math.min((i - 1) * dt, end);
     const b = Math.min(i * dt, end);
-    tau[i] = (tau[i - 1] ?? 0) + ((b - a) * (1 / chaseRate(plan, a) + 1 / chaseRate(plan, b))) / 2;
+    tau[i] = (tau[i - 1] ?? 0) + ((b - a) * (1 / chaseRate(plan, a, end) + 1 / chaseRate(plan, b, end))) / 2;
   }
   const total = tau[n] ?? 1;
   const scale = total / (frames / FPS);

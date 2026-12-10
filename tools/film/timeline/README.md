@@ -51,7 +51,7 @@ radians unless a name says `Deg`.
 | -------- | -----: | -------: | ------------------------------------------------------------------------ |
 | opening  |      1 |   1 hold | 0                                                                        |
 | descent  |     84 |      3.5 | 0 (the robot waits at the row start)                                     |
-| chase    |    204 |      8.5 | 0 to 13.2 s: two whole pulls at 1.24x (3 s each), walking at 2.6x        |
+| chase    |    204 |      8.5 | 0 to 13.2 s: two whole pulls at 1.27x (3 s each), walking at 3.1x        |
 | overview |    216 |        9 | to the end of the pass: about 1 row/s for 3 rows, up to 7.8 rows/s, stop |
 | map      |      1 | 1.5 hold | the end (overview's last frame, not re-rendered)                         |
 | end      |     24 |        1 | the end; the camera rises 6 m                                            |

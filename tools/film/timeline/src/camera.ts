@@ -79,19 +79,14 @@ export class Cameras {
   /**
    * u 0..1 through the overview: across the ground eased over 85% of it, the height (as a
    * ratio, like a crane) eased in and out over the first 70% (scroll-ux.md; the engine's climb
-   * eased out, all of it up front), the aim handing over from the robot to the closing
-   * aerial's.
+   * eased out, all of it up front), the aim gliding from where the chase left the robot to the
+   * closing aerial's. The aim never follows the robot here: it sweeps the rows at up to 8 rows/s
+   * (hundreds of m/s along a row), and tracking it whip-panned the camera 2-8 degrees a frame.
    */
-  overview(u: number, s: RoverState, end: RoverState, crop: Crop): Cam {
+  overview(u: number, end: RoverState, crop: Crop): Cam {
     const a = this.chase(1, end, crop);
-    const b = this.closing(s, crop);
-    const robot = { x: s.x, y: heightAt(s.x, s.z) + 0.6, z: s.z };
-    const k = clamp(u / 0.06);
-    const lookA = {
-      x: lerp(a.look.x, robot.x, k),
-      y: lerp(a.look.y, robot.y, k),
-      z: lerp(a.look.z, robot.z, k),
-    };
+    const b = this.closing(end, crop);
+    const lookA = a.look;
     const across = smoothstep(u / 0.85);
     const x = lerp(a.pos.x, b.pos.x, across);
     const z = lerp(a.pos.z, b.pos.z, across);

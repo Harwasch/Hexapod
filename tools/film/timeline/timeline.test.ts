@@ -171,6 +171,49 @@ describe("overview sweep", () => {
   });
 });
 
+describe("overview camera", () => {
+  const o = tl.chapters.find((c) => c.name === "overview");
+  const start = o?.start ?? 0;
+  const frames = tl.frames.slice(start - 1, start + (o?.frames ?? 0));
+  const sub = (a: readonly number[], b: readonly number[]) =>
+    [0, 1, 2].map((i) => (a[i] ?? 0) - (b[i] ?? 0));
+  const len = (v: number[]) => Math.hypot(...v);
+  for (const crop of ["wide", "tall"] as const) {
+    it(`${crop}: never whip-pans (aim turns under 1.5 degrees a frame)`, () => {
+      // Tracking the robot as it swept the rows turned the aim up to 8.6 degrees a frame.
+      for (let i = 1; i < frames.length; i++) {
+        const a = frames[i - 1]?.camera[crop];
+        const b = frames[i]?.camera[crop];
+        if (!a || !b) continue;
+        const fa = sub(a.look, a.pos);
+        const fb = sub(b.look, b.pos);
+        const cos =
+          ((fa[0] ?? 0) * (fb[0] ?? 0) +
+            (fa[1] ?? 0) * (fb[1] ?? 0) +
+            (fa[2] ?? 0) * (fb[2] ?? 0)) /
+          (len(fa) * len(fb));
+        expect((Math.acos(Math.min(1, cos)) * 180) / Math.PI).toBeLessThan(1.5);
+      }
+    });
+    it(`${crop}: climbs without velocity spikes`, () => {
+      const speed: number[] = [];
+      for (let i = 1; i < frames.length; i++)
+        speed.push(
+          len(sub(frames[i]?.camera[crop].pos ?? [], frames[i - 1]?.camera[crop].pos ?? [])) * FPS,
+        );
+      // Speed changes by at most 5 m/s a frame (the climb peaks near 75 m/s), and rises to
+      // one peak and falls (no second bump above 10% of it).
+      for (let i = 1; i < speed.length; i++)
+        expect(Math.abs((speed[i] ?? 0) - (speed[i - 1] ?? 0))).toBeLessThan(5);
+      const peak = speed.indexOf(Math.max(...speed));
+      for (let i = 1; i <= peak; i++)
+        expect(speed[i] ?? 0).toBeGreaterThan((speed[i - 1] ?? 0) - 0.5);
+      for (let i = peak + 1; i < speed.length; i++)
+        expect(speed[i] ?? 0).toBeLessThan((speed[i - 1] ?? 0) + 0.5);
+    });
+  }
+});
+
 describe("counters", () => {
   it("end at 412 pulled and 3.2 acres, never counting down", () => {
     const last = tl.frames.at(-1);

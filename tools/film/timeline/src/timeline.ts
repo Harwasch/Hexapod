@@ -146,7 +146,7 @@ export function buildTimeline(plan: Plan) {
           return cams.chase(s.u, rover, crop);
         case "overview":
         case "map":
-          return cams.overview(s.chapter === "map" ? 1 : s.u, rover, endState, crop);
+          return cams.overview(s.chapter === "map" ? 1 : s.u, endState, crop);
         case "end":
           return cams.end(s.u, rover, crop);
       }
