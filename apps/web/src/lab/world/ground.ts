@@ -14,7 +14,7 @@ import {
   type WebGLProgramParametersWithUniforms,
 } from "three";
 import { clamp, fbm, smooth } from "./noise";
-import { groundColor, heightAt, inSwath } from "./terrain";
+import { aroundWork, groundColor, heightAt } from "./terrain";
 
 /** Yields to the event loop whenever the current task has run for `budget` ms. */
 export class Slicer {
@@ -213,6 +213,7 @@ export class Ground {
     const positions = new Float32Array(n * n * 3);
     const normals = new Float32Array(n * n * 3);
     const vertexColors = new Float32Array(n * n * 3);
+    const coverAttr = new Float32Array(n * n);
     // Normals from central differences over at least 6 m: the swath's calmer ground meets the
     // spurs around it in a crease that per-triangle normals turn into a hard line in raking light.
     const reachIndex = (i: number, sign: number) => {
@@ -249,13 +250,15 @@ export class Ground {
         normals[k * 3] = -dx * inv;
         normals[k * 3 + 1] = inv;
         normals[k * 3 + 2] = -dz * inv;
-        const under = 1 - 0.38 * cover(x, z);
-        const o = (ao[k] ?? 1) * under;
+        // Grass cover darkens the ground in the shader, near the camera only: from the air the
+        // swath must not show as a shape.
+        coverAttr[k] = cover(x, z);
+        const o = ao[k] ?? 1;
         // Scrub and oak woodland in patches on the hills around: the darker half of every
         // California summer hillside, which keeps it from reading as sand.
         const scrub =
           smooth(0.0, 0.32, fbm(x * 0.007 + 3, z * 0.009 - 7)) *
-          (1 - inSwath(x, z, 60)) *
+          (1 - aroundWork(x * 0.8, z * 0.8)) *
           smooth(90, 200, Math.hypot(x, z));
         const r = (colors[k * 3] ?? 0) * o * 0.84;
         const g = (colors[k * 3 + 1] ?? 0) * o * 0.74;
@@ -288,6 +291,7 @@ export class Ground {
     geometry.setAttribute("color", new BufferAttribute(vertexColors, 3));
     geometry.setIndex(new BufferAttribute(index, 1));
     geometry.setAttribute("normal", new BufferAttribute(normals, 3));
+    geometry.setAttribute("aCover", new BufferAttribute(coverAttr, 1));
     await slicer.now();
     const mesh = new Mesh(geometry, terrainMaterial());
     mesh.name = "terrain";
@@ -301,6 +305,45 @@ export class Ground {
 }
 
 /**
+ * Relief that the grid is too coarse to carry, in the shading only: erosion gullies running down
+ * the fall line (sharp V creases between broad spurs), cattle trails along the contours, and
+ * the colour of both (shade and green in the gullies, bare dust on the trails). Faded in with
+ * distance: up close the grass owns the ground. Needs the fog chunk's vFogWorld.
+ */
+const RELIEF_GLSL = /* glsl */ `
+varying float vLabCover;
+float labCrease(vec2 q, vec2 k, float seed) {
+  float w = labNoise(vec3(q * k, seed)) * 0.65 + labNoise(vec3(q * k * 2.6, seed + 3.1)) * 0.35;
+  return abs(2.0 * w - 1.0);
+}
+/** The terrain's world normal (from the view-space one) and the relief there. */
+float labRelief(vec3 p, vec3 wn, out float steep) {
+  vec2 q = p.xz;
+  // Gullies run down the fall line: along z on slopes that face z, along x on those facing x.
+  float az = wn.z * wn.z;
+  float ax = wn.x * wn.x;
+  float along = az / (az + ax + 1e-4);
+  float hz = labCrease(q, vec2(0.034, 0.008), 1.3);
+  float hx = labCrease(q, vec2(0.008, 0.034), 5.7);
+  // Some slopes are deeply cut, some barely; the work's own slope stays calm.
+  float work = 1.0 - smoothstep(0.75, 1.6, length(vec2(p.x / 92.0, (p.z - 2.0) / 84.0)));
+  float cut = smoothstep(0.25, 0.75, labNoise(vec3(q * 0.006, 9.1)));
+  steep = smoothstep(0.06, 0.32, length(wn.xz)) * (0.25 + 0.75 * cut) * (1.0 - 0.75 * work);
+  return mix(hx, hz, along);
+}
+vec3 labBump(vec3 surfPos, vec3 surfNorm, float h, float faceDir) {
+  vec3 sx = dFdx(surfPos);
+  vec3 sy = dFdy(surfPos);
+  vec3 r1 = cross(sy, surfNorm);
+  vec3 r2 = cross(surfNorm, sx);
+  float det = dot(sx, r1) * faceDir;
+  vec2 dh = vec2(dFdx(h), dFdy(h));
+  vec3 grad = sign(det) * (dh.x * r1 + dh.y * r2);
+  return normalize(abs(det) * surfNorm - grad);
+}
+`;
+
+/**
  * Matte PBR ground with world-space detail: two octaves of noise break the vertex colour up
  * into dirt and thatch at every distance, without a texture.
  */
@@ -309,12 +352,41 @@ function terrainMaterial(): MeshStandardMaterial {
     vertexColors: true,
     roughness: 1,
     metalness: 0,
+    // The sky's blue fills shaded slopes: less of it keeps backlit hills warm and in contrast.
+    envMapIntensity: 0.72,
     name: "lab-terrain",
   });
   material.onBeforeCompile = (shader: WebGLProgramParametersWithUniforms) => {
-    shader.fragmentShader = shader.fragmentShader.replace(
-      "#include <color_fragment>",
-      /* glsl */ `#include <color_fragment>
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+        attribute float aCover;
+        varying float vLabCover;`,
+      )
+      .replace("#include <begin_vertex>", `#include <begin_vertex>\n vLabCover = aCover;`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <fog_pars_fragment>", `#include <fog_pars_fragment>\n${RELIEF_GLSL}`)
+      .replace(
+        "#include <normal_fragment_maps>",
+        /* glsl */ `#include <normal_fragment_maps>
+      #ifdef USE_FOG
+      {
+        vec3 wn = normalize((vec4(normal, 0.0) * viewMatrix).xyz);
+        float far = smoothstep(110.0, 380.0, distance(vFogWorld, cameraPosition));
+        float steep;
+        float crease = labRelief(vFogWorld, wn, steep);
+        // Metres of relief: sharp-bottomed gullies a few metres deep between rounded spurs.
+        // Grazing views turn derivative bumps into ripples: ease off toward the silhouette.
+        float facing = smoothstep(0.08, 0.4, abs(dot(normalize(vViewPosition), normal)));
+        float h = (pow(crease, 0.7) - 0.6) * 1.7 * steep * far * facing;
+        normal = labBump(-vViewPosition, normal, h, faceDirection);
+      }
+      #endif`,
+      )
+      .replace(
+        "#include <color_fragment>",
+        /* glsl */ `#include <color_fragment>
       #ifdef USE_FOG
       {
         vec3 p = vFogWorld;
@@ -330,9 +402,26 @@ function terrainMaterial(): MeshStandardMaterial {
         float clumpFade = smoothstep(15.0, 60.0, camDist) * (1.0 - smoothstep(350.0, 700.0, camDist));
         detail *= mix(1.0, 0.74 + 0.5 * clumps, clumpFade);
         diffuseColor.rgb *= detail;
+        // The thatch under standing grass: darker and a little warmer, near the camera only.
+        float labNear = 1.0 - smoothstep(35.0, 110.0, camDist);
+        diffuseColor.rgb *= mix(vec3(1.0), vec3(0.8, 0.75, 0.66), vLabCover * labNear);
+        // Relief colour: darker, greener gullies and paler spurs; trails along the contours.
+        vec3 wn = normalize((vec4(vNormal, 0.0) * viewMatrix).xyz);
+        float far = smoothstep(90.0, 320.0, camDist);
+        float steep;
+        float crease = labRelief(p, wn, steep);
+        float gully = 1.0 - smoothstep(0.0, 0.28, crease);
+        diffuseColor.rgb *= mix(vec3(1.0), vec3(0.62, 0.66, 0.52), gully * steep * far);
+        diffuseColor.rgb *= 1.0 + 0.1 * smoothstep(0.5, 0.95, crease) * steep * far;
+        float ty = p.y * 0.62 + labNoise(p * vec3(0.04, 0.0, 0.04)) * 2.2;
+        float tw = fwidth(ty);
+        float td = min(fract(ty), 1.0 - fract(ty));
+        float trail = (1.0 - smoothstep(0.03, 0.03 + tw * 1.5, td)) * (1.0 - smoothstep(0.06, 0.16, tw));
+        trail *= smoothstep(0.45, 0.7, labNoise(p * vec3(0.06, 0.0, 0.06) + 2.0)) * steep;
+        diffuseColor.rgb *= 1.0 - trail * smoothstep(40.0, 120.0, camDist) * 0.16;
       }
       #endif`,
-    );
+      );
   };
   return material;
 }

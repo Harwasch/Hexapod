@@ -23,7 +23,7 @@ import {
 } from "three";
 import type { Tier } from "./contracts";
 import { type Ground, type Slicer } from "./ground";
-import { clamp, random, smooth } from "./noise";
+import { clamp, noise, random, smooth } from "./noise";
 import { rowZ } from "./plan";
 import { matteFoliage } from "./kit";
 import { wind, WIND_GLSL } from "./wind";
@@ -44,16 +44,37 @@ export function grassDensity(x: number, z: number): number {
 /** Cover for darkening the ground under grass, 0..1. */
 export const grassCover = (x: number, z: number) => clamp(grassDensity(x, z) * 3.5);
 
-const COUNTS: Record<Tier, { tufts: number; blades: number; segments: number; widen: number }> = {
-  high: { tufts: 90_000, blades: 8, segments: 3, widen: 1 },
-  mid: { tufts: 26_000, blades: 6, segments: 2, widen: 1.2 },
-  low: { tufts: 9_000, blades: 4, segments: 2, widen: 1.35 },
+/**
+ * Per tier: tufts, blades per tuft, segments per blade, how much wider tufts spread, blade
+ * width, and the share of the sparse swath and ring kept (the rest go where cameras get low).
+ * Fewer, broader blades on phones still read as a dense field; thin ones read as spikes.
+ */
+const COUNTS: Record<
+  Tier,
+  {
+    tufts: number;
+    blades: number;
+    segments: number;
+    widen: number;
+    blade: number;
+    sparse: number;
+    droop: number;
+  }
+> = {
+  high: { tufts: 90_000, blades: 8, segments: 3, widen: 1, blade: 1, sparse: 1, droop: 0 },
+  mid: { tufts: 32_000, blades: 7, segments: 3, widen: 1.15, blade: 1.6, sparse: 0.6, droop: 0.15 },
+  low: { tufts: 14_000, blades: 6, segments: 2, widen: 1.2, blade: 1.8, sparse: 0.4, droop: 0.3 },
 };
 
 export const grassCount = (tier: Tier) => COUNTS[tier].tufts;
 
 /** One tuft at scale 1: about 0.6 m tall, blades curving outward from a 9 cm clump. */
-function tuftGeometry(blades: number, segments: number): BufferGeometry {
+function tuftGeometry(
+  blades: number,
+  segments: number,
+  bladeWidth: number,
+  droop = 0,
+): BufferGeometry {
   const next = random(5);
   const perBlade = segments * 2 + 1;
   const positions = new Float32Array(blades * perBlade * 3);
@@ -70,9 +91,9 @@ function tuftGeometry(blades: number, segments: number): BufferGeometry {
     const r = 0.015 + next() * 0.075;
     const base = dir.clone().multiplyScalar(r);
     const height = 0.36 + next() * 0.42;
-    const lean = 0.12 + next() * 0.4 + r * 2;
-    const curl = 0.15 + next() * 0.45;
-    const width = 0.008 + next() * 0.008;
+    const lean = 0.12 + next() * 0.4 + r * 2 + droop * 0.5;
+    const curl = 0.15 + next() * 0.45 + droop;
+    const width = (0.008 + next() * 0.008) * bladeWidth;
     side.set(-dir.z, 0, dir.x);
     const first = v;
     for (let s = 0; s <= segments; s++) {
@@ -116,7 +137,13 @@ function tuftGeometry(blades: number, segments: number): BufferGeometry {
   return geometry;
 }
 
-function grassMaterial(): MeshStandardMaterial {
+/**
+ * Camera distances (m) over which grass hands over to the terrain: blades shorten to nothing
+ * and their colour turns into the ground's, so from the air the swath shows no edge.
+ */
+const FADE: Record<Tier, [number, number]> = { high: [130, 235], mid: [110, 200], low: [90, 170] };
+
+function grassMaterial(tier: Tier): MeshStandardMaterial {
   const material = new MeshStandardMaterial({
     name: "lab-grass",
     roughness: 0.9,
@@ -126,20 +153,28 @@ function grassMaterial(): MeshStandardMaterial {
   });
   material.onBeforeCompile = (shader: WebGLProgramParametersWithUniforms) => {
     shader.uniforms.uTime = wind.uTime;
+    shader.uniforms.uLabFade = { value: FADE[tier] };
     shader.vertexShader = shader.vertexShader
       .replace(
         "#include <common>",
         `#include <common>
         ${WIND_GLSL}
+        uniform vec2 uLabFade;
         attribute float aH;
         varying float vLabH;
         varying float vLabSparse;
+        varying float vLabFar;
         varying vec3 vLabWorld;`,
       )
       .replace(
         "#include <begin_vertex>",
         `#include <begin_vertex>
         vec3 labRoot = instanceMatrix[3].xyz;
+        // Hand over to the terrain with distance: the blade sinks into its root.
+        float labDist = distance((modelMatrix * vec4(labRoot, 1.0)).xyz, cameraPosition);
+        float labKeep = 1.0 - smoothstep(uLabFade.x, uLabFade.y, labDist);
+        vLabFar = smoothstep(uLabFade.x * 0.35, uLabFade.x, labDist);
+        transformed *= labKeep;
         float labHeight = transformed.y * length(instanceMatrix[1].xyz);
         vec2 labW = labWind(labRoot.xz);
         float labBend = aH * labHeight;
@@ -169,6 +204,7 @@ function grassMaterial(): MeshStandardMaterial {
         ${LAB_GLSL}
         varying float vLabH;
         varying float vLabSparse;
+        varying float vLabFar;
         varying vec3 vLabWorld;`,
       )
       .replace(
@@ -177,7 +213,9 @@ function grassMaterial(): MeshStandardMaterial {
         // Dark at the root (contact shadow in the tuft), bleached at the tips. Sparse, widened
         // tufts get less of it, so they melt into the ground instead of reading as stars.
         diffuseColor.rgb *= mix(mix(0.3, 0.72, vLabSparse), 1.08, smoothstep(0.0, 0.8, vLabH));
-        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.1, 1.06, 0.9) + vec3(0.03, 0.025, 0.01), smoothstep(0.75, 1.0, vLabH) * 0.35);`,
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.1, 1.06, 0.9) + vec3(0.03, 0.025, 0.01), smoothstep(0.75, 1.0, vLabH) * 0.35);
+        // Far off, the colour the terrain has there (its vertex colour is the ground's times this).
+        diffuseColor.rgb *= mix(vec3(1.0), vec3(0.84, 0.74, 0.56), vLabFar);`,
       )
       .replace(
         "#include <normal_fragment_begin>",
@@ -193,9 +231,9 @@ function grassMaterial(): MeshStandardMaterial {
           // Light through the blades when looking toward the sun.
           vec3 labView = normalize(vLabWorld - cameraPosition);
           float labBack = pow(max(dot(labView, LAB_SUN_DIR), 0.0), 4.0);
-          totalEmissiveRadiance += diffuseColor.rgb * LAB_SUN_COLOR * (labBack * 1.6 + 0.04) * vLabH;
+          totalEmissiveRadiance += diffuseColor.rgb * LAB_SUN_COLOR * (labBack * 1.15 + 0.04) * vLabH;
           // Warm bounce from the sunlit field into the shaded side of the blades.
-          totalEmissiveRadiance += diffuseColor.rgb * vec3(0.16, 0.11, 0.05);
+          totalEmissiveRadiance += diffuseColor.rgb * vec3(0.16, 0.11, 0.05) * (1.0 - vLabFar);
         }`,
       );
   };
@@ -215,9 +253,9 @@ export async function buildGrass(
   parent: Object3D,
   slicer: Slicer,
 ): Promise<Grass> {
-  const { tufts, blades, segments, widen } = COUNTS[tier];
-  const geometry = tuftGeometry(blades, segments);
-  const material = grassMaterial();
+  const { tufts, blades, segments, widen, blade, sparse, droop } = COUNTS[tier];
+  const geometry = tuftGeometry(blades, segments, blade, droop);
+  const material = grassMaterial(tier);
   const next = random(23);
   const CELL = tier === "high" ? 24 : 36;
   const cells = new Map<number, number[]>();
@@ -227,7 +265,9 @@ export async function buildGrass(
   while (made < tufts && guard++ < tufts * 60) {
     const x = box.x0 + next() * (box.x1 - box.x0);
     const z = box.z0 + next() * (box.z1 - box.z0);
-    const d = grassDensity(x, z);
+    const full = grassDensity(x, z);
+    // The sparse field keeps `sparse` of its tufts (widened to match); row 0 keeps them all.
+    const d = full < 0.5 ? full * sparse : full;
     if (next() > d) continue;
     const key = (Math.floor(x / CELL) + 64) * 1024 + Math.floor(z / CELL) + 64;
     let list = cells.get(key);
@@ -270,7 +310,9 @@ export async function buildGrass(
       matrix.compose(position, quaternion, scale);
       mesh.setMatrixAt(i, matrix);
       ground.color(x, z, color);
-      const shade = 0.82 + next() * 0.34;
+      // Colour in patches (a metre or two across) as well as per tuft.
+      const patch = noise(x * 0.35 + 3, z * 0.35 - 1) * 0.5 + noise(x * 1.1, z * 1.1 + 7) * 0.25;
+      const shade = (0.84 + next() * 0.3) * (1 + patch * 0.32);
       color.multiplyScalar(shade);
       // A few paler, straw-dry tufts break up the field.
       if (next() < 0.14) color.lerp(new Color(0.86, 0.7, 0.4), 0.35);
