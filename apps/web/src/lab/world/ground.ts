@@ -395,6 +395,20 @@ function terrainMaterial(): MeshStandardMaterial {
       #endif`,
       )
       .replace(
+        "#include <emissivemap_fragment>",
+        /* glsl */ `#include <emissivemap_fragment>
+      #ifdef USE_FOG
+      {
+        // Into a low sun the standing grass glows (grass.ts, grassCards.ts) and what shows
+        // between it is more of the same grass, lit through: without this the ground between
+        // the far cards went dark against them as combing.
+        vec3 labView = normalize(vFogWorld - cameraPosition);
+        float labBack = pow(max(dot(labView, LAB_SUN_DIR), 0.0), 4.0);
+        totalEmissiveRadiance += diffuseColor.rgb * LAB_SUN_COLOR * labBack * 0.75 * vLabCover;
+      }
+      #endif`,
+      )
+      .replace(
         "#include <color_fragment>",
         /* glsl */ `#include <color_fragment>
       #ifdef USE_FOG
