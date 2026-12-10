@@ -33,6 +33,7 @@ import {
   type WebGLRenderTarget,
 } from "three";
 import {
+  CONTACT_OCCLUDER,
   createSkyMaterial,
   FOG_COLOR,
   FOG_DENSITY,
@@ -108,9 +109,9 @@ export function detectTier(): Tier {
 }
 
 const SETTINGS = {
-  high: { dpr: 2, msaa: true, shadowMap: 2048, shadowRadius: 3.2, finish: true },
-  mid: { dpr: 1.5, msaa: true, shadowMap: 1024, shadowRadius: 1.6, finish: false },
-  low: { dpr: 1.0, msaa: false, shadowMap: 0, shadowRadius: 0, finish: false },
+  high: { dpr: 2, msaa: true, shadowMap: 2048, shadowRadius: 3.2, shadowTaps: 9, finish: true },
+  mid: { dpr: 1.5, msaa: true, shadowMap: 1024, shadowRadius: 1.6, shadowTaps: 5, finish: false },
+  low: { dpr: 1.0, msaa: false, shadowMap: 0, shadowRadius: 0, shadowTaps: 5, finish: false },
 } as const;
 
 function createFinish(): {
@@ -166,7 +167,7 @@ export async function createStage(opts: StageOptions): Promise<LabStage> {
   const fixedTier = opts.tier ?? tierFromUrl();
   const tier: Tier = fixedTier ?? detectTier();
   const settings = SETTINGS[tier];
-  const unpatch = patchFogChunks();
+  const unpatch = patchFogChunks(settings.shadowTaps);
 
   const renderer = new WebGLRenderer({
     canvas,
@@ -340,8 +341,23 @@ export async function createStage(opts: StageOptions): Promise<LabStage> {
   const finish = settings.finish ? createFinish() : null;
   // Counted per frame, across both passes (the stats overlay and budgets read it).
   renderer.info.autoReset = false;
+  // The contact shade's occluder (atmosphere.ts): its position rides in the fog colour.
+  // Looked up once the scene is built (present), never per frame.
+  let occluder: Object3D | null | undefined;
+  const occluderAt = new Vector3();
+  const placeOccluder = () => {
+    const fog = scene.fog;
+    if (!(fog instanceof FogExp2)) return;
+    if (occluder === undefined && presenting) {
+      occluder = scene.getObjectByName(CONTACT_OCCLUDER) ?? null;
+    }
+    if (occluder?.parent && occluder.visible) occluder.getWorldPosition(occluderAt);
+    else occluderAt.set(0, -1e5, 0);
+    fog.color.setRGB(occluderAt.x, occluderAt.y, occluderAt.z);
+  };
   const render = () => {
     renderer.info.reset();
+    placeOccluder();
     renderer.render(scene, camera);
     if (finish) {
       finish.time.value = clock;

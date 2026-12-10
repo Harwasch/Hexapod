@@ -4,15 +4,18 @@ import {
   CanvasTexture,
   Color,
   CylinderGeometry,
+  DoubleSide,
   ExtrudeGeometry,
   Group,
   IcosahedronGeometry,
+  InstancedMesh,
   type Material,
   Matrix4,
   Mesh,
+  MeshBasicMaterial,
   MeshPhysicalMaterial,
   MeshStandardMaterial,
-  type Object3D,
+  Object3D,
   PlaneGeometry,
   Quaternion,
   Shape,
@@ -25,7 +28,9 @@ import {
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 
+import { CONTACT_OCCLUDER } from "./atmosphere";
 import type { Carried, Rover, Tier } from "./contracts";
+import { contactDisc } from "./kit";
 import type { Slicer } from "./ground";
 import { clamp, ease, lerp, smooth } from "./noise";
 import {
@@ -479,6 +484,7 @@ const q4 = new Quaternion();
 const e4 = new Euler();
 const s4 = new Vector3();
 const p4 = new Vector3();
+const Y_UP = new Vector3(0, 1, 0);
 
 /** Collects static pieces per material and merges them into one mesh each. */
 class Parts {
@@ -921,6 +927,34 @@ function* roverSteps(tier: Tier): Generator<void, Rover, undefined> {
     return { hip: new Vector3(x, y, z), coxa, femur, tibia, foot };
   });
 
+  // Contact shade: the stage darkens what lies under the body's centre (atmosphere.ts), and a
+  // small soft disc on the ground under each planted foot. The discs are placed in world space
+  // (their matrix undoes the rover's own), drape on the slope, and shrink as a foot lifts.
+  const occluder = new Object3D();
+  occluder.name = CONTACT_OCCLUDER;
+  body.add(occluder);
+  const footShade = new InstancedMesh(
+    contactDisc(2, 12, 0.5),
+    new MeshBasicMaterial({
+      name: "lab-foot-contact",
+      color: 0x000000,
+      vertexColors: true,
+      transparent: true,
+      depthWrite: false,
+      side: DoubleSide,
+      forceSinglePass: true,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -4,
+    }),
+    6,
+  );
+  footShade.name = "foot-contact";
+  footShade.matrixAutoUpdate = false;
+  footShade.frustumCulled = false;
+  footShade.renderOrder = 1;
+  object.add(footShade);
+
   yield;
 
   // --- Arm (FA-2, simplified) ----------------------------------------------------------------
@@ -1281,6 +1315,22 @@ function* roverSteps(tier: Tier): Generator<void, Rover, undefined> {
       leg.tibia.rotation.z = -tmp.leg.bend;
       leg.foot.rotation.z = tmp.leg.bend - tmp.leg.shoulder;
     }
+
+    // Foot contact discs, in world space.
+    footShade.matrix.copy(object.matrix).invert();
+    for (let i = 0; i < 6; i++) {
+      const f = gait.feet[i];
+      if (!f) continue;
+      const floor = heightAt(f.pos.x, f.pos.z);
+      const k = 1 - smooth(0.0, 0.07, f.pos.y - FOOT_R - floor);
+      const n = slopeAt(f.pos.x, f.pos.z);
+      tmp.w.set(-n.x, 1, -n.y).normalize();
+      tmp.q.setFromUnitVectors(Y_UP, tmp.w);
+      tmp.v.set(f.pos.x, floor + 0.012, f.pos.z);
+      const r = 0.075 * k;
+      footShade.setMatrixAt(i, tmp.m.compose(tmp.v, tmp.q, s4.set(r, 1, r)));
+    }
+    footShade.instanceMatrix.needsUpdate = true;
 
     // Head: glance toward the plant being pulled.
     if (tgt && phase < P.bin) {
