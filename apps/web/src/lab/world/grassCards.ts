@@ -182,14 +182,14 @@ float labW = uLabCard.y * uLabCard.w * inversesqrt(max(labFull, 1e-6)) * (0.8 + 
 float labTall = uLabCard.z * (0.6 + 0.8 * fract(labR.x * 7.31 + labR.y * 3.17)) * labGrow
   * mix(0.55, 1.0, smoothstep(5.0, 30.0, labDist)) * mix(1.0, 1.15, smoothstep(40.0, 120.0, labDist));
 // On a slope facing the camera the view meets the ground steeper than its elevation says,
-// and the ground showed between the rows as combing (80 to 200 m out): there, stand the far
+// and the ground showed between the rows as combing (20 to 200 m out): there, stand the far
 // cards taller, by how much steeper the slope makes the view.
 {
   vec2 labE = vec2(labS, 0.0);
   vec3 labN = normalize(vec3(labY0 - labHeightAt(labXZ + labE.xy), labS, labY0 - labHeightAt(labXZ + labE.yx)));
   vec3 labToEye = (cameraPosition - vec3(labXZ.x, labY0, labXZ.y)) / max(labDist, 0.001);
   float labFacing = clamp((dot(labToEye, labN) - max(labElev, 0.0)) / 0.12, 0.0, 1.0);
-  labTall *= 1.0 + 0.9 * labFacing * smoothstep(50.0, 100.0, labDist);
+  labTall *= 1.0 + 1.1 * labFacing * smoothstep(14.0, 40.0, labDist);
 }
 vec2 labP = labXZ + labRight * aCard.x * labW;
 // A clump, not a strip: tallest in the middle, low at the ends.
