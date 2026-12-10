@@ -191,8 +191,8 @@ def spend_to_date(
 ) -> float:
     """Billed spend, plus the forecast for launches billing may not have caught up with.
 
-    Billing reports whole hours only, so a run that ended after `covered_until` (the end of the
-    last complete hour) counts at the larger of its billed cost and its launch forecast.
+    Billing lags a run by minutes, so a run still going or ended after `covered_until` counts at
+    the larger of its billed cost and its launch forecast.
     """
     total = sum(billed.values())
     for run in ledger:

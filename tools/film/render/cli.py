@@ -71,8 +71,20 @@ def hourly(gpu: str) -> float:
 
 
 def billed() -> dict[str, float]:
+    # An end date in the future makes the report include the current, partial hour.
+    end = (now() + timedelta(days=1)).date().isoformat()
     rows = json.loads(
-        modal_cli("billing", "report", "--start", SPEND_SINCE, "-r", "h", "--json")
+        modal_cli(
+            "billing",
+            "report",
+            "--start",
+            SPEND_SINCE,
+            "--end",
+            end,
+            "-r",
+            "h",
+            "--json",
+        )
     )
     return plan.billed_by_app(rows)
 
@@ -91,8 +103,8 @@ def write_ledger(runs: list[dict[str, Any]]) -> None:
 
 
 def spent() -> float:
-    # Billing reports whole hours and can lag; treat the last two hours as not yet covered.
-    covered = now().replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
+    # Billing can lag a run by minutes; trust it for runs that ended over 15 minutes ago.
+    covered = now() - timedelta(minutes=15)
     return plan.spend_to_date(billed(), read_ledger(), covered)
 
 
@@ -317,16 +329,15 @@ def cmd_bench(args: argparse.Namespace) -> None:
 def cmd_forecast(args: argparse.Namespace) -> None:
     chs = chapters(args.timeline)
     rate = hourly(args.gpu)
-    total = 0.0
-    print(
-        f"{args.gpu} at ${rate:.3f}/h (Modal's published GPU + {4} CPU + 16 GiB rates)"
-    )
+    total, missing = 0.0, []
+    print(f"{args.gpu} at ${rate:.3f}/h (Modal's published GPU + CPU + memory rates)")
     for crop in ("wide", "tall"):
         s = measured(args.gpu, crop)
         jobs = plan.plan_frames(chs, crops=(crop,))
         if s is None:
+            missing.append(crop)
             print(
-                f"  {crop}: {len(jobs)} frames, not benchmarked on {args.gpu} yet (run bench)"
+                f"  {crop}: {len(jobs)} frames, not benchmarked on {args.gpu} (run bench)"
             )
             continue
         usd = plan.forecast_usd(len(jobs), s, rate)
@@ -335,8 +346,14 @@ def cmd_forecast(args: argparse.Namespace) -> None:
         print(
             f"  {crop}: {len(jobs)} frames x {s:.1f} s x ${rate:.3f}/h = ${usd:.2f} ({hours:.1f} GPU-h)"
         )
+    if missing:
+        print(
+            f"no full-film forecast: {', '.join(missing)} not benchmarked on {args.gpu}"
+        )
+        return
     print(
-        f"full film forecast: ${total:.2f} (cap for the film: ${plan.FILM_CAP_USD:.0f}, needs Harrison's approval)"
+        f"full film forecast: ${total:.2f}; the film's cap is ${plan.FILM_CAP_USD:.0f} "
+        "and the run needs Harrison's approval"
     )
 
 
@@ -413,7 +430,7 @@ def cmd_spend(args: argparse.Namespace) -> None:
             f"  {app_id}  ${usd:.4f}  {r.get('cmd', '')} {r.get('gpu', '')} {r.get('started', '')}"
         )
     print(
-        f"billed (modal billing report since {SPEND_SINCE}, whole hours only): ${sum(by_app.values()):.4f}"
+        f"billed (modal billing report since {SPEND_SINCE}, UTC): ${sum(by_app.values()):.4f}"
     )
     print(
         f"spend to date for the gate (billed + unbilled launch forecasts): ${spent():.4f}"

@@ -31,7 +31,7 @@ uv run tools/film/render/cli.py spend                      # from `modal billing
   the GPU + 4 CPU + 16 GiB) plus spend to date must stay under `--cap` (default $5). Unmeasured work (smoke,
   bench) is priced at its timeout, the most it can cost. Spend to date is `modal billing report` for apps named
   `hex-film-render*` since 2026-12-10, plus the launch forecast of any run billing has not caught up with
-  (it reports whole hours only). `--allow-over` is for the coordinator after Harrison approves.
+  (it lags by minutes; trusted 15 minutes after a run ends). `--allow-over` is for the coordinator after Harrison approves.
 - **Resume.** A frame is done when its 8-bit PNG exists on the volume (the 16-bit master is written first).
   `frames` skips done frames before forecasting; `render()` checks again. A changed .blend does not invalidate
   old frames: delete them on the volume (`modal volume rm hex-film-render frames/<crop>/<chapter>`) first.
