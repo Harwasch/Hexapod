@@ -114,6 +114,8 @@ vec3 labSkyColor(vec3 d, float y0, float density) {
   // The low sky on the sun's side is warm and pale (blue mixed into the gold haze read lavender).
   sky = mix(sky, LAB_BRIGHT, pow(s, 4.0) * low * low * 0.6);
   sky = mix(sky, LAB_BRIGHT, pow(s, 28.0) * 0.5 * (0.35 + 0.65 * low));
+  // At this hour the wide halo is gold, not white: the low sun lights the dust it shines through.
+  sky = mix(sky, LAB_GLOW * 0.85, pow(s, 12.0) * 0.4 * low);
   sky = mix(sky, LAB_GLOW, clamp(pow(s, 90.0) * (0.35 + 0.45 * low) + pow(s, 320.0) * 0.45, 0.0, 1.0));
   sky += LAB_SUN_HAZE * pow(s, 200.0) * 0.6;
   // The low warm band, then the air's own blue haze down to the horizon (the same light the
