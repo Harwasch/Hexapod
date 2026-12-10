@@ -198,7 +198,12 @@ class Tree:
         masses = self._masses()
         attr = self._attractors(masses)
         alive = np.ones(len(attr), dtype=bool)
-        step = self.STEP / max(self.detail, 0.35) ** 0.5
+        # Growth step: 0.32 m on a tree, finer on a shrub.
+        step = (
+            self.STEP
+            * min(1.0, max(0.3, sp.height / 9.0))
+            / max(self.detail, 0.35) ** 0.5
+        )
         influence = 0.7 * sp.radius
         kill = 1.4 * step
 
@@ -376,7 +381,7 @@ def _leaf_mesh(clusters, sp: Species, rng, lobed: bool, grow: float = 1.0):
     counts = rng.integers(sp.cluster_leaves[0], sp.cluster_leaves[1] + 1, len(clusters))
     ci = np.repeat(np.arange(len(clusters)), counts)
     n = len(ci)
-    spread = 0.24 if lobed else 0.34
+    spread = (0.24 if lobed else 0.34) * min(1.0, max(0.3, sp.radius / 5.0))
     c = pos[ci] + rng.normal(0, spread, (n, 3)) * np.array([1, 1, 0.7])
     nrm = out[ci] * 0.6 + UP * 0.5 + rng.normal(0, 0.6, (n, 3))
     nrm /= np.linalg.norm(nrm, axis=1, keepdims=True)
@@ -423,6 +428,14 @@ def _mesh(name, V, polys, uv, mat_index, attrs):
     return me
 
 
+_BARK: dict = {}
+
+
+def bark_material_cached() -> bpy.types.Material:
+    """The bark material made by bark_material() (built once per scene)."""
+    return _BARK["mat"]
+
+
 def bark_material(assets: Path) -> bpy.types.Material:
     mat, t = new_material("oak_bark")
     root = assets / "bark_willow_02"
@@ -460,6 +473,7 @@ def bark_material(assets: Path) -> bpy.types.Material:
         },
     )
     t.link(bsdf.outputs[0], out.inputs["Surface"])
+    _BARK["mat"] = mat
     return mat
 
 
@@ -497,15 +511,11 @@ def leaf_material(name: str, color) -> bpy.types.Material:
     return mat
 
 
-def make_variant(
-    name: str, species: str, seed: int, detail: float, mats: dict
+def variant_mesh(
+    name: str, tree: Tree, sp: Species, seed: int, detail: float, bark, leaf
 ) -> bpy.types.Mesh:
-    sp = SPECIES[species]
-    tree = Tree(sp, seed, detail).build()
-    V, F, UV = _tube_mesh(
-        tree.branches,
-        sides_by_depth=(12, 9, 6, 4, 3) if detail >= 0.6 else (8, 6, 4, 3, 3),
-    )
+    """One realised mesh: the wood (material 0) and the leaves (material 1)."""
+    V, F, UV = _tube_mesh(tree.branches)
     LV, LF, LR = _leaf_mesh(
         tree.clusters,
         sp,
@@ -520,12 +530,20 @@ def make_variant(
     mat_index = np.concatenate([np.zeros(len(F)), np.ones(len(LF))])
     tint = np.concatenate([np.zeros(nv), LR])
     me = _mesh(name, allV, polys, uv, mat_index, {"tint": tint})
-    me.materials.append(mats["bark"])
-    me.materials.append(mats[species])
+    me.materials.append(bark)
+    me.materials.append(leaf)
     print(
         f"[oaks] {name}: {len(tree.branches)} branches, {len(tree.clusters)} leaf clusters, {len(me.polygons)} faces"
     )
     return me
+
+
+def make_variant(
+    name: str, species: str, seed: int, detail: float, mats: dict
+) -> bpy.types.Mesh:
+    sp = SPECIES[species]
+    tree = Tree(sp, seed, detail).build()
+    return variant_mesh(name, tree, sp, seed, detail, mats["bark"], mats[species])
 
 
 VARIANTS = {

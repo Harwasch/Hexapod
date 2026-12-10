@@ -182,7 +182,8 @@ def material(assets: Path) -> bpy.types.Material:
         palette.BLADE_STRAW,
     )
     patch = t.n("ShaderNodeTexNoise", {"Vector": xy, "Scale": 0.9, "Detail": 4.0})
-    near_ground = t.mix(t.map_range(patch.outputs[0], 0.45, 0.62), soil_col, thatch)
+    # Litter covers most of the floor; bare soil shows only in small patches.
+    near_ground = t.mix(t.map_range(patch.outputs[0], 0.36, 0.46), soil_col, thatch)
 
     # Far grass colour (the real-time engine's palette): broad drifts of straw, bronze, sage.
     def nz(scale, off=0.0, detail=4.0):
@@ -197,13 +198,19 @@ def material(assets: Path) -> bpy.types.Material:
     drift = nz(0.007, 21)
     broad = nz(0.0022, -5)
     col = t.mix(
-        t.map_range(t.math("ADD", patch_a, t.math("MULTIPLY", fine, 0.35)), 0.45, 0.68),
+        t.map_range(
+            t.math(
+                "ADD", patch_a, t.math("MULTIPLY", t.math("SUBTRACT", fine, 0.5), 0.35)
+            ),
+            0.4,
+            0.6,
+        ),
         palette.GOLD,
         palette.STRAW,
     )
     col = t.mix(
         t.math(
-            "MULTIPLY", t.map_range(t.math("SUBTRACT", 1.0, patch_a), 0.5, 0.72), 0.7
+            "MULTIPLY", t.map_range(t.math("SUBTRACT", 1.0, patch_a), 0.5, 0.62), 0.7
         ),
         col,
         palette.OCHRE,
@@ -214,17 +221,15 @@ def material(assets: Path) -> bpy.types.Material:
         palette.OLIVE,
     )
     col = t.mix(
-        t.math("MULTIPLY", t.map_range(drift, 0.5, 0.68), 0.5), col, palette.PALE
+        t.math("MULTIPLY", t.map_range(drift, 0.5, 0.6), 0.45), col, palette.PALE
     )
     col = t.mix(
-        t.math(
-            "MULTIPLY", t.map_range(t.math("SUBTRACT", 1.0, drift), 0.52, 0.7), 0.42
-        ),
+        t.math("MULTIPLY", t.map_range(t.math("SUBTRACT", 1.0, drift), 0.5, 0.6), 0.5),
         col,
         palette.BRONZE,
     )
     col = t.mix(
-        t.math("MULTIPLY", t.map_range(broad, 0.55, 0.72), 0.4), col, palette.SAGE
+        t.math("MULTIPLY", t.map_range(broad, 0.52, 0.62), 0.4), col, palette.SAGE
     )
     # Dry grass seen from afar reads darker and richer than its blades: the canopy shades itself.
     far_grass = t.mix(1.0, col, (0.62, 0.55, 0.46, 1.0), blend="MULTIPLY")
@@ -259,9 +264,15 @@ def material(assets: Path) -> bpy.types.Material:
     color = t.mix(farness, near_ground, far_grass)
     t.link(color, bsdf.inputs["Base Color"])
 
-    rough_mix = t.mix(farness, r1.outputs[0], 0.95, data_type="FLOAT")
+    # Dry soil and straw are matte: the scanned roughness alone read as wet mud into the sun.
+    rough_mix = t.mix(
+        farness,
+        t.map_range(r1.outputs[0], 0.0, 1.0, 0.82, 1.0),
+        0.95,
+        data_type="FLOAT",
+    )
     t.link(rough_mix, bsdf.inputs["Roughness"])
-    bsdf.inputs["Specular IOR Level"].default_value = 0.3
+    bsdf.inputs["Specular IOR Level"].default_value = 0.18
     # Far grass is a velvet of thin stems: sheen gives the bright rim toward a low sun.
     t.link(t.map_range(dist, 20.0, 150.0, 0.0, 0.7), bsdf.inputs["Sheen Weight"])
     bsdf.inputs["Sheen Roughness"].default_value = 0.45

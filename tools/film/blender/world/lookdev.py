@@ -23,6 +23,7 @@ SHOTS = {
     "chase": 170,  # 3 m behind the robot, low, looking toward the sun, mid-pull
     "overview": 390,  # pulling back over the swath, about 40 m up
     "aerial": 504,  # the overview's last frame: 150 m up over the whole swath
+    "horizon": 360,  # the pull-back, camera level: the far ridges and the haze
 }
 
 

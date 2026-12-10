@@ -429,6 +429,7 @@ def scatter_group(n_tufts: int, cone_cos: float) -> bpy.types.NodeTree:
     group_input(ng, "Wind", "NodeSocketFloat", 1.0, 0.0, 10.0)
     group_input(ng, "Robot", "NodeSocketObject")
     group_input(ng, "Robot Radius", "NodeSocketFloat", 0.0, 0.0, 5.0)
+    group_input(ng, "Clearings", "NodeSocketObject")
     gi = t.n("NodeGroupInput")
     go = t.n("NodeGroupOutput")
 
@@ -584,7 +585,21 @@ def scatter_group(n_tufts: int, cone_cos: float) -> bpy.types.NodeTree:
     )
     # Shorter just beyond the cleared zone, so the lens looks over the grass, not into it.
     lens = t.map_range(dxy, 1.1, 2.4, 0.5, 1.0)
-    sz = t.math("MULTIPLY", t.math("MULTIPLY", s, trample), lens)
+    # Thinner and shorter under each broom clump (it shades the grass out), so the targets read.
+    clr = t.n(
+        "GeometryNodeObjectInfo",
+        {"Object": gi.outputs["Clearings"]},
+        transform_space="RELATIVE",
+    )
+    prox = t.n(
+        "GeometryNodeProximity",
+        {"Target": clr.outputs["Geometry"]},
+        target_element="POINTS",
+    )
+    under = t.map_range(prox.outputs["Distance"], 0.2, 0.85, 0.3, 1.0)
+    sz = t.math(
+        "MULTIPLY", t.math("MULTIPLY", t.math("MULTIPLY", s, trample), lens), under
+    )
     sxy = t.math("MULTIPLY", s, widen)
     scale = t.n("ShaderNodeCombineXYZ", {"X": sxy, "Y": sxy, "Z": sz}).outputs[0]
     inst = t.n(

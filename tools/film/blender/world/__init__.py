@@ -12,7 +12,7 @@ from pathlib import Path
 
 import bpy
 
-from . import broom, grass, lod, oaks, sky, terrain
+from . import broom, grass, lod, oaks, scatter, sky, terrain
 from .data import Timeline, World, load_timeline, load_world
 from .nodes import collection
 
@@ -40,7 +40,11 @@ def build_world(
         parts["terrain"], samples, collection("grass", root), tuft_src
     )
     parts["oaks"] = oaks.build(world, samples, assets, collection("oaks", root), src)
+    parts["scatter"] = scatter.build(
+        world, world.terrain.sample, collection("scatter", root), src
+    )
     parts["broom"] = broom.build(world, collection("broom", root))
+    grass.set_input(parts["grass"], "Clearings", parts["broom"].pop("_clearings"))
     for p in tl.pulls:
         plant = parts["broom"].get(p["plant"])
         if plant is not None and p["lift"] > 0:

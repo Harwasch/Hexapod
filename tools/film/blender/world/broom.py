@@ -24,10 +24,11 @@ def make_broom(name: str, seed: int, height: float = 0.9):
     rng = np.random.default_rng(seed)
     b = Builder()
     tips = []
-    for _ in range(int(rng.integers(14, 24))):
-        base = np.array([*rng.normal(0, 0.035, 2), -0.02])
+    # A dense, vase-shaped mass of green whips: 40 to 64 stems from a woody crown.
+    for _ in range(int(rng.integers(40, 64))):
+        base = np.array([*rng.normal(0, 0.05, 2), -0.02])
         az = rng.uniform(0, 2 * math.pi)
-        lean = math.radians(rng.uniform(4, 28))
+        lean = math.radians(rng.uniform(4, 34))
         h = height * rng.uniform(0.55, 1.0)
         p, d, t = centreline(
             base,
@@ -39,10 +40,10 @@ def make_broom(name: str, seed: int, height: float = 0.9):
             wobble=0.02,
             rng=rng,
         )
-        tube(b, p, d, t, rng.uniform(0.0028, 0.0042), 1, rng.random(), sides=5, tip=0.3)
+        tube(b, p, d, t, rng.uniform(0.003, 0.0048), 1, rng.random(), sides=5, tip=0.35)
         tips.append((p, d))
-        for _ in range(int(rng.integers(1, 5))):
-            k = int(rng.integers(2, 7))
+        for _ in range(int(rng.integers(3, 8))):
+            k = int(rng.integers(2, 8))
             sd = (
                 d[k]
                 + np.array(
@@ -288,7 +289,13 @@ def build(world, col: bpy.types.Collection, variants: int = 6) -> dict:
         mod.node_group = flutter
         ob["plant_id"] = pid
         plants[pid] = ob
-    print(f"[broom] {len(plants)} plants, {variants} variants")
+    # Their positions as a point cloud: the grass thins under each clump (grass.py "Clearings").
+    pts = bpy.data.meshes.new("broom_points")
+    pts.from_pydata([tuple(t["pos"]) for t in world.broom], [], [])
+    clearings = bpy.data.objects.new("broom_points", pts)
+    col.objects.link(clearings)
+    plants["_clearings"] = clearings
+    print(f"[broom] {len(plants) - 1} plants, {variants} variants")
     return plants
 
 
