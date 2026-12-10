@@ -1,0 +1,89 @@
+/*
+ * Hillside overlay. The scene drives two numbers on the stage: --h1 (headline, 1 → 0 as the
+ * camera descends) and --hud (counters and their scrim, 0 → 1 as it reaches the ground).
+ * Only opacity and transform change per frame.
+ */
+@media (max-aspect-ratio: 1/1) {
+  .lab-hillside .lab-stage {
+    height: 600svh;
+  }
+}
+
+.lab-hillside .lab-h1 {
+  z-index: 2;
+  opacity: var(--h1, 1);
+  transform: translate3d(0, calc((1 - var(--h1, 1)) * -28px), 0);
+  will-change: opacity, transform;
+}
+
+/*
+ * Morning haze over the far ridges, behind the headline: the sky's own colour, thinning down
+ * the frame (Apple's fade behind a headline, made into air). Leaves with the headline.
+ */
+.lab-hillside .lab-pin::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 1;
+  height: 58%;
+  background: linear-gradient(
+    to bottom,
+    rgb(184 199 214 / 0.82),
+    rgb(190 200 208 / 0.64) 30%,
+    rgb(200 202 200 / 0.42) 58%,
+    rgb(206 204 196 / 0.14) 80%,
+    rgb(206 204 196 / 0)
+  );
+  opacity: var(--h1, 1);
+  pointer-events: none;
+}
+
+/* A warm floor of shade under the counters, so they read over sunlit grass. */
+.lab-hillside .lab-pin::before {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  z-index: 1;
+  height: min(42%, 340px);
+  background: linear-gradient(
+    to top,
+    rgb(42 34 23 / 0.62),
+    rgb(42 34 23 / 0.34) 38%,
+    rgb(42 34 23 / 0)
+  );
+  opacity: var(--hud, 0);
+  pointer-events: none;
+}
+
+.lab-hillside .lab-stats {
+  z-index: 2;
+  color: var(--straw);
+  opacity: var(--hud, 0);
+  text-shadow: 0 1px 14px rgb(42 34 23 / 0.35);
+}
+.lab-hillside .lab-stats output {
+  min-width: 3ch;
+}
+.lab-hillside .lab-stats span {
+  color: var(--hay);
+}
+.lab-hillside .lab-tools {
+  z-index: 2;
+}
+.lab-hillside .lab-sim {
+  color: var(--straw);
+  text-shadow: 0 1px 10px rgb(42 34 23 / 0.6);
+}
+
+/* Before the scene runs, the poster is the opening frame: no counters yet. */
+.lab-hillside .lab-stage:not([data-gl]) .lab-stats {
+  opacity: 0;
+}
+
+/* Reduced motion and no WebGL: the poster with the finished numbers, as one still. */
+.lab-hillside [data-gl="still"] .lab-pin::before,
+.lab-hillside [data-gl="none"] .lab-pin::before,
+.lab-hillside [data-gl="still"] .lab-stats,
+.lab-hillside [data-gl="none"] .lab-stats {
+  opacity: 1;
+}

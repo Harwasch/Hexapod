@@ -1,0 +1,100 @@
+import { describe, expect, it } from "vitest";
+import { makePlan, pulledBy, roverAt, type RoverState } from "../world/plan";
+import { heightAt } from "../world/terrain";
+import {
+  BEATS,
+  chaseUntil,
+  fitFov,
+  headlineAt,
+  hudAt,
+  makeShot,
+  Rig,
+  surveyAt,
+  timeAt,
+} from "./rig";
+
+const plan = makePlan();
+const tl = { chaseT: chaseUntil(plan), duration: plan.duration };
+
+describe("hillside timeline", () => {
+  it("holds the pass at rest until the chase, and ends it at the map", () => {
+    expect(timeAt(0, tl)).toBe(0);
+    expect(timeAt(BEATS.descend, tl)).toBe(0);
+    expect(timeAt(BEATS.chase, tl)).toBeCloseTo(tl.chaseT, 6);
+    expect(timeAt(BEATS.pull, tl)).toBe(tl.duration);
+    expect(timeAt(1, tl)).toBe(tl.duration);
+    expect(pulledBy(plan, timeAt(1, tl))).toBe(412);
+  });
+
+  it("chases the rover past the third cluster of row 0, in about a minute and a half", () => {
+    expect(tl.chaseT).toBeGreaterThan(40);
+    expect(tl.chaseT).toBeLessThan(120);
+    const state = roverAt(plan, tl.chaseT, {} as RoverState);
+    expect(state.row).toBe(0);
+    expect(pulledBy(plan, tl.chaseT)).toBeGreaterThan(10);
+  });
+
+  it("is monotonic, with no jump in speed where the chase hands over to the pull-back", () => {
+    let last = -1;
+    for (let q = 0; q <= 1; q += 0.0005) {
+      const t = timeAt(q, tl);
+      expect(t).toBeGreaterThanOrEqual(last);
+      last = t;
+    }
+    const h = 1e-5;
+    const before = (timeAt(BEATS.chase, tl) - timeAt(BEATS.chase - h, tl)) / h;
+    const after = (timeAt(BEATS.chase + h, tl) - timeAt(BEATS.chase, tl)) / h;
+    expect(after / before).toBeGreaterThan(0.95);
+    expect(after / before).toBeLessThan(1.05);
+  });
+
+  it("shows only the headline over the aerial and only the counters once on the ground", () => {
+    expect(headlineAt(0)).toBe(1);
+    expect(hudAt(0)).toBe(0);
+    expect(headlineAt(BEATS.descend)).toBe(0);
+    expect(hudAt(BEATS.descend + 0.02)).toBe(1);
+    expect(surveyAt(BEATS.chase)).toBe(0);
+    expect(surveyAt(1)).toBeCloseTo(1, 6);
+  });
+});
+
+describe("hillside camera", () => {
+  it("opens the lens for a phone without changing a landscape frame", () => {
+    expect(fitFov(30, 1.6, 0.8)).toBe(30);
+    expect(fitFov(30, 2.2, 0.8)).toBe(30);
+    const phone = fitFov(30, 390 / 844, 0.8);
+    expect(phone).toBeGreaterThan(45);
+    expect(phone).toBeLessThan(80);
+  });
+
+  it("stays above the grass and finite at every progress, on a phone and a desktop", () => {
+    const end = roverAt(plan, tl.chaseT, {} as RoverState);
+    const rig = new Rig(heightAt, end);
+    const shot = makeShot();
+    const state = {} as RoverState;
+    for (const aspect of [390 / 844, 1440 / 900]) {
+      for (let q = 0; q <= 1; q += 0.01) {
+        roverAt(plan, timeAt(q, tl), state);
+        rig.shot(q, state, aspect, shot);
+        expect(Number.isFinite(shot.pos.x + shot.pos.y + shot.pos.z + shot.fov)).toBe(true);
+        expect(shot.pos.y).toBeGreaterThanOrEqual(heightAt(shot.pos.x, shot.pos.z) + 0.44);
+        expect(shot.fov).toBeGreaterThan(15);
+        expect(shot.fov).toBeLessThan(80);
+      }
+    }
+  });
+
+  it("frames the rover in the chase: within a few metres, looking at it", () => {
+    const end = roverAt(plan, tl.chaseT, {} as RoverState);
+    const rig = new Rig(heightAt, end);
+    const shot = makeShot();
+    const state = {} as RoverState;
+    const q = (BEATS.descend + BEATS.chase) / 2;
+    roverAt(plan, timeAt(q, tl), state);
+    rig.shot(q, state, 1.6, shot);
+    const d = Math.hypot(shot.pos.x - state.x, shot.pos.z - state.z);
+    expect(d).toBeGreaterThan(3);
+    expect(d).toBeLessThan(8);
+    expect(Math.hypot(shot.look.x - state.x, shot.look.z - state.z)).toBeLessThan(1);
+  });
+});
