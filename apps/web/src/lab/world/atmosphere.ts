@@ -17,15 +17,15 @@ export const SUN_DIR = new Vector3(-0.92, 0.285, -0.27).normalize();
 /** Direct sun colour (multiplied by the light's intensity): low, so deeper gold. */
 export const SUN_COLOR = new Color(1.0, 0.68, 0.4);
 export const SUN_INTENSITY = 5.0;
-/** Haze away from the sun, and the warm glow added toward it. */
-const HAZE = new Color(0.5, 0.55, 0.6);
+/** Haze away from the sun (warm grey: low light through dry-season dust), and the glow toward it. */
+const HAZE = new Color(0.55, 0.54, 0.53);
 const SUN_HAZE = new Color(1.0, 0.56, 0.18);
 const ZENITH = new Color(0.04, 0.15, 0.5);
 const HORIZON = new Color(0.31, 0.48, 0.74);
 /** The warm glow low around a morning sun: gold, not white, so the sky there doesn't go grey. */
 const GLOW = new Color(1.15, 0.82, 0.46);
-/** The wide brightening around it, nearly white, so blue turns pale before it turns gold. */
-const BRIGHT = new Color(0.86, 0.8, 0.66);
+/** The wide brightening around it, pale gold at this hour, so blue turns pale before gold. */
+const BRIGHT = new Color(0.93, 0.8, 0.6);
 /** Sunlit golden grass seen from above: the bounce in the environment map's lower half. */
 const GROUND = new Color(0.36, 0.25, 0.1);
 
