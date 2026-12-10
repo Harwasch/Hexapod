@@ -1,6 +1,8 @@
 import { expect, test } from "@playwright/test";
 
-interface Lab { __lab?: { state: string; error?: string } }
+interface Lab {
+  __lab?: { state: string; error?: string };
+}
 
 /** The two 3D lab prototypes: poster first, WebGL after load, a still poster for reduced motion. */
 for (const page of ["hillside", "robot-eye"] as const) {

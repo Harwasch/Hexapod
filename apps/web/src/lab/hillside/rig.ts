@@ -144,8 +144,8 @@ export class Rig {
   /** Beat 5: higher and steeper, so the swath reads as a map. */
   private closing(aspect: number, out: Pose): Pose {
     const p = portraitness(aspect);
-    out.look.set(lerp(4, 0, p), lerp(14, 16, p), lerp(-2, -4, p));
-    out.pos.set(lerp(-62, -25, p), lerp(176, 160, p), lerp(214, 153, p));
+    out.look.set(lerp(7, 0, p), lerp(12, 16, p), lerp(0, -4, p));
+    out.pos.set(lerp(-46, -25, p), lerp(150, 160, p), lerp(168, 153, p));
     out.fov = fitFov(lerp(34, 26.5, p), aspect, 0.86);
     return out;
   }
@@ -159,8 +159,8 @@ export class Rig {
     // Front three-quarter, to the side, to rear three-quarter: azimuth from the nose toward
     // the downhill side, where the camera has grass in front of it and the hill behind.
     const az = lerp(0.6, 2.2, k);
-    const dist = lerp(5.2, 6.2, k) * lerp(1, 1.3, p);
-    const h = lerp(1.2, 1.5, k) + 0.3 * p;
+    const dist = lerp(4.7, 5.6, k) * lerp(1, 1.18, p);
+    const h = lerp(1.45, 1.7, k) + 0.1 * p;
     const rx = s.x;
     const rz = s.z;
     const cx = rx + (fwd.x * Math.cos(az) + right.x * Math.sin(az)) * dist;
@@ -169,7 +169,7 @@ export class Rig {
     const lead = lerp(0.45, -0.1, k) * (1 - p);
     const lx = rx + fwd.x * lead;
     const lz = rz + fwd.z * lead;
-    out.look.set(lx, this.ground(lx, lz) + lerp(0.5, 0.6, k) + 0.1 * p, lz);
+    out.look.set(lx, this.ground(lx, lz) + lerp(0.85, 0.95, k) + 0.25 * p, lz);
     out.fov = fitFov(lerp(32, 29, k), aspect, 0.55);
     return out;
   }
@@ -239,8 +239,12 @@ export class Rig {
   ) {
     // A quadratic curve across the ground when there is a control point.
     const m = 1 - u;
-    const x = ctrl ? m * m * a.pos.x + 2 * m * u * ctrl.x + u * u * b.pos.x : lerp(a.pos.x, b.pos.x, u);
-    const z = ctrl ? m * m * a.pos.z + 2 * m * u * ctrl.z + u * u * b.pos.z : lerp(a.pos.z, b.pos.z, u);
+    const x = ctrl
+      ? m * m * a.pos.x + 2 * m * u * ctrl.x + u * u * b.pos.x
+      : lerp(a.pos.x, b.pos.x, u);
+    const z = ctrl
+      ? m * m * a.pos.z + 2 * m * u * ctrl.z + u * u * b.pos.z
+      : lerp(a.pos.z, b.pos.z, u);
     const ga = this.ground(a.pos.x, a.pos.z);
     const gb = this.ground(b.pos.x, b.pos.z);
     const ha = Math.max(a.pos.y - ga, 0.3);

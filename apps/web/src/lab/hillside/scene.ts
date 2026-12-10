@@ -3,7 +3,7 @@
  * critically damped spring; the camera, the sim time, the rover, the broom, the pins, the map
  * and the counters are all functions of that one number (rig.ts).
  */
-import { FogExp2, Vector3, type Object3D } from "three";
+import { FogExp2, Points, ShaderMaterial, Vector3 } from "three";
 import type { LabScene, Mount } from "../boot";
 import { buildPins } from "../world/pins";
 import { makePlan, pulledBy, ROW_SPACING, roverAt, type RoverState } from "../world/plan";
@@ -30,28 +30,29 @@ export const mount: Mount = async ({ root, canvas, tier, poster }) => {
   scene.add(rover.object, pins.object);
   // The world compiles every program in the scene, so add ours first.
   const world = await buildWorld(stage, plan);
-  const survey = buildSurvey(world.groundHeight);
+  const ground = (x: number, z: number) => world.groundHeight(x, z);
+  const survey = buildSurvey(ground);
   scene.add(survey.mesh);
   // From the air the pins are the map: their glow grows with the camera's distance (pins.ts
-  // keeps a few-pixel floor; this makes 412 of them read as a field, not dust).
-  const glow = pins.object.getObjectByName("pin-glow") as
-    | (Object3D & { material?: { uniforms?: Record<string, { value: number }> } })
-    | undefined;
-  const glowSize = glow?.material?.uniforms?.uSize;
+  // keeps a few-pixel floor; this makes 412 of them read as a field, not dust). Up close it is
+  // smaller, a pin head and not a flare beside the rover.
+  const glow = pins.object.getObjectByName("pin-glow");
+  const glowSize =
+    glow instanceof Points && glow.material instanceof ShaderMaterial
+      ? (glow.material.uniforms.uSize as { value: number } | undefined)
+      : undefined;
   const glowBase = glowSize?.value ?? 0.45;
 
   const timeline = { chaseT: chaseUntil(plan), duration: plan.duration };
   const state = {} as RoverState;
   roverAt(plan, timeline.chaseT, state);
-  const rig = new Rig(world.groundHeight, state);
+  const rig = new Rig(ground, state);
   const maxCovered = roverAt(plan, plan.duration, {} as RoverState).covered;
 
   // Broom: rooted (0), in the gripper (1), gone (2). Only changes touch the instances.
   const n = plan.targets.length;
   const broomState = new Int8Array(n);
-  const roots = plan.targets.map(
-    (t) => new Vector3(t.x, world.groundHeight(t.x, t.z) - 0.04, t.z),
-  );
+  const roots = plan.targets.map((t) => new Vector3(t.x, world.groundHeight(t.x, t.z) - 0.04, t.z));
   const origin = new Vector3();
   let carriedLast = -1;
   const syncBroom = (t: number, carried: ReturnType<typeof rover.update>) => {
@@ -84,7 +85,7 @@ export const mount: Mount = async ({ root, canvas, tier, poster }) => {
   const hud = (q: number, t: number) => {
     const pulled = pulledBy(plan, t);
     if (pulled !== shownPulled && pulledOut) pulledOut.value = String((shownPulled = pulled));
-    const acres = (clamp(state.covered / maxCovered) * SWATH_ACRES) as number;
+    const acres = clamp(state.covered / maxCovered) * SWATH_ACRES;
     const text = acres < 0.095 ? acres.toFixed(2) : acres.toFixed(1);
     if (text !== shownAcres && acresOut) acresOut.value = shownAcres = text;
     const a = Math.round(headlineAt(q) * 100) / 100;
@@ -117,7 +118,8 @@ export const mount: Mount = async ({ root, canvas, tier, poster }) => {
   };
   window.addEventListener("scroll", onScroll, { passive: true });
   window.addEventListener("resize", onResize);
-  const resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(onResize);
+  const resizeObserver =
+    typeof ResizeObserver === "undefined" ? null : new ResizeObserver(onResize);
   resizeObserver?.observe(root);
 
   const shot = makeShot();
@@ -154,7 +156,7 @@ export const mount: Mount = async ({ root, canvas, tier, poster }) => {
 
     world.update(CLOCK0 + clock);
     pins.update(t, CLOCK0 + clock);
-    if (glowSize) glowSize.value = glowBase * (1 + 2.4 * smooth(12, 110, shot.radius));
+    if (glowSize) glowSize.value = glowBase * (0.6 + 2.8 * smooth(12, 110, shot.radius));
     survey.set(surveyAt(q), state.z + ROW_SPACING / 2);
 
     // The shadow map follows the subject, re-aimed only when it has drifted.
