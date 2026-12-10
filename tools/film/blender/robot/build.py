@@ -112,7 +112,7 @@ def _heap(r: model.Rig, coll) -> list:
         c.data.materials.append(bloom if i % 3 == 2 else leaf)
         c.parent = r.body
         c.location = (spec.BIN_X + math.cos(a) * rr, math.sin(a) * rr * 1.2,
-                      spec.DECK + 0.016 + (i // 4) * 0.02)
+                      spec.BIN_FLOOR + 0.02 + (i // 4) * 0.02)
         c.scale = (1.3 + (i % 3) * 0.3, 1 + (i % 2) * 0.4, 0.55)
         c.rotation_euler = (i, i * 0.7, 0)
         out.append(c)

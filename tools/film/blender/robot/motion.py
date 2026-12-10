@@ -28,7 +28,10 @@ P = {"lean": 0.16, "hover": 0.19, "grip": 0.3, "closed": 0.36, "strain": 0.47, "
      "up": 0.6, "bin": 0.78, "release": 0.8, "open": 0.85, "back": 0.86}
 
 # Arm waypoints, (yaw, radius, height) of the grasp point about the yaw pivot (body axes).
-REST = (0.0, 0.5, -0.12)
+# Ready: folded flat, forearm beside the upper arm (elevation and bend both 177 degrees), the
+# gripper hanging just ahead of the nose.
+REST = (0.0, spec.L2 + spec.L1 * math.cos(math.radians(177)),
+        spec.SHOULDER_UP + spec.L1 * math.sin(math.radians(177)) - spec.GRASP)
 BIN_WAY = (math.pi, spec.TURRET_X - spec.BIN_X,
            spec.DECK + spec.BIN_H + 0.12 + spec.GRASP_HEIGHT - spec.YAW_Z)
 
@@ -223,7 +226,8 @@ def lower_into_reach(body: Matrix, ankles, planted) -> tuple[Matrix, float]:
 
 
 def _cyl(p: Vector) -> tuple[float, float, float]:
-    return math.atan2(p.y, p.x), math.hypot(p.x, p.y), p.z
+    """(yaw, radial in the arm plane, height) of a point about the yaw pivot."""
+    return K.plane_yaw(p.x, p.y), K.plane_radial(p.x, p.y), p.z
 
 
 def _arc(a, b, u, rise, down):

@@ -20,7 +20,7 @@ from robot import materials, model, motion, rig, spec, stage
 def rest_arm() -> K.ArmPose:
     """Ready pose: cocked forward and low, gripper hanging ahead of the nose."""
     y, r, h = motion.REST
-    return K.arm_ik((r * math.cos(y), r * math.sin(y), h), (0.0, 0.0, -1.0))
+    return K.arm_ik((r * math.cos(y), r * math.sin(y), h), (0.0, 0.0, -1.0), y)
 
 
 def standing(samples: int, stride: bool = False) -> tuple[bpy.types.Scene, model.Rig]:
@@ -34,7 +34,7 @@ def standing(samples: int, stride: bool = False) -> tuple[bpy.types.Scene, model
         for i in range(6):
             x, y, z = ankles[i]
             ankles[i] = ((x + 0.05, y, z + 0.075) if spec.TRIPOD[i] == 0 else (x - 0.04, y, z))
-        arm = K.arm_ik((0.5, -0.14, -0.17), (0.0, 0.0, -1.0))
+        arm = K.arm_ik((0.46, -0.14, -0.19), (0.0, 0.0, -1.0))
         grip, pitch, pan = 0.0, 0.04, -0.35
     body = rig.body_matrix((0.0, 0, spec.CENTER_HEIGHT - 0.012), 0.0, pitch, 0.0)
     rig.stand_static(r, body, ankles, 0.0, [(0, 0, 1)] * 6, arm, grip, pan=pan, tilt=0.18)

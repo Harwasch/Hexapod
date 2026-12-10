@@ -6,6 +6,7 @@ with hardened normals, so flat faces stay flat and every edge catches a highligh
 
 from __future__ import annotations
 
+import itertools
 import math
 
 import bmesh
@@ -208,3 +209,54 @@ def text_mesh(name, text, size, mat, parent, coll, font_path=None, loc=(0, 0, 0)
     obj.location = loc
     obj.rotation_euler = rot
     return _link(obj, parent, coll)
+
+
+def loft_bm(rings: list[list[tuple[float, float, float]]], fan_ends: bool = True) -> bmesh.types.BMesh:
+    """A skin through closed rings of equal point count, capped at both ends (fans round a
+    centre point, so smooth shading stays clean)."""
+    bm = bmesh.new()
+    vs = [[bm.verts.new(p) for p in ring] for ring in rings]
+    n = len(rings[0])
+    for a, b in itertools.pairwise(vs):
+        for i in range(n):
+            j = (i + 1) % n
+            bm.faces.new((a[i], a[j], b[j], b[i]))
+    for ring, flip in ((vs[0], True), (vs[-1], False)):
+        if fan_ends:
+            c = Vector((0.0, 0.0, 0.0))
+            for v in ring:
+                c += v.co
+            cv = bm.verts.new(c / n)
+            for i in range(n):
+                j = (i + 1) % n
+                tri = (ring[i], ring[j], cv)
+                bm.faces.new(tri[::-1] if flip else tri)
+        else:
+            bm.faces.new(ring[::-1] if flip else ring)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    return bm
+
+
+def crease_section(w: float, h: float, n: int = 24, crease: float = 0.07,
+                   p: float = 2.4) -> list[tuple[float, float]]:
+    """A limb cross-section (y, z): a rounded lozenge with a sharp character line along
+    each side (the side points pushed out by `crease`)."""
+    out = []
+    for k in range(n):
+        t = 2 * math.pi * k / n
+        c, s = math.cos(t), math.sin(t)
+        y = w * math.copysign(abs(c) ** (2 / p), c)
+        z = h * math.copysign(abs(s) ** (2 / p), s)
+        if k % (n // 2) == 0:
+            y *= 1 + crease
+        out.append((y, z))
+    return out
+
+
+def limb(name, sections, mat, parent, coll, n: int = 24, crease: float = 0.07,
+         loc=(0, 0, 0)) -> bpy.types.Object:
+    """A tapered limb cover along +x: sections are (x, half-width, half-height, z offset)."""
+    rings = []
+    for x, w, h, dz in sections:
+        rings.append([(x, y, z + dz) for y, z in crease_section(w, h, n, crease)])
+    return finish(name, loft_bm(rings), mat, parent, coll, loc)

@@ -54,9 +54,9 @@ def set_arm(rig: Rig, a: K.ArmPose, grip: float, roll: float = 0.0) -> None:
     rig.elbow.rotation_euler = (0.0, a.bend, 0.0)
     rig.wrist.rotation_euler = (0.0, -a.pitch, 0.0)
     rig.roll.rotation_euler = (roll, 0.0, 0.0)
-    half = K.lerp(0.034, 0.0075, K.clamp(grip, -0.1, 1.05))
+    half = K.lerp(0.028, 0.0075, K.clamp(grip, -0.1, 1.05))
     for f, side in zip(rig.fingers, (1, -1), strict=True):
-        f.location = (0.1, side * half, 0.0)
+        f.location = (0.08, side * half, 0.0)
 
 
 def _unwrap(prev: float, a: float) -> float:

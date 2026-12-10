@@ -94,27 +94,53 @@ def ground(scene, size: float = 30.0, height=None, res: int = 0,
         for p in obj.data.polygons:
             p.use_smooth = True
     obj.name = "RH_lookdev_ground"
-    mat = bpy.data.materials.new("RH_lookdev_ground")
+    obj.data.materials.append(straw_material())
+    return obj
+
+
+def straw_material() -> bpy.types.Material:
+    """Dry summer ground: fine straw thatch over dusty soil, in soft patches."""
+    mat = bpy.data.materials.get("RH_lookdev_straw")
+    if mat:
+        return mat
+    mat = bpy.data.materials.new("RH_lookdev_straw")
     mat.use_nodes = True
     nt = mat.node_tree
     bsdf = nt.nodes["Principled BSDF"]
-    noise = nt.nodes.new("ShaderNodeTexNoise")
-    noise.inputs["Scale"].default_value = 0.8
-    noise.inputs["Detail"].default_value = 8.0
+    coord = nt.nodes.new("ShaderNodeTexCoord")
+    streak = nt.nodes.new("ShaderNodeMapping")
+    streak.inputs["Scale"].default_value = (30.0, 34.0, 30.0)
+    nt.links.new(coord.outputs["Object"], streak.inputs["Vector"])
+    fib = nt.nodes.new("ShaderNodeTexNoise")
+    fib.inputs["Scale"].default_value = 4.0
+    fib.inputs["Detail"].default_value = 10.0
+    nt.links.new(streak.outputs["Vector"], fib.inputs["Vector"])
+    patch = nt.nodes.new("ShaderNodeTexNoise")
+    patch.inputs["Scale"].default_value = 0.6
+    patch.inputs["Detail"].default_value = 4.0
+    nt.links.new(coord.outputs["Object"], patch.inputs["Vector"])
     ramp = nt.nodes.new("ShaderNodeValToRGB")
-    ramp.color_ramp.elements[0].color = (0.11, 0.09, 0.045, 1)
-    ramp.color_ramp.elements[1].color = (0.3, 0.22, 0.09, 1)
-    nt.links.new(noise.outputs["Fac"], ramp.inputs["Fac"])
+    ramp.color_ramp.elements[0].color = (0.07, 0.05, 0.026, 1)
+    ramp.color_ramp.elements[1].color = (0.36, 0.26, 0.11, 1)
+    ramp.color_ramp.elements[0].position = 0.35
+    ramp.color_ramp.elements[1].position = 0.7
+    mixf = nt.nodes.new("ShaderNodeMath")
+    mixf.operation = "MULTIPLY"
+    nt.links.new(fib.outputs["Fac"], mixf.inputs[0])
+    soil = nt.nodes.new("ShaderNodeMapRange")
+    soil.inputs["To Min"].default_value = 0.75
+    soil.inputs["To Max"].default_value = 1.25
+    nt.links.new(patch.outputs["Fac"], soil.inputs["Value"])
+    nt.links.new(soil.outputs["Result"], mixf.inputs[1])
+    nt.links.new(mixf.outputs["Value"], ramp.inputs["Fac"])
     nt.links.new(ramp.outputs["Color"], bsdf.inputs["Base Color"])
-    bsdf.inputs["Roughness"].default_value = 0.95
-    fine = nt.nodes.new("ShaderNodeTexNoise")
-    fine.inputs["Scale"].default_value = 90.0
+    bsdf.inputs["Roughness"].default_value = 0.9
     bump = nt.nodes.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = 0.15
-    nt.links.new(fine.outputs["Fac"], bump.inputs["Height"])
+    bump.inputs["Strength"].default_value = 0.5
+    bump.inputs["Distance"].default_value = 0.003
+    nt.links.new(fib.outputs["Fac"], bump.inputs["Height"])
     nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
-    obj.data.materials.append(mat)
-    return obj
+    return mat
 
 
 def camera(scene, name: str, loc, target, lens: float = 50.0) -> bpy.types.Object:
