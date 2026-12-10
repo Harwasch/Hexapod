@@ -7,11 +7,16 @@
  */
 import { BackSide, Color, ShaderChunk, ShaderMaterial, Vector3 } from "three";
 
-/** Low morning sun from the east-south-east, raking across the south-facing slope. */
-export const SUN_DIR = new Vector3(0.88, 0.35, 0.25).normalize();
-/** Direct sun colour (multiplied by the light's intensity). */
-export const SUN_COLOR = new Color(1.0, 0.73, 0.47);
-export const SUN_INTENSITY = 4.5;
+/**
+ * Golden hour: a summer sun about 16 degrees up in the west-north-west, raking across the
+ * south-facing slope. The story looks north and west along the rows, so the chase starts into
+ * the light (backlit grass, rims on the robot), the pull and the aerials are side-lit, and the
+ * chase's end turns to face away from it.
+ */
+export const SUN_DIR = new Vector3(-0.92, 0.285, -0.27).normalize();
+/** Direct sun colour (multiplied by the light's intensity): low, so deeper gold. */
+export const SUN_COLOR = new Color(1.0, 0.68, 0.4);
+export const SUN_INTENSITY = 5.0;
 /** Haze away from the sun, and the warm glow added toward it. */
 const HAZE = new Color(0.5, 0.55, 0.6);
 const SUN_HAZE = new Color(1.0, 0.56, 0.18);
