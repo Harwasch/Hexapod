@@ -27,7 +27,7 @@ import {
 import { LAB_GLSL, SUN_DIR } from "./atmosphere";
 import type { Tier } from "./contracts";
 import type { Ground, Oakish, Slicer } from "./ground";
-import { contactDisc, GeometryBuilder, leafyEdges, limb, swayShader } from "./kit";
+import { contactDisc, GeometryBuilder, limb, swayShader } from "./kit";
 import { clamp, fbm, noise, random, smooth } from "./noise";
 import { SWATH, wetness } from "./terrain";
 
@@ -280,16 +280,35 @@ function oakMaterial(): MeshStandardMaterial {
   });
   material.onBeforeCompile = (shader: WebGLProgramParametersWithUniforms) => {
     swayShader(shader, "max(transformed.y - 2.5, 0.0) * 0.012 * aLeaf");
-    shader.fragmentShader = leafyEdges(shader.fragmentShader, 3.4, 0.9)
+    shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", `#include <common>\n${LAB_GLSL}\n${LEAF_BUMP}`)
+      .replace(
+        "#include <clipping_planes_fragment>",
+        `#include <clipping_planes_fragment>
+        if (vLabLeaf > 0.5) {
+          // Ragged leafy outline where a clump turns away from the view. The holes are a fixed
+          // size on screen, not in the world: up close they become single leaves, not flakes.
+          float labFacing = abs(dot(normalize(vNormal), normalize(vViewPosition)));
+          float labD = length(vViewPosition);
+          float labScale = mix(9.0, 3.4, smoothstep(6.0, 40.0, labD));
+          float labHole = labNoise(vLabWorld * labScale) * 0.65 + labNoise(vLabWorld * labScale * 2.7) * 0.35;
+          if (labHole < (1.0 - labFacing) * 0.9 - 0.12) discard;
+        }`,
+      )
       .replace(
         "#include <normal_fragment_maps>",
         `#include <normal_fragment_maps>
         if (vLabLeaf > 0.5) {
           // Leaf clusters a hand or two across: each catches the light on its own, so a clump
           // reads as foliage, not as a smooth ball.
-          float near = 1.0 - smoothstep(40.0, 140.0, length(vViewPosition));
-          float h = labNoise(vLabWorld * 2.6) * 0.5 + labNoise(vLabWorld * 6.3) * 0.32 + labNoise(vLabWorld * 15.0) * 0.18;
+          // Up close the coarse octave would draw camouflage blotches: it hands over to leaf-size
+          // ones under ~15 m.
+          float d = length(vViewPosition);
+          float near = 1.0 - smoothstep(40.0, 140.0, d);
+          float close = 1.0 - smoothstep(5.0, 18.0, d);
+          float coarse = labNoise(vLabWorld * 2.6) * 0.5 + labNoise(vLabWorld * 6.3) * 0.32;
+          float fine = labNoise(vLabWorld * 11.0) * 0.6 + labNoise(vLabWorld * 19.0) * 0.4;
+          float h = mix(coarse + fine * 0.18, fine * 0.22, close);
           normal = labLeafBump(-vViewPosition, normal, h * 0.55 * near, faceDirection);
         }`,
       )
@@ -298,8 +317,9 @@ function oakMaterial(): MeshStandardMaterial {
         `#include <color_fragment>
         {
           // Leaves: fine light and dark speckle in world space, on the canopy only.
-          float n = labNoise(vLabWorld * 1.6) * 0.3 + labNoise(vLabWorld * 4.7) * 0.4 + labNoise(vLabWorld * 12.0) * 0.3;
-          diffuseColor.rgb *= mix(1.0, 0.58 + 0.8 * n * n + 0.1 * n, vLabLeaf);
+          float close = 1.0 - smoothstep(5.0, 18.0, length(vViewPosition));
+          float n = labNoise(vLabWorld * 1.6) * 0.3 + labNoise(vLabWorld * 4.7) * 0.4 * (1.0 - close * 0.6) + labNoise(vLabWorld * 12.0) * 0.3;
+          diffuseColor.rgb *= mix(1.0, 0.6 + 0.75 * n * n + 0.1 * n, vLabLeaf);
         }`,
       )
       .replace(
