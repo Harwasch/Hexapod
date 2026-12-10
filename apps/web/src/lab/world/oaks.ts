@@ -114,7 +114,7 @@ const DETAIL: Record<Tier | "far", Detail> = {
   mid: { shell: 52, fill: 7, detail: 1, radial: 7, bends: 2, twigs: 1, cards: 7 },
   low: { shell: 36, fill: 5, detail: 0, radial: 6, bends: 2, twigs: 1, cards: 4 },
   // Hundreds of metres out a tree is a few pixels: a dozen low clumps and a trunk.
-  far: { shell: 14, fill: 3, detail: 0, radial: 4, bends: 1, twigs: 0, cards: 0 },
+  far: { shell: 14, fill: 3, detail: 0, radial: 4, bends: 1, twigs: 0, cards: 3 },
 };
 
 /** Oaks farther than this from the swath's centre use the far geometry. */

@@ -60,12 +60,12 @@ const DETAIL: Record<Tier, Detail & { near: number }> = {
   high: {
     stems: 120,
     twigs: 1,
-    segments: 4,
+    segments: 3,
     radial: 3,
     flowers: 420,
     bloom: 1,
     fullFlowers: true,
-    near: 26,
+    near: 22,
   },
   mid: {
     stems: 70,
@@ -91,7 +91,7 @@ const DETAIL: Record<Tier, Detail & { near: number }> = {
 /** The far plant, per tier: this many of the near plant's stems and flowers, blooms this much bigger. */
 const FARS: Record<Tier, { stems: number; flowers: number; bloom: number }> = {
   high: { stems: 34, flowers: 80, bloom: 1.7 },
-  mid: { stems: 26, flowers: 64, bloom: 1.8 },
+  mid: { stems: 22, flowers: 56, bloom: 1.8 },
   low: { stems: 20, flowers: 50, bloom: 1.9 },
 };
 

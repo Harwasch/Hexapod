@@ -57,9 +57,9 @@ interface Counts {
   widen: number;
 }
 const COUNTS: Record<Tier, Counts> = {
-  high: { d0: 9, rho: 22, blades: 12, segments: 3, blade: 1, fade: [30, 80], widen: 3.2 },
-  mid: { d0: 7.5, rho: 12, blades: 10, segments: 3, blade: 1.3, fade: [26, 68], widen: 3.2 },
-  low: { d0: 6, rho: 9, blades: 7, segments: 2, blade: 1.6, fade: [22, 56], widen: 3.2 },
+  high: { d0: 9, rho: 22, blades: 10, segments: 3, blade: 1.1, fade: [28, 66], widen: 3.2 },
+  mid: { d0: 7.5, rho: 12, blades: 8, segments: 3, blade: 1.3, fade: [24, 58], widen: 3.2 },
+  low: { d0: 6, rho: 9, blades: 7, segments: 2, blade: 1.6, fade: [20, 48], widen: 3.2 },
 };
 
 /** The baked area: heights and colour for the grass, around the work. */
@@ -512,6 +512,11 @@ export async function buildGrass(
       const r = (m * s) / Math.SQRT2 + 1;
       sphere.center.set(cx, ground.height(cx, cz), cz);
       sphere.radius = r * 1.25 + 2;
+      // Not drawn at all where none of its tufts can stand: k at its nearest point is under
+      // its lowest rank (from the air, that is every block).
+      const near = Math.max(0, eye.distanceTo(sphere.center) - sphere.radius);
+      const k = keepAt(tier, near) * densityUniform.value;
+      mesh.visible = k > level.rank[0] && k > 0;
     }
   };
   place(eyeUniform.value);
@@ -529,6 +534,7 @@ export async function buildGrass(
       if (eye.distanceToSquared(eyeUniform.value) > 0) place(eye);
       eyeUniform.value.copy(eye);
       if (densityUniform.value !== target) {
+        place(eye);
         // A lower density eases in over about two seconds of wall clock, so it never pops.
         const dt = clock === undefined || lastClock < 0 ? 1 : clamp(clock - lastClock, 0, 0.1);
         const step = dt * 0.5;

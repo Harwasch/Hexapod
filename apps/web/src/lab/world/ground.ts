@@ -402,9 +402,10 @@ function terrainMaterial(): MeshStandardMaterial {
         float clumpFade = smoothstep(15.0, 60.0, camDist) * (1.0 - smoothstep(350.0, 700.0, camDist));
         detail *= mix(1.0, 0.74 + 0.5 * clumps, clumpFade);
         diffuseColor.rgb *= detail;
-        // The thatch under standing grass: darker and a little warmer, near the camera only.
-        float labNear = 1.0 - smoothstep(35.0, 110.0, camDist);
-        diffuseColor.rgb *= mix(vec3(1.0), vec3(0.9, 0.86, 0.79), vLabCover * labNear);
+        // The litter under standing grass: pale straw like the blades, where the grass is
+        // drawn (near the camera), so wherever the tufts thin out the ground has their tone.
+        float labNear = 1.0 - smoothstep(30.0, 90.0, camDist);
+        diffuseColor.rgb *= mix(vec3(1.0), vec3(1.1, 1.05, 0.94), vLabCover * labNear);
         // Relief colour: darker, greener gullies and paler spurs; trails along the contours.
         vec3 wn = normalize((vec4(vNormal, 0.0) * viewMatrix).xyz);
         float far = smoothstep(90.0, 320.0, camDist);
