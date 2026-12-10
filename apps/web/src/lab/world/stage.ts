@@ -2,8 +2,8 @@
  * The stage: renderer, camera, sky, fog, sun and the frame loop the lab pages share.
  *
  * Tiers decide the expensive parts once (MSAA, pixel ratio, shadow map), and frame times then
- * walk quality down a ladder when a device can't hold its budget: pixel ratio first, then
- * instance counts (the world listens through `onQuality`), then shadows. Never back up, so it
+ * walk quality down a ladder when a device can't hold its budget: instance counts (the world
+ * listens through `onQuality`), then shadows, then pixel ratio. Never back up, so it
  * can't oscillate.
  */
 import {
@@ -89,23 +89,45 @@ export function tierFromUrl(): Tier | undefined {
   return isTier(v) ? v : undefined;
 }
 
-/** A first guess from the device; frame times refine it later. */
+export interface TierEnvironment {
+  gpu: string;
+  touch: boolean;
+  cores: number;
+  memory?: number;
+  userAgent: string;
+}
+
+/** A first guess from injected device hints; frame times refine it later. */
+export function chooseTier(env: TierEnvironment): Tier {
+  const { gpu, touch, cores, userAgent } = env;
+  const memory = env.memory ?? 8;
+  // iOS browsers use WebKit too, even when their UA names another browser.
+  const webKit =
+    /iPhone|iPad|iPod/i.test(userAgent) ||
+    (/AppleWebKit/i.test(userAgent) && !/Chrome|Chromium|Edg|OPR/i.test(userAgent));
+  const fewCores = !webKit && cores <= 4;
+  const rules: readonly [boolean, Tier][] = [
+    [gpu === "none" || /swiftshader|llvmpipe|softpipe|software|basic render/i.test(gpu), "low"],
+    [touch && /Mali-(T|G[357]\d\b)|Adreno(?: \(TM\))? [3-5]\d\d|PowerVR|SGX/i.test(gpu), "low"],
+    [touch && /Apple GPU/i.test(gpu), "mid"],
+    [touch && (memory <= 3 || fewCores), "low"],
+    [touch, "mid"],
+    [/(HD|UHD) Graphics/i.test(gpu) || fewCores || memory <= 4, "mid"],
+  ];
+  return rules.find(([matches]) => matches)?.[1] ?? "high";
+}
+
+/** Collect browser hints separately so tier selection can be tested without a GPU. */
 export function detectTier(): Tier {
-  const gpu = probeGpu().name;
-  if (gpu === "none" || /swiftshader|llvmpipe|softpipe|software|basic render/i.test(gpu)) {
-    return "low";
-  }
   const nav = navigator as Navigator & { deviceMemory?: number };
-  const memory = nav.deviceMemory ?? 8;
-  const cores = nav.hardwareConcurrency || 4;
-  const touch =
-    matchMedia("(pointer: coarse)").matches || /Android|iPhone|iPad|Mobile/i.test(nav.userAgent);
-  if (touch) {
-    const oldGpu = /Mali-(T|G[357]\d\b)|Adreno \(TM\) [3-5]\d\d|PowerVR|SGX/i.test(gpu);
-    return memory <= 3 || cores <= 4 || oldGpu ? "low" : "mid";
-  }
-  if (/(HD|UHD) Graphics/i.test(gpu) || cores <= 4 || memory <= 4) return "mid";
-  return "high";
+  return chooseTier({
+    gpu: probeGpu().name,
+    memory: nav.deviceMemory,
+    cores: nav.hardwareConcurrency || 4,
+    touch:
+      matchMedia("(pointer: coarse)").matches || /Android|iPhone|iPad|Mobile/i.test(nav.userAgent),
+    userAgent: nav.userAgent,
+  });
 }
 
 const SETTINGS = {
@@ -160,7 +182,12 @@ function createFinish(): {
 }
 
 /** The quality ladder, applied one rung at a time after a missed budget. */
-const LADDER = ["dpr", "dpr", "density", "density", "shadows"] as const;
+export const LADDER = ["density", "density", "shadows", "dpr", "dpr"] as const;
+
+/** Preserve edge detail, up to the tier's starting cap, before spending more pixels. */
+export function dprFloor(tier: Tier, devicePixelRatio: number): number {
+  return Math.min(SETTINGS[tier].dpr, Math.max(1, Math.min(devicePixelRatio, 1.5)));
+}
 
 export async function createStage(opts: StageOptions): Promise<LabStage> {
   const { canvas } = opts;
@@ -330,7 +357,7 @@ export async function createStage(opts: StageOptions): Promise<LabStage> {
     const step = LADDER[rung++];
     if (!step) return;
     if (step === "dpr") {
-      dprCap = Math.max(0.75, dprCap - (dprCap > 1 ? 0.25 : 0.15));
+      dprCap = Math.max(dprFloor(tier, window.devicePixelRatio || 1), dprCap - 0.25);
       resize();
     } else if (step === "density") {
       density = density > 0.7 ? 0.6 : 0.35;
