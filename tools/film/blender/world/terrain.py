@@ -51,14 +51,12 @@ def ridges(x: np.ndarray, y: np.ndarray, t: Terrain) -> np.ndarray:
 
 
 def micro(x: np.ndarray, y: np.ndarray) -> np.ndarray:
-    """Hummocks and old cattle terracing the heightfield is too coarse to carry."""
-    hum = fbm(x * 0.28 + 1.3, y * 0.28 - 4.1, 3) * 0.09
-    ter = (
-        np.sin(y * 1.9 + fbm(x * 0.05, y * 0.05) * 6.0)
-        * 0.035
-        * smooth(0.0, 0.4, fbm(x * 0.02, y * 0.02))
-    )
-    return hum + ter
+    """Hummocks the heightfield is too coarse to carry, at a scale the 1 m mesh can hold.
+
+    (A 3 m cattle-terrace ripple was tried: where the cells grow past the core it aliased, and
+    the raking sun drew it as brown smears across the aerial.)
+    """
+    return fbm(x * 0.12 + 1.3, y * 0.12 - 4.1, 3) * 0.14
 
 
 def build_mesh(world: World, samples: list[dict]) -> bpy.types.Object:
@@ -67,7 +65,7 @@ def build_mesh(world: World, samples: list[dict]) -> bpy.types.Object:
     x = gx.ravel()
     y = gy.ravel()
     z = ridges(x, y, world.terrain)
-    near = 1 - smooth(150, 300, np.maximum(np.abs(x), np.abs(y)))
+    near = 1 - smooth(110, 130, np.maximum(np.abs(x), np.abs(y)))
     # Inside the swath the robot's feet plant on the timeline's heightfield: keep relief to +-3 cm.
     sw = world.swath or {}
     if sw:
@@ -93,13 +91,18 @@ def build_mesh(world: World, samples: list[dict]) -> bpy.types.Object:
     me.update(calc_edges=True)
     me.validate()
 
-    # Wetness from concavity: gullies and draws stay greener, and the oaks gather there.
-    h2 = z.reshape(n, n)
-    lap = np.zeros_like(h2)
-    lap[1:-1, 1:-1] = (
-        h2[:-2, 1:-1] + h2[2:, 1:-1] + h2[1:-1, :-2] + h2[1:-1, 2:]
-    ) / 4 - h2[1:-1, 1:-1]
-    wet = smooth(0.0, 0.25, lap).ravel()
+    # Wetness from concavity at gully scale (12 m across): draws stay greener, as the oaks do.
+    # Measured on the heightfield, not the 1 m mesh: the micro relief's hummocks and terraces
+    # made a per-metre Laplacian noisy, and the far field came out in olive smears.
+    e = 6.0
+    t = world.terrain
+    lap = (
+        ridges(x + e, y, t)
+        + ridges(x - e, y, t)
+        + ridges(x, y + e, t)
+        + ridges(x, y - e, t)
+    ) / 4 - ridges(x, y, t)
+    wet = smooth(0.05, 0.5, lap)
 
     base = lod.base_density(verts, samples)
     # Vertex area (quarter of each adjacent cell), for the scatter size estimate.
@@ -210,13 +213,16 @@ def material(assets: Path) -> bpy.types.Material:
     )
     col = t.mix(
         t.math(
-            "MULTIPLY", t.map_range(t.math("SUBTRACT", 1.0, patch_a), 0.5, 0.62), 0.7
+            "MULTIPLY", t.map_range(t.math("SUBTRACT", 1.0, patch_a), 0.5, 0.66), 0.35
         ),
         col,
         palette.OCHRE,
     )
+    # Ochre and bronze are under half the straw's brightness: kept to a third, they tint the
+    # hill; at 0.5 to 0.7 they made dark brown blobs 100 m across from the air.
+    # Draws a little greener, never muddy: at 0.75 the olive read as brown smears from the air.
     col = t.mix(
-        t.math("MULTIPLY", t.map_range(attr_wet.outputs["Fac"], 0.1, 0.9), 0.75),
+        t.math("MULTIPLY", t.map_range(attr_wet.outputs["Fac"], 0.3, 1.0), 0.35),
         col,
         palette.OLIVE,
     )
@@ -224,7 +230,7 @@ def material(assets: Path) -> bpy.types.Material:
         t.math("MULTIPLY", t.map_range(drift, 0.5, 0.6), 0.45), col, palette.PALE
     )
     col = t.mix(
-        t.math("MULTIPLY", t.map_range(t.math("SUBTRACT", 1.0, drift), 0.5, 0.6), 0.5),
+        t.math("MULTIPLY", t.map_range(t.math("SUBTRACT", 1.0, drift), 0.5, 0.64), 0.3),
         col,
         palette.BRONZE,
     )
@@ -274,12 +280,14 @@ def material(assets: Path) -> bpy.types.Material:
     t.link(rough_mix, bsdf.inputs["Roughness"])
     bsdf.inputs["Specular IOR Level"].default_value = 0.18
     # Far grass is a velvet of thin stems: sheen gives the bright rim toward a low sun.
-    t.link(t.map_range(dist, 20.0, 150.0, 0.0, 0.7), bsdf.inputs["Sheen Weight"])
+    t.link(t.map_range(dist, 20.0, 150.0, 0.0, 0.45), bsdf.inputs["Sheen Weight"])
     bsdf.inputs["Sheen Roughness"].default_value = 0.45
     bsdf.inputs["Sheen Tint"].default_value = palette.STRAW
 
     # Normals: soil normal map near, clods and tussock bumps everywhere.
-    nmap = t.n("ShaderNodeNormalMap", {"Color": n1.outputs[0], "Strength": 0.8})
+    # The soil's cracks only where soil shows; under the thatch they read as cracked mud.
+    soil_amt = t.map_range(patch.outputs[0], 0.46, 0.36, 0.0, 0.8)
+    nmap = t.n("ShaderNodeNormalMap", {"Color": n1.outputs[0], "Strength": soil_amt})
     clods = t.n("ShaderNodeTexNoise", {"Vector": xy, "Scale": 3.5, "Detail": 6.0})
     tussock = t.n(
         "ShaderNodeTexVoronoi", {"Vector": xy, "Scale": 0.9}, feature="SMOOTH_F1"
@@ -290,13 +298,15 @@ def material(assets: Path) -> bpy.types.Material:
     bump_h = t.math(
         "SUBTRACT",
         bump_h,
-        t.math("MULTIPLY", tuft.outputs["Distance"], t.math("MULTIPLY", farness, 1.5)),
+        t.math("MULTIPLY", tuft.outputs["Distance"], t.math("MULTIPLY", farness, 0.6)),
     )
     bump = t.n(
         "ShaderNodeBump",
         {
             "Height": bump_h,
-            "Strength": 0.35,
+            # Sub-pixel bumps far away only darken the slopes facing away from the low sun
+            # (brown smears from the air): fade them with distance.
+            "Strength": t.map_range(dist, 30.0, 150.0, 0.35, 0.08),
             "Distance": 0.08,
             "Normal": nmap.outputs[0],
         },

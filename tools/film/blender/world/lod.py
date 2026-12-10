@@ -18,9 +18,9 @@ import math
 import numpy as np
 
 # Tufts per square metre within R0 of the camera (each tuft is 6 to 16 blades and stems).
-D0 = 90.0
+D0 = 130.0
 R0 = 4.0
-EXPONENT = 1.25
+EXPONENT = 1.15
 # Beyond this (pixel-corrected) distance the terrain shader alone draws the grass; tufts fade out
 # from FADE * DMAX. Farther out a tuft is under a pixel: at preview samples it only adds noise the
 # denoiser smears into blotches, and the terrain's own grass texture reads better there.
