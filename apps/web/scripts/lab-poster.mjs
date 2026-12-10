@@ -16,6 +16,9 @@ const sizes = {
   tall: { width: 390, height: 844, deviceScaleFactor: 2 },
   wide: { width: 1600, height: 1000, deviceScaleFactor: 1 },
 };
+// The robot's-eye frame is all fine grass, which WebP keeps only at a cost: lower quality keeps
+// that poster near 65 kB, so it does not hold up the first paint on a slow phone.
+const quality = { hillside: 0.74, "robot-eye": 0.4 };
 const browser = await chromium.launch({
   args: ["--use-angle=vulkan", "--enable-features=Vulkan", "--ignore-gpu-blocklist"],
 });
@@ -38,16 +41,19 @@ for (const page of pages.length ? pages : ["hillside", "robot-eye"]) {
     if (state?.state !== "live") throw new Error(`${page}: ${state?.error ?? "no scene"}`);
     await tab.waitForTimeout(500);
     const png = await tab.screenshot({ type: "png" });
-    const webp = await tab.evaluate(async (data) => {
-      const image = new Image();
-      image.src = `data:image/png;base64,${data}`;
-      await image.decode();
-      const canvas = document.createElement("canvas");
-      canvas.width = image.naturalWidth;
-      canvas.height = image.naturalHeight;
-      canvas.getContext("2d")?.drawImage(image, 0, 0);
-      return canvas.toDataURL("image/webp", 0.74).split(",")[1] ?? "";
-    }, png.toString("base64"));
+    const webp = await tab.evaluate(
+      async ([data, q]) => {
+        const image = new Image();
+        image.src = `data:image/png;base64,${data}`;
+        await image.decode();
+        const canvas = document.createElement("canvas");
+        canvas.width = image.naturalWidth;
+        canvas.height = image.naturalHeight;
+        canvas.getContext("2d")?.drawImage(image, 0, 0);
+        return canvas.toDataURL("image/webp", q).split(",")[1] ?? "";
+      },
+      [png.toString("base64"), quality[page] ?? 0.74],
+    );
     const file = `${out}${page}-${name}.webp`;
     await writeFile(file, Buffer.from(webp, "base64"));
     console.info(file, Math.round((webp.length * 0.75) / 1024), "kB");

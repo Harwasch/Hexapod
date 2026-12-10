@@ -27,6 +27,7 @@ import {
   Vector3,
   WebGLRenderer,
   type BufferGeometry,
+  type InstancedMesh,
   type Material,
   type Object3D,
   type WebGLRenderTarget,
@@ -41,6 +42,8 @@ import {
   SUN_INTENSITY,
 } from "./atmosphere";
 import type { Stage, StageOptions, Tier } from "./contracts";
+import { probeGpu } from "../boot";
+import { Slicer } from "./ground";
 
 /** What the stage offers beyond the contract: for the world and the page builders. */
 export interface LabStage extends Stage {
@@ -53,6 +56,17 @@ export interface LabStage extends Stage {
   onQuality(cb: (density: number) => void): void;
   /** Renders a frame synchronously, now (stills, tests). */
   renderNow(): void;
+  /**
+   * Shows the scene: compiles every program (in parallel where the driver can), draws the
+   * first frame, and resolves `ready` once the GPU has finished it, so neither shader
+   * compilation nor the first frame stalls the page. No frame is drawn before this.
+   */
+  present(): Promise<void>;
+  /**
+   * Held: frames only on demand (requestRender) and the clock stands still, as when paused
+   * but without the pause control. Pages hold until the visitor engages or the page is idle.
+   */
+  setHeld(held: boolean): void;
 }
 
 const materialsOf = (o: Object3D): Material[] => {
@@ -74,25 +88,9 @@ export function tierFromUrl(): Tier | undefined {
   return isTier(v) ? v : undefined;
 }
 
-function gpuName(): string {
-  try {
-    const canvas = document.createElement("canvas");
-    const gl = canvas.getContext("webgl2") ?? canvas.getContext("webgl");
-    if (!gl) return "none";
-    const info = gl.getExtension("WEBGL_debug_renderer_info");
-    const name = info
-      ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL))
-      : String(gl.getParameter(gl.RENDERER));
-    gl.getExtension("WEBGL_lose_context")?.loseContext();
-    return name;
-  } catch {
-    return "unknown";
-  }
-}
-
 /** A first guess from the device; frame times refine it later. */
 export function detectTier(): Tier {
-  const gpu = gpuName();
+  const gpu = probeGpu().name;
   if (gpu === "none" || /swiftshader|llvmpipe|softpipe|software|basic render/i.test(gpu)) {
     return "low";
   }
@@ -163,7 +161,7 @@ function createFinish(): {
 /** The quality ladder, applied one rung at a time after a missed budget. */
 const LADDER = ["dpr", "dpr", "density", "density", "shadows"] as const;
 
-export function createStage(opts: StageOptions): Promise<LabStage> {
+export async function createStage(opts: StageOptions): Promise<LabStage> {
   const { canvas } = opts;
   const fixedTier = opts.tier ?? tierFromUrl();
   const tier: Tier = fixedTier ?? detectTier();
@@ -176,7 +174,13 @@ export function createStage(opts: StageOptions): Promise<LabStage> {
     powerPreference: "high-performance",
     stencil: false,
   });
+  // Program checks are synchronous GL queries: each one waits for the driver to finish
+  // compiling. Shipped shaders are known good, so only development builds pay for them.
+  renderer.debug.checkShaderErrors = import.meta.env.DEV;
   renderer.outputColorSpace = SRGBColorSpace;
+  // A synchronous query, cached after the first call: ask now, while the GPU is idle, not in
+  // the first frame, where it would wait for all the work queued before it.
+  renderer.capabilities.getMaxAnisotropy();
   renderer.toneMapping = ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.0;
   renderer.shadowMap.enabled = settings.shadowMap > 0;
@@ -211,7 +215,8 @@ export function createStage(opts: StageOptions): Promise<LabStage> {
   };
   scene.add(sky);
 
-  // Environment: the same sky with a warm ground below, prefiltered once.
+  // Environment: the same sky with a warm ground below, prefiltered once (in its own task).
+  await new Slicer().now();
   const envScene = new Scene();
   const envMaterial = createSkyMaterial(true);
   envScene.add(new Mesh(new SphereGeometry(50, 48, 24), envMaterial));
@@ -269,13 +274,15 @@ export function createStage(opts: StageOptions): Promise<LabStage> {
   let last = 0;
   let clock = 0;
   let paused = false;
+  let held = false;
+  /** No frames until present(): the scene is still being built. */
+  let presented = false;
   let dirty = true;
   let disposed = false;
   let pageVisible = document.visibilityState !== "hidden";
   let onScreen = true;
   let resolveReady: () => void = () => undefined;
   const ready = new Promise<void>((resolve) => (resolveReady = resolve));
-  let firstFrame = true;
 
   // Frames per second, and the adaptive ladder.
   const frameTimes: number[] = [];
@@ -350,7 +357,7 @@ export function createStage(opts: StageOptions): Promise<LabStage> {
     if (disposed) return;
     const dt = last ? Math.min((now - last) / 1000, 0.1) : 0;
     last = now;
-    const step = paused ? 0 : dt;
+    const step = paused || held ? 0 : dt;
     clock += step;
     for (const cb of callbacks) cb(step, clock);
     render();
@@ -361,18 +368,13 @@ export function createStage(opts: StageOptions): Promise<LabStage> {
       fpsWindowStart = now;
       fpsFrames = 0;
     }
-    adapt(now, dt);
-    if (firstFrame) {
-      firstFrame = false;
-      // On screen once the browser has presented it: the next animation frame.
-      requestAnimationFrame(() => resolveReady());
-    }
-    if (!paused) schedule();
+    if (!held) adapt(now, dt);
+    if (!paused && !held) schedule();
   };
 
   function schedule() {
-    if (raf || disposed || !pageVisible || !onScreen) return;
-    if (paused && !dirty) return;
+    if (raf || disposed || !presented || !pageVisible || !onScreen) return;
+    if ((paused || held) && !dirty) return;
     raf = requestAnimationFrame(frame);
   }
 
@@ -409,13 +411,109 @@ export function createStage(opts: StageOptions): Promise<LabStage> {
         });
   intersection?.observe(canvas);
 
+  await new Slicer().now();
   const resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(resize);
   resizeObserver?.observe(canvas);
   window.addEventListener("resize", resize);
   resize();
   setShadowFocus(new Vector3(0, 14, 0), 90);
+  // Whatever the caller does next starts in a task of its own.
+  await new Slicer().now();
 
-  return Promise.resolve({
+  const gl = renderer.getContext();
+  /** Resolves once the GPU has run every command issued so far, without blocking on it. */
+  const gpuIdle = (): Promise<void> => {
+    if (!(gl instanceof WebGL2RenderingContext)) return Promise.resolve();
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!sync) return Promise.resolve();
+    gl.flush();
+    return new Promise((resolve) => {
+      const poll = () => {
+        if (disposed || gl.getSyncParameter(sync, gl.SYNC_STATUS) === gl.SIGNALED) {
+          gl.deleteSync(sync);
+          resolve();
+        } else setTimeout(poll, 16);
+      };
+      setTimeout(poll, 16);
+    });
+  };
+
+  /**
+   * Compiles every program the scene uses, hidden objects too, a part of the scene per time
+   * slice. Where the driver compiles in parallel, compileAsync waits for it; elsewhere each
+   * new program is queried once, a task at a time, after a fence says the GPU has taken the
+   * compile and link commands, so the first frame's program queries find every program done.
+   */
+  const compileAll = async (slicer: Slicer) => {
+    const parts: Object3D[] = [];
+    const split = (o: Object3D) => {
+      if (o.children.length > 1 && materialsOf(o).length === 0) o.children.forEach(split);
+      else parts.push(o);
+    };
+    scene.children.forEach(split);
+    const known = new Set(renderer.info.programs ?? []);
+    if (renderer.extensions.has("KHR_parallel_shader_compile")) {
+      const compiling: Promise<unknown>[] = [];
+      for (const part of parts) {
+        compiling.push(renderer.compileAsync(part, camera, scene));
+        await slicer.step();
+      }
+      await Promise.all(compiling);
+      return;
+    }
+    for (const part of parts) {
+      renderer.compile(part, camera, scene);
+      await slicer.step();
+    }
+    await gpuIdle();
+    // Linking can still be running on the GPU side, and any program query waits for it:
+    // ask about one program per task, so no single task waits for more than one link.
+    for (const program of renderer.info.programs ?? []) {
+      if (known.has(program)) continue;
+      await new Promise((resolve) => setTimeout(resolve, 16));
+      gl.getProgramParameter(program.program as WebGLProgram, gl.LINK_STATUS);
+    }
+  };
+
+  let presenting: Promise<void> | null = null;
+  function present(): Promise<void> {
+    presenting ??= (async () => {
+      const slicer = new Slicer(8);
+      await compileAll(slicer);
+      if (disposed) return;
+      // Pose the first frame, then work out the bounding spheres the renderer would otherwise
+      // compute inside that frame to cull what it draws (three computes each once, lazily,
+      // from the state at the time: posed first, and only for what that frame tests, they
+      // come out the same).
+      for (const cb of callbacks) cb(0, clock);
+      await slicer.now();
+      const objects: Object3D[] = [];
+      scene.traverseVisible((o) => {
+        if (o.frustumCulled) objects.push(o);
+      });
+      for (const o of objects) {
+        const mesh = o as Partial<InstancedMesh> & { geometry?: BufferGeometry };
+        if (mesh.isInstancedMesh) {
+          if (mesh.boundingSphere === null) mesh.computeBoundingSphere?.();
+        } else if (mesh.geometry?.boundingSphere === null) mesh.geometry.computeBoundingSphere();
+        await slicer.step();
+      }
+      await slicer.now();
+      if (disposed) return;
+      // The first frame (already posed), drawn while the canvas is still hidden under the
+      // poster; it fades in once the GPU is done with it.
+      render();
+      dirty = false;
+      last = 0;
+      await gpuIdle();
+      presented = true;
+      resolveReady();
+      schedule();
+    })();
+    return presenting;
+  }
+
+  return {
     renderer,
     scene,
     camera,
@@ -433,6 +531,14 @@ export function createStage(opts: StageOptions): Promise<LabStage> {
       last = 0;
       requestRender();
     },
+    setHeld(value) {
+      if (held === value) return;
+      held = value;
+      last = 0;
+      settleUntil = performance.now() + 2500;
+      requestRender();
+    },
+    present,
     requestRender,
     ready,
     fps: () => measuredFps,
@@ -444,10 +550,6 @@ export function createStage(opts: StageOptions): Promise<LabStage> {
       for (const cb of callbacks) cb(0, clock);
       render();
       dirty = false;
-      if (firstFrame) {
-        firstFrame = false;
-        requestAnimationFrame(() => resolveReady());
-      }
     },
     dispose() {
       disposed = true;
@@ -467,5 +569,5 @@ export function createStage(opts: StageOptions): Promise<LabStage> {
       renderer.dispose();
       unpatch();
     },
-  });
+  };
 }

@@ -143,10 +143,14 @@
   }
 }
 
-/* In Scan the page goes dark: the wordmark follows. */
-body:has(.lab-robot-eye [data-mode="scan"]) .wordmark {
+/* In Scan the page goes dark: the wordmark follows. (The stage's mode, not the Scan button,
+   which carries data-mode too.) */
+body:has(.lab-robot-eye [data-lab-stage][data-mode="scan"]) .lab-bar .wordmark {
   color: #fffaf0;
+  background: rgb(28 23 15 / 0.72);
 }
 .wordmark {
-  transition: color 500ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition:
+    color 500ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 500ms cubic-bezier(0.22, 1, 0.36, 1);
 }

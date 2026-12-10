@@ -3,7 +3,17 @@ import { beforeAll, describe, expect, it } from "vitest";
 
 import { makePlan, PULL_SECONDS, roverAt, type RoverState } from "./plan";
 import { pinScale } from "./pins";
-import { ARM, type ArmAngles, buildRover, GRASP_HEIGHT, solveArm, wristOf } from "./rover";
+import { Slicer } from "./ground";
+import {
+  ARM,
+  type ArmAngles,
+  buildRover,
+  buildRoverSliced,
+  GRASP_HEIGHT,
+  solveArm,
+  triangleCount,
+  wristOf,
+} from "./rover";
 
 beforeAll(() => {
   // jsdom has no 2D canvas; the rover skips its decals without one.
@@ -88,6 +98,28 @@ describe("rover", () => {
       });
       expect(carried.size).toBe(rowPulls.length);
     }
+  });
+
+  it("builds the same rover a section at a time, yielding between sections", async () => {
+    const slicer = new Slicer(0);
+    let yields = 0;
+    const now = slicer.step.bind(slicer);
+    slicer.step = () => {
+      yields++;
+      return now();
+    };
+    for (const tier of ["high", "low"] as const) {
+      const sliced = await buildRoverSliced(tier, slicer);
+      const whole = buildRover(tier);
+      expect(triangleCount(sliced.object)).toBe(triangleCount(whole.object));
+      const names = (r: typeof whole) => {
+        const out: string[] = [];
+        r.object.traverse((o) => out.push(o.name));
+        return out;
+      };
+      expect(names(sliced)).toEqual(names(whole));
+    }
+    expect(yields).toBeGreaterThanOrEqual(10);
   });
 
   it("pops pins with a short ease-out", () => {

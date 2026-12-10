@@ -27,6 +27,7 @@ import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.j
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 
 import type { Carried, Rover, Tier } from "./contracts";
+import type { Slicer } from "./ground";
 import { clamp, ease, lerp, smooth } from "./noise";
 import {
   type Plan,
@@ -305,8 +306,11 @@ function roundRect(shape: Shape, w: number, h: number, r: number, hole = false) 
   return s;
 }
 
-/** Wordmark and unit number, printed small on both flanks. */
-function decalTexture(): CanvasTexture | null {
+/**
+ * Wordmark and unit number, printed small on both flanks. Each line of text costs a font
+ * lookup the first time, so it yields between them.
+ */
+function* decalTexture(): Generator<void, CanvasTexture | null, undefined> {
   if (typeof document === "undefined") return null;
   const canvas = document.createElement("canvas");
   canvas.width = 1024;
@@ -320,6 +324,7 @@ function decalTexture(): CanvasTexture | null {
   g.letterSpacing = "9px";
   g.fillText("RANGEHAND", 18, 66);
   const w = g.measureText("RANGEHAND").width + 18;
+  yield;
   g.fillStyle = "#ff3d8b";
   g.fillRect(w + 30, 40, 10, 50);
   g.fillStyle = "#4a4e55";
@@ -414,6 +419,25 @@ interface WheelRig {
 // ---------------------------------------------------------------------------------------------
 
 export function buildRover(tier: Tier): Rover {
+  const steps = roverSteps(tier);
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
+}
+
+/** buildRover, a section at a time: the page stays responsive while the rover is modelled. */
+export async function buildRoverSliced(tier: Tier, slicer: Slicer): Promise<Rover> {
+  const steps = roverSteps(tier);
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+    await slicer.step();
+  }
+}
+
+/** The rover's construction; it pauses (yields) between sections. */
+function* roverSteps(tier: Tier): Generator<void, Rover, undefined> {
   const low = tier === "low";
   const d: Detail = low
     ? { seg: 10, box: 0, bevel: 1, lugs: 10 }
@@ -506,6 +530,7 @@ export function buildRover(tier: Tier): Rover {
   // Side rails under the shell lip, where the suspension arms hang.
   for (const z of [-1, 1]) chassis.add("dark", rbox(d, 1.02, 0.05, 0.03, 0.012), 0, 0.3, z * 0.335);
 
+  yield;
   // Collection bin, in the body's language: bone walls over a graphite base band, a graphite
   // rim, vent slots on every face, and a dark liner so the inside reads as a well.
   const binW = 0.5;
@@ -585,8 +610,9 @@ export function buildRover(tier: Tier): Rover {
   chassis.add("paint", new CylinderGeometry(0.031, 0.035, 0.008, d.seg), -0.62, 0.515, 0.27);
 
   chassis.into(body, mats, shadows);
+  yield;
 
-  const decal = decalTexture();
+  const decal = yield* decalTexture();
   if (decal) {
     const decalMat = new MeshStandardMaterial({
       map: decal,
@@ -605,6 +631,8 @@ export function buildRover(tier: Tier): Rover {
       body.add(plate);
     }
   }
+
+  yield;
 
   // --- Wheels and suspension -----------------------------------------------------------------
   const wheelGroup = wheel(d, mats, shadows);
@@ -663,6 +691,8 @@ export function buildRover(tier: Tier): Rover {
     }
     wheels.push({ x, z, sus, spin, arm, armLength, damper, offset: new Spring(30, 0.55) });
   }
+
+  yield;
 
   // --- Arm -----------------------------------------------------------------------------------
   const turret = new Group();
@@ -751,6 +781,8 @@ export function buildRover(tier: Tier): Rover {
   grasp.position.set(0, -ARM.GRASP, 0);
   wrist.add(grasp);
 
+  yield;
+
   // --- Mast head -----------------------------------------------------------------------------
   const pan = new Group();
   pan.position.set(MAST.x, MAST.head, 0);
@@ -784,6 +816,8 @@ export function buildRover(tier: Tier): Rover {
   eye.position.set(0.08, 0, 0);
   tilt.add(eye);
 
+  yield;
+
   // --- Bin contents: cut broom piling up ------------------------------------------------------
   const heap = new Group();
   heap.position.set(BIN.x, BIN.floor + 0.02, 0);
@@ -804,6 +838,8 @@ export function buildRover(tier: Tier): Rover {
     heap.add(c);
     clumps.push(c);
   }
+
+  yield;
 
   // --- Motion --------------------------------------------------------------------------------
   const jw = 13;

@@ -32,7 +32,7 @@ const SEGMENTS: Record<Tier, number> = { high: 512, mid: 320, low: 192 };
 const isLabStage = (stage: Stage): stage is LabStage => "onQuality" in stage;
 
 export async function buildWorld(stage: Stage, plan: Plan): Promise<LabWorld> {
-  const { tier, scene, renderer, camera } = stage;
+  const { tier, scene, camera } = stage;
   const slicer = new Slicer(10);
   const object = new Group();
   object.name = "world";
@@ -61,14 +61,8 @@ export async function buildWorld(stage: Stage, plan: Plan): Promise<LabWorld> {
       stage.requestRender();
     });
   }
-  // Compile every program now, not on the first frame: in parallel where the driver can
-  // (compileAsync warns where it can't, so it only runs there).
+  // Programs compile in stage.present(), once the page has added everything else too.
   await slicer.now();
-  if (renderer.extensions.has("KHR_parallel_shader_compile")) {
-    await renderer.compileAsync(scene, camera);
-  } else {
-    renderer.compile(scene, camera);
-  }
   stage.requestRender();
 
   const eye = new Vector3();
