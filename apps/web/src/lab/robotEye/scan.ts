@@ -30,6 +30,8 @@ const SWEEP = 0.55;
 /** The corridor, metres either side of row 0's line (uphill is -z). */
 const UP = 9;
 const DOWN = 7;
+/** Contour interval of the scan's ground, metres. */
+const CONTOUR = 0.5;
 
 interface Counts {
   /** Ground scan-line spacing along the row (dx) and across it (dz), metres. */
@@ -39,9 +41,9 @@ interface Counts {
   oak: number;
 }
 const COUNTS: Record<Tier, Counts> = {
-  high: { lines: { dx: 0.2, dz: 0.11 }, grass: 70_000, broom: 420, oak: 2600 },
-  mid: { lines: { dx: 0.3, dz: 0.15 }, grass: 38_000, broom: 260, oak: 1600 },
-  low: { lines: { dx: 0.45, dz: 0.22 }, grass: 16_000, broom: 140, oak: 800 },
+  high: { lines: { dx: 0.25, dz: 0.04 }, grass: 40_000, broom: 520, oak: 2600 },
+  mid: { lines: { dx: 0.34, dz: 0.05 }, grass: 24_000, broom: 320, oak: 1600 },
+  low: { lines: { dx: 0.5, dz: 0.08 }, grass: 10_000, broom: 160, oak: 800 },
 };
 
 export interface Scan {
@@ -67,7 +69,8 @@ const vertex = /* glsl */ `
     vec4 mv = modelViewMatrix * vec4(position, 1.0);
     float dist = max(-mv.z, 0.1);
     float fresh = exp(-age * 1.3);
-    float shrink = 1.0 - smoothstep(0.0, 0.5, gone);
+    // Gone when pulled, and thinned right at the lens so nothing looms.
+    float shrink = (1.0 - smoothstep(0.0, 0.5, gone)) * smoothstep(4.0, 10.0, dist);
     gl_PointSize = clamp(aInfo.z * uScale / dist * (1.0 + fresh * 1.6), 1.0, 6.0) * shrink;
     vec3 c = mix(color, vec3(1.0, 0.95, 0.84) * 1.5, fresh * 0.8);
     vColor = mix(c, uBg, smoothstep(26.0, 95.0, dist) * 0.85);
@@ -129,7 +132,8 @@ export async function buildScan(opts: {
     .filter(({ target }) => target.z > row - UP && target.z < row + DOWN)
     .filter(({ target }) => target.x > x0 && target.x < x1);
   const oakSites = oaks.filter(
-    (o) => o.x > x0 - 4 && o.x < x1 + 4 && o.z > row - UP - 14 && o.z < row + DOWN + 14,
+    // Uphill of the trail only: downhill oaks would stand between the orbit and the scan.
+    (o) => o.x > x0 - 4 && o.x < x1 + 4 && o.z > row - UP - 14 && o.z < row + 1,
   );
   const lines = Math.ceil((x1 - x0) / counts.lines.dx) * Math.ceil((UP + DOWN) / counts.lines.dz);
   const total =
@@ -156,17 +160,23 @@ export async function buildScan(opts: {
 
   // Ground: scan lines across the corridor, shaded by the morning sun so the relief reads.
   const soil = new Color(0.16, 0.11, 0.06);
+  const contour = new Color(1.1, 1.0, 0.86);
   const normal = new Vector3();
   const { dx, dz } = counts.lines;
   for (let x = x0; x < x1; x += dx) {
     for (let z = row - UP; z < row + DOWN; z += dz) {
-      const px = x + (next() - 0.5) * dx * 0.5;
-      const pz = z + (next() - 0.5) * dz * 0.3;
+      const px = x + (next() - 0.5) * dx * 0.08;
+      const pz = z + (next() - 0.5) * dz * 0.5;
       groundColor(px, pz, c);
       normalAt(px, pz, normal);
-      const lit = 0.45 + 0.9 * Math.max(0, normal.dot(SUN_DIR));
-      c.lerp(soil, 0.2).multiplyScalar(lit * (1.0 + next() * 0.35));
-      push(px, ground(px, pz) + 0.02, pz, bornAt(px, pz), Infinity, 0.034);
+      const lit = 0.35 + 1.6 * Math.max(0, normal.dot(SUN_DIR)) ** 1.5;
+      c.lerp(soil, 0.15).multiplyScalar(lit * (0.9 + next() * 0.25));
+      const y = ground(px, pz);
+      // Survey contours every half metre of height: the slope drawn in the scan itself.
+      const f = y / CONTOUR - Math.floor(y / CONTOUR);
+      const onLine = Math.min(f, 1 - f) < 0.07;
+      if (onLine) c.lerp(contour, 0.65);
+      push(px, y + 0.02, pz, bornAt(px, pz), Infinity, onLine ? 0.036 : 0.028);
     }
     await opts.yieldNow();
   }
@@ -202,13 +212,17 @@ export async function buildScan(opts: {
     const H = BROOM_HEIGHT * target.scale;
     const born = bornAt(target.x, target.z);
     const y0 = ground(target.x, target.z);
+    // Stems fan out from one crown, curving outward; points run along them.
+    const stems = 16;
     for (let k = 0; k < counts.broom; k++) {
+      const stem = k % stems;
+      const a = target.turn + stem * 2.399 + (next() - 0.5) * 0.12;
+      const lean = (0.18 + ((stem * 7) % stems) / stems) * 0.42;
       const u = Math.sqrt(next());
-      const h = u * H;
-      const r = (0.06 + 0.34 * Math.sin(Math.PI * clamp(u * 0.9 + 0.05)) ** 0.8) * target.scale;
-      const a = next() * Math.PI * 2;
-      const rr = r * Math.sqrt(0.35 + next() * 0.65);
-      const flower = u > 0.45 && next() < 0.38 * smooth(0.45, 0.9, u);
+      const reach = 0.9 + ((stem * 5) % stems) / stems / 5;
+      const h = u * H * reach * (1 - 0.18 * lean);
+      const rr = (0.03 + H * lean * u ** 1.4) * (0.92 + next() * 0.16);
+      const flower = u > 0.4 && next() < 0.5 * smooth(0.4, 0.85, u);
       if (flower) c.copy(bloom).multiplyScalar(0.85 + next() * 0.3);
       else c.copy(leaf).multiplyScalar(0.7 + next() * 0.6);
       push(
@@ -217,7 +231,7 @@ export async function buildScan(opts: {
         target.z + Math.sin(a) * rr,
         born,
         target.pulledAt,
-        flower ? 0.05 : 0.042,
+        flower ? 0.05 : 0.036,
       );
     }
     await opts.yieldNow();

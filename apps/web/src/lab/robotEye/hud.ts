@@ -34,14 +34,17 @@ export interface HudFrame {
   rover: RoverState;
   carried: Carried | null;
   lock: Lock | null;
-  /** Rover x by which a plant counts as seen (the scan front). */
+  /** Whether the camera has seen the plant at (x, z) yet (the scan front has passed it). */
   seenX: (x: number, z: number) => boolean;
-  /** Sim time the row started (for the swept path on the map). */
+  /** Row x where the loop starts (the swept path on the map runs from here). */
   startX: number;
   rowEnd: number;
 }
 
 const EDGE = 8;
+/** The header bar and the counters' band, kept clear of labels (CSS px). */
+const TOP = 64;
+const BOTTOM = 96;
 const DASH = [2, 3];
 const NO_DASH: number[] = [];
 /** Label strings, made once: "0.50".."0.99" and "0.0 m".."13.0 m". */
@@ -63,12 +66,21 @@ export function createHud(hud: HTMLCanvasElement, map: HTMLCanvasElement, tier: 
   let dpr = 1;
 
   const mapRect = { x0: Infinity, y1: -Infinity };
+  const headRect = { x1: 0, y1: 0 };
+  let headline = false;
   const resize = () => {
     dpr = Math.min(window.devicePixelRatio || 1, dprCap);
     const a = hud.getBoundingClientRect();
     const b = map.getBoundingClientRect();
     mapRect.x0 = b.left - a.left - 10;
     mapRect.y1 = b.bottom - a.top;
+    // The headline's text, not its box (the box spans the stage).
+    const h1 = hud.parentElement?.querySelector(".lab-h1");
+    const textRange = document.createRange();
+    if (h1) textRange.selectNodeContents(h1);
+    const head = h1 ? textRange.getBoundingClientRect() : null;
+    headRect.x1 = head ? head.right - a.left + 8 : 0;
+    headRect.y1 = head ? head.bottom - a.top + 8 : 0;
     w = hud.clientWidth;
     h = hud.clientHeight;
     hud.width = Math.round(w * dpr);
@@ -87,8 +99,8 @@ export function createHud(hud: HTMLCanvasElement, map: HTMLCanvasElement, tier: 
 
   /** Screen box of a plant standing at (x, y, z) with scale s; false if not in front. */
   const project = (cam: PerspectiveCamera, x: number, y: number, z: number, s: number) => {
-    const r = 0.42 * s;
-    const top = BROOM_HEIGHT * s * 0.92;
+    const r = 0.36 * s;
+    const top = BROOM_HEIGHT * s * 0.88;
     box.x0 = box.y0 = Infinity;
     box.x1 = box.y1 = -Infinity;
     for (let k = 0; k < 8; k++) {
@@ -175,7 +187,7 @@ export function createHud(hud: HTMLCanvasElement, map: HTMLCanvasElement, tier: 
       order[b + 1] = v;
     }
     const small = w < 520;
-    const fontPx = small ? 10.5 : 11.5;
+    const fontPx = small ? 10.5 : 12.5;
     ctx.textBaseline = "alphabetic";
     ctx.lineCap = "square";
     let drawn = 0;
@@ -226,20 +238,23 @@ export function createHud(hud: HTMLCanvasElement, map: HTMLCanvasElement, tier: 
       }
       if (alpha <= 0.01) continue;
       // Close up a plant overfills the frame: keep every corner on screen.
+      // Inside the chrome: below the header bar, above the counters.
       x0 = Math.max(x0, EDGE);
-      y0 = Math.max(y0, EDGE + fontPx + 8);
+      y0 = Math.max(y0, TOP + fontPx + 8);
       x1 = Math.min(x1, w - EDGE);
-      y1 = Math.min(y1, h - EDGE);
+      y1 = Math.min(y1, h - BOTTOM - fontPx - 6);
       if (x1 - x0 < 10 || y1 - y0 < 10) continue;
       // Leave the minimap's corner clear for anything but the lock.
       if (!locked && x1 > mapRect.x0 && y0 < mapRect.y1 + 14) continue;
+      // ...and the headline's, while it is up.
+      if (headline && x0 < headRect.x1 && y0 - fontPx - 8 < headRect.y1) continue;
       const pink = locked || pulled;
       ctx.globalAlpha = alpha;
       // A dark hairline under every stroke keeps it legible on sky and on straw.
       ctx.lineWidth = pink ? 3.4 : 2.6;
       ctx.strokeStyle = "rgba(20, 14, 6, 0.28)";
       brackets(ctx, x0, y0 + 0.5, x1, y1 + 0.5, len);
-      ctx.lineWidth = pink ? 1.75 : 1;
+      ctx.lineWidth = pink ? (small ? 1.75 : 2) : 1;
       ctx.strokeStyle = pink ? FLAG : INK;
       brackets(ctx, x0, y0, x1, y1, len);
 
@@ -385,7 +400,8 @@ export function createHud(hud: HTMLCanvasElement, map: HTMLCanvasElement, tier: 
 
   return {
     resize,
-    draw(f: HudFrame, brackets: boolean) {
+    draw(f: HudFrame, brackets: boolean, headlineUp: boolean) {
+      headline = headlineUp;
       drawBrackets(f, brackets);
       drawMap(f);
     },

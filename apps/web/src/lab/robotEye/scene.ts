@@ -23,6 +23,7 @@ import {
 import type { LabScene, Mount } from "../boot";
 import type { Carried } from "../world/contracts";
 import { clamp, ease, lerp, smooth } from "../world/noise";
+import { BROOM_HEIGHT } from "../world/broom";
 import { buildPins } from "../world/pins";
 import { makePlan, pulledBy, roverAt, type RoverState, type Segment } from "../world/plan";
 import { buildRover } from "../world/rover";
@@ -145,7 +146,11 @@ export const mount: Mount = async ({ root, canvas, tier, poster }) => {
       if (!p) continue;
       const want = carried?.target === i ? 1 : t >= p.pulledAt ? 2 : 0;
       if (want === 1 && carried) {
-        world.broom.place(i, carried.root, carried.scale, carried.lean);
+        // Swinging to the bin the plant passes a hand's width from the lens: the camera sees
+        // it go, not a frame full of stems.
+        at.copy(carried.root).y += 0.5 * BROOM_HEIGHT * carried.scale;
+        if (mode === "camera" && at.distanceTo(eyePos) < 1.05) world.broom.hide(i);
+        else world.broom.place(i, carried.root, carried.scale, carried.lean);
         changed = true;
       } else if (want !== broomState[i]) {
         if (want === 0) {
@@ -198,7 +203,8 @@ export const mount: Mount = async ({ root, canvas, tier, poster }) => {
       const tall = camera.aspect < 1;
       const dist = lerp(tall ? 21 : 16, tall ? 40 : 32, ease(zoom));
       const elev = lerp(0.5, 0.9, zoom);
-      const az = -0.75 + orbit + drag;
+      // A phone looks down the row from behind; a desktop from the downhill side.
+      const az = (tall ? -1.2 : -0.75) + orbit + drag;
       // Look a little behind the rover, so the trail fills the frame and the rover leads it.
       look.set(state.x - lerp(4, 12, zoom), state.z, 0);
       const gx = look.x;
@@ -229,24 +235,33 @@ export const mount: Mount = async ({ root, canvas, tier, poster }) => {
     let goalYaw = 0;
     let goalPitch = 0;
     let target = -1;
+    let resolved = false;
     for (const s of rowPulls) {
       const p = plan.targets[s.target];
-      if (p && t < p.pulledAt + 0.7) {
+      if (p && t < s.t1) {
         target = s.target;
+        resolved = t >= p.pulledAt;
         break;
       }
     }
     const p = target >= 0 ? plan.targets[target] : undefined;
     if (p) {
-      aim.set(p.x, p.y + 0.4 * p.scale, p.z).sub(eyePos);
+      // The plant, then (once it is out) the spot it came from, while it swings to the bin.
+      aim.set(p.x, p.y + (resolved ? 0 : 0.4 * p.scale), p.z).sub(eyePos);
       const ahead = Math.hypot(aim.x, aim.z);
       inv.copy(eyeQuat).multiply(fix).invert();
       aim.applyQuaternion(inv);
       const yaw = Math.atan2(-aim.x, -aim.z);
       const pitch = Math.atan2(aim.y, Math.hypot(aim.x, aim.z));
       const near = smooth(14, 5, ahead);
-      goalYaw = clamp(yaw * 0.72 * near, -0.75, 0.75);
-      goalPitch = clamp(pitch * 0.55 * near, -0.32, 0.06);
+      // Far off, a glance toward the side the next plant is on; close, the plant itself.
+      goalYaw = clamp(
+        yaw * 0.72 * near +
+          Math.sign(yaw) * (0.3 + 0.16 * smooth(1, 1.7, camera.aspect)) * (1 - 0.45 * near),
+        -0.8,
+        0.8,
+      );
+      goalPitch = clamp(pitch * (resolved ? 0.8 : 0.55) * near, -0.5, 0.06);
     }
     // Keep the horizon in frame: the view never drops below about a third of its height.
     aim.set(0, 0, -1).applyQuaternion(inv.copy(eyeQuat).multiply(fix));
@@ -362,7 +377,7 @@ export const mount: Mount = async ({ root, canvas, tier, poster }) => {
     frame.t = t;
     frame.carried = carried;
     frame.lock = lockAt(t);
-    hud?.draw(frame, mode === "camera" && !poster);
+    hud?.draw(frame, mode === "camera" && !poster, root.dataset.headline === "on");
 
     const pulled = pulledBy(plan, t);
     if (pulled !== lastPulled && pulledOut) {
@@ -482,7 +497,7 @@ function makeFrustum(): Object3D {
   geometry.setAttribute("position", new Float32BufferAttribute(v, 3));
   const lines = new LineSegments(
     geometry,
-    new LineBasicMaterial({ color: "#fff6e4", transparent: true, opacity: 0.45, fog: false }),
+    new LineBasicMaterial({ color: "#fff6e4", transparent: true, opacity: 0.3, fog: false }),
   );
   const group = new Group();
   group.add(lines);
