@@ -60,7 +60,7 @@ interface Shape {
   bark: string;
 }
 
-const SHAPES: Shape[] = [
+export const SHAPES: Shape[] = [
   // Valley oak: broad, heavy limbs reaching out to separate drooping masses.
   {
     radius: 7.6,
@@ -115,7 +115,7 @@ const SHAPES: Shape[] = [
 ];
 
 /** Different trees grown per species (seeds), by tier: each one more draw call pair. */
-const FORMS: Record<Tier | "far", number> = { high: 2, mid: 2, low: 1, far: 1 };
+export const FORMS: Record<Tier | "far", number> = { high: 2, mid: 2, low: 1, far: 1 };
 
 interface Detail {
   /** Leaf clumps over all the masses' shells (0: each mass is its core and sprays). */
@@ -130,7 +130,7 @@ interface Detail {
   cards: number;
 }
 
-const DETAIL: Record<Tier | "far", Detail> = {
+export const DETAIL: Record<Tier | "far", Detail> = {
   high: { shell: 140, detail: 0, radial: 9, bends: 3, twigs: 2, cards: 7 },
   mid: { shell: 96, detail: 0, radial: 7, bends: 2, twigs: 1, cards: 5 },
   low: { shell: 56, detail: 0, radial: 6, bends: 2, twigs: 1, cards: 4 },
@@ -259,7 +259,7 @@ function crownMasses(shape: Shape, next: () => number): Mass[] {
   return masses;
 }
 
-function oakGeometry(
+export function oakGeometry(
   shape: Shape,
   seed: number,
   level: Detail,
