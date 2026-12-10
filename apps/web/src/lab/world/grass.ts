@@ -268,6 +268,8 @@ vec3 labTint = textureLod(uLabTint, labUv, 0.0).rgb;
 float labPatch = labNoise(vec3(labXZ * 0.35, 1.7)) * 0.5 + labNoise(vec3(labXZ * 1.1, 4.3)) * 0.25 - 0.375;
 labTint *= (0.86 + 0.26 * fract(labR.z * 9.7 + labR.x * 1.3)) * (1.0 + labPatch * 0.6);
 labTint = mix(labTint, vec3(0.86, 0.7, 0.4), step(fract(labR.w * 13.1 + labR.y * 2.9), 0.14) * 0.35);
+// And one in ten greyer, still half green: a field of mixed grasses, not one crop.
+labTint = mix(labTint, vec3(dot(labTint, vec3(0.3, 0.5, 0.2))) * vec3(0.9, 1.0, 0.82), step(fract(labR.x * 17.3 + labR.w * 5.1), 0.1) * 0.55);
 vLabTint = labTint;
 vec3 objectNormal = labRot * vec3(normal);
 #ifdef USE_TANGENT

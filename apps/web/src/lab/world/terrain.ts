@@ -57,11 +57,14 @@ export function normalAt(x: number, z: number, out = v): Vector3 {
     .normalize();
 }
 
-const gold = new Color("#d7ae55");
+const gold = new Color("#d3ae5e");
 const straw = new Color("#ecd394");
 const ochre = new Color("#b4863b");
 const olive = new Color("#7f8143");
 const haze = new Color("#c9b98f");
+const pale = new Color("#e6d7ac");
+const bronze = new Color("#a07a42");
+const sage = new Color("#a6a37e");
 const tmp = new Color();
 
 export function groundColor(x: number, z: number, out: Color): Color {
@@ -70,6 +73,13 @@ export function groundColor(x: number, z: number, out: Color): Color {
   out.copy(gold).lerp(straw, smooth(-0.1, 0.55, patch + fine * 0.35));
   out.lerp(ochre, smooth(0.15, 0.7, -patch + fine * 0.2) * 0.7);
   out.lerp(olive, smooth(0.25, 0.9, wetness(x, z)) * 0.8);
+  // A dry field is never one colour: bleached straw where it cured first, bronze where it is
+  // thicker, and some grey-green (late filaree, clover) in broad drifts, tens of metres across.
+  const drift = fbm(x * 0.03 + 21, z * 0.034 - 8);
+  const broad = fbm(x * 0.009 - 5, z * 0.011 + 17);
+  out.lerp(pale, smooth(0.12, 0.5, drift + broad * 0.3) * 0.5);
+  out.lerp(bronze, smooth(0.18, 0.55, -drift + broad * 0.25) * 0.42);
+  out.lerp(sage, smooth(0.22, 0.6, broad - drift * 0.4) * 0.4);
   const distance = Math.hypot(x, z * 1.2);
   return out.lerp(tmp.copy(haze), smooth(260, 900, distance) * 0.5);
 }
