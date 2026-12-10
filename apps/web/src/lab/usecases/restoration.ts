@@ -10,12 +10,12 @@ export const restoration: Scenario = {
   poster: "hillside",
   headline: "Rangehand works outdoors.",
   label: "Simulated pass over a hillside",
-  // Pinned scroll (Harrison, 2026-12-10, "too much dead scroll at the end"): the story can no
-  // longer finish ahead of the page (pacer.ts ceiling), so the runway only sets how slowly a
-  // scroll must go to see it all while pinned: 4.6 and 4.0 screens of pinned scroll (was 5.4
-  // and 4.6), about 170 px/s on a 900 px laptop and 140 px/s on an 844 px phone over 24 s.
-  // Shorter would show a faster scroller less of the story before the stage scrolls away.
-  story: { wide: "560svh", tall: "500svh" },
+  // Pinned scroll: 6.5 screens on a laptop, 5.5 on a phone (was 5.4 and 4.6). The story can't
+  // finish ahead of the page (pacer.ts ceiling), so there is no dead scroll however long this
+  // is. A page that runs ahead pulls the story along at up to 1/8 per s, so the story needs at
+  // least 8 s. The runway sets which scroll speed still finishes it while pinned: about
+  // 600 px/s on a 900 px laptop and 450 px/s on an 844 px phone (simulated).
+  story: { wide: "750svh", tall: "650svh" },
   // 24 s at the pace (was 12, "the main scroll makes the animation go really fast"): the
   // opening hold 1.1 s, the descent 4.9 s, the chase 10.8 s, the pull-back 5.3 s, the map 1.9 s.
   duration: 24,

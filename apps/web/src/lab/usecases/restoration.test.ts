@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ceiling, LEAD } from "../engine/pacer";
+import { ceiling, FINISH, LEAD } from "../engine/pacer";
 import { plans } from "../engine/plans";
 import { pulledBy } from "../world/plan";
 import { SWATH_ACRES } from "../world/terrain";
@@ -38,9 +38,11 @@ describe("restoration scenario", () => {
       const match = /^(\d+(?:\.\d+)?)svh$/.exec(length);
       expect(match).not.toBeNull();
       const range = Number(match?.[1]) / 100 - 1;
-      // Long enough to play the story pinned, short of the old 5.4-screen runway.
-      expect(range).toBeGreaterThanOrEqual(3);
-      expect(range).toBeLessThan(5.4);
+      // Long enough to finish a normal scroll's story while pinned: at the top speed of 1/8 per
+      // second the story takes 8 s, and the page puts its end FINISH screens before the pin's.
+      expect(range).toBeGreaterThanOrEqual(5);
+      expect(range).toBeLessThanOrEqual(7);
+      expect(range).toBeGreaterThan(FINISH + 3);
       // The final frame becomes reachable half a screen before the pinned section ends, so the
       // price block follows within half a screen of the last frame...
       const finalAt = range - LEAD;
