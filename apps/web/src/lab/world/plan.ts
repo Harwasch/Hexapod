@@ -6,11 +6,18 @@ export const ROW_SPACING = 2.7;
 export const ROWS = Math.floor((SWATH.z1 - SWATH.z0) / ROW_SPACING);
 export const TARGET_COUNT = 412;
 export const DRIVE_SPEED = 1;
-export const PULL_SECONDS = 2.8;
+/** Lean in, reach, grip, strain, pull, stow in the tray, fold: about 4 s of a hexapod's work. */
+export const PULL_SECONDS = 3.8;
 /** Pulled at this fraction of a pull: the gripper has the plant out of the ground. */
-export const PULLED_AT = 0.56;
-/** Front arm turret, metres ahead of the rover's centre. */
-export const TURRET_AHEAD = 0.55;
+export const PULLED_AT = 0.53;
+/** The arm's yaw axis, metres ahead of the body's centre (FA-2 mount_x). */
+export const TURRET_AHEAD = 0.26;
+/**
+ * Where the hexapod stands for a pull: the plant this far ahead of its centre and this far to
+ * the side, in reach of the arm once the body leans in, and clear of the front feet.
+ */
+export const PLANT_AHEAD = 0.78;
+export const PLANT_SIDE = 0.25;
 
 export const rowZ = (k: number) => SWATH.z1 - ROW_SPACING / 2 - ROW_SPACING * k;
 export const rowDir = (k: number) => (k % 2 === 0 ? 1 : -1);
@@ -37,7 +44,8 @@ function makeTargets(): Target[] {
   const add = (x: number, z: number) => {
     const cx = clamp(x, SWATH.x0 + 1, SWATH.x1 - 1);
     let cz = clamp(z, SWATH.z0 + 0.4, SWATH.z1 - 0.4);
-    // Keep plants off the wheel tracks: at least 0.7 m either side of the row line.
+    // Keep plants off the row line, where the hexapod walks between them: at least 0.7 m
+    // either side of it.
     const line = rowZ(clamp(Math.floor((SWATH.z1 - cz) / ROW_SPACING), 0, ROWS - 1));
     if (Math.abs(cz - line) < 0.7) cz = line + (cz >= line ? 0.7 : -0.7);
     if (far(cx, cz)) points.push({ x: cx, z: cz });
@@ -81,8 +89,18 @@ function makeTargets(): Target[] {
 }
 
 export type Segment =
-  | { kind: "drive"; t0: number; t1: number; row: number; x0: number; x1: number }
-  | { kind: "pull"; t0: number; t1: number; row: number; x: number; target: number }
+  /** Walking in a straight line; z0/z1 let the hexapod crab sideways toward a plant. */
+  | {
+      kind: "drive";
+      t0: number;
+      t1: number;
+      row: number;
+      x0: number;
+      x1: number;
+      z0: number;
+      z1: number;
+    }
+  | { kind: "pull"; t0: number; t1: number; row: number; x: number; z: number; target: number }
   | { kind: "turn"; t0: number; t1: number; row: number; x: number };
 
 export interface Plan {
@@ -97,33 +115,39 @@ export function makePlan(): Plan {
   const targets = makeTargets();
   const segments: Segment[] = [];
   let t = 0;
+  const drive = (k: number, x0: number, x1: number, z0: number, z1: number) => {
+    const d = Math.hypot(x1 - x0, z1 - z0) / DRIVE_SPEED;
+    segments.push({ kind: "drive", t0: t, t1: t + d, row: k, x0, x1, z0, z1 });
+    t += d;
+  };
   for (let k = 0; k < ROWS; k++) {
     const dir = rowDir(k);
+    const line = rowZ(k);
     let x = dir > 0 ? X_START : X_END;
+    let z = line;
     const order = targets
       .map((target, i) => ({ target, i }))
       .filter(({ target }) => target.row === k)
       .sort((a, b) => (a.target.x - b.target.x) * dir);
     for (const { target, i } of order) {
-      const want = target.x - dir * (TURRET_AHEAD + 0.15);
+      const want = target.x - dir * PLANT_AHEAD;
       const stop =
         dir > 0 ? Math.max(x, Math.min(want, X_END)) : Math.min(x, Math.max(want, X_START));
-      if (Math.abs(stop - x) > 0.01) {
-        const d = Math.abs(stop - x) / DRIVE_SPEED;
-        segments.push({ kind: "drive", t0: t, t1: t + d, row: k, x0: x, x1: stop });
-        t += d;
+      // Crab toward the plant's side of the row, so it stands PLANT_SIDE off the body's line.
+      const side = target.z >= line ? 1 : -1;
+      const zStop = target.z - side * PLANT_SIDE;
+      if (Math.abs(stop - x) > 0.01 || Math.abs(zStop - z) > 0.01) {
+        drive(k, x, stop, z, zStop);
         x = stop;
+        z = zStop;
       }
-      segments.push({ kind: "pull", t0: t, t1: t + PULL_SECONDS, row: k, x, target: i });
+      segments.push({ kind: "pull", t0: t, t1: t + PULL_SECONDS, row: k, x, z, target: i });
       target.pulledAt = t + PULL_SECONDS * PULLED_AT;
       t += PULL_SECONDS;
     }
-    const end = dir > 0 ? X_END : X_START;
-    const d = Math.abs(end - x) / DRIVE_SPEED;
-    segments.push({ kind: "drive", t0: t, t1: t + d, row: k, x0: x, x1: end });
-    t += d;
+    drive(k, x, dir > 0 ? X_END : X_START, z, line);
     if (k < ROWS - 1) {
-      segments.push({ kind: "turn", t0: t, t1: t + 5, row: k, x: end });
+      segments.push({ kind: "turn", t0: t, t1: t + 5, row: k, x: dir > 0 ? X_END : X_START });
       t += 5;
     }
   }
@@ -169,18 +193,21 @@ export function roverAt(plan: Plan, time: number, out: RoverState): RoverState {
   let along: number;
   if (seg.kind === "drive") {
     out.x = seg.x0 + (seg.x1 - seg.x0) * f;
+    out.z = seg.z0 + (seg.z1 - seg.z0) * f;
     along = Math.abs(out.x - (dir > 0 ? X_START : X_END));
   } else if (seg.kind === "pull") {
     out.x = seg.x;
+    out.z = seg.z;
     out.pull = { target: seg.target, phase: f };
     along = Math.abs(out.x - (dir > 0 ? X_START : X_END));
   } else {
-    // A U-turn uphill to the next row, bulging past the row end.
+    // A U-turn uphill to the next row, bulging past the row end: a left turn at the east end,
+    // a right turn at the west end, so the body always faces the way it walks.
     const r = ROW_SPACING / 2;
     const a = f * Math.PI;
     out.x = seg.x + dir * Math.sin(a) * r;
     out.z = rowZ(seg.row) - r + Math.cos(a) * r;
-    out.heading = (dir > 0 ? 0 : Math.PI) + a;
+    out.heading = dir > 0 ? a : Math.PI - a;
     along = rowLength;
   }
   out.covered = (seg.row * rowLength + along) * ROW_SPACING;
