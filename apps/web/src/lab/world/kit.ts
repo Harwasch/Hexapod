@@ -8,7 +8,9 @@ import {
   Matrix4,
   Quaternion,
   Vector3,
+  type Camera,
   type WebGLProgramParametersWithUniforms,
+  type WebGLRenderer,
 } from "three";
 import { WIND_GLSL, wind } from "./wind";
 
@@ -20,13 +22,25 @@ export class GeometryBuilder {
   private normals: number[] = [];
   private colors: number[] = [];
   private extra: number[] = [];
+  private aux: number[] = [];
+  private hasAux = false;
   private readonly p = new Vector3();
   private readonly n = new Vector3();
   private readonly c = new Color();
   private readonly normalMatrix = new Matrix3();
 
-  /** Adds a part, transformed, with each vertex shaded; `extra` fills the aLeaf attribute. */
-  add(part: BufferGeometry, transform: Matrix4, shade: Shade, extra = 0): void {
+  /**
+   * Adds a part, transformed, with each vertex shaded; `extra` fills the aLeaf attribute and
+   * `aux`, if any part sets it, the vec4 aAux attribute (0 for parts that don't).
+   */
+  add(
+    part: BufferGeometry,
+    transform: Matrix4,
+    shade: Shade,
+    extra = 0,
+    aux?: readonly [number, number, number, number],
+  ): void {
+    if (aux) this.hasAux = true;
     const geometry = part.index ? part.toNonIndexed() : part;
     const position = geometry.getAttribute("position");
     const normal = geometry.getAttribute("normal");
@@ -39,6 +53,7 @@ export class GeometryBuilder {
       this.normals.push(this.n.x, this.n.y, this.n.z);
       this.colors.push(this.c.r, this.c.g, this.c.b);
       this.extra.push(extra);
+      this.aux.push(...(aux ?? [0, 0, 0, 0]));
     }
     if (geometry !== part) geometry.dispose();
     part.dispose();
@@ -50,6 +65,9 @@ export class GeometryBuilder {
     geometry.setAttribute("normal", new BufferAttribute(new Float32Array(this.normals), 3));
     geometry.setAttribute("color", new BufferAttribute(new Float32Array(this.colors), 3));
     geometry.setAttribute("aLeaf", new BufferAttribute(new Float32Array(this.extra), 1));
+    if (this.hasAux) {
+      geometry.setAttribute("aAux", new BufferAttribute(new Float32Array(this.aux), 4));
+    }
     geometry.computeBoundingSphere();
     geometry.computeBoundingBox();
     return geometry;
@@ -57,6 +75,17 @@ export class GeometryBuilder {
 }
 
 const UP = new Vector3(0, 1, 0);
+
+/** World size of one pixel at 1 m from the camera (perspective), for every material that keeps thin things at least a pixel wide. */
+export const labPixel = { value: 0.001 };
+
+/** Keeps `labPixel` in step with the camera and canvas being drawn (call from onBeforeRender). */
+export function trackPixel(renderer: WebGLRenderer, camera: Camera): void {
+  // Only perspective views (the shadow pass's orthographic camera has p = 2 / height).
+  if (camera.projectionMatrix.elements[15] !== 0) return;
+  const p = camera.projectionMatrix.elements[5] ?? 1;
+  labPixel.value = 2 / (p * Math.max(renderer.domElement.height, 1));
+}
 
 /** A tapered open tube from a to b, as a part and the transform that places it. */
 export function limb(

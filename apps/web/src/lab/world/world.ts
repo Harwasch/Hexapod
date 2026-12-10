@@ -14,7 +14,7 @@ import { wind } from "./wind";
 
 /**
  * What the world offers beyond the contract. Call update(clock) every frame (it also picks the
- * broom's level of detail from the stage camera).
+ * broom's level of detail and the grass cells' counts from the stage camera).
  */
 export interface LabWorld extends World {
   broom: LabBroom;
@@ -75,10 +75,13 @@ export async function buildWorld(stage: Stage, plan: Plan): Promise<LabWorld> {
     groundHeight: (x, z) => ground.height(x, z),
     update(clock) {
       wind.uTime.value = clock;
-      broom.lod(camera.getWorldPosition(eye));
+      camera.getWorldPosition(eye);
+      broom.lod(eye);
+      grass.update(eye, clock);
     },
     dispose() {
       scene.remove(object);
+      grass.dispose();
       object.traverse((o) => {
         const mesh = o as Partial<Mesh>;
         mesh.geometry?.dispose();

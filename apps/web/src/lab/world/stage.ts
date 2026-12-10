@@ -513,7 +513,7 @@ export async function createStage(opts: StageOptions): Promise<LabStage> {
     return presenting;
   }
 
-  return {
+  const stage: LabStage = {
     renderer,
     scene,
     camera,
@@ -570,4 +570,7 @@ export async function createStage(opts: StageOptions): Promise<LabStage> {
       unpatch();
     },
   };
+  // Development builds only: the stage for capture scripts (triangle and draw-call counts).
+  if (import.meta.env.DEV) (window as { __labStage?: LabStage }).__labStage = stage;
+  return stage;
 }
