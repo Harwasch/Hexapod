@@ -42,7 +42,7 @@ def use_device(kind: str) -> list[str]:
 def main() -> None:
     job = json.loads(sys.argv[sys.argv.index("--") + 1])
     scene = bpy.context.scene
-    settings.apply(scene, job["crop"], job.get("samples"))
+    settings.apply(scene, job["crop"], job.get("samples"), frame=int(job["frame"]))
     camera = settings.CROPS[job["crop"]]["camera"]
     if camera not in bpy.data.objects:
         raise SystemExit(f"camera {camera} not in the scene")

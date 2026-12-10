@@ -20,7 +20,10 @@ from mathutils import Quaternion, Vector
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / "render"))
 
+import settings as render_settings
+import shutter
 from world import build_world, fetch_assets, grass, load_timeline, load_world, lod
 from world.data import OUT
 
@@ -180,6 +183,34 @@ def robot(
     return root
 
 
+def shutter_table(scene: bpy.types.Scene, world, tl) -> None:
+    """Per-frame, per-crop shutter from the cameras' image motion (render/settings.py's rule).
+
+    Stored as scene["hex_film_shutter"]; blender_job.py applies the rendered frame's value.
+    """
+    chapters = [f["chapter"] for f in tl.frames]
+    table: dict = {"start": min(f["frame"] for f in tl.frames)}
+    for crop, spec in render_settings.CROPS.items():
+        w, h = spec["resolution"]
+        cams = [f[crop] for f in tl.frames]
+        motion = shutter.image_motion(cams, w / h, world.terrain.sample)
+        table[crop] = shutter.shutters(
+            motion,
+            chapters,
+            render_settings.shutter_rule,
+            render_settings.SHUTTER["smooth_frames"],
+        )
+        short = [
+            v
+            for v in table[crop]
+            if v < render_settings.MOTION_BLUR["motion_blur_shutter"]
+        ]
+        print(
+            f"[scene] shutter {crop}: {len(short)} frames shortened, min {min(table[crop]):.3f}"
+        )
+    scene["hex_film_shutter"] = table
+
+
 def grass_lod_keys(grass_ob: bpy.types.Object, tl) -> None:
     """Per-frame pixel zoom for the grass density (the wide crop's pixel over a 40-degree one)."""
     mod = grass_ob.modifiers["scatter"]
@@ -215,6 +246,8 @@ def main() -> None:
     scene.render.fps = tl.fps
     parts = build_world(world, tl, a.assets, haze=not a.no_haze, step=a.lod_step)
     cameras(scene, tl)
+    if all("fov" in f["wide"] for f in tl.frames):
+        shutter_table(scene, world, tl)
     root = robot(
         scene, tl, a.timeline or OUT / "timeline.json", a.world or OUT / "world.json"
     )

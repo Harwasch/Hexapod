@@ -56,12 +56,49 @@ MOTION_BLUR: dict[str, Any] = {
     "motion_blur_position": "CENTER",
 }
 
+# Per-frame shutter, by image motion (shutter.py measures it: the median ground displacement per
+# frame, in frame heights). In the chapters listed the shutter shortens so the ground streaks at
+# most `streak` frame heights (4 px at 1080p) during the exposure, never below `min` (43 degrees);
+# everywhere else it stays at the 180-degree default. scene.py stores the table in the .blend.
+SHUTTER: dict[str, Any] = {
+    "chapters": ("overview",),
+    "streak": 4 / 1080,
+    "min": 0.12,
+    "smooth_frames": 9,
+}
+
+
+def shutter_rule(motion: float, chapter: str) -> float:
+    """Shutter (fraction of a frame) for a frame whose ground moves `motion` frame heights."""
+    full = float(MOTION_BLUR["motion_blur_shutter"])
+    if chapter not in SHUTTER["chapters"] or motion <= 0:
+        return full
+    return max(SHUTTER["min"], min(full, SHUTTER["streak"] / motion))
+
+
+def shutter_at(scene: Any, crop: str, frame: int) -> float:
+    """The .blend's stored shutter for `crop` at `frame`, or the default without a table."""
+    table = scene.get("hex_film_shutter") if hasattr(scene, "get") else None
+    full = float(MOTION_BLUR["motion_blur_shutter"])
+    if not table or crop not in table:
+        return full
+    values = list(table[crop])
+    start = int(table.get("start", 0))
+    k = frame - start
+    return float(values[k]) if 0 <= k < len(values) else full
+
+
 # Cycles GPU backend. OptiX uses the RT cores; CUDA is only a diagnosis fallback (blender_job.py).
 DEVICE = "OPTIX"
 
 
-def apply(scene: Any, crop: str, samples: int | None = None) -> None:
-    """Set `scene` up for a final render of `crop` (camera, resolution, Cycles, colour, blur)."""
+def apply(
+    scene: Any, crop: str, samples: int | None = None, frame: int | None = None
+) -> None:
+    """Set `scene` up for a final render of `crop` (camera, resolution, Cycles, colour, blur).
+
+    With `frame`, the shutter is that frame's from the .blend's table (shutter_at).
+    """
     spec = CROPS[crop]
     r = scene.render
     r.engine = "CYCLES"
@@ -72,6 +109,8 @@ def apply(scene: Any, crop: str, samples: int | None = None) -> None:
     r.use_persistent_data = False
     for key, value in MOTION_BLUR.items():
         setattr(r, key, value)
+    if frame is not None:
+        r.motion_blur_shutter = shutter_at(scene, crop, frame)
     for key, value in CYCLES.items():
         setattr(scene.cycles, key, value)
     if samples is not None:
