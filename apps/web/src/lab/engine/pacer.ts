@@ -5,20 +5,25 @@
  * frame. Input speed never changes the pace: a slow trackpad drag, a fast flick and a single
  * mouse notch all move the story at the same rate, for as long as the movement lasts.
  *
- * Two hard limits on top (Harrison, 2026-12-10, "the main scroll makes the animation go really
+ * Hard limits on top (Harrison, 2026-12-10, "the main scroll makes the animation go really
  * fast" and "too much dead scroll at the end"):
- *   - the pace is a cap, in every mode (driving, gliding onto a rest, playing on by itself):
- *     no frame moves the story faster than the pace, so no input pattern can burst it;
+ *   - a speed cap in every mode (driving, gliding onto a rest, catching up, playing on by
+ *     itself): no frame moves the story faster than `capAt` allows, so no input pattern can
+ *     burst it. Near the page the cap is the calm pace;
  *   - the story never runs ahead of the page: it may lead the scroll position through the
  *     pinned section by half a screen at most (`ceiling`), so the final frame cannot arrive
- *     while there is still a stretch of pinned scroll left to do with nothing moving.
+ *     while there is still a stretch of pinned scroll left to do with nothing moving;
+ *   - the story never finishes unseen (coordinator, 2026-12-10): when the page leads it by
+ *     more than half a screen, the cap rises smoothly with the lag, up to 1/8 per second, and
+ *     the story follows the page by itself, with or without input, so a normal scroll reaches
+ *     the final frame while the stage is still pinned. Only a hard fling outruns it.
  *
  * Two pure parts, so both are tested without a browser:
  *   MotionGate  decides whether an input event counts as movement, and which way;
  *   Pacer       integrates the story progress q (0..1) frame by frame.
  * The page never prevents scrolling: the gate only listens.
  */
-import { clamp } from "../world/noise";
+import { clamp, smooth } from "../world/noise";
 
 export type Direction = -1 | 1;
 export type Source = "wheel" | "touch" | "key" | "scroll";
@@ -103,6 +108,15 @@ export interface PacerOptions {
   /** Chapter rest points (q) a stop glides onto when it would end within `snap` of one. */
   rests: readonly number[];
   snap: number;
+  /** Lag behind the page (screens) where catching up starts, and where the cap tops out. */
+  lagFrom: number;
+  lagTo: number;
+  /** The highest the cap ever goes (story per second), at a lag of `lagTo` and beyond. */
+  top: number;
+  /** Lag (screens) over which following the page eases in, from `lagFrom`. */
+  follow: number;
+  /** Seconds (time constant) for following the page to reach its speed: a soft start. */
+  ease: number;
 }
 
 export const PACER: Omit<PacerOptions, "duration" | "rests"> = {
@@ -110,7 +124,23 @@ export const PACER: Omit<PacerOptions, "duration" | "rests"> = {
   hold: 0.22,
   glide: 0.32,
   snap: 0.045,
+  lagFrom: 0.5,
+  lagTo: 2,
+  top: 1 / 8,
+  follow: 0.5,
+  ease: 0.5,
 };
+
+/**
+ * The speed cap (story per second) at a lag behind the page in screens: the pace up to
+ * `lagFrom`, then a smoothstep up to `top` at `lagTo` (a smoothstep has no corner at either
+ * end, so the speed changes without a jolt). With the defaults and a 24 s pace: 1/24 below
+ * half a screen, about 1/10 at 1.5 screens, 1/8 from 2 screens on.
+ */
+export function capAt(lag: number, pace: number, o: Partial<PacerOptions> = {}): number {
+  const { lagFrom, lagTo, top } = { ...PACER, ...o };
+  return pace + (Math.max(top, pace) - pace) * smooth(lagFrom, lagTo, lag);
+}
 
 /**
  * Story progress at a fixed pace. `input(dir)` on every counted event; `step(dt)` every frame.
@@ -129,6 +159,13 @@ export class Pacer {
    * story only stands still or goes back; it is never pulled down to it.
    */
   limit = 1;
+  /**
+   * Set by the page on scroll: where the page puts the story (`pageAt`), and the pinned
+   * section's length in screens. Their gap is the lag that raises the cap and makes the
+   * story follow. With the defaults (0 and 1) the story never lags and never follows.
+   */
+  page = 0;
+  screens = 1;
   private readonly o: PacerOptions;
   private idle = Infinity;
   private dir: Direction = 1;
@@ -155,7 +192,27 @@ export class Pacer {
   }
 
   private get driving(): boolean {
-    return this.auto !== 0 || this.idle < this.o.hold;
+    return this.auto !== 0 || this.idle < this.o.hold || this.pull > 0;
+  }
+
+  /** How far the page leads the story, in screens (negative when the story leads). */
+  get lag(): number {
+    return (this.page - this.q) * this.screens;
+  }
+
+  /** The speed cap now, from the lag. */
+  get cap(): number {
+    return capAt(this.lag, this.pace, this.o);
+  }
+
+  /** Forward speed the story takes by itself to follow a page that has run ahead (0 when near). */
+  private get pull(): number {
+    // Held at the ceiling, there is nothing to follow (and no frames to draw for it).
+    if (this.q >= this.limit) return 0;
+    const { lagFrom, follow } = this.o;
+    const pull = this.cap * smooth(lagFrom, lagFrom + follow, this.lag);
+    // Nearly there: hand over to the ease-out (and its glide onto a rest point), which ends.
+    return pull < this.pace * 0.1 ? 0 : pull;
   }
 
   input(dir: Direction): void {
@@ -176,12 +233,17 @@ export class Pacer {
   step(dt: number): number {
     if (!(dt > 0)) return this.q;
     const from = this.q;
-    const driving = this.driving;
+    const input = this.auto !== 0 || this.idle < this.o.hold;
+    const driving = input || this.pull > 0;
     this.idle += dt;
     if (driving) {
       const dir = this.auto || this.dir;
-      const want = dir * this.pace;
-      this.v += (want - this.v) * (1 - Math.exp(-dt / this.o.rise));
+      // Input drives at the cap (the pace near the page); without it the story follows the
+      // page forward at its own eased speed. Backward is always the plain pace.
+      const want = input ? (dir > 0 ? this.cap : -this.pace) : this.pull;
+      // Input answers quickly; following the page by itself starts and stops softly.
+      const rise = input ? this.o.rise : this.o.ease;
+      this.v += (want - this.v) * (1 - Math.exp(-dt / rise));
       this.q += this.v * dt;
       this.target = null;
       this.bound(from, dt);
@@ -219,14 +281,16 @@ export class Pacer {
    * the story actually did, so it follows a rising ceiling smoothly instead of stuttering.
    */
   private bound(from: number, dt: number): void {
-    const max = this.pace * dt;
-    let q = Math.min(from + max, Math.max(from - max, this.q));
+    // The cap where the step started: the lag only grows by the page moving, never by the
+    // story, so the cap at the start is the step's highest.
+    const fwd = capAt((this.page - from) * this.screens, this.pace, this.o);
+    let q = Math.min(from + fwd * dt, Math.max(from - this.pace * dt, this.q));
     if (q > from && q > this.limit) q = Math.max(from, this.limit);
     if (q !== this.q) {
       this.q = q;
       this.v = (q - from) / dt;
     }
-    this.v = Math.min(this.pace, Math.max(-this.pace, this.v));
+    this.v = Math.min(fwd, Math.max(-this.pace, this.v));
   }
 
   /**
@@ -266,4 +330,20 @@ export const LEAD = 0.5;
  */
 export function ceiling(scrolled: number, range: number, screen: number): number {
   return (scrolled + LEAD * screen) / Math.max(1, range);
+}
+
+/** Screens before the pinned section's end where the page puts the final frame (`pageAt`). */
+export const FINISH = 1.5;
+
+/**
+ * Where the page puts the story (Pacer.page): the scroll through the pinned section mapped so
+ * the final frame falls `FINISH` screens before its end, and on past 1 beyond it (so the lag
+ * keeps growing, and the cap stays up, while the page runs on). A story lagging the page
+ * catches up toward this point, so at a normal scroll speed (simulated: trackpad 300-600 px/s
+ * on a 900 px laptop) it finishes while the stage is still pinned. The ceiling still holds a
+ * slow scroll's story to half a screen ahead of the page, so its final frame comes no earlier
+ * than half a screen before the pinned section ends.
+ */
+export function pageAt(scrolled: number, range: number, screen: number, finish = FINISH): number {
+  return scrolled / Math.max(1, range - finish * screen);
 }

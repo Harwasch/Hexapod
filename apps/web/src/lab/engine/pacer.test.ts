@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ceiling, LEAD, MotionGate, Pacer, type Source } from "./pacer";
+import { capAt, ceiling, FINISH, LEAD, MotionGate, Pacer, pageAt, type Source } from "./pacer";
 
 const DURATION = 24;
 const PACE = 1 / DURATION;
@@ -12,18 +12,29 @@ interface Event {
   delta: number;
 }
 
-/** Runs a stream of input events through the gate and the pacer, frame by frame. */
+/** A page scrolling through a pinned section: px scrolled at time t, the runway, the screen. */
+interface Scroll {
+  at: (t: number) => number;
+  range: number;
+  screen: number;
+}
+
+/**
+ * Runs a stream of input events through the gate and the pacer, frame by frame. `limit` is a
+ * bare ceiling; `scroll` sets the ceiling and the page's pull the way story.ts does.
+ */
 function play(
   events: Event[],
   seconds: number,
   q0 = 0,
   dt = FRAME,
   limit: (t: number) => number = () => 1,
+  scroll?: Scroll,
 ) {
   const gate = new MotionGate();
   const pacer = new Pacer({ duration: DURATION, rests: RESTS }, q0);
   const sorted = [...events].sort((a, b) => a.at - b.at);
-  const trace: { t: number; q: number; v: number }[] = [];
+  const trace: { t: number; q: number; v: number; cap: number }[] = [];
   let i = 0;
   for (let t = 0; t <= seconds + 1e-9; t += dt) {
     while (i < sorted.length && (sorted[i]?.at ?? Infinity) <= t) {
@@ -33,8 +44,16 @@ function play(
       if (dir) pacer.input(dir);
     }
     pacer.limit = limit(t);
+    if (scroll) {
+      const y = scroll.at(t);
+      pacer.limit = ceiling(y, scroll.range, scroll.screen);
+      pacer.page = pageAt(y, scroll.range, scroll.screen);
+      pacer.screens = scroll.range / scroll.screen;
+    }
+    // The cap that holds for this step: the one at its start.
+    const cap = pacer.cap;
     pacer.step(dt);
-    trace.push({ t, q: pacer.q, v: pacer.v });
+    trace.push({ t, q: pacer.q, v: pacer.v, cap });
   }
   return { pacer, trace };
 }
@@ -257,61 +276,182 @@ describe("scroll pacing: the pace is a hard cap", () => {
   });
 });
 
-describe("scroll pacing: the story never runs ahead of the page", () => {
-  // A 1440 x 900 laptop and a 390 x 844 phone, with pinned runways of 4.6 and 4.0 screens.
-  const layouts = [
-    { name: "wide", screen: 900, range: 4.6 * 900 },
-    { name: "tall", screen: 844, range: 4.0 * 844 },
-  ];
+// A 1440 x 900 laptop and a 390 x 844 phone, with the restoration runways: 6.5 and 5.5
+// screens of pinned scroll.
+const LAYOUTS = [
+  { name: "wide", screen: 900, range: 6.5 * 900 },
+  { name: "tall", screen: 844, range: 5.5 * 844 },
+] as const;
 
-  it("lets the story lead the page by half a screen at most", () => {
-    for (const { screen, range } of layouts) {
-      expect(ceiling(0, range, screen)).toBeCloseTo((LEAD * screen) / range, 9);
-      // The final frame is allowed only within the last half screen of pinned scroll.
-      expect(ceiling(range - LEAD * screen, range, screen)).toBeCloseTo(1, 9);
-      expect(ceiling(range - LEAD * screen - 1, range, screen)).toBeLessThan(1);
+/** Trackpad flicks every 1.4 s, sized so the page averages `speed` px/s, with their tails. */
+function trackpad(speed: number, seconds: number): { events: Event[]; at: (t: number) => number } {
+  const shape = Array.from({ length: 70 }, (_, k) =>
+    k < 4 ? (k + 1) / 4 : Math.exp(-(k - 4) / 12),
+  );
+  const total = shape.reduce((a, b) => a + b, 0);
+  const events: Event[] = [];
+  for (let start = 0; start < seconds; start += 1.4) {
+    shape.forEach((share, k) =>
+      events.push({ at: start + k / 60, source: "wheel", delta: (share * speed * 1.4) / total }),
+    );
+  }
+  // The page moves by exactly the deltas sent so far.
+  const at = (t: number) => events.reduce((y, e) => (e.at <= t + 1e-9 ? y + e.delta : y), 0);
+  return { events, at };
+}
+
+/** Screens of scroll past the pinned section's end at which the story reached its final frame. */
+function finishedAt(trace: { t: number; q: number }[], scroll: Scroll): number {
+  const done = trace.find((f) => f.q >= 1);
+  return done ? (scroll.at(done.t) - scroll.range) / scroll.screen : Infinity;
+}
+
+describe("scroll pacing: the cap rises with the page's lead", () => {
+  it("is the pace near the page, about 1/10 at 1.5 screens, and never above 1/8", () => {
+    expect(capAt(-2, PACE)).toBe(PACE);
+    expect(capAt(0, PACE)).toBe(PACE);
+    expect(capAt(0.5, PACE)).toBe(PACE);
+    expect(capAt(1.5, PACE)).toBeGreaterThan(0.095);
+    expect(capAt(1.5, PACE)).toBeLessThan(0.11);
+    expect(capAt(2, PACE)).toBeCloseTo(1 / 8, 12);
+    expect(capAt(50, PACE)).toBeCloseTo(1 / 8, 12);
+    // Smooth: rises monotonically, with no corner where it leaves the pace or meets the top.
+    let last = PACE;
+    for (let lag = 0; lag <= 3; lag += 0.01) {
+      const cap = capAt(lag, PACE);
+      expect(cap).toBeGreaterThanOrEqual(last - 1e-15);
+      expect(cap - last).toBeLessThan(0.0011);
+      expect(cap).toBeLessThanOrEqual(1 / 8 + 1e-15);
+      last = cap;
     }
+    expect(capAt(0.51, PACE) - PACE).toBeLessThan(2e-5);
+    expect(1 / 8 - capAt(1.99, PACE)).toBeLessThan(2e-5);
   });
 
-  for (const { name, screen, range } of layouts) {
-    it(`reaches the final frame at the end of the pinned section, not before (${name})`, () => {
+  for (const lead of [0, 0.5, 1, 1.5, 2, 3]) {
+    it(`holds the cap hard with the page ${lead} screens ahead, whatever the input`, () => {
+      const { screen, range } = LAYOUTS[0];
+      // The page's point `lead` screens ahead of the story's 0.3.
+      const y0 = (0.3 + (lead * screen) / range) * (range - FINISH * screen);
+      const scroll = { at: () => y0, range, screen };
+      const bursts: Event[][] = [
+        [0, 0.5, 1, 1.5, 2].flatMap((at) => flick(at, 160)),
+        wheel(0, 0.6, 0.015, 100),
+        [{ at: 0, source: "wheel", delta: 20000 }],
+        [],
+      ];
+      for (const events of bursts) {
+        for (const dt of [1 / 120, 1 / 60, 0.25]) {
+          const { trace } = play(events, 4, 0.3, dt, undefined, scroll);
+          for (let k = 1; k < trace.length; k++) {
+            const a = trace[k - 1];
+            const b = trace[k];
+            if (!a || !b) continue;
+            expect(b.q - a.q).toBeLessThanOrEqual(b.cap * dt + 1e-12);
+            expect(b.q - a.q).toBeLessThanOrEqual((dt * 1) / 8 + 1e-12);
+            expect(b.cap).toBeLessThanOrEqual(capAt(lead + 1e-9, PACE) + 1e-12);
+          }
+          expect(perSecond(trace)).toBeLessThanOrEqual(1 / 8 + 1e-9);
+        }
+      }
+    });
+  }
+
+  it("moves at the calm pace when the page is near", () => {
+    const { screen, range } = LAYOUTS[0];
+    const y0 = 0.3 * (range - FINISH * screen);
+    const { trace } = play(wheel(0, 3, 1 / 60, 10), 3, 0.3, FRAME, undefined, {
+      at: () => y0 + 0.2 * screen,
+      range,
+      screen,
+    });
+    expect(perSecond(trace)).toBeLessThanOrEqual(PACE + 1e-9);
+  });
+
+  it("catches up with a page that ran ahead by itself, easing in and out", () => {
+    const { screen, range } = LAYOUTS[0];
+    // The page jumped 2 screens ahead and stopped; no input at all.
+    const y0 = (0.3 + (2 * screen) / range) * (range - FINISH * screen);
+    const { trace, pacer } = play([], 20, 0.3, FRAME, undefined, { at: () => y0, range, screen });
+    expect(pacer.moving).toBe(false);
+    // It closed in to about half a screen behind the page's point, and no further.
+    expect(pacer.lag).toBeGreaterThan(0.45);
+    expect(pacer.lag).toBeLessThan(0.75);
+    // Smooth: no 60 Hz frame changes the speed by more than 1/100 per s.
+    for (let k = 1; k < trace.length; k++) {
+      expect(Math.abs((trace[k]?.v ?? 0) - (trace[k - 1]?.v ?? 0))).toBeLessThan(0.01);
+    }
+  });
+});
+
+describe("scroll pacing: the final frame comes while the stage is pinned", () => {
+  for (const { name, screen, range } of LAYOUTS) {
+    it(`never runs ahead of a slow scroll, and leaves no dead scroll (${name})`, () => {
       // Scrolling slowly, 80 px/s, the whole way: the input never stops, so the pace alone
       // would finish the story long before the page gets to the end.
       const speed = 80;
       const seconds = range / speed + 2;
       const events = wheel(0, seconds, 1 / 30, speed / 30);
-      const scrolled = (t: number) => Math.min(range, speed * t);
-      const { trace } = play(events, seconds, 0, FRAME, (t) => ceiling(scrolled(t), range, screen));
+      const scroll = { at: (t: number) => Math.min(range, speed * t), range, screen };
+      const { trace } = play(events, seconds, 0, FRAME, undefined, scroll);
       const done = trace.find((f) => f.q >= 1);
       expect(done).toBeDefined();
-      const left = range - scrolled(done?.t ?? 0);
+      const left = range - scroll.at(done?.t ?? 0);
       // At most half a screen (plus a frame's scroll) of pinned scroll after the final frame.
       expect(left).toBeGreaterThanOrEqual(-1e-6);
       expect(left).toBeLessThanOrEqual(LEAD * screen + speed * FRAME * 2);
-      // And never ahead of the page on the way.
       for (const f of trace) {
-        expect(f.q).toBeLessThanOrEqual(ceiling(scrolled(f.t), range, screen) + 1e-9);
+        expect(f.q).toBeLessThanOrEqual(ceiling(scroll.at(f.t), range, screen) + 1e-9);
       }
       expect(perSecond(trace)).toBeLessThanOrEqual(PACE + 1e-9);
     });
   }
 
-  it("follows the page when the page is the slower, and the pace when it is faster", () => {
-    const range = 4.6 * 900;
-    const screen = 900;
-    const follow = (speed: number) => {
-      const events = wheel(0, 6, 1 / 30, 3);
-      const scrolled = (t: number) => 1500 + speed * t;
-      return play(events, 6, ceiling(1500, range, screen), FRAME, (t) =>
-        ceiling(scrolled(t), range, screen),
-      ).trace;
+  it("finishes pinned for a normal laptop trackpad, 300 to 500 px/s, and a mouse wheel", () => {
+    const { screen, range } = LAYOUTS[0];
+    for (const speed of [300, 400, 500]) {
+      const { events, at } = trackpad(speed, 40);
+      const scroll = { at, range, screen };
+      const { trace } = play(events, 40, 0, FRAME, undefined, scroll);
+      expect(finishedAt(trace, scroll)).toBeLessThanOrEqual(0);
+      expect(perSecond(trace)).toBeLessThanOrEqual(1 / 8 + 1e-9);
+    }
+    // 100 px notches, three a second.
+    const notches = wheel(0, 40, 1 / 3, 100);
+    const scroll = {
+      at: (t: number) => notches.filter((e) => e.at <= t + 1e-9).length * 100,
+      range,
+      screen,
     };
-    const slow = follow(60);
-    const fast = follow(2000);
-    const rate = (trace: { t: number; q: number }[]) =>
-      ((trace.find((f) => f.t >= 5)?.q ?? 0) - (trace.find((f) => f.t >= 2)?.q ?? 0)) / 3;
-    expect(rate(slow)).toBeCloseTo(60 / range, 4);
-    expect(rate(fast)).toBeCloseTo(PACE, 4);
+    const { trace } = play(notches, 40, 0, FRAME, undefined, scroll);
+    expect(finishedAt(trace, scroll)).toBeLessThanOrEqual(0);
+  });
+
+  it("finishes within a quarter screen past the pin on a phone at 400 px/s", () => {
+    const { screen, range } = LAYOUTS[1];
+    const { events, at } = trackpad(400, 40);
+    const scroll = { at, range, screen };
+    const { trace } = play(events, 40, 0, FRAME, undefined, scroll);
+    expect(finishedAt(trace, scroll)).toBeLessThanOrEqual(0.25);
+  });
+
+  it("can only be outrun by a hard fling: the story needs at least 8 s", () => {
+    const { screen, range } = LAYOUTS[0];
+    const { events, at } = trackpad(2000, 10);
+    const scroll = { at, range, screen };
+    const { trace } = play(events, 10, 0, FRAME, undefined, scroll);
+    // The page leaves the pinned section in about 3 s; the story is still on its way.
+    const out = trace.find((f) => at(f.t) >= range + screen);
+    expect(out?.q ?? 1).toBeLessThan(1);
+    expect(perSecond(trace)).toBeLessThanOrEqual(1 / 8 + 1e-9);
+  });
+
+  it("lets the story lead the page by half a screen at most", () => {
+    for (const { screen, range } of LAYOUTS) {
+      expect(ceiling(0, range, screen)).toBeCloseTo((LEAD * screen) / range, 9);
+      expect(ceiling(range - LEAD * screen, range, screen)).toBeCloseTo(1, 9);
+      expect(ceiling(range - LEAD * screen - 1, range, screen)).toBeLessThan(1);
+    }
   });
 
   it("is never pulled back by the ceiling, and still goes back on backward input", () => {
@@ -326,6 +466,18 @@ describe("scroll pacing: the story never runs ahead of the page", () => {
   it("settles when a glide meets the ceiling instead of pressing against it", () => {
     const { pacer } = play(wheel(0, 0.5, 1 / 60, 20), 4, 0.4, FRAME, () => 0.43);
     expect(pacer.q).toBeCloseTo(0.43, 6);
+    expect(pacer.moving).toBe(false);
+  });
+
+  it("stops drawing when a page far ahead has it held at the ceiling", () => {
+    const { screen, range } = LAYOUTS[0];
+    // A slow reader parked late in the section: the page's point is well ahead of the story,
+    // but the ceiling (half a screen past the page) is where it already is.
+    const y = 4 * screen;
+    const q = ceiling(y, range, screen);
+    const { pacer } = play([], 2, q, FRAME, undefined, { at: () => y, range, screen });
+    expect(pacer.lag).toBeGreaterThan(0.5);
+    expect(pacer.q).toBeCloseTo(q, 9);
     expect(pacer.moving).toBe(false);
   });
 });

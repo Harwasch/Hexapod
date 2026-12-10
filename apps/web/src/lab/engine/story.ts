@@ -8,7 +8,9 @@
  * Pinning: the stage is a sticky frame inside a tall section, and native scroll is never
  * stopped. Within the section the story follows the scroll's direction at the pace, and never
  * runs more than half a screen ahead of the scroll position (pacer.ts `ceiling`): a slow
- * scroll holds it back, so it cannot finish while pinned scroll is left. Past the section's
+ * scroll holds it back, so it cannot finish while pinned scroll is left. A page that has run
+ * ahead pulls it along, faster the further ahead (pacer.ts `capAt`, `pageAt`), so a normal
+ * scroll still sees the final frame while the stage is pinned. Past the section's
  * end, a story still running plays on by itself at the same pace while the next block slides
  * up over it; back at the very top it rewinds to the opening frame the same way. A stage that
  * has left the screen entirely just jumps to the end, unseen.
@@ -25,7 +27,7 @@ import { Slicer } from "../world/ground";
 import { clamp, smooth } from "../world/noise";
 import type { Rover } from "../world/contracts";
 import { listen } from "./input";
-import { ceiling, Pacer, type Direction } from "./pacer";
+import { ceiling, FINISH, Pacer, pageAt, type Direction } from "./pacer";
 import { plans } from "./plans";
 import {
   chaseUntil,
@@ -191,11 +193,18 @@ export function story(scenario: Scenario, actions: Actions = {}): Mount {
       { duration: scenario.duration, rests: scenario.rests },
       poster ? 0 : clamp(p),
     );
-    pacer.limit = poster ? 1 : ceiling(window.scrollY - top, range, screen);
+    /** The page's hold on the story: how far it may lead, and where it should catch up to. */
+    const follow = () => {
+      const scrolled = window.scrollY - top;
+      pacer.limit = ceiling(scrolled, range, screen);
+      pacer.page = pageAt(scrolled, range, screen);
+      pacer.screens = range / screen;
+    };
+    if (!poster) follow();
     let lastDir: Direction | 0 = 0;
     const onScroll = () => {
       p = read();
-      pacer.limit = ceiling(window.scrollY - top, range, screen);
+      if (!poster) follow();
       // Out of sight entirely: nobody sees the rest of the story, so it is simply over.
       if (window.scrollY >= top + height) pacer.jump(1);
       stage.requestRender();
@@ -314,9 +323,11 @@ export function story(scenario: Scenario, actions: Actions = {}): Mount {
     const jump = (q: number, scroll = true) => {
       pacer.jump(q);
       snap = true;
-      if (scroll) window.scrollTo({ top: top + clamp(q) * range, behavior: "instant" });
+      // To where the page puts that story progress (pageAt), so it does not set off a catch-up.
+      const at = clamp(q) * Math.max(1, range - FINISH * screen);
+      if (scroll) window.scrollTo({ top: top + at, behavior: "instant" });
       p = read();
-      pacer.limit = ceiling(window.scrollY - top, range, screen);
+      follow();
       stage.renderNow();
     };
 
