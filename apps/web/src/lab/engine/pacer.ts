@@ -256,9 +256,9 @@ export const LEAD = 0.5;
 /**
  * The furthest story progress the page allows (Pacer.limit): the page's progress through the
  * pinned section plus a lead of half a screen. The story therefore reaches its final frame at
- * the earliest half a screen before the pinned section ends, and the next block (the price)
- * follows within half a screen of scroll: there is no stretch of pinned scroll with a
- * finished, static frame. The lead lets a stop glide onto a chapter's rest point near the
+ * the earliest half a screen before the pinned section ends, and the next block follows
+ * within half a screen of scroll: there is no stretch of pinned scroll with a finished,
+ * static frame. The lead lets a stop glide onto a chapter's rest point near the
  * scroll position and keeps a slow scroll from being held back to exactly the page.
  *
  * `scrolled`: px scrolled into the section (scrollY minus the section's top); `range`: px of
