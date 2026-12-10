@@ -491,6 +491,7 @@ export async function buildGrass(
       }
     }
   });
+  await slicer.now();
   const highest = (height.image.data as Float32Array).reduce((m, h) => Math.max(m, h), -Infinity);
   const cards = buildGrassCards(tier, parent, height, tint, highest);
   const meshes = blocks.map((b) => b.mesh);
@@ -516,6 +517,7 @@ export async function buildGrass(
     }
   };
   place(eyeUniform.value);
+  await slicer.now();
 
   let target = 1;
   let lastClock = -1;

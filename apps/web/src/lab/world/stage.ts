@@ -189,6 +189,25 @@ export async function createStage(opts: StageOptions): Promise<LabStage> {
   // the shadow's radius, so "soft" on high is a wider radius on a bigger map.
   renderer.shadowMap.type = PCFShadowMap;
 
+  let disposed = false;
+  const gl = renderer.getContext();
+  /** Resolves once the GPU has run every command issued so far, without blocking on it. */
+  const gpuIdle = (): Promise<void> => {
+    if (!(gl instanceof WebGL2RenderingContext)) return Promise.resolve();
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!sync) return Promise.resolve();
+    gl.flush();
+    return new Promise((resolve) => {
+      const poll = () => {
+        if (disposed || gl.getSyncParameter(sync, gl.SYNC_STATUS) === gl.SIGNALED) {
+          gl.deleteSync(sync);
+          resolve();
+        } else setTimeout(poll, 16);
+      };
+      setTimeout(poll, 16);
+    });
+  };
+
   let dprCap: number = settings.dpr;
   const pixelRatio = () => Math.min(window.devicePixelRatio || 1, dprCap);
   renderer.setPixelRatio(pixelRatio());
@@ -227,6 +246,9 @@ export async function createStage(opts: StageOptions): Promise<LabStage> {
   envMaterial.dispose();
   scene.environment = envTarget.texture;
   scene.environmentIntensity = 0.62;
+  // Let the environment bake finish without competing with CPU geometry builders (notably
+  // on software GL). Polling the fence keeps input responsive while the GPU works.
+  await gpuIdle();
 
   const sunDir = SUN_DIR.clone();
   const sun = new DirectionalLight(SUN_COLOR, SUN_INTENSITY);
@@ -279,7 +301,6 @@ export async function createStage(opts: StageOptions): Promise<LabStage> {
   /** No frames until present(): the scene is still being built. */
   let presented = false;
   let dirty = true;
-  let disposed = false;
   let pageVisible = document.visibilityState !== "hidden";
   let onScreen = true;
   let resolveReady: () => void = () => undefined;
@@ -436,24 +457,6 @@ export async function createStage(opts: StageOptions): Promise<LabStage> {
   // Whatever the caller does next starts in a task of its own.
   await new Slicer().now();
 
-  const gl = renderer.getContext();
-  /** Resolves once the GPU has run every command issued so far, without blocking on it. */
-  const gpuIdle = (): Promise<void> => {
-    if (!(gl instanceof WebGL2RenderingContext)) return Promise.resolve();
-    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-    if (!sync) return Promise.resolve();
-    gl.flush();
-    return new Promise((resolve) => {
-      const poll = () => {
-        if (disposed || gl.getSyncParameter(sync, gl.SYNC_STATUS) === gl.SIGNALED) {
-          gl.deleteSync(sync);
-          resolve();
-        } else setTimeout(poll, 16);
-      };
-      setTimeout(poll, 16);
-    });
-  };
-
   /**
    * Compiles every program the scene uses, hidden objects too, a part of the scene per time
    * slice. Where the driver compiles in parallel, compileAsync waits for it; elsewhere each
@@ -472,14 +475,14 @@ export async function createStage(opts: StageOptions): Promise<LabStage> {
       const compiling: Promise<unknown>[] = [];
       for (const part of parts) {
         compiling.push(renderer.compileAsync(part, camera, scene));
-        await slicer.step();
+        await slicer.now();
       }
       await Promise.all(compiling);
       return;
     }
     for (const part of parts) {
       renderer.compile(part, camera, scene);
-      await slicer.step();
+      await slicer.now();
     }
     await gpuIdle();
     // Linking can still be running on the GPU side, and any program query waits for it:

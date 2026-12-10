@@ -33,7 +33,7 @@ const isLabStage = (stage: Stage): stage is LabStage => "onQuality" in stage;
 
 export async function buildWorld(stage: Stage, plan: Plan): Promise<LabWorld> {
   const { tier, scene, camera } = stage;
-  const slicer = new Slicer(10);
+  const slicer = new Slicer(4);
   const object = new Group();
   object.name = "world";
 
@@ -50,6 +50,7 @@ export async function buildWorld(stage: Stage, plan: Plan): Promise<LabWorld> {
   const grass = await buildGrass(tier, ground, grassGroup, slicer);
 
   object.add(await buildOaks(tier, oaks, ground, slicer));
+  await slicer.now();
   const broom = await buildBroom(tier, plan, ground, slicer);
   object.add(broom.object);
   scene.add(object);
