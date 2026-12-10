@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Tier } from "./contracts";
+import { Ground } from "./ground";
 import { grassCount, grassDensity, grassLevels, grassTuftTriangles, keepAt } from "./grass";
 import { rowZ } from "./plan";
 
@@ -50,5 +51,19 @@ describe("grass", () => {
     expect(tris("high")).toBeLessThan(5_500_000);
     expect(tris("mid")).toBeLessThan(2_200_000);
     expect(tris("low")).toBeLessThan(500_000);
+  });
+});
+
+describe("ground height lookup", () => {
+  it("heightIn at a located cell is the rendered height the grass bake samples", () => {
+    const ground = new Ground(16);
+    ground.heights.forEach((_, k) => (ground.heights[k] = Math.sin(k * 1.7) * 3));
+    for (let t = 0; t < 200; t++) {
+      const x = Math.sin(t * 2.3) * 300;
+      const z = Math.cos(t * 1.1) * 300;
+      const [i, fx] = ground.locate(x);
+      const [j, fz] = ground.locate(z);
+      expect(ground.heightIn(i, fx, j, fz)).toBe(ground.height(x, z));
+    }
   });
 });

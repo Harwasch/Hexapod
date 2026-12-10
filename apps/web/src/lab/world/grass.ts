@@ -425,10 +425,15 @@ export interface Grass {
 async function bakeGround(ground: Ground, slicer: Slicer) {
   const heights = new Float32Array(HEIGHT_RES * HEIGHT_RES);
   const texel = AREA.size / HEIGHT_RES;
+  // The texel columns' grid cells, found once (a binary search per sample would double the bake).
+  const columns = Array.from({ length: HEIGHT_RES }, (_, i) =>
+    ground.locate(AREA.x0 + (i + 0.5) * texel),
+  );
   for (let j = 0; j < HEIGHT_RES; j++) {
-    const z = AREA.z0 + (j + 0.5) * texel;
+    const [cj, fz] = ground.locate(AREA.z0 + (j + 0.5) * texel);
     for (let i = 0; i < HEIGHT_RES; i++) {
-      heights[j * HEIGHT_RES + i] = ground.height(AREA.x0 + (i + 0.5) * texel, z);
+      const [ci, fx] = columns[i] ?? [0, 0];
+      heights[j * HEIGHT_RES + i] = ground.heightIn(ci, fx, cj, fz);
     }
     await slicer.step();
   }

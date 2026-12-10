@@ -119,6 +119,11 @@ export class Ground {
   height(x: number, z: number): number {
     const [i, fx] = this.locate(x);
     const [j, fz] = this.locate(z);
+    return this.heightIn(i, fx, j, fz);
+  }
+
+  /** Height inside grid cell (i, j) at fractions (fx, fz), from locate(): for sampling many points. */
+  heightIn(i: number, fx: number, j: number, fz: number): number {
     const h = this.heights;
     const n = this.n;
     const a = h[j * n + i] ?? 0;
