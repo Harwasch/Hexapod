@@ -32,6 +32,7 @@ TIMELINE = {
         {"name": "descent", "start": 1, "frames": 3},
         {"name": "map", "start": 4, "frames": 48, "hold": True},
         {"name": "end", "start": 52, "end": 54},
+        {"name": "again", "start": 54, "frames": 1, "hold": True, "source": 3},
     ],
 }
 
@@ -40,6 +41,7 @@ def test_chapters_read_from_list_or_mapping():
     as_list = load_chapters(TIMELINE)
     as_map = load_chapters({"chapters": {"descent": {"start": 1, "length": 3}}})
     assert as_list[3] == Chapter("end", 52, 2, False)
+    assert as_list[4] == Chapter("again", 54, 1, True, source=3)
     assert as_map == [Chapter("descent", 1, 3, False)]
 
 
@@ -48,7 +50,7 @@ def test_chapter_without_length_is_an_error():
         load_chapters({"chapters": [{"name": "x", "start": 0}]})
 
 
-def test_plan_renders_holds_once_and_numbers_frames_globally():
+def test_plan_renders_holds_once_skips_sourced_holds_and_numbers_frames_globally():
     jobs = plan_frames(load_chapters(TIMELINE), crops=("wide",))
     assert [j.key for j in jobs] == [
         "wide/opening/0000.png",

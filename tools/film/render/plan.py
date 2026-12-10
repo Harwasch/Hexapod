@@ -42,6 +42,7 @@ class Chapter:
     start: int  # global frame of the chapter's first frame
     frames: int
     hold: bool
+    source: int | None = None  # a hold of another chapter's frame: not rendered again
 
 
 @dataclass(frozen=True)
@@ -81,8 +82,16 @@ def load_chapters(timeline: dict[str, Any]) -> list[Chapter]:
         n = _length(spec)
         if n < 1:
             raise ValueError(f"chapter {name} has {n} frames")
+        hold = bool(spec.get("hold", False))
+        source = spec.get("source")
         chapters.append(
-            Chapter(str(name), int(spec["start"]), n, bool(spec.get("hold", False)))
+            Chapter(
+                str(name),
+                int(spec["start"]),
+                n,
+                hold,
+                None if source is None else int(source),
+            )
         )
     return chapters
 
@@ -92,7 +101,11 @@ def plan_frames(
     crops: tuple[str, ...] = ("wide", "tall"),
     only: set[str] | None = None,
 ) -> list[FrameJob]:
-    """Every frame to render, in film order per crop. A hold renders once (the player repeats it)."""
+    """Every frame to render, in film order per crop.
+
+    A hold renders once (the player repeats it); a hold with a `source` frame reuses that frame
+    from another chapter and renders nothing.
+    """
     for crop in crops:
         if crop not in CROPS:
             raise ValueError(f"unknown crop {crop!r}; expected one of {sorted(CROPS)}")
@@ -103,7 +116,7 @@ def plan_frames(
     jobs = []
     for crop in crops:
         for ch in chapters:
-            if only is not None and ch.name not in only:
+            if (only is not None and ch.name not in only) or ch.source is not None:
                 continue
             for local in range(1 if ch.hold else ch.frames):
                 jobs.append(FrameJob(crop, ch.name, local, ch.start + local))
