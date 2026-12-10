@@ -80,7 +80,8 @@ function makeTargets(): Target[] {
     x,
     z,
     y: heightAt(x, z),
-    scale: 0.65 + next() * 0.6,
+    // Year-2 regrowth: 0.35–0.7 m plants, shorter than the robot's mast.
+    scale: 0.38 + next() * 0.4,
     turn: next() * Math.PI * 2,
     confidence: 0.84 + next() * 0.15,
     row: clamp(Math.floor((SWATH.z1 - z) / ROW_SPACING), 0, ROWS - 1),
