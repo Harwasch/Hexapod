@@ -94,7 +94,7 @@ float labNoise(vec3 x) {
 /** In-scattered light along a view direction: haze, warmer and brighter toward the sun. */
 vec3 labFogColor(vec3 dir) {
   float s = max(dot(dir, LAB_SUN_DIR), 0.0);
-  return LAB_HAZE * (1.0 - 0.35 * pow(s, 3.0)) + LAB_SUN_HAZE * (pow(s, 3.0) * 0.3 + pow(s, 12.0) * 0.38 + pow(s, 64.0) * 0.6);
+  return LAB_HAZE * (1.0 - 0.35 * pow(s, 3.0)) + LAB_SUN_HAZE * (pow(s, 3.0) * 0.36 + pow(s, 12.0) * 0.55 + pow(s, 64.0) * 0.75);
 }
 
 /** Air light along a view direction: sky blue, warming toward the sun. */
