@@ -1,0 +1,39 @@
+# Hillside film
+
+The restoration hero as a pre-rendered film (Harrison, 2026-12-10): Blender Cycles frames, scrubbed by scroll.
+The real-time engine (`apps/web/src/lab`) stays in the repo but this page plays the film.
+
+## Layout
+
+| Path | Owner | What |
+|---|---|---|
+| `tools/film/timeline/` | timeline | Node exporter: runs the engine's plan and rig code, writes `out/*.json` |
+| `tools/film/blender/world/` | world | bpy scripts: terrain, grass, oaks, broom, flagging, sky, sun, materials |
+| `tools/film/blender/robot/` | robot | bpy scripts: hexapod + FA-2 arm model, IK rig, tripod gait, pull |
+| `tools/film/blender/scene.py` | world | assembles world + robot + cameras from the timeline into one .blend |
+| `tools/film/render/` | render | Modal app: Blender + OptiX GPU, resumable per-frame render, cost report |
+| `tools/film/assets.toml` | world | every external asset: URL, sha256, licence (CC0 only); fetched to the cache |
+| `tools/film/CREDITS.md` | world | human-readable asset credits |
+| `apps/web/src/lab/film/` | player | scroll follower, chapter media loader, overlay sync |
+| `apps/web/public/film/` | player | encoded chapter media (the only binaries in git) |
+
+Caches and renders never go in git: `~/.cache/hex-film/{assets,blend,frames}`.
+
+## Contract (all agents)
+
+- Units metres. Engine world is three.js Y-up; Blender is Z-up: `blender = (x, -z, y)` of the engine's `(x, y, z)`.
+  The timeline JSON is written in **Blender** coordinates.
+- `fps = 24`. Frame `f` of chapter `c` is global frame `chapters[c].start + f`. Holds may be single frames repeated by the
+  player (`"hold": true`), so they are rendered once.
+- Crops: `wide` 1920×1080 (16:9) and `tall` 1080×1920 (9:16). Each crop has its own camera per frame.
+- Chapters, in order: `opening` (hold), `descent`, `chase` (pulls), `overview` (pull back; the lawnmower pattern and
+  pins draw as an HTML/canvas overlay), `map` (hold), `end` (short tail into the prices).
+- `timeline/out/timeline.json`: chapters, per-frame cameras (both crops: position, look-at, vertical fov, lens),
+  robot root pose per frame, foot plant targets, arm targets and pull events (plant id, start/grip/lift frames),
+  pulled count and acres per frame, sun direction.
+- `timeline/out/world.json`: terrain heightfield (grid, spacing, origin), oak instances (pos, scale, yaw, species),
+  broom targets (id, pos, scale), swath rectangle, row lines.
+- Overlay data (pins, rows, counters) is projected by the player with the same per-frame camera, so it stays sharp.
+- Render settings live in one place: `tools/film/render/settings.py` (Cycles, AgX, OIDN, motion blur, samples).
+- Budget: Modal spend for this film is capped at **$40** total; any forecast above that stops for Harrison's OK.
+  Report spend from `modal billing report`, never estimates.
