@@ -6,7 +6,9 @@
  * actions (setup and per-frame hooks).
  *
  * Pinning: the stage is a sticky frame inside a tall section, and native scroll is never
- * stopped. Within the section the story follows the scroll's direction at the pace. Past its
+ * stopped. Within the section the story follows the scroll's direction at the pace, and never
+ * runs more than half a screen ahead of the scroll position (pacer.ts `ceiling`): a slow
+ * scroll holds it back, so it cannot finish while pinned scroll is left. Past the section's
  * end, a story still running plays on by itself at the same pace while the next block slides
  * up over it; back at the very top it rewinds to the opening frame the same way. A stage that
  * has left the screen entirely just jumps to the end, unseen.
@@ -23,7 +25,7 @@ import { Slicer } from "../world/ground";
 import { clamp, smooth } from "../world/noise";
 import type { Rover } from "../world/contracts";
 import { listen } from "./input";
-import { Pacer, type Direction } from "./pacer";
+import { ceiling, Pacer, type Direction } from "./pacer";
 import { plans } from "./plans";
 import {
   chaseUntil,
@@ -175,10 +177,12 @@ export function story(scenario: Scenario, actions: Actions = {}): Mount {
     let top = 0;
     let range = 1;
     let height = 1;
+    let screen = 1;
     const measure = () => {
       top = root.getBoundingClientRect().top + window.scrollY;
       height = root.offsetHeight;
-      range = Math.max(1, height - (pin?.offsetHeight ?? window.innerHeight));
+      screen = pin?.offsetHeight ?? window.innerHeight;
+      range = Math.max(1, height - screen);
     };
     const read = () => (window.scrollY - top) / range;
     measure();
@@ -187,9 +191,11 @@ export function story(scenario: Scenario, actions: Actions = {}): Mount {
       { duration: scenario.duration, rests: scenario.rests },
       poster ? 0 : clamp(p),
     );
+    pacer.limit = poster ? 1 : ceiling(window.scrollY - top, range, screen);
     let lastDir: Direction | 0 = 0;
     const onScroll = () => {
       p = read();
+      pacer.limit = ceiling(window.scrollY - top, range, screen);
       // Out of sight entirely: nobody sees the rest of the story, so it is simply over.
       if (window.scrollY >= top + height) pacer.jump(1);
       stage.requestRender();
@@ -310,6 +316,7 @@ export function story(scenario: Scenario, actions: Actions = {}): Mount {
       snap = true;
       if (scroll) window.scrollTo({ top: top + clamp(q) * range, behavior: "instant" });
       p = read();
+      pacer.limit = ceiling(window.scrollY - top, range, screen);
       stage.renderNow();
     };
 

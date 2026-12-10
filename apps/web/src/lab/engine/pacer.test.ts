@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { MotionGate, Pacer, type Source } from "./pacer";
+import { ceiling, LEAD, MotionGate, Pacer, type Source } from "./pacer";
 
-const DURATION = 12;
+const DURATION = 24;
+const PACE = 1 / DURATION;
 const RESTS = [0, 0.25, 0.47, 0.92, 1];
 const FRAME = 1 / 60;
 
@@ -12,7 +13,13 @@ interface Event {
 }
 
 /** Runs a stream of input events through the gate and the pacer, frame by frame. */
-function play(events: Event[], seconds: number, q0 = 0, dt = FRAME) {
+function play(
+  events: Event[],
+  seconds: number,
+  q0 = 0,
+  dt = FRAME,
+  limit: (t: number) => number = () => 1,
+) {
   const gate = new MotionGate();
   const pacer = new Pacer({ duration: DURATION, rests: RESTS }, q0);
   const sorted = [...events].sort((a, b) => a.at - b.at);
@@ -25,6 +32,7 @@ function play(events: Event[], seconds: number, q0 = 0, dt = FRAME) {
       const dir = gate.feed(e.source, e.delta, e.at * 1000);
       if (dir) pacer.input(dir);
     }
+    pacer.limit = limit(t);
     pacer.step(dt);
     trace.push({ t, q: pacer.q, v: pacer.v });
   }
@@ -44,10 +52,10 @@ describe("scroll pacing: the pace does not depend on input speed", () => {
     const slow = play(wheel(0, 2, 1 / 60, 2), 2.0).pacer.q; // ~120 px/s
     const fast = play(wheel(0, 2, 1 / 60, 60), 2.0).pacer.q; // ~3600 px/s
     const mouse = play(wheel(0, 2, 0.08, 120), 2.0).pacer.q; // notches every 80 ms
-    // Two seconds of movement at 1/12 per second, less the rise, plus the hold: about 0.17.
+    // Two seconds of movement at 1/24 per second, less the rise, plus the hold: about 0.09.
     for (const q of [slow, fast, mouse]) {
-      expect(q).toBeGreaterThan(0.15);
-      expect(q).toBeLessThan(0.2);
+      expect(q).toBeGreaterThan(0.075);
+      expect(q).toBeLessThan(0.1);
     }
     expect(Math.abs(fast - slow)).toBeLessThan(0.002);
     expect(Math.abs(mouse - slow)).toBeLessThan(0.01);
@@ -118,13 +126,13 @@ describe("scroll pacing: direction, ease-out and rests", () => {
     expect(pacer.moving).toBe(false);
     // It carried on past the last input by about pace x glide, then stopped.
     const lastInput = trace.find((f) => f.t >= 1.22)?.q ?? 0;
-    expect(pacer.q - lastInput).toBeGreaterThan(0.01);
-    expect(pacer.q - lastInput).toBeLessThan(0.05);
+    expect(pacer.q - lastInput).toBeGreaterThan(0.005);
+    expect(pacer.q - lastInput).toBeLessThan(0.025);
   });
 
   it("glides onto a chapter's rest point when it stops near one", () => {
     // Driven to stop a little short of the 0.47 rest: it settles exactly on it.
-    const { pacer } = play(wheel(0, 0.9, 1 / 60, 20), 4, 0.36);
+    const { pacer } = play(wheel(0, 0.9, 1 / 60, 20), 4, 0.4);
     expect(pacer.q).toBe(0.47);
     // Overshooting a rest slightly lands back on it, the same glide from the other side.
     const over = play(wheel(0, 0.6, 1 / 60, 20), 4, 0.845).pacer;
@@ -142,8 +150,8 @@ describe("scroll pacing: direction, ease-out and rests", () => {
 
   it("one mouse notch nudges the story a little and settles", () => {
     const { pacer } = play([{ at: 0, source: "wheel", delta: 100 }], 3, 0.6);
-    expect(pacer.q - 0.6).toBeGreaterThan(0.015);
-    expect(pacer.q - 0.6).toBeLessThan(0.05);
+    expect(pacer.q - 0.6).toBeGreaterThan(0.008);
+    expect(pacer.q - 0.6).toBeLessThan(0.03);
     expect(pacer.moving).toBe(false);
   });
 
@@ -152,9 +160,173 @@ describe("scroll pacing: direction, ease-out and rests", () => {
     pacer.auto = 1;
     for (let t = 0; t < 1; t += FRAME) pacer.step(FRAME);
     expect(pacer.v).toBeCloseTo(1 / DURATION, 3);
-    for (let t = 0; t < 10; t += FRAME) pacer.step(FRAME);
+    for (let t = 0; t < 14; t += FRAME) pacer.step(FRAME);
     expect(pacer.q).toBe(1);
     expect(pacer.auto).toBe(0);
+  });
+});
+
+/** The most the story moves in any one-second window of a trace (either way). */
+function perSecond(trace: { t: number; q: number }[]): number {
+  let worst = 0;
+  let j = 0;
+  for (let i = 0; i < trace.length; i++) {
+    const a = trace[i];
+    if (!a) continue;
+    while (j < trace.length && (trace[j]?.t ?? Infinity) <= a.t + 1 + 1e-9) j++;
+    for (let k = i; k < j; k++) worst = Math.max(worst, Math.abs((trace[k]?.q ?? 0) - a.q));
+  }
+  return worst;
+}
+
+/** A trackpad flick: a quick rise, then the momentum tail decaying over about a second. */
+const flick = (at: number, peak: number): Event[] =>
+  Array.from({ length: 70 }, (_, k) => ({
+    at: at + k / 60,
+    source: "wheel" as const,
+    delta: Math.max(1, Math.round(k < 4 ? (peak * (k + 1)) / 4 : peak * Math.exp(-(k - 4) / 12))),
+  }));
+
+describe("scroll pacing: the pace is a hard cap", () => {
+  const cases: [string, Event[], number][] = [
+    // Five flicks back to back, each with its momentum tail, from mid-story.
+    ["trackpad flicks with momentum", [0, 0.5, 1, 1.5, 2].flatMap((at) => flick(at, 160)), 0.3],
+    // A spun wheel: 40 notches of 100 px, 15 ms apart.
+    ["a mouse-wheel notch burst", wheel(0, 0.6, 0.015, 100), 0.3],
+    // One enormous delta (a page-sized wheel event or a programmatic jump of the wheel).
+    ["one huge wheel delta", [{ at: 0, source: "wheel", delta: 20000 }], 0.3],
+    // Space or PageDown held down: key repeat at 30 Hz for 3 s.
+    [
+      "held PageDown",
+      Array.from({ length: 90 }, (_, k) => ({ at: k / 30, source: "key" as const, delta: 800 })),
+      0.3,
+    ],
+    // A phone fling: the finger moves 600 px in 120 ms, lifts, and the page coasts.
+    [
+      "a touch fling and its momentum",
+      [
+        ...Array.from({ length: 8 }, (_, k) => ({
+          at: k / 60,
+          source: "touch" as const,
+          delta: 75,
+        })),
+        ...Array.from({ length: 90 }, (_, k) => ({
+          at: 0.14 + k / 60,
+          source: "scroll" as const,
+          delta: Math.max(1, Math.round(80 * Math.exp(-k / 20))),
+        })),
+      ],
+      0.3,
+    ],
+    // A stop just short of a rest point, so the glide onto it is the longest one there is.
+    ["a long glide onto a rest point", wheel(0, 0.3, 1 / 60, 20), 0.418],
+  ];
+
+  for (const [name, events, q0] of cases) {
+    it(`never moves faster than the pace: ${name}`, () => {
+      for (const dt of [1 / 120, 1 / 60, 1 / 24, 0.25]) {
+        const { trace } = play(events, 6, q0, dt);
+        expect(perSecond(trace)).toBeLessThanOrEqual(PACE + 1e-9);
+        for (let k = 1; k < trace.length; k++) {
+          const a = trace[k - 1];
+          const b = trace[k];
+          if (!a || !b) continue;
+          expect(Math.abs(b.q - a.q)).toBeLessThanOrEqual(PACE * dt + 1e-12);
+          expect(Math.abs(b.v)).toBeLessThanOrEqual(PACE + 1e-12);
+        }
+      }
+    });
+  }
+
+  it("does not let fast input accumulate: a burst moves the story no more than slow input", () => {
+    const slow = play(wheel(0, 1, 1 / 60, 2), 5, 0.3).pacer.q;
+    const burst = play(wheel(0, 1, 1 / 60, 400), 5, 0.3).pacer.q;
+    expect(burst).toBeCloseTo(slow, 3);
+  });
+
+  it("plays on by itself at the capped pace too", () => {
+    const pacer = new Pacer({ duration: DURATION, rests: RESTS }, 0.1);
+    pacer.auto = 1;
+    let q = pacer.q;
+    for (let t = 0; t < 30; t += 0.25) {
+      pacer.step(0.25);
+      expect(pacer.q - q).toBeLessThanOrEqual(PACE * 0.25 + 1e-12);
+      q = pacer.q;
+    }
+    expect(pacer.q).toBe(1);
+  });
+});
+
+describe("scroll pacing: the story never runs ahead of the page", () => {
+  // A 1440 x 900 laptop and a 390 x 844 phone, with pinned runways of 4.6 and 4.0 screens.
+  const layouts = [
+    { name: "wide", screen: 900, range: 4.6 * 900 },
+    { name: "tall", screen: 844, range: 4.0 * 844 },
+  ];
+
+  it("lets the story lead the page by half a screen at most", () => {
+    for (const { screen, range } of layouts) {
+      expect(ceiling(0, range, screen)).toBeCloseTo((LEAD * screen) / range, 9);
+      // The final frame is allowed only within the last half screen of pinned scroll.
+      expect(ceiling(range - LEAD * screen, range, screen)).toBeCloseTo(1, 9);
+      expect(ceiling(range - LEAD * screen - 1, range, screen)).toBeLessThan(1);
+    }
+  });
+
+  for (const { name, screen, range } of layouts) {
+    it(`reaches the final frame at the end of the pinned section, not before (${name})`, () => {
+      // Scrolling slowly, 80 px/s, the whole way: the input never stops, so the pace alone
+      // would finish the story long before the page gets to the end.
+      const speed = 80;
+      const seconds = range / speed + 2;
+      const events = wheel(0, seconds, 1 / 30, speed / 30);
+      const scrolled = (t: number) => Math.min(range, speed * t);
+      const { trace } = play(events, seconds, 0, FRAME, (t) => ceiling(scrolled(t), range, screen));
+      const done = trace.find((f) => f.q >= 1);
+      expect(done).toBeDefined();
+      const left = range - scrolled(done?.t ?? 0);
+      // At most half a screen (plus a frame's scroll) of pinned scroll after the final frame.
+      expect(left).toBeGreaterThanOrEqual(-1e-6);
+      expect(left).toBeLessThanOrEqual(LEAD * screen + speed * FRAME * 2);
+      // And never ahead of the page on the way.
+      for (const f of trace) {
+        expect(f.q).toBeLessThanOrEqual(ceiling(scrolled(f.t), range, screen) + 1e-9);
+      }
+      expect(perSecond(trace)).toBeLessThanOrEqual(PACE + 1e-9);
+    });
+  }
+
+  it("follows the page when the page is the slower, and the pace when it is faster", () => {
+    const range = 4.6 * 900;
+    const screen = 900;
+    const follow = (speed: number) => {
+      const events = wheel(0, 6, 1 / 30, 3);
+      const scrolled = (t: number) => 1500 + speed * t;
+      return play(events, 6, ceiling(1500, range, screen), FRAME, (t) =>
+        ceiling(scrolled(t), range, screen),
+      ).trace;
+    };
+    const slow = follow(60);
+    const fast = follow(2000);
+    const rate = (trace: { t: number; q: number }[]) =>
+      ((trace.find((f) => f.t >= 5)?.q ?? 0) - (trace.find((f) => f.t >= 2)?.q ?? 0)) / 3;
+    expect(rate(slow)).toBeCloseTo(60 / range, 4);
+    expect(rate(fast)).toBeCloseTo(PACE, 4);
+  });
+
+  it("is never pulled back by the ceiling, and still goes back on backward input", () => {
+    const { pacer } = play(wheel(0, 1, 1 / 60, -20), 3, 0.6, FRAME, () => 0.3);
+    expect(pacer.q).toBeLessThan(0.6);
+    expect(pacer.q).toBeGreaterThan(0.5);
+    const held = play([], 2, 0.6, FRAME, () => 0.3).pacer;
+    expect(held.q).toBe(0.6);
+    expect(held.moving).toBe(false);
+  });
+
+  it("settles when a glide meets the ceiling instead of pressing against it", () => {
+    const { pacer } = play(wheel(0, 0.5, 1 / 60, 20), 4, 0.4, FRAME, () => 0.43);
+    expect(pacer.q).toBeCloseTo(0.43, 6);
+    expect(pacer.moving).toBe(false);
   });
 });
 

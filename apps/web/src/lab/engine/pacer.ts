@@ -5,6 +5,14 @@
  * frame. Input speed never changes the pace: a slow trackpad drag, a fast flick and a single
  * mouse notch all move the story at the same rate, for as long as the movement lasts.
  *
+ * Two hard limits on top (Harrison, 2026-12-10, "the main scroll makes the animation go really
+ * fast" and "too much dead scroll at the end"):
+ *   - the pace is a cap, in every mode (driving, gliding onto a rest, playing on by itself):
+ *     no frame moves the story faster than the pace, so no input pattern can burst it;
+ *   - the story never runs ahead of the page: it may lead the scroll position through the
+ *     pinned section by half a screen at most (`ceiling`), so the final frame cannot arrive
+ *     while there is still a stretch of pinned scroll left to do with nothing moving.
+ *
  * Two pure parts, so both are tested without a browser:
  *   MotionGate  decides whether an input event counts as movement, and which way;
  *   Pacer       integrates the story progress q (0..1) frame by frame.
@@ -116,6 +124,11 @@ export class Pacer {
   v = 0;
   /** Set by the page each frame: +1 or -1 drives on its own (outside the pinned stage). */
   auto: Direction | 0 = 0;
+  /**
+   * Set by the page on scroll: the furthest the story may advance (`ceiling`). Above it the
+   * story only stands still or goes back; it is never pulled down to it.
+   */
+  limit = 1;
   private readonly o: PacerOptions;
   private idle = Infinity;
   private dir: Direction = 1;
@@ -162,6 +175,7 @@ export class Pacer {
 
   step(dt: number): number {
     if (!(dt > 0)) return this.q;
+    const from = this.q;
     const driving = this.driving;
     this.idle += dt;
     if (driving) {
@@ -170,6 +184,7 @@ export class Pacer {
       this.v += (want - this.v) * (1 - Math.exp(-dt / this.o.rise));
       this.q += this.v * dt;
       this.target = null;
+      this.bound(from, dt);
       if (this.q <= 0 || this.q >= 1) {
         this.q = clamp(this.q);
         this.v = 0;
@@ -180,17 +195,38 @@ export class Pacer {
     if (this.v === 0 && this.target === null) return this.q;
     const omega = 2 / this.o.glide;
     this.target ??= this.restNear(this.q, this.q + this.v * this.o.glide);
+    // A glide forward stops at the ceiling rather than pressing against it.
+    if (this.target > this.q && this.target > this.limit) {
+      this.target = Math.max(this.q, this.limit);
+    }
     const x = this.q - this.target;
     const k = (this.v + omega * x) * dt;
     const e = Math.exp(-omega * dt);
     this.v = (this.v - omega * k) * e;
     this.q = this.target + (x + k) * e;
+    this.bound(from, dt);
     if (Math.abs(this.q - this.target) < 2e-5 && Math.abs(this.v) < this.pace * 0.01) {
       this.q = this.target;
       this.v = 0;
       this.target = null;
     }
     return this.q;
+  }
+
+  /**
+   * The hard limits on one step from `from`: never past the ceiling going forward, never
+   * more than the pace times the step either way. A clipped step leaves the velocity at what
+   * the story actually did, so it follows a rising ceiling smoothly instead of stuttering.
+   */
+  private bound(from: number, dt: number): void {
+    const max = this.pace * dt;
+    let q = Math.min(from + max, Math.max(from - max, this.q));
+    if (q > from && q > this.limit) q = Math.max(from, this.limit);
+    if (q !== this.q) {
+      this.q = q;
+      this.v = (q - from) / dt;
+    }
+    this.v = Math.min(this.pace, Math.max(-this.pace, this.v));
   }
 
   /**
@@ -212,4 +248,22 @@ export class Pacer {
     }
     return best;
   }
+}
+
+/** How far the story may run ahead of the page, in screens of scroll. */
+export const LEAD = 0.5;
+
+/**
+ * The furthest story progress the page allows (Pacer.limit): the page's progress through the
+ * pinned section plus a lead of half a screen. The story therefore reaches its final frame at
+ * the earliest half a screen before the pinned section ends, and the next block (the price)
+ * follows within half a screen of scroll: there is no stretch of pinned scroll with a
+ * finished, static frame. The lead lets a stop glide onto a chapter's rest point near the
+ * scroll position and keeps a slow scroll from being held back to exactly the page.
+ *
+ * `scrolled`: px scrolled into the section (scrollY minus the section's top); `range`: px of
+ * pinned scroll (section height minus the pinned frame's); `screen`: the pinned frame's height.
+ */
+export function ceiling(scrolled: number, range: number, screen: number): number {
+  return (scrolled + LEAD * screen) / Math.max(1, range);
 }
