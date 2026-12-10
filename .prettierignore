@@ -32,3 +32,6 @@ apps/web/public/fixtures/globe-splat
 apps/ios/Modules/Globe/Sources/Globe/Resources/GlobeWeb
 # Approved iPhone UI mockup (reference for the SwiftUI screens; not built)
 apps/ios/design/mockup
+
+# Film timeline exports (compact JSON, written by tools/film/timeline/export.ts)
+tools/film/timeline/out
