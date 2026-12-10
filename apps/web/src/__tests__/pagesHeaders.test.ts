@@ -70,4 +70,11 @@ describe("Cloudflare Pages headers", () => {
       expect(headersFor(path).get("x-frame-options")).toBe("DENY");
     },
   );
+
+  it("cache the film's hashed packs for a year, but not the manifest that names them", () => {
+    expect(headersFor("/film/p/tall/chase-0.0123456789.avifpack").get("cache-control")).toBe(
+      "public, max-age=31536000, immutable",
+    );
+    expect(headersFor("/film/manifest.json").has("cache-control")).toBe(false);
+  });
 });

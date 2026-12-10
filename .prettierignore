@@ -35,3 +35,5 @@ apps/ios/design/mockup
 
 # Film timeline exports (compact JSON, written by tools/film/timeline/export.ts)
 tools/film/timeline/out
+# Encoded film media and its manifest (tools/film/encode)
+apps/web/public/film

@@ -38,6 +38,12 @@
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
 
+# The hillside film's frame packs and overlay data (tools/film/encode): every name carries a hash
+# of its contents, so a re-encode changes the URL, never what one returns. The manifest that
+# names them (/film/manifest.json) and the posters keep the default, revalidated each visit.
+/film/p/*
+  Cache-Control: public, max-age=31536000, immutable
+
 # CesiumJS's static build directories (workers, WebAssembly, star and moon textures).
 # vite.config.ts copies them under a path named for the installed `cesium` version,
 # CESIUM_BASE_URL = `/cesium/<version>/` (`/cesium/1.145.0/` today), so upgrading the

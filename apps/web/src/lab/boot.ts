@@ -6,7 +6,7 @@ import type { Tier } from "./world/contracts";
  * chunk is fetched only after the page has loaded, the poster and headline are painted and the
  * page has gone idle, or at the visitor's first touch, scroll or key, whichever is first, so it
  * never competes with the first paint for bandwidth. Reduced motion keeps the poster and never
- * loads 3D.
+ * loads 3D. The film player (lab/film) boots the same way on a 2D canvas.
  */
 export interface MountOptions {
   root: HTMLElement;
@@ -37,7 +37,13 @@ declare global {
   }
 }
 
-export function boot(load: () => Promise<{ mount: Mount }>): void {
+export interface BootOptions {
+  /** The scene draws with WebGL2 (default), or with a 2D canvas (the film player). */
+  gpu?: boolean;
+}
+
+export function boot(load: () => Promise<{ mount: Mount }>, options: BootOptions = {}): void {
+  const gpu = options.gpu ?? true;
   const params = new URLSearchParams(location.search);
   const root = document.querySelector<HTMLElement>("[data-lab-stage]");
   const canvas = root?.querySelector<HTMLCanvasElement>("canvas.lab-gl");
@@ -65,7 +71,7 @@ export function boot(load: () => Promise<{ mount: Mount }>): void {
     started = true;
     for (const type of triggers) removeEventListener(type, engage);
     // Probed here, not at load: making a GL context is not free, and the poster needs none.
-    if (!probeGpu().webgl2) {
+    if (gpu ? !probeGpu().webgl2 : !document.createElement("canvas").getContext("2d")) {
       root.dataset.gl = "none";
       lab.state = "none";
       return;
