@@ -870,7 +870,18 @@ export function buildRover(tier: Tier): Rover {
 
   let snapNext = true;
   let lastT: number | null = null;
-  let last: { state: RoverState; plan: Plan; t: number } | null = null;
+  // The last call's inputs, copied into fixed storage (update runs every frame: no garbage).
+  const lastState: RoverState = { x: 0, z: 0, heading: 0, row: 0, pull: null, covered: 0 };
+  const lastPull = { target: 0, phase: 0 };
+  let lastPlan: Plan | null = null;
+  let lastTime = 0;
+  const bodySprings = [
+    ...Object.values(bodyS),
+    ...Object.values(headS),
+    ...wheels.map((w) => w.offset),
+  ];
+  const jointSprings = Object.values(joint);
+  const contact = [0, 0, 0, 0];
 
   const speedAt = (plan: Plan, t: number) => {
     const h = 0.06;
@@ -884,16 +895,33 @@ export function buildRover(tier: Tier): Rover {
     const snap = snapNext || jump;
     snapNext = false;
     lastT = t;
-    last = { state: { ...state, pull: state.pull ? { ...state.pull } : null }, plan, t };
+    if (state !== lastState) {
+      lastState.x = state.x;
+      lastState.z = state.z;
+      lastState.heading = state.heading;
+      lastState.row = state.row;
+      lastState.covered = state.covered;
+      if (state.pull) {
+        lastPull.target = state.pull.target;
+        lastPull.phase = state.pull.phase;
+        lastState.pull = lastPull;
+      } else lastState.pull = null;
+    }
+    lastPlan = plan;
+    lastTime = t;
     const step = snap ? 0 : dt;
 
     // Body on the ground: a plane through the four contacts, the twist taken by the springs.
     const ch = Math.cos(state.heading);
     const sh = Math.sin(state.heading);
-    const hs = wheels.map((w) =>
-      heightAt(state.x + w.x * ch + w.z * sh, state.z - w.x * sh + w.z * ch),
-    );
-    const [hFR = 0, hFL = 0, hRR = 0, hRL = 0] = hs;
+    for (let i = 0; i < wheels.length; i++) {
+      const w = wheels[i];
+      if (w) contact[i] = heightAt(state.x + w.x * ch + w.z * sh, state.z - w.x * sh + w.z * ch);
+    }
+    const hFR = contact[0] ?? 0;
+    const hFL = contact[1] ?? 0;
+    const hRR = contact[2] ?? 0;
+    const hRL = contact[3] ?? 0;
     const centre = (hFR + hFL + hRR + hRL) / 4;
     const pull = state.pull;
     const phase = pull ? pull.phase : -1;
@@ -914,8 +942,10 @@ export function buildRover(tier: Tier): Rover {
     bodyS.roll.target = Math.atan2((hFL + hRL - hFR - hRR) / 2, TRACK) + side * 0.018 * tug;
     bodyS.lift.target = -0.012 * tug;
     const twist = clamp((hFR + hRL - hFL - hRR) / 4, -0.05, 0.05);
-    const twists = [twist, -twist, -twist, twist];
-    wheels.forEach((w, i) => (w.offset.target = twists[i] ?? 0));
+    for (let i = 0; i < wheels.length; i++) {
+      const w = wheels[i];
+      if (w) w.offset.target = i === 0 || i === 3 ? twist : -twist;
+    }
 
     // Head: glance toward the plant being pulled.
     if (tgt && phase < P.bin) {
@@ -928,11 +958,7 @@ export function buildRover(tier: Tier): Rover {
       headS.tilt.target = -0.12;
     }
 
-    for (const s of [
-      ...Object.values(bodyS),
-      ...Object.values(headS),
-      ...wheels.map((w) => w.offset),
-    ]) {
+    for (const s of bodySprings) {
       if (snap) s.snap();
       else s.step(step);
     }
@@ -1013,7 +1039,7 @@ export function buildRover(tier: Tier): Rover {
     joint.shoulder.target = pose.shoulder;
     joint.bend.target = pose.bend;
     joint.grip.target = grip;
-    for (const s of Object.values(joint)) {
+    for (const s of jointSprings) {
       if (snap) s.snap();
       else s.step(step);
     }
@@ -1024,14 +1050,20 @@ export function buildRover(tier: Tier): Rover {
     wrist.rotation.z = downAngle(down, joint.yaw.x) + Math.PI / 2 - joint.shoulder.x + joint.bend.x;
     const g = clamp(joint.grip.x, -0.05, 1.05);
     const half = lerp(0.07, 0.016, g);
-    fingers.forEach((f, i) => (f.position.z = (i === 0 ? -1 : 1) * half));
+    for (let i = 0; i < fingers.length; i++) {
+      const f = fingers[i];
+      if (f) f.position.z = (i === 0 ? -1 : 1) * half;
+    }
 
     // Status light breathes.
     (mats.led as MeshStandardMaterial).emissiveIntensity = 1.6 + 0.8 * Math.sin(t * 2.6) ** 2;
 
     // Cut broom in the bin.
     const inBin = pulledBy(plan, t - PULL_SECONDS * (P.release - PULLED_AT) - 0.3);
-    clumps.forEach((c, i) => (c.visible = i < inBin));
+    for (let i = 0; i < clumps.length; i++) {
+      const c = clumps[i];
+      if (c) c.visible = i < inBin;
+    }
 
     object.updateWorldMatrix(false, true);
     return carried(pull, plan, phase);
@@ -1068,7 +1100,7 @@ export function buildRover(tier: Tier): Rover {
 
   function settle() {
     snapNext = true;
-    if (last) update(last.state, last.plan, last.t, 0);
+    if (lastPlan) update(lastState, lastPlan, lastTime, 0);
     for (const s of springs) s.snap();
   }
 

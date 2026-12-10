@@ -6,7 +6,7 @@
  *   ?t=4                                   wind clock for the still (seconds)
  *   ?live                                  keep the loop running (wind moves)
  *   ?fog=0.0009                            fog density override (look-development)
- *   ?rover=<sim t>&cam=side|hero|bin|chase the rover and pins at sim time t, under the stage
+ *   ?rover=<sim t>&cam=side|hero|bin|chase|grip|broom the rover and pins at sim time t, under the stage
  *                                          light (cam picks the framing; default side)
  *
  * Renders one deterministic still and sets window.__labReady once it is on screen.
@@ -79,7 +79,7 @@ function shotFor(name: string, world: LabWorld): Shot {
 }
 
 /** Rover framings around its position p and heading h (body +x forward, +z right). */
-function roverShot(cam: string, p: Vector3, heading: number): Shot {
+function roverShot(cam: string, p: Vector3, heading: number, grasp: Vector3, plant: Vector3): Shot {
   const fwd = new Vector3(Math.cos(heading), 0, -Math.sin(heading));
   const right = new Vector3(Math.sin(heading), 0, Math.cos(heading));
   const at = (f: number, r: number, y: number) =>
@@ -94,6 +94,30 @@ function roverShot(cam: string, p: Vector3, heading: number): Shot {
       return { eye: at(2.6, -2.2, 0.9), target: at(-0.05, 0, 0.5), fov: 34, focus, radius: 5 };
     case "bin":
       return { eye: at(-1.9, -1.6, 1.7), target: at(-0.3, 0, 0.6), fov: 36, focus, radius: 5 };
+    case "grip":
+      return {
+        eye: grasp
+          .clone()
+          .addScaledVector(right, 1.5)
+          .addScaledVector(fwd, 0.6)
+          .setY(grasp.y + 0.55),
+        target: grasp.clone().setY(grasp.y - 0.3),
+        fov: 42,
+        focus,
+        radius: 5,
+      };
+    case "broom":
+      return {
+        eye: plant
+          .clone()
+          .addScaledVector(right, -1.5)
+          .addScaledVector(fwd, -0.9)
+          .setY(plant.y + 0.9),
+        target: plant.clone().setY(plant.y + 0.45),
+        fov: 40,
+        focus: plant.clone(),
+        radius: 5,
+      };
     case "chase":
       return { eye: at(-3.6, 1.2, 2.0), target: at(0.8, 0, 0.4), fov: 38, focus, radius: 6 };
     default:
@@ -163,7 +187,12 @@ function placeRover(scene: Scene, plan: Plan, world: LabWorld, t: number): Shot 
   const p = rover.object.position.clone();
   const cam = new URLSearchParams(location.search).get("cam") ?? "side";
   window.__labInfo = { pulled };
-  return roverShot(cam, p, state.heading);
+  const grasp = new Vector3();
+  rover.object.getObjectByName("grasp")?.getWorldPosition(grasp);
+  // The next plant still in the ground ahead of the rover.
+  const ahead = plan.targets.find((target) => target.pulledAt > t + 3 && target.x > p.x + 1.5);
+  const plant = ahead ? new Vector3(ahead.x, ahead.y, ahead.z) : p.clone();
+  return roverShot(cam, p, state.heading, grasp, plant);
 }
 
 main().catch((error: unknown) => {

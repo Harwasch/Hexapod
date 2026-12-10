@@ -61,6 +61,9 @@ const materialsOf = (o: Object3D): Material[] => {
   return Array.isArray(material) ? material : [material];
 };
 
+const ORIGIN = new Vector3();
+const Y_UP = new Vector3(0, 1, 0);
+
 const TIERS: readonly Tier[] = ["high", "mid", "low"];
 const isTier = (v: unknown): v is Tier => TIERS.includes(v as Tier);
 
@@ -245,7 +248,7 @@ export function createStage(opts: StageOptions): Promise<LabStage> {
     shadowCamera.updateProjectionMatrix();
     // Snap the centre to whole shadow texels in light space so a moving camera does not make
     // shadow edges crawl.
-    lightBasis.lookAt(sunDir, new Vector3(), new Vector3(0, 1, 0));
+    lightBasis.lookAt(sunDir, ORIGIN, Y_UP);
     lightInverse.copy(lightBasis).invert();
     const texel = (2 * r) / Math.max(settings.shadowMap, 1);
     snapped.copy(center).applyMatrix4(lightInverse);

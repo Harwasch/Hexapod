@@ -1,13 +1,17 @@
 /**
- * Scotch broom: a sheaf of whippy green stems rising from one crown, a darker mass of foliage
- * through the middle, and yellow pea flowers along the upper stems. 412 of them, instanced,
- * each with a soft contact shadow that goes when the plant leaves the ground.
+ * Scotch broom, a year-2 plant: a dense upright tuft of many thin, wiry, almost leafless green
+ * stems from one crown, with small yellow pea flowers scattered along the upper stems. Airy,
+ * not a mass: the light gets through it. 412 of them, instanced, each with a soft contact
+ * shadow that goes when the plant leaves the ground.
+ *
+ * Stems never get thinner than about a pixel (the vertex shader widens them with distance),
+ * so a far plant still reads as a green tuft, not as a few flowers in the air; and near and
+ * far detail cross-fade through a dither over a band of distance, so the swap never pops.
  */
 import {
   Color,
   DoubleSide,
   Group,
-  IcosahedronGeometry,
   InstancedMesh,
   Matrix4,
   MeshBasicMaterial,
@@ -16,199 +20,252 @@ import {
   Quaternion,
   TetrahedronGeometry,
   Vector3,
+  type Camera,
   type WebGLProgramParametersWithUniforms,
+  type WebGLRenderer,
 } from "three";
 import type { Broom, Tier } from "./contracts";
 import type { Ground, Slicer } from "./ground";
 import { LAB_GLSL } from "./atmosphere";
-import { contactDisc, GeometryBuilder, leafyEdges, limb, swayShader } from "./kit";
+import { contactDisc, GeometryBuilder, limb, swayShader } from "./kit";
 import { random, smooth } from "./noise";
 import type { Plan } from "./plan";
 import { normalAt } from "./terrain";
 
-/** Height of a plant at scale 1, metres. */
-export const BROOM_HEIGHT = 1.45;
+/** Height of a plant at scale 1, metres (plan scales run 0.65 to 1.25: 0.6 to 1.1 m). */
+export const BROOM_HEIGHT = 0.9;
 
 interface Detail {
   stems: number;
+  /** Side shoots per stem. */
   twigs: number;
   segments: number;
-  blobs: number;
+  /** Sides of each stem's tube. */
+  radial: number;
   flowers: number;
-  detail: number;
+  /** Flower size multiplier (far plants carry bigger blooms so the yellow still shows). */
+  bloom: number;
   /** Octahedron flowers (8 triangles) or tetrahedra (4). */
   fullFlowers: boolean;
 }
 
-/** Plants within `near` metres of the camera draw the tier's detail; the rest, FAR. */
+/**
+ * Plants within `near` metres of the camera draw the tier's detail; the rest, FAR. Over the
+ * last quarter of `near` both draw, dithered against each other.
+ */
 const DETAIL: Record<Tier, Detail & { near: number }> = {
   high: {
-    stems: 44,
-    twigs: 2,
+    stems: 120,
+    twigs: 1,
     segments: 4,
-    blobs: 7,
-    flowers: 260,
-    detail: 1,
+    radial: 3,
+    flowers: 420,
+    bloom: 1,
     fullFlowers: true,
-    near: 45,
+    near: 40,
   },
   mid: {
-    stems: 24,
+    stems: 70,
     twigs: 1,
     segments: 3,
-    blobs: 5,
-    flowers: 120,
-    detail: 0,
+    radial: 3,
+    flowers: 240,
+    bloom: 1.1,
     fullFlowers: false,
-    near: 28,
+    near: 26,
   },
   low: {
-    stems: 14,
+    stems: 40,
     twigs: 0,
     segments: 2,
-    blobs: 4,
-    flowers: 60,
-    detail: 0,
+    radial: 3,
+    flowers: 130,
+    bloom: 1.25,
     fullFlowers: false,
-    near: 20,
+    near: 18,
   },
 };
 const FAR: Detail = {
-  stems: 12,
+  stems: 34,
   twigs: 0,
   segments: 2,
-  blobs: 2,
-  flowers: 40,
-  detail: 0,
+  radial: 3,
+  flowers: 80,
+  bloom: 1.7,
   fullFlowers: false,
 };
 
 function broomGeometry(d: Detail) {
   const next = random(77);
   const builder = new GeometryBuilder();
-  const stem = new Color("#4f7f27");
-  const stemDark = new Color("#28461a");
-  const body = new Color("#2c4f1a");
-  const yellow = new Color("#f7c614");
-  const gold = new Color("#e8a90c");
-  const bodyCenter = new Vector3(0, BROOM_HEIGHT * 0.55, 0);
-  const bodyHalf = new Vector3(0.4, BROOM_HEIGHT * 0.45, 0.4);
+  const H = BROOM_HEIGHT;
+  const stemLight = new Color("#7cb836");
+  const stemMid = new Color("#579a28");
+  const stemDark = new Color("#33591b");
+  const yellow = new Color("#ffdc1f");
+  const gold = new Color("#f0ae0c");
   /** Points along the upper stems, where the flowers go. */
   const upper: Vector3[] = [];
+  let tone = 0;
   const shadeStem = (p: Vector3, _n: Vector3, c: Color) => {
-    c.copy(stemDark).lerp(stem, smooth(0, BROOM_HEIGHT * 0.75, p.y));
+    // Darker and browner low in the tuft (older wood, shade), bright at the tips.
+    c.copy(stemDark).lerp(stemMid, smooth(0, H * 0.45, p.y));
+    c.lerp(stemLight, smooth(H * 0.4, H, p.y) * tone);
   };
+  const a = new Vector3();
+  const b = new Vector3();
   const stemPath = (from: Vector3, dir: Vector3, length: number, r0: number, r1: number) => {
-    let a = from.clone();
+    a.copy(from);
     const out = dir.clone().setY(0);
+    const bend = 0.08 + next() * 0.18;
+    const wob = new Vector3((next() - 0.5) * 0.05, 0, (next() - 0.5) * 0.05);
     for (let s = 1; s <= d.segments; s++) {
       const t = s / d.segments;
-      const b = from
-        .clone()
+      b.copy(from)
         .addScaledVector(dir, length * t)
-        .addScaledVector(out, length * 0.16 * t * t);
-      const [g, m] = limb(a, b, r0 + (r1 - r0) * ((s - 1) / d.segments), r0 + (r1 - r0) * t, 3);
-      builder.add(g, m, shadeStem);
-      if (b.y > BROOM_HEIGHT * 0.35) {
-        upper.push(b.clone());
-        upper.push(a.clone().lerp(b, 0.5));
+        .addScaledVector(out, length * bend * t * t)
+        .addScaledVector(wob, Math.sin(t * Math.PI) * length);
+      const ra = r0 + (r1 - r0) * ((s - 1) / d.segments);
+      const rb = r0 + (r1 - r0) * t;
+      const [g, m] = limb(a, b, ra, rb, d.radial);
+      // aLeaf carries the tube's radius: the shader widens tubes thinner than a pixel.
+      builder.add(g, m, shadeStem, (ra + rb) / 2);
+      if (b.y > H * 0.38) {
+        for (let k = 0; k < 3; k++) upper.push(a.clone().lerp(b, (k + 0.5) / 3));
       }
-      a = b;
+      a.copy(b);
     }
   };
   for (let i = 0; i < d.stems; i++) {
     const yaw = next() * Math.PI * 2;
-    const tilt = 0.04 + next() * next() * 0.5;
+    // Upright sheaf: most stems near vertical, the outer ones splaying.
+    const tilt = 0.03 + next() * next() * 0.55;
     const dir = new Vector3(
       Math.sin(tilt) * Math.cos(yaw),
       Math.cos(tilt),
       Math.sin(tilt) * Math.sin(yaw),
     );
-    const root = new Vector3((next() - 0.5) * 0.12, -0.05, (next() - 0.5) * 0.12);
-    const length = BROOM_HEIGHT * (0.55 + next() * 0.5);
-    stemPath(root, dir, length, 0.016, 0.005);
+    const root = new Vector3((next() - 0.5) * 0.1, -0.04, (next() - 0.5) * 0.1);
+    const length = H * (0.45 + next() * 0.6) * (1 - tilt * 0.35);
+    tone = 0.5 + next() * 0.5;
+    stemPath(root, dir, length, 0.0055, 0.0022);
     for (let k = 0; k < d.twigs; k++) {
-      const at = root.clone().addScaledVector(dir, length * (0.3 + next() * 0.35));
-      const twigYaw = yaw + (next() - 0.5) * 1.6;
-      const twigTilt = tilt + 0.1 + next() * 0.25;
+      const at = root.clone().addScaledVector(dir, length * (0.4 + next() * 0.35));
+      const twigYaw = yaw + (next() - 0.5) * 1.4;
+      const twigTilt = tilt + 0.15 + next() * 0.3;
       const twigDir = new Vector3(
         Math.sin(twigTilt) * Math.cos(twigYaw),
         Math.cos(twigTilt),
         Math.sin(twigTilt) * Math.sin(twigYaw),
       );
-      stemPath(at, twigDir, length * (0.35 + next() * 0.3), 0.008, 0.003);
+      stemPath(at, twigDir, length * (0.25 + next() * 0.25), 0.0032, 0.0018);
     }
   }
-  // A loose core of foliage, smaller than the sheaf, so stems still make the silhouette.
-  const crown = new Vector3();
-  for (let i = 0; i < d.blobs; i++) {
-    const a = next() * Math.PI * 2;
-    const r = 0.05 + next() * 0.16;
-    const at = new Vector3(Math.cos(a) * r, BROOM_HEIGHT * (0.22 + next() * 0.4), Math.sin(a) * r);
-    const size = new Vector3(0.1 + next() * 0.06, 0.22 + next() * 0.14, 0.1 + next() * 0.06);
-    const g = new IcosahedronGeometry(1, d.detail);
-    const m = new Matrix4().compose(at, new Quaternion(), size);
-    const tint = 0.85 + next() * 0.3;
-    builder.add(
-      g,
-      m,
-      (p, n, c) => {
-        crown.copy(p).sub(bodyCenter).divide(bodyHalf);
-        const depth = crown.length();
-        n.multiplyScalar(0.4).addScaledVector(crown.normalize(), 0.6).normalize();
-        c.copy(body).multiplyScalar(
-          tint *
-            (0.55 + 0.45 * smooth(0.1, 0.9, depth)) *
-            (0.65 + 0.35 * smooth(0.1, BROOM_HEIGHT, p.y)),
-        );
-      },
-      1,
-    );
-  }
-  // Pea flowers in clusters along the upper stems.
+  // Pea flowers, singly and in twos along the upper stems, a few pale ones.
+  const axis = new Vector3();
   for (let i = 0; i < d.flowers; i++) {
-    const at = (upper[Math.floor(next() * upper.length)] ?? bodyCenter).clone();
-    at.x += (next() - 0.5) * 0.06;
-    at.y += (next() - 0.5) * 0.08;
-    at.z += (next() - 0.5) * 0.06;
-    const size = 0.026 + next() * 0.016;
+    const at = (upper[Math.floor(next() * upper.length)] ?? new Vector3(0, H, 0)).clone();
+    at.x += (next() - 0.5) * 0.025;
+    at.y += (next() - 0.5) * 0.03;
+    at.z += (next() - 0.5) * 0.025;
+    const size = (0.013 + next() * 0.009) * d.bloom;
     const g = d.fullFlowers
       ? new OctahedronGeometry(size, 0)
       : new TetrahedronGeometry(size * 1.3, 0);
     const m = new Matrix4().compose(
       at,
       new Quaternion().setFromAxisAngle(
-        new Vector3(next(), next(), next()).normalize(),
+        axis.set(next() - 0.5, next() - 0.5, next() - 0.5).normalize(),
         next() * 3,
       ),
-      new Vector3(1, 0.75, 1),
+      new Vector3(1, 0.8, 1.15),
     );
-    const tone = next();
+    const t = next();
     builder.add(g, m, (_p, n, c) => {
-      n.y = Math.abs(n.y) + 0.5;
+      n.y = Math.abs(n.y) + 0.6;
       n.normalize();
-      c.copy(yellow).lerp(gold, tone);
+      c.copy(yellow).lerp(gold, t * 0.8);
     });
   }
   return builder.build();
 }
 
-function broomMaterial(): MeshStandardMaterial {
+/** World size of one pixel at 1 m from the camera, shared by every broom material. */
+const pixel = { value: 0.001 };
+/** Where near detail ends: the fade from near to far runs between these distances (m). */
+const lodBand = { value: [30, 40] as [number, number] };
+
+/**
+ * `side` 1 draws the near detail (kept below the fade), -1 the far (kept above it): the same
+ * per-pixel dither threshold decides for both, so each pixel shows exactly one of them.
+ */
+function broomMaterial(side: 1 | -1): MeshStandardMaterial {
   const material = new MeshStandardMaterial({
-    name: "lab-broom",
+    name: side > 0 ? "lab-broom" : "lab-broom-far",
     vertexColors: true,
-    roughness: 0.7,
+    roughness: 0.62,
     metalness: 0,
   });
   material.onBeforeCompile = (shader: WebGLProgramParametersWithUniforms) => {
     const h = BROOM_HEIGHT.toFixed(2);
-    swayShader(shader, `pow(max(transformed.y, 0.0) / ${h}, 2.0) * 0.45`);
-    shader.fragmentShader = leafyEdges(shader.fragmentShader, 9, 1.2).replace(
-      "#include <common>",
-      `#include <common>\n${LAB_GLSL}`,
-    );
+    shader.uniforms.uLabPixel = pixel;
+    shader.uniforms.uLabBand = lodBand;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+        uniform float uLabPixel;
+        uniform vec2 uLabBand;
+        varying float vLabFade;`,
+      )
+      .replace(
+        "#include <begin_vertex>",
+        `#include <begin_vertex>
+        {
+          float labDist = distance(instanceMatrix[3].xyz, cameraPosition);
+          vLabFade = smoothstep(uLabBand.x, uLabBand.y, labDist);
+          // Never thinner than ~1.2 px: far tufts stay a green haze instead of vanishing.
+          float labGrow = max(0.0, 0.6 * labDist * uLabPixel - aLeaf);
+          if (aLeaf > 0.0) transformed += objectNormal * labGrow / length(instanceMatrix[0].xyz);
+        }`,
+      );
+    swayShader(shader, `pow(max(transformed.y, 0.0) / ${h}, 2.0) * 0.32`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+        ${LAB_GLSL}
+        varying float vLabFade;`,
+      )
+      .replace(
+        "#include <clipping_planes_fragment>",
+        `#include <clipping_planes_fragment>
+        {
+          float labDither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+          if (${side > 0 ? "labDither < vLabFade" : "labDither >= vLabFade"}) discard;
+        }`,
+      )
+      .replace(
+        "#include <emissivemap_fragment>",
+        `#include <emissivemap_fragment>
+        {
+          // Thin stems and petals glow with the sun behind them: the tuft sparkles backlit.
+          vec3 labView = normalize(vLabWorld - cameraPosition);
+          float labBack = pow(max(dot(labView, LAB_SUN_DIR), 0.0), 5.0);
+          totalEmissiveRadiance += diffuseColor.rgb * LAB_SUN_COLOR * labBack * 0.9;
+        }`,
+      );
   };
+  material.customProgramCacheKey = () => `lab-broom-${side}`;
   return material;
+}
+
+/** Keeps `pixel` in step with the camera and canvas the plants are drawn for. */
+function trackPixel(renderer: WebGLRenderer, camera: Camera) {
+  const p = camera.projectionMatrix.elements[5] ?? 1;
+  // Only perspective views (the shadow pass's orthographic camera has p = 2 / height).
+  if (camera.projectionMatrix.elements[15] !== 0) return;
+  pixel.value = 2 / (p * Math.max(renderer.domElement.height, 1));
 }
 
 export interface LabBroom extends Broom {
@@ -228,20 +285,21 @@ export async function buildBroom(
   slicer: Slicer,
 ): Promise<LabBroom> {
   const detail = DETAIL[tier];
-  const material = broomMaterial();
+  lodBand.value = [detail.near * 0.72, detail.near];
   const count = plan.targets.length;
-  const makeMesh = (d: Detail, name: string) => {
-    const m = new InstancedMesh(broomGeometry(d), material, count);
+  const makeMesh = (d: Detail, name: string, side: 1 | -1) => {
+    const m = new InstancedMesh(broomGeometry(d), broomMaterial(side), count);
+    m.onBeforeRender = (renderer, _scene, camera) => trackPixel(renderer, camera);
     m.name = name;
     m.receiveShadow = tier !== "low";
     // Plants travel with the rover: one bounding volume would go stale.
     m.frustumCulled = false;
     return m;
   };
-  const near = makeMesh(detail, "broom-near");
+  const near = makeMesh(detail, "broom-near", 1);
   near.castShadow = tier !== "low";
   await slicer.now();
-  const far = makeMesh(FAR, "broom-far");
+  const far = makeMesh(FAR, "broom-far", -1);
   far.castShadow = tier === "high";
   await slicer.now();
   const tint = random(91);
@@ -301,7 +359,7 @@ export async function buildBroom(
     normalAt(position.x, position.z, normal);
     q.setFromUnitVectors(up, normal);
     at.set(position.x, ground_ + 0.05, position.z);
-    const r = 0.75 * s;
+    const r = 0.5 * s;
     contacts.setMatrixAt(i, matrix.compose(at, q, scale.set(r, 1, r)));
   };
 
@@ -329,7 +387,10 @@ export async function buildBroom(
     stale = false;
     // Packed, not zero-scaled: a hidden instance still costs its vertices, so each mesh draws
     // only the plants it has (count), in slots 0..count-1.
-    const reach = detail.near * detail.near;
+    // Plants in the fade band go into both meshes (the shader dithers between them); the
+    // margins cover a camera that has moved up to a metre since.
+    const inner = (detail.near * 0.72 - 1.5) ** 2;
+    const outer = (detail.near + 1.5) ** 2;
     let n = 0;
     let f = 0;
     transforms.forEach((m, i) => {
@@ -338,21 +399,23 @@ export async function buildBroom(
       const dx = (e[12] ?? 0) - eye.x;
       const dy = (e[13] ?? 0) - eye.y;
       const dz = (e[14] ?? 0) - eye.z;
+      const d2 = dx * dx + dy * dy + dz * dz;
       const color = tints[i] ?? white;
-      if (dx * dx + dy * dy + dz * dz < reach) {
+      if (d2 < outer) {
         near.setMatrixAt(n, m);
         near.setColorAt(n++, color);
-      } else {
+      }
+      if (d2 > inner) {
         far.setMatrixAt(f, m);
         far.setColorAt(f++, color);
       }
     });
     near.count = n;
     far.count = f;
-    for (const mesh of [near, far]) {
-      mesh.instanceMatrix.needsUpdate = true;
-      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    }
+    near.instanceMatrix.needsUpdate = true;
+    far.instanceMatrix.needsUpdate = true;
+    if (near.instanceColor) near.instanceColor.needsUpdate = true;
+    if (far.instanceColor) far.instanceColor.needsUpdate = true;
   };
 
   reset();
