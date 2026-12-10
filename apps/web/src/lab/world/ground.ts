@@ -404,7 +404,7 @@ function terrainMaterial(): MeshStandardMaterial {
         diffuseColor.rgb *= detail;
         // The thatch under standing grass: darker and a little warmer, near the camera only.
         float labNear = 1.0 - smoothstep(35.0, 110.0, camDist);
-        diffuseColor.rgb *= mix(vec3(1.0), vec3(0.8, 0.75, 0.66), vLabCover * labNear);
+        diffuseColor.rgb *= mix(vec3(1.0), vec3(0.9, 0.86, 0.79), vLabCover * labNear);
         // Relief colour: darker, greener gullies and paler spurs; trails along the contours.
         vec3 wn = normalize((vec4(vNormal, 0.0) * viewMatrix).xyz);
         float far = smoothstep(90.0, 320.0, camDist);

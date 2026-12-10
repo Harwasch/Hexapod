@@ -148,7 +148,31 @@ const PATCHED = [
   "fog_pars_fragment",
   "fog_fragment",
   "tonemapping_fragment",
+  "shadowmap_pars_fragment",
 ] as const;
+
+/**
+ * The shadow map follows the camera's subject and is re-aimed in steps: at its edge, shadows
+ * would switch on and off with each step. They fade out over the outer tenth of it instead.
+ */
+const SHADOW_EDGE = `
+float labShadowEdge(vec2 uv) {
+  vec2 e = min(uv, 1.0 - uv);
+  return smoothstep(0.0, 0.1, min(e.x, e.y));
+}
+`;
+function fadeShadowEdges(chunk: string): string {
+  const pcf = chunk.indexOf("SHADOWMAP_TYPE_PCF )");
+  const ret = "return mix( 1.0, shadow, shadowIntensity );";
+  const at = chunk.indexOf(ret, pcf);
+  if (pcf < 0 || at < 0) return chunk;
+  return (
+    SHADOW_EDGE +
+    chunk.slice(0, at) +
+    "return mix( 1.0, shadow, shadowIntensity * labShadowEdge( shadowCoord.xy ) );" +
+    chunk.slice(at + ret.length)
+  );
+}
 type Patched = (typeof PATCHED)[number];
 
 let patches = 0;
@@ -167,6 +191,7 @@ export function patchFogChunks(): () => void {
     chunks.fog_pars_fragment = FOG_PARS_FRAGMENT;
     chunks.fog_fragment = "";
     chunks.tonemapping_fragment = FOG_BEFORE_TONEMAPPING + originals.tonemapping_fragment;
+    chunks.shadowmap_pars_fragment = fadeShadowEdges(originals.shadowmap_pars_fragment);
   }
   let undone = false;
   return () => {

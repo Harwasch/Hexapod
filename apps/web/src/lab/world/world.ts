@@ -83,6 +83,7 @@ export async function buildWorld(stage: Stage, plan: Plan): Promise<LabWorld> {
       scene.remove(object);
       grass.dispose();
       object.traverse((o) => {
+        (o.userData.dispose as (() => void) | undefined)?.();
         const mesh = o as Partial<Mesh>;
         mesh.geometry?.dispose();
         const material = mesh.material;

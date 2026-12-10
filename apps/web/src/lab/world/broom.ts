@@ -5,8 +5,12 @@
  * shadow that goes when the plant leaves the ground.
  *
  * Stems never get thinner than about a pixel (the vertex shader widens them with distance),
- * so a far plant still reads as a green tuft, not as a few flowers in the air; and near and
- * far detail cross-fade through a dither over a band of distance, so the swap never pops.
+ * so a far plant still reads as a green tuft, not as a few flowers in the air.
+ *
+ * Near and far detail never swap visibly: the far plant is a subset of the near one (the same
+ * stems and flowers, fewer of them), and over a band of distance the near plant's extra parts
+ * shrink into their roots one by one, so by the band's end it is the far plant exactly. Flowers
+ * grow with distance on both, continuously, so the yellow still shows from the air.
  */
 import {
   Color,
@@ -20,19 +24,18 @@ import {
   Quaternion,
   TetrahedronGeometry,
   Vector3,
-  type Camera,
+  type BufferGeometry,
   type WebGLProgramParametersWithUniforms,
-  type WebGLRenderer,
 } from "three";
 import type { Broom, Tier } from "./contracts";
 import type { Ground, Slicer } from "./ground";
 import { LAB_GLSL } from "./atmosphere";
-import { contactDisc, GeometryBuilder, limb, swayShader } from "./kit";
+import { contactDisc, GeometryBuilder, labPixel, limb, swayShader, trackPixel } from "./kit";
 import { random, smooth } from "./noise";
 import type { Plan } from "./plan";
 import { normalAt } from "./terrain";
 
-/** Height of a plant at scale 1, metres (plan scales run 0.65 to 1.25: 0.6 to 1.1 m). */
+/** Height of a plant at scale 1, metres (plan scales run 0.38 to 0.78: 0.34 to 0.7 m). */
 export const BROOM_HEIGHT = 0.9;
 
 interface Detail {
@@ -50,8 +53,8 @@ interface Detail {
 }
 
 /**
- * Plants within `near` metres of the camera draw the tier's detail; the rest, FAR. Over the
- * last quarter of `near` both draw, dithered against each other.
+ * Plants within `near` metres of the camera draw the tier's detail; the rest, the far subset
+ * (FAR's stems and flowers of it). Over the last 40 % of `near` the extra parts shrink away.
  */
 const DETAIL: Record<Tier, Detail & { near: number }> = {
   high: {
@@ -62,7 +65,7 @@ const DETAIL: Record<Tier, Detail & { near: number }> = {
     flowers: 420,
     bloom: 1,
     fullFlowers: true,
-    near: 40,
+    near: 26,
   },
   mid: {
     stems: 70,
@@ -72,7 +75,7 @@ const DETAIL: Record<Tier, Detail & { near: number }> = {
     flowers: 240,
     bloom: 1.1,
     fullFlowers: false,
-    near: 26,
+    near: 19,
   },
   low: {
     stems: 40,
@@ -82,30 +85,37 @@ const DETAIL: Record<Tier, Detail & { near: number }> = {
     flowers: 130,
     bloom: 1.25,
     fullFlowers: false,
-    near: 18,
+    near: 14,
   },
 };
-const FAR: Detail = {
-  stems: 34,
-  twigs: 0,
-  segments: 2,
-  radial: 3,
-  flowers: 80,
-  bloom: 1.7,
-  fullFlowers: false,
+/** The far plant, per tier: this many of the near plant's stems and flowers, blooms this much bigger. */
+const FARS: Record<Tier, { stems: number; flowers: number; bloom: number }> = {
+  high: { stems: 34, flowers: 80, bloom: 1.7 },
+  mid: { stems: 26, flowers: 64, bloom: 1.8 },
+  low: { stems: 20, flowers: 50, bloom: 1.9 },
 };
 
-function broomGeometry(d: Detail) {
+/**
+ * The near plant and the far one built from the same parts: the far plant is the near one's
+ * first FAR.stems stems (without their twigs) and first FAR.flowers flowers. Every part carries
+ * aAux = (pivot, rank): the point it shrinks into, and -1 for parts the far plant keeps or, for
+ * the rest, 0..1, the order they leave in over the band (twigs and the last stems first).
+ */
+function broomGeometry(d: Detail, FAR: { stems: number; flowers: number }) {
   const next = random(77);
-  const builder = new GeometryBuilder();
+  const near = new GeometryBuilder();
+  const far = new GeometryBuilder();
   const H = BROOM_HEIGHT;
   const stemLight = new Color("#7cb836");
   const stemMid = new Color("#579a28");
   const stemDark = new Color("#33591b");
   const yellow = new Color("#ffdc1f");
   const gold = new Color("#f0ae0c");
-  /** Points along the upper stems, where the flowers go. */
+  /** Points along the upper stems, where the flowers go (the far plant's stems first). */
   const upper: Vector3[] = [];
+  const coreUpper: Vector3[] = [];
+  const farStems = Math.min(FAR.stems, d.stems);
+  const farFlowers = Math.min(FAR.flowers, d.flowers);
   let tone = 0;
   const shadeStem = (p: Vector3, _n: Vector3, c: Color) => {
     // Darker and browner low in the tuft (older wood, shade), bright at the tips.
@@ -114,11 +124,19 @@ function broomGeometry(d: Detail) {
   };
   const a = new Vector3();
   const b = new Vector3();
-  const stemPath = (from: Vector3, dir: Vector3, length: number, r0: number, r1: number) => {
+  const stemPath = (
+    from: Vector3,
+    dir: Vector3,
+    length: number,
+    r0: number,
+    r1: number,
+    rank: number,
+  ) => {
     a.copy(from);
     const out = dir.clone().setY(0);
     const bend = 0.08 + next() * 0.18;
     const wob = new Vector3((next() - 0.5) * 0.05, 0, (next() - 0.5) * 0.05);
+    const aux = [from.x, from.y, from.z, rank] as const;
     for (let s = 1; s <= d.segments; s++) {
       const t = s / d.segments;
       b.copy(from)
@@ -127,11 +145,19 @@ function broomGeometry(d: Detail) {
         .addScaledVector(wob, Math.sin(t * Math.PI) * length);
       const ra = r0 + (r1 - r0) * ((s - 1) / d.segments);
       const rb = r0 + (r1 - r0) * t;
-      const [g, m] = limb(a, b, ra, rb, d.radial);
       // aLeaf carries the tube's radius: the shader widens tubes thinner than a pixel.
-      builder.add(g, m, shadeStem, (ra + rb) / 2);
+      const [g, m] = limb(a, b, ra, rb, d.radial);
+      if (rank < 0) {
+        const [g2, m2] = limb(a, b, ra, rb, d.radial);
+        far.add(g2, m2, shadeStem, (ra + rb) / 2, aux);
+      }
+      near.add(g, m, shadeStem, (ra + rb) / 2, aux);
       if (b.y > H * 0.38) {
-        for (let k = 0; k < 3; k++) upper.push(a.clone().lerp(b, (k + 0.5) / 3));
+        for (let k = 0; k < 3; k++) {
+          const at = a.clone().lerp(b, (k + 0.5) / 3);
+          upper.push(at);
+          if (rank < 0) coreUpper.push(at);
+        }
       }
       a.copy(b);
     }
@@ -148,7 +174,9 @@ function broomGeometry(d: Detail) {
     const root = new Vector3((next() - 0.5) * 0.1, -0.04, (next() - 0.5) * 0.1);
     const length = H * (0.45 + next() * 0.6) * (1 - tilt * 0.35);
     tone = 0.5 + next() * 0.5;
-    stemPath(root, dir, length, 0.0055, 0.0022);
+    const rank =
+      i < farStems ? -1 : 0.35 + (0.65 * (i - farStems)) / Math.max(d.stems - farStems, 1);
+    stemPath(root, dir, length, 0.0055, 0.0022, rank);
     for (let k = 0; k < d.twigs; k++) {
       const at = root.clone().addScaledVector(dir, length * (0.4 + next() * 0.35));
       const twigYaw = yaw + (next() - 0.5) * 1.4;
@@ -158,20 +186,21 @@ function broomGeometry(d: Detail) {
         Math.cos(twigTilt),
         Math.sin(twigTilt) * Math.sin(twigYaw),
       );
-      stemPath(at, twigDir, length * (0.25 + next() * 0.25), 0.0032, 0.0018);
+      stemPath(at, twigDir, length * (0.25 + next() * 0.25), 0.0032, 0.0018, next() * 0.35);
     }
   }
-  // Pea flowers, singly and in twos along the upper stems, a few pale ones.
+  // Pea flowers, singly and in twos along the upper stems; the far plant's on its own stems.
   const axis = new Vector3();
   for (let i = 0; i < d.flowers; i++) {
-    const at = (upper[Math.floor(next() * upper.length)] ?? new Vector3(0, H, 0)).clone();
+    const core = i < farFlowers;
+    const pool = core && coreUpper.length > 0 ? coreUpper : upper;
+    const at = (pool[Math.floor(next() * pool.length)] ?? new Vector3(0, H, 0)).clone();
     at.x += (next() - 0.5) * 0.025;
     at.y += (next() - 0.5) * 0.03;
     at.z += (next() - 0.5) * 0.025;
     const size = (0.013 + next() * 0.009) * d.bloom;
-    const g = d.fullFlowers
-      ? new OctahedronGeometry(size, 0)
-      : new TetrahedronGeometry(size * 1.3, 0);
+    const make = () =>
+      d.fullFlowers ? new OctahedronGeometry(size, 0) : new TetrahedronGeometry(size * 1.3, 0);
     const m = new Matrix4().compose(
       at,
       new Quaternion().setFromAxisAngle(
@@ -181,70 +210,66 @@ function broomGeometry(d: Detail) {
       new Vector3(1, 0.8, 1.15),
     );
     const t = next();
-    builder.add(g, m, (_p, n, c) => {
+    const shade = (_p: Vector3, n: Vector3, c: Color) => {
       n.y = Math.abs(n.y) + 0.6;
       n.normalize();
       c.copy(yellow).lerp(gold, t * 0.8);
-    });
+    };
+    const rank = core ? -1 : (i - farFlowers) / Math.max(d.flowers - farFlowers, 1);
+    const aux = [at.x, at.y, at.z, rank] as const;
+    near.add(make(), m, shade, 0, aux);
+    if (core) far.add(make(), m, shade, 0, aux);
   }
-  return builder.build();
+  return { near: near.build(), far: far.build() };
 }
 
-/** World size of one pixel at 1 m from the camera, shared by every broom material. */
-const pixel = { value: 0.001 };
-/** Where near detail ends: the fade from near to far runs between these distances (m). */
-const lodBand = { value: [30, 40] as [number, number] };
-
 /**
- * `side` 1 draws the near detail (kept below the fade), -1 the far (kept above it): the same
- * per-pixel dither threshold decides for both, so each pixel shows exactly one of them.
+ * The band (m) over which the near plant's extra parts shrink away, and the distance by which
+ * flowers have grown to the far plant's size.
  */
-function broomMaterial(side: 1 | -1): MeshStandardMaterial {
+const lodBand = { value: new Vector3(18, 26, 60) };
+
+/** Near (`far` false) and far plants share one shader: the far plant has no shrinking parts. */
+function broomMaterial(far: boolean, bloom: number): MeshStandardMaterial {
   const material = new MeshStandardMaterial({
-    name: side > 0 ? "lab-broom" : "lab-broom-far",
+    name: far ? "lab-broom-far" : "lab-broom",
     vertexColors: true,
     roughness: 0.62,
     metalness: 0,
   });
   material.onBeforeCompile = (shader: WebGLProgramParametersWithUniforms) => {
     const h = BROOM_HEIGHT.toFixed(2);
-    shader.uniforms.uLabPixel = pixel;
+    shader.uniforms.uLabPixel = labPixel;
     shader.uniforms.uLabBand = lodBand;
     shader.vertexShader = shader.vertexShader
       .replace(
         "#include <common>",
         `#include <common>
         uniform float uLabPixel;
-        uniform vec2 uLabBand;
-        varying float vLabFade;`,
+        uniform vec3 uLabBand;
+        attribute vec4 aAux;`,
       )
       .replace(
         "#include <begin_vertex>",
         `#include <begin_vertex>
         {
           float labDist = distance(instanceMatrix[3].xyz, cameraPosition);
-          vLabFade = smoothstep(uLabBand.x, uLabBand.y, labDist);
-          // Never thinner than ~1.2 px: far tufts stay a green haze instead of vanishing.
-          float labGrow = max(0.0, 0.6 * labDist * uLabPixel - aLeaf);
-          if (aLeaf > 0.0) transformed += objectNormal * labGrow / length(instanceMatrix[0].xyz);
+          float labScale = length(instanceMatrix[0].xyz);
+          // Parts the far plant lacks leave one by one over the band, into their roots.
+          float labT = smoothstep(uLabBand.x, uLabBand.y, labDist);
+          float labKeep = aAux.w < 0.0 ? 1.0 : clamp((1.1 - 1.2 * labT - aAux.w) / 0.1, 0.0, 1.0);
+          // Flowers grow with distance, the same on both plants, so the yellow still shows.
+          float labBloom = aLeaf > 0.0 ? 1.0 : mix(1.0, ${bloom.toFixed(3)}, smoothstep(uLabBand.x, uLabBand.z, labDist));
+          transformed = aAux.xyz + (transformed - aAux.xyz) * labKeep * labBloom;
+          // Never thinner than ~1.6 px: far plants (0.34 to 0.7 m) stay green specks from the
+          // air instead of vanishing.
+          float labGrow = max(0.0, 0.8 * labDist * uLabPixel / labScale - aLeaf);
+          if (aLeaf > 0.0) transformed += objectNormal * labGrow * labKeep;
         }`,
       );
     swayShader(shader, `pow(max(transformed.y, 0.0) / ${h}, 2.0) * 0.32`);
     shader.fragmentShader = shader.fragmentShader
-      .replace(
-        "#include <common>",
-        `#include <common>
-        ${LAB_GLSL}
-        varying float vLabFade;`,
-      )
-      .replace(
-        "#include <clipping_planes_fragment>",
-        `#include <clipping_planes_fragment>
-        {
-          float labDither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-          if (${side > 0 ? "labDither < vLabFade" : "labDither >= vLabFade"}) discard;
-        }`,
-      )
+      .replace("#include <common>", `#include <common>\n${LAB_GLSL}`)
       .replace(
         "#include <emissivemap_fragment>",
         `#include <emissivemap_fragment>
@@ -256,16 +281,8 @@ function broomMaterial(side: 1 | -1): MeshStandardMaterial {
         }`,
       );
   };
-  material.customProgramCacheKey = () => `lab-broom-${side}`;
+  material.customProgramCacheKey = () => "lab-broom";
   return material;
-}
-
-/** Keeps `pixel` in step with the camera and canvas the plants are drawn for. */
-function trackPixel(renderer: WebGLRenderer, camera: Camera) {
-  const p = camera.projectionMatrix.elements[5] ?? 1;
-  // Only perspective views (the shadow pass's orthographic camera has p = 2 / height).
-  if (camera.projectionMatrix.elements[15] !== 0) return;
-  pixel.value = 2 / (p * Math.max(renderer.domElement.height, 1));
 }
 
 export interface LabBroom extends Broom {
@@ -285,22 +302,26 @@ export async function buildBroom(
   slicer: Slicer,
 ): Promise<LabBroom> {
   const detail = DETAIL[tier];
-  lodBand.value = [detail.near * 0.72, detail.near];
+  lodBand.value.set(detail.near * 0.6, detail.near, detail.near * 2.5);
   const count = plan.targets.length;
-  const makeMesh = (d: Detail, name: string, side: 1 | -1) => {
-    const m = new InstancedMesh(broomGeometry(d), broomMaterial(side), count);
+  const FAR = FARS[tier];
+  const geometries = broomGeometry(detail, FAR);
+  const bloom = FAR.bloom / detail.bloom;
+  const makeMesh = (geometry: BufferGeometry, name: string, isFar: boolean) => {
+    const m = new InstancedMesh(geometry, broomMaterial(isFar, bloom), count);
     m.onBeforeRender = (renderer, _scene, camera) => trackPixel(renderer, camera);
     m.name = name;
     m.receiveShadow = tier !== "low";
+    // Both or neither, so a plant handed from near to far keeps its shadow: only on high
+    // (412 plants in the shadow pass cost a phone too much; the contact discs ground them).
+    m.castShadow = tier === "high";
     // Plants travel with the rover: one bounding volume would go stale.
     m.frustumCulled = false;
     return m;
   };
-  const near = makeMesh(detail, "broom-near", 1);
-  near.castShadow = tier !== "low";
+  const near = makeMesh(geometries.near, "broom-near", false);
   await slicer.now();
-  const far = makeMesh(FAR, "broom-far", -1);
-  far.castShadow = tier === "high";
+  const far = makeMesh(geometries.far, "broom-far", true);
   await slicer.now();
   const tint = random(91);
   const tints = plan.targets.map(() => {
@@ -319,6 +340,8 @@ export async function buildBroom(
       transparent: true,
       depthWrite: false,
       side: DoubleSide,
+      // One pass, not back then front: the decal is flat.
+      forceSinglePass: true,
       polygonOffset: true,
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -4,
@@ -387,10 +410,10 @@ export async function buildBroom(
     stale = false;
     // Packed, not zero-scaled: a hidden instance still costs its vertices, so each mesh draws
     // only the plants it has (count), in slots 0..count-1.
-    // Plants in the fade band go into both meshes (the shader dithers between them); the
-    // margins cover a camera that has moved up to a metre since.
-    const inner = (detail.near * 0.72 - 1.5) ** 2;
-    const outer = (detail.near + 1.5) ** 2;
+    // Each plant is in exactly one mesh. Past the band's end the near plant is the far one
+    // part for part, so handing it over there, with the camera up to a metre off since, shows
+    // nothing.
+    const split = detail.near ** 2;
     let n = 0;
     let f = 0;
     transforms.forEach((m, i) => {
@@ -401,11 +424,10 @@ export async function buildBroom(
       const dz = (e[14] ?? 0) - eye.z;
       const d2 = dx * dx + dy * dy + dz * dz;
       const color = tints[i] ?? white;
-      if (d2 < outer) {
+      if (d2 < split) {
         near.setMatrixAt(n, m);
         near.setColorAt(n++, color);
-      }
-      if (d2 > inner) {
+      } else {
         far.setMatrixAt(f, m);
         far.setColorAt(f++, color);
       }

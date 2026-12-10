@@ -199,7 +199,8 @@ export async function buildScan(opts: {
       c.copy(gold)
         .lerp(straw, next())
         .multiplyScalar(0.6 + next() * 0.4);
-      const h = (0.22 + next() * 0.4) * (0.55 + 0.45 * d);
+      // Grazed grass: a low mat to 0.2 m, stalks to 0.4 m (world/grass.ts).
+      const h = (0.1 + next() * 0.3) * (0.55 + 0.45 * d);
       push(x + Math.cos(a) * r, y0 + h, z + Math.sin(a) * r, born, Infinity, 0.03);
     }
     if ((k & 1023) < 8) await opts.yieldNow();

@@ -35,7 +35,8 @@ describe("grass", () => {
       for (let i = 1; i < levels.length; i++) {
         expect(levels[i]?.rank[1]).toBeCloseTo(levels[i - 1]?.rank[0] ?? -1, 12);
       }
-      for (const { spacing, n, rank } of levels) {
+      for (const { spacing, n, rank, sub } of levels) {
+        expect(n % sub).toBe(0);
         // Nearest distance to the grid's edge, with the camera anywhere in its snapped cell.
         const edge = (n / 2 - 1) * spacing;
         // Past it, k is under the grid's lowest rank: its tufts there have all shrunk away.
@@ -44,11 +45,10 @@ describe("grass", () => {
     }
   });
 
-  it("keeps the per-frame vertex work in budget per tier", () => {
+  it("keeps the vertex work of all its blocks (before culling) in budget per tier", () => {
     const tris = (t: Tier) => grassCount(t) * grassTuftTriangles(t);
-    expect(tris("high")).toBeLessThan(2_600_000);
-    expect(tris("mid")).toBeLessThan(1_200_000);
-    expect(tris("low")).toBeLessThan(400_000);
-    for (const t of TIERS) console.log(t, grassLevels(t).map((l) => `${l.n}x${l.n}@${l.spacing.toFixed(2)}`).join(" "), grassCount(t), tris(t));
+    expect(tris("high")).toBeLessThan(5_500_000);
+    expect(tris("mid")).toBeLessThan(2_200_000);
+    expect(tris("low")).toBeLessThan(500_000);
   });
 });

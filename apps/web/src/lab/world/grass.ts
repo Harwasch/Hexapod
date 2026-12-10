@@ -29,6 +29,7 @@ import {
   NearestFilter,
   RedFormat,
   RGBAFormat,
+  Sphere,
   UnsignedByteType,
   Vector3,
   type Object3D,
@@ -56,9 +57,9 @@ interface Counts {
   widen: number;
 }
 const COUNTS: Record<Tier, Counts> = {
-  high: { d0: 9, rho: 15, blades: 9, segments: 3, blade: 1, fade: [30, 80], widen: 2.4 },
-  mid: { d0: 7.5, rho: 11, blades: 8, segments: 3, blade: 1.3, fade: [26, 68], widen: 2.6 },
-  low: { d0: 6, rho: 8, blades: 6, segments: 2, blade: 1.6, fade: [22, 56], widen: 2.8 },
+  high: { d0: 9, rho: 22, blades: 12, segments: 3, blade: 1, fade: [30, 80], widen: 3.2 },
+  mid: { d0: 7.5, rho: 12, blades: 10, segments: 3, blade: 1.3, fade: [26, 68], widen: 3.2 },
+  low: { d0: 6, rho: 9, blades: 7, segments: 2, blade: 1.6, fade: [22, 56], widen: 3.2 },
 };
 
 /** The baked area: heights and colour for the grass, around the work. */
@@ -72,11 +73,18 @@ export function keepAt(tier: Tier, d: number): number {
   return Math.min(1, (d0 / Math.max(d, 1e-3)) ** 2) * (1 - smooth(fade[0], fade[1], d));
 }
 
-/** One nested grid: spacing (m), cells per side, the ranks it holds. */
+/**
+ * Each grid is drawn as sub x sub blocks, so the camera culls the ones out of view: 4 x 4 for
+ * the two inner grids (most of the tufts), 2 x 2 for the coarse outer ones (fewer draw calls).
+ */
+export const GRASS_SUB = 4;
+
+/** One nested grid: spacing (m), cells per side, the ranks it holds, blocks per side. */
 export interface GrassLevel {
   spacing: number;
   n: number;
   rank: [number, number];
+  sub: number;
 }
 
 /**
@@ -98,7 +106,9 @@ export function grassLevels(tier: Tier): GrassLevel[] {
     // The last level's tufts are a little denser: they hold all the ranks under hi.
     const spacing = s0 * 2 ** L * (last ? Math.sqrt(0.75) : 1);
     const half = Math.min(reach, fade[1]) + spacing + 1;
-    levels.push({ spacing, n: Math.ceil((2 * half) / spacing), rank: [last ? 0 : lo, hi] });
+    const sub = L < 2 ? GRASS_SUB : 2;
+    const n = Math.ceil((2 * half) / spacing / sub) * sub;
+    levels.push({ spacing, n, rank: [last ? 0 : lo, hi], sub });
     if (last) return levels;
   }
 }
@@ -114,15 +124,15 @@ export function grassDensity(x: number, z: number): number {
 export const grassCover = (x: number, z: number) => clamp(grassDensity(x, z));
 
 /** Tufts drawn per frame (instances, all levels) for a tier. */
-export const grassCount = (tier: Tier) =>
-  grassLevels(tier).reduce((sum, l) => sum + l.n * l.n, 0);
+export const grassCount = (tier: Tier) => grassLevels(tier).reduce((sum, l) => sum + l.n * l.n, 0);
 
 /** Triangles in one tuft for a tier. */
 export const grassTuftTriangles = (tier: Tier) =>
   COUNTS[tier].blades * (2 * COUNTS[tier].segments - 1);
 
 /**
- * One tuft at scale 1: 0.22 to 0.42 m tall, fine blades curving outward from a 7 cm clump.
+ * One tuft at scale 1: a low mat of short grazed blades, 0.1 to 0.22 m, under taller stalks
+ * to 0.4 m, curving outward from an 8 cm clump.
  * aSide carries each edge vertex's half-width offset, so the shader can widen far blades to a
  * pixel (thinner, they shimmer).
  */
@@ -141,10 +151,12 @@ function tuftGeometry(blades: number, segments: number, bladeWidth: number): Buf
   for (let b = 0; b < blades; b++) {
     const yaw = (b / blades) * Math.PI * 2 + next() * 0.9;
     const dir = new Vector3(Math.cos(yaw), 0, Math.sin(yaw));
-    const r = 0.01 + next() * 0.06;
+    const r = 0.01 + next() * 0.07;
     const base = dir.clone().multiplyScalar(r);
-    const height = 0.22 + next() * 0.2;
-    const lean = 0.1 + next() * 0.42 + r * 2;
+    // Grazed: most blades are short and splayed, a third stand taller.
+    const tall = b % 3 === 0;
+    const height = tall ? 0.26 + next() * 0.14 : 0.1 + next() * 0.12;
+    const lean = (tall ? 0.08 : 0.3) + next() * 0.42 + r * 2;
     const curl = 0.12 + next() * 0.4;
     const width = (0.006 + next() * 0.006) * bladeWidth;
     side.set(-dir.z, 0, dir.x);
@@ -208,6 +220,8 @@ uniform float uLabPixel;
 uniform vec3 uLabEye;
 /** Spacing, cells per side, lowest rank (0 on the last level), level index. */
 uniform vec4 uLabLevel;
+/** This block's first cell (x, z) in the grid and its cells per side. */
+uniform vec3 uLabBlock;
 /** d0, fade start, fade end, widest widening. */
 uniform vec4 uLabShape;
 /** Baked area: x0, z0, texels per metre, texels per side. */
@@ -218,6 +232,7 @@ attribute float aH;
 attribute vec3 aSide;
 varying float vLabH;
 varying float vLabFar;
+varying float vLabNear;
 varying vec3 vLabWorld;
 varying vec3 vLabTint;
 
@@ -246,8 +261,8 @@ float labHeightAt(vec2 xz) {
 /** Tuft placement, in beginnormal_vertex (the first chunk that needs the tuft's yaw). */
 const GRASS_PLACE = /* glsl */ `
 float labS = uLabLevel.x;
-int labNi = int(uLabLevel.y);
-vec2 labCell = floor(uLabEye.xz / labS) + vec2(float(gl_InstanceID % labNi), float(gl_InstanceID / labNi)) - floor(uLabLevel.y * 0.5);
+int labNi = int(uLabBlock.z);
+vec2 labCell = floor(uLabEye.xz / labS) + uLabBlock.xy + vec2(float(gl_InstanceID % labNi), float(gl_InstanceID / labNi)) - floor(uLabLevel.y * 0.5);
 uvec3 labH = labPcg(uvec3(ivec3(int(labCell.x) + 65536, int(labCell.y) + 65536, int(uLabLevel.w))));
 vec4 labR = vec4(vec3(labH), float(labH.x ^ (labH.y >> 7u))) * (1.0 / 4294967296.0);
 vec2 labXZ = (labCell + labR.xy) * labS;
@@ -266,7 +281,7 @@ float labYaw = labR.w * 6.2831853;
 float labCy = cos(labYaw);
 float labSy = sin(labYaw);
 mat3 labRot = mat3(labCy, 0.0, -labSy, 0.0, 1.0, 0.0, labSy, 0.0, labCy);
-float labTall = 0.85 + 0.32 * fract(labR.x * 7.31 + labR.y * 3.17);
+float labTall = 0.8 + 0.3 * fract(labR.x * 7.31 + labR.y * 3.17);
 float labWide = 0.85 + 0.35 * fract(labR.y * 5.11 + labR.z * 2.73);
 // Colour: the ground's, in patches a metre or two across and per tuft, a few pale and dry.
 vec3 labTint = textureLod(uLabTint, labUv, 0.0).rgb;
@@ -282,16 +297,20 @@ vec3 objectTangent = vec3(tangent.xyz);
 
 const GRASS_BEGIN = /* glsl */ `
 vec3 transformed = vec3(position);
-// Thinner, wider: the cover reads the same at every distance.
-float labWiden = clamp(pow(max(labFull, 1e-4), -0.28), 1.0, uLabShape.w);
+// Thinner, wider: k tufts each widened by 1/sqrt(k) cover the ground as the full field does,
+// so the cover reads the same at every distance (a little taller too, as a far field's
+// tallest stalks are what shows).
+float labWiden = clamp(inversesqrt(max(labFull, 1e-4)), 1.0, uLabShape.w);
+float labLift = clamp(pow(max(labFull, 1e-4), -0.12), 1.0, 1.3);
 // Blades never thinner than about a pixel: subpixel blades shimmer as the camera moves.
 float labHalf = max(length(aSide) * labWide * labWiden, 1e-5);
 float labThick = max(labWiden, labWiden * 0.45 * labDist * uLabPixel / labHalf);
 transformed.xz *= labWiden;
 transformed += aSide * (labThick - labWiden);
-transformed *= vec3(labWide, labTall, labWide) * labGrow;
+transformed *= vec3(labWide, labTall * labLift, labWide) * labGrow;
 transformed = labRot * transformed + labRoot;
 vLabFar = smoothstep(uLabShape.y * 0.45, uLabShape.z * 0.85, labDist);
+vLabNear = 1.0 - smoothstep(4.0, 16.0, labDist);
 vec2 labW = labWind(labRoot.xz);
 float labBend = aH * (transformed.y - labRoot.y);
 vec3 labOffset = vec3(labW.x, -0.5 * dot(labW, labW), labW.y) * labBend;
@@ -302,6 +321,7 @@ function grassMaterial(
   tier: Tier,
   level: GrassLevel,
   index: number,
+  block: [number, number],
   height: DataTexture,
   tint: DataTexture,
 ): MeshStandardMaterial {
@@ -316,6 +336,7 @@ function grassMaterial(
   material.onBeforeCompile = (shader: WebGLProgramParametersWithUniforms) => {
     shader.uniforms.uTime = wind.uTime;
     shader.uniforms.uLabLevel = { value: [level.spacing, level.n, level.rank[0], index] };
+    shader.uniforms.uLabBlock = { value: new Vector3(block[0], block[1], level.n / level.sub) };
     shader.uniforms.uLabShape = { value: [d0, fade[0], fade[1], widen] };
     shader.uniforms.uLabDensity = densityUniform;
     shader.uniforms.uLabPixel = labPixel;
@@ -348,6 +369,7 @@ function grassMaterial(
         ${LAB_GLSL}
         varying float vLabH;
         varying float vLabFar;
+        varying float vLabNear;
         varying vec3 vLabWorld;
         varying vec3 vLabTint;`,
       )
@@ -355,9 +377,10 @@ function grassMaterial(
         "#include <color_fragment>",
         `#include <color_fragment>
         diffuseColor.rgb *= vLabTint;
-        // Dark at the root (contact shadow in the tuft), bleached at the tips; less of both far
-        // off, where a tuft is a few pixels and should melt into the ground's colour.
-        diffuseColor.rgb *= mix(mix(0.42, 0.8, vLabFar), mix(1.08, 1.0, vLabFar), smoothstep(0.0, 0.8, vLabH));
+        // Dark at the root (contact shadow in the tuft) up close, bleached at the tips; past a
+        // few metres a tuft is a few pixels and should melt into the ground's colour, not
+        // read as a dark spike.
+        diffuseColor.rgb *= mix(mix(0.85, 0.42, vLabNear), mix(1.08, 1.0, vLabFar), smoothstep(0.0, 0.8, vLabH));
         diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.1, 1.06, 0.9) + vec3(0.03, 0.025, 0.01), smoothstep(0.75, 1.0, vLabH) * 0.35 * (1.0 - vLabFar));
         // Far off, the colour the terrain has there (its vertex colour is the ground's times this).
         diffuseColor.rgb *= mix(vec3(1.0), vec3(0.84, 0.74, 0.56), vLabFar);`,
@@ -388,7 +411,7 @@ function grassMaterial(
 
 export interface Grass {
   object: Object3D;
-  /** One mesh per nested grid. */
+  /** One mesh per block of each nested grid. */
   meshes: Mesh[];
   /** Draws this fraction of the tier's tufts (eased in over about two seconds). */
   setDensity(fraction: number): void;
@@ -449,24 +472,49 @@ export async function buildGrass(
   const counts = COUNTS[tier];
   const tuft = tuftGeometry(counts.blades, counts.segments, counts.blade);
   const { height, tint } = await bakeGround(ground, slicer);
-  const meshes = grassLevels(tier).map((level, i) => {
-    const geometry = new InstancedBufferGeometry();
-    for (const [name, attribute] of Object.entries(tuft.attributes)) {
-      geometry.setAttribute(name, attribute);
+  const levels = grassLevels(tier);
+  const blocks: { mesh: Mesh; level: GrassLevel; bx: number; bz: number }[] = [];
+  levels.forEach((level, i) => {
+    const m = level.n / level.sub;
+    for (let bz = 0; bz < level.sub; bz++) {
+      for (let bx = 0; bx < level.sub; bx++) {
+        const geometry = new InstancedBufferGeometry();
+        for (const [name, attribute] of Object.entries(tuft.attributes)) {
+          geometry.setAttribute(name, attribute);
+        }
+        geometry.setIndex(tuft.index);
+        geometry.instanceCount = m * m;
+        // Placed on the GPU around the camera; the bounds follow it (update).
+        geometry.boundingSphere = new Sphere(new Vector3(), 1);
+        const material = grassMaterial(tier, level, i, [bx * m, bz * m], height, tint);
+        const mesh = new Mesh(geometry, material);
+        mesh.receiveShadow = true;
+        mesh.castShadow = false;
+        mesh.name = `grass-${i}`;
+        mesh.userData.full = geometry.instanceCount;
+        mesh.onBeforeRender = (renderer, _scene, camera) => trackPixel(renderer, camera);
+        parent.add(mesh);
+        blocks.push({ mesh, level, bx, bz });
+      }
     }
-    geometry.setIndex(tuft.index);
-    geometry.instanceCount = level.n * level.n;
-    const mesh = new Mesh(geometry, grassMaterial(tier, level, i, height, tint));
-    // Placed on the GPU around the camera: always in view somewhere, never culled.
-    mesh.frustumCulled = false;
-    mesh.receiveShadow = true;
-    mesh.castShadow = false;
-    mesh.name = `grass-${i}`;
-    mesh.userData.full = geometry.instanceCount;
-    mesh.onBeforeRender = (renderer, _scene, camera) => trackPixel(renderer, camera);
-    parent.add(mesh);
-    return mesh;
   });
+  const meshes = blocks.map((b) => b.mesh);
+  const place = (eye: Vector3) => {
+    for (const { mesh, level, bx, bz } of blocks) {
+      const m = level.n / level.sub;
+      const s = level.spacing;
+      const half = Math.floor(level.n / 2);
+      const cx = (Math.floor(eye.x / s) + bx * m - half + m / 2) * s;
+      const cz = (Math.floor(eye.z / s) + bz * m - half + m / 2) * s;
+      const sphere = mesh.geometry.boundingSphere;
+      if (!sphere) continue;
+      // The block's ground: its centre height, with room for the slope across it.
+      const r = (m * s) / Math.SQRT2 + 1;
+      sphere.center.set(cx, ground.height(cx, cz), cz);
+      sphere.radius = r * 1.25 + 2;
+    }
+  };
+  place(eyeUniform.value);
 
   let target = 1;
   let lastClock = -1;
@@ -478,6 +526,7 @@ export async function buildGrass(
       if (lastClock < 0) densityUniform.value = target;
     },
     update(eye, clock) {
+      if (eye.distanceToSquared(eyeUniform.value) > 0) place(eye);
       eyeUniform.value.copy(eye);
       if (densityUniform.value !== target) {
         // A lower density eases in over about two seconds of wall clock, so it never pops.
