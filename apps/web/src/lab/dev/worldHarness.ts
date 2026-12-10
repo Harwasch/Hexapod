@@ -152,7 +152,7 @@ async function main() {
   world.update(t0);
   if (!params.has("live")) stage.setPaused(true);
   stage.requestRender();
-  await stage.ready;
+  await stage.present();
   await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   const info = stage.renderer.info;
   window.__labInfo = {

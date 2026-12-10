@@ -3,8 +3,10 @@ import type { Tier } from "./world/contracts";
 
 /**
  * Shared loader for the lab pages. The poster image is the first paint (and the LCP); the 3D
- * chunk is fetched only after the page has loaded and gone idle, or at the visitor's first
- * touch, scroll or key, whichever is first. Reduced motion keeps the poster and never loads 3D.
+ * chunk is fetched only after the page has loaded, the poster and headline are painted and the
+ * page has gone idle, or at the visitor's first touch, scroll or key, whichever is first, so it
+ * never competes with the first paint for bandwidth. Reduced motion keeps the poster and never
+ * loads 3D.
  */
 export interface MountOptions {
   root: HTMLElement;
@@ -12,6 +14,8 @@ export interface MountOptions {
   tier?: Tier;
   /** ?poster: render the opening frame only, with no overlay, for the poster capture script. */
   poster: boolean;
+  /** The visitor touched, scrolled or pressed a key before the scene loaded. */
+  engaged?: boolean;
 }
 
 export interface LabScene {
@@ -43,9 +47,9 @@ export function boot(load: () => Promise<{ mount: Mount }>): void {
   if (posterMode) document.body.dataset.poster = "";
   const reduced =
     !posterMode && (params.has("still") || matchMedia("(prefers-reduced-motion: reduce)").matches);
-  if (reduced || !webgl()) {
-    root.dataset.gl = reduced ? "still" : "none";
-    lab.state = root.dataset.gl;
+  if (reduced) {
+    root.dataset.gl = "still";
+    lab.state = "still";
     return;
   }
   const tierParam = params.get("tier");
@@ -53,14 +57,21 @@ export function boot(load: () => Promise<{ mount: Mount }>): void {
     tierParam === "high" || tierParam === "mid" || tierParam === "low" ? tierParam : undefined;
 
   let started = false;
+  let engaged = false;
   const run = async () => {
     if (started) return;
     started = true;
-    for (const type of triggers) removeEventListener(type, start);
+    for (const type of triggers) removeEventListener(type, engage);
+    // Probed here, not at load: making a GL context is not free, and the poster needs none.
+    if (!probeGpu().webgl2) {
+      root.dataset.gl = "none";
+      lab.state = "none";
+      return;
+    }
     lab.state = "loading";
     try {
       const { mount } = await load();
-      const scene = await mount({ root, canvas, tier, poster: posterMode });
+      const scene = await mount({ root, canvas, tier, poster: posterMode, engaged });
       lab.scene = scene;
       await scene.ready;
       root.dataset.gl = "live";
@@ -74,25 +85,31 @@ export function boot(load: () => Promise<{ mount: Mount }>): void {
     }
   };
   const start = () => void run();
+  const engage = () => {
+    engaged = true;
+    start();
+  };
   const triggers = ["pointerdown", "touchstart", "wheel", "keydown", "scroll"] as const;
-  for (const type of triggers) addEventListener(type, start, { once: true, passive: true });
+  for (const type of triggers) addEventListener(type, engage, { once: true, passive: true });
   if (posterMode) start();
   else {
     const idle = () =>
-      "requestIdleCallback" in window
-        ? requestIdleCallback(start, { timeout: 1500 })
-        : setTimeout(start, 300);
+      void painted(root).then(() =>
+        "requestIdleCallback" in window
+          ? requestIdleCallback(start, { timeout: 1500 })
+          : setTimeout(start, 300),
+      );
     if (document.readyState === "complete") idle();
     else addEventListener("load", idle, { once: true });
   }
 }
 
-function webgl(): boolean {
-  try {
-    return !!document.createElement("canvas").getContext("webgl2");
-  } catch {
-    return false;
-  }
+/** Resolves once the poster and the headline's font are decoded and on screen. */
+async function painted(root: HTMLElement): Promise<void> {
+  const image = root.querySelector<HTMLImageElement>(".lab-poster img");
+  await Promise.allSettled([image?.decode(), document.fonts.ready]);
+  // A task queued from an animation frame runs after that frame's paint.
+  await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
 }
 
 function wirePause(button: HTMLButtonElement, scene: LabScene): void {
@@ -121,4 +138,37 @@ function carryRef(): void {
     target.searchParams.set("ref", ref);
     link.href = target.href;
   }
+}
+
+/**
+ * One throwaway WebGL2 context, made once per page: whether WebGL2 works at all, and the GPU's
+ * name (stage.ts picks a tier from it). The context is lost straight away, while the GPU is
+ * idle; a context left for the garbage collector is torn down later with a GPU finish, which
+ * waits for whatever the scene has queued by then.
+ */
+export interface GpuProbe {
+  webgl2: boolean;
+  /** Unmasked renderer string where the browser gives it; "none" without WebGL2. */
+  name: string;
+}
+
+let probe: GpuProbe | undefined;
+
+export function probeGpu(): GpuProbe {
+  if (probe) return probe;
+  probe = { webgl2: false, name: "none" };
+  try {
+    const gl = document.createElement("canvas").getContext("webgl2");
+    if (gl) {
+      const info = gl.getExtension("WEBGL_debug_renderer_info");
+      probe = {
+        webgl2: true,
+        name: String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER)),
+      };
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
+    }
+  } catch {
+    probe = { webgl2: false, name: "unknown" };
+  }
+  return probe;
 }

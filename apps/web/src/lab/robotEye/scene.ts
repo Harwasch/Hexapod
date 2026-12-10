@@ -26,7 +26,8 @@ import { clamp, ease, lerp, smooth } from "../world/noise";
 import { BROOM_HEIGHT } from "../world/broom";
 import { buildPins } from "../world/pins";
 import { makePlan, pulledBy, roverAt, type RoverState, type Segment } from "../world/plan";
-import { buildRover } from "../world/rover";
+import { buildRoverSliced } from "../world/rover";
+import { Slicer } from "../world/ground";
 import { createStage } from "../world/stage";
 import { buildWorld } from "../world/world";
 import { createHud, LOCK_LEAD, type HudFrame, type Lock } from "./hud";
@@ -42,13 +43,20 @@ const SEEN = 9.5;
 const SCAN_BG = new Color("#1c170f");
 
 const yieldTask = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const afterIdle = (run: () => void) =>
+  "requestIdleCallback" in window
+    ? requestIdleCallback(run, { timeout: 1000 })
+    : setTimeout(run, 200);
 
 export const mount: Mount = async ({ root, canvas, tier, poster }) => {
   const stage = await createStage({ canvas, tier });
   const { scene, camera, renderer } = stage;
   const plan = makePlan();
   const world = await buildWorld(stage, plan);
-  const rover = buildRover(stage.tier);
+  const slicer = new Slicer();
+  await slicer.now();
+  const rover = await buildRoverSliced(stage.tier, slicer);
+  await slicer.now();
   const pins = buildPins(plan, stage.tier);
   scene.add(rover.object, pins.object);
   const sky = scene.getObjectByName("sky");
@@ -452,7 +460,10 @@ export const mount: Mount = async ({ root, canvas, tier, poster }) => {
   rover.settle();
   // ?hold starts paused (QA on software GL, where a running loop starves the page).
   if (poster || new URLSearchParams(location.search).has("hold")) stage.setPaused(true);
+  // The feed starts once its first frame is on screen and the page has gone idle.
+  stage.setHeld(true);
   stage.requestRender();
+  void stage.present().then(() => afterIdle(() => stage.setHeld(false)));
 
   const labScene: LabScene & { info: { loop: number; pulls: number[] } } = {
     info: { loop: LOOP, pulls: rowPulls.map((s) => s.t0) },

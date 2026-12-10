@@ -7,10 +7,11 @@ import { FogExp2, Points, ShaderMaterial, Vector3 } from "three";
 import type { LabScene, Mount } from "../boot";
 import { buildPins } from "../world/pins";
 import { makePlan, pulledBy, ROW_SPACING, roverAt, type RoverState } from "../world/plan";
-import { buildRover } from "../world/rover";
+import { buildRoverSliced } from "../world/rover";
 import { createStage } from "../world/stage";
 import { SWATH_ACRES } from "../world/terrain";
 import { buildWorld } from "../world/world";
+import { Slicer } from "../world/ground";
 import { clamp, smooth } from "../world/noise";
 import { buildBeacon } from "./beacon";
 import {
@@ -31,19 +32,22 @@ import { buildSurvey } from "./survey";
 const CLOCK0 = 4;
 /** Spring rate (1/s) of the camera's follow of the scroll: settles in about 0.6 s. */
 const OMEGA = 7;
+/** The visitor's first touch, scroll or key starts the wind. */
+const ENGAGE = ["pointerdown", "touchstart", "wheel", "keydown", "scroll"] as const;
 
-export const mount: Mount = async ({ root, canvas, tier, poster }) => {
+export const mount: Mount = async ({ root, canvas, tier, poster, engaged }) => {
   const stage = await createStage({ canvas, tier });
   const { scene, camera } = stage;
   const plan = makePlan();
-
-  const rover = buildRover(stage.tier);
+  const slicer = new Slicer();
+  await slicer.now();
+  const rover = await buildRoverSliced(stage.tier, slicer);
+  await slicer.now();
   const pins = buildPins(plan, stage.tier);
   // The mast head (rover.ts MAST: x -0.655, head 1.3 m), a little above the camera housing.
   const beacon = buildBeacon({ x: -0.655, y: 1.46, z: 0 });
   rover.object.add(beacon.object);
   scene.add(rover.object, pins.object);
-  // The world compiles every program in the scene, so add ours first.
   const world = await buildWorld(stage, plan);
   const ground = (x: number, z: number) => world.groundHeight(x, z);
   const survey = buildSurvey(ground);
@@ -218,7 +222,18 @@ export const mount: Mount = async ({ root, canvas, tier, poster }) => {
   });
 
   if (poster) stage.setPaused(true);
+  // Until the visitor engages, the opening frame stands still (no wind): nothing is drawn
+  // that nobody asked for.
+  const engage = () => {
+    stage.setHeld(false);
+    for (const type of ENGAGE) removeEventListener(type, engage);
+  };
+  if (!poster && !engaged) {
+    stage.setHeld(true);
+    for (const type of ENGAGE) addEventListener(type, engage, { passive: true });
+  }
   stage.requestRender();
+  void stage.present();
 
   const jump = (q: number) => {
     target = spring.x = clamp(q);
