@@ -62,6 +62,8 @@ function cleanBuild(): Record<string, string> {
     "offers/index.html": page("offers-1.js"),
     "offers/restoration/index.html": page("offers-1.js"),
     "offers/zone-0/index.html": page("offers-1.js"),
+    "lab/hillside/index.html": page("offers-1.js"),
+    "lab/robot-eye/index.html": page("offers-1.js"),
     "assets/index-1.js": `import{a as e}from"./cesium-1.js";import"./helpers-1.js";e();`,
     "assets/cesium-1.js": `const s="uniform float czm_frameNumber;";export{s as a};`,
     "assets/helpers-1.js": `var o=Object.assign;export{o as a};`,
