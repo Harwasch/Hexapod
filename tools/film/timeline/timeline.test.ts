@@ -73,15 +73,21 @@ describe("chapters", () => {
     expect(map?.source).toBe(last?.f);
     expect(tl.frames[map?.start ?? 0]?.camera).toEqual(last?.camera);
   });
-  it("shows three whole pulls in the chase", () => {
+  it("shows two whole pulls in the chase, each at close to real speed", () => {
     const chase = tl.chapters.find((c) => c.name === "chase");
     const a = chase?.start ?? 0;
     const b = a + (chase?.frames ?? 0);
     const inChase = tl.pulls.filter((p) => p.reachStart >= a - 1 && p.end <= b);
-    expect(inChase.length).toBeGreaterThanOrEqual(3);
-    expect(inChase.length).toBeLessThanOrEqual(4);
-    // Each one long enough to watch: at least 20 frames.
-    for (const p of inChase) expect(p.end - p.reachStart).toBeGreaterThan(20);
+    expect(inChase).toHaveLength(2);
+    // A pull is 3.8 sim seconds: played at 1x to 1.3x so the reach, grip and lift read.
+    for (const p of inChase) {
+      const speed = tl.robot.pullSeconds / ((p.end - p.reachStart) / FPS);
+      expect(speed).toBeGreaterThanOrEqual(1);
+      expect(speed).toBeLessThanOrEqual(1.3);
+    }
+    expect(tl.clock.chase.pullRate).toBeLessThanOrEqual(1.3);
+    // Walking between pulls may run faster, never slower than the pulls.
+    expect(tl.clock.chase.walkRate).toBeGreaterThan(tl.clock.chase.pullRate);
   });
 });
 

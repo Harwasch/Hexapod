@@ -36,14 +36,15 @@ export const CHAPTERS: readonly ChapterSpec[] = [
 ];
 
 // ---------------------------------------------------------------------------------------------
-// Chase: sim time runs near real time while walking (the legs stay readable at 24 fps) and
-// faster through a pull (each 3.8 s pull plays in about 1.1 s), easing in from a standstill.
+// Chase: two pulls at close to real speed (each 3.8 s pull plays in about 3 s, about 1.25x) so
+// the reach, grip and lift read; the walking between them runs faster (about 2.6x; a tripod swing
+// still spans about 8 frames), easing in from a standstill. Same 204 frames as three pulls at 3.7x.
 
 /** Sim seconds per screen second, before the chase is scaled to its frame count. */
-export const CHASE_WALK_RATE = 1.25;
-export const CHASE_PULL_RATE = 3.5;
+export const CHASE_WALK_RATE = 2.6;
+export const CHASE_PULL_RATE = 1.25;
 /** The chase shows this many whole pulls and hands over walking toward the next. */
-export const CHASE_PULLS = 3;
+export const CHASE_PULLS = 2;
 
 const pullSegments = (plan: Plan) => plan.segments.filter((s) => s.kind === "pull");
 
