@@ -19,13 +19,13 @@
  */
 import {
   BufferAttribute,
-  DataTexture,
   DoubleSide,
   InstancedBufferGeometry,
   Mesh,
   MeshStandardMaterial,
   Sphere,
   Vector3,
+  type DataTexture,
   type Object3D,
   type WebGLProgramParametersWithUniforms,
 } from "three";
