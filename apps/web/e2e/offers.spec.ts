@@ -46,11 +46,8 @@ for (const [path, heading] of [
   test(`${path} is deep-linkable, light and fits a phone`, async ({ page }) => {
     const { views } = await stubOffers(page);
     const heavy: string[] = [];
-    // Restoration's 3D hero loads three.js after the first paint (lab/boot.ts); nothing else may.
-    const banned =
-      path === "/offers/restoration"
-        ? /cesium|spark|posthog|google-analytics/i
-        : /cesium|three\.js|spark|posthog|google-analytics/i;
+    // Restoration's hero is a pre-rendered film on a 2D canvas (lab/film): no page loads three.js.
+    const banned = /cesium|\/three[./-]|three\.module|spark|posthog|google-analytics/i;
     page.on("request", (request) => {
       if (banned.test(request.url())) heavy.push(request.url());
     });
@@ -204,7 +201,7 @@ test("phones get a thumb-reachable reserve button that steps aside at the form",
 
 test.describe("reduced motion", () => {
   test.use({ reducedMotion: "reduce" });
-  test("restoration shows the 3D hero's still poster with the finished numbers", async ({
+  test("restoration shows the film hero's still poster with the finished numbers", async ({
     page,
   }) => {
     await stubOffers(page);

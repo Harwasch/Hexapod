@@ -1,7 +1,6 @@
 import { brand, brandStyles } from "../brand";
 import { money, offerPrices, type OfferPage, type OfferSlug } from "./config";
-import { storyHead, storyStage } from "../lab/engine/markup";
-import { restoration } from "../lab/usecases/restoration";
+import { filmHead, filmStage, hillside } from "../lab/film/markup";
 import { miniScene, scene } from "./scenes";
 
 /**
@@ -11,7 +10,7 @@ import { miniScene, scene } from "./scenes";
  */
 const headlines: Record<OfferPage, string> = {
   offers: "Pick your ground.",
-  restoration: restoration.headline,
+  restoration: hillside.headline,
   "zone-0": "Five feet. Kept clear.",
 };
 
@@ -227,9 +226,9 @@ function offer(slug: OfferSlug): string {
       ? `from ${money(offerPrices.restoration.light)}`
       : `${money(offerPrices.zone0.annual)} / yr`;
   return `<main id="main" class="offer offer-page-${slug}">
-    ${slug === "restoration" ? storyStage(restoration) : `<section class="hero"><h1>${headlines[slug].replace(". ", ". <br>")}</h1>${scene("zone-0")}</section>`}
+    ${slug === "restoration" ? `${filmStage(hillside)}${pricing(slug)}` : `<section class="hero"><h1>${headlines[slug].replace(". ", ". <br>")}</h1>${scene("zone-0")}</section>`}
     <ul class="facts">${d.facts.map(([name, label]) => `<li>${icon(name)}${label}</li>`).join("")}</ul>
-    ${record(slug)}${pricing(slug)}${reservation(slug)}
+    ${record(slug)}${slug === "restoration" ? "" : pricing(slug)}${reservation(slug)}
     <section class="faq" aria-labelledby="faq-title"><h2 id="faq-title">Questions</h2>${d.faq.map(([q, a]) => `<details><summary>${q}<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6"/></svg></summary><p>${a}</p></details>`).join("")}</section>
   </main>
   <a class="dock" href="#reserve" data-dock><span>Reserve a 2027 slot</span><span class="dock-price">${price}</span></a>`;
@@ -251,7 +250,7 @@ export function offerDocument(html: string): string {
     .replace("<!-- offer-content -->", renderPage(page))
     .replace(
       "<!-- brand-style -->",
-      `${head}${page === "restoration" ? storyHead(restoration) : ""}<style>:root{${brandStyles}}</style>`,
+      `${head}${page === "restoration" ? filmHead(hillside) : ""}<style>:root{${brandStyles}}</style>`,
     )
     .replace(
       /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/,

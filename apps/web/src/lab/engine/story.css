@@ -266,3 +266,8 @@ body[data-poster] .lab-gl {
   color: #fff;
   font: 600 12px/1.2 var(--font);
 }
+
+/* The prices follow the film's map hold directly: no gap of dead scroll between them. */
+.story + .price {
+  margin-top: 0;
+}
