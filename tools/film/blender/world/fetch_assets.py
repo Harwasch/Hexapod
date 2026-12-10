@@ -18,7 +18,9 @@ import urllib.request
 from pathlib import Path
 
 MANIFEST = Path(__file__).resolve().parents[2] / "assets.toml"
-DEFAULT_CACHE = Path(os.environ.get("HEX_FILM_ASSETS", Path.home() / ".cache/hex-film/assets"))
+DEFAULT_CACHE = Path(
+    os.environ.get("HEX_FILM_ASSETS", Path.home() / ".cache/hex-film/assets")
+)
 
 
 def sha256(path: Path) -> str:
@@ -34,7 +36,9 @@ def load_manifest(path: Path = MANIFEST) -> list[dict]:
         assets = tomllib.load(f).get("asset", [])
     for a in assets:
         if a.get("licence") != "CC0-1.0":
-            raise SystemExit(f"{a['file']}: licence {a.get('licence')!r} is not CC0-1.0")
+            raise SystemExit(
+                f"{a['file']}: licence {a.get('licence')!r} is not CC0-1.0"
+            )
     return assets
 
 
@@ -46,7 +50,9 @@ def fetch(cache: Path = DEFAULT_CACHE, check_only: bool = False) -> int:
             print(f"ok      {a['file']}")
             continue
         if dest.exists():
-            print(f"MISMATCH {a['file']} (cached file has another hash; delete it to refetch)")
+            print(
+                f"MISMATCH {a['file']} (cached file has another hash; delete it to refetch)"
+            )
             bad += 1
             continue
         if check_only:
@@ -55,7 +61,9 @@ def fetch(cache: Path = DEFAULT_CACHE, check_only: bool = False) -> int:
             continue
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_suffix(dest.suffix + ".part")
-        req = urllib.request.Request(a["url"], headers={"User-Agent": "hex-film-fetch/1"})
+        req = urllib.request.Request(
+            a["url"], headers={"User-Agent": "hex-film-fetch/1"}
+        )
         with urllib.request.urlopen(req, timeout=120) as r, tmp.open("wb") as f:
             while chunk := r.read(1 << 20):
                 f.write(chunk)
