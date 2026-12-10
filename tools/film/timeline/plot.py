@@ -10,7 +10,7 @@ from pathlib import Path
 import matplotlib
 
 matplotlib.use("Agg")
-import matplotlib.pyplot as plt  # noqa: E402
+import matplotlib.pyplot as plt
 
 HERE = Path(__file__).parent / "out"
 tl = json.loads((HERE / "timeline.json").read_text())
@@ -38,15 +38,15 @@ def panel(ax, title, box, crop_cams=("wide", "tall")):
     bx = [b["pos"][0] for b in world["broom"]]
     by = [b["pos"][1] for b in world["broom"]]
     ax.scatter(bx, by, s=3, c="#c9a227", label="broom", zorder=2)
-    for ch in COLORS:
+    for ch, color in COLORS.items():
         fr = [f for f in frames if f["chapter"] == ch]
         rx = [f["robot"]["root"][0] for f in fr]
         ry = [f["robot"]["root"][1] for f in fr]
-        ax.plot(rx, ry, "-", c=COLORS[ch], lw=1.2, alpha=0.8, zorder=3)
+        ax.plot(rx, ry, "-", c=color, lw=1.2, alpha=0.8, zorder=3)
         for crop, marker in zip(crop_cams, ("o", "^")):
             cx = [f["camera"][crop]["pos"][0] for f in fr]
             cy = [f["camera"][crop]["pos"][1] for f in fr]
-            ax.scatter(cx, cy, s=6, c=COLORS[ch], marker=marker, zorder=4, label=f"{ch} cam {crop}")
+            ax.scatter(cx, cy, s=6, c=color, marker=marker, zorder=4, label=f"{ch} cam {crop}")
     chase = next(c for c in tl["chapters"] if c["name"] == "chase")
     end = chase["start"] + chase["frames"]
     for p in tl["pulls"]:
