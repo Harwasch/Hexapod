@@ -118,7 +118,7 @@ const SHAPES: Shape[] = [
 const FORMS: Record<Tier | "far", number> = { high: 2, mid: 2, low: 1, far: 1 };
 
 interface Detail {
-  /** Leaf clumps over all the masses' shells. */
+  /** Leaf clumps over all the masses' shells (0: each mass is its core and sprays). */
   shell: number;
   /** Icosahedron subdivision per clump (the sprays draw the outline, so 0 does). */
   detail: number;
@@ -134,8 +134,8 @@ const DETAIL: Record<Tier | "far", Detail> = {
   high: { shell: 140, detail: 0, radial: 9, bends: 3, twigs: 2, cards: 7 },
   mid: { shell: 96, detail: 0, radial: 7, bends: 2, twigs: 1, cards: 5 },
   low: { shell: 56, detail: 0, radial: 6, bends: 2, twigs: 1, cards: 4 },
-  // Hundreds of metres out a tree is a few pixels: a couple of dozen low clumps and a trunk.
-  far: { shell: 26, detail: 0, radial: 4, bends: 1, twigs: 0, cards: 2 },
+  // Hundreds of metres out a tree is a few pixels: each mass is one core under a few sprays.
+  far: { shell: 0, detail: 0, radial: 4, bends: 1, twigs: 0, cards: 4 },
 };
 
 /** Oaks farther than this from the swath's centre use the far geometry. */
@@ -144,7 +144,11 @@ const FAR = 230;
 /** A leaf mass: an ellipsoid, flatter underneath, at the end of a limb. */
 interface Mass {
   c: Vector3;
+  /** Half-width across, and along the way it grows out (ax, az: that way, level). */
   r: number;
+  long: number;
+  ax: number;
+  az: number;
   /** Half-height over and under the centre. */
   up: number;
   down: number;
@@ -153,9 +157,33 @@ interface Mass {
 
 /** Where p sits in a mass: below 1 inside, 1 on its surface. */
 function massDepth(m: Mass, p: Vector3): number {
+  const dx = p.x - m.c.x;
+  const dz = p.z - m.c.z;
   const dy = p.y - m.c.y;
   const h = dy >= 0 ? m.up : m.down;
-  return Math.hypot((p.x - m.c.x) / m.r, dy / h, (p.z - m.c.z) / m.r);
+  return Math.hypot((dx * m.ax + dz * m.az) / m.long, dy / h, (dz * m.ax - dx * m.az) / m.r);
+}
+
+/** The outward normal of a mass's surface near p. */
+function massNormalAt(m: Mass, p: Vector3, out: Vector3): Vector3 {
+  const dx = p.x - m.c.x;
+  const dz = p.z - m.c.z;
+  const dy = p.y - m.c.y;
+  const h = dy >= 0 ? m.up : m.down;
+  const a = (dx * m.ax + dz * m.az) / (m.long * m.long);
+  const t = (dz * m.ax - dx * m.az) / (m.r * m.r);
+  return out.set(m.ax * a - m.az * t, dy / (h * h), m.az * a + m.ax * t).normalize();
+}
+
+/** A point on a mass's surface: (cos a · s, u, sin a · s) on the unit sphere, scaled by k. */
+function massPoint(m: Mass, a: number, s: number, u: number, k: number, out: Vector3): Vector3 {
+  const along = Math.cos(a) * s * m.long * k;
+  const across = Math.sin(a) * s * m.r * k;
+  return out.set(
+    m.c.x + m.ax * along - m.az * across,
+    m.c.y + u * (u >= 0 ? m.up : m.down) * k,
+    m.c.z + m.az * along + m.ax * across,
+  );
 }
 
 /**
@@ -171,9 +199,22 @@ function crownMasses(shape: Shape, next: () => number): Mass[] {
   const lop = shape.lopsided * (0.6 + next() * 0.8);
   const start = next() * Math.PI * 2;
   const masses: Mass[] = [];
-  const add = (x: number, y: number, z: number, r: number) => {
+  const add = (x: number, y: number, z: number, r: number, stretch: number) => {
     const up = r * shape.flat * (0.9 + next() * 0.25);
-    masses.push({ c: new Vector3(x, y, z), r, up, down: up * 0.55, tint: 0.9 + next() * 0.2 });
+    // Longer the way its branch grows out, narrower across: masses, not puffballs.
+    const e = Math.sqrt(stretch);
+    const d = Math.hypot(x, z);
+    const a = d > 0.05 * R ? Math.atan2(z, x) : next() * Math.PI * 2;
+    masses.push({
+      c: new Vector3(x, y, z),
+      r: r / e,
+      long: r * e,
+      ax: Math.cos(a),
+      az: Math.sin(a),
+      up,
+      down: up * 0.55,
+      tint: 0.9 + next() * 0.2,
+    });
   };
   // Two rings: the rim, low and far out, and an inner one higher up, in the rim's gaps.
   const inner = Math.round(count * 0.5);
@@ -185,23 +226,23 @@ function crownMasses(shape: Shape, next: () => number): Mass[] {
     const side = 1 + lop * Math.cos(a - bias);
     const out = rim ? 0.8 + next() * 0.35 : 0.4 + next() * 0.2;
     const d = R * shape.reach * out * side;
-    const r = R * shape.size * (0.7 + next() * 0.6) * (0.8 + 0.2 * side) * (rim ? 1 : 1.15);
+    const r = R * shape.size * 1.12 * (0.7 + next() * 0.6) * (0.8 + 0.2 * side) * (rim ? 1 : 1.15);
     // Rim masses sit lower than the middle; long low limbs hang lower still.
     const y =
       base + H * (0.5 - shape.droop * (d / R) - (rim ? 0.08 : 0)) + (next() - 0.5) * H * 0.2;
-    add(Math.cos(a) * d, y, Math.sin(a) * d, r);
+    add(Math.cos(a) * d, y, Math.sin(a) * d, r, rim ? 1.25 + next() * 0.4 : 1 + next() * 0.3);
   }
   for (let i = 0; i < shape.crown; i++) {
     const a = bias + (next() - 0.5) * 2.4;
     const d = R * (0.08 + next() * 0.22);
     const r = R * shape.size * (0.95 + next() * 0.35);
-    add(Math.cos(a) * d, base + H * (0.62 + next() * 0.1), Math.sin(a) * d, r);
+    add(Math.cos(a) * d, base + H * (0.62 + next() * 0.1), Math.sin(a) * d, r, 1 + next() * 0.3);
   }
   // Fit the outline to the shape's radius and height (placement, shade and shadows use them).
   let reach = 0;
   let top = 0;
   for (const m of masses) {
-    reach = Math.max(reach, Math.hypot(m.c.x, m.c.z) + m.r);
+    reach = Math.max(reach, Math.hypot(m.c.x, m.c.z) + m.long);
     top = Math.max(top, m.c.y + m.up);
   }
   const k = R / Math.max(reach, 1e-3);
@@ -210,6 +251,7 @@ function crownMasses(shape: Shape, next: () => number): Mass[] {
     m.c.x *= k;
     m.c.z *= k;
     m.r *= k;
+    m.long *= k;
     m.c.y = base + (m.c.y - base) * v;
     m.up *= v;
     m.down *= v;
@@ -361,15 +403,7 @@ function oakGeometry(
         noise(tmp.x * 2.1 + tmp.z * 1.3 + lump, tmp.y * 2.3 + tmp.z * 1.7) * 0.2 +
         noise(tmp.x * 5.3 + lump, tmp.y * 4.9 - tmp.z * 5.1) * 0.1;
       p.addScaledVector(tmp, bump * r);
-      const dy = p.y - mass.c.y;
-      const h = dy >= 0 ? mass.up : mass.down;
-      massNormal
-        .set(
-          (p.x - mass.c.x) / (mass.r * mass.r),
-          dy / (h * h),
-          (p.z - mass.c.z) / (mass.r * mass.r),
-        )
-        .normalize();
+      massNormalAt(mass, p, massNormal);
       crownNormal.copy(p).sub(center).divide(half).divide(half).normalize();
       n.copy(tmp)
         .multiplyScalar(0.15)
@@ -420,22 +454,25 @@ function oakGeometry(
     const m = new Matrix4().compose(at, q, new Vector3(r * core, r * flat * core, r * core));
     const tint = 0.92 + next() * 0.16;
     // Under leaf sprays the core is the shade between them: darker, so the sprays stand out.
-    builder.add(g, m, shadeLeaf(at.clone(), r, mass, tint * (sprays > 0 ? 0.66 : 0.55)), 1);
+    builder.add(g, m, shadeLeaf(at.clone(), r, mass, tint * (sprays > 0 ? 0.52 : 0.45)), 1);
     if (sprays === 0) return;
     // Cards on the clump's outer side (out of its mass), each turned at random: up close they
     // are sprays of leaves, from afar a soft, broken edge with light through it.
     out.copy(at).sub(mass.c);
-    out.y *= mass.r / (out.y >= 0 ? mass.up : mass.down);
-    out.normalize();
+    // (A far tree's core is the mass itself: its sprays face up and out from the trunk.)
+    if (massDepth(mass, at) < 0.5) out.set(mass.ax, 1, mass.az).normalize();
+    else massNormalAt(mass, at, out);
     const shade = shadeLeaf(at.clone(), r, mass, tint);
+    // Sprays on the crown's open sides reach further out: a ragged edge with sky through it.
+    const rimward = smooth(0.2, 0.8, Math.hypot(out.x, out.z)) * (sprays > 0 ? 1 : 0);
     for (let k = 0; k < sprays; k++) {
       do {
         dir.set(next() * 2 - 1, next() * 2 - 1, next() * 2 - 1);
       } while (dir.lengthSq() > 1 || dir.lengthSq() < 0.05);
       dir.normalize();
       if (dir.dot(out) < 0) dir.addScaledVector(out, -2 * dir.dot(out));
-      const mid = at.clone().addScaledVector(dir, r * (0.8 + next() * 0.5));
-      const size = r * (1.0 + next() * 0.5);
+      const mid = at.clone().addScaledVector(dir, r * (0.8 + next() * (0.4 + 0.4 * rimward)));
+      const size = r * (1.1 + next() * 0.6);
       tu.set(-dir.z, 0, dir.x);
       if (tu.lengthSq() < 1e-4) tu.set(1, 0, 0);
       tu.normalize();
@@ -467,14 +504,17 @@ function oakGeometry(
   };
   // Shell clumps shared out by each mass's surface, on a jittered spiral over its dome and the
   // edge of its flat belly; any that would sit inside a neighbour are left out.
-  const area = masses.map((m) => m.r * (m.r + m.up + m.down * 0.5));
+  const area = masses.map(
+    (m) => Math.sqrt(m.r * m.long) * (Math.sqrt(m.r * m.long) + m.up + m.down * 0.5),
+  );
   const total = area.reduce((s, a) => s + a, 0);
   const golden = Math.PI * (3 - Math.sqrt(5));
   const at = new Vector3();
   masses.forEach((mass, mi) => {
-    const n = Math.max(4, Math.round((shell * (area[mi] ?? 0)) / total));
+    const n = shell > 0 ? Math.max(4, Math.round((shell * (area[mi] ?? 0)) / total)) : 0;
     // Clumps sized to close the shell: about the spacing between them, a bit over.
-    const spacing = Math.sqrt((4 * Math.PI * mass.r * (mass.r + mass.up) * 0.5) / n);
+    const flat = Math.sqrt(mass.r * mass.long);
+    const spacing = Math.sqrt((4 * Math.PI * flat * (flat + mass.up) * 0.5) / Math.max(n, 1));
     const turn = next() * Math.PI * 2;
     for (let i = 0; i < n; i++) {
       const f = (i + 0.5) / n;
@@ -482,23 +522,23 @@ function oakGeometry(
       const s = Math.sqrt(Math.max(0, 1 - u * u));
       const a = turn + i * golden + (next() - 0.5) * 0.5;
       const k = 0.86 + next() * 0.12;
-      at.set(
-        mass.c.x + Math.cos(a) * s * mass.r * k,
-        mass.c.y + u * (u >= 0 ? mass.up : mass.down) * k,
-        mass.c.z + Math.sin(a) * s * mass.r * k,
-      );
+      massPoint(mass, a, s, u, k, at);
       if (masses.some((o) => o !== mass && massDepth(o, at) < 0.8)) continue;
+      // A few left out over the top and sides: notches in the outline, holes into the shade.
+      if (u > -0.25 && next() < 0.14) continue;
       const size = spacing * (0.55 + next() * 0.2) * (u < -0.2 ? 0.85 : 1);
       addClump(mass, at.clone(), size, 0.85, detail, cards);
     }
-    // The mass's dark heart: never see-through, the gaps are between masses.
+    // The mass's dark heart: never see-through, the gaps are between masses. It carries a few
+    // sprays of its own (seen through the shell's gaps it is leaves in shade, not a dark
+    // polyhedron). With no shell (far trees) it is the whole mass, under its own sprays.
     addClump(
       mass,
       mass.c.clone().setY(mass.c.y - mass.down * 0.1),
-      mass.r * 0.62,
-      (mass.up + mass.down) / (2 * mass.r),
+      flat * (n > 0 ? 0.6 : 1),
+      (mass.up + mass.down) / (2 * flat),
       Math.max(detail - 1, 0),
-      0,
+      n > 0 ? Math.ceil(cards / 2) : cards,
     );
   });
   const solid = builder.build();
