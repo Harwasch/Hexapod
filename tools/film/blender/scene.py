@@ -22,6 +22,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from world import build_world, fetch_assets, grass, load_timeline, load_world, lod
+from world.data import OUT
 
 CHASE_FSTOP = 4.0
 DEFAULT_ASSETS = fetch_assets.DEFAULT_CACHE
@@ -124,7 +125,9 @@ def cameras(scene: bpy.types.Scene, tl, sensor_mm: float = 24.0) -> dict:
     return cams
 
 
-def robot(scene: bpy.types.Scene, tl, timeline_path: Path | None) -> bpy.types.Object:
+def robot(
+    scene: bpy.types.Scene, tl, timeline_path: Path, world_path: Path
+) -> bpy.types.Object:
     """The robot from tools/film/blender/robot (build_robot) if it exists, else a placeholder box.
 
     Either way an empty `robot_root` follows the timeline's ground point under the body, so the
@@ -143,10 +146,13 @@ def robot(scene: bpy.types.Scene, tl, timeline_path: Path | None) -> bpy.types.O
     if build_robot is not None:
         params = inspect.signature(build_robot).parameters
         kw = {}
+        # build_robot(scene, timeline_path, world_path, ...) on claude/film-robot as of 020e16a60.
         for name, value in (
             ("scene", scene),
             ("timeline", timeline_path),
             ("timeline_path", timeline_path),
+            ("world", world_path),
+            ("world_path", world_path),
         ):
             if name in params:
                 kw[name] = value
@@ -209,7 +215,9 @@ def main() -> None:
     scene.render.fps = tl.fps
     parts = build_world(world, tl, a.assets, haze=not a.no_haze, step=a.lod_step)
     cameras(scene, tl)
-    root = robot(scene, tl, a.timeline)
+    root = robot(
+        scene, tl, a.timeline or OUT / "timeline.json", a.world or OUT / "world.json"
+    )
     grass.set_input(parts["grass"], "Robot", root)
     grass.set_input(parts["grass"], "Robot Radius", 0.75)
     grass_lod_keys(parts["grass"], tl)
