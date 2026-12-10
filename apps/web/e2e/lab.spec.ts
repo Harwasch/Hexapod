@@ -1,6 +1,10 @@
-import { expect, test } from "@playwright/test";
+import { devices, expect, test } from "@playwright/test";
 
 interface Lab {
+  __labStage?: {
+    tier: "low" | "mid" | "high";
+    renderer: { getPixelRatio(): number; getContext(): WebGL2RenderingContext };
+  };
   __lab?: {
     state: string;
     error?: string;
@@ -150,3 +154,51 @@ for (const path of ["/offers/restoration/", "/lab/hillside/"] as const) {
     });
   });
 }
+
+test("hillside preserves resolution with iPhone device hints", async ({ browser }) => {
+  test.setTimeout(150_000);
+  const context = await browser.newContext({
+    ...devices["iPhone 15"],
+    reducedMotion: "no-preference",
+  });
+  try {
+    await context.addInitScript(() => {
+      Object.defineProperty(navigator, "hardwareConcurrency", { get: () => 4 });
+    });
+    const tab = await context.newPage();
+    await tab.goto("/lab/hillside/");
+    await tab.locator("canvas.lab-gl").dispatchEvent("touchstart");
+    await tab.waitForFunction(
+      () => {
+        const lab = (window as unknown as Lab).__lab;
+        return lab?.state === "live" || lab?.state === "error" || lab?.state === "none";
+      },
+      null,
+      { timeout: 120_000 },
+    );
+    expect(await tab.evaluate(() => (window as unknown as Lab).__lab?.error ?? "")).toBe("");
+    await expect(tab.locator("[data-lab-stage]")).toHaveAttribute("data-gl", "live");
+    const quality = await tab.evaluate(() => {
+      const stage = (window as unknown as Lab).__labStage;
+      if (!stage) throw new Error("Missing dev stage hook");
+      const gl = stage.renderer.getContext();
+      const info = gl.getExtension("WEBGL_debug_renderer_info");
+      return {
+        tier: stage.tier,
+        dpr: stage.renderer.getPixelRatio(),
+        gpu: String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER)),
+        cores: navigator.hardwareConcurrency,
+      };
+    });
+    test.info().annotations.push({ type: "lab-quality", description: JSON.stringify(quality) });
+    expect(quality.cores).toBe(4);
+    expect(quality.dpr).toBeGreaterThanOrEqual(1);
+    // Emulation retains the host GPU (normally SwiftShader), so only a known Apple GPU
+    // can exercise the iPhone hardware assertion. Pure tier tests cover it on every host.
+    if (/Apple GPU/i.test(quality.gpu) && !/swiftshader|software/i.test(quality.gpu)) {
+      expect(quality.tier).not.toBe("low");
+    }
+  } finally {
+    await context.close();
+  }
+});
