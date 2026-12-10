@@ -9,7 +9,10 @@ import {
   type ArmAngles,
   buildRover,
   buildRoverSliced,
+  gaitAt,
   GRASP_HEIGHT,
+  makeGait,
+  P,
   solveArm,
   triangleCount,
   wristOf,
@@ -65,7 +68,8 @@ describe("rover", () => {
     const p = new Vector3();
     for (const seg of rowPulls) {
       if (seg.kind !== "pull") continue;
-      const t = seg.t0 + PULL_SECONDS * 0.4;
+      // Gripper closed, the root still holding.
+      const t = seg.t0 + PULL_SECONDS * ((P.closed + P.strain) / 2);
       roverAt(plan, t, state);
       rover.update(state, plan, t, 0);
       rover.settle();
@@ -76,6 +80,65 @@ describe("rover", () => {
       const miss = p.distanceTo(new Vector3(target.x, target.y + GRASP_HEIGHT, target.z));
       expect(miss, `target ${seg.target}`).toBeLessThan(0.02);
     }
+  });
+
+  it("keeps planted feet still: under 1 cm of slip over row 0 and the first turn", () => {
+    const rover = buildRover("high");
+    const state = {} as RoverState;
+    const gait = makeGait();
+    const feet = Array.from({ length: 6 }, (_, i) => rover.object.getObjectByName(`foot-${i}`));
+    const last = feet.map(() => ({ pos: new Vector3(), hold: Number.NaN, stance: false }));
+    const p = new Vector3();
+    const dt = 1 / 30;
+    let checked = 0;
+    let worst = 0;
+    for (let t = 0; t <= rowEnd + 8; t += dt) {
+      roverAt(plan, t, state);
+      rover.update(state, plan, t, dt);
+      gaitAt(plan, t, gait);
+      feet.forEach((foot, i) => {
+        const g = gait.feet[i];
+        const prev = last[i];
+        if (!foot || !g || !prev) return;
+        foot.getWorldPosition(p);
+        if (g.stance && prev.stance && g.hold === prev.hold) {
+          worst = Math.max(worst, p.distanceTo(prev.pos));
+          checked++;
+        }
+        prev.pos.copy(p);
+        prev.hold = g.hold;
+        prev.stance = g.stance;
+      });
+    }
+    expect(checked).toBeGreaterThan(10000);
+    expect(worst).toBeLessThan(0.01);
+  });
+
+  it("puts each foot on its target, and swings it clear of the ground", () => {
+    const rover = buildRover("low");
+    const state = {} as RoverState;
+    const gait = makeGait();
+    const p = new Vector3();
+    let swings = 0;
+    for (let t = 0; t <= rowEnd + 8; t += 0.05) {
+      roverAt(plan, t, state);
+      rover.update(state, plan, t, 0);
+      rover.settle();
+      gaitAt(plan, t, gait);
+      for (let i = 0; i < 6; i++) {
+        const g = gait.feet[i];
+        rover.object.getObjectByName(`foot-${i}`)?.getWorldPosition(p);
+        if (!g) continue;
+        expect(p.distanceTo(g.pos), `foot ${i} at ${t.toFixed(2)}`).toBeLessThan(0.01);
+        if (!g.stance) swings++;
+      }
+    }
+    expect(swings).toBeGreaterThan(100);
+  });
+
+  it("stays within the triangle budget", () => {
+    expect(triangleCount(buildRover("high").object)).toBeLessThanOrEqual(25000);
+    expect(triangleCount(buildRover("low").object)).toBeLessThanOrEqual(10000);
   });
 
   it("stays finite over a scrub of row 0, and carries each plant out", () => {
@@ -97,6 +160,15 @@ describe("rover", () => {
         expect(o.matrixWorld.elements.every(Number.isFinite), o.name).toBe(true);
       });
       expect(carried.size).toBe(rowPulls.length);
+      // And back again, in big jumps, as a scroll scrub does.
+      for (let t = rowEnd + 3; t >= 0; t -= 0.37) {
+        roverAt(plan, t, state);
+        rover.update(state, plan, t, dt);
+        rover.object.updateMatrixWorld(true);
+        rover.object.traverse((o) => {
+          expect(o.matrixWorld.elements.every(Number.isFinite), o.name).toBe(true);
+        });
+      }
     }
   });
 

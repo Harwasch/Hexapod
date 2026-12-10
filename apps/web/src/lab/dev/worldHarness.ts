@@ -6,10 +6,13 @@
  *   ?t=4                                   wind clock for the still (seconds)
  *   ?live                                  keep the loop running (wind moves)
  *   ?fog=0.0009                            fog density override (look-development)
- *   ?rover=<sim t>&cam=side|hero|bin|chase|grip|broom the rover and pins at sim time t, under the stage
+ *   ?rover=<sim t>&cam=side|three|hero|bin|chase|grip|broom|slope|top|page0|page1
+ *                                          the hexapod and pins at sim time t, under the stage
  *                                          light (cam picks the framing; default side)
  *
- * Renders one deterministic still and sets window.__labReady once it is on screen.
+ * Renders one deterministic still and sets window.__labReady once it is on screen. In rover
+ * mode `window.__labRover(t, cam, dt?)` re-poses and re-renders for frame sequences (with `dt`
+ * the arm's springs step from the previous frame instead of settling).
  */
 import { FogExp2, Vector3, type Scene } from "three";
 import { SUN_DIR } from "../world/atmosphere";
@@ -23,6 +26,7 @@ declare global {
   interface Window {
     __labReady?: boolean;
     __labInfo?: Record<string, unknown>;
+    __labRover?: (t: number, cam: string, dt?: number) => Promise<void>;
   }
 }
 
@@ -78,7 +82,7 @@ function shotFor(name: string, world: LabWorld): Shot {
   }
 }
 
-/** Rover framings around its position p and heading h (body +x forward, +z right). */
+/** Hexapod framings around its position p and heading h (body +x forward, +z right, downhill). */
 function roverShot(cam: string, p: Vector3, heading: number, grasp: Vector3, plant: Vector3): Shot {
   const fwd = new Vector3(Math.cos(heading), 0, -Math.sin(heading));
   const right = new Vector3(Math.sin(heading), 0, Math.cos(heading));
@@ -90,39 +94,73 @@ function roverShot(cam: string, p: Vector3, heading: number, grasp: Vector3, pla
       .setY(p.y + y);
   const focus = p.clone();
   switch (cam) {
+    case "three":
+      return { eye: at(1.45, 1.25, 0.72), target: at(0.05, 0, 0.26), fov: 36, focus, radius: 3 };
     case "hero":
-      return { eye: at(2.6, -2.2, 0.9), target: at(-0.05, 0, 0.5), fov: 34, focus, radius: 5 };
+      return { eye: at(1.25, 0.95, 0.34), target: at(0, 0, 0.3), fov: 34, focus, radius: 3 };
     case "bin":
-      return { eye: at(-1.9, -1.6, 1.7), target: at(-0.3, 0, 0.6), fov: 36, focus, radius: 5 };
+      return { eye: at(-1.1, -0.85, 0.95), target: at(-0.05, 0, 0.28), fov: 36, focus, radius: 3 };
     case "grip":
       return {
         eye: grasp
           .clone()
-          .addScaledVector(right, 1.5)
-          .addScaledVector(fwd, 0.6)
-          .setY(grasp.y + 0.55),
-        target: grasp.clone().setY(grasp.y - 0.3),
-        fov: 42,
+          .addScaledVector(right, 0.95)
+          .addScaledVector(fwd, 0.35)
+          .setY(grasp.y + 0.3),
+        target: grasp.clone().setY(grasp.y - 0.05),
+        fov: 40,
         focus,
-        radius: 5,
+        radius: 3,
       };
     case "broom":
       return {
         eye: plant
           .clone()
-          .addScaledVector(right, -1.5)
-          .addScaledVector(fwd, -0.9)
-          .setY(plant.y + 0.9),
-        target: plant.clone().setY(plant.y + 0.45),
+          .addScaledVector(right, 1.3)
+          .addScaledVector(fwd, -0.4)
+          .setY(plant.y + 0.75),
+        target: plant
+          .clone()
+          .addScaledVector(fwd, -0.4)
+          .setY(plant.y + 0.3),
         fov: 40,
         focus: plant.clone(),
-        radius: 5,
+        radius: 3,
       };
     case "chase":
-      return { eye: at(-3.6, 1.2, 2.0), target: at(0.8, 0, 0.4), fov: 38, focus, radius: 6 };
+      return { eye: at(-2.0, 0.7, 1.0), target: at(0.5, 0, 0.22), fov: 36, focus, radius: 4 };
+    case "slope":
+      return { eye: at(0.2, 4.6, 1.5), target: at(0.2, 0, 0.3), fov: 34, focus, radius: 6 };
+    case "top":
+      return { eye: at(-1.2, 2.2, 6.5), target: at(0.4, -0.6, 0), fov: 40, focus, radius: 6 };
+    // The hillside chase, rescaled for the hexapod: start (front three-quarter) and end (rear).
+    case "page0":
+      return {
+        eye: pageEye(p, fwd, right, 0.6, 2.9, 0.82),
+        target: at(0.3, 0, 0.36),
+        fov: 32,
+        focus,
+        radius: 5,
+      };
+    case "page1":
+      return {
+        eye: pageEye(p, fwd, right, 2.2, 3.4, 0.95),
+        target: at(-0.06, 0, 0.4),
+        fov: 29,
+        focus,
+        radius: 5,
+      };
     default:
-      return { eye: at(0.3, -4.4, 1.4), target: at(0, -0.5, 0.55), fov: 38, focus, radius: 5 };
+      return { eye: at(0.1, 1.9, 0.5), target: at(0.05, 0, 0.27), fov: 36, focus, radius: 3 };
   }
+}
+
+function pageEye(p: Vector3, fwd: Vector3, right: Vector3, az: number, dist: number, h: number) {
+  return p
+    .clone()
+    .addScaledVector(fwd, Math.cos(az) * dist)
+    .addScaledVector(right, Math.sin(az) * dist)
+    .setY(p.y + h);
 }
 
 async function main() {
@@ -136,14 +174,26 @@ async function main() {
   const built = performance.now() - started;
 
   let shot = shotFor(params.get("shot") ?? "aerial", world);
-  if (params.has("rover")) shot = placeRover(stage.scene, plan, world, Number(params.get("rover")));
   const { camera } = stage;
-  if (camera.aspect < 0.8 && params.has("rover")) shot.fov *= 1.5;
-  camera.fov = shot.fov;
-  camera.position.copy(shot.eye);
-  camera.lookAt(shot.target);
-  camera.updateProjectionMatrix();
-  stage.setShadowFocus(shot.focus, shot.radius);
+  const aim = (s: Shot) => {
+    if (camera.aspect < 0.8 && params.has("rover")) s.fov *= 1.5;
+    camera.fov = s.fov;
+    camera.position.copy(s.eye);
+    camera.lookAt(s.target);
+    camera.updateProjectionMatrix();
+    stage.setShadowFocus(s.focus, s.radius);
+  };
+  if (params.has("rover")) {
+    const place = roverRig(stage.scene, plan, world);
+    shot = place(Number(params.get("rover")), params.get("cam") ?? "side");
+    window.__labRover = async (t, cam, dt) => {
+      aim(place(t, cam, dt));
+      world.update(t0 + t);
+      stage.requestRender();
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    };
+  }
+  aim(shot);
 
   const fog = stage.scene.fog;
   if (params.has("fog") && fog instanceof FogExp2) fog.density = Number(params.get("fog"));
@@ -167,32 +217,40 @@ async function main() {
   window.__labReady = true;
 }
 
-function placeRover(scene: Scene, plan: Plan, world: LabWorld, t: number): Shot {
+/** Adds the hexapod and pins; the returned function poses them at sim time t for a camera. */
+function roverRig(scene: Scene, plan: Plan, world: LabWorld) {
   const tier = new URLSearchParams(location.search).get("tier");
-  const rover = buildRover(tier === "low" || tier === "mid" ? tier : "high");
-  const pins = buildPins(plan, tier === "low" || tier === "mid" ? tier : "high");
+  const t2 = tier === "low" || tier === "mid" ? tier : "high";
+  const rover = buildRover(t2);
+  const pins = buildPins(plan, t2);
   scene.add(rover.object, pins.object);
   const state = {} as RoverState;
-  roverAt(plan, t, state);
-  rover.update(state, plan, t, 0);
-  rover.settle();
-  const carried = rover.update(state, plan, t, 0);
-  pins.update(t, t);
-  const pulled = pulledBy(plan, t);
-  plan.targets.forEach((target, i) => {
-    if (target.pulledAt <= t && i !== carried?.target) world.broom.hide(i);
-  });
-  if (carried) world.broom.place(carried.target, carried.root, carried.scale, carried.lean);
-  world.broom.commit();
-  const p = rover.object.position.clone();
-  const cam = new URLSearchParams(location.search).get("cam") ?? "side";
-  window.__labInfo = { pulled };
-  const grasp = new Vector3();
-  rover.object.getObjectByName("grasp")?.getWorldPosition(grasp);
-  // The next plant still in the ground ahead of the rover.
-  const ahead = plan.targets.find((target) => target.pulledAt > t + 3 && target.x > p.x + 1.5);
-  const plant = ahead ? new Vector3(ahead.x, ahead.y, ahead.z) : p.clone();
-  return roverShot(cam, p, state.heading, grasp, plant);
+  return (t: number, cam: string, dt?: number): Shot => {
+    roverAt(plan, t, state);
+    let carried = rover.update(state, plan, t, dt ?? 0);
+    if (dt === undefined) {
+      rover.settle();
+      carried = rover.update(state, plan, t, 0);
+    }
+    pins.update(t, t);
+    const pulled = pulledBy(plan, t);
+    world.broom.reset();
+    plan.targets.forEach((target, i) => {
+      if (target.pulledAt <= t && i !== carried?.target) world.broom.hide(i);
+    });
+    if (carried) world.broom.place(carried.target, carried.root, carried.scale, carried.lean);
+    world.broom.commit();
+    const p = rover.object.position.clone();
+    window.__labInfo = { ...window.__labInfo, pulled, t, phase: state.pull?.phase ?? null };
+    const grasp = new Vector3();
+    rover.object.getObjectByName("grasp")?.getWorldPosition(grasp);
+    // The plant being pulled, or the next one still in the ground ahead.
+    const current = state.pull ? plan.targets[state.pull.target] : undefined;
+    const ahead =
+      current ?? plan.targets.find((target) => target.pulledAt > t && target.row === state.row);
+    const plant = ahead ? new Vector3(ahead.x, ahead.y, ahead.z) : p.clone();
+    return roverShot(cam, p, state.heading, grasp, plant);
+  };
 }
 
 main().catch((error: unknown) => {
