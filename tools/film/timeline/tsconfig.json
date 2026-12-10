@@ -1,0 +1,13 @@
+{
+  // The film timeline exporter: a Node program over the engine's own modules.
+  "extends": "../../../packages/config/tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM"],
+    "types": ["node"],
+    "typeRoots": ["../../../apps/web/node_modules/@types"],
+    // vitest lives in the web workspace, which runs these tests.
+    "paths": { "vitest": ["../../../apps/web/node_modules/vitest"] }
+  },
+  "include": ["**/*.ts"],
+  "exclude": ["out"]
+}
