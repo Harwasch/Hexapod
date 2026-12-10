@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { makePlan, pulledBy, roverAt, type RoverState } from "../world/plan";
 import { heightAt } from "../world/terrain";
 import {
+  beaconAt,
   BEATS,
   chaseUntil,
   fitFov,
@@ -10,6 +11,7 @@ import {
   makeShot,
   Rig,
   surveyAt,
+  surveyRadiusAt,
   timeAt,
 } from "./rig";
 
@@ -53,8 +55,41 @@ describe("hillside timeline", () => {
     expect(hudAt(0)).toBe(0);
     expect(headlineAt(BEATS.descend)).toBe(0);
     expect(hudAt(BEATS.descend + 0.02)).toBe(1);
-    expect(surveyAt(BEATS.chase)).toBe(0);
+    expect(surveyAt(BEATS.chase - 0.02)).toBe(0);
     expect(surveyAt(1)).toBeCloseTo(1, 6);
+  });
+});
+
+describe("hillside quiet hold", () => {
+  it("holds the finished map still for the last stretch before the price block", () => {
+    expect(1 - BEATS.pull).toBeGreaterThanOrEqual(0.05);
+    const end = roverAt(plan, tl.chaseT, {} as RoverState);
+    const rig = new Rig(heightAt, end);
+    const a = makeShot();
+    const b = makeShot();
+    const state = {} as RoverState;
+    roverAt(plan, timeAt(BEATS.pull, tl), state);
+    rig.shot(BEATS.pull, state, 1.6, a);
+    roverAt(plan, timeAt(1, tl), state);
+    rig.shot(1, state, 1.6, b);
+    expect(a.pos.distanceTo(b.pos)).toBe(0);
+    expect(a.look.distanceTo(b.look)).toBe(0);
+    expect(a.fov).toBe(b.fov);
+    expect(surveyAt(BEATS.pull)).toBe(surveyAt(1));
+    expect(surveyRadiusAt(BEATS.pull)).toBe(surveyRadiusAt(1));
+    expect(beaconAt(BEATS.pull)).toBe(0);
+  });
+
+  it("draws the map outward from the rover, starting as the chase ends", () => {
+    expect(surveyAt(BEATS.chase)).toBeGreaterThan(0);
+    expect(surveyRadiusAt(BEATS.chase)).toBeLessThan(20);
+    expect(surveyRadiusAt(BEATS.pull)).toBeGreaterThan(160);
+  });
+
+  it("lights the rover's beacon over the descent only", () => {
+    expect(beaconAt(0)).toBe(0);
+    expect(beaconAt(BEATS.hold + 0.05)).toBe(1);
+    expect(beaconAt(BEATS.chase)).toBe(0);
   });
 });
 
