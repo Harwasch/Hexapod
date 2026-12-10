@@ -84,9 +84,7 @@ for (const path of ["/offers/restoration/", "/lab/hillside/"] as const) {
       );
       await tab.goto(`${path}?tier=low`);
       await expect(tab.locator(".lab-poster img")).toBeVisible();
-      await expect(tab.getByRole("heading", { level: 1 })).toHaveText(
-        "Invasive plants, pulled by robot.",
-      );
+      await expect(tab.getByRole("heading", { level: 1 })).toHaveText("Rangehand works outdoors.");
       await tab.mouse.move(400, 300);
       await tab.mouse.wheel(0, 10);
       await tab.waitForFunction(

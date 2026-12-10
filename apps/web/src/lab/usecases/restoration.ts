@@ -8,7 +8,7 @@ const beats = { hold: 0.045, descend: 0.25, chase: 0.7, pull: 0.92 } as const;
 
 export const restoration: Scenario = {
   poster: "hillside",
-  headline: "Invasive plants, pulled by robot.",
+  headline: "Rangehand works outdoors.",
   label: "Simulated pass over a hillside",
   // Pinned scroll (Harrison, 2026-12-10, "too much dead scroll at the end"): the story can no
   // longer finish ahead of the page (pacer.ts ceiling), so the runway only sets how slowly a

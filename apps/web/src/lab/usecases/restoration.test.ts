@@ -52,7 +52,7 @@ describe("restoration scenario", () => {
   });
 
   it("has one short headline", () => {
-    expect(restoration.headline).toBe("Invasive plants, pulled by robot.");
+    expect(restoration.headline).toBe("Rangehand works outdoors.");
     expect(restoration.headline.split(" ").length).toBeLessThanOrEqual(6);
   });
 });

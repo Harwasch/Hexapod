@@ -40,7 +40,7 @@ async function fillForm(page: Page, slug: "restoration" | "zone-0") {
 
 for (const [path, heading] of [
   ["/offers", "Pick your ground."],
-  ["/offers/restoration", "Invasive plants, pulled by robot."],
+  ["/offers/restoration", "Rangehand works outdoors."],
   ["/offers/zone-0", "Five feet. Kept clear."],
 ] as const) {
   test(`${path} is deep-linkable, light and fits a phone`, async ({ page }) => {
@@ -249,9 +249,7 @@ test.describe("without JavaScript", () => {
     page,
   }) => {
     await page.goto("/offers/restoration");
-    await expect(page.getByRole("heading", { level: 1 })).toHaveText(
-      "Invasive plants, pulled by robot.",
-    );
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Rangehand works outdoors.");
     await expect(page.locator(".lab-poster img")).toBeVisible();
     await expect(page.getByRole("cell", { name: "$450" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Reserve a 2027 slot" })).toBeDisabled();
