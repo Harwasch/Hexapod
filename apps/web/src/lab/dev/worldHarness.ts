@@ -6,12 +6,16 @@
  *   ?t=4                                   wind clock for the still (seconds)
  *   ?live                                  keep the loop running (wind moves)
  *   ?fog=0.0009                            fog density override (look-development)
+ *   ?rover=<sim t>&cam=side|hero|bin|chase the rover and pins at sim time t, under the stage
+ *                                          light (cam picks the framing; default side)
  *
  * Renders one deterministic still and sets window.__labReady once it is on screen.
  */
-import { FogExp2, Vector3 } from "three";
+import { FogExp2, Vector3, type Scene } from "three";
 import { SUN_DIR } from "../world/atmosphere";
-import { makePlan } from "../world/plan";
+import { buildPins } from "../world/pins";
+import { makePlan, pulledBy, roverAt, type Plan, type RoverState } from "../world/plan";
+import { buildRover } from "../world/rover";
 import { createStage } from "../world/stage";
 import { buildWorld, type LabWorld } from "../world/world";
 
@@ -74,17 +78,43 @@ function shotFor(name: string, world: LabWorld): Shot {
   }
 }
 
+/** Rover framings around its position p and heading h (body +x forward, +z right). */
+function roverShot(cam: string, p: Vector3, heading: number): Shot {
+  const fwd = new Vector3(Math.cos(heading), 0, -Math.sin(heading));
+  const right = new Vector3(Math.sin(heading), 0, Math.cos(heading));
+  const at = (f: number, r: number, y: number) =>
+    p
+      .clone()
+      .addScaledVector(fwd, f)
+      .addScaledVector(right, r)
+      .setY(p.y + y);
+  const focus = p.clone();
+  switch (cam) {
+    case "hero":
+      return { eye: at(2.6, -2.2, 0.9), target: at(-0.05, 0, 0.5), fov: 34, focus, radius: 5 };
+    case "bin":
+      return { eye: at(-1.9, -1.6, 1.7), target: at(-0.3, 0, 0.6), fov: 36, focus, radius: 5 };
+    case "chase":
+      return { eye: at(-3.6, 1.2, 2.0), target: at(0.8, 0, 0.4), fov: 38, focus, radius: 6 };
+    default:
+      return { eye: at(0.3, -4.4, 1.4), target: at(0, -0.5, 0.55), fov: 38, focus, radius: 5 };
+  }
+}
+
 async function main() {
   const params = new URLSearchParams(location.search);
   const canvas = document.querySelector<HTMLCanvasElement>("#stage");
   if (!canvas) throw new Error("no canvas");
   const started = performance.now();
   const stage = await createStage({ canvas });
-  const world = await buildWorld(stage, makePlan());
+  const plan = makePlan();
+  const world = await buildWorld(stage, plan);
   const built = performance.now() - started;
 
-  const shot = shotFor(params.get("shot") ?? "aerial", world);
+  let shot = shotFor(params.get("shot") ?? "aerial", world);
+  if (params.has("rover")) shot = placeRover(stage.scene, plan, world, Number(params.get("rover")));
   const { camera } = stage;
+  if (camera.aspect < 0.8 && params.has("rover")) shot.fov *= 1.5;
   camera.fov = shot.fov;
   camera.position.copy(shot.eye);
   camera.lookAt(shot.target);
@@ -102,6 +132,7 @@ async function main() {
   await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   const info = stage.renderer.info;
   window.__labInfo = {
+    ...window.__labInfo,
     tier: stage.tier,
     buildMs: Math.round(built),
     triangles: info.render.triangles,
@@ -110,6 +141,29 @@ async function main() {
   };
   console.info("lab world", JSON.stringify(window.__labInfo));
   window.__labReady = true;
+}
+
+function placeRover(scene: Scene, plan: Plan, world: LabWorld, t: number): Shot {
+  const tier = new URLSearchParams(location.search).get("tier");
+  const rover = buildRover(tier === "low" || tier === "mid" ? tier : "high");
+  const pins = buildPins(plan, tier === "low" || tier === "mid" ? tier : "high");
+  scene.add(rover.object, pins.object);
+  const state = {} as RoverState;
+  roverAt(plan, t, state);
+  rover.update(state, plan, t, 0);
+  rover.settle();
+  const carried = rover.update(state, plan, t, 0);
+  pins.update(t, t);
+  const pulled = pulledBy(plan, t);
+  plan.targets.forEach((target, i) => {
+    if (target.pulledAt <= t && i !== carried?.target) world.broom.hide(i);
+  });
+  if (carried) world.broom.place(carried.target, carried.root, carried.scale, carried.lean);
+  world.broom.commit();
+  const p = rover.object.position.clone();
+  const cam = new URLSearchParams(location.search).get("cam") ?? "side";
+  window.__labInfo = { pulled };
+  return roverShot(cam, p, state.heading);
 }
 
 main().catch((error: unknown) => {
