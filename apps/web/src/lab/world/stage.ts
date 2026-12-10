@@ -33,6 +33,7 @@ import {
   type WebGLRenderTarget,
 } from "three";
 import {
+  CONTACT_OCCLUDER,
   createSkyMaterial,
   FOG_COLOR,
   FOG_DENSITY,
@@ -340,8 +341,23 @@ export async function createStage(opts: StageOptions): Promise<LabStage> {
   const finish = settings.finish ? createFinish() : null;
   // Counted per frame, across both passes (the stats overlay and budgets read it).
   renderer.info.autoReset = false;
+  // The contact shade's occluder (atmosphere.ts): its position rides in the fog colour.
+  // Looked up once the scene is built (present), never per frame.
+  let occluder: Object3D | null | undefined;
+  const occluderAt = new Vector3();
+  const placeOccluder = () => {
+    const fog = scene.fog;
+    if (!(fog instanceof FogExp2)) return;
+    if (occluder === undefined && presenting) {
+      occluder = scene.getObjectByName(CONTACT_OCCLUDER) ?? null;
+    }
+    if (occluder?.parent && occluder.visible) occluder.getWorldPosition(occluderAt);
+    else occluderAt.set(0, -1e5, 0);
+    fog.color.setRGB(occluderAt.x, occluderAt.y, occluderAt.z);
+  };
   const render = () => {
     renderer.info.reset();
+    placeOccluder();
     renderer.render(scene, camera);
     if (finish) {
       finish.time.value = clock;

@@ -34,6 +34,9 @@ const DAWN = new Color(0.96, 0.78, 0.6);
 const AIR = new Color(0.38, 0.48, 0.66);
 const AIR_BETA = new Vector3(0.00018, 0.00026, 0.00042);
 
+/** The name of the object the contact shade hangs from (the robot's body centre). */
+export const CONTACT_OCCLUDER = "contact-occluder";
+
 /** Fog density at the base height (per metre) and how fast it thins with height (per metre). */
 export const FOG_DENSITY = 0.00038;
 const FOG_FALLOFF = 0.0105;
@@ -145,6 +148,24 @@ vec3 labApplyFog(vec3 color, vec3 cam, vec3 p, float density) {
 #endif
 `;
 
+/**
+ * Contact shade under the one subject that needs it (the robot): the sky a point sees past a
+ * disc of radius A hung `fogColor.y - p.y` above it, so the ground and the grass under the
+ * body darken and anything at or above the body does not.
+ *
+ * fogColor is not a colour here. The shaders never used it (labFogColor replaced it), and three
+ * uploads it to every fogged material, the grass, oaks and robot included: the stage writes the
+ * occluder's world position into scene.fog.color each frame (y far below when there is none).
+ */
+const CONTACT = /* glsl */ `
+float labContact(vec3 p, vec3 c) {
+  const float A2 = 0.28 * 0.28;
+  vec3 q = c - p;
+  float d2 = dot(q.xz, q.xz);
+  float occ = A2 / (A2 + q.y * q.y + d2) * smoothstep(0.02, 0.1, q.y);
+  return 1.0 - 0.8 * occ * (1.0 - smoothstep(0.36, 1.44, d2));
+}
+`;
 const FOG_PARS_VERTEX = `
 #ifdef USE_FOG
 varying vec3 vFogWorld;
@@ -163,12 +184,14 @@ uniform vec3 fogColor;
 uniform float fogDensity;
 varying vec3 vFogWorld;
 ${LAB_GLSL}
+${CONTACT}
 #endif
 `;
 // Fog is applied in linear HDR, before tone mapping, the way the sky mixes it.
 const FOG_BEFORE_TONEMAPPING = `
 #ifdef USE_FOG
 {
+  gl_FragColor.rgb *= labContact(vFogWorld, fogColor);
   gl_FragColor.rgb = labApplyFog(gl_FragColor.rgb, cameraPosition, vFogWorld, fogDensity);
 }
 #endif
