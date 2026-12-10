@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Tier } from "./contracts";
-import type { Ground } from "./ground";
-import { DETAIL, FORMS, oakGeometry, placeOaks, SHAPES } from "./oaks";
+import { Slicer, type Ground } from "./ground";
+import { DETAIL, FORMS, oakGeometry, oakGeometrySliced, placeOaks, SHAPES } from "./oaks";
 import { heightAt } from "./terrain";
 
 const TIERS: Tier[] = ["high", "mid", "low"];
@@ -12,6 +12,34 @@ const triangles = (g: {
 }) => (g.index ? g.index.count : g.getAttribute("position").count) / 3;
 
 describe("oaks", () => {
+  it("yields within every species and tier without changing any geometry bytes", async () => {
+    const slicer = new Slicer();
+    const step = vi.spyOn(slicer, "step").mockResolvedValue();
+    for (const level of ["high", "mid", "low", "far"] as const) {
+      for (const [variant, shape] of SHAPES.entries()) {
+        const seed = 101 + variant * 17;
+        const expected = oakGeometry(shape, seed, DETAIL[level]);
+        step.mockClear();
+        const actual = await oakGeometrySliced(shape, seed, DETAIL[level], slicer);
+        expect(step.mock.calls.length).toBeGreaterThan(5);
+        for (const part of ["solid", "cards"] as const) {
+          const a = actual[part];
+          const b = expected[part];
+          expect(a === null).toBe(b === null);
+          if (!a || !b) continue;
+          expect(a.index?.array).toEqual(b.index?.array);
+          for (const name of Object.keys(b.attributes)) {
+            expect(a.getAttribute(name).array).toEqual(b.getAttribute(name).array);
+          }
+          expect(a.boundingBox).toEqual(b.boundingBox);
+          expect(a.boundingSphere).toEqual(b.boundingSphere);
+          a.dispose();
+          b.dispose();
+        }
+      }
+    }
+  });
+
   it("gives every tree its own build, within bounds, from the forms its tier draws", () => {
     for (const tier of TIERS) {
       const sites = placeOaks(tier, ground);

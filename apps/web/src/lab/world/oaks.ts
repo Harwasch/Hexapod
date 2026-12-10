@@ -259,11 +259,36 @@ function crownMasses(shape: Shape, next: () => number): Mass[] {
   return masses;
 }
 
-export function oakGeometry(
+interface OakGeometry {
+  solid: BufferGeometry;
+  cards: BufferGeometry | null;
+}
+
+/** Synchronous geometry for measurements and callers that do not run on the page. */
+export function oakGeometry(shape: Shape, seed: number, level: Detail): OakGeometry {
+  const build = growOak(shape, seed, level);
+  let chunk = build.next();
+  while (!chunk.done) chunk = build.next();
+  return chunk.value;
+}
+
+/** Same seeded operations and vertex order, with a task budget between limbs and clumps. */
+export async function oakGeometrySliced(
   shape: Shape,
   seed: number,
   level: Detail,
-): { solid: BufferGeometry; cards: BufferGeometry | null } {
+  slicer: Slicer,
+): Promise<OakGeometry> {
+  const build = growOak(shape, seed, level);
+  let chunk = build.next();
+  while (!chunk.done) {
+    await slicer.step();
+    chunk = build.next();
+  }
+  return chunk.value;
+}
+
+function* growOak(shape: Shape, seed: number, level: Detail): Generator<void, OakGeometry> {
   const next = random(seed);
   const { shell, detail, radial, bends, twigs, cards } = level;
   const builder = new GeometryBuilder();
@@ -371,6 +396,7 @@ export function oakGeometry(
     const rHeavy = shape.trunk * (0.55 + (0.1 * group.length) / 3);
     const rJoint = rHeavy * 0.66;
     crooked(forkPoint, joint, rHeavy, rJoint, H * 0.05 * outH, R * 0.08);
+    yield;
     const rSplit = joint.clone();
     for (const m of group) {
       // Into the mass's lower middle: the branch shows below and between the masses.
@@ -441,6 +467,8 @@ export function oakGeometry(
   const tu = new Vector3();
   const tv = new Vector3();
   const out = new Vector3();
+  // Subdivision is identical for every clump; clone its buffers instead of rebuilding it.
+  const clumps = new Map<number, IcosahedronGeometry>();
   const addClump = (
     mass: Mass,
     at: Vector3,
@@ -449,7 +477,12 @@ export function oakGeometry(
     d: number,
     sprays: number,
   ) => {
-    const g = new IcosahedronGeometry(1, d);
+    let template = clumps.get(d);
+    if (!template) {
+      template = new IcosahedronGeometry(1, d);
+      clumps.set(d, template);
+    }
+    const g = new BufferGeometry().copy(template);
     const q = new Quaternion().setFromEuler(new Euler(next() * 3, next() * 3, next() * 3));
     // The solid core sits a little inside the cards, which draw the outline.
     const core = sprays > 0 ? 0.74 : 1;
@@ -512,7 +545,7 @@ export function oakGeometry(
   const total = area.reduce((s, a) => s + a, 0);
   const golden = Math.PI * (3 - Math.sqrt(5));
   const at = new Vector3();
-  masses.forEach((mass, mi) => {
+  for (const [mi, mass] of masses.entries()) {
     const n = shell > 0 ? Math.max(4, Math.round((shell * (area[mi] ?? 0)) / total)) : 0;
     // Clumps sized to close the shell: about the spacing between them, a bit over.
     const flat = Math.sqrt(mass.r * mass.long);
@@ -530,6 +563,7 @@ export function oakGeometry(
       if (u > -0.25 && next() < 0.26) continue;
       const size = spacing * (0.55 + next() * 0.2) * (u < -0.2 ? 0.85 : 1);
       addClump(mass, at.clone(), size, 0.85, detail, cards);
+      yield;
     }
     // The mass's dark heart: never see-through, the gaps are between masses. It carries a few
     // sprays of its own (seen through the shell's gaps it is leaves in shade, not a dark
@@ -543,8 +577,11 @@ export function oakGeometry(
       n > 0 ? 1 : 0,
       n > 0 ? Math.ceil(cards / 2) : cards,
     );
-  });
+    yield;
+  }
+  for (const template of clumps.values()) template.dispose();
   const solid = builder.build();
+  yield;
   if (cardIndex.length === 0) return { solid, cards: null };
   const geometry = new BufferGeometry();
   geometry.setAttribute("position", new Float32BufferAttribute(card.positions, 3));
@@ -849,7 +886,9 @@ export async function buildOaks(
   // Alpha-to-coverage needs MSAA, which every tier but low has (stage.ts).
   const msaa = tier !== "low";
   const material = oakMaterial(null, msaa);
+  await slicer.now();
   const leaves = leafTexture();
+  await slicer.now();
   const cardMaterial = oakMaterial(leaves, msaa);
   const matrix = new Matrix4();
   const q = new Quaternion();
@@ -868,10 +907,11 @@ export async function buildOaks(
           (s) => s.variant === variant && s.form === form && isFar(s) === far,
         );
         if (!shape || mine.length === 0) continue;
-        const { solid, cards } = oakGeometry(
+        const { solid, cards } = await oakGeometrySliced(
           shape,
           101 + variant * 17 + form * 1009,
           DETAIL[level],
+          slicer,
         );
         await slicer.now();
         const mesh = new InstancedMesh(solid, material, mine.length);
