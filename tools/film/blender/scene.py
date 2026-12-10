@@ -43,7 +43,9 @@ def args() -> argparse.Namespace:
         help="timeline.json (default timeline/out)",
     )
     p.add_argument("--assets", type=Path, default=DEFAULT_ASSETS)
-    p.add_argument("--no-haze", action="store_true")
+    p.add_argument(
+        "--no-haze", action="store_true", help="skip the aerial perspective (debug)"
+    )
     p.add_argument(
         "--lod-step",
         type=int,

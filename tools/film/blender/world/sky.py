@@ -1,9 +1,9 @@
-"""Low golden sun, Nishita sky and the haze that layers the far ridges.
+"""Low golden sun, Nishita sky and the aerial perspective that layers the far ridges.
 
 The sun lamp carries the light (sharp, cheap to sample); the sky's own sun disc is shown to camera
-rays only, so the sun is in frame on the backlit chase without being counted twice. A homogeneous
-haze volume over the land gives real aerial perspective: each ridge paler than the one before it,
-and light shafts through the oaks when the camera looks toward the sun.
+rays only, so the sun is in frame on the backlit chase without being counted twice. Haze is a
+camera-ray mix in every surface material, coloured from this sky's own horizon (forward glow
+toward the low sun included), so each ridge is paler than the one before it, noise-free.
 """
 
 from __future__ import annotations
@@ -13,14 +13,19 @@ import math
 import bpy
 
 from .data import Timeline
-from .nodes import Tree, new_material
+from .nodes import Tree
 
-# Haze: extinction per metre. 1/7000 gives about 13 % at 1 km and 60 % at 6.5 km.
-HAZE_DENSITY = 1.0 / 7000.0
-HAZE_TOP = 700.0
-# Measured on a flat white plane (Blender 4.2, this sky): sun 0.64 vs sky 0.26, so the low sun
-# gives about 2.4x the sky's light on level ground and much more on slopes facing it; clear,
-# dry late-summer air. (At 4.2 / 0.32 the sky gave twice the sun and the hillside read overcast.)
+# Aerial perspective, as a camera-ray mix in every surface material (see aerial_group). A real
+# volume could not work here: the camera is inside it, so either the low sun's 2 km slant path
+# through it darkened the hill, or (visible to camera rays only) shadow rays never left it and the
+# scene went black. Haze light per unit path, fitted to this sky's own horizon radiance measured
+# at 2 degrees up (Blender 4.2): 0.22 at 90 degrees from the sun, 0.34 opposite it, 1.48 at 30
+# and 5.7 at 8 degrees, so far ridges fade into the horizon sky exactly.
+HAZE_DISTANCE = 3500.0  # 1/e distance: 3 % at 100 m, 25 % at 1 km, 82 % at 6 km
+HAZE_BASE = (0.22, 0.21, 0.15)
+HAZE_BACK = (0.12, 0.14, 0.11)
+HAZE_FORWARD = (4.5, 3.0, 1.33)
+HAZE_G = 0.7
 SUN_STRENGTH = 7.0
 SUN_COLOR = (1.0, 0.72, 0.47)
 SKY_STRENGTH = 0.11
@@ -85,57 +90,81 @@ def sun_lamp(tl: Timeline, col: bpy.types.Collection) -> bpy.types.Object:
     return ob
 
 
-def haze(
-    col: bpy.types.Collection,
-    center=(0.0, 0.0),
-    half: float = 7200.0,
-    bottom: float = -200.0,
-):
-    me = bpy.data.meshes.new("haze")
-    x0, x1 = center[0] - half, center[0] + half
-    y0, y1 = center[1] - half, center[1] + half
-    v = [(x, y, z) for z in (bottom, HAZE_TOP) for y in (y0, y1) for x in (x0, x1)]
-    f = [
-        (0, 2, 3, 1),
-        (4, 5, 7, 6),
-        (0, 1, 5, 4),
-        (2, 6, 7, 3),
-        (0, 4, 6, 2),
-        (1, 3, 7, 5),
-    ]
-    me.from_pydata(v, [], f)
-    import bmesh
-
-    bm = bmesh.new()
-    bm.from_mesh(me)
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    bm.to_mesh(me)
-    bm.free()
-    ob = bpy.data.objects.new("haze", me)
-    col.objects.link(ob)
-    mat, t = new_material("haze")
-    out = t.n("ShaderNodeOutputMaterial")
-    vol = t.n(
-        "ShaderNodeVolumePrincipled",
-        {
-            "Color": (0.86, 0.84, 0.82, 1.0),
-            "Density": HAZE_DENSITY,
-            "Anisotropy": 0.62,
-            "Absorption Color": (0.0, 0.0, 0.0, 1.0),
-        },
+def aerial_group(tl: Timeline) -> bpy.types.NodeTree:
+    """Shader group: Surface in, the same surface seen through the haze out (camera rays only)."""
+    ng = bpy.data.node_groups.get("aerial_perspective")
+    if ng:
+        return ng
+    ng = bpy.data.node_groups.new("aerial_perspective", "ShaderNodeTree")
+    ng.interface.new_socket("Surface", in_out="INPUT", socket_type="NodeSocketShader")
+    ng.interface.new_socket("Surface", in_out="OUTPUT", socket_type="NodeSocketShader")
+    t = Tree(ng)
+    gi = t.n("NodeGroupInput")
+    go = t.n("NodeGroupOutput")
+    cam = t.n("ShaderNodeCameraData")
+    geo = t.n("ShaderNodeNewGeometry")
+    path = t.n("ShaderNodeLightPath")
+    trans = t.math(
+        "EXPONENT", t.math("DIVIDE", cam.outputs["View Distance"], -HAZE_DISTANCE)
     )
-    t.link(vol.outputs[0], out.inputs["Volume"])
-    mat.cycles.homogeneous_volume = True
-    mat.cycles.volume_sampling = "DISTANCE"
-    me.materials.append(mat)
-    ob.visible_shadow = True
-    return ob
+    fac = t.math(
+        "MULTIPLY", t.math("SUBTRACT", 1.0, trans), path.outputs["Is Camera Ray"]
+    )
+    # cos of the angle between the view ray (camera -> surface) and the sun.
+    view = t.vmath("SCALE", geo.outputs["Incoming"], None)
+    view.node.inputs["Scale"].default_value = -1.0
+    cos = t.vmath("DOT_PRODUCT", view, tuple(tl.sun_dir), out=1)
+    g = HAZE_G
+    denom = t.math(
+        "POWER", t.math("SUBTRACT", 1 + g * g, t.math("MULTIPLY", cos, 2 * g)), 1.5
+    )
+    hg = t.math("DIVIDE", (1 - g * g) / (4 * math.pi), denom)
+    back = t.math("MULTIPLY", t.math("SUBTRACT", 1.0, cos), 0.5)
+
+    def channel(i):
+        return t.math(
+            "ADD",
+            t.math("ADD", HAZE_BASE[i], t.math("MULTIPLY", back, HAZE_BACK[i])),
+            t.math("MULTIPLY", hg, HAZE_FORWARD[i]),
+        )
+
+    col = t.n(
+        "ShaderNodeCombineColor",
+        {"Red": channel(0), "Green": channel(1), "Blue": channel(2)},
+    ).outputs[0]
+    em = t.n("ShaderNodeEmission", {"Color": col, "Strength": 1.0})
+    mix = t.n("ShaderNodeMixShader", {"Fac": fac})
+    t.link(gi.outputs[0], mix.inputs[1])
+    t.link(em.outputs[0], mix.inputs[2])
+    t.link(mix.outputs[0], go.inputs[0])
+    return ng
 
 
-def build(tl: Timeline, col: bpy.types.Collection, with_haze: bool = True) -> dict:
+def apply_aerial(tl: Timeline, materials) -> int:
+    """Insert the aerial-perspective group before the surface output of each material."""
+    ng = aerial_group(tl)
+    n = 0
+    for mat in materials:
+        if not mat.use_nodes:
+            continue
+        nt = mat.node_tree
+        outs = [nd for nd in nt.nodes if nd.type == "OUTPUT_MATERIAL"]
+        if not outs or not outs[0].inputs["Surface"].links:
+            continue
+        if any(nd.type == "GROUP" and nd.node_tree == ng for nd in nt.nodes):
+            continue
+        link = outs[0].inputs["Surface"].links[0]
+        src = link.from_socket
+        nt.links.remove(link)
+        grp = nt.nodes.new("ShaderNodeGroup")
+        grp.node_tree = ng
+        nt.links.new(src, grp.inputs[0])
+        nt.links.new(grp.outputs[0], outs[0].inputs["Surface"])
+        n += 1
+    return n
+
+
+def build(tl: Timeline, col: bpy.types.Collection) -> dict:
     world_shader(tl)
     sun = sun_lamp(tl, col)
-    out = {"sun": sun}
-    if with_haze:
-        out["haze"] = haze(col)
-    return out
+    return {"sun": sun}

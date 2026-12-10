@@ -179,7 +179,7 @@ def build(
     patch = fbm(x * 0.012 + 3, y * 0.012 - 7)
     p_shrub = (0.04 + 0.5 * smooth(0.0, 0.3, lap)) * smooth(-0.15, 0.25, patch)
     p_rock = (
-        0.05
+        0.3
         * smooth(0.0, -0.25, lap)
         * smooth(0.05, 0.35, fbm(x * 0.02 - 9, y * 0.02 + 4))
     )

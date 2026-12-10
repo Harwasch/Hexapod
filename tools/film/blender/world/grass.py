@@ -375,7 +375,7 @@ def material() -> bpy.types.Material:
     # Light through dry blades turns warmer and deeper: the backlit glow of a golden field.
     trans_col = t.mix(1.0, col, (1.0, 0.78, 0.45, 1.0), blend="MULTIPLY")
     trans = t.n("ShaderNodeBsdfTranslucent", {"Color": trans_col})
-    amount = t.math("ADD", 0.38, t.math("MULTIPLY", is_head, 0.2))
+    amount = t.math("ADD", 0.5, t.math("MULTIPLY", is_head, 0.2))
     mix = t.n("ShaderNodeMixShader", {"Fac": amount})
     t.link(bsdf.outputs[0], mix.inputs[1])
     t.link(trans.outputs[0], mix.inputs[2])
@@ -483,7 +483,8 @@ def scatter_group(n_tufts: int, cone_cos: float) -> bpy.types.NodeTree:
     margin = t.math("ADD", t.math("MULTIPLY", ratio, 0.18), 1e-4)
     grow = t.math("DIVIDE", t.math("SUBTRACT", ratio, r), margin, clamp=False)
     grow = t.math("MINIMUM", t.math("MAXIMUM", grow, 0.0), 1.0)
-    # Clear the lens: nothing within 1.1 m of the camera, measured flat.
+    # Clear the lens: nothing within 0.75 m of the camera, measured flat (the tall crop sees the
+    # ground from about 1 m out, so a wider clearing showed as a bald patch).
     sep_v = t.n("ShaderNodeSeparateXYZ", {"Vector": vec})
     dxy = t.vmath(
         "LENGTH",
@@ -492,7 +493,7 @@ def scatter_group(n_tufts: int, cone_cos: float) -> bpy.types.NodeTree:
         ).outputs[0],
         out=1,
     )
-    clear = t.math("GREATER_THAN", dxy, 1.1)
+    clear = t.math("GREATER_THAN", dxy, 0.75)
     keep = t.math("MULTIPLY", t.math("GREATER_THAN", grow, 0.0), clear)
     drop = t.math("LESS_THAN", keep, 0.5)
     # Store what the instancing step needs, then drop the tufts this frame does not use.
@@ -583,8 +584,8 @@ def scatter_group(n_tufts: int, cone_cos: float) -> bpy.types.NodeTree:
             ),
         ),
     )
-    # Shorter just beyond the cleared zone, so the lens looks over the grass, not into it.
-    lens = t.map_range(dxy, 1.1, 2.4, 0.5, 1.0)
+    # Shorter just beyond the clearing, so the lens looks over the grass, not into it.
+    lens = t.map_range(dxy, 0.75, 1.8, 0.62, 1.0)
     # Thinner and shorter under each broom clump (it shades the grass out), so the targets read.
     clr = t.n(
         "GeometryNodeObjectInfo",

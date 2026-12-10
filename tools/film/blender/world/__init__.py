@@ -31,7 +31,7 @@ def build_world(
         f"[world] {len(samples)} camera samples, standin world={world.standin} timeline={tl.standin}"
     )
     parts: dict = {}
-    parts.update(sky.build(tl, collection("sky", root), with_haze=haze))
+    parts.update(sky.build(tl, collection("sky", root)))
     parts["terrain"] = terrain.build(
         world, samples, assets, collection("terrain", root)
     )
@@ -49,5 +49,9 @@ def build_world(
         plant = parts["broom"].get(p["plant"])
         if plant is not None and p["lift"] > 0:
             set_pulled(plant, p["lift"])
+    if haze:
+        print(
+            f"[world] aerial perspective in {sky.apply_aerial(tl, bpy.data.materials)} materials"
+        )
     bpy.context.view_layer.update()
     return parts
