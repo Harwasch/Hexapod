@@ -11,6 +11,7 @@ import {
   BufferGeometry,
   Color,
   DoubleSide,
+  Euler,
   Float32BufferAttribute,
   Group,
   IcosahedronGeometry,
@@ -31,7 +32,7 @@ import { clamp, fbm, noise, random, smooth } from "./noise";
 import { SWATH, wetness } from "./terrain";
 
 interface Shape {
-  /** Canopy half-width and height, crown base height, trunk radius and height. */
+  /** Crown half-width, crown height, height of the crown's lowest edge, trunk radius, fork height. */
   radius: number;
   height: number;
   base: number;
@@ -39,183 +40,266 @@ interface Shape {
   fork: number;
   /** Canopy centre offset along x (lopsided crowns). */
   shift: number;
+  /** How far the outer crown hangs below its middle (valley oaks droop), in crown heights. */
+  skirt: number;
+  /** Heavy limbs from the fork. */
+  limbs: number;
   leaf: string;
   bark: string;
 }
 
 const SHAPES: Shape[] = [
-  // Valley oak.
+  // Valley oak: broad, heavy, drooping outer crown.
   {
-    radius: 7.5,
-    height: 6.6,
-    base: 2.0,
-    trunk: 0.6,
-    fork: 2.0,
+    radius: 7.6,
+    height: 7.2,
+    base: 2.1,
+    trunk: 0.68,
+    fork: 1.9,
     shift: 0,
-    leaf: "#4e6230",
-    bark: "#5d554c",
+    skirt: 0.11,
+    limbs: 4,
+    leaf: "#56653f",
+    bark: "#5a544d",
   },
-  // Blue oak.
+  // Blue oak: smaller, rounder, blue-grey leaves.
   {
-    radius: 4.6,
-    height: 5.0,
-    base: 1.5,
-    trunk: 0.4,
+    radius: 4.7,
+    height: 5.8,
+    base: 1.8,
+    trunk: 0.44,
     fork: 1.5,
     shift: 0,
-    leaf: "#627055",
-    bark: "#5f5953",
+    skirt: 0.04,
+    limbs: 3,
+    leaf: "#66745f",
+    bark: "#66625c",
   },
   // A wide, lopsided valley oak.
   {
-    radius: 8.6,
-    height: 5.6,
-    base: 1.9,
-    trunk: 0.65,
-    fork: 1.8,
-    shift: 1.4,
-    leaf: "#536532",
-    bark: "#5b5249",
+    radius: 8.8,
+    height: 6.4,
+    base: 2.0,
+    trunk: 0.72,
+    fork: 1.7,
+    shift: 1.5,
+    skirt: 0.14,
+    limbs: 5,
+    leaf: "#5a6842",
+    bark: "#57514a",
   },
 ];
 
 interface Detail {
-  blobs: number;
-  fringe: number;
+  /** Leaf clumps on the crown's shell, and inside it (so it is never see-through). */
+  shell: number;
+  fill: number;
+  /** Icosahedron subdivision per clump. */
   detail: number;
-  fringeDetail: number;
   radial: number;
+  /** Bends per limb. */
+  bends: number;
   twigs: number;
 }
 
 const DETAIL: Record<Tier | "far", Detail> = {
-  high: { blobs: 14, fringe: 20, detail: 2, fringeDetail: 1, radial: 8, twigs: 2 },
-  mid: { blobs: 14, fringe: 18, detail: 1, fringeDetail: 0, radial: 6, twigs: 2 },
-  low: { blobs: 10, fringe: 8, detail: 1, fringeDetail: 0, radial: 5, twigs: 1 },
-  // Hundreds of metres out a tree is a few pixels: a handful of low blobs and a trunk.
-  far: { blobs: 7, fringe: 5, detail: 0, fringeDetail: 0, radial: 4, twigs: 0 },
+  high: { shell: 58, fill: 10, detail: 1, radial: 9, bends: 3, twigs: 2 },
+  mid: { shell: 44, fill: 7, detail: 1, radial: 7, bends: 2, twigs: 1 },
+  low: { shell: 30, fill: 5, detail: 0, radial: 6, bends: 2, twigs: 1 },
+  // Hundreds of metres out a tree is a few pixels: a dozen low clumps and a trunk.
+  far: { shell: 14, fill: 3, detail: 0, radial: 4, bends: 1, twigs: 0 },
 };
 
 /** Oaks farther than this from the swath's centre use the far geometry. */
 const FAR = 230;
 
+/**
+ * The crown's outline: a dome over a flatter underside, with the outer edge hanging lower on
+ * valley oaks. `u` runs from -1 (underneath) to 1 (top), `a` around; returns a point on it.
+ */
+function crownPoint(shape: Shape, a: number, u: number, k: number, out: Vector3): Vector3 {
+  const { radius: R, height: H, base, shift, skirt } = shape;
+  const s = Math.sqrt(Math.max(0, 1 - u * u));
+  const up = u >= 0 ? u * H * 0.62 : u * H * 0.3;
+  // Droop: the rim (u near 0) hangs lower than the middle.
+  const droop = -skirt * H * Math.exp(-u * u * 6);
+  const mid = base + H * 0.38;
+  return out.set(
+    shift + Math.cos(a) * s * R * k,
+    mid + (up + droop) * k + (1 - k) * H * 0.05,
+    Math.sin(a) * s * R * k,
+  );
+}
+
 function oakGeometry(shape: Shape, seed: number, level: Detail): BufferGeometry {
   const next = random(seed);
-  const { blobs, fringe, detail, fringeDetail, radial, twigs } = level;
+  const { shell, fill, detail, radial, bends, twigs } = level;
   const builder = new GeometryBuilder();
   const { radius: R, height: H, base, shift } = shape;
-  const center = new Vector3(shift, base + H * 0.5, 0);
-  const half = new Vector3(R, H * 0.5, R);
+  const center = new Vector3(shift, base + H * 0.42, 0);
+  const half = new Vector3(R, H * 0.55, R);
   const leaf = new Color(shape.leaf);
+  const leafTop = new Color(shape.leaf).lerp(new Color("#b9bf95"), 0.32);
+  const leafDeep = new Color(shape.leaf).lerp(new Color("#1d2a22"), 0.45);
   const bark = new Color(shape.bark);
   const tmp = new Vector3();
+  const rel = new Vector3();
   const crownNormal = new Vector3();
+  const sun = SUN_DIR.clone();
 
-  // Wood: trunk to the fork, limbs out toward the crown, twigs toward its shell.
-  const forkPoint = new Vector3(shift * 0.25 + (next() - 0.5) * 0.4, shape.fork, 0);
+  // Wood: a short thick trunk with a flared foot, splitting into a few heavy crooked limbs that
+  // climb and spread toward the crown's rim, with twigs toward its shell.
   const shadeBark: (p: Vector3, n: Vector3, c: Color) => void = (p, _n, c) => {
-    c.copy(bark).multiplyScalar(0.55 + 0.45 * smooth(-0.2, 2.5, p.y));
+    c.copy(bark).multiplyScalar(0.5 + 0.5 * smooth(-0.2, 2.5, p.y));
   };
+  const forkPoint = new Vector3(
+    shift * 0.3 + (next() - 0.5) * 0.5,
+    shape.fork,
+    (next() - 0.5) * 0.4,
+  );
   {
-    const [g, m] = limb(new Vector3(0, -0.6, 0), forkPoint, shape.trunk, shape.trunk * 0.8, radial);
-    builder.add(g, m, shadeBark);
-  }
-  const limbs = 4 + Math.floor(next() * 2);
-  for (let i = 0; i < limbs; i++) {
-    const a = (i / limbs) * Math.PI * 2 + next() * 0.8;
-    const reach = R * (0.45 + next() * 0.25);
-    const end = new Vector3(
-      center.x + Math.cos(a) * reach,
-      base + H * (0.25 + next() * 0.3),
-      Math.sin(a) * reach,
+    const lean = new Vector3(forkPoint.x * 0.4, 0, forkPoint.z * 0.4);
+    const knee = new Vector3(lean.x, shape.fork * 0.45, lean.z);
+    const [g0, m0] = limb(new Vector3(0, -0.7, 0), knee, shape.trunk * 1.18, shape.trunk, radial);
+    builder.add(g0, m0, shadeBark);
+    const [g1, m1] = limb(knee, forkPoint, shape.trunk, shape.trunk * 0.86, radial);
+    builder.add(g1, m1, shadeBark);
+    // Root flare.
+    const [g2, m2] = limb(
+      new Vector3(0, -0.4, 0),
+      new Vector3(0, 0.55, 0),
+      shape.trunk * 1.55,
+      shape.trunk * 1.02,
+      radial,
     );
-    const [g, m] = limb(forkPoint, end, shape.trunk * 0.55, shape.trunk * 0.22, radial - 2);
-    builder.add(g, m, shadeBark);
+    builder.add(g2, m2, shadeBark);
+  }
+  const limbs = shape.limbs;
+  const start = next() * Math.PI * 2;
+  const end = new Vector3();
+  const from = new Vector3();
+  const to = new Vector3();
+  for (let i = 0; i < limbs; i++) {
+    const a = start + (i / limbs) * Math.PI * 2 + (next() - 0.5) * 0.7;
+    // Low, near-horizontal limbs reach far; high ones climb.
+    const climb = next();
+    const reach = R * (0.5 + (1 - climb) * 0.3);
+    crownPoint(shape, a, -0.15 + climb * 0.55, 0.8, end);
+    end.x = shift + Math.cos(a) * reach;
+    end.z = Math.sin(a) * reach;
+    from.copy(forkPoint);
+    let r0 = shape.trunk * (0.62 - climb * 0.1);
+    for (let b = 1; b <= bends; b++) {
+      const f = b / bends;
+      to.lerpVectors(forkPoint, end, f);
+      // Crooked: each joint pushed off the straight line, more in the middle.
+      if (b < bends) {
+        to.x += (next() - 0.5) * R * 0.18;
+        to.z += (next() - 0.5) * R * 0.18;
+        to.y += (next() - 0.3) * H * 0.12;
+      }
+      const r1 = shape.trunk * (0.62 - climb * 0.1) * (1 - 0.62 * f) + 0.04;
+      const [g, m] = limb(from, to, r0, r1, Math.max(radial - 2, 4));
+      builder.add(g, m, shadeBark);
+      from.copy(to);
+      r0 = r1;
+    }
     for (let k = 0; k < twigs; k++) {
-      const b = a + (next() - 0.5) * 1.4;
-      const tip = new Vector3(
-        center.x + Math.cos(b) * R * (0.75 + next() * 0.2),
-        base + H * (0.35 + next() * 0.45),
-        Math.sin(b) * R * (0.75 + next() * 0.2),
-      );
-      const [tg, tm] = limb(end, tip, shape.trunk * 0.2, 0.03, 4);
+      const b = a + (next() - 0.5) * 1.2;
+      const tip = crownPoint(shape, b, -0.1 + next() * 0.6, 0.78, new Vector3());
+      const [tg, tm] = limb(end, tip, r0 * 0.5, 0.03, 4);
       builder.add(tg, tm, shadeBark);
     }
   }
 
-  // Canopy.
+  // Canopy: many dense leaf clumps over the crown's shell, a few inside. Each clump keeps a bit
+  // of its own roundness (lit top, dark belly), bent toward the whole crown's shading.
   const lump = seed * 7.13;
   const shadeLeaf =
     (blobCenter: Vector3, r: number, tint: number) => (p: Vector3, n: Vector3, c: Color) => {
-      // Lumps on the lumps: push each vertex out along its blob normal by noise.
       tmp.copy(p).sub(blobCenter).normalize();
       const bump =
-        noise(tmp.x * 1.7 + tmp.z * 0.9 + lump, tmp.y * 1.9 + tmp.z * 1.3) * 0.22 +
-        noise(tmp.x * 4.1 + lump, tmp.y * 3.7 - tmp.z * 4.3) * 0.08;
+        noise(tmp.x * 2.1 + tmp.z * 1.3 + lump, tmp.y * 2.3 + tmp.z * 1.7) * 0.26 +
+        noise(tmp.x * 5.3 + lump, tmp.y * 4.9 - tmp.z * 5.1) * 0.1;
       p.addScaledVector(tmp, bump * r);
-      // Bend the normal toward the crown's ellipsoid normal.
       crownNormal.copy(p).sub(center).divide(half).divide(half).normalize();
-      n.copy(tmp).multiplyScalar(0.2).addScaledVector(crownNormal, 0.8).normalize();
-      // Occlusion: dark underneath and deep inside the crown.
-      const rel = tmp.copy(p).sub(center).divide(half);
+      n.copy(tmp).multiplyScalar(0.27).addScaledVector(crownNormal, 0.73).normalize();
+      rel.copy(p).sub(center).divide(half);
       const depth = rel.length();
-      const under = 0.32 + 0.68 * smooth(-0.95, 0.75, rel.y);
-      const inner = 0.5 + 0.5 * smooth(0.35, 1.0, depth);
-      c.copy(leaf).multiplyScalar(under * inner * tint);
+      // Undersides and the crown's heart are dark; the sunlit top pales toward grey-green.
+      const under = 0.3 + 0.7 * smooth(-0.9, 0.55, rel.y);
+      const inner = 0.45 + 0.55 * smooth(0.3, 0.95, depth);
+      const belly = 0.5 + 0.5 * smooth(-0.75, 0.55, tmp.y);
+      const lit = smooth(0.1, 0.85, crownNormal.dot(sun) * 0.6 + crownNormal.y * 0.5);
+      c.copy(leafDeep).lerp(leaf, under * inner);
+      c.lerp(leafTop, lit * 0.6 * smooth(0.6, 0.95, depth));
+      c.multiplyScalar(belly * tint);
     };
-  const addBlob = (at: Vector3, r: number, squash: number, d: number) => {
+  const addClump = (at: Vector3, r: number, d: number) => {
     const g = new IcosahedronGeometry(1, d);
-    const m = new Matrix4().compose(at, new Quaternion(), new Vector3(r, r * squash, r));
-    builder.add(g, m, shadeLeaf(at, r, 0.88 + next() * 0.24), 1);
+    const q = new Quaternion().setFromEuler(new Euler(next() * 3, next() * 3, next() * 3));
+    const m = new Matrix4().compose(at, q, new Vector3(r, r * 0.82, r));
+    builder.add(g, m, shadeLeaf(at.clone(), r, 0.9 + next() * 0.2), 1);
   };
-  // Main masses fill the crown's ellipsoid (upper part favoured), fringe clumps break its
-  // outline.
-  for (let i = 0; i < blobs; i++) {
-    let x: number;
-    let y: number;
-    let z: number;
-    do {
-      x = next() * 2 - 1;
-      y = next() * 2 - 1;
-      z = next() * 2 - 1;
-    } while (x * x + y * y + z * z > 1);
-    y = y * 0.95;
-    const at = new Vector3(center.x + x * R * 0.62, center.y + y * half.y * 0.55, z * R * 0.62);
-    addBlob(at, R * (0.3 + next() * 0.14), 0.9, detail);
+  // Shell clumps on a jittered spiral (even cover, no bald patches), the top favoured.
+  const golden = Math.PI * (3 - Math.sqrt(5));
+  const at = new Vector3();
+  for (let i = 0; i < shell; i++) {
+    const f = (i + 0.5) / shell;
+    const u = clamp(1 - f * 1.55 + (next() - 0.5) * 0.08, -0.85, 1);
+    const a = i * golden + (next() - 0.5) * 0.5;
+    crownPoint(shape, a, u, 0.84 + next() * 0.12, at);
+    const size = R * (0.17 + next() * 0.09) * (u < -0.2 ? 0.85 : 1);
+    addClump(at, size, detail);
   }
-  for (let i = 0; i < fringe; i++) {
-    const a = next() * Math.PI * 2;
-    const u = -0.55 + next() * 1.4;
-    const s = Math.sqrt(1 - clamp(u * u, 0, 1));
-    const k = 0.82 + next() * 0.16;
-    const at = new Vector3(
-      center.x + Math.cos(a) * s * R * k,
-      center.y + u * half.y * k,
-      Math.sin(a) * s * R * k,
-    );
-    addBlob(at, R * (0.13 + next() * 0.1), 0.8, fringeDetail);
+  for (let i = 0; i < fill; i++) {
+    crownPoint(shape, next() * Math.PI * 2, -0.2 + next() * 0.9, 0.45 + next() * 0.2, at);
+    addClump(at, R * (0.26 + next() * 0.08), Math.max(detail - 1, 0));
   }
   return builder.build();
 }
+
+const LEAF_BUMP = /* glsl */ `
+vec3 labLeafBump(vec3 surfPos, vec3 surfNorm, float h, float faceDir) {
+  vec3 sx = dFdx(surfPos);
+  vec3 sy = dFdy(surfPos);
+  vec3 r1 = cross(sy, surfNorm);
+  vec3 r2 = cross(surfNorm, sx);
+  float det = dot(sx, r1) * faceDir;
+  vec3 grad = sign(det) * (dFdx(h) * r1 + dFdy(h) * r2);
+  return normalize(abs(det) * surfNorm - grad);
+}
+`;
 
 function oakMaterial(): MeshStandardMaterial {
   const material = new MeshStandardMaterial({
     name: "lab-oak",
     vertexColors: true,
-    roughness: 0.86,
+    roughness: 0.9,
     metalness: 0,
   });
   material.onBeforeCompile = (shader: WebGLProgramParametersWithUniforms) => {
-    swayShader(shader, "max(transformed.y - 2.5, 0.0) * 0.014 * aLeaf");
-    shader.fragmentShader = leafyEdges(shader.fragmentShader, 1.6, 1.05)
-      .replace("#include <common>", `#include <common>\n${LAB_GLSL}`)
+    swayShader(shader, "max(transformed.y - 2.5, 0.0) * 0.012 * aLeaf");
+    shader.fragmentShader = leafyEdges(shader.fragmentShader, 3.4, 0.9)
+      .replace("#include <common>", `#include <common>\n${LAB_GLSL}\n${LEAF_BUMP}`)
+      .replace(
+        "#include <normal_fragment_maps>",
+        `#include <normal_fragment_maps>
+        if (vLabLeaf > 0.5) {
+          // Leaf clusters a hand or two across: each catches the light on its own, so a clump
+          // reads as foliage, not as a smooth ball.
+          float near = 1.0 - smoothstep(40.0, 140.0, length(vViewPosition));
+          float h = labNoise(vLabWorld * 2.6) * 0.5 + labNoise(vLabWorld * 6.3) * 0.32 + labNoise(vLabWorld * 15.0) * 0.18;
+          normal = labLeafBump(-vViewPosition, normal, h * 0.55 * near, faceDirection);
+        }`,
+      )
       .replace(
         "#include <color_fragment>",
         `#include <color_fragment>
         {
-          // Leaf clusters: light and dark speckle in world space, on the canopy only.
-          float n = labNoise(vLabWorld * 2.3) * 0.5 + labNoise(vLabWorld * 6.1) * 0.5;
-          diffuseColor.rgb *= mix(1.0, 0.4 + 1.0 * n * n + 0.2 * n, vLabLeaf);
+          // Leaves: fine light and dark speckle in world space, on the canopy only.
+          float n = labNoise(vLabWorld * 1.6) * 0.3 + labNoise(vLabWorld * 4.7) * 0.4 + labNoise(vLabWorld * 12.0) * 0.3;
+          diffuseColor.rgb *= mix(1.0, 0.58 + 0.8 * n * n + 0.1 * n, vLabLeaf);
         }`,
       )
       .replace(
@@ -224,7 +308,7 @@ function oakMaterial(): MeshStandardMaterial {
         {
           vec3 labView = normalize(vLabWorld - cameraPosition);
           float labBack = pow(max(dot(labView, LAB_SUN_DIR), 0.0), 6.0);
-          totalEmissiveRadiance += diffuseColor.rgb * LAB_SUN_COLOR * labBack * 0.45 * vLabLeaf;
+          totalEmissiveRadiance += diffuseColor.rgb * LAB_SUN_COLOR * labBack * 0.35 * vLabLeaf;
         }`,
       );
   };
@@ -366,11 +450,16 @@ export async function buildOaks(
   const index: number[] = [];
   const away = new Vector3(-SUN_DIR.x, 0, -SUN_DIR.z).normalize();
   for (const s of sites) {
-    if (isFar(s)) continue;
+    // Far trees have no shadow map (and are past its reach): the stretched disc is their shadow,
+    // so from the air every crown sits on its own dark pool.
+    const far = isFar(s);
+    const flat = tier === "low" || far;
     const base = positions.length / 3;
-    const reach = s.radius * 1.2;
-    const cast = tier === "low" ? 0.55 : 0.12;
-    const stretch = tier === "low" ? 1.6 : 1.1;
+    const reach = s.radius * (far ? 1.1 : 1.2);
+    // A morning sun 24 degrees up throws a crown's shadow about twice its width.
+    const cast = flat ? 1.0 : 0.12;
+    const stretch = flat ? 2.0 : 1.1;
+    const strength = far ? 1.2 : 1;
     for (let i = 0; i < discPos.count; i++) {
       let lx = discPos.getX(i) * reach;
       let lz = discPos.getZ(i) * reach;
@@ -381,7 +470,7 @@ export async function buildOaks(
       const x = s.x + lx;
       const z = s.z + lz;
       positions.push(x, ground.height(x, z) + 0.06, z);
-      colors.push(0, 0, 0, discCol.getW(i));
+      colors.push(0, 0, 0, Math.min(discCol.getW(i) * strength, 0.9));
     }
     for (const k of discIndex) index.push(base + k);
     await slicer.step();

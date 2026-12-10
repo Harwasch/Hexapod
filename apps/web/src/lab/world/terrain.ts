@@ -13,6 +13,15 @@ export function inSwath(x: number, z: number, margin = 18): number {
 }
 
 /**
+ * 1 over the work, fading out over a wide, noise-warped oval: for anything that must not draw
+ * the swath's rectangle on the hillside (seen from the air every straight edge shows).
+ */
+export function aroundWork(x: number, z: number): number {
+  const warp = fbm(x * 0.011 + 7, z * 0.011 - 3) * 0.32;
+  return 1 - smooth(0.75, 1.55, Math.hypot(x / 92, (z - 2) / 84) + warp);
+}
+
+/**
  * A south-facing California slope: valley floor in front (+z), the hill rising to a ridge at
  * about z = -95, and farther ridges fading into haze behind and to both sides.
  */
@@ -35,9 +44,9 @@ export function heightAt(x: number, z: number): number {
 export function wetness(x: number, z: number): number {
   const gully = -Math.sin(x * 0.026 + 0.6 + fbm(z * 0.004, 3.1) * 2.4) * smooth(95, 20, z);
   const creek = 1 - smooth(4, 26, Math.abs(z - 92 - Math.sin(x * 0.02) * 10));
-  // Faded out over 30 m: a gully runs along the swath's west edge, and a 6 m fade drew the
-  // swath's outline in olive.
-  return Math.max(0, gully * 0.9, creek) * (1 - inSwath(x, z, 30));
+  // Faded out around the work over a wide oval: a gully runs along the swath's west edge, and
+  // a fade that followed the rectangle drew the swath's outline in olive.
+  return Math.max(0, gully * 0.9, creek) * (1 - aroundWork(x, z));
 }
 
 const v = new Vector3();
