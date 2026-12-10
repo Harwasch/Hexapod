@@ -41,6 +41,16 @@ import { clamp, random, smooth } from "./noise";
 import { labPixel, matteFoliage, trackPixel } from "./kit";
 import { wind, WIND_GLSL } from "./wind";
 import { LAB_GLSL } from "./atmosphere";
+import { buildGrassCards } from "./grassCards";
+import {
+  AREA,
+  densityUniform,
+  eyeUniform,
+  GRID_GLSL,
+  HEIGHT_RES,
+  LIGHT_GLSL,
+  TINT_RES,
+} from "./grassShared";
 
 /**
  * Per tier: full-density radius d0 (m), tufts per m² inside it, blades per tuft, segments per
@@ -58,14 +68,11 @@ interface Counts {
 }
 const COUNTS: Record<Tier, Counts> = {
   high: { d0: 9, rho: 22, blades: 10, segments: 3, blade: 1.1, fade: [28, 66], widen: 3.2 },
-  mid: { d0: 7.5, rho: 12, blades: 8, segments: 3, blade: 1.3, fade: [24, 58], widen: 3.2 },
+  // Phones: more, finer blades on two segments (same triangles as 8 blades on three), so close
+  // grass reads as blades, not ribbons.
+  mid: { d0: 7.5, rho: 16, blades: 10, segments: 2, blade: 0.95, fade: [24, 58], widen: 2.8 },
   low: { d0: 6, rho: 9, blades: 7, segments: 2, blade: 1.6, fade: [20, 48], widen: 3.2 },
 };
-
-/** The baked area: heights and colour for the grass, around the work. */
-const AREA = { x0: -340, z0: -300, size: 680 } as const;
-const HEIGHT_RES = 1024;
-const TINT_RES = 256;
 
 /** Fraction of the full density drawn at camera distance d (the shader's k(d)). */
 export function keepAt(tier: Tier, d: number): number {
@@ -207,11 +214,6 @@ function tuftGeometry(blades: number, segments: number, bladeWidth: number): Buf
   return geometry;
 }
 
-/** Shared by every level: the density the quality ladder allows (eased, see update). */
-const densityUniform = { value: 1 };
-/** Where the grids are centred (the camera, set in update). */
-const eyeUniform = { value: new Vector3(0, 40, 200) };
-
 const GRASS_VERTEX_PARS = /* glsl */ `
 ${WIND_GLSL}
 ${LAB_GLSL}
@@ -224,10 +226,6 @@ uniform vec4 uLabLevel;
 uniform vec3 uLabBlock;
 /** d0, fade start, fade end, widest widening. */
 uniform vec4 uLabShape;
-/** Baked area: x0, z0, texels per metre, texels per side. */
-uniform vec4 uLabArea;
-uniform sampler2D uLabHeight;
-uniform sampler2D uLabTint;
 attribute float aH;
 attribute vec3 aSide;
 varying float vLabH;
@@ -236,26 +234,8 @@ varying float vLabNear;
 varying vec3 vLabWorld;
 varying vec3 vLabTint;
 
-uvec3 labPcg(uvec3 v) {
-  v = v * 1664525u + 1013904223u;
-  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-  v ^= v >> 16u;
-  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-  return v;
-}
-float labHeightAt(vec2 xz) {
-  vec2 t = (xz - uLabArea.xy) * uLabArea.z - 0.5;
-  vec2 f = fract(t);
-  ivec2 i = ivec2(floor(t));
-  ivec2 last = ivec2(int(uLabArea.w) - 1);
-  ivec2 i0 = clamp(i, ivec2(0), last);
-  ivec2 i1 = clamp(i + 1, ivec2(0), last);
-  float a = texelFetch(uLabHeight, i0, 0).r;
-  float b = texelFetch(uLabHeight, ivec2(i1.x, i0.y), 0).r;
-  float c = texelFetch(uLabHeight, ivec2(i0.x, i1.y), 0).r;
-  float d = texelFetch(uLabHeight, i1, 0).r;
-  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-}
+${GRID_GLSL}
+${LIGHT_GLSL}
 `;
 
 /** Tuft placement, in beginnormal_vertex (the first chunk that needs the tuft's yaw). */
@@ -367,6 +347,8 @@ function grassMaterial(
         "#include <common>",
         `#include <common>
         ${LAB_GLSL}
+        ${WIND_GLSL}
+        ${LIGHT_GLSL}
         varying float vLabH;
         varying float vLabFar;
         varying float vLabNear;
@@ -383,7 +365,9 @@ function grassMaterial(
         diffuseColor.rgb *= mix(mix(0.85, 0.42, vLabNear), mix(1.08, 1.0, vLabFar), smoothstep(0.0, 0.8, vLabH));
         diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.1, 1.06, 0.9) + vec3(0.03, 0.025, 0.01), smoothstep(0.75, 1.0, vLabH) * 0.35 * (1.0 - vLabFar));
         // Far off, the colour the terrain has there (its vertex colour is the ground's times this).
-        diffuseColor.rgb *= mix(vec3(1.0), vec3(0.84, 0.74, 0.56), vLabFar);`,
+        diffuseColor.rgb *= mix(vec3(1.0), vec3(0.84, 0.74, 0.56), vLabFar);
+        // The gusts roll across the field as brighter bands (the same wind bends the blades).
+        diffuseColor.rgb *= 0.92 + 0.17 * labGust(vLabWorld.xz);`,
       )
       .replace(
         "#include <normal_fragment_begin>",
@@ -402,6 +386,8 @@ function grassMaterial(
           totalEmissiveRadiance += diffuseColor.rgb * LAB_SUN_COLOR * (labBack * 1.15 + 0.04) * vLabH * (1.0 - 0.6 * vLabFar);
           // Warm bounce from the sunlit field into the shaded side of the blades.
           totalEmissiveRadiance += diffuseColor.rgb * vec3(0.16, 0.11, 0.05) * (1.0 - vLabFar);
+          // Sheen along the stems, strongest on the upper blade.
+          totalEmissiveRadiance += LAB_SUN_COLOR * diffuseColor.rgb * labSheen(vLabWorld.xz, labView) * 0.35 * smoothstep(0.2, 0.9, vLabH);
         }`,
       );
   };
@@ -411,7 +397,7 @@ function grassMaterial(
 
 export interface Grass {
   object: Object3D;
-  /** One mesh per block of each nested grid. */
+  /** One mesh per block of each nested grid, then the far cards' one draw (if the tier has them). */
   meshes: Mesh[];
   /** Draws this fraction of the tier's tufts (eased in over about two seconds). */
   setDensity(fraction: number): void;
@@ -503,7 +489,10 @@ export async function buildGrass(
       }
     }
   });
+  const highest = (height.image.data as Float32Array).reduce((m, h) => Math.max(m, h), -Infinity);
+  const cards = buildGrassCards(tier, parent, height, tint, highest);
   const meshes = blocks.map((b) => b.mesh);
+  if (cards) meshes.push(cards.mesh);
   const place = (eye: Vector3) => {
     for (const { mesh, level, bx, bz } of blocks) {
       const m = level.n / level.sub;
@@ -536,7 +525,10 @@ export async function buildGrass(
       if (lastClock < 0) densityUniform.value = target;
     },
     update(eye, clock) {
-      if (eye.distanceToSquared(eyeUniform.value) > 0) place(eye);
+      if (eye.distanceToSquared(eyeUniform.value) > 0) {
+        place(eye);
+        cards?.update(eye);
+      }
       eyeUniform.value.copy(eye);
       if (densityUniform.value !== target) {
         place(eye);

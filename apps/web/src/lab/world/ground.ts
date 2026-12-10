@@ -13,6 +13,7 @@ import {
   MeshStandardMaterial,
   type WebGLProgramParametersWithUniforms,
 } from "three";
+import { carpetElevation, carpetUniform } from "./grassShared";
 import { clamp, fbm, smooth } from "./noise";
 import { aroundWork, groundColor, heightAt } from "./terrain";
 
@@ -317,6 +318,8 @@ export class Ground {
  */
 const RELIEF_GLSL = /* glsl */ `
 varying float vLabCover;
+uniform vec4 uLabCarpet;
+uniform vec2 uLabCarpetElev;
 float labCrease(vec2 q, vec2 k, float seed) {
   float w = labNoise(vec3(q * k, seed)) * 0.65 + labNoise(vec3(q * k * 2.6, seed + 3.1)) * 0.35;
   return abs(2.0 * w - 1.0);
@@ -362,6 +365,8 @@ function terrainMaterial(): MeshStandardMaterial {
     name: "lab-terrain",
   });
   material.onBeforeCompile = (shader: WebGLProgramParametersWithUniforms) => {
+    shader.uniforms.uLabCarpet = carpetUniform;
+    shader.uniforms.uLabCarpetElev = carpetElevation;
     shader.vertexShader = shader.vertexShader
       .replace(
         "#include <common>",
@@ -411,6 +416,26 @@ function terrainMaterial(): MeshStandardMaterial {
         // drawn (near the camera), so wherever the tufts thin out the ground has their tone.
         float labNear = 1.0 - smoothstep(30.0, 90.0, camDist);
         diffuseColor.rgb *= mix(vec3(1.0), vec3(1.1, 1.05, 0.94), vLabCover * labNear);
+        // Where the far grass cards stand (low views, grass.ts), what shows between them is the
+        // shade down inside the grass, not bare ground; from above it is the ground as before.
+        float labElev = (cameraPosition.y - p.y) / max(camDist, 1e-3);
+        float labCarpet = vLabCover * (1.0 - smoothstep(uLabCarpetElev.x, uLabCarpetElev.y, labElev))
+          * smoothstep(uLabCarpet.x, uLabCarpet.y, camDist)
+          * (1.0 - smoothstep(uLabCarpet.z, uLabCarpet.w, camDist)) * step(0.5, uLabCarpet.w);
+        diffuseColor.rgb *= mix(vec3(1.0), vec3(0.83, 0.79, 0.72), labCarpet);
+        // Up close, the thatch between the blades: fallen straw in three directions, a few
+        // centimetres long, faded out before it is smaller than a couple of pixels.
+        float labFw = length(fwidth(p.xz));
+        float labThatch = (1.0 - smoothstep(0.006, 0.022, labFw)) * vLabCover;
+        if (labThatch > 0.0) {
+          vec2 q = p.xz;
+          float s1 = labNoise(vec3(q.x * 9.0 + q.y * 3.0, q.y * 55.0 - q.x * 18.0, 1.3));
+          float s2 = labNoise(vec3(q.x * 50.0 + q.y * 20.0, q.y * 9.0 - q.x * 4.0, 7.1));
+          float s3 = labNoise(vec3((q.x - q.y) * 40.0, (q.x + q.y) * 7.0, 3.7));
+          float straw = smoothstep(0.55, 0.85, max(max(s1, s2), s3));
+          float gaps = smoothstep(0.35, 0.05, min(min(s1, s2), s3));
+          diffuseColor.rgb *= mix(1.0, 0.82 + 0.34 * straw - 0.2 * gaps, labThatch);
+        }
         // Relief colour: darker, greener gullies and paler spurs; trails along the contours.
         vec3 wn = normalize((vec4(vNormal, 0.0) * viewMatrix).xyz);
         float far = smoothstep(90.0, 320.0, camDist);
