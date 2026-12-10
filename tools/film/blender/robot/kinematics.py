@@ -84,7 +84,7 @@ def arm_ik(p: tuple[float, float, float], down: tuple[float, float, float],
 
     p and down are in the yaw pivot's parent frame, relative to the pivot (body axes).
     """
-    y = math.atan2(p[1], p[0]) if yaw is None else yaw
+    y = plane_yaw(p[0], p[1]) if yaw is None else yaw
     c, s = math.cos(y), math.sin(y)
     radial = p[0] * c + p[1] * s
     dr = down[0] * c + down[1] * s
@@ -99,6 +99,17 @@ def arm_ik(p: tuple[float, float, float], down: tuple[float, float, float],
     return ArmPose(y, elev, bend, pitch)
 
 
+def plane_yaw(x: float, y: float) -> float:
+    """Turret yaw whose arm plane (offset ARM_Y from the axis) passes through (x, y)."""
+    rho = math.hypot(x, y)
+    radial = math.sqrt(max(rho * rho - spec.ARM_Y**2, 1e-12))
+    return math.atan2(y, x) - math.atan2(spec.ARM_Y, radial)
+
+
+def plane_radial(x: float, y: float) -> float:
+    return math.sqrt(max(x * x + y * y - spec.ARM_Y**2, 0.0))
+
+
 def arm_fk(a: ArmPose) -> tuple[float, float, float]:
     """Grasp point (yaw pivot's parent frame, relative to the pivot) for a pose."""
     fore = a.elevation - a.bend
@@ -106,7 +117,8 @@ def arm_fk(a: ArmPose) -> tuple[float, float, float]:
     r = spec.L1 * math.cos(a.elevation) + spec.L2 * math.cos(fore) + spec.GRASP * math.cos(tool)
     z = (spec.SHOULDER_UP + spec.L1 * math.sin(a.elevation) + spec.L2 * math.sin(fore)
          + spec.GRASP * math.sin(tool))
-    return r * math.cos(a.yaw), r * math.sin(a.yaw), z
+    c, s = math.cos(a.yaw), math.sin(a.yaw)
+    return r * c - spec.ARM_Y * s, r * s + spec.ARM_Y * c, z
 
 
 class Spring:
