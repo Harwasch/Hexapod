@@ -226,7 +226,7 @@ function crownMasses(shape: Shape, next: () => number): Mass[] {
     const side = 1 + lop * Math.cos(a - bias);
     const out = rim ? 0.8 + next() * 0.35 : 0.4 + next() * 0.2;
     const d = R * shape.reach * out * side;
-    const r = R * shape.size * 1.12 * (0.7 + next() * 0.6) * (0.8 + 0.2 * side) * (rim ? 1 : 1.15);
+    const r = R * shape.size * 1.18 * (0.7 + next() * 0.6) * (0.8 + 0.2 * side) * (rim ? 1 : 1.15);
     // Rim masses sit lower than the middle; long low limbs hang lower still.
     const y =
       base + H * (0.5 - shape.droop * (d / R) - (rim ? 0.08 : 0)) + (next() - 0.5) * H * 0.2;
@@ -272,8 +272,9 @@ function oakGeometry(
   const center = new Vector3(0, base + H * 0.42, 0);
   const half = new Vector3(R, H * 0.55, R);
   const leaf = new Color(shape.leaf);
-  const leafTop = new Color(shape.leaf).lerp(new Color("#b9bf95"), 0.32);
-  const leafDeep = new Color(shape.leaf).lerp(new Color("#1d2a22"), 0.42);
+  // Shade toward a warm olive-black, not blue: a crown in shade against dry grass.
+  const leafTop = new Color(shape.leaf).lerp(new Color("#c4c592"), 0.38);
+  const leafDeep = new Color(shape.leaf).lerp(new Color("#27301f"), 0.4);
   const bark = new Color(shape.bark);
   const tmp = new Vector3();
   const rel = new Vector3();
@@ -525,7 +526,7 @@ function oakGeometry(
       massPoint(mass, a, s, u, k, at);
       if (masses.some((o) => o !== mass && massDepth(o, at) < 0.8)) continue;
       // A few left out over the top and sides: notches in the outline, holes into the shade.
-      if (u > -0.25 && next() < 0.14) continue;
+      if (u > -0.25 && next() < 0.18) continue;
       const size = spacing * (0.55 + next() * 0.2) * (u < -0.2 ? 0.85 : 1);
       addClump(mass, at.clone(), size, 0.85, detail, cards);
     }
@@ -537,7 +538,8 @@ function oakGeometry(
       mass.c.clone().setY(mass.c.y - mass.down * 0.1),
       flat * (n > 0 ? 0.6 : 1),
       (mass.up + mass.down) / (2 * flat),
-      Math.max(detail - 1, 0),
+      // Rounder than the shell's cores: the notches look straight down onto it.
+      n > 0 ? 1 : 0,
       n > 0 ? Math.ceil(cards / 2) : cards,
     );
   });
