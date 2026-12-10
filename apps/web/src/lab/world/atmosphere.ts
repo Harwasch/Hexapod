@@ -8,10 +8,10 @@
 import { BackSide, Color, ShaderChunk, ShaderMaterial, Vector3 } from "three";
 
 /** Low morning sun from the east-south-east, raking across the south-facing slope. */
-export const SUN_DIR = new Vector3(0.88, 0.4, 0.24).normalize();
+export const SUN_DIR = new Vector3(0.88, 0.35, 0.25).normalize();
 /** Direct sun colour (multiplied by the light's intensity). */
-export const SUN_COLOR = new Color(1.0, 0.78, 0.56);
-export const SUN_INTENSITY = 3.9;
+export const SUN_COLOR = new Color(1.0, 0.73, 0.47);
+export const SUN_INTENSITY = 4.5;
 /** Haze away from the sun, and the warm glow added toward it. */
 const HAZE = new Color(0.5, 0.55, 0.6);
 const SUN_HAZE = new Color(1.0, 0.56, 0.18);
@@ -23,6 +23,16 @@ const GLOW = new Color(1.15, 0.82, 0.46);
 const BRIGHT = new Color(0.86, 0.8, 0.66);
 /** Sunlit golden grass seen from above: the bounce in the environment map's lower half. */
 const GROUND = new Color(0.36, 0.25, 0.1);
+
+/** A warm band low all round the sky, strongest under the sun: the hour after sunrise. */
+const DAWN = new Color(0.96, 0.78, 0.6);
+/**
+ * Aerial perspective: light scattered in by the air itself, whatever the height, blue away
+ * from the sun. Extinction per metre is chromatic (blue goes first), so distance cools and
+ * flattens a ridge before it fades it.
+ */
+const AIR = new Color(0.38, 0.48, 0.66);
+const AIR_BETA = new Vector3(0.00018, 0.00026, 0.00042);
 
 /** Fog density at the base height (per metre) and how fast it thins with height (per metre). */
 export const FOG_DENSITY = 0.00038;
@@ -51,6 +61,10 @@ const vec3 LAB_ZENITH = ${vec3(ZENITH)};
 const vec3 LAB_HORIZON = ${vec3(HORIZON)};
 const vec3 LAB_GLOW = ${vec3(GLOW)};
 const vec3 LAB_BRIGHT = ${vec3(BRIGHT)};
+const vec3 LAB_DAWN = ${vec3(DAWN)};
+const vec3 LAB_AIR = ${vec3(AIR)};
+const vec3 LAB_AIR_BETA = ${vec3(AIR_BETA)};
+const float LAB_FOG_BASE = ${FOG_DENSITY.toFixed(6)};
 
 float labHash(vec3 p) {
   p = fract(p * 0.3183099 + 0.1);
@@ -75,6 +89,12 @@ vec3 labFogColor(vec3 dir) {
   return LAB_HAZE * (1.0 - 0.35 * pow(s, 3.0)) + LAB_SUN_HAZE * (pow(s, 3.0) * 0.3 + pow(s, 12.0) * 0.38 + pow(s, 64.0) * 0.6);
 }
 
+/** Air light along a view direction: sky blue, warming toward the sun. */
+vec3 labAirColor(vec3 dir) {
+  float s = max(dot(dir, LAB_SUN_DIR), 0.0);
+  return LAB_AIR + LAB_SUN_HAZE * (pow(s, 4.0) * 0.22 + pow(s, 16.0) * 0.3);
+}
+
 /** The sky in a direction, seen from height y0 (no sun disc): gradient, then the same fog. */
 vec3 labSkyColor(vec3 d, float y0, float density) {
   float s = max(dot(d, LAB_SUN_DIR), 0.0);
@@ -88,6 +108,10 @@ vec3 labSkyColor(vec3 d, float y0, float density) {
   sky = mix(sky, LAB_BRIGHT, pow(s, 28.0) * 0.5 * (0.35 + 0.65 * low));
   sky = mix(sky, LAB_GLOW, clamp(pow(s, 90.0) * (0.35 + 0.45 * low) + pow(s, 320.0) * 0.45, 0.0, 1.0));
   sky += LAB_SUN_HAZE * pow(s, 200.0) * 0.6;
+  // The low warm band, then the air's own blue haze down to the horizon (the same light the
+  // far ridges fade into).
+  sky = mix(sky, LAB_DAWN, exp(-h * 7.0) * (0.22 + 0.4 * pow(s, 2.0)));
+  sky = mix(sky, labAirColor(d), exp(-h * 16.0) * 0.55);
   // Height fog integrated to infinity along the view ray.
   float depth = density * exp(-LAB_FALLOFF * y0) / (LAB_FALLOFF * max(d.y, 1e-4));
   return mix(sky, labFogColor(d), 1.0 - exp(-depth));
@@ -105,7 +129,15 @@ float labFogAmount(vec3 cam, vec3 p, float density) {
 
 /** Fog, then the last stretch before the terrain's edge (1.3 km out) fades into the sky. */
 vec3 labApplyFog(vec3 color, vec3 cam, vec3 p, float density) {
-  vec3 dir = normalize(p - cam);
+  vec3 ray = p - cam;
+  float dist = length(ray);
+  vec3 dir = ray / max(dist, 1e-4);
+  // Aerial perspective first, scaled with the haze the story asks for. It starts past the
+  // first 250 m, so the subject keeps its colour and only the far ridges cool, and it thins
+  // with the camera's height (the haze lies low: an aerial looks down through less of it).
+  float air = max(dist - 250.0, 0.0) * exp(-max(cam.y, 0.0) * 0.004) * (density / LAB_FOG_BASE);
+  vec3 through = exp(-LAB_AIR_BETA * air);
+  color = color * through + labAirColor(dir) * (1.0 - through);
   color = mix(color, labFogColor(dir), labFogAmount(cam, p, density));
   float edge = smoothstep(900.0, 1260.0, max(abs(p.x), abs(p.z)));
   return mix(color, labSkyColor(dir, cam.y, density), edge);
@@ -141,6 +173,26 @@ const FOG_BEFORE_TONEMAPPING = `
 }
 #endif
 `;
+/**
+ * The grade, after the tone curve and in every material, so it costs no pass: a touch less
+ * saturation (ACES pushes yellows toward orange), a faint lifted black, cool shadows, and warm
+ * mid-tones that fade out before the near-whites (the robot's shell), which stay neutral.
+ */
+const GRADE = /* glsl */ `
+#if defined( TONE_MAPPING )
+{
+  vec3 c = clamp(gl_FragColor.rgb, 0.0, 1.0);
+  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  c = mix(vec3(l), c, 0.96);
+  c = c * 0.994 + 0.004;
+  float shade = 1.0 - smoothstep(0.0, 0.3, l);
+  float mids = smoothstep(0.12, 0.45, l) * (1.0 - smoothstep(0.62, 0.9, l));
+  c += vec3(-0.005, 0.0, 0.01) * shade;
+  c *= mix(vec3(1.0), vec3(1.035, 1.0, 0.94), mids);
+  gl_FragColor.rgb = c;
+}
+#endif
+`;
 
 const PATCHED = [
   "fog_pars_vertex",
@@ -173,6 +225,32 @@ function fadeShadowEdges(chunk: string): string {
     chunk.slice(at + ret.length)
   );
 }
+/**
+ * three's PCF takes 5 Vogel-disk taps turned per pixel by interleaved gradient noise: with so
+ * few taps a penumbra reads as a fixed screen-space stipple. More taps (high tier) halve its
+ * contrast for a few texture reads on shadow receivers only.
+ */
+function widenShadowTaps(chunk: string, taps: number): string {
+  const start = chunk.indexOf(
+    "shadow = (\n",
+    chunk.indexOf("interleavedGradientNoise( gl_FragCoord.xy )"),
+  );
+  const end = chunk.indexOf(") * 0.2;", start);
+  if (
+    taps === 5 ||
+    start < 0 ||
+    end < 0 ||
+    !chunk.slice(start, end).includes("vogelDiskSample( 4, 5, phi )")
+  ) {
+    return chunk;
+  }
+  const loop = `shadow = 0.0;
+				for ( int i = 0; i < ${taps}; i ++ ) {
+					shadow += texture( shadowMap, vec3( shadowCoord.xy + vogelDiskSample( i, ${taps}, phi ) * radius, shadowCoord.z ) );
+				}
+				shadow *= ${(1 / taps).toFixed(6)};`;
+  return chunk.slice(0, start) + loop + chunk.slice(end + ") * 0.2;".length);
+}
 type Patched = (typeof PATCHED)[number];
 
 let patches = 0;
@@ -180,9 +258,10 @@ let originals: Record<Patched, string> | null = null;
 
 /**
  * Replaces three's distance fog with the lab's height fog in every material compiled after
- * this. Counted, so two stages on one page share it; the returned function undoes it.
+ * this. Counted, so two stages on one page share it (the first one's shadow taps win); the
+ * returned function undoes it.
  */
-export function patchFogChunks(): () => void {
+export function patchFogChunks(shadowTaps = 5): () => void {
   const chunks = ShaderChunk as unknown as Record<Patched, string>;
   if (patches++ === 0) {
     originals = Object.fromEntries(PATCHED.map((k) => [k, chunks[k]])) as Record<Patched, string>;
@@ -190,8 +269,10 @@ export function patchFogChunks(): () => void {
     chunks.fog_vertex = FOG_VERTEX;
     chunks.fog_pars_fragment = FOG_PARS_FRAGMENT;
     chunks.fog_fragment = "";
-    chunks.tonemapping_fragment = FOG_BEFORE_TONEMAPPING + originals.tonemapping_fragment;
-    chunks.shadowmap_pars_fragment = fadeShadowEdges(originals.shadowmap_pars_fragment);
+    chunks.tonemapping_fragment = FOG_BEFORE_TONEMAPPING + originals.tonemapping_fragment + GRADE;
+    chunks.shadowmap_pars_fragment = fadeShadowEdges(
+      widenShadowTaps(originals.shadowmap_pars_fragment, shadowTaps),
+    );
   }
   let undone = false;
   return () => {

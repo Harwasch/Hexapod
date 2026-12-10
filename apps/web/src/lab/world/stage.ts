@@ -108,9 +108,9 @@ export function detectTier(): Tier {
 }
 
 const SETTINGS = {
-  high: { dpr: 2, msaa: true, shadowMap: 2048, shadowRadius: 3.2, finish: true },
-  mid: { dpr: 1.5, msaa: true, shadowMap: 1024, shadowRadius: 1.6, finish: false },
-  low: { dpr: 1.0, msaa: false, shadowMap: 0, shadowRadius: 0, finish: false },
+  high: { dpr: 2, msaa: true, shadowMap: 2048, shadowRadius: 3.2, shadowTaps: 9, finish: true },
+  mid: { dpr: 1.5, msaa: true, shadowMap: 1024, shadowRadius: 1.6, shadowTaps: 5, finish: false },
+  low: { dpr: 1.0, msaa: false, shadowMap: 0, shadowRadius: 0, shadowTaps: 5, finish: false },
 } as const;
 
 function createFinish(): {
@@ -166,7 +166,7 @@ export async function createStage(opts: StageOptions): Promise<LabStage> {
   const fixedTier = opts.tier ?? tierFromUrl();
   const tier: Tier = fixedTier ?? detectTier();
   const settings = SETTINGS[tier];
-  const unpatch = patchFogChunks();
+  const unpatch = patchFogChunks(settings.shadowTaps);
 
   const renderer = new WebGLRenderer({
     canvas,
