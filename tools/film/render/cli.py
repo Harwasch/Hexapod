@@ -41,7 +41,7 @@ UPLOADED = STATE / "uploaded.json"
 BLEND = CACHE / "blend/hillside.blend"
 TIMELINE = HERE.parent / "timeline/out/timeline.json"
 SPEND_SINCE = "2026-12-10"  # the film's first Modal run
-DEFAULT_GPU = "L4"  # chosen by measured price/performance; see README.md
+DEFAULT_GPU = "L40S"  # cheapest per hillside frame and fastest; see README.md
 
 
 def now() -> datetime:

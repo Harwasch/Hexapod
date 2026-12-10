@@ -16,14 +16,14 @@ uv run tools/film/render/cli.py download [--masters]       # -> ~/.cache/hex-fil
 uv run tools/film/render/cli.py spend                      # from `modal billing report`
 ```
 
-| File | What |
-|---|---|
-| `settings.py` | The render settings (Cycles, AgX, OIDN, motion blur, samples, crops): the only place they live |
-| `plan.py` | Pure, unit-tested: frame planner, resume, forecast, budget gate, billed spend |
-| `render_app.py` | Modal app `hex-film-render`: image (official 4.2.3 tarball, sha256-checked), volume, `render()` |
-| `blender_job.py` | Runs inside Blender: applies the settings, picks OptiX, writes 16-bit and 8-bit PNGs |
-| `smoke_scene.py` | Builds the cube (smoke) or the heavier proxy scene in an empty Blender |
-| `cli.py` | The commands above |
+| File             | What                                                                                            |
+| ---------------- | ----------------------------------------------------------------------------------------------- |
+| `settings.py`    | The render settings (Cycles, AgX, OIDN, motion blur, samples, crops): the only place they live  |
+| `plan.py`        | Pure, unit-tested: frame planner, resume, forecast, budget gate, billed spend                   |
+| `render_app.py`  | Modal app `hex-film-render`: image (official 4.2.3 tarball, sha256-checked), volume, `render()` |
+| `blender_job.py` | Runs inside Blender: applies the settings, picks OptiX, writes 16-bit and 8-bit PNGs            |
+| `smoke_scene.py` | Builds the cube (smoke) or the heavier proxy scene in an empty Blender                          |
+| `cli.py`         | The commands above                                                                              |
 
 ## Rules
 
@@ -39,6 +39,24 @@ uv run tools/film/render/cli.py spend                      # from `modal billing
 - **frames runs detached**, so a dropped laptop link does not cancel it. Never stop a running render without
   asking.
 - Holds render once; a hold with a `source` frame (the `map`) renders nothing.
+
+## GPU choice: L40S (measured 2026-12-10)
+
+Prices are Modal's published rates (`modal billing rates`, 2026-12-10): L4 $0.74/h, A10G $0.99/h, L40S $1.99/h,
+A100 40 GB $2.19/h, plus $0.0473/core/h and $0.008/GiB/h, so a container with 4 cores and 16 GiB costs L4 $1.057,
+A10G $1.307, L40S $2.307, A100 $2.507 per hour. Task seconds include loading Blender and the scene.
+
+| GPU        | hillside f187 render s (wide / tall) | task s (wide / tall) | $/frame (wide / tall) | proxy render s                          |
+| ---------- | ------------------------------------ | -------------------- | --------------------- | --------------------------------------- |
+| L4         | 66.3 / 55.9                          | 77.0 / 71.3          | 0.0226 / 0.0209       | 12.9                                    |
+| A10G       | 43.8 / 38.4                          | 53.9 / 47.1          | 0.0196 / 0.0171       | 12.8                                    |
+| **L40S**   | **21.7 / 19.8**                      | **27.8 / 25.4**      | **0.0178 / 0.0163**   | 6.7                                     |
+| A100 40 GB | not run                              |                      |                       | 404.5 (OptiX on a GPU without RT cores) |
+
+On the real scene (alpha-cut grass, deep transparent bounces) the L40S is both the cheapest per frame and
+2.8x faster than the L4; the proxy scene had favoured the L4, so re-bench when the scene changes a lot.
+The A100 has no RT cores and is 30x slower under OptiX: never use it here. (Modal also served an
+80 GB A100 for one of the `A100-40GB` tasks.)
 
 ## Volume `hex-film-render`
 
