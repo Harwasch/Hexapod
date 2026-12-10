@@ -422,7 +422,7 @@ function terrainMaterial(): MeshStandardMaterial {
         float labCarpet = vLabCover * (1.0 - smoothstep(uLabCarpetElev.x, uLabCarpetElev.y, labElev))
           * smoothstep(uLabCarpet.x, uLabCarpet.y, camDist)
           * (1.0 - smoothstep(uLabCarpet.z, uLabCarpet.w, camDist)) * step(0.5, uLabCarpet.w);
-        diffuseColor.rgb *= mix(vec3(1.0), vec3(0.76, 0.72, 0.66), labCarpet);
+        diffuseColor.rgb *= mix(vec3(1.0), vec3(0.83, 0.79, 0.72), labCarpet);
         // Up close, the thatch between the blades: fallen straw in three directions, a few
         // centimetres long, faded out before it is smaller than a couple of pixels.
         float labFw = length(fwidth(p.xz));
