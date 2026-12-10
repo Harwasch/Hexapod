@@ -13,6 +13,7 @@ import {
   MeshStandardMaterial,
   type WebGLProgramParametersWithUniforms,
 } from "three";
+import { carpetElevation, carpetUniform } from "./grassShared";
 import { clamp, fbm, smooth } from "./noise";
 import { aroundWork, groundColor, heightAt } from "./terrain";
 
@@ -317,6 +318,8 @@ export class Ground {
  */
 const RELIEF_GLSL = /* glsl */ `
 varying float vLabCover;
+uniform vec4 uLabCarpet;
+uniform vec2 uLabCarpetElev;
 float labCrease(vec2 q, vec2 k, float seed) {
   float w = labNoise(vec3(q * k, seed)) * 0.65 + labNoise(vec3(q * k * 2.6, seed + 3.1)) * 0.35;
   return abs(2.0 * w - 1.0);
@@ -362,6 +365,8 @@ function terrainMaterial(): MeshStandardMaterial {
     name: "lab-terrain",
   });
   material.onBeforeCompile = (shader: WebGLProgramParametersWithUniforms) => {
+    shader.uniforms.uLabCarpet = carpetUniform;
+    shader.uniforms.uLabCarpetElev = carpetElevation;
     shader.vertexShader = shader.vertexShader
       .replace(
         "#include <common>",
@@ -414,8 +419,9 @@ function terrainMaterial(): MeshStandardMaterial {
         // Where the far grass cards stand (low views, grass.ts), what shows between them is the
         // shade down inside the grass, not bare ground; from above it is the ground as before.
         float labElev = (cameraPosition.y - p.y) / max(camDist, 1e-3);
-        float labCarpet = vLabCover * (1.0 - smoothstep(0.2, 0.42, labElev))
-          * smoothstep(6.0, 15.0, camDist) * (1.0 - smoothstep(240.0, 330.0, camDist));
+        float labCarpet = vLabCover * (1.0 - smoothstep(uLabCarpetElev.x, uLabCarpetElev.y, labElev))
+          * smoothstep(uLabCarpet.x, uLabCarpet.y, camDist)
+          * (1.0 - smoothstep(uLabCarpet.z, uLabCarpet.w, camDist)) * step(0.5, uLabCarpet.w);
         diffuseColor.rgb *= mix(vec3(1.0), vec3(0.76, 0.72, 0.66), labCarpet);
         // Up close, the thatch between the blades: fallen straw in three directions, a few
         // centimetres long, faded out before it is smaller than a couple of pixels.

@@ -15,6 +15,13 @@ export const densityUniform = { value: 1 };
 /** Where the grids are centred (the camera, set every frame). */
 export const eyeUniform = { value: new Vector3(0, 40, 200) };
 
+/**
+ * Where the far cards stand, for the ground under them (ground.ts): near and far fades (m), and
+ * the view elevation (sine) over which they lie down. All zero where a tier has no cards.
+ */
+export const carpetUniform = { value: [0, 0, 0, 0] as number[] };
+export const carpetElevation = { value: [0.2, 0.42] as number[] };
+
 /** Vertex helpers: needs uLabArea (x0, z0, texels per metre, texels per side) and uLabHeight. */
 export const GRID_GLSL = /* glsl */ `
 uniform vec4 uLabArea;

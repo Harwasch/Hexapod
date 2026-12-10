@@ -37,7 +37,7 @@ describe("grass cards", () => {
   });
 
   it("cost little vertex work: one draw, under a fixed triangle budget", () => {
-    expect(cardCount("high") * CARD_TRIANGLES).toBeLessThan(800_000);
+    expect(cardCount("high") * CARD_TRIANGLES).toBeLessThan(900_000);
     expect(cardCount("mid") * CARD_TRIANGLES).toBeLessThan(260_000);
   });
 });

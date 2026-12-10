@@ -33,7 +33,16 @@ import type { Tier } from "./contracts";
 import { labPixel, matteFoliage, trackPixel } from "./kit";
 import { LAB_GLSL } from "./atmosphere";
 import { wind, WIND_GLSL } from "./wind";
-import { AREA, densityUniform, eyeUniform, GRID_GLSL, HEIGHT_RES, LIGHT_GLSL } from "./grassShared";
+import {
+  AREA,
+  carpetElevation,
+  carpetUniform,
+  densityUniform,
+  eyeUniform,
+  GRID_GLSL,
+  HEIGHT_RES,
+  LIGHT_GLSL,
+} from "./grassShared";
 
 /**
  * Per tier: full-density radius D0 (m), card spacing there (m), card width per unit spacing,
@@ -51,12 +60,12 @@ export interface CardCounts {
 }
 export const CARD_COUNTS: Record<Tier, CardCounts | null> = {
   high: {
-    d0: 16,
+    d0: 18,
     spacing: 0.5,
     width: 1.25,
     height: 0.48,
     near: [2.5, 7],
-    far: [240, 330],
+    far: [200, 340],
     elevation: [0.2, 0.42],
   },
   mid: {
@@ -65,7 +74,7 @@ export const CARD_COUNTS: Record<Tier, CardCounts | null> = {
     width: 1.25,
     height: 0.44,
     near: [3, 8],
-    far: [130, 180],
+    far: [120, 190],
     elevation: [0.2, 0.42],
   },
   low: null,
@@ -163,12 +172,15 @@ labGrow *= 1.0 - smoothstep(uLabElevation.x, uLabElevation.y, labElev);
 vec2 labUv = (labXZ - uLabArea.xy) * uLabArea.z / uLabArea.w;
 labGrow *= step(0.0, labUv.x) * step(labUv.x, 1.0) * step(0.0, labUv.y) * step(labUv.y, 1.0);
 vec2 labTo = normalize(cameraPosition.xz - labXZ + vec2(1e-4, 0.0));
+// Turned a little off the view, each its own way, so rows of cards never line up as strips.
+float labTurn = (labR.w - 0.5) * 0.9;
+labTo = mat2(cos(labTurn), sin(labTurn), -sin(labTurn), cos(labTurn)) * labTo;
 vec2 labRight = vec2(labTo.y, -labTo.x);
 float labW = uLabCard.y * uLabCard.w * inversesqrt(max(labFull, 1e-6)) * (0.8 + 0.4 * labR.w);
 // Near the camera, a low layer between the blades (shorter than the hexapod's legs); out where
-// only the tallest stalks show, full height.
+// only the tallest stalks show, full height and a little more (as the far tufts are lifted).
 float labTall = uLabCard.z * (0.6 + 0.8 * fract(labR.x * 7.31 + labR.y * 3.17)) * labGrow
-  * mix(0.55, 1.0, smoothstep(5.0, 30.0, labDist));
+  * mix(0.55, 1.0, smoothstep(5.0, 30.0, labDist)) * mix(1.0, 1.15, smoothstep(40.0, 120.0, labDist));
 vec2 labP = labXZ + labRight * aCard.x * labW;
 // A clump, not a strip: tallest in the middle, low at the ends.
 float labProfile = sqrt(max(1.0 - 3.4 * aCard.x * aCard.x, 0.0)) * 0.85 + 0.15;
@@ -333,7 +345,10 @@ export function buildGrassCards(
   highest: number,
 ): GrassCards | null {
   const c = CARD_COUNTS[tier];
+  // The ground darkens from a little past the near layer, where the cards are a carpet.
+  carpetUniform.value = c ? [6, 15, c.far[0], c.far[1]] : [0, 0, 0, 0];
   if (!c) return null;
+  carpetElevation.value = c.elevation;
   const levels = cardLevels(tier);
   const card = new Float32Array((COLUMNS + 1) * 2 * 2);
   const index: number[] = [];
