@@ -375,14 +375,17 @@ export async function buildBroom(
 
   const setContact = (i: number, position: Vector3, s: number) => {
     const ground_ = ground.height(position.x, position.z);
-    if (position.y - ground_ > 0.12) {
+    // A lifted plant's shade on the ground narrows as it rises (it went off in one frame at
+    // 12 cm): gone by the time the gripper has it at the body.
+    const fade = 1 - smooth(0.04, 0.5, position.y - ground_);
+    if (fade <= 0) {
       contacts.setMatrixAt(i, zero);
       return;
     }
     normalAt(position.x, position.z, normal);
     q.setFromUnitVectors(up, normal);
     at.set(position.x, ground_ + 0.05, position.z);
-    const r = 0.5 * s;
+    const r = 0.5 * s * fade;
     contacts.setMatrixAt(i, matrix.compose(at, q, scale.set(r, 1, r)));
   };
 
