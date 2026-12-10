@@ -9,6 +9,11 @@
 import {
   ACESFilmicToneMapping,
   Color,
+  CustomBlending,
+  DstColorFactor,
+  PlaneGeometry,
+  ShaderMaterial,
+  SrcColorFactor,
   DirectionalLight,
   FogExp2,
   Matrix4,
@@ -102,10 +107,55 @@ export function detectTier(): Tier {
 }
 
 const SETTINGS = {
-  high: { dpr: 1.5, msaa: true, shadowMap: 2048, shadowRadius: 3.2 },
-  mid: { dpr: 1.5, msaa: true, shadowMap: 1024, shadowRadius: 1.6 },
-  low: { dpr: 1.0, msaa: false, shadowMap: 0, shadowRadius: 0 },
+  high: { dpr: 1.5, msaa: true, shadowMap: 2048, shadowRadius: 3.2, finish: true },
+  mid: { dpr: 1.5, msaa: true, shadowMap: 1024, shadowRadius: 1.6, finish: false },
+  low: { dpr: 1.0, msaa: false, shadowMap: 0, shadowRadius: 0, finish: false },
 } as const;
+
+function createFinish(): {
+  scene: Scene;
+  material: ShaderMaterial;
+  quad: Mesh;
+  time: { value: number };
+} {
+  const time = { value: 0 };
+  const material = new ShaderMaterial({
+    name: "lab-finish",
+    uniforms: { uTime: time },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = vec4(position.xy, 0.0, 1.0);
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      varying vec2 vUv;
+      float hash(vec2 p) {
+        vec3 q = fract(vec3(p.xyx) * 0.1031);
+        q += dot(q, q.yzx + 33.33);
+        return fract((q.x + q.y) * q.z);
+      }
+      void main() {
+        vec2 c = vUv - 0.5;
+        float vignette = 1.0 - 0.2 * smoothstep(0.32, 0.82, length(c * vec2(1.15, 1.0)));
+        float grain = hash(gl_FragCoord.xy + fract(uTime * 7.31) * 517.0) - 0.5;
+        gl_FragColor = vec4(vec3(0.5 * vignette * (1.0 + grain * 0.04)), 1.0);
+      }`,
+    depthTest: false,
+    depthWrite: false,
+    toneMapped: false,
+    fog: false,
+    blending: CustomBlending,
+    blendSrc: DstColorFactor,
+    blendDst: SrcColorFactor,
+  });
+  const quad = new Mesh(new PlaneGeometry(2, 2), material);
+  quad.frustumCulled = false;
+  const scene = new Scene();
+  scene.add(quad);
+  return { scene, material, quad, time };
+}
 
 /** The quality ladder, applied one rung at a time after a missed budget. */
 const LADDER = ["dpr", "dpr", "density", "density", "shadows"] as const;
@@ -275,8 +325,21 @@ export function createStage(opts: StageOptions): Promise<LabStage> {
     if (median > 1 / 50) stepDown();
   };
 
+  // Desktop finish: a soft vignette and fine film grain, drawn over the frame in one cheap pass
+  // (2x multiply blend: 0.5 leaves a pixel as it is). No bloom: the sun's glow is in the sky.
+  const finish = settings.finish ? createFinish() : null;
+  // Counted per frame, across both passes (the stats overlay and budgets read it).
+  renderer.info.autoReset = false;
   const render = () => {
+    renderer.info.reset();
     renderer.render(scene, camera);
+    if (finish) {
+      finish.time.value = clock;
+      const autoClear = renderer.autoClear;
+      renderer.autoClear = false;
+      renderer.render(finish.scene, camera);
+      renderer.autoClear = autoClear;
+    }
   };
 
   const frame = (now: number) => {
@@ -395,6 +458,8 @@ export function createStage(opts: StageOptions): Promise<LabStage> {
         for (const m of materialsOf(o)) m.dispose();
       });
       envTarget.dispose();
+      finish?.material.dispose();
+      finish?.quad.geometry.dispose();
       sun.shadow.dispose();
       renderer.dispose();
       unpatch();

@@ -169,7 +169,7 @@ type Mats = Record<MatKey, Material>;
 function makeMaterials(): Mats {
   return {
     paint: new MeshPhysicalMaterial({
-      color: new Color("#e7e1d3"),
+      color: new Color("#ddd6c6"),
       roughness: 0.38,
       metalness: 0,
       clearcoat: 1,
@@ -506,48 +506,66 @@ export function buildRover(tier: Tier): Rover {
   // Side rails under the shell lip, where the suspension arms hang.
   for (const z of [-1, 1]) chassis.add("dark", rbox(d, 1.02, 0.05, 0.03, 0.012), 0, 0.3, z * 0.335);
 
-  // Collection bin: one beveled ring of walls, a floor, a metal lip.
+  // Collection bin, in the body's language: bone walls over a graphite base band, a graphite
+  // rim, vent slots on every face, and a dark liner so the inside reads as a well.
   const binW = 0.5;
   const binD = 0.6;
-  const ring = roundRect(new Shape(), binW, binD, 0.05);
-  ring.holes.push(roundRect(new Shape(), binW - 0.04, binD - 0.04, 0.035, true));
-  const walls = new ExtrudeGeometry(ring, {
-    depth: BIN.rim - BIN.floor - 0.012,
-    bevelEnabled: true,
-    bevelThickness: 0.006,
-    bevelSize: 0.006,
-    bevelOffset: -0.006,
-    bevelSegments: 1,
-    curveSegments: low ? 1 : 3,
-  });
-  walls.rotateX(-Math.PI / 2);
-  chassis.add("graphite", walls, BIN.x, BIN.floor, 0);
-  // Painted lip around the rim, tying the bin to the shell.
-  const lipShape = roundRect(new Shape(), binW + 0.014, binD + 0.014, 0.055);
-  lipShape.holes.push(roundRect(new Shape(), binW - 0.03, binD - 0.03, 0.04, true));
-  const lip = new ExtrudeGeometry(lipShape, {
-    depth: 0.016,
-    bevelEnabled: true,
-    bevelThickness: 0.005,
-    bevelSize: 0.005,
-    bevelOffset: -0.005,
-    bevelSegments: 1,
-    curveSegments: low ? 1 : 3,
-  });
-  lip.rotateX(-Math.PI / 2);
-  chassis.add("paint", lip, BIN.x, BIN.rim - 0.02, 0);
-  chassis.add("dark", rbox(d, binW - 0.03, 0.012, binD - 0.03, 0.005), BIN.x, BIN.floor + 0.006, 0);
-  // Ribs on the bin's flanks.
+  const wallH = BIN.rim - BIN.floor - 0.012;
+  /** A rounded-rectangle ring, w by long, `wall` thick, standing `height` tall. */
+  const ringOf = (w: number, long: number, r: number, wall: number, height: number) => {
+    const shape = roundRect(new Shape(), w, long, r);
+    shape.holes.push(
+      roundRect(new Shape(), w - wall * 2, long - wall * 2, Math.max(r - wall, 0.01), true),
+    );
+    const g = new ExtrudeGeometry(shape, {
+      depth: height,
+      bevelEnabled: true,
+      bevelThickness: 0.005,
+      bevelSize: 0.005,
+      bevelOffset: -0.005,
+      bevelSegments: 1,
+      curveSegments: low ? 1 : 3,
+    });
+    g.rotateX(-Math.PI / 2);
+    return g;
+  };
+  chassis.add("paint", ringOf(binW, binD, 0.05, 0.02, wallH), BIN.x, BIN.floor, 0);
+  // Liner just inside the walls.
+  chassis.add(
+    "graphite",
+    ringOf(binW - 0.044, binD - 0.044, 0.03, 0.008, wallH - 0.01),
+    BIN.x,
+    BIN.floor + 0.004,
+    0,
+  );
+  // Base band and rim.
+  chassis.add(
+    "graphite",
+    ringOf(binW + 0.012, binD + 0.012, 0.056, 0.012, 0.085),
+    BIN.x,
+    BIN.floor - 0.004,
+    0,
+  );
+  chassis.add(
+    "graphite",
+    ringOf(binW + 0.018, binD + 0.018, 0.058, 0.034, 0.026),
+    BIN.x,
+    BIN.rim - 0.026,
+    0,
+  );
+  chassis.add("dark", rbox(d, binW - 0.05, 0.012, binD - 0.05, 0.005), BIN.x, BIN.floor + 0.006, 0);
+  // Vent slots: dark rounded cut-outs, standing a hair proud of the wall.
   if (!low) {
-    for (const x of [-0.18, -0.06, 0.06, 0.18]) {
-      for (const z of [-1, 1]) {
-        chassis.add(
-          "graphite",
-          rbox(d, 0.022, 0.22, 0.012, 0.005),
-          BIN.x + x,
-          0.64,
-          z * (binD / 2 + 0.004),
-        );
+    const slotY = BIN.floor + 0.085 + (wallH - 0.085 - 0.03) / 2;
+    const slotH = wallH - 0.085 - 0.07;
+    const slot = rbox(d, 0.022, slotH, 0.006, 0.009, true);
+    for (const x of [-0.165, -0.055, 0.055, 0.165]) {
+      for (const z of [-1, 1])
+        chassis.add("rubber", slot, BIN.x + x, slotY, z * (binD / 2 + 0.001));
+    }
+    for (const z of [-0.12, 0, 0.12]) {
+      for (const x of [-1, 1]) {
+        chassis.add("rubber", slot, BIN.x + x * (binW / 2 + 0.001), slotY, z, 0, Math.PI / 2, 0);
       }
     }
   }
@@ -578,7 +596,7 @@ export function buildRover(tier: Tier): Rover {
       polygonOffsetFactor: -2,
       depthWrite: false,
     });
-    const geo = new PlaneGeometry(0.24, 0.03);
+    const geo = new PlaneGeometry(0.27, 0.034);
     for (const side of [-1, 1]) {
       const plate = new Mesh(geo, decalMat);
       plate.position.set(0.014, 0.455, side * 0.3402);
@@ -679,7 +697,15 @@ export function buildRover(tier: Tier): Rover {
   const upper = new Parts()
     .add("paint", rbox(d, ARM.L1 + 0.05, 0.088, 0.1, 0.034, true), ARM.L1 / 2, 0, 0)
     .add("graphite", rbox(d, ARM.L1 - 0.2, 0.036, 0.104, 0.012), ARM.L1 / 2, 0, 0)
-    .add("metal", new CylinderGeometry(0.044, 0.044, 0.118, d.seg), ARM.L1, 0, 0, Math.PI / 2);
+    .add(
+      "graphite",
+      new CylinderGeometry(0.064, 0.064, 0.128, d.seg + 4),
+      ARM.L1,
+      0,
+      0,
+      Math.PI / 2,
+    )
+    .add("metal", new CylinderGeometry(0.036, 0.036, 0.136, d.seg), ARM.L1, 0, 0, Math.PI / 2);
   upper.into(shoulder, mats, shadows);
   const elbow = new Group();
   elbow.position.set(ARM.L1, 0, 0);
@@ -687,6 +713,7 @@ export function buildRover(tier: Tier): Rover {
   new Parts()
     .add("paint", rbox(d, ARM.L2 + 0.02, 0.064, 0.07, 0.026, true), ARM.L2 / 2 - 0.005, 0, 0)
     .add("graphite", rbox(d, ARM.L2 - 0.26, 0.026, 0.074, 0.01), ARM.L2 / 2, 0, 0)
+    .add("graphite", rbox(d, 0.12, 0.072, 0.078, 0.028, true), 0.1, 0, 0)
     .add("metal", new CylinderGeometry(0.033, 0.033, 0.09, d.seg), ARM.L2, 0, 0, Math.PI / 2)
     .into(elbow, mats, shadows);
   const wrist = new Group();
@@ -806,7 +833,9 @@ export function buildRover(tier: Tier): Rover {
     r: number;
     h: number;
   }
-  const REST: Way = { yaw: 0, r: 0.33, h: ARM.SHOULDER - ARM.GRASP };
+  // Folded at rest with the elbow plainly bent (about 25 degrees between the links), low and
+  // back over the deck, the gripper hanging just ahead of the nose.
+  const REST: Way = { yaw: 0, r: 0.28, h: ARM.SHOULDER - ARM.GRASP + 0.3 };
   // Over the bin's middle, high enough for the hanging plant to clear the rim.
   const BIN_WAY: Way = { yaw: Math.PI, r: TURRET_AHEAD - BIN.x, h: BIN.rim + 0.25 - DECK_Y };
   const wayOf = (p: Vector3, out: Way): Way => {

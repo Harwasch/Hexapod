@@ -13,15 +13,19 @@ export const SUN_DIR = new Vector3(0.88, 0.4, 0.24).normalize();
 export const SUN_COLOR = new Color(1.0, 0.78, 0.56);
 export const SUN_INTENSITY = 3.9;
 /** Haze away from the sun, and the warm glow added toward it. */
-const HAZE = new Color(0.5, 0.53, 0.55);
-const SUN_HAZE = new Color(0.85, 0.55, 0.28);
-const ZENITH = new Color(0.075, 0.2, 0.52);
-const HORIZON = new Color(0.36, 0.5, 0.68);
+const HAZE = new Color(0.5, 0.55, 0.6);
+const SUN_HAZE = new Color(1.0, 0.56, 0.18);
+const ZENITH = new Color(0.04, 0.15, 0.5);
+const HORIZON = new Color(0.31, 0.48, 0.74);
+/** The warm glow low around a morning sun: gold, not white, so the sky there doesn't go grey. */
+const GLOW = new Color(1.15, 0.82, 0.46);
+/** The wide brightening around it, nearly white, so blue turns pale before it turns gold. */
+const BRIGHT = new Color(0.86, 0.8, 0.66);
 /** Sunlit golden grass seen from above: the bounce in the environment map's lower half. */
 const GROUND = new Color(0.36, 0.25, 0.1);
 
 /** Fog density at the base height (per metre) and how fast it thins with height (per metre). */
-export const FOG_DENSITY = 0.0005;
+export const FOG_DENSITY = 0.00038;
 const FOG_FALLOFF = 0.0105;
 /** The fog colour three keeps in scene.fog; the shaders use labFogColor instead. */
 export const FOG_COLOR = HAZE.clone();
@@ -45,6 +49,8 @@ const vec3 LAB_SUN_HAZE = ${vec3(SUN_HAZE)};
 const float LAB_FALLOFF = ${FOG_FALLOFF.toFixed(5)};
 const vec3 LAB_ZENITH = ${vec3(ZENITH)};
 const vec3 LAB_HORIZON = ${vec3(HORIZON)};
+const vec3 LAB_GLOW = ${vec3(GLOW)};
+const vec3 LAB_BRIGHT = ${vec3(BRIGHT)};
 
 float labHash(vec3 p) {
   p = fract(p * 0.3183099 + 0.1);
@@ -66,15 +72,22 @@ float labNoise(vec3 x) {
 /** In-scattered light along a view direction: haze, warmer and brighter toward the sun. */
 vec3 labFogColor(vec3 dir) {
   float s = max(dot(dir, LAB_SUN_DIR), 0.0);
-  return LAB_HAZE + LAB_SUN_HAZE * (pow(s, 8.0) * 0.4 + pow(s, 48.0) * 0.7);
+  return LAB_HAZE * (1.0 - 0.35 * pow(s, 3.0)) + LAB_SUN_HAZE * (pow(s, 3.0) * 0.3 + pow(s, 12.0) * 0.38 + pow(s, 64.0) * 0.6);
 }
 
 /** The sky in a direction, seen from height y0 (no sun disc): gradient, then the same fog. */
 vec3 labSkyColor(vec3 d, float y0, float density) {
   float s = max(dot(d, LAB_SUN_DIR), 0.0);
   float h = max(d.y, 0.0);
-  vec3 sky = mix(LAB_HORIZON, LAB_ZENITH, pow(h, 0.55));
-  sky += LAB_SUN_HAZE * (pow(s, 6.0) * 0.16 + pow(s, 32.0) * 0.3);
+  vec3 sky = mix(LAB_HORIZON, LAB_ZENITH, pow(h, 0.5));
+  // Mie glow: a gold that replaces the blue around the sun (adding orange to blue made grey),
+  // strongest low in the sky, so overhead stays clear blue even looking sunward.
+  float low = 1.0 - smoothstep(0.0, 0.75, h);
+  // The low sky on the sun's side is warm and pale (blue mixed into the gold haze read lavender).
+  sky = mix(sky, LAB_BRIGHT, pow(s, 4.0) * low * low * 0.6);
+  sky = mix(sky, LAB_BRIGHT, pow(s, 28.0) * 0.5 * (0.35 + 0.65 * low));
+  sky = mix(sky, LAB_GLOW, clamp(pow(s, 90.0) * (0.35 + 0.45 * low) + pow(s, 320.0) * 0.45, 0.0, 1.0));
+  sky += LAB_SUN_HAZE * pow(s, 200.0) * 0.6;
   // Height fog integrated to infinity along the view ray.
   float depth = density * exp(-LAB_FALLOFF * y0) / (LAB_FALLOFF * max(d.y, 1e-4));
   return mix(sky, labFogColor(d), 1.0 - exp(-depth));
@@ -199,7 +212,7 @@ void main() {
     vec2 streak = vec2(plane.x * 0.9 + plane.y * 0.35, plane.y * 2.6 - plane.x * 0.8);
     float wisp = labNoise(vec3(streak * 1.3, 0.5)) * 0.6 + labNoise(vec3(streak * 3.4, 2.5)) * 0.4;
     wisp = smoothstep(0.52, 0.9, wisp) * smoothstep(0.06, 0.3, d.y) * (1.0 - smoothstep(0.7, 1.0, d.y));
-    col = mix(col, vec3(0.95, 0.92, 0.88) + LAB_SUN_HAZE * pow(s, 6.0) * 0.8, wisp * 0.32);
+    col = mix(col, vec3(0.92, 0.9, 0.87) + LAB_SUN_HAZE * pow(s, 6.0) * 0.25, wisp * 0.28 * (1.0 - 0.6 * pow(s, 8.0)));
     // The disc (about 1.2 degrees across) and a tight corona: the only glow in the frame.
     float disc = smoothstep(0.99975, 0.99984, c);
     col += LAB_SUN_COLOR * (disc * 60.0 + pow(s, 2400.0) * 7.0 + pow(s, 320.0) * 0.8);
