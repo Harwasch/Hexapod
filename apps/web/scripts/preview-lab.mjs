@@ -15,18 +15,23 @@ const output = resolve(process.argv[2] ?? "dist-lab-preview");
 const staging = join(output, ".build");
 await rm(output, { recursive: true, force: true });
 
-const { labDocument } = await import(`${root}src/lab/page.ts`).catch(async () => {
-  // Node cannot import TypeScript directly: render through Vite's SSR build instead.
-  const ssr = await build({
-    root,
-    configFile: false,
-    logLevel: "error",
-    build: { ssr: resolve(root, "src/lab/page.ts"), write: false, minify: false },
+/** Node cannot import TypeScript directly: renderers load through Vite's SSR build instead. */
+async function renderer(path) {
+  return import(`${root}${path}`).catch(async () => {
+    const ssr = await build({
+      root,
+      configFile: false,
+      logLevel: "error",
+      build: { ssr: resolve(root, path), write: false, minify: false },
+    });
+    const chunk = ssr.output.find((item) => item.type === "chunk" && item.isEntry);
+    if (!chunk) throw new Error(`${path} did not build`);
+    return import(`data:text/javascript;base64,${Buffer.from(chunk.code).toString("base64")}`);
   });
-  const chunk = ssr.output.find((item) => item.type === "chunk" && item.isEntry);
-  if (!chunk) throw new Error("lab renderer did not build");
-  return import(`data:text/javascript;base64,${Buffer.from(chunk.code).toString("base64")}`);
-});
+}
+const { labDocument } = await renderer("src/lab/page.ts");
+// /lab/hillside is the restoration offer page (its 3D hero); robot's eye is the lab shell.
+const { offerDocument } = await renderer("src/offers/page.ts");
 
 await build({
   root,
@@ -35,7 +40,12 @@ await build({
   logLevel: "error",
   publicDir: false,
   resolve: { alias: { "@": resolve(root, "src") } },
-  plugins: [{ name: "lab-pages", transformIndexHtml: { order: "pre", handler: labDocument } }],
+  plugins: [
+    {
+      name: "lab-pages",
+      transformIndexHtml: { order: "pre", handler: (html) => labDocument(offerDocument(html)) },
+    },
+  ],
   build: {
     outDir: staging,
     emptyOutDir: true,

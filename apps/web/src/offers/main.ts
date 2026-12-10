@@ -204,7 +204,8 @@ async function trackView(): Promise<void> {
     if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 1500));
   }
 }
-void trackView();
+// The lab's old address for this page (lab/hillside) is a preview: its visits are not counted.
+if (!document.body.dataset.alias) void trackView();
 
 const form = document.querySelector<HTMLFormElement>("#reservation-form");
 if (form && page !== "offers") {

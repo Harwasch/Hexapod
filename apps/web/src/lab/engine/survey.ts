@@ -32,6 +32,7 @@ const vertex = /* glsl */ `
 const fragment = /* glsl */ `
   uniform float uOpacity;
   uniform float uReveal;
+  uniform vec3 uInk;
   uniform vec3 uCenter;
   uniform vec4 uBounds;
   varying vec3 vWorld;
@@ -63,12 +64,16 @@ const fragment = /* glsl */ `
     float front = exp(-pow((vWorld.z - uReveal) / 0.9, 2.0)) * (1.0 - step(uBounds.z + 0.5, uReveal)) * around;
     float a = (ink * revealed * 0.8 + front * 0.35) * edge * uOpacity;
     if (a < 0.004) discard;
-    gl_FragColor = vec4(vec3(1.0, 0.96, 0.88) * a, a);
+    gl_FragColor = vec4(uInk * a, a);
     #include <colorspace_fragment>
   }
 `;
 
-export function buildSurvey(height: (x: number, z: number) => number): Survey {
+/** `ink`: the line colour (linear RGB, 0..1), the scenario's map style. */
+export function buildSurvey(
+  height: (x: number, z: number) => number,
+  ink: readonly [number, number, number] = [1, 0.96, 0.88],
+): Survey {
   const pad = 2;
   const x0 = SWATH.x0 - pad;
   const x1 = SWATH.x1 + pad;
@@ -115,6 +120,7 @@ export function buildSurvey(height: (x: number, z: number) => number): Survey {
       uReveal: uniforms.uReveal,
       uCenter: uniforms.uCenter,
       uBounds: { value: new Vector4(SWATH.x0, SWATH.x1, SWATH.z0, SWATH.z1) },
+      uInk: { value: new Vector3(...ink) },
     },
     vertexShader: vertex,
     fragmentShader: fragment,
