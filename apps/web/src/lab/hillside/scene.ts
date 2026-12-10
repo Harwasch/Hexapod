@@ -12,7 +12,19 @@ import { createStage } from "../world/stage";
 import { SWATH_ACRES } from "../world/terrain";
 import { buildWorld } from "../world/world";
 import { clamp, smooth } from "../world/noise";
-import { chaseUntil, headlineAt, hudAt, makeShot, Rig, surveyAt, timeAt } from "./rig";
+import { buildBeacon } from "./beacon";
+import {
+  beaconAt,
+  chaseUntil,
+  hazeAt,
+  headlineAt,
+  hudAt,
+  makeShot,
+  Rig,
+  surveyAt,
+  surveyRadiusAt,
+  timeAt,
+} from "./rig";
 import { buildSurvey } from "./survey";
 
 /** Wind clock offset, so the poster and the first live frame share a gust. */
@@ -27,6 +39,9 @@ export const mount: Mount = async ({ root, canvas, tier, poster }) => {
 
   const rover = buildRover(stage.tier);
   const pins = buildPins(plan, stage.tier);
+  // The mast head (rover.ts MAST: x -0.655, head 1.3 m), a little above the camera housing.
+  const beacon = buildBeacon({ x: -0.655, y: 1.46, z: 0 });
+  rover.object.add(beacon.object);
   scene.add(rover.object, pins.object);
   // The world compiles every program in the scene, so add ours first.
   const world = await buildWorld(stage, plan);
@@ -42,6 +57,14 @@ export const mount: Mount = async ({ root, canvas, tier, poster }) => {
       ? (glow.material.uniforms.uSize as { value: number } | undefined)
       : undefined;
   const glowBase = glowSize?.value ?? 0.45;
+  // Warmer than the paint pink: from the air the pins are a record of work, not candy.
+  const glowColor =
+    glow instanceof Points && glow.material instanceof ShaderMaterial
+      ? (glow.material.uniforms.uColor as { value: Vector3 } | undefined)
+      : undefined;
+  glowColor?.value.set(1, 0.3, 0.42);
+  const fog = scene.fog instanceof FogExp2 ? scene.fog : null;
+  const fogBase = fog?.density ?? 0;
 
   const timeline = { chaseT: chaseUntil(plan), duration: plan.duration };
   const state = {} as RoverState;
@@ -129,6 +152,7 @@ export const mount: Mount = async ({ root, canvas, tier, poster }) => {
   let snap = true;
   /** Look-development: a fixed camera from debug("cam=x,y,z,lx,ly,lz,fov"). */
   let override: number[] | null = null;
+  let fogOverride = false;
 
   const apply = (q: number, dt: number, clock: number) => {
     const t = timeAt(q, timeline);
@@ -156,8 +180,13 @@ export const mount: Mount = async ({ root, canvas, tier, poster }) => {
 
     world.update(CLOCK0 + clock);
     pins.update(t, CLOCK0 + clock);
-    if (glowSize) glowSize.value = glowBase * (0.6 + 2.8 * smooth(12, 110, shot.radius));
-    survey.set(surveyAt(q), state.z + ROW_SPACING / 2);
+    if (glowSize) glowSize.value = glowBase * (0.6 + 3.4 * smooth(12, 110, shot.radius));
+    survey.set(surveyAt(q), state.z + ROW_SPACING / 2, state.x, state.z, surveyRadiusAt(q));
+    beacon.set(
+      beaconAt(q) * smooth(10, 30, shot.pos.distanceTo(rover.object.position)),
+      CLOCK0 + clock,
+    );
+    if (fog && !fogOverride) fog.density = fogBase * hazeAt(q);
 
     // The shadow map follows the subject, re-aimed only when it has drifted.
     const drift = focus.distanceTo(shot.focus);
@@ -206,8 +235,9 @@ export const mount: Mount = async ({ root, canvas, tier, poster }) => {
     debug(command) {
       const [key, value] = command.split("=");
       if (key === "p") jump(Number(value));
-      if (key === "fog" && scene.fog instanceof FogExp2) {
-        scene.fog.density = Number(value);
+      if (key === "fog" && fog) {
+        fogOverride = value !== "";
+        fog.density = fogOverride ? Number(value) : fogBase;
         stage.renderNow();
       }
       if (key === "cam") {

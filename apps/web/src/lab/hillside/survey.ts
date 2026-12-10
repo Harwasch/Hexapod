@@ -2,13 +2,16 @@
  * The mapped overlay: fine contour lines and a survey grid draped on the swath, revealed row by
  * row behind the rover as the pass runs. Thin warm-white lines only; the pins carry the pink.
  */
-import { BufferAttribute, BufferGeometry, Mesh, ShaderMaterial, Vector4 } from "three";
+import { BufferAttribute, BufferGeometry, Mesh, ShaderMaterial, Vector3, Vector4 } from "three";
 import { SWATH } from "../world/terrain";
 
 export interface Survey {
   mesh: Mesh;
-  /** Opacity 0..1, and the reveal front: ground downhill of this z (larger z) is mapped. */
-  set(opacity: number, revealZ: number): void;
+  /**
+   * Opacity 0..1; the reveal front (ground downhill of this z, larger z, is mapped); and the
+   * disc it is drawn within, around (x, z) out to `radius` metres.
+   */
+  set(opacity: number, revealZ: number, x: number, z: number, radius: number): void;
 }
 
 const vertex = /* glsl */ `
@@ -29,6 +32,7 @@ const vertex = /* glsl */ `
 const fragment = /* glsl */ `
   uniform float uOpacity;
   uniform float uReveal;
+  uniform vec3 uCenter;
   uniform vec4 uBounds;
   varying vec3 vWorld;
   varying float vHeight;
@@ -42,18 +46,21 @@ const fragment = /* glsl */ `
   }
 
   void main() {
-    // Contours every metre of height, a heavier one every five; a 10 m survey grid.
-    float minor = lines(vHeight, 0.7) * 0.22;
-    float major = lines(vHeight / 5.0, 0.9) * 0.6;
-    float grid = max(lines(vWorld.x / 10.0, 0.7), lines(vWorld.z / 10.0, 0.7)) * 0.24;
+    // The contours are the map: fine lines every metre of height, every fifth heavier. The
+    // 10 m survey grid is only a whisper under them.
+    float minor = lines(vHeight, 0.6) * 0.4;
+    float major = lines(vHeight / 5.0, 1.05) * 0.85;
+    float grid = max(lines(vWorld.x / 10.0, 0.5), lines(vWorld.z / 10.0, 0.5)) * 0.06;
     float ink = max(max(minor, major), grid);
     // Feathered edge: a drape, not a slab.
     float inside = min(min(vWorld.x - uBounds.x, uBounds.y - vWorld.x),
                        min(vWorld.z - uBounds.z, uBounds.w - vWorld.z));
     float edge = smoothstep(0.0, 6.0, inside);
-    float revealed = smoothstep(uReveal - 1.5, uReveal + 0.5, vWorld.z);
+    // Mapped: the rows already swept, drawn outward from the rover (uCenter.xy, radius .z).
+    float around = 1.0 - smoothstep(uCenter.z - 8.0, uCenter.z, distance(vWorld.xz, uCenter.xy));
+    float revealed = smoothstep(uReveal - 1.5, uReveal + 0.5, vWorld.z) * around;
     // The leading edge: a soft bright line where the map is being drawn.
-    float front = exp(-pow((vWorld.z - uReveal) / 0.9, 2.0)) * (1.0 - step(uBounds.z + 0.5, uReveal));
+    float front = exp(-pow((vWorld.z - uReveal) / 0.9, 2.0)) * (1.0 - step(uBounds.z + 0.5, uReveal)) * around;
     float a = (ink * revealed * 0.8 + front * 0.35) * edge * uOpacity;
     if (a < 0.004) discard;
     gl_FragColor = vec4(vec3(1.0, 0.96, 0.88) * a, a);
@@ -100,11 +107,13 @@ export function buildSurvey(height: (x: number, z: number) => number): Survey {
   const uniforms = {
     uOpacity: { value: 0 },
     uReveal: { value: SWATH.z1 + 4 },
+    uCenter: { value: new Vector3(0, 0, 0) },
   };
   const material = new ShaderMaterial({
     uniforms: {
       uOpacity: uniforms.uOpacity,
       uReveal: uniforms.uReveal,
+      uCenter: uniforms.uCenter,
       uBounds: { value: new Vector4(SWATH.x0, SWATH.x1, SWATH.z0, SWATH.z1) },
     },
     vertexShader: vertex,
@@ -119,9 +128,10 @@ export function buildSurvey(height: (x: number, z: number) => number): Survey {
   mesh.visible = false;
   return {
     mesh,
-    set(opacity, revealZ) {
+    set(opacity, revealZ, x, z, radius) {
       uniforms.uOpacity.value = opacity;
       uniforms.uReveal.value = revealZ;
+      uniforms.uCenter.value.set(x, z, radius);
       mesh.visible = opacity > 0.002;
     },
   };

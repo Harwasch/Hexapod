@@ -14,7 +14,8 @@ import { Vector3 } from "three";
 import { clamp, lerp, smooth } from "../world/noise";
 import type { Plan, RoverState } from "../world/plan";
 
-export const BEATS = { hold: 0.045, descend: 0.25, chase: 0.7, pull: 0.93 } as const;
+/** The map lands at `pull`; the last 8 % is a held, quiet frame before the price block. */
+export const BEATS = { hold: 0.045, descend: 0.25, chase: 0.7, pull: 0.92 } as const;
 
 /** Sim time where the chase hands over to the pull-back: the rover past the third cluster. */
 export const CHASE_UNTIL_X = -22;
@@ -98,10 +99,18 @@ export function chaseUntil(plan: Plan): number {
 export const headlineAt = (q: number) => 1 - smooth(BEATS.hold * 0.6, BEATS.hold + 0.06, q);
 /** Counters and their scrim: in as the camera reaches the ground. */
 export const hudAt = (q: number) => smooth(BEATS.descend - 0.05, BEATS.descend + 0.01, q);
-/** The mapped overlay: in as the camera climbs away. */
+/** The mapped overlay: in as the chase ends, so the climb has the map as its subject. */
 export const surveyAt = (q: number) =>
-  smooth(BEATS.chase + 0.07, BEATS.chase + 0.15, q) *
+  smooth(BEATS.chase - 0.015, BEATS.chase + 0.04, q) *
   (0.85 + 0.15 * smooth(BEATS.pull - 0.05, BEATS.pull, q));
+/** Radius (m) of the map drawn outward from the rover: from nothing to the whole swath. */
+export const surveyRadiusAt = (q: number) =>
+  4 + 216 * smooth(BEATS.chase - 0.015, BEATS.pull - 0.03, q) ** 1.6;
+/** The rover's beacon: on over the aerial and the descent, off once the camera is beside it. */
+export const beaconAt = (q: number) =>
+  smooth(0.01, BEATS.hold + 0.02, q) * (1 - smooth(BEATS.descend - 0.07, BEATS.descend - 0.02, q));
+/** Haze over the opening: thinner (crisper, warmer) over the aerial, normal by the ground. */
+export const hazeAt = (q: number) => lerp(0.55, 1, smooth(BEATS.hold, BEATS.descend - 0.05, q));
 
 type Ground = (x: number, z: number) => number;
 
@@ -159,14 +168,16 @@ export class Rig {
     // Front three-quarter, to the side, to rear three-quarter: azimuth from the nose toward
     // the downhill side, where the camera has grass in front of it and the hill behind.
     const az = lerp(0.6, 2.2, k);
-    const dist = lerp(4.7, 5.6, k) * lerp(1, 1.18, p);
-    const h = lerp(1.45, 1.7, k) + 0.1 * p;
+    const dist = lerp(4.7, 5.6, k) * lerp(1, 1.32, p);
+    const h = lerp(1.45, 1.7, k) + 0.4 * p;
     const rx = s.x;
     const rz = s.z;
     const cx = rx + (fwd.x * Math.cos(az) + right.x * Math.sin(az)) * dist;
     const cz = rz + (fwd.z * Math.cos(az) + right.z * Math.sin(az)) * dist;
     out.pos.set(cx, this.ground(cx, cz) + h, cz);
-    const lead = lerp(0.45, -0.1, k) * (1 - p);
+    // On a phone the aim sits ahead of the rover, so it holds the left-centre third with room
+    // for the arm on its right.
+    const lead = lerp(0.45, -0.1, k) * (1 - p) + 0.45 * p;
     const lx = rx + fwd.x * lead;
     const lz = rz + fwd.z * lead;
     out.look.set(lx, this.ground(lx, lz) + lerp(0.85, 0.95, k) + 0.25 * p, lz);
@@ -185,9 +196,9 @@ export class Rig {
       const u = (q - BEATS.hold) / (BEATS.descend - BEATS.hold);
       this.opening(aspect, a);
       this.chase(0, s, aspect, b);
-      // Across the valley high, over the oaks, swinging round to come in ahead of the rover
-      // (the row-0 oaks stand behind it), then a crane down.
-      const ctrl = this.v.copy(b.pos).addScaledVector(this.fwd, 46).addScaledVector(this.right, 30);
+      // Across the valley high, over the oaks, swinging round to come in along the row from
+      // ahead of the rover (a row-0 oak stands 7 m downhill of its start), then a crane down.
+      const ctrl = this.v.copy(b.pos).addScaledVector(this.fwd, 55).addScaledVector(this.right, 4);
       this.fly(a, b, easeInOut(u / 0.72), easeInOut(u) ** 1.35, easeOut(u * 1.7), out, ctrl);
       out.fov = lerpFov(a.fov, b.fov, smooth(0.15, 0.95, u));
       const k = smooth(0.2, 1, u);
