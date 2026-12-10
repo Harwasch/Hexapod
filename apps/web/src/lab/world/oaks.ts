@@ -75,8 +75,8 @@ export const SHAPES: Shape[] = [
     flat: 0.52,
     lopsided: 0.22,
     droop: 0.16,
-    leaf: "#64753f",
-    bark: "#5a544d",
+    leaf: "#6c7a42",
+    bark: "#857e74",
   },
   // Blue oak: smaller, more compact, blue-grey, a few crooked limbs.
   {
@@ -92,8 +92,8 @@ export const SHAPES: Shape[] = [
     flat: 0.64,
     lopsided: 0.18,
     droop: 0.05,
-    leaf: "#728068",
-    bark: "#66625c",
+    leaf: "#7d8664",
+    bark: "#918c83",
   },
   // A wide, lopsided valley oak, grown out toward open ground.
   {
@@ -109,8 +109,8 @@ export const SHAPES: Shape[] = [
     flat: 0.5,
     lopsided: 0.42,
     droop: 0.2,
-    leaf: "#687845",
-    bark: "#57514a",
+    leaf: "#717d47",
+    bark: "#7d766b",
   },
 ];
 
@@ -274,18 +274,17 @@ export function oakGeometry(
   const leaf = new Color(shape.leaf);
   // Shade toward a warm olive-black, not blue: a crown in shade against dry grass.
   const leafTop = new Color(shape.leaf).lerp(new Color("#c4c592"), 0.38);
-  const leafDeep = new Color(shape.leaf).lerp(new Color("#27301f"), 0.4);
+  const leafDeep = new Color(shape.leaf).lerp(new Color("#2f301e"), 0.4);
   const bark = new Color(shape.bark);
   const tmp = new Vector3();
   const rel = new Vector3();
   const crownNormal = new Vector3();
   const massNormal = new Vector3();
-  const sun = SUN_DIR.clone();
 
   // Wood: a short thick trunk with a flared foot, leaning toward the bigger side, splitting into
   // crooked limbs, one out to each leaf mass, with twigs into it.
   const shadeBark: (p: Vector3, n: Vector3, c: Color) => void = (p, _n, c) => {
-    c.copy(bark).multiplyScalar(0.5 + 0.5 * smooth(-0.2, 2.5, p.y));
+    c.copy(bark).multiplyScalar(0.62 + 0.38 * smooth(-0.2, 2.5, p.y));
   };
   let mx = 0;
   let mz = 0;
@@ -407,9 +406,9 @@ export function oakGeometry(
       massNormalAt(mass, p, massNormal);
       crownNormal.copy(p).sub(center).divide(half).divide(half).normalize();
       n.copy(tmp)
-        .multiplyScalar(0.15)
-        .addScaledVector(massNormal, 0.6)
-        .addScaledVector(crownNormal, 0.25)
+        .multiplyScalar(0.32)
+        .addScaledVector(massNormal, 0.5)
+        .addScaledVector(crownNormal, 0.18)
         .normalize();
       rel.copy(p).sub(center).divide(half);
       // Seams: how close another mass's surface comes.
@@ -420,7 +419,9 @@ export function oakGeometry(
       const depth = massDepth(mass, p);
       const under = 0.35 + 0.65 * smooth(-0.8, 0.5, massNormal.y * 0.7 + rel.y * 0.3);
       const inner = 0.4 + 0.6 * smooth(0.55, 0.98, depth);
-      const lit = smooth(0.1, 0.85, n.dot(sun) * 0.6 + n.y * 0.5);
+      // Up-facing, not sun-facing: every tree is turned (yaw) after this bake, so a baked sun
+      // side would point anywhere. The light itself picks out the sun side.
+      const lit = smooth(0.1, 0.85, n.y * 0.67);
       c.copy(leafDeep).lerp(leaf, under * inner * (1 - 0.55 * seam));
       c.lerp(leafTop, lit * 0.55 * smooth(0.75, 1.0, depth) * (1 - seam));
       c.multiplyScalar(mass.tint * tint);
@@ -526,7 +527,7 @@ export function oakGeometry(
       massPoint(mass, a, s, u, k, at);
       if (masses.some((o) => o !== mass && massDepth(o, at) < 0.8)) continue;
       // A few left out over the top and sides: notches in the outline, holes into the shade.
-      if (u > -0.25 && next() < 0.18) continue;
+      if (u > -0.25 && next() < 0.26) continue;
       const size = spacing * (0.55 + next() * 0.2) * (u < -0.2 ? 0.85 : 1);
       addClump(mass, at.clone(), size, 0.85, detail, cards);
     }
@@ -712,7 +713,7 @@ function oakMaterial(cards: DataTexture | null, msaa: boolean): MeshStandardMate
           float labTo = max(dot(labView, LAB_SUN_DIR), 0.0);
           float labEdge = pow(1.0 - labFacing, 2.0);
           float labSide = 0.25 + 0.75 * labTo * labTo;
-          totalEmissiveRadiance += diffuseColor.rgb * LAB_SUN_COLOR * (pow(labTo, 6.0) * 0.3 + labEdge * labSide * 0.18);
+          totalEmissiveRadiance += diffuseColor.rgb * LAB_SUN_COLOR * (pow(labTo, 6.0) * 0.5 + labEdge * labSide * 0.3);
         }`,
       );
   };
@@ -951,7 +952,8 @@ export async function buildOaks(
       const dx = discPos.getX(i);
       const dz = discPos.getZ(i);
       const a = Math.atan2(dz, dx);
-      const lobe = 1 + 0.14 * Math.sin(3 * a + p1) + 0.09 * Math.sin(5 * a + p2) + 0.05 * Math.sin(7 * a + p3);
+      const lobe =
+        1 + 0.14 * Math.sin(3 * a + p1) + 0.09 * Math.sin(5 * a + p2) + 0.05 * Math.sin(7 * a + p3);
       let lx = dx * reach * lobe;
       let lz = dz * reach * lobe;
       // Stretch along the away-from-sun axis.
