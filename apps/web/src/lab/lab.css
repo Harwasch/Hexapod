@@ -105,6 +105,11 @@ output,
   stroke-width: 1.9;
   stroke-linejoin: round;
 }
+.lab-bar .wordmark {
+  padding: 0 14px 0 10px;
+  border-radius: 999px;
+  background: rgb(248 236 198 / 0.86);
+}
 .lab-bar-cta {
   display: inline-flex;
   align-items: center;
