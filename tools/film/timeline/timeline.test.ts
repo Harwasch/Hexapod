@@ -1,0 +1,182 @@
+import { describe, expect, it } from "vitest";
+import { makePlan, ROWS } from "../../../apps/web/src/lab/world/plan";
+import { FOOT_R } from "../../../apps/web/src/lab/world/rover";
+import { heightAt } from "../../../apps/web/src/lab/world/terrain";
+import { fromBlender, quatToBlender, toBlender } from "./src/coords";
+import { axisAngle, rotate } from "./src/quat";
+import { CHAPTERS, chaseEnd, FPS, overviewClock } from "./src/schedule";
+import { buildTimeline } from "./src/timeline";
+
+const plan = makePlan();
+const tl = buildTimeline(plan);
+const ground = (p: readonly number[]) => {
+  const [x, , z] = fromBlender(p[0] ?? 0, p[1] ?? 0, p[2] ?? 0);
+  return heightAt(x, z);
+};
+
+describe("coordinate transform", () => {
+  it("maps engine (x, y, z) to Blender (x, -z, y) and back", () => {
+    expect(toBlender(1, 2, 3)).toEqual([1, -3, 2]);
+    expect(fromBlender(...toBlender(1, 2, 3))).toEqual([1, 2, 3]);
+  });
+  it("keeps the engine's heading as Blender's rotation about +z", () => {
+    // Heading h faces engine (cos h, 0, -sin h): in Blender (cos h, sin h, 0).
+    const h = 0.7;
+    const q = axisAngle(0, 1, 0, h);
+    const f = rotate(q, { x: 1, y: 0, z: 0 });
+    const b = toBlender(f.x, f.y, f.z);
+    expect(b[0]).toBeCloseTo(Math.cos(h), 12);
+    expect(b[1]).toBeCloseTo(Math.sin(h), 12);
+    const [w, , , z] = quatToBlender(q.x, q.y, q.z, q.w);
+    expect(2 * Math.atan2(z, w)).toBeCloseTo(h, 12);
+  });
+  it("puts the sun low in the west-north-west", () => {
+    expect(tl.sun.elevationDeg).toBeGreaterThan(15.5);
+    expect(tl.sun.elevationDeg).toBeLessThan(17.5);
+    // Compass bearing from north: WNW is 292.5 degrees.
+    expect(tl.sun.azimuthDeg).toBeGreaterThan(270);
+    expect(tl.sun.azimuthDeg).toBeLessThan(300);
+  });
+});
+
+describe("chapters", () => {
+  it("has the authored frame counts, in order, holds rendered once", () => {
+    expect(tl.chapters.map((c) => [c.name, c.frames])).toEqual([
+      ["opening", 1],
+      ["descent", 84],
+      ["chase", 204],
+      ["overview", 216],
+      ["map", 1],
+      ["end", 24],
+    ]);
+    let start = 0;
+    for (const c of tl.chapters) {
+      expect(c.start).toBe(start);
+      start += c.frames;
+    }
+    expect(tl.frames).toHaveLength(530);
+    expect(tl.totals.renderedPerCrop).toBe(529);
+    // Within the render budget of about 1,300 frames for both crops.
+    expect(tl.totals.renderedPerCrop * 2).toBeLessThanOrEqual(1300);
+  });
+  it("keeps the durations the scroll design asks for", () => {
+    const secs = Object.fromEntries(CHAPTERS.map((c) => [c.name, c.frames / FPS]));
+    expect(secs.descent).toBeGreaterThanOrEqual(3);
+    expect(secs.descent).toBeLessThanOrEqual(4);
+    expect(secs.chase).toBeGreaterThanOrEqual(7);
+    expect(secs.chase).toBeLessThanOrEqual(9);
+    expect(secs.overview).toBe(9);
+  });
+  it("holds the map on the overview's last frame", () => {
+    const map = tl.chapters.find((c) => c.name === "map");
+    const last = tl.frames[(map?.start ?? 0) - 1];
+    expect(map?.source).toBe(last?.f);
+    expect(tl.frames[map?.start ?? 0]?.camera).toEqual(last?.camera);
+  });
+  it("shows three whole pulls in the chase", () => {
+    const chase = tl.chapters.find((c) => c.name === "chase");
+    const a = chase?.start ?? 0;
+    const b = a + (chase?.frames ?? 0);
+    const inChase = tl.pulls.filter((p) => p.reachStart >= a - 1 && p.end <= b);
+    expect(inChase.length).toBeGreaterThanOrEqual(3);
+    expect(inChase.length).toBeLessThanOrEqual(4);
+    // Each one long enough to watch: at least 20 frames.
+    for (const p of inChase) expect(p.end - p.reachStart).toBeGreaterThan(20);
+  });
+});
+
+describe("robot", () => {
+  it("keeps the root on the terrain in every frame", () => {
+    for (const f of tl.frames) {
+      const r = f.robot.root;
+      expect(Math.abs((r[2] ?? 0) - ground(r))).toBeLessThan(1e-3);
+      // Body centre over it at standing height, give or take the lean and the gait.
+      const b = f.robot.body.pos;
+      const h = (b[2] ?? 0) - ground(b);
+      expect(h).toBeGreaterThan(0.12);
+      expect(h).toBeLessThan(0.36);
+    }
+  });
+  it("never slides a planted foot (world position constant through a stance)", () => {
+    // Tolerance: 1e-4 m, the JSON's rounding; positions are computed exactly equal.
+    const TOL = 1e-4;
+    let stances = 0;
+    for (let i = 1; i < tl.frames.length; i++) {
+      const a = tl.frames[i - 1]?.robot.feet ?? [];
+      const b = tl.frames[i]?.robot.feet ?? [];
+      b.forEach((fb, k) => {
+        const fa = a[k];
+        if (!fa || !fa.planted || !fb.planted || fa.hold !== fb.hold) return;
+        stances++;
+        for (let c = 0; c < 3; c++)
+          expect(Math.abs((fb.pos[c] ?? 0) - (fa.pos[c] ?? 0))).toBeLessThanOrEqual(TOL);
+      });
+    }
+    expect(stances).toBeGreaterThan(1000);
+  });
+  it("plants feet on the ground", () => {
+    for (const f of tl.frames)
+      for (const foot of f.robot.feet)
+        if (foot.planted)
+          expect(Math.abs((foot.pos[2] ?? 0) - ground(foot.pos) - FOOT_R)).toBeLessThan(1e-3);
+  });
+  it("walks the chase in a tripod gait the eye can follow (at least 3 frames a swing)", () => {
+    const chase = tl.frames.filter((f) => f.chapter === "chase");
+    let swings = 0;
+    for (let i = 1; i < chase.length; i++) {
+      const a = chase[i - 1]?.robot.gait;
+      const b = chase[i]?.robot.gait;
+      if (a && b && a.standing !== b.standing) swings++;
+    }
+    const walking = chase.filter((f) => f.robot.gait.walking).length;
+    expect(swings).toBeGreaterThan(10);
+    expect(walking / swings).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe("overview sweep", () => {
+  const ov = overviewClock(plan, 216, chaseEnd(plan));
+  it("plays the first rows at about 1 row/s, then eases up to 6-8 rows/s", () => {
+    const first = ov.rows.findIndex((r) => r >= 3);
+    // Three rows take about three seconds.
+    expect(first / FPS).toBeGreaterThan(2.6);
+    expect(first / FPS).toBeLessThan(4.2);
+    expect(ov.peak).toBeGreaterThanOrEqual(6);
+    expect(ov.peak).toBeLessThanOrEqual(8);
+    // Rate rises (never dips) until the ease-out, and the sweep never runs backwards.
+    const top = ov.rates.indexOf(Math.max(...ov.rates));
+    for (let k = 1; k <= top; k++)
+      expect(ov.rates[k] ?? 0).toBeGreaterThanOrEqual((ov.rates[k - 1] ?? 0) - 1e-9);
+    for (let k = 1; k < ov.rows.length; k++)
+      expect(ov.rows[k] ?? 0).toBeGreaterThanOrEqual(ov.rows[k - 1] ?? 0);
+    expect(ov.rows.at(-1)).toBe(ROWS);
+  });
+  it("does not front-load the climb: the camera is still low after the first second", () => {
+    const o = tl.chapters.find((c) => c.name === "overview");
+    const at = (s: number) => tl.frames[(o?.start ?? 0) + Math.round(s * FPS) - 1];
+    const height = (s: number) => {
+      const p = at(s)?.camera.wide.pos ?? [0, 0, 0];
+      return (p[2] ?? 0) - ground(p);
+    };
+    const top = height(9);
+    expect(height(1)).toBeLessThan(top * 0.05);
+    expect(height(4.5)).toBeGreaterThan(top * 0.2);
+    expect(height(6.3)).toBeGreaterThan(top * 0.95);
+  });
+});
+
+describe("counters", () => {
+  it("end at 412 pulled and 3.2 acres, never counting down", () => {
+    const last = tl.frames.at(-1);
+    expect(last?.pulled).toBe(412);
+    expect(last?.acresLabel).toBe("3.2");
+    expect(last?.acres).toBeCloseTo(3.2025, 4);
+    for (let i = 1; i < tl.frames.length; i++) {
+      expect(tl.frames[i]?.pulled ?? 0).toBeGreaterThanOrEqual(tl.frames[i - 1]?.pulled ?? 0);
+      expect(tl.frames[i]?.acres ?? 0).toBeGreaterThanOrEqual(tl.frames[i - 1]?.acres ?? 0);
+    }
+    const map = tl.frames.find((f) => f.chapter === "map");
+    expect(map?.pulled).toBe(412);
+    expect(map?.acresLabel).toBe("3.2");
+  });
+});
