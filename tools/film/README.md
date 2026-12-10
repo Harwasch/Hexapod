@@ -5,17 +5,17 @@ The real-time engine (`apps/web/src/lab`) stays in the repo but this page plays 
 
 ## Layout
 
-| Path | Owner | What |
-|---|---|---|
-| `tools/film/timeline/` | timeline | Node exporter: runs the engine's plan and rig code, writes `out/*.json` |
-| `tools/film/blender/world/` | world | bpy scripts: terrain, grass, oaks, broom, flagging, sky, sun, materials |
-| `tools/film/blender/robot/` | robot | bpy scripts: hexapod + FA-2 arm model, IK rig, tripod gait, pull |
-| `tools/film/blender/scene.py` | world | assembles world + robot + cameras from the timeline into one .blend |
-| `tools/film/render/` | render | Modal app: Blender + OptiX GPU, resumable per-frame render, cost report |
-| `tools/film/assets.toml` | world | every external asset: URL, sha256, licence (CC0 only); fetched to the cache |
-| `tools/film/CREDITS.md` | world | human-readable asset credits |
-| `apps/web/src/lab/film/` | player | scroll follower, chapter media loader, overlay sync |
-| `apps/web/public/film/` | player | encoded chapter media (the only binaries in git) |
+| Path                          | Owner    | What                                                                        |
+| ----------------------------- | -------- | --------------------------------------------------------------------------- |
+| `tools/film/timeline/`        | timeline | Node exporter: runs the engine's plan and rig code, writes `out/*.json`     |
+| `tools/film/blender/world/`   | world    | bpy scripts: terrain, grass, oaks, broom, flagging, sky, sun, materials     |
+| `tools/film/blender/robot/`   | robot    | bpy scripts: hexapod + FA-2 arm model, IK rig, tripod gait, pull            |
+| `tools/film/blender/scene.py` | world    | assembles world + robot + cameras from the timeline into one .blend         |
+| `tools/film/render/`          | render   | Modal app: Blender + OptiX GPU, resumable per-frame render, cost report     |
+| `tools/film/assets.toml`      | world    | every external asset: URL, sha256, licence (CC0 only); fetched to the cache |
+| `tools/film/CREDITS.md`       | world    | human-readable asset credits                                                |
+| `apps/web/src/lab/film/`      | player   | scroll follower, chapter media loader, overlay sync                         |
+| `apps/web/public/film/`       | player   | encoded chapter media (the only binaries in git)                            |
 
 Caches and renders never go in git: `~/.cache/hex-film/{assets,blend,frames}`.
 
