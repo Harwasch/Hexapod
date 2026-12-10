@@ -33,12 +33,16 @@ describe("hillside timeline", () => {
     expect(pulledBy(plan, timeAt(1, tl))).toBe(412);
   });
 
-  it("chases the rover past the third cluster of row 0, in about a minute and a half", () => {
-    expect(tl.chaseT).toBeGreaterThan(40);
-    expect(tl.chaseT).toBeLessThan(120);
+  it("chases the robot through a handful of pulls on row 0, slow enough to watch each", () => {
+    expect(tl.chaseT).toBeGreaterThan(30);
+    expect(tl.chaseT).toBeLessThan(60);
     const state = roverAt(plan, tl.chaseT, {} as RoverState);
     expect(state.row).toBe(0);
-    expect(pulledBy(plan, tl.chaseT)).toBeGreaterThan(10);
+    const pulls = pulledBy(plan, tl.chaseT);
+    expect(pulls).toBeGreaterThanOrEqual(5);
+    // Story seconds per pull at the fixed pace: at least about 0.4 s each.
+    const chaseSeconds = (BEATS.chase - BEATS.descend) * restoration.duration;
+    expect(chaseSeconds / pulls).toBeGreaterThan(0.4);
   });
 
   it("is monotonic, with no jump in speed where the chase hands over to the pull-back", () => {

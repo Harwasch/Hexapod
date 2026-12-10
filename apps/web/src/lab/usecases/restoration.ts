@@ -17,7 +17,9 @@ export const restoration: Scenario = {
   beats,
   plan: "hillside-broom",
   plant: "broom",
-  chaseUntilX: -22,
+  // Seven pulls into row 0 (sim 44.5 s): at the pace each 3.8 s pull plays in about half a
+  // second, slow enough to watch the arm work.
+  chaseUntilX: -42,
   camera: {
     // Wide morning aerial: swath below, sky above for the headline.
     opening: {

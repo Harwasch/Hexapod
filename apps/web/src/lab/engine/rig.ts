@@ -167,8 +167,9 @@ export class Rig {
     // Front three-quarter, to the side, to rear three-quarter: azimuth from the nose toward
     // the downhill side, where the camera has grass in front of it and the hill behind.
     const az = lerp(0.6, 2.2, k);
-    const dist = lerp(4.7, 5.6, k) * lerp(1, 1.32, p);
-    const h = lerp(1.45, 1.7, k) + 0.4 * p;
+    // Framed for the hexapod: body centre 0.24 m off the ground, arm reaching to about 0.8 m.
+    const dist = lerp(2.9, 3.4, k) * lerp(1, 1.32, p);
+    const h = lerp(0.82, 0.95, k) + 0.25 * p;
     const rx = s.x;
     const rz = s.z;
     const cx = rx + (fwd.x * Math.cos(az) + right.x * Math.sin(az)) * dist;
@@ -176,10 +177,10 @@ export class Rig {
     out.pos.set(cx, this.ground(cx, cz) + h, cz);
     // On a phone the aim sits ahead of the rover, so it holds the left-centre third with room
     // for the arm on its right.
-    const lead = lerp(0.45, -0.1, k) * (1 - p) + 0.45 * p;
+    const lead = lerp(0.3, -0.06, k) * (1 - p) + 0.3 * p;
     const lx = rx + fwd.x * lead;
     const lz = rz + fwd.z * lead;
-    out.look.set(lx, this.ground(lx, lz) + lerp(0.85, 0.95, k) + 0.25 * p, lz);
+    out.look.set(lx, this.ground(lx, lz) + lerp(0.36, 0.42, k) + 0.12 * p, lz);
     out.fov = fitFov(lerp(32, 29, k), aspect, 0.55);
     return out;
   }

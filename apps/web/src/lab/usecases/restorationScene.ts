@@ -8,8 +8,8 @@ import { story } from "../engine/story";
 import { smooth } from "../world/noise";
 import { restoration } from "./restoration";
 
-/** The mast head in the rover's frame (rover.ts MAST: x -0.655, head 1.3 m), a little above. */
-const MAST_HEAD = { x: -0.655, y: 1.46, z: 0 };
+/** Above the hexapod's back, in robot space (rover.ts). */
+const MAST_HEAD = { x: -0.24, y: 0.8, z: 0.1 };
 
 const beacon = buildBeacon(MAST_HEAD);
 

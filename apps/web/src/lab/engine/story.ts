@@ -308,7 +308,7 @@ export function story(scenario: Scenario, actions: Actions = {}): Mount {
     const jump = (q: number, scroll = true) => {
       pacer.jump(q);
       snap = true;
-      if (scroll) window.scrollTo(0, top + clamp(q) * range);
+      if (scroll) window.scrollTo({ top: top + clamp(q) * range, behavior: "instant" });
       p = read();
       stage.renderNow();
     };
