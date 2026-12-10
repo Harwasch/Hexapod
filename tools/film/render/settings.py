@@ -44,7 +44,7 @@ CYCLES: dict[str, Any] = {
 # AgX with its base look ("None" is AgX's own base contrast in Blender 4.2).
 VIEW: dict[str, Any] = {
     "view_transform": "AgX",
-    "look": "None",
+    "look": "AgX - Medium High Contrast",
     "exposure": 0.0,
     "gamma": 1.0,
 }
