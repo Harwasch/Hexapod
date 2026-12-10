@@ -68,7 +68,9 @@ interface Counts {
 }
 const COUNTS: Record<Tier, Counts> = {
   high: { d0: 9, rho: 22, blades: 10, segments: 3, blade: 1.1, fade: [28, 66], widen: 3.2 },
-  mid: { d0: 7.5, rho: 12, blades: 8, segments: 3, blade: 1.3, fade: [24, 58], widen: 3.2 },
+  // Phones: more, finer blades on two segments (same triangles as 8 blades on three), so close
+  // grass reads as blades, not ribbons.
+  mid: { d0: 7.5, rho: 16, blades: 10, segments: 2, blade: 0.95, fade: [24, 58], widen: 2.8 },
   low: { d0: 6, rho: 9, blades: 7, segments: 2, blade: 1.6, fade: [20, 48], widen: 3.2 },
 };
 
