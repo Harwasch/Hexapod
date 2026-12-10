@@ -25,6 +25,24 @@
 *::after {
   box-sizing: border-box;
 }
+/*
+ * --gutter is the one content edge every block shares: the header, the hero, the facts, the
+ * record, the price band, the form and the FAQ. A percentage, so it is measured inside the
+ * scrollbar, as the blocks are.
+ */
+:root {
+  --gutter: max(20px, env(safe-area-inset-left));
+}
+@media (min-width: 768px) {
+  :root {
+    --gutter: 40px;
+  }
+}
+@media (min-width: 1100px) {
+  :root {
+    --gutter: max(56px, calc((100% - 1248px) / 2));
+  }
+}
 html {
   background: var(--grass);
   color: var(--loam);
@@ -342,12 +360,6 @@ dd,
   stroke-linecap: round;
   opacity: 0.75;
 }
-.stem {
-  fill: none;
-  stroke: var(--sage);
-  stroke-width: 1.5;
-  stroke-linecap: round;
-}
 .stake {
   fill: none;
   stroke: var(--loam);
@@ -356,52 +368,6 @@ dd,
 .flag,
 .pin-flag {
   fill: var(--flag);
-}
-.dot {
-  fill: var(--flag);
-  stroke: var(--loam);
-  stroke-width: 0.8;
-}
-.plot {
-  fill: none;
-  stroke: var(--loam);
-  stroke-width: 1.4;
-  stroke-dasharray: 0.012 0.008;
-}
-.band {
-  fill: var(--straw);
-  opacity: 0.4;
-}
-.band-edge {
-  stroke: var(--loam);
-  stroke-width: 1.4;
-  stroke-dasharray: 3 5;
-}
-.carrier {
-  fill: var(--loam);
-}
-.track {
-  stroke: var(--loam);
-  stroke-width: 3;
-}
-.wheel {
-  fill: var(--straw);
-  stroke: var(--loam);
-  stroke-width: 2;
-}
-.mast,
-.body {
-  fill: none;
-  stroke: var(--loam);
-  stroke-width: 2.6;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-.mast {
-  stroke-width: 1.6;
-}
-.head {
-  fill: var(--loam);
 }
 
 /* Zone 0 scene */
@@ -503,63 +469,6 @@ dd,
  */
 .scene {
   --T: 5s;
-}
-.scene-restoration .sweep {
-  animation: sweep calc(var(--T) * 0.92) cubic-bezier(0.45, 0, 0.55, 1) both;
-}
-@keyframes sweep {
-  from {
-    transform: translateX(-60px);
-  }
-  to {
-    transform: translateX(450px);
-  }
-}
-.plant {
-  transform-box: fill-box;
-  transform-origin: 50% 100%;
-  animation: pull 480ms cubic-bezier(0.5, 0, 0.9, 0.6) var(--d) both;
-}
-@keyframes pull {
-  0% {
-    transform: none;
-    opacity: 1;
-  }
-  35% {
-    transform: translateY(-5px) rotate(-6deg);
-    opacity: 1;
-  }
-  100% {
-    transform: translateY(-24px) rotate(-28deg);
-    opacity: 0;
-  }
-}
-.dot {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: mark 360ms cubic-bezier(0.2, 0.9, 0.3, 1) var(--d) both;
-}
-@keyframes mark {
-  from {
-    opacity: 0;
-    transform: scale(0.4);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-.plot {
-  stroke-dashoffset: 1;
-  animation: plot 900ms ease-out calc(var(--T) * 0.82) both;
-}
-@keyframes plot {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
 }
 .scene-zone-0 .hand {
   transform-box: view-box;
@@ -668,8 +577,8 @@ dd,
   font-size: 0.875rem;
 }
 .sheet-tag {
-  background: var(--flag);
-  color: var(--loam);
+  background: var(--loam);
+  color: var(--straw);
   padding: 4px 10px;
   border-radius: 4px;
   font-weight: 750;
@@ -817,7 +726,7 @@ dd,
   margin-top: 22px;
   padding: 16px;
   border-radius: 10px;
-  background: var(--flag);
+  background: var(--straw);
   color: var(--loam);
 }
 .pilot-tag {
@@ -947,7 +856,7 @@ dd,
 .field textarea:focus-visible {
   outline: none;
   border-color: var(--loam);
-  box-shadow: 0 0 0 3px var(--flag);
+  box-shadow: 0 0 0 3px rgb(42 34 23 / 0.3);
 }
 .field [aria-invalid="true"] {
   border-color: #8a1c3c;
@@ -1078,7 +987,7 @@ dd,
 .dock-price {
   padding: 10px 12px;
   border-radius: 12px;
-  background: var(--flag);
+  background: var(--hay);
   color: var(--loam);
   font-weight: 750;
   font-size: 0.9375rem;
@@ -1302,11 +1211,8 @@ dd,
 @media (min-width: 1100px) {
   .site-header,
   .site-footer {
-    max-width: 1360px;
-    margin-left: auto;
-    margin-right: auto;
-    padding-left: 56px;
-    padding-right: 56px;
+    padding-left: var(--gutter);
+    padding-right: var(--gutter);
   }
   .hero {
     display: grid;
@@ -1335,9 +1241,8 @@ dd,
   .reserve,
   .faq,
   .index {
-    max-width: 1248px;
-    margin-left: auto;
-    margin-right: auto;
+    margin-left: var(--gutter);
+    margin-right: var(--gutter);
   }
   .facts {
     margin-top: 48px;
@@ -1354,7 +1259,7 @@ dd,
   }
   .price {
     margin-top: 120px;
-    padding: 96px max(56px, calc((100vw - 1248px) / 2)) 88px;
+    padding: 96px var(--gutter) 88px;
     display: grid;
     grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
     column-gap: 40px;

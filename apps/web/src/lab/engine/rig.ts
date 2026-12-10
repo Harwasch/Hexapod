@@ -1,24 +1,15 @@
 /**
- * The hillside's choreography: story progress q (0..1, the smoothed scroll through the pinned
- * stage) decides everything else, so any q renders the same frame however it was reached.
- *
- *   hold     q < BEATS.hold        wide telephoto aerial, the headline over the sky
- *   descend  .. BEATS.descend      the camera drops to the start of row 0, the lens widens
- *   chase    .. BEATS.chase        a low tracking shot beside the rover; q maps to sim time
- *   pull     .. BEATS.pull         back up to the air while the pass runs to its end
- *   map      .. 1                  the finished map, held
+ * The story's camera and choreography: story progress q (0..1, paced by pacer.ts) decides
+ * everything else, so any q renders the same frame however it was reached. The chapters are
+ * the scenario's beats (scenario.ts); the aerials are the scenario's, the chase beside the
+ * robot and the flights between are the engine's.
  *
  * Pure apart from the reusable vectors it writes into; nothing here allocates per frame.
  */
 import { Vector3 } from "three";
 import { clamp, lerp, smooth } from "../world/noise";
 import type { Plan, RoverState } from "../world/plan";
-
-/** The map lands at `pull`; the last 8 % is a held, quiet frame before the price block. */
-export const BEATS = { hold: 0.045, descend: 0.25, chase: 0.7, pull: 0.92 } as const;
-
-/** Sim time where the chase hands over to the pull-back: the rover past the third cluster. */
-export const CHASE_UNTIL_X = -22;
+import type { Aerial, Beats, Fit } from "./scenario";
 
 export interface Shot {
   pos: Vector3;
@@ -73,44 +64,48 @@ export interface Timeline {
 }
 
 /** Simulation time for progress q. Continuous in value and speed across the beat seams. */
-export function timeAt(q: number, tl: Timeline): number {
-  if (q <= BEATS.descend) return 0;
-  const chaseLen = BEATS.chase - BEATS.descend;
-  if (q <= BEATS.chase) return tl.chaseT * ((q - BEATS.descend) / chaseLen);
-  if (q >= BEATS.pull) return tl.duration;
-  const u = (q - BEATS.chase) / (BEATS.pull - BEATS.chase);
+export function timeAt(q: number, tl: Timeline, beats: Beats): number {
+  if (q <= beats.descend) return 0;
+  const chaseLen = beats.chase - beats.descend;
+  if (q <= beats.chase) return tl.chaseT * ((q - beats.descend) / chaseLen);
+  if (q >= beats.pull) return tl.duration;
+  const u = (q - beats.chase) / (beats.pull - beats.chase);
   const rest = tl.duration - tl.chaseT;
   // Starts at the chase's speed, then sweeps through the rest of the pass and eases to a stop.
-  const a = clamp(((tl.chaseT / chaseLen) * (BEATS.pull - BEATS.chase)) / rest, 0, 1);
+  const a = clamp(((tl.chaseT / chaseLen) * (beats.pull - beats.chase)) / rest, 0, 1);
   const s = u * u * (3 - 2 * u);
   return tl.chaseT + rest * (a * u + (1 - a) * s);
 }
 
-export function chaseUntil(plan: Plan): number {
+/** Sim time where the chase hands over to the pull-back: the robot at x on the first row. */
+export function chaseUntil(plan: Plan, x: number): number {
   for (const s of plan.segments) {
-    if (s.kind === "drive" && s.row === 0 && s.x0 <= CHASE_UNTIL_X && s.x1 >= CHASE_UNTIL_X) {
-      return s.t0 + (CHASE_UNTIL_X - s.x0);
+    if (s.kind === "drive" && s.row === 0 && s.x0 <= x && s.x1 >= x) {
+      return s.t0 + (x - s.x0);
     }
   }
   return 80;
 }
 
 /** Headline opacity: full over the aerial, gone as the descent gets going. */
-export const headlineAt = (q: number) => 1 - smooth(BEATS.hold * 0.6, BEATS.hold + 0.06, q);
+export const headlineAt = (q: number, beats: Beats) =>
+  1 - smooth(beats.hold * 0.6, beats.hold + 0.06, q);
 /** Counters and their scrim: in as the camera reaches the ground. */
-export const hudAt = (q: number) => smooth(BEATS.descend - 0.05, BEATS.descend + 0.01, q);
+export const hudAt = (q: number, beats: Beats) =>
+  smooth(beats.descend - 0.05, beats.descend + 0.01, q);
 /** The mapped overlay: in as the chase ends, so the climb has the map as its subject. */
-export const surveyAt = (q: number) =>
-  smooth(BEATS.chase - 0.015, BEATS.chase + 0.04, q) *
-  (0.85 + 0.15 * smooth(BEATS.pull - 0.05, BEATS.pull, q));
+export const surveyAt = (q: number, beats: Beats) =>
+  smooth(beats.chase - 0.015, beats.chase + 0.04, q) *
+  (0.85 + 0.15 * smooth(beats.pull - 0.05, beats.pull, q));
 /** Radius (m) of the map drawn outward from the rover: from nothing to the whole swath. */
-export const surveyRadiusAt = (q: number) =>
-  4 + 216 * smooth(BEATS.chase - 0.015, BEATS.pull - 0.03, q) ** 1.6;
+export const surveyRadiusAt = (q: number, beats: Beats) =>
+  4 + 216 * smooth(beats.chase - 0.015, beats.pull - 0.03, q) ** 1.6;
 /** The rover's beacon: on over the aerial and the descent, off once the camera is beside it. */
-export const beaconAt = (q: number) =>
-  smooth(0.01, BEATS.hold + 0.02, q) * (1 - smooth(BEATS.descend - 0.07, BEATS.descend - 0.02, q));
+export const beaconAt = (q: number, beats: Beats) =>
+  smooth(0.01, beats.hold + 0.02, q) * (1 - smooth(beats.descend - 0.07, beats.descend - 0.02, q));
 /** Haze over the opening: thinner (crisper, warmer) over the aerial, normal by the ground. */
-export const hazeAt = (q: number) => lerp(0.55, 1, smooth(BEATS.hold, BEATS.descend - 0.05, q));
+export const hazeAt = (q: number, beats: Beats) =>
+  lerp(0.55, 1, smooth(beats.hold, beats.descend - 0.05, q));
 
 type Ground = (x: number, z: number) => number;
 
@@ -137,26 +132,30 @@ export class Rig {
   constructor(
     private readonly ground: Ground,
     endState: RoverState,
+    private readonly camera: { opening: Aerial; closing: Aerial },
+    private readonly beats: Beats,
   ) {
     this.endState = { ...endState, pull: null };
   }
 
-  /** Beat 1: the wide morning aerial, swath below, sky above for the headline. */
-  private opening(aspect: number, out: Pose): Pose {
+  /** A scenario aerial, fitted between its landscape and portrait framings. */
+  private aerial(view: Aerial, aspect: number, out: Pose): Pose {
     const p = portraitness(aspect);
-    out.look.set(lerp(-4, -2, p), lerp(30, 32, p), lerp(-40, -30, p));
-    out.pos.set(lerp(-52, -20, p), lerp(84, 58, p), lerp(392, 240, p));
-    out.fov = fitFov(lerp(21, 24.4, p), aspect, 0.82);
+    const at = (f: Fit) => lerp(f[0], f[1], p);
+    out.pos.set(at(view.pos[0]), at(view.pos[1]), at(view.pos[2]));
+    out.look.set(at(view.look[0]), at(view.look[1]), at(view.look[2]));
+    out.fov = fitFov(at(view.fov), aspect, view.keep);
     return out;
   }
 
-  /** Beat 5: higher and steeper, so the swath reads as a map. */
+  /** The first chapter: the scenario's opening aerial. */
+  private opening(aspect: number, out: Pose): Pose {
+    return this.aerial(this.camera.opening, aspect, out);
+  }
+
+  /** The last chapter: the scenario's closing aerial, over the finished map. */
   private closing(aspect: number, out: Pose): Pose {
-    const p = portraitness(aspect);
-    out.look.set(lerp(7, 0, p), lerp(12, 16, p), lerp(0, -4, p));
-    out.pos.set(lerp(-46, -25, p), lerp(150, 160, p), lerp(168, 153, p));
-    out.fov = fitFov(lerp(34, 26.5, p), aspect, 0.86);
-    return out;
+    return this.aerial(this.camera.closing, aspect, out);
   }
 
   /** The low tracking shot: u runs 0..1 through the chase; the orbit glides front to rear. */
@@ -186,14 +185,14 @@ export class Rig {
   }
 
   shot(q: number, s: RoverState, aspect: number, out: Shot): Shot {
-    const { a, b, ground } = this;
-    if (q <= BEATS.hold) {
+    const { a, b, ground, beats } = this;
+    if (q <= beats.hold) {
       this.opening(aspect, a);
       this.copy(a, out);
       out.focus.set(0, 18, 0);
       out.radius = 110;
-    } else if (q <= BEATS.descend) {
-      const u = (q - BEATS.hold) / (BEATS.descend - BEATS.hold);
+    } else if (q <= beats.descend) {
+      const u = (q - beats.hold) / (beats.descend - beats.hold);
       this.opening(aspect, a);
       this.chase(0, s, aspect, b);
       // Across the valley high, over the oaks, swinging round to come in along the row from
@@ -204,14 +203,14 @@ export class Rig {
       const k = smooth(0.2, 1, u);
       out.focus.lerpVectors(this.v.set(0, 18, 0), b.look, k);
       out.radius = Math.exp(lerp(Math.log(110), Math.log(9), k));
-    } else if (q <= BEATS.chase) {
-      const u = (q - BEATS.descend) / (BEATS.chase - BEATS.descend);
+    } else if (q <= beats.chase) {
+      const u = (q - beats.descend) / (beats.chase - beats.descend);
       this.chase(u, s, aspect, b);
       this.copy(b, out);
       out.focus.copy(b.look);
       out.radius = 9;
     } else {
-      const u = clamp((q - BEATS.chase) / (BEATS.pull - BEATS.chase));
+      const u = clamp((q - beats.chase) / (beats.pull - beats.chase));
       this.chase(1, this.endState, aspect, a);
       // The camera climbs from where the chase left it, still watching the rover drive on.
       a.look.set(s.x, this.ground(s.x, s.z) + 0.6, s.z);

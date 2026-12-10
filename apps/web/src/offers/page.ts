@@ -1,5 +1,7 @@
 import { brand, brandStyles } from "../brand";
 import { money, offerPrices, type OfferPage, type OfferSlug } from "./config";
+import { storyHead, storyStage } from "../lab/engine/markup";
+import { restoration } from "../lab/usecases/restoration";
 import { miniScene, scene } from "./scenes";
 
 /**
@@ -9,7 +11,7 @@ import { miniScene, scene } from "./scenes";
  */
 const headlines: Record<OfferPage, string> = {
   offers: "Pick your ground.",
-  restoration: "It comes back. So do we.",
+  restoration: restoration.headline,
   "zone-0": "Five feet. Kept clear.",
 };
 
@@ -41,11 +43,13 @@ const icon = (name: keyof typeof icons) =>
   `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${icons[name]}</svg>`;
 
 function header(page: OfferPage): string {
+  // Over a 3D story the header floats on the stage: the wordmark and Reserve only.
+  const over = page === "restoration";
   const right =
     page === "offers"
       ? `<span class="season">2027</span>`
-      : `<a class="nav-link" data-offer-link href="/offers">All offers</a><a class="nav-cta" href="#reserve">Reserve</a>`;
-  return `<a class="skip-link" href="#main">Skip to content</a><header class="site-header"><a class="wordmark" href="/landing.html" translate="no">${mark}<span>${escape(brand.wordmark)}</span></a><nav aria-label="Offers">${right}</nav></header>`;
+      : `${over ? "" : `<a class="nav-link" data-offer-link href="/offers">All offers</a>`}<a class="nav-cta" href="#reserve">Reserve</a>`;
+  return `<a class="skip-link" href="#main">Skip to content</a><header class="site-header${over ? " is-over" : ""}"><a class="wordmark" href="/landing.html" translate="no">${mark}<span>${escape(brand.wordmark)}</span></a><nav aria-label="Offers">${right}</nav></header>`;
 }
 
 function footer(): string {
@@ -223,7 +227,7 @@ function offer(slug: OfferSlug): string {
       ? `from ${money(offerPrices.restoration.light)}`
       : `${money(offerPrices.zone0.annual)} / yr`;
   return `<main id="main" class="offer offer-page-${slug}">
-    <section class="hero"><h1>${headlines[slug].replace(". ", ". <br>")}</h1>${scene(slug)}</section>
+    ${slug === "restoration" ? storyStage(restoration) : `<section class="hero"><h1>${headlines[slug].replace(". ", ". <br>")}</h1>${scene("zone-0")}</section>`}
     <ul class="facts">${d.facts.map(([name, label]) => `<li>${icon(name)}${label}</li>`).join("")}</ul>
     ${record(slug)}${pricing(slug)}${reservation(slug)}
     <section class="faq" aria-labelledby="faq-title"><h2 id="faq-title">Questions</h2>${d.faq.map(([q, a]) => `<details><summary>${q}<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6"/></svg></summary><p>${a}</p></details>`).join("")}</section>
@@ -245,7 +249,10 @@ export function offerDocument(html: string): string {
   const page = match[1] as OfferPage;
   return html
     .replace("<!-- offer-content -->", renderPage(page))
-    .replace("<!-- brand-style -->", `${head}<style>:root{${brandStyles}}</style>`)
+    .replace(
+      "<!-- brand-style -->",
+      `${head}${page === "restoration" ? storyHead(restoration) : ""}<style>:root{${brandStyles}}</style>`,
+    )
     .replace(
       /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/,
       `<meta name="description" content="${escape(descriptions[page])}" />`,

@@ -1,19 +1,24 @@
 import { describe, expect, it } from "vitest";
 import { makePlan, pulledBy, roverAt, type RoverState } from "../world/plan";
 import { heightAt } from "../world/terrain";
-import {
-  beaconAt,
-  BEATS,
-  chaseUntil,
-  fitFov,
-  headlineAt,
-  hudAt,
-  makeShot,
-  Rig,
-  surveyAt,
-  surveyRadiusAt,
-  timeAt,
-} from "./rig";
+import { restoration } from "../usecases/restoration";
+import * as r from "./rig";
+import { fitFov, makeShot } from "./rig";
+
+/** The restoration scenario's chapters and camera: the rig's first consumer. */
+const BEATS = restoration.beats;
+const timeAt = (q: number, tl: r.Timeline) => r.timeAt(q, tl, BEATS);
+const chaseUntil = (p: ReturnType<typeof makePlan>) => r.chaseUntil(p, restoration.chaseUntilX);
+const headlineAt = (q: number) => r.headlineAt(q, BEATS);
+const hudAt = (q: number) => r.hudAt(q, BEATS);
+const surveyAt = (q: number) => r.surveyAt(q, BEATS);
+const surveyRadiusAt = (q: number) => r.surveyRadiusAt(q, BEATS);
+const beaconAt = (q: number) => r.beaconAt(q, BEATS);
+class Rig extends r.Rig {
+  constructor(ground: (x: number, z: number) => number, end: RoverState) {
+    super(ground, end, restoration.camera, BEATS);
+  }
+}
 
 const plan = makePlan();
 const tl = { chaseT: chaseUntil(plan), duration: plan.duration };

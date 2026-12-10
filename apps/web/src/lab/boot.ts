@@ -23,6 +23,8 @@ export interface LabScene {
   ready: Promise<void>;
   setPaused(paused: boolean): void;
   fps(): number;
+  /** Story progress (0..1), for scroll stories: tests and pacing captures. */
+  progress?(): number;
   /** Test and capture hook: put the scene in a named state (page-defined). */
   debug?(command: string): void;
 }

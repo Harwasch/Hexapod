@@ -1,0 +1,268 @@
+/*
+ * Story stage: a pinned full-screen 3D frame (poster first, the canvas fades in over it) with
+ * its overlay, inside the offer page's own system (offers.css: tokens, type, grid). The
+ * engine drives two numbers on the stage: --h1 (headline, 1 → 0 as the camera descends) and
+ * --hud (counters and their scrim, 0 → 1 as it reaches the ground). Only opacity and
+ * transform change per frame.
+ *
+ * --gutter is the page's content edge (offers.css), so the headline, the counters, the
+ * header and every block below share one left edge.
+ */
+.story {
+  --foot: max(20px, env(safe-area-inset-bottom));
+  position: relative;
+  height: var(--story-wide, 100svh);
+}
+@media (max-aspect-ratio: 1/1) {
+  .story {
+    height: var(--story-tall, 100svh);
+  }
+}
+@media (max-width: 767px) {
+  /* Clear of the phone's reserve dock (offers.css .dock: 60 px, 12 px off the bottom). */
+  .offer .story {
+    --foot: calc(88px + env(safe-area-inset-bottom));
+  }
+}
+@media (min-width: 768px) {
+  .story {
+    --foot: 40px;
+  }
+}
+@media (min-width: 1100px) {
+  .story {
+    --foot: 48px;
+  }
+}
+
+.story .lab-pin {
+  position: sticky;
+  top: 0;
+  height: 100svh;
+  overflow: hidden;
+  background: #d9cfb5;
+}
+.story .lab-poster,
+.story .lab-poster img,
+.story .lab-gl {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.story .lab-poster img {
+  object-fit: cover;
+}
+.story .lab-gl {
+  display: block;
+  /* Hidden, not only transparent, until live: a transparent canvas is still composited, and
+     software compositors copy every new frame out of it. */
+  visibility: hidden;
+  opacity: 0;
+  transition:
+    opacity 700ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s;
+  touch-action: pan-y;
+}
+.story[data-gl="live"] .lab-gl {
+  visibility: visible;
+  opacity: 1;
+}
+
+/* ---------- Headline ---------- */
+.story .lab-h1 {
+  position: absolute;
+  z-index: 2;
+  left: var(--gutter);
+  right: var(--gutter);
+  top: calc(max(14px, env(safe-area-inset-top)) + 84px);
+  max-width: 11ch;
+  color: var(--loam);
+  opacity: var(--h1, 1);
+  transform: translate3d(0, calc((1 - var(--h1, 1)) * -28px), 0);
+  will-change: opacity, transform;
+}
+@media (min-width: 1100px) {
+  .story .lab-h1 {
+    top: 132px;
+    font-size: clamp(4.5rem, 6vw, 6rem);
+  }
+}
+
+/*
+ * Morning haze over the far ridges, behind the headline: the sky's own colour, thinning down
+ * the frame. Leaves with the headline.
+ */
+.story .lab-pin::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 1;
+  height: 58%;
+  background: linear-gradient(
+    to bottom,
+    rgb(198 208 216 / 0.74),
+    rgb(222 214 196 / 0.52) 30%,
+    rgb(232 214 180 / 0.24) 58%,
+    rgb(232 214 180 / 0.08) 80%,
+    rgb(232 214 180 / 0)
+  );
+  opacity: var(--h1, 1);
+  pointer-events: none;
+}
+
+/* A warm floor of shade under the counters, so they read over sunlit grass. */
+.story .lab-pin::before {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  z-index: 1;
+  height: min(46%, 380px);
+  background: linear-gradient(
+    to top,
+    rgb(42 34 23 / 0.66),
+    rgb(42 34 23 / 0.36) 40%,
+    rgb(42 34 23 / 0)
+  );
+  opacity: var(--hud, 0);
+  pointer-events: none;
+}
+
+/* ---------- Counters and tools ---------- */
+.story .lab-stats {
+  position: absolute;
+  z-index: 2;
+  left: var(--gutter);
+  bottom: var(--foot);
+  display: flex;
+  gap: 28px;
+  color: var(--straw);
+  opacity: var(--hud, 0);
+  text-shadow: 0 1px 14px rgb(42 34 23 / 0.35);
+}
+.story .lab-stats p {
+  display: grid;
+}
+.story .lab-stats output {
+  min-width: 3ch;
+  font-weight: 800;
+  font-stretch: 85%;
+  font-size: clamp(2.5rem, 11vw, 4.5rem);
+  line-height: 1;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+.story .lab-stats span {
+  font-weight: 650;
+  font-size: 0.875rem;
+  color: var(--hay);
+}
+.story .lab-tools {
+  position: absolute;
+  z-index: 2;
+  right: var(--gutter);
+  bottom: var(--foot);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.story .lab-sim {
+  font-weight: 650;
+  font-size: 0.8125rem;
+  color: var(--straw);
+  text-shadow: 0 1px 10px rgb(42 34 23 / 0.6);
+}
+.story .lab-pause {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 50%;
+  background: rgb(42 34 23 / 0.78);
+  color: var(--straw);
+  cursor: pointer;
+}
+.story .lab-pause[hidden],
+.story[data-gl="still"] .lab-pause,
+.story[data-gl="none"] .lab-pause {
+  display: none;
+}
+.story .lab-pause svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.story .lab-pause .i-play {
+  display: none;
+  fill: currentColor;
+  stroke: none;
+}
+.story .lab-pause[data-state="paused"] .i-play {
+  display: block;
+}
+.story .lab-pause[data-state="paused"] .i-pause {
+  display: none;
+}
+
+/* Before the scene runs, the poster is the opening frame: no counters yet. */
+.story:not([data-gl]) .lab-stats {
+  opacity: 0;
+}
+/* Reduced motion and no WebGL: the poster with the finished numbers, as one still. */
+.story[data-gl="still"] .lab-pin::before,
+.story[data-gl="none"] .lab-pin::before,
+.story[data-gl="still"] .lab-stats,
+.story[data-gl="none"] .lab-stats {
+  opacity: 1;
+}
+
+/* ---------- Header over the stage ---------- */
+.site-header.is-over {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 10;
+  pointer-events: none;
+}
+.site-header.is-over > * {
+  pointer-events: auto;
+}
+.site-header.is-over .wordmark {
+  padding: 0 14px 0 10px;
+  margin-left: -10px;
+  border-radius: 999px;
+  background: rgb(248 236 198 / 0.88);
+}
+/* A hairline of straw keeps the loam button visible over the loam price band. */
+.site-header.is-over .nav-cta {
+  box-shadow: 0 0 0 1.5px rgb(248 236 198 / 0.4);
+}
+
+/* ?poster: the opening frame only, for the poster capture script. */
+body[data-poster] .site-header,
+body[data-poster] .skip-link,
+body[data-poster] .lab-pin > :not(.lab-gl),
+body[data-poster] .story ~ *,
+body[data-poster] main ~ * {
+  display: none;
+}
+body[data-poster] .lab-gl {
+  visibility: visible;
+  opacity: 1;
+  transition: none;
+}
+.lab-fps {
+  position: fixed;
+  top: 70px;
+  right: 16px;
+  z-index: 20;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgb(0 0 0 / 0.6);
+  color: #fff;
+  font: 600 12px/1.2 var(--font);
+}

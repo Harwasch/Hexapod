@@ -40,15 +40,19 @@ async function fillForm(page: Page, slug: "restoration" | "zone-0") {
 
 for (const [path, heading] of [
   ["/offers", "Pick your ground."],
-  ["/offers/restoration", "It comes back. So do we."],
+  ["/offers/restoration", "Invasive plants, pulled by robot."],
   ["/offers/zone-0", "Five feet. Kept clear."],
 ] as const) {
   test(`${path} is deep-linkable, light and fits a phone`, async ({ page }) => {
     const { views } = await stubOffers(page);
     const heavy: string[] = [];
+    // Restoration's 3D hero loads three.js after the first paint (lab/boot.ts); nothing else may.
+    const banned =
+      path === "/offers/restoration"
+        ? /cesium|spark|posthog|google-analytics/i
+        : /cesium|three\.js|spark|posthog|google-analytics/i;
     page.on("request", (request) => {
-      if (/cesium|three\.js|spark|posthog|google-analytics/i.test(request.url()))
-        heavy.push(request.url());
+      if (banned.test(request.url())) heavy.push(request.url());
     });
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${path}?ref=eci-josh`);
@@ -145,7 +149,7 @@ test("tracking failure never prevents reserving and no full URL or personal data
 
 test("the scene can be paused and played by keyboard", async ({ page }) => {
   await stubOffers(page);
-  await page.goto("/offers/restoration");
+  await page.goto("/offers/zone-0");
   const toggle = page.locator(".scene-toggle");
   await expect(toggle).toHaveAccessibleName("Pause animation");
   await toggle.focus();
@@ -163,18 +167,17 @@ test("the scene can be paused and played by keyboard", async ({ page }) => {
   await expect(toggle).toHaveAccessibleName(/Pause animation|Replay animation/);
 });
 
-test("dragging across the scene scrubs the pass before and after", async ({ page }) => {
+test("dragging across the scene scrubs the visit before and after", async ({ page }) => {
   await stubOffers(page);
-  await page.goto("/offers/restoration");
+  await page.goto("/offers/zone-0");
   const stage = page.locator(".scene-stage");
   const box = await stage.boundingBox();
   if (!box) throw new Error("no scene");
-  const count = page.locator(".scene output");
   await page.mouse.move(box.x + box.width - 2, box.y + box.height / 2);
   await page.mouse.down();
-  await expect(count).toHaveText(String(await count.getAttribute("data-total")));
+  await expect(stage).toHaveAttribute("aria-valuenow", /^(99|100)$/);
   await page.mouse.move(box.x + 2, box.y + box.height / 2, { steps: 6 });
-  await expect(count).toHaveText("0");
+  await expect(stage).toHaveAttribute("aria-valuenow", /^[01]$/);
   await page.mouse.up();
   await stage.focus();
   for (let i = 0; i < 10; i += 1) await page.keyboard.press("ArrowRight");
@@ -201,7 +204,20 @@ test("phones get a thumb-reachable reserve button that steps aside at the form",
 
 test.describe("reduced motion", () => {
   test.use({ reducedMotion: "reduce" });
-  for (const slug of ["restoration", "zone-0"]) {
+  test("restoration shows the 3D hero's still poster with the finished numbers", async ({
+    page,
+  }) => {
+    await stubOffers(page);
+    await page.goto("/offers/restoration");
+    await expect(page.locator("[data-lab-stage]")).toHaveAttribute("data-gl", "still");
+    await expect(page.locator(".lab-poster img")).toBeVisible();
+    await expect(page.locator(".lab-sim")).toHaveText("Simulated");
+    await expect(page.locator("[data-counter=removed]")).toHaveText("412");
+    await expect(page.locator(".lab-pause")).toBeHidden();
+    await page.getByRole("link", { name: "Reserve", exact: true }).click();
+    await expect(page.getByRole("form")).toBeInViewport();
+  });
+  for (const slug of ["zone-0"]) {
     test(`${slug} shows the finished, still scene`, async ({ page }) => {
       await stubOffers(page);
       await page.goto(`/offers/${slug}`);
@@ -233,7 +249,10 @@ test.describe("without JavaScript", () => {
     page,
   }) => {
     await page.goto("/offers/restoration");
-    await expect(page.getByRole("heading", { level: 1 })).toHaveText("It comes back. So do we.");
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+      "Invasive plants, pulled by robot.",
+    );
+    await expect(page.locator(".lab-poster img")).toBeVisible();
     await expect(page.getByRole("cell", { name: "$450" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Reserve a 2027 slot" })).toBeDisabled();
     expect(await page.locator("form [name]").count()).toBe(0);
