@@ -1,8 +1,9 @@
 /**
  * California oaks: valley oaks (broad, spreading), blue oaks (smaller, rounder, grey-green) and a
- * lopsided wide one. Short trunks forking into heavy limbs under a lumpy canopy built from
- * noise-displaced blobs whose normals are bent toward the whole crown's, so it shades as one
- * soft mass with clumps rather than as a pile of balls.
+ * lopsided wide one. Short trunks fork into crooked limbs, each carrying its own leaf mass: a
+ * crown of separate, uneven masses with gaps that show the wood and the sky, not one dome.
+ * Each species is grown from a couple of seeds, and every tree is stretched, leaned and tinted
+ * on its own, so no two neighbours match.
  *
  * They grow outside the swath, gathered along the gullies and the creek where the ground holds
  * water, with a few small ones along the swath's lower edge for the ground-level views.
@@ -43,63 +44,83 @@ interface Shape {
   base: number;
   trunk: number;
   fork: number;
-  /** Canopy centre offset along x (lopsided crowns). */
-  shift: number;
-  /** How far the outer crown hangs below its middle (valley oaks droop), in crown heights. */
-  skirt: number;
-  /** Heavy limbs from the fork. */
-  limbs: number;
+  /** Leaf masses around the rim (a range), and over the middle. */
+  masses: readonly [number, number];
+  crown: number;
+  /** A rim mass's distance out and its radius, in crown half-widths. */
+  reach: number;
+  size: number;
+  /** A mass's height over its width (oak masses are flat-bottomed domes). */
+  flat: number;
+  /** How much one side of the crown outgrows the other (0 symmetric). */
+  lopsided: number;
+  /** How far the rim masses hang below the middle ones, in crown heights. */
+  droop: number;
   leaf: string;
   bark: string;
 }
 
 const SHAPES: Shape[] = [
-  // Valley oak: broad, heavy, drooping outer crown.
+  // Valley oak: broad, heavy limbs reaching out to separate drooping masses.
   {
     radius: 7.6,
     height: 7.2,
     base: 2.1,
     trunk: 0.68,
     fork: 1.9,
-    shift: 0,
-    skirt: 0.11,
-    limbs: 4,
+    masses: [7, 9],
+    crown: 1,
+    reach: 0.7,
+    size: 0.22,
+    flat: 0.52,
+    lopsided: 0.22,
+    droop: 0.16,
     leaf: "#64753f",
     bark: "#5a544d",
   },
-  // Blue oak: smaller, rounder, blue-grey leaves.
+  // Blue oak: smaller, more compact, blue-grey, a few crooked limbs.
   {
     radius: 4.7,
     height: 5.8,
     base: 1.8,
     trunk: 0.44,
     fork: 1.5,
-    shift: 0,
-    skirt: 0.04,
-    limbs: 3,
+    masses: [5, 6],
+    crown: 1,
+    reach: 0.6,
+    size: 0.29,
+    flat: 0.64,
+    lopsided: 0.18,
+    droop: 0.05,
     leaf: "#728068",
     bark: "#66625c",
   },
-  // A wide, lopsided valley oak.
+  // A wide, lopsided valley oak, grown out toward open ground.
   {
     radius: 8.8,
     height: 6.4,
     base: 2.0,
     trunk: 0.72,
     fork: 1.7,
-    shift: 1.5,
-    skirt: 0.14,
-    limbs: 5,
+    masses: [8, 10],
+    crown: 1,
+    reach: 0.72,
+    size: 0.2,
+    flat: 0.5,
+    lopsided: 0.42,
+    droop: 0.2,
     leaf: "#687845",
     bark: "#57514a",
   },
 ];
 
+/** Different trees grown per species (seeds), by tier: each one more draw call pair. */
+const FORMS: Record<Tier | "far", number> = { high: 2, mid: 2, low: 1, far: 1 };
+
 interface Detail {
-  /** Leaf clumps on the crown's shell, and inside it (so it is never see-through). */
+  /** Leaf clumps over all the masses' shells. */
   shell: number;
-  fill: number;
-  /** Icosahedron subdivision per clump. */
+  /** Icosahedron subdivision per clump (the sprays draw the outline, so 0 does). */
   detail: number;
   radial: number;
   /** Bends per limb. */
@@ -110,32 +131,90 @@ interface Detail {
 }
 
 const DETAIL: Record<Tier | "far", Detail> = {
-  high: { shell: 70, fill: 10, detail: 1, radial: 9, bends: 3, twigs: 2, cards: 9 },
-  mid: { shell: 52, fill: 7, detail: 1, radial: 7, bends: 2, twigs: 1, cards: 7 },
-  low: { shell: 36, fill: 5, detail: 0, radial: 6, bends: 2, twigs: 1, cards: 4 },
-  // Hundreds of metres out a tree is a few pixels: a dozen low clumps and a trunk.
-  far: { shell: 14, fill: 3, detail: 0, radial: 4, bends: 1, twigs: 0, cards: 3 },
+  high: { shell: 140, detail: 0, radial: 9, bends: 3, twigs: 2, cards: 7 },
+  mid: { shell: 96, detail: 0, radial: 7, bends: 2, twigs: 1, cards: 5 },
+  low: { shell: 56, detail: 0, radial: 6, bends: 2, twigs: 1, cards: 4 },
+  // Hundreds of metres out a tree is a few pixels: a couple of dozen low clumps and a trunk.
+  far: { shell: 26, detail: 0, radial: 4, bends: 1, twigs: 0, cards: 2 },
 };
 
 /** Oaks farther than this from the swath's centre use the far geometry. */
 const FAR = 230;
 
+/** A leaf mass: an ellipsoid, flatter underneath, at the end of a limb. */
+interface Mass {
+  c: Vector3;
+  r: number;
+  /** Half-height over and under the centre. */
+  up: number;
+  down: number;
+  tint: number;
+}
+
+/** Where p sits in a mass: below 1 inside, 1 on its surface. */
+function massDepth(m: Mass, p: Vector3): number {
+  const dy = p.y - m.c.y;
+  const h = dy >= 0 ? m.up : m.down;
+  return Math.hypot((p.x - m.c.x) / m.r, dy / h, (p.z - m.c.z) / m.r);
+}
+
 /**
- * The crown's outline: a dome over a flatter underside, with the outer edge hanging lower on
- * valley oaks. `u` runs from -1 (underneath) to 1 (top), `a` around; returns a point on it.
+ * The crown as a handful of leaf masses: a ring of them at the ends of the heavy limbs, spaced
+ * unevenly and grown bigger on one side, and one or two over the middle. Gaps between them show
+ * the limbs and the sky, and from above each mass shades as its own dome.
  */
-function crownPoint(shape: Shape, a: number, u: number, k: number, out: Vector3): Vector3 {
-  const { radius: R, height: H, base, shift, skirt } = shape;
-  const s = Math.sqrt(Math.max(0, 1 - u * u));
-  const up = u >= 0 ? u * H * 0.62 : u * H * 0.3;
-  // Droop: the rim (u near 0) hangs lower than the middle.
-  const droop = -skirt * H * Math.exp(-u * u * 6);
-  const mid = base + H * 0.38;
-  return out.set(
-    shift + Math.cos(a) * s * R * k,
-    mid + (up + droop) * k + (1 - k) * H * 0.05,
-    Math.sin(a) * s * R * k,
-  );
+function crownMasses(shape: Shape, next: () => number): Mass[] {
+  const { radius: R, height: H, base } = shape;
+  const [lo, hi] = shape.masses;
+  const count = lo + Math.floor(next() * (hi - lo + 1));
+  const bias = next() * Math.PI * 2;
+  const lop = shape.lopsided * (0.6 + next() * 0.8);
+  const start = next() * Math.PI * 2;
+  const masses: Mass[] = [];
+  const add = (x: number, y: number, z: number, r: number) => {
+    const up = r * shape.flat * (0.9 + next() * 0.25);
+    masses.push({ c: new Vector3(x, y, z), r, up, down: up * 0.55, tint: 0.9 + next() * 0.2 });
+  };
+  // Two rings: the rim, low and far out, and an inner one higher up, in the rim's gaps.
+  const inner = Math.round(count * 0.5);
+  for (let i = 0; i < count + inner; i++) {
+    const rim = i < count;
+    const slot = rim ? i : i - count + 0.5;
+    const n = rim ? count : inner;
+    const a = start + ((slot + (next() - 0.5) * 0.8) / n) * Math.PI * 2;
+    const side = 1 + lop * Math.cos(a - bias);
+    const out = rim ? 0.8 + next() * 0.35 : 0.4 + next() * 0.2;
+    const d = R * shape.reach * out * side;
+    const r = R * shape.size * (0.7 + next() * 0.6) * (0.8 + 0.2 * side) * (rim ? 1 : 1.15);
+    // Rim masses sit lower than the middle; long low limbs hang lower still.
+    const y =
+      base + H * (0.5 - shape.droop * (d / R) - (rim ? 0.08 : 0)) + (next() - 0.5) * H * 0.2;
+    add(Math.cos(a) * d, y, Math.sin(a) * d, r);
+  }
+  for (let i = 0; i < shape.crown; i++) {
+    const a = bias + (next() - 0.5) * 2.4;
+    const d = R * (0.08 + next() * 0.22);
+    const r = R * shape.size * (0.95 + next() * 0.35);
+    add(Math.cos(a) * d, base + H * (0.62 + next() * 0.1), Math.sin(a) * d, r);
+  }
+  // Fit the outline to the shape's radius and height (placement, shade and shadows use them).
+  let reach = 0;
+  let top = 0;
+  for (const m of masses) {
+    reach = Math.max(reach, Math.hypot(m.c.x, m.c.z) + m.r);
+    top = Math.max(top, m.c.y + m.up);
+  }
+  const k = R / Math.max(reach, 1e-3);
+  const v = H / Math.max(top - base, 1e-3);
+  for (const m of masses) {
+    m.c.x *= k;
+    m.c.z *= k;
+    m.r *= k;
+    m.c.y = base + (m.c.y - base) * v;
+    m.up *= v;
+    m.down *= v;
+  }
+  return masses;
 }
 
 function oakGeometry(
@@ -144,107 +223,172 @@ function oakGeometry(
   level: Detail,
 ): { solid: BufferGeometry; cards: BufferGeometry | null } {
   const next = random(seed);
-  const { shell, fill, detail, radial, bends, twigs, cards } = level;
+  const { shell, detail, radial, bends, twigs, cards } = level;
   const builder = new GeometryBuilder();
-  const { radius: R, height: H, base, shift } = shape;
-  const center = new Vector3(shift, base + H * 0.42, 0);
+  const { radius: R, height: H, base } = shape;
+  const masses = crownMasses(shape, next);
+  const center = new Vector3(0, base + H * 0.42, 0);
   const half = new Vector3(R, H * 0.55, R);
   const leaf = new Color(shape.leaf);
   const leafTop = new Color(shape.leaf).lerp(new Color("#b9bf95"), 0.32);
-  const leafDeep = new Color(shape.leaf).lerp(new Color("#1d2a22"), 0.36);
+  const leafDeep = new Color(shape.leaf).lerp(new Color("#1d2a22"), 0.42);
   const bark = new Color(shape.bark);
   const tmp = new Vector3();
   const rel = new Vector3();
   const crownNormal = new Vector3();
+  const massNormal = new Vector3();
   const sun = SUN_DIR.clone();
 
-  // Wood: a short thick trunk with a flared foot, splitting into a few heavy crooked limbs that
-  // climb and spread toward the crown's rim, with twigs toward its shell.
+  // Wood: a short thick trunk with a flared foot, leaning toward the bigger side, splitting into
+  // crooked limbs, one out to each leaf mass, with twigs into it.
   const shadeBark: (p: Vector3, n: Vector3, c: Color) => void = (p, _n, c) => {
     c.copy(bark).multiplyScalar(0.5 + 0.5 * smooth(-0.2, 2.5, p.y));
   };
+  let mx = 0;
+  let mz = 0;
+  for (const m of masses) {
+    mx += m.c.x * m.r * m.r;
+    mz += m.c.z * m.r * m.r;
+  }
+  const lean = new Vector3(mx, 0, mz).normalize().multiplyScalar(R * 0.07);
   const forkPoint = new Vector3(
-    shift * 0.3 + (next() - 0.5) * 0.5,
-    shape.fork,
-    (next() - 0.5) * 0.4,
+    lean.x + (next() - 0.5) * 0.4,
+    shape.fork * (0.9 + next() * 0.25),
+    lean.z + (next() - 0.5) * 0.4,
   );
   {
-    const lean = new Vector3(forkPoint.x * 0.4, 0, forkPoint.z * 0.4);
-    const knee = new Vector3(lean.x, shape.fork * 0.45, lean.z);
-    const [g0, m0] = limb(new Vector3(0, -0.7, 0), knee, shape.trunk * 1.18, shape.trunk, radial);
+    const knee = new Vector3(forkPoint.x * 0.4, forkPoint.y * 0.45, forkPoint.z * 0.4);
+    const [g0, m0] = limb(new Vector3(0, -0.7, 0), knee, shape.trunk * 1.1, shape.trunk, radial);
     builder.add(g0, m0, shadeBark);
     const [g1, m1] = limb(knee, forkPoint, shape.trunk, shape.trunk * 0.86, radial);
     builder.add(g1, m1, shadeBark);
-    // Root flare.
+    // Root flare, narrowing into the trunk rather than ending in a collar.
     const [g2, m2] = limb(
       new Vector3(0, -0.4, 0),
-      new Vector3(0, 0.55, 0),
-      shape.trunk * 1.55,
-      shape.trunk * 1.02,
+      new Vector3(knee.x * 0.5, 0.75, knee.z * 0.5),
+      shape.trunk * 1.42,
+      shape.trunk * 0.98,
       radial,
     );
     builder.add(g2, m2, shadeBark);
   }
-  const limbs = shape.limbs;
-  const start = next() * Math.PI * 2;
-  const end = new Vector3();
-  const from = new Vector3();
+  // A crooked limb in a few straight pieces, tapering; a long one sags below the straight line
+  // (leaves level, then climbs). Returns its last radius.
   const to = new Vector3();
-  for (let i = 0; i < limbs; i++) {
-    const a = start + (i / limbs) * Math.PI * 2 + (next() - 0.5) * 0.7;
-    // Low, near-horizontal limbs reach far; high ones climb.
-    const climb = next();
-    const reach = R * (0.5 + (1 - climb) * 0.3);
-    crownPoint(shape, a, -0.15 + climb * 0.55, 0.8, end);
-    end.x = shift + Math.cos(a) * reach;
-    end.z = Math.sin(a) * reach;
-    from.copy(forkPoint);
-    let r0 = shape.trunk * (0.62 - climb * 0.1);
-    for (let b = 1; b <= bends; b++) {
-      const f = b / bends;
-      to.lerpVectors(forkPoint, end, f);
-      // Crooked: each joint pushed off the straight line, more in the middle.
-      if (b < bends) {
-        to.x += (next() - 0.5) * R * 0.18;
-        to.z += (next() - 0.5) * R * 0.18;
-        to.y += (next() - 0.3) * H * 0.12;
+  const from = new Vector3();
+  const crooked = (a: Vector3, b: Vector3, r0: number, r1: number, sag: number, wiggle: number) => {
+    from.copy(a);
+    let ra = r0;
+    for (let k = 1; k <= bends; k++) {
+      const f = k / bends;
+      to.lerpVectors(a, b, f);
+      if (k < bends) {
+        to.y -= sag * Math.sin(Math.PI * f);
+        to.x += (next() - 0.5) * wiggle;
+        to.z += (next() - 0.5) * wiggle;
       }
-      const r1 = shape.trunk * (0.62 - climb * 0.1) * (1 - 0.62 * f) + 0.04;
-      const [g, m] = limb(from, to, r0, r1, Math.max(radial - 2, 4));
+      const rb = r0 + (r1 - r0) * f;
+      const [g, m] = limb(from, to, ra, rb, Math.max(radial - 2, 4));
       builder.add(g, m, shadeBark);
       from.copy(to);
-      r0 = r1;
+      ra = rb;
     }
-    for (let k = 0; k < twigs; k++) {
-      const b = a + (next() - 0.5) * 1.2;
-      const tip = crownPoint(shape, b, -0.1 + next() * 0.6, 0.78, new Vector3());
-      const [tg, tm] = limb(end, tip, r0 * 0.5, 0.03, 4);
-      builder.add(tg, tm, shadeBark);
+  };
+  // Two to four heavy limbs, each to a run of neighbouring masses around the crown, splitting
+  // there into a branch per mass: the wood reads as a tree's, not a bundle of sticks.
+  const ring = masses
+    .map((m) => ({ m, a: Math.atan2(m.c.z - forkPoint.z, m.c.x - forkPoint.x) }))
+    .sort((p, q) => p.a - q.a);
+  const heavy = Math.min(ring.length, Math.max(2, Math.round(ring.length / 3.2)));
+  const shift = Math.floor(next() * ring.length);
+  const joint = new Vector3();
+  const end = new Vector3();
+  for (let h = 0; h < heavy; h++) {
+    const group: Mass[] = [];
+    for (let i = 0; i < ring.length; i++) {
+      const at = ring[(i + shift) % ring.length];
+      if (at && Math.floor((i * heavy) / ring.length) === h) group.push(at.m);
+    }
+    if (group.length === 0) continue;
+    let gx = 0;
+    let gy = 0;
+    let gz = 0;
+    for (const m of group) {
+      gx += m.c.x / group.length;
+      gy += m.c.y / group.length;
+      gz += m.c.z / group.length;
+    }
+    // Where the heavy limb splits: partway out and up toward its masses, under their bellies.
+    const split = 0.42 + next() * 0.2;
+    joint.set(
+      forkPoint.x + (gx - forkPoint.x) * split,
+      forkPoint.y + (gy - forkPoint.y) * (split * 0.75),
+      forkPoint.z + (gz - forkPoint.z) * split,
+    );
+    const outH = Math.hypot(joint.x - forkPoint.x, joint.z - forkPoint.z) / R;
+    const rHeavy = shape.trunk * (0.55 + (0.1 * group.length) / 3);
+    const rJoint = rHeavy * 0.66;
+    crooked(forkPoint, joint, rHeavy, rJoint, H * 0.05 * outH, R * 0.08);
+    const rSplit = joint.clone();
+    for (const m of group) {
+      // Into the mass's lower middle: the branch shows below and between the masses.
+      end.set(m.c.x * 0.9, m.c.y - m.down * 0.3, m.c.z * 0.9);
+      const out = Math.hypot(end.x - rSplit.x, end.z - rSplit.z) / R;
+      const rb = rJoint * (0.62 + 0.18 * next()) * Math.min(1, 1.4 / Math.sqrt(group.length));
+      crooked(rSplit, end, rb, rb * 0.4 + 0.03, H * 0.06 * out, R * 0.1);
+      for (let k = 0; k < twigs; k++) {
+        const a = next() * Math.PI * 2;
+        const tip = new Vector3(
+          m.c.x + Math.cos(a) * m.r * 0.8,
+          m.c.y + (next() - 0.6) * m.up * 0.8,
+          m.c.z + Math.sin(a) * m.r * 0.8,
+        );
+        const [tg, tm] = limb(end, tip, rb * 0.25 + 0.02, 0.025, 4);
+        builder.add(tg, tm, shadeBark);
+      }
     }
   }
 
-  // Canopy: many dense leaf clumps over the crown's shell, a few inside. Each clump keeps a bit
-  // of its own roundness (lit top, dark belly), bent toward the whole crown's shading.
+  // Leaves: clumps over each mass's shell, a dark core inside it. A clump keeps a little of its
+  // own roundness, but its shading is mostly its mass's (a lit dome, a dark belly) and a little
+  // the crown's, and the seams where masses meet are dark.
   const lump = seed * 7.13;
   const shadeLeaf =
-    (blobCenter: Vector3, r: number, tint: number) => (p: Vector3, n: Vector3, c: Color) => {
+    (blobCenter: Vector3, r: number, mass: Mass, tint: number) =>
+    (p: Vector3, n: Vector3, c: Color) => {
       tmp.copy(p).sub(blobCenter).normalize();
       const bump =
         noise(tmp.x * 2.1 + tmp.z * 1.3 + lump, tmp.y * 2.3 + tmp.z * 1.7) * 0.2 +
         noise(tmp.x * 5.3 + lump, tmp.y * 4.9 - tmp.z * 5.1) * 0.1;
       p.addScaledVector(tmp, bump * r);
+      const dy = p.y - mass.c.y;
+      const h = dy >= 0 ? mass.up : mass.down;
+      massNormal
+        .set(
+          (p.x - mass.c.x) / (mass.r * mass.r),
+          dy / (h * h),
+          (p.z - mass.c.z) / (mass.r * mass.r),
+        )
+        .normalize();
       crownNormal.copy(p).sub(center).divide(half).divide(half).normalize();
-      n.copy(tmp).multiplyScalar(0.2).addScaledVector(crownNormal, 0.8).normalize();
+      n.copy(tmp)
+        .multiplyScalar(0.15)
+        .addScaledVector(massNormal, 0.6)
+        .addScaledVector(crownNormal, 0.25)
+        .normalize();
       rel.copy(p).sub(center).divide(half);
-      const depth = rel.length();
-      // Undersides and the crown's heart are dark; the sunlit top pales toward grey-green.
-      const under = 0.3 + 0.7 * smooth(-0.9, 0.55, rel.y);
-      const inner = 0.45 + 0.55 * smooth(0.3, 0.95, depth);
-      const belly = 0.5 + 0.5 * smooth(-0.75, 0.55, tmp.y);
-      const lit = smooth(0.1, 0.85, crownNormal.dot(sun) * 0.6 + crownNormal.y * 0.5);
-      c.copy(leafDeep).lerp(leaf, under * inner);
-      c.lerp(leafTop, lit * 0.6 * smooth(0.6, 0.95, depth));
-      c.multiplyScalar(belly * tint);
+      // Seams: how close another mass's surface comes.
+      let seam = 0;
+      for (const o of masses) {
+        if (o !== mass) seam = Math.max(seam, 1 - smooth(0.95, 1.45, massDepth(o, p)));
+      }
+      const depth = massDepth(mass, p);
+      const under = 0.35 + 0.65 * smooth(-0.8, 0.5, massNormal.y * 0.7 + rel.y * 0.3);
+      const inner = 0.4 + 0.6 * smooth(0.55, 0.98, depth);
+      const lit = smooth(0.1, 0.85, n.dot(sun) * 0.6 + n.y * 0.5);
+      c.copy(leafDeep).lerp(leaf, under * inner * (1 - 0.55 * seam));
+      c.lerp(leafTop, lit * 0.55 * smooth(0.75, 1.0, depth) * (1 - seam));
+      c.multiplyScalar(mass.tint * tint);
     };
   const card = {
     positions: [] as number[],
@@ -253,6 +397,7 @@ function oakGeometry(
     uvs: [] as number[],
     leaf: [] as number[],
   };
+  const cardIndex: number[] = [];
   const corner = new Vector3();
   const cn = new Vector3();
   const cc = new Color();
@@ -260,27 +405,36 @@ function oakGeometry(
   const tu = new Vector3();
   const tv = new Vector3();
   const out = new Vector3();
-  const addClump = (at: Vector3, r: number, d: number, withCards: boolean) => {
+  const addClump = (
+    mass: Mass,
+    at: Vector3,
+    r: number,
+    flat: number,
+    d: number,
+    sprays: number,
+  ) => {
     const g = new IcosahedronGeometry(1, d);
     const q = new Quaternion().setFromEuler(new Euler(next() * 3, next() * 3, next() * 3));
     // The solid core sits a little inside the cards, which draw the outline.
-    const core = withCards && cards > 0 ? 0.82 : 1;
-    const m = new Matrix4().compose(at, q, new Vector3(r * core, r * 0.82 * core, r * core));
-    const tint = 0.9 + next() * 0.2;
+    const core = sprays > 0 ? 0.74 : 1;
+    const m = new Matrix4().compose(at, q, new Vector3(r * core, r * flat * core, r * core));
+    const tint = 0.92 + next() * 0.16;
     // Under leaf sprays the core is the shade between them: darker, so the sprays stand out.
-    builder.add(g, m, shadeLeaf(at.clone(), r, tint * (withCards && cards > 0 ? 0.72 : 1)), 1);
-    if (!withCards) return;
-    // Cards on the clump's outer side, facing out along it, each turned at random: up close
-    // they are sprays of leaves, from afar a soft, broken edge with light through it.
-    out.copy(at).sub(center).divide(half).normalize();
-    const shade = shadeLeaf(at.clone(), r, tint);
-    for (let k = 0; k < cards; k++) {
+    builder.add(g, m, shadeLeaf(at.clone(), r, mass, tint * (sprays > 0 ? 0.66 : 0.55)), 1);
+    if (sprays === 0) return;
+    // Cards on the clump's outer side (out of its mass), each turned at random: up close they
+    // are sprays of leaves, from afar a soft, broken edge with light through it.
+    out.copy(at).sub(mass.c);
+    out.y *= mass.r / (out.y >= 0 ? mass.up : mass.down);
+    out.normalize();
+    const shade = shadeLeaf(at.clone(), r, mass, tint);
+    for (let k = 0; k < sprays; k++) {
       do {
         dir.set(next() * 2 - 1, next() * 2 - 1, next() * 2 - 1);
       } while (dir.lengthSq() > 1 || dir.lengthSq() < 0.05);
       dir.normalize();
       if (dir.dot(out) < 0) dir.addScaledVector(out, -2 * dir.dot(out));
-      const mid = at.clone().addScaledVector(dir, r * (0.8 + next() * 0.3));
+      const mid = at.clone().addScaledVector(dir, r * (0.8 + next() * 0.5));
       const size = r * (1.0 + next() * 0.5);
       tu.set(-dir.z, 0, dir.x);
       if (tu.lengthSq() < 1e-4) tu.set(1, 0, 0);
@@ -289,7 +443,7 @@ function oakGeometry(
       const roll = next() * Math.PI * 2;
       const cu = tu.clone().multiplyScalar(Math.cos(roll)).addScaledVector(tv, Math.sin(roll));
       const cv = new Vector3().crossVectors(dir, cu);
-      const base = card.positions.length / 3;
+      const base0 = card.positions.length / 3;
       for (const [su, sv] of [
         [0, 0],
         [1, 0],
@@ -308,26 +462,45 @@ function oakGeometry(
         card.uvs.push(su, sv);
         card.leaf.push(1);
       }
-      cardIndex.push(base, base + 1, base + 2, base, base + 2, base + 3);
+      cardIndex.push(base0, base0 + 1, base0 + 2, base0, base0 + 2, base0 + 3);
     }
   };
-  const cardIndex: number[] = [];
-  // Shell clumps on a jittered spiral (even cover, no bald patches), the top favoured.
+  // Shell clumps shared out by each mass's surface, on a jittered spiral over its dome and the
+  // edge of its flat belly; any that would sit inside a neighbour are left out.
+  const area = masses.map((m) => m.r * (m.r + m.up + m.down * 0.5));
+  const total = area.reduce((s, a) => s + a, 0);
   const golden = Math.PI * (3 - Math.sqrt(5));
   const at = new Vector3();
-  for (let i = 0; i < shell; i++) {
-    const f = (i + 0.5) / shell;
-    const u = clamp(1 - f * 1.55 + (next() - 0.5) * 0.08, -0.85, 1);
-    const a = i * golden + (next() - 0.5) * 0.5;
-    crownPoint(shape, a, u, 0.84 + next() * 0.12, at);
-    // Smaller clumps when there are more of them: the same cover, a finer, richer outline.
-    const size = R * (0.17 + next() * 0.09) * (u < -0.2 ? 0.85 : 1) * Math.sqrt(58 / shell);
-    addClump(at, size, detail, true);
-  }
-  for (let i = 0; i < fill; i++) {
-    crownPoint(shape, next() * Math.PI * 2, -0.2 + next() * 0.9, 0.45 + next() * 0.2, at);
-    addClump(at, R * (0.26 + next() * 0.08), Math.max(detail - 1, 0), false);
-  }
+  masses.forEach((mass, mi) => {
+    const n = Math.max(4, Math.round((shell * (area[mi] ?? 0)) / total));
+    // Clumps sized to close the shell: about the spacing between them, a bit over.
+    const spacing = Math.sqrt((4 * Math.PI * mass.r * (mass.r + mass.up) * 0.5) / n);
+    const turn = next() * Math.PI * 2;
+    for (let i = 0; i < n; i++) {
+      const f = (i + 0.5) / n;
+      const u = clamp(1 - f * 1.7 + (next() - 0.5) * 0.1, -0.7, 1);
+      const s = Math.sqrt(Math.max(0, 1 - u * u));
+      const a = turn + i * golden + (next() - 0.5) * 0.5;
+      const k = 0.86 + next() * 0.12;
+      at.set(
+        mass.c.x + Math.cos(a) * s * mass.r * k,
+        mass.c.y + u * (u >= 0 ? mass.up : mass.down) * k,
+        mass.c.z + Math.sin(a) * s * mass.r * k,
+      );
+      if (masses.some((o) => o !== mass && massDepth(o, at) < 0.8)) continue;
+      const size = spacing * (0.55 + next() * 0.2) * (u < -0.2 ? 0.85 : 1);
+      addClump(mass, at.clone(), size, 0.85, detail, cards);
+    }
+    // The mass's dark heart: never see-through, the gaps are between masses.
+    addClump(
+      mass,
+      mass.c.clone().setY(mass.c.y - mass.down * 0.1),
+      mass.r * 0.62,
+      (mass.up + mass.down) / (2 * mass.r),
+      Math.max(detail - 1, 0),
+      0,
+    );
+  });
   const solid = builder.build();
   if (cardIndex.length === 0) return { solid, cards: null };
   const geometry = new BufferGeometry();
@@ -443,6 +616,10 @@ function oakMaterial(cards: DataTexture | null, msaa: boolean): MeshStandardMate
           vec2 labDy = dFdy(vMapUv * 128.0);
           float labMip = max(0.0, 0.5 * log2(max(dot(labDx, labDx), dot(labDy, labDy))));
           diffuseColor.a *= 1.0 + labMip * 0.3;
+          // A spray seen edge-on is a dark streak (a spike off the crown): fade it out. The
+          // face's own normal, from derivatives, is flat over the card, so this can't crawl.
+          vec3 labFace = normalize(cross(dFdx(vViewPosition), dFdy(vViewPosition)));
+          diffuseColor.a *= smoothstep(0.06, 0.32, abs(dot(labFace, normalize(vViewPosition))));
         }
         #endif`,
       )
@@ -505,7 +682,17 @@ export interface OakSite extends Oakish {
   y: number;
   scale: number;
   yaw: number;
+  /** Species (SHAPES), and which of its grown forms. */
   variant: number;
+  form: number;
+  /** Width and height over the form's (each tree its own build), lean (radians) and its heading. */
+  wide: number;
+  tall: number;
+  lean: number;
+  leanTo: number;
+  /** Leaf colour: brightness and warm (+) or cool (-) cast. */
+  tone: number;
+  warm: number;
 }
 
 const COUNT: Record<Tier, number> = { high: 150, mid: 100, low: 60 };
@@ -519,6 +706,8 @@ const toSwath = (x: number, z: number) =>
 
 export function placeOaks(tier: Tier, ground: Ground): OakSite[] {
   const next = random(31);
+  // Each tree's own build from a second stream, so the groves stand where they always have.
+  const vary = random(733);
   const sites: OakSite[] = [];
   const fits = (x: number, z: number, radius: number, edge = false) => {
     if (!edge && toSwath(x, z) < radius + 3) return false;
@@ -528,6 +717,13 @@ export function placeOaks(tier: Tier, ground: Ground): OakSite[] {
   const add = (x: number, z: number, variant: number, scale: number) => {
     const shape = SHAPES[variant] ?? SHAPES[0];
     if (!shape) return;
+    const far = isFar({ x, z });
+    const forms = FORMS[far ? "far" : tier];
+    // Uphill neighbours and slope push a crown downhill: lean that way, a little.
+    const dx = ground.height(x + 2, z) - ground.height(x - 2, z);
+    const dz = ground.height(x, z + 2) - ground.height(x, z - 2);
+    const slope = Math.hypot(dx, dz) / 4;
+    const downhill = Math.atan2(-dz, -dx);
     sites.push({
       x,
       z,
@@ -536,6 +732,13 @@ export function placeOaks(tier: Tier, ground: Ground): OakSite[] {
       scale,
       yaw: next() * Math.PI * 2,
       variant,
+      form: Math.min(forms - 1, Math.floor(vary() * forms)),
+      wide: 0.9 + vary() * 0.22,
+      tall: 0.84 + vary() * 0.3,
+      lean: (0.02 + vary() * 0.05) * (1 + Math.min(slope * 3, 1)),
+      leanTo: downhill + (vary() - 0.5) * 2.2,
+      tone: 0.9 + vary() * 0.18,
+      warm: vary() * 2 - 1,
     });
   };
   // Along the swath's lower edge, small blue oaks the row-0 views see.
@@ -608,35 +811,62 @@ export async function buildOaks(
   const matrix = new Matrix4();
   const q = new Quaternion();
   const up = new Vector3(0, 1, 0);
+  const tilt = new Quaternion();
+  const axis = new Vector3();
+  const tone = new Color();
+  const warm = new Color(1.04, 1.0, 0.9);
+  const cool = new Color(0.94, 0.99, 1.05);
   for (const far of [false, true]) {
+    const level = far ? "far" : tier;
     for (let variant = 0; variant < SHAPES.length; variant++) {
-      const shape = SHAPES[variant];
-      const mine = sites.filter((s) => s.variant === variant && isFar(s) === far);
-      if (!shape || mine.length === 0) continue;
-      const { solid, cards } = oakGeometry(shape, 101 + variant * 17, DETAIL[far ? "far" : tier]);
-      await slicer.now();
-      const mesh = new InstancedMesh(solid, material, mine.length);
-      mine.forEach((s, i) => {
-        q.setFromAxisAngle(up, s.yaw);
-        matrix.compose(new Vector3(s.x, s.y, s.z), q, new Vector3(s.scale, s.scale, s.scale));
-        mesh.setMatrixAt(i, matrix);
-      });
-      mesh.computeBoundingSphere();
-      if (cards) {
-        // The leafy outline: same trees, no shadow (a card's shadow would be its square).
-        const outline = new InstancedMesh(cards, cardMaterial, mine.length);
-        outline.instanceMatrix.copy(mesh.instanceMatrix);
-        outline.computeBoundingSphere();
-        outline.name = `oaks-${variant}-leaves`;
-        group.add(outline);
+      for (let form = 0; form < FORMS[level]; form++) {
+        const shape = SHAPES[variant];
+        const mine = sites.filter(
+          (s) => s.variant === variant && s.form === form && isFar(s) === far,
+        );
+        if (!shape || mine.length === 0) continue;
+        const { solid, cards } = oakGeometry(
+          shape,
+          101 + variant * 17 + form * 1009,
+          DETAIL[level],
+        );
+        await slicer.now();
+        const mesh = new InstancedMesh(solid, material, mine.length);
+        mine.forEach((s, i) => {
+          // Turned, stretched, then leaned from the foot.
+          axis.set(Math.sin(s.leanTo), 0, -Math.cos(s.leanTo));
+          tilt.setFromAxisAngle(axis, s.lean);
+          q.setFromAxisAngle(up, s.yaw).premultiply(tilt);
+          matrix.compose(
+            new Vector3(s.x, s.y, s.z),
+            q,
+            new Vector3(s.scale * s.wide, s.scale * s.tall, s.scale * s.wide),
+          );
+          mesh.setMatrixAt(i, matrix);
+          tone
+            .copy(s.warm > 0 ? warm : cool)
+            .lerp(new Color(1, 1, 1), 1 - Math.abs(s.warm))
+            .multiplyScalar(s.tone);
+          mesh.setColorAt(i, tone);
+        });
+        mesh.computeBoundingSphere();
+        if (cards) {
+          // The leafy outline: same trees, no shadow (a card's shadow would be its square).
+          const outline = new InstancedMesh(cards, cardMaterial, mine.length);
+          outline.instanceMatrix.copy(mesh.instanceMatrix);
+          outline.instanceColor = mesh.instanceColor;
+          outline.computeBoundingSphere();
+          outline.name = `oaks-${variant}-leaves`;
+          group.add(outline);
+        }
+        mesh.castShadow = tier !== "low" && !far;
+        // Crowns don't take the shadow map: at its texel size their own clumps' shadows fall as
+        // hard-edged blotches (the camouflage look). Their shading is baked: the crown's depth,
+        // its underside and its sun side, in the vertex colours.
+        mesh.receiveShadow = false;
+        mesh.name = `oaks-${variant}${far ? "-far" : ""}`;
+        group.add(mesh);
       }
-      mesh.castShadow = tier !== "low" && !far;
-      // Crowns don't take the shadow map: at its texel size their own clumps' shadows fall as
-      // hard-edged blotches (the camouflage look). Their shading is baked: the crown's depth,
-      // its underside and its sun side, in the vertex colours.
-      mesh.receiveShadow = false;
-      mesh.name = `oaks-${variant}${far ? "-far" : ""}`;
-      group.add(mesh);
     }
   }
 
@@ -656,7 +886,7 @@ export async function buildOaks(
     const far = isFar(s);
     const flat = tier === "low" || far;
     const base = positions.length / 3;
-    const reach = s.radius * (far ? 1.1 : 1.2);
+    const reach = s.radius * s.wide * (far ? 1.1 : 1.2);
     // A morning sun 24 degrees up throws a crown's shadow about twice its width.
     const cast = flat ? 1.0 : 0.12;
     const stretch = flat ? 2.0 : 1.1;
