@@ -75,7 +75,8 @@ def sky(scene, sun_elev_deg: float, sun_az_deg: float, strength: float = 1.0,
     return sun
 
 
-def ground(scene, size: float = 30.0, height=None, res: int = 0) -> bpy.types.Object:
+def ground(scene, size: float = 30.0, height=None, res: int = 0,
+           center=(0.0, 0.0)) -> bpy.types.Object:
     """A dry-grass coloured ground. With `height(x, y)` and `res` > 0 it is a displaced
     grid matching the terrain the feet are solved against."""
     if height is None or res <= 0:
@@ -84,7 +85,10 @@ def ground(scene, size: float = 30.0, height=None, res: int = 0) -> bpy.types.Ob
     else:
         bpy.ops.mesh.primitive_grid_add(x_subdivisions=res, y_subdivisions=res, size=size)
         obj = bpy.context.active_object
+        cx, cy = center
         for v in obj.data.vertices:
+            v.co.x += cx
+            v.co.y += cy
             v.co.z = height(v.co.x, v.co.y)
         obj.data.update()
         for p in obj.data.polygons:
@@ -160,4 +164,29 @@ def contact_sheet(paths: list[str], cols: int, out: str, pad: int = 4) -> str:
     img.file_format = "PNG"
     img.save()
     bpy.data.images.remove(img)
+    return out
+
+
+def encode_mp4(frames: list[str], out: str, fps: int = 24) -> str:
+    """Join rendered PNGs into an H.264 review clip with Blender's own FFmpeg."""
+    scene = bpy.data.scenes.new("RH_encode")
+    im = bpy.data.images.load(frames[0])
+    scene.render.resolution_x, scene.render.resolution_y = im.size
+    bpy.data.images.remove(im)
+    scene.render.resolution_percentage = 100
+    scene.render.fps = fps
+    scene.view_settings.view_transform = "Standard"
+    se = scene.sequence_editor_create()
+    strip = se.sequences.new_image("frames", frames[0], channel=1, frame_start=1)
+    for p in frames[1:]:
+        strip.elements.append(os.path.basename(p))
+    scene.frame_start, scene.frame_end = 1, len(frames)
+    r = scene.render
+    r.image_settings.file_format = "FFMPEG"
+    r.ffmpeg.format = "MPEG4"
+    r.ffmpeg.codec = "H264"
+    r.ffmpeg.constant_rate_factor = "HIGH"
+    r.filepath = out
+    bpy.ops.render.render(animation=True, scene=scene.name)
+    bpy.data.scenes.remove(scene)
     return out
