@@ -922,6 +922,9 @@ export async function buildOaks(
   const colors: number[] = [];
   const index: number[] = [];
   const away = new Vector3(-SUN_DIR.x, 0, -SUN_DIR.z).normalize();
+  // The sun's slope: a point h metres up throws its shadow h / tan(elevation) downwind.
+  const cot = Math.hypot(SUN_DIR.x, SUN_DIR.z) / Math.max(SUN_DIR.y, 0.05);
+  const lobes = random(57);
   for (const s of sites) {
     // Far trees have no shadow map (and are past its reach): the stretched disc is their shadow,
     // so from the air every crown sits on its own dark pool.
@@ -929,17 +932,32 @@ export async function buildOaks(
     const flat = tier === "low" || far;
     const base = positions.length / 3;
     const reach = s.radius * s.wide * (far ? 1.1 : 1.2);
-    // A morning sun 24 degrees up throws a crown's shadow about twice its width.
-    const cast = flat ? 1.0 : 0.12;
-    const stretch = flat ? 2.0 : 1.1;
+    const shape = SHAPES[s.variant] ?? SHAPES[0];
+    const scale = s.scale * s.tall;
+    // The crown's shadow, projected: an ellipsoid of half-width r and half-height hh, its
+    // middle `lift` up, falls lift·cot downwind and sqrt(r² + (hh·cot)²) long. With shadow
+    // maps (near trees) the disc is only the contact shade under the crown.
+    const lift = ((shape?.base ?? 2) + (shape?.height ?? 6) * 0.5) * scale;
+    const hh = (shape?.height ?? 6) * 0.45 * scale;
+    const r = s.radius * s.wide;
+    const offset = flat ? lift * cot : s.radius * 0.12;
+    const stretch = flat ? Math.hypot(r, hh * cot) / r : 1.1;
     const strength = far ? 1.2 : 1;
+    // A crown is masses, not a dome: its pool is lobed, each tree its own way.
+    const p1 = lobes() * Math.PI * 2;
+    const p2 = lobes() * Math.PI * 2;
+    const p3 = lobes() * Math.PI * 2;
     for (let i = 0; i < discPos.count; i++) {
-      let lx = discPos.getX(i) * reach;
-      let lz = discPos.getZ(i) * reach;
+      const dx = discPos.getX(i);
+      const dz = discPos.getZ(i);
+      const a = Math.atan2(dz, dx);
+      const lobe = 1 + 0.14 * Math.sin(3 * a + p1) + 0.09 * Math.sin(5 * a + p2) + 0.05 * Math.sin(7 * a + p3);
+      let lx = dx * reach * lobe;
+      let lz = dz * reach * lobe;
       // Stretch along the away-from-sun axis.
       const along = lx * away.x + lz * away.z;
-      lx += away.x * along * (stretch - 1) + away.x * s.radius * cast;
-      lz += away.z * along * (stretch - 1) + away.z * s.radius * cast;
+      lx += away.x * along * (stretch - 1) + away.x * offset;
+      lz += away.z * along * (stretch - 1) + away.z * offset;
       const x = s.x + lx;
       const z = s.z + lz;
       positions.push(x, ground.height(x, z) + 0.06, z);
