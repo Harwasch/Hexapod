@@ -28,7 +28,7 @@ P = {"lean": 0.16, "hover": 0.19, "grip": 0.3, "closed": 0.36, "strain": 0.47, "
      "up": 0.6, "bin": 0.78, "release": 0.8, "open": 0.85, "back": 0.86}
 
 # Arm waypoints, (yaw, radius, height) of the grasp point about the yaw pivot (body axes).
-REST = (0.0, 0.52, -0.10)
+REST = (0.0, 0.5, -0.12)
 BIN_WAY = (math.pi, spec.TURRET_X - spec.BIN_X,
            spec.DECK + spec.BIN_H + 0.12 + spec.GRASP_HEIGHT - spec.YAW_Z)
 

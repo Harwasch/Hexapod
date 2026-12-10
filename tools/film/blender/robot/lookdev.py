@@ -23,13 +23,21 @@ def rest_arm() -> K.ArmPose:
     return K.arm_ik((r * math.cos(y), r * math.sin(y), h), (0.0, 0.0, -1.0))
 
 
-def standing(samples: int) -> tuple[bpy.types.Scene, model.Rig]:
+def standing(samples: int, stride: bool = False) -> tuple[bpy.types.Scene, model.Rig]:
+    """The robot at rest, or mid-stride with the arm reaching for a stem (`stride`)."""
     scene = stage.reset()
     stage.render_settings(scene, samples=samples)
     r = model.build_model(scene.collection, materials.make_all())
-    body = rig.body_matrix((0, 0, spec.CENTER_HEIGHT), 0.0, 0.0, 0.0)
-    rig.stand_static(r, body, rig.nominal_ankles(0.0), 0.0, [(0, 0, 1)] * 6, rest_arm(), 0.15,
-                     tilt=0.1)
+    ankles = rig.nominal_ankles(0.0)
+    arm, grip, pitch, pan = rest_arm(), 0.15, 0.0, 0.0
+    if stride:
+        for i in range(6):
+            x, y, z = ankles[i]
+            ankles[i] = ((x + 0.05, y, z + 0.075) if spec.TRIPOD[i] == 0 else (x - 0.04, y, z))
+        arm = K.arm_ik((0.5, -0.14, -0.17), (0.0, 0.0, -1.0))
+        grip, pitch, pan = 0.0, 0.04, -0.35
+    body = rig.body_matrix((0.0, 0, spec.CENTER_HEIGHT - 0.012), 0.0, pitch, 0.0)
+    rig.stand_static(r, body, ankles, 0.0, [(0, 0, 1)] * 6, arm, grip, pan=pan, tilt=0.18)
     stage.ground(scene)
     return scene, r
 
@@ -50,7 +58,7 @@ def turntable(out: str, samples: int = 24, views: int = 6) -> str:
 
 def hero(out: str, samples: int = 32) -> str:
     """3 m out, low, the golden sun behind the robot."""
-    scene, _ = standing(samples)
+    scene, _ = standing(samples, stride=True)
     stage.sky(scene, 7, 205, strength=0.22, sun_strength=7.0, warm=0.8)
     a = math.radians(25)
     cam = stage.camera(scene, "hero", (3.0 * math.cos(a), 3.0 * math.sin(a), 0.3),

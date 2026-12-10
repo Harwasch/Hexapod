@@ -147,10 +147,10 @@ def _body_shell(rig: Rig, coll, m) -> None:
     # Warm-white shell in two pieces split by a seam ahead of the bin; a smoked visor at
     # the nose wraps the front sensors.
     seam, nose = 0.075, 0.236
-    S.slab("RH_hood", clip(shell, seam + 0.0025, nose - 0.0025), -0.014, top, 0.016,
-           m["paint"], b, coll, inset_top=0.01)
-    S.slab("RH_shell_rear", clip(shell, -1.0, seam - 0.0025), -0.014, top, 0.016,
-           m["paint"], b, coll, inset_top=0.01)
+    S.slab("RH_hood", clip(shell, seam + 0.0025, nose - 0.0025), -0.014, top, 0.02,
+           m["paint"], b, coll, inset_top=0.014)
+    S.slab("RH_shell_rear", clip(shell, -1.0, seam - 0.0025), -0.014, top, 0.02,
+           m["paint"], b, coll, inset_top=0.014)
     S.slab("RH_visor", clip(S.superellipse(hl - 0.002, hw - 0.004, 96, 5.0), nose + 0.0025),
            -0.012, 0.034, 0.01, m["glass"], b, coll, inset_top=0.006)
     # Lamps and the stereo pair behind the visor glass.

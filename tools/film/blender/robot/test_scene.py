@@ -326,21 +326,30 @@ def main() -> None:
     args = [a for a in argv if not a.startswith("--")]
     out = os.path.abspath(args[0] if args else os.path.expanduser("~/.cache/hex-film/robot-test"))
     os.makedirs(out, exist_ok=True)
-    render = "--no-render" not in flags
     quick = "--quick" in flags
     samples = 12 if quick else 20
-    step = 3 if quick else 1
-    results = {"synthetic": run_synthetic(out, samples, render, step * 2)}
-    if os.path.exists(TIMELINE) and os.path.exists(WORLD):
-        results["timeline"] = run_timeline(out, samples, render, step)
-    else:
-        results["timeline"] = "skipped: tools/film/timeline/out not found"
-    if render:
+    step = 2 if quick else 1
+    results = {}
+
+    def save() -> None:
+        with open(os.path.join(out, "drift.json"), "w") as f:
+            json.dump(results, f, indent=1)
+
+    # Measure everything first (fast), then render: the numbers never wait on the renders.
+    for render in (False, True):
+        if render and "--no-render" in flags:
+            break
+        results["synthetic"] = run_synthetic(out, samples, render, step * 4)
+        if os.path.exists(TIMELINE) and os.path.exists(WORLD):
+            results["timeline"] = run_timeline(out, samples, render, step * 2)
+        else:
+            results["timeline"] = "skipped: tools/film/timeline/out not found"
+        save()
+        if not render:
+            print("RH-TEST", json.dumps(results))
+    if "--no-render" not in flags:
         lookdev.turntable(out, samples + 4)
         lookdev.hero(out, samples + 12)
-    with open(os.path.join(out, "drift.json"), "w") as f:
-        json.dump(results, f, indent=1)
-    print("RH-TEST", json.dumps(results))
     worst = max(r["max_drift_mm"] for r in results.values() if isinstance(r, dict))
     if worst > 2.0:
         print(f"RH-TEST FAIL: stance drift {worst} mm > 2 mm")

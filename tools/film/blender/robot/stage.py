@@ -102,8 +102,8 @@ def ground(scene, size: float = 30.0, height=None, res: int = 0,
     noise.inputs["Scale"].default_value = 0.8
     noise.inputs["Detail"].default_value = 8.0
     ramp = nt.nodes.new("ShaderNodeValToRGB")
-    ramp.color_ramp.elements[0].color = (0.2, 0.15, 0.08, 1)
-    ramp.color_ramp.elements[1].color = (0.33, 0.26, 0.14, 1)
+    ramp.color_ramp.elements[0].color = (0.11, 0.09, 0.045, 1)
+    ramp.color_ramp.elements[1].color = (0.3, 0.22, 0.09, 1)
     nt.links.new(noise.outputs["Fac"], ramp.inputs["Fac"])
     nt.links.new(ramp.outputs["Color"], bsdf.inputs["Base Color"])
     bsdf.inputs["Roughness"].default_value = 0.95
