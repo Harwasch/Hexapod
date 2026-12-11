@@ -1,0 +1,669 @@
+{
+ "about": "Camera overrides scene.py applies on top of timeline.json (position and look-at are unchanged; only the vertical fov, in degrees, for the frames listed). The film player must use these fovs for its overlay projection.",
+ "drone_mm_full_frame": 28.0,
+ "fov": {
+  "wide": 39.761,
+  "tall": 65.47
+ },
+ "chapters": [
+  "opening",
+  "descent"
+ ],
+ "fade_agl_m": [
+  5.0,
+  55.0
+ ],
+ "timeline_standin": false,
+ "frames": [
+  {
+   "frame": 0,
+   "chapter": "opening",
+   "agl": 59.2,
+   "wide": {
+    "fov": 39.761,
+    "timelineFov": 21.0
+   },
+   "tall": {
+    "fov": 65.47,
+    "timelineFov": 53.398
+   }
+  },
+  {
+   "frame": 1,
+   "chapter": "descent",
+   "agl": 59.2,
+   "wide": {
+    "fov": 39.761,
+    "timelineFov": 21.0
+   },
+   "tall": {
+    "fov": 65.47,
+    "timelineFov": 53.398
+   }
+  },
+  {
+   "frame": 2,
+   "chapter": "descent",
+   "agl": 59.2,
+   "wide": {
+    "fov": 39.761,
+    "timelineFov": 21.0
+   },
+   "tall": {
+    "fov": 65.47,
+    "timelineFov": 53.398
+   }
+  },
+  {
+   "frame": 3,
+   "chapter": "descent",
+   "agl": 59.2,
+   "wide": {
+    "fov": 39.761,
+    "timelineFov": 21.0
+   },
+   "tall": {
+    "fov": 65.47,
+    "timelineFov": 53.398
+   }
+  },
+  {
+   "frame": 4,
+   "chapter": "descent",
+   "agl": 59.2,
+   "wide": {
+    "fov": 39.761,
+    "timelineFov": 21.0
+   },
+   "tall": {
+    "fov": 65.47,
+    "timelineFov": 53.398
+   }
+  },
+  {
+   "frame": 5,
+   "chapter": "descent",
+   "agl": 59.1,
+   "wide": {
+    "fov": 39.761,
+    "timelineFov": 21.0
+   },
+   "tall": {
+    "fov": 65.47,
+    "timelineFov": 53.398
+   }
+  },
+  {
+   "frame": 6,
+   "chapter": "descent",
+   "agl": 59.1,
+   "wide": {
+    "fov": 39.761,
+    "timelineFov": 21.0
+   },
+   "tall": {
+    "fov": 65.47,
+    "timelineFov": 53.398
+   }
+  },
+  {
+   "frame": 7,
+   "chapter": "descent",
+   "agl": 59.0,
+   "wide": {
+    "fov": 39.761,
+    "timelineFov": 21.0
+   },
+   "tall": {
+    "fov": 65.47,
+    "timelineFov": 53.398
+   }
+  },
+  {
+   "frame": 8,
+   "chapter": "descent",
+   "agl": 58.8,
+   "wide": {
+    "fov": 39.761,
+    "timelineFov": 21.0
+   },
+   "tall": {
+    "fov": 65.47,
+    "timelineFov": 53.398
+   }
+  },
+  {
+   "frame": 9,
+   "chapter": "descent",
+   "agl": 58.6,
+   "wide": {
+    "fov": 39.761,
+    "timelineFov": 21.0
+   },
+   "tall": {
+    "fov": 65.47,
+    "timelineFov": 53.398
+   }
+  },
+  {
+   "frame": 10,
+   "chapter": "descent",
+   "agl": 58.4,
+   "wide": {
+    "fov": 39.761,
+    "timelineFov": 21.0
+   },
+   "tall": {
+    "fov": 65.47,
+    "timelineFov": 53.398
+   }
+  },
+  {
+   "frame": 11,
+   "chapter": "descent",
+   "agl": 58.1,
+   "wide": {
+    "fov": 39.761,
+    "timelineFov": 21.0
+   },
+   "tall": {
+    "fov": 65.47,
+    "timelineFov": 53.398
+   }
+  },
+  {
+   "frame": 12,
+   "chapter": "descent",
+   "agl": 57.6,
+   "wide": {
+    "fov": 39.761,
+    "timelineFov": 21.0
+   },
+   "tall": {
+    "fov": 65.47,
+    "timelineFov": 53.398
+   }
+  },
+  {
+   "frame": 13,
+   "chapter": "descent",
+   "agl": 57.1,
+   "wide": {
+    "fov": 39.761,
+    "timelineFov": 21.001
+   },
+   "tall": {
+    "fov": 65.47,
+    "timelineFov": 53.398
+   }
+  },
+  {
+   "frame": 14,
+   "chapter": "descent",
+   "agl": 56.5,
+   "wide": {
+    "fov": 39.761,
+    "timelineFov": 21.014
+   },
+   "tall": {
+    "fov": 65.47,
+    "timelineFov": 53.399
+   }
+  },
+  {
+   "frame": 15,
+   "chapter": "descent",
+   "agl": 55.7,
+   "wide": {
+    "fov": 39.761,
+    "timelineFov": 21.042
+   },
+   "tall": {
+    "fov": 65.47,
+    "timelineFov": 53.401
+   }
+  },
+  {
+   "frame": 16,
+   "chapter": "descent",
+   "agl": 54.8,
+   "wide": {
+    "fov": 39.76,
+    "timelineFov": 21.083
+   },
+   "tall": {
+    "fov": 65.47,
+    "timelineFov": 53.403
+   }
+  },
+  {
+   "frame": 17,
+   "chapter": "descent",
+   "agl": 53.8,
+   "wide": {
+    "fov": 39.729,
+    "timelineFov": 21.138
+   },
+   "tall": {
+    "fov": 65.45,
+    "timelineFov": 53.406
+   }
+  },
+  {
+   "frame": 18,
+   "chapter": "descent",
+   "agl": 52.7,
+   "wide": {
+    "fov": 39.642,
+    "timelineFov": 21.206
+   },
+   "tall": {
+    "fov": 65.394,
+    "timelineFov": 53.409
+   }
+  },
+  {
+   "frame": 19,
+   "chapter": "descent",
+   "agl": 51.4,
+   "wide": {
+    "fov": 39.484,
+    "timelineFov": 21.286
+   },
+   "tall": {
+    "fov": 65.29,
+    "timelineFov": 53.414
+   }
+  },
+  {
+   "frame": 20,
+   "chapter": "descent",
+   "agl": 50.0,
+   "wide": {
+    "fov": 39.241,
+    "timelineFov": 21.378
+   },
+   "tall": {
+    "fov": 65.13,
+    "timelineFov": 53.419
+   }
+  },
+  {
+   "frame": 21,
+   "chapter": "descent",
+   "agl": 48.4,
+   "wide": {
+    "fov": 38.899,
+    "timelineFov": 21.482
+   },
+   "tall": {
+    "fov": 64.903,
+    "timelineFov": 53.424
+   }
+  },
+  {
+   "frame": 22,
+   "chapter": "descent",
+   "agl": 46.8,
+   "wide": {
+    "fov": 38.454,
+    "timelineFov": 21.597
+   },
+   "tall": {
+    "fov": 64.604,
+    "timelineFov": 53.431
+   }
+  },
+  {
+   "frame": 23,
+   "chapter": "descent",
+   "agl": 45.1,
+   "wide": {
+    "fov": 37.903,
+    "timelineFov": 21.723
+   },
+   "tall": {
+    "fov": 64.231,
+    "timelineFov": 53.437
+   }
+  },
+  {
+   "frame": 24,
+   "chapter": "descent",
+   "agl": 43.2,
+   "wide": {
+    "fov": 37.243,
+    "timelineFov": 21.859
+   },
+   "tall": {
+    "fov": 63.779,
+    "timelineFov": 53.445
+   }
+  },
+  {
+   "frame": 25,
+   "chapter": "descent",
+   "agl": 41.3,
+   "wide": {
+    "fov": 36.489,
+    "timelineFov": 22.005
+   },
+   "tall": {
+    "fov": 63.256,
+    "timelineFov": 53.453
+   }
+  },
+  {
+   "frame": 26,
+   "chapter": "descent",
+   "agl": 39.3,
+   "wide": {
+    "fov": 35.636,
+    "timelineFov": 22.16
+   },
+   "tall": {
+    "fov": 62.656,
+    "timelineFov": 53.461
+   }
+  },
+  {
+   "frame": 27,
+   "chapter": "descent",
+   "agl": 37.3,
+   "wide": {
+    "fov": 34.73,
+    "timelineFov": 22.324
+   },
+   "tall": {
+    "fov": 62.009,
+    "timelineFov": 53.47
+   }
+  },
+  {
+   "frame": 28,
+   "chapter": "descent",
+   "agl": 35.2,
+   "wide": {
+    "fov": 33.779,
+    "timelineFov": 22.496
+   },
+   "tall": {
+    "fov": 61.316,
+    "timelineFov": 53.479
+   }
+  },
+  {
+   "frame": 29,
+   "chapter": "descent",
+   "agl": 33.1,
+   "wide": {
+    "fov": 32.803,
+    "timelineFov": 22.676
+   },
+   "tall": {
+    "fov": 60.591,
+    "timelineFov": 53.489
+   }
+  },
+  {
+   "frame": 30,
+   "chapter": "descent",
+   "agl": 31.0,
+   "wide": {
+    "fov": 31.832,
+    "timelineFov": 22.864
+   },
+   "tall": {
+    "fov": 59.853,
+    "timelineFov": 53.499
+   }
+  },
+  {
+   "frame": 31,
+   "chapter": "descent",
+   "agl": 29.0,
+   "wide": {
+    "fov": 30.886,
+    "timelineFov": 23.058
+   },
+   "tall": {
+    "fov": 59.115,
+    "timelineFov": 53.51
+   }
+  },
+  {
+   "frame": 32,
+   "chapter": "descent",
+   "agl": 27.0,
+   "wide": {
+    "fov": 30.017,
+    "timelineFov": 23.26
+   },
+   "tall": {
+    "fov": 58.415,
+    "timelineFov": 53.521
+   }
+  },
+  {
+   "frame": 33,
+   "chapter": "descent",
+   "agl": 25.0,
+   "wide": {
+    "fov": 29.2,
+    "timelineFov": 23.467
+   },
+   "tall": {
+    "fov": 57.733,
+    "timelineFov": 53.532
+   }
+  },
+  {
+   "frame": 34,
+   "chapter": "descent",
+   "agl": 23.1,
+   "wide": {
+    "fov": 28.474,
+    "timelineFov": 23.68
+   },
+   "tall": {
+    "fov": 57.099,
+    "timelineFov": 53.544
+   }
+  },
+  {
+   "frame": 35,
+   "chapter": "descent",
+   "agl": 21.3,
+   "wide": {
+    "fov": 27.841,
+    "timelineFov": 23.898
+   },
+   "tall": {
+    "fov": 56.517,
+    "timelineFov": 53.555
+   }
+  },
+  {
+   "frame": 36,
+   "chapter": "descent",
+   "agl": 19.5,
+   "wide": {
+    "fov": 27.311,
+    "timelineFov": 24.121
+   },
+   "tall": {
+    "fov": 55.995,
+    "timelineFov": 53.568
+   }
+  },
+  {
+   "frame": 37,
+   "chapter": "descent",
+   "agl": 17.9,
+   "wide": {
+    "fov": 26.883,
+    "timelineFov": 24.349
+   },
+   "tall": {
+    "fov": 55.536,
+    "timelineFov": 53.58
+   }
+  },
+  {
+   "frame": 38,
+   "chapter": "descent",
+   "agl": 16.3,
+   "wide": {
+    "fov": 26.556,
+    "timelineFov": 24.58
+   },
+   "tall": {
+    "fov": 55.138,
+    "timelineFov": 53.593
+   }
+  },
+  {
+   "frame": 39,
+   "chapter": "descent",
+   "agl": 14.8,
+   "wide": {
+    "fov": 26.322,
+    "timelineFov": 24.814
+   },
+   "tall": {
+    "fov": 54.802,
+    "timelineFov": 53.605
+   }
+  },
+  {
+   "frame": 40,
+   "chapter": "descent",
+   "agl": 13.5,
+   "wide": {
+    "fov": 26.176,
+    "timelineFov": 25.052
+   },
+   "tall": {
+    "fov": 54.524,
+    "timelineFov": 53.618
+   }
+  },
+  {
+   "frame": 41,
+   "chapter": "descent",
+   "agl": 12.2,
+   "wide": {
+    "fov": 26.108,
+    "timelineFov": 25.292
+   },
+   "tall": {
+    "fov": 54.299,
+    "timelineFov": 53.631
+   }
+  },
+  {
+   "frame": 42,
+   "chapter": "descent",
+   "agl": 11.0,
+   "wide": {
+    "fov": 26.107,
+    "timelineFov": 25.534
+   },
+   "tall": {
+    "fov": 54.121,
+    "timelineFov": 53.645
+   }
+  },
+  {
+   "frame": 43,
+   "chapter": "descent",
+   "agl": 10.0,
+   "wide": {
+    "fov": 26.165,
+    "timelineFov": 25.777
+   },
+   "tall": {
+    "fov": 53.986,
+    "timelineFov": 53.658
+   }
+  },
+  {
+   "frame": 44,
+   "chapter": "descent",
+   "agl": 9.0,
+   "wide": {
+    "fov": 26.271,
+    "timelineFov": 26.022
+   },
+   "tall": {
+    "fov": 53.886,
+    "timelineFov": 53.671
+   }
+  },
+  {
+   "frame": 45,
+   "chapter": "descent",
+   "agl": 8.1,
+   "wide": {
+    "fov": 26.417,
+    "timelineFov": 26.267
+   },
+   "tall": {
+    "fov": 53.816,
+    "timelineFov": 53.685
+   }
+  },
+  {
+   "frame": 46,
+   "chapter": "descent",
+   "agl": 7.3,
+   "wide": {
+    "fov": 26.595,
+    "timelineFov": 26.513
+   },
+   "tall": {
+    "fov": 53.771,
+    "timelineFov": 53.698
+   }
+  },
+  {
+   "frame": 47,
+   "chapter": "descent",
+   "agl": 6.6,
+   "wide": {
+    "fov": 26.796,
+    "timelineFov": 26.759
+   },
+   "tall": {
+    "fov": 53.746,
+    "timelineFov": 53.712
+   }
+  },
+  {
+   "frame": 48,
+   "chapter": "descent",
+   "agl": 5.9,
+   "wide": {
+    "fov": 27.016,
+    "timelineFov": 27.004
+   },
+   "tall": {
+    "fov": 53.737,
+    "timelineFov": 53.725
+   }
+  },
+  {
+   "frame": 49,
+   "chapter": "descent",
+   "agl": 5.3,
+   "wide": {
+    "fov": 27.249,
+    "timelineFov": 27.248
+   },
+   "tall": {
+    "fov": 53.74,
+    "timelineFov": 53.739
+   }
+  }
+ ]
+}

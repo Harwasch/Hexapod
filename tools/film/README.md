@@ -35,6 +35,8 @@ Caches and renders never go in git: `~/.cache/hex-film/{assets,blend,frames}`.
 - `timeline/out/world.json`: terrain heightfield (grid, spacing, origin), oak instances (pos, scale, yaw, species),
   broom targets (id, pos, scale), swath rectangle, row lines.
 - Overlay data (pins, rows, counters) is projected by the player with the same per-frame camera, so it stays sharp.
+- `timeline/out/camera-overrides.json` (written by scene.py): the frames whose vertical fov the build widens to a
+  28 mm drone lens (opening and top of the descent). The player must project its overlay with these fovs.
 - Render settings live in one place: `tools/film/render/settings.py` (Cycles, AgX, OIDN, motion blur, samples).
 - Budget: Modal spend for this film is capped at **$40** total; any forecast above that stops for Harrison's OK.
   Report spend from `modal billing report`, never estimates.

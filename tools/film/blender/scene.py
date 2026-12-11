@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import inspect
+import json
 import math
 import sys
 from pathlib import Path
@@ -36,8 +37,26 @@ from world import (
 )
 from world.data import OUT
 from world.nodes import collection
+from world.standin import smooth
 
 CHASE_FSTOP = 4.0
+
+# The wide shots as a real drone shoots them (a DJI-class camera, 24 mm full-frame equivalent at
+# its widest): 28 mm full-frame equivalent, measured on the frame's long side (36 mm). The timeline
+# opens at about 55 mm (a 21-degree vertical fov), a telephoto's flattened, sky-less view that
+# read as a model; the overview already sits at 30-33 mm and is left alone.
+DRONE_MM = 28.0
+DRONE_FOV = {
+    "wide": 2 * math.degrees(math.atan(36 / 2 / DRONE_MM * 9 / 16)),  # 39.7 vertical
+    "tall": 2
+    * math.degrees(math.atan(36 / 2 / DRONE_MM)),  # 65.5 vertical (long side up)
+}
+LENS_CHAPTERS = ("opening", "descent")
+# Height above ground (m) over which the drone look (lens above, grade below) fades in; under it
+# the camera is the chase's, which stays exactly as it was.
+DRONE_AGL = (5.0, 55.0)
+GRADE_CHAPTERS = ("opening", "descent", "overview", "map", "end")
+OVERRIDES = "camera-overrides.json"
 DEFAULT_ASSETS = fetch_assets.DEFAULT_CACHE
 
 
@@ -84,6 +103,124 @@ def reset_scene() -> bpy.types.Scene:
 
 def _track(pos: Vector, look: Vector) -> Quaternion:
     return (look - pos).to_track_quat("-Z", "Y")
+
+
+def drone_weights(world, tl) -> list[dict]:
+    """Per frame: height above ground of the wide camera, and the drone-look weight (0..1)."""
+    out = []
+    for f in tl.frames:
+        p = f["wide"]["pos"]
+        agl = float(p[2] - world.terrain.sample(p[0], p[1]))
+        w = float(smooth(*DRONE_AGL, agl))
+        out.append(
+            {
+                "agl": agl,
+                "lens": w if f["chapter"] in LENS_CHAPTERS else 0.0,
+                "grade": w if f["chapter"] in GRADE_CHAPTERS else 0.0,
+            }
+        )
+    return out
+
+
+def drone_lens(tl, weights: list[dict], sensor_mm: float = 24.0) -> list[dict]:
+    """Widen the opening and the top of the descent to DRONE_MM, in place in `tl.frames` (so the
+    grass LOD, the shutter table and the cameras all see it). Returns the frames it changed."""
+    changed = []
+    for f, w in zip(tl.frames, weights):
+        if w["lens"] <= 0:
+            continue
+        rec = {"frame": f["frame"], "chapter": f["chapter"], "agl": round(w["agl"], 1)}
+        for crop in ("wide", "tall"):
+            c = f[crop]
+            was = c.get("fov") or math.degrees(2 * math.atan(sensor_mm / 2 / c["lens"]))
+            fov = was + w["lens"] * (DRONE_FOV[crop] - was)
+            c["fov"] = fov
+            c["lens"] = sensor_mm / (2 * math.tan(math.radians(fov) / 2))
+            rec[crop] = {"fov": round(fov, 3), "timelineFov": round(was, 3)}
+        changed.append(rec)
+    return changed
+
+
+def write_overrides(path: Path, changed: list[dict], tl) -> None:
+    """The player projects its overlay with the timeline's cameras: it must use these fovs too."""
+    doc = {
+        "about": (
+            "Camera overrides scene.py applies on top of timeline.json (position and look-at are "
+            "unchanged; only the vertical fov, in degrees, for the frames listed). The film player "
+            "must use these fovs for its overlay projection."
+        ),
+        "drone_mm_full_frame": DRONE_MM,
+        "fov": {k: round(v, 3) for k, v in DRONE_FOV.items()},
+        "chapters": list(LENS_CHAPTERS),
+        "fade_agl_m": list(DRONE_AGL),
+        "timeline_standin": tl.standin,
+        "frames": changed,
+    }
+    path.write_text(json.dumps(doc, indent=1) + "\n")
+    print(f"[scene] {len(changed)} camera overrides -> {path}")
+
+
+def drone_grade(scene: bpy.types.Scene, tl, weights: list[dict]) -> None:
+    """Compositor grade for the drone frames only (the chase keeps its look: weight 0 there).
+
+    A camera's lens, not a render's: slightly more contrast (a power curve pivoted on mid grey,
+    in scene-linear before AgX), a touch less saturation (every aerial reference is paler and
+    greyer than the render's gold), a soft vignette and a hint of lateral
+    chromatic aberration, blended in by the per-frame weight.
+    """
+    scene.use_nodes = True
+    nt = scene.node_tree
+    nt.nodes.clear()
+    rl = nt.nodes.new("CompositorNodeRLayers")
+    comp = nt.nodes.new("CompositorNodeComposite")
+    gamma = nt.nodes.new("CompositorNodeGamma")
+    k = 1.12
+    gamma.inputs["Gamma"].default_value = k
+    expo = nt.nodes.new("CompositorNodeExposure")
+    expo.inputs["Exposure"].default_value = (k - 1) * -math.log2(
+        0.18
+    )  # keeps 0.18 at 0.18
+    sat = nt.nodes.new("CompositorNodeHueSat")
+    sat.inputs["Saturation"].default_value = 0.92
+    lens = nt.nodes.new("CompositorNodeLensdist")
+    lens.inputs["Dispersion"].default_value = 0.004
+    lens.use_fit = True
+    mask = nt.nodes.new("CompositorNodeEllipseMask")
+    mask.width, mask.height = 1.25, 1.25
+    blur = nt.nodes.new("CompositorNodeBlur")
+    blur.use_relative = True
+    blur.factor_x = blur.factor_y = 30.0
+    blur.filter_type = "GAUSS"
+    vig = nt.nodes.new("CompositorNodeMapRange")
+    vig.inputs["To Min"].default_value = 0.8
+    vig.use_clamp = True
+    mul = nt.nodes.new("CompositorNodeMixRGB")
+    mul.blend_type = "MULTIPLY"
+    mix = nt.nodes.new("CompositorNodeMixRGB")
+    mix.name = "drone_grade"
+    L = nt.links
+    L.new(rl.outputs["Image"], gamma.inputs["Image"])
+    L.new(gamma.outputs[0], expo.inputs["Image"])
+    L.new(expo.outputs[0], sat.inputs["Image"])
+    L.new(sat.outputs[0], lens.inputs["Image"])
+    L.new(mask.outputs[0], blur.inputs["Image"])
+    L.new(blur.outputs[0], vig.inputs["Value"])
+    L.new(lens.outputs[0], mul.inputs[1])
+    L.new(vig.outputs[0], mul.inputs[2])
+    L.new(rl.outputs["Image"], mix.inputs[1])
+    L.new(mul.outputs[0], mix.inputs[2])
+    L.new(mix.outputs[0], comp.inputs["Image"])
+    fac = mix.inputs[0]
+    prev = None
+    for f, w in zip(tl.frames, weights):
+        if prev is not None and abs(w["grade"] - prev) < 1e-4:
+            continue
+        fac.default_value = w["grade"]
+        fac.keyframe_insert("default_value", frame=f["frame"])
+        prev = w["grade"]
+    for fc in nt.animation_data.action.fcurves:
+        for kp in fc.keyframe_points:
+            kp.interpolation = "LINEAR"
 
 
 def cameras(scene: bpy.types.Scene, tl, sensor_mm: float = 24.0) -> dict:
@@ -251,6 +388,10 @@ def main() -> None:
     scene = reset_scene()
     world = load_world(a.world)
     tl = load_timeline(a.timeline)
+    weights = drone_weights(world, tl)
+    changed = drone_lens(tl, weights)
+    if a.timeline is None:
+        write_overrides(OUT / OVERRIDES, changed, tl)
     frames = [f["frame"] for f in tl.frames]
     scene.frame_start, scene.frame_end = min(frames), max(frames)
     scene.render.fps = tl.fps
@@ -271,6 +412,8 @@ def main() -> None:
     grass.set_input(parts["grass"], "Robot Radius", 0.75)
     grass_lod_keys(parts["grass"], tl)
     look(scene)
+    drone_grade(scene, tl, weights)
+    sky.key_camera_gain([f["frame"] for f in tl.frames], [w["grade"] for w in weights])
     scene["hex_film"] = {"standin_world": world.standin, "standin_timeline": tl.standin}
     a.out.parent.mkdir(parents=True, exist_ok=True)
     if a.no_pack:
