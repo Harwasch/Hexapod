@@ -228,6 +228,9 @@ def build(col, assets):
         "soil": M.soil(assets),
         "far_soil": M.plain("urban_far_ground", srgb("#8f7d58"), rough=0.95, noise=0.5),
         "line": M.paint_line(),
+        # Bark mulch under the hedge: dark, so the shrubs' raised skirts show shade, not a
+        # pale sunlit strip that repeats between their stems.
+        "mulch": M.plain("urban_mulch", srgb("#3b2a1c"), rough=0.97, noise=0.6),
     }
     parts = {"slabs": sidewalk(col, mats["concrete"])}
     xs = np.arange(L.X_RANGE[0], L.X_RANGE[1] + 1e-6, 0.04)
@@ -275,6 +278,17 @@ def build(col, assets):
         segs=4,
     )
     box("far_walk", x0, x1, *L.FAR_WALK, -0.1, 0.0, mats["concrete"], col, bevel=0.006)
+    box(
+        "hedge_bed",
+        x0,
+        x1,
+        L.FAR_WALK[1],
+        L.HEDGE_Y + 1.2,
+        -0.03,
+        -0.012,
+        mats["mulch"],
+        col,
+    )
     grid(
         "far_ground",
         np.linspace(-120, 120, 49),

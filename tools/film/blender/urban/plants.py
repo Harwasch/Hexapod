@@ -431,4 +431,18 @@ def hedge(col, src_parent, assets):
             col.objects.link(e)
             k += 1
         x += 1.1
+    # A low front row between the tall shrubs, so the hedge has a full skirt down to the mulch.
+    x = L.HEDGE_X[0] + 0.55
+    while x < L.HEDGE_X[1]:
+        if not (L.HEDGE_GAP[0] - 0.4 < x < L.HEDGE_GAP[1] + 0.4):
+            e = bpy.data.objects.new(f"shrub_low_{k}", None)
+            e.instance_type = "COLLECTION"
+            e.instance_collection = variants[k % 3]
+            e.location = (x + rng.normal(0, 0.12), L.HEDGE_Y - 0.45, -0.25)
+            e.rotation_euler = (0, 0, rng.uniform(0, 6.3))
+            s = rng.uniform(0.6, 0.8)
+            e.scale = (s, s, s * 0.6)
+            col.objects.link(e)
+            k += 1
+        x += 1.1
     print(f"[urban] hedge: {k} shrubs")

@@ -74,31 +74,33 @@ BUTTS = (
 GUTTER_CAN = (-5.6, 2.78)
 
 # Sidewalk wear, world xy: hairline cracks (polylines) and old gum spots.
+# Wear sits on the sidewalk the cameras see in sun (x -2.5 to 0, y -0.6 to 0.55 with the tree at
+# TREE; nearer slabs fall below the frame's bottom edge), plus one crack in the foreground dapple.
 CRACKS = (
-    ((1.62, -1.2), (1.78, -0.85), (1.74, -0.5), (1.95, -0.2), (2.02, 0.12), (2.3, 0.6)),
-    ((-0.9, 0.6), (-0.82, 0.3), (-0.95, 0.02)),
-    ((2.9, -1.2), (2.7, -0.95), (2.75, -0.7)),
+    ((-0.15, -0.65), (-0.3, -0.35), (-0.22, -0.05), (-0.45, 0.25), (-0.4, 0.58)),
+    ((-1.7, 0.58), (-1.6, 0.2), (-1.75, -0.15), (-1.65, -0.5)),
+    ((0.55, -0.7), (0.4, -0.45), (0.5, -0.2)),
 )
 GUM = (
-    (2.05, -0.75),
-    (1.1, -0.2),
-    (0.4, -0.95),
-    (2.6, -0.15),
-    (-0.4, -0.3),
-    (1.6, 0.25),
-    (1.85, -0.45),
-    (2.4, -1.0),
-    (0.9, -0.6),
-    (1.35, -1.05),
-    (-0.9, -0.85),
-    (2.2, 0.1),
+    (-0.25, -0.45),
+    (-0.6, -0.1),
+    (-0.95, 0.3),
+    (-1.3, -0.35),
+    (-1.55, 0.1),
+    (-2.0, -0.2),
+    (-0.55, 0.35),
+    (-1.1, -0.6),
+    (-0.12, 0.12),
+    (0.25, -0.3),
+    (-2.3, 0.35),
+    (-0.8, 0.05),
 )
 # Old stains (drips, a spilled drink): centre, radii (m), darkness 0..1.
 STAINS = (
-    ((1.95, -0.6), (0.22, 0.14), 0.5),
-    ((0.7, -0.25), (0.35, 0.2), 0.3),
-    ((-1.2, -0.5), (0.4, 0.3), 0.35),
-    ((2.6, 0.25), (0.15, 0.1), 0.55),
+    ((-0.75, -0.3), (0.3, 0.2), 0.4),
+    ((-1.45, 0.15), (0.35, 0.22), 0.35),
+    ((0.1, -0.55), (0.22, 0.14), 0.5),
+    ((-2.1, -0.4), (0.25, 0.18), 0.45),
 )
 
 # --- dressing --------------------------------------------------------------------------------
@@ -109,8 +111,9 @@ SIGN = (1.9, 2.2)
 # The street tree in its verge (a London plane, the city's common tree), out of frame right. Its
 # crown (4 to 10 m up, spreading over the road as street trees do) sits sun-side of the robot, so
 # with the sun at SUN_AZIMUTH, 44.5 degrees up, its shadow (shifted 4 to 10 m away from the sun)
-# dapples the foreground sidewalk, the robot and the verge.
-TREE = (6.0, 2.1)
+# dapples the foreground sidewalk and the robot. At x = 7.3 the shade's edge falls just past the
+# wrapper, so the next pick lies in sun beside the shaded foreground.
+TREE = (7.3, 2.1)
 # Trees across the street stand out of the cameras' view, so the sky over the hedge stays open.
 FAR_TREES = ((6.0, 15.2), (13.0, 15.8), (-24.0, 15.6))
 # A low hedge (privet-like shrubs) behind the far railing, with a gap a car is parked behind.

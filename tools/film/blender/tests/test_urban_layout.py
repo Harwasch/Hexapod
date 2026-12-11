@@ -113,3 +113,22 @@ def test_equirect_convention_matches_the_render_check():
     assert math.degrees(L.hdri_azimuth(0.6)) == pytest.approx(-36.0)
     d = L.sun_direction(0.0)
     assert math.degrees(math.atan2(d[1], d[0])) == pytest.approx(-36.0, abs=0.1)
+
+
+def _turret_world(stance, k):
+    """Arm k's turret in world xy/z (heading only; the 2.5-degree pitch moves it < 1.5 cm)."""
+    tx, ty, tz = spec.turret(k)
+    c, s = math.cos(stance.heading), math.sin(stance.heading)
+    bx, by, bz = stance.body
+    return np.array((bx + c * tx - s * ty, by + s * tx + c * ty, bz + tz))
+
+
+def test_left_arm_reaches_the_wrapper(stance):
+    # robot/build.py: the grasp point lies at most about 0.7 m from its arm's turret.
+    w = np.array((*L.WRAPPER, float(L.ground_z(*L.WRAPPER)) + 0.03))
+    assert np.linalg.norm(w - _turret_world(stance, 0)) < 0.68
+
+
+def test_wear_is_on_the_sidewalk():
+    pts = [p for c in L.CRACKS for p in c] + list(L.GUM) + [c for c, _, _ in L.STAINS]
+    assert all(L.SIDEWALK[0] <= y <= L.SIDEWALK[1] for _, y in pts)
