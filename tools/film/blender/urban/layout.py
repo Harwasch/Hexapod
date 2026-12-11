@@ -55,10 +55,12 @@ FOOT_NUDGE: dict[int, tuple[float, float]] = {}
 
 # --- litter (world xy; z comes from ground_z) ------------------------------------------------
 WRAPPER = (
-    0.74,
-    0.98,
+    0.78,
+    0.86,
 )  # the next pick: a crumpled snack wrapper in the grass, ahead-left
-BOTTLE = (-2.2, 1.95)
+# In the verge at the slab edge, left of the robot. (The gutter is hidden behind the kerb from a
+# 0.55 m camera 4 m away, so nothing in it reads; the can in the gutter is dressing only.)
+BOTTLE = (-1.0, 0.74)
 CUP = (-3.3, 1.05)  # a paper cup on its side by the bench pad
 BUTTS = (
     (1.32, -0.55),
@@ -84,6 +86,19 @@ GUM = (
     (2.6, -0.15),
     (-0.4, -0.3),
     (1.6, 0.25),
+    (1.85, -0.45),
+    (2.4, -1.0),
+    (0.9, -0.6),
+    (1.35, -1.05),
+    (-0.9, -0.85),
+    (2.2, 0.1),
+)
+# Old stains (drips, a spilled drink): centre, radii (m), darkness 0..1.
+STAINS = (
+    ((1.95, -0.6), (0.22, 0.14), 0.5),
+    ((0.7, -0.25), (0.35, 0.2), 0.3),
+    ((-1.2, -0.5), (0.4, 0.3), 0.35),
+    ((2.6, 0.25), (0.15, 0.1), 0.55),
 )
 
 # --- dressing --------------------------------------------------------------------------------
@@ -91,17 +106,20 @@ BENCH = {"x": -4.5, "y": 1.55, "yaw": math.pi, "pad": (2.2, 0.9)}
 TRASH_CAN = (-6.2, 1.45)
 LIGHT_POLE = (-8.3, 2.15)
 SIGN = (1.9, 2.2)
-TREE = (
-    3.3,
-    1.55,
-)  # the street tree in its verge (a London plane, the city's common tree)
-FAR_TREES = ((-9.0, 15.4), (-1.5, 16.0), (6.0, 15.2), (13.0, 15.8), (-16.0, 15.6))
+# The street tree in its verge (a London plane, the city's common tree), out of frame right. Its
+# crown (4 to 10 m up, spreading over the road as street trees do) sits sun-side of the robot, so
+# with the sun at SUN_AZIMUTH, 44.5 degrees up, its shadow (shifted 4 to 10 m away from the sun)
+# dapples the foreground sidewalk, the robot and the verge.
+TREE = (6.0, 2.1)
+# Trees across the street stand out of the cameras' view, so the sky over the hedge stays open.
+FAR_TREES = ((6.0, 15.2), (13.0, 15.8), (-24.0, 15.6))
+# A low hedge (privet-like shrubs) behind the far railing, with a gap a car is parked behind.
+HEDGE_Y = 14.4
+HEDGE_X = (-40.0, 14.0)
+HEDGE_GAP = (-8.2, -5.4)
 CARS = (
-    # x, y, heading, colour name: parked on the far side, nose along the street
-    (-6.5, 10.35, 0.0, "grey"),
-    (-1.3, 10.4, 0.0, "blue"),
-    (9.5, 10.3, math.pi, "white"),
-    (-12.0, 3.95, math.pi, "red"),  # near side, far down the street
+    # x, y, heading, colour name: one car in a lot behind the hedge, seen through its gap.
+    (-6.6, 16.6, 0.25, "blue"),
 )
 
 # --- cameras (35-50 mm full-frame lenses, slight depth of field) ------------------------------
@@ -110,15 +128,15 @@ CARS = (
 FOCUS = (0.05, 0.52, 0.3)  # the robot's body, where the lens focuses
 CAMERAS = {
     "cam_urban_wide": {
-        "pos": (3.05, -1.39, 0.5),
-        "look": (0.0, 0.55, 0.3),
+        "pos": (3.05, -1.39, 0.55),
+        "look": (0.0, 0.55, 0.37),
         "lens": 50.0,
         "fstop": 2.0,
         "resolution": (1920, 1080),
     },
     "cam_urban_tall": {
-        "pos": (3.2, -1.45, 0.56),
-        "look": (0.0, 0.6, 0.4),
+        "pos": (3.2, -1.45, 0.6),
+        "look": (0.0, 0.6, 0.52),
         "lens": 40.0,
         "fstop": 2.0,
         "resolution": (1080, 1920),
@@ -130,29 +148,40 @@ HDRI_SUN_U = (
     0.600  # where the sun sits across the equirectangular image (measured, 2048 px)
 )
 HDRI_SUN_ELEV = 44.5
-# Wanted: the sun across the street (+y), 53 degrees off the wide camera's axis: a three-quarter
-# back light that rims the robot and the grass and throws the street tree's dapple and the
-# robot's shadow forward onto the sidewalk.
-SUN_AZIMUTH = math.radians(95.0)
+# Wanted: the sun high to the right and a little behind the robot (102 degrees off the wide
+# camera's axis), so the street tree just out of frame right throws its dapple across the
+# foreground sidewalk and the verge, and the robot's shadow falls forward-left onto the slabs.
+SUN_AZIMUTH = math.radians(46.0)
+
+# What the cameras see behind the set is the HDRI turned on its own (camera rays only; the set is
+# lit by the sun-matched turn above): the stretch of the image whose tree line is lowest
+# (u ~0.18, trees 11-21 degrees up, measured per 0.5-degree column) put behind the robot, and
+# lowered by BG_DROP so open sky shows over the hedge in both crops. The hedge hides the seam.
+BG_U = 0.18
+BG_AZIMUTH = math.radians(148.0)  # the wide camera's view azimuth
+BG_DROP = math.radians(7.0)
+
+
+def hdri_azimuth(u: float) -> float:
+    """World azimuth (radians from +x toward +y) at which Cycles shows column u of an
+    equirectangular image under no rotation: u = 0.5 - atan2(d.y, d.x) / 2pi (Cycles'
+    direction_to_equirectangular). Checked by render: the sun at u 0.600 casts a pole's shadow
+    toward azimuth 148, so the sun stands at -36 degrees."""
+    return 2 * math.pi * (0.5 - u)
 
 
 def hdri_rotation(sun_azimuth: float = SUN_AZIMUTH, sun_u: float = HDRI_SUN_U) -> float:
-    """Z rotation of the world mapping that puts the HDRI's sun at `sun_azimuth` (radians from
-    +x toward +y). Blender's equirect lookup: u = atan2(d.y, -d.x) / 2pi + 0.5, and a mapping
-    rotation r looks the image up at Rz(r) d, so the sun appears at its own azimuth minus r."""
-    own = math.atan2(
-        math.sin(2 * math.pi * (sun_u - 0.5)), -math.cos(2 * math.pi * (sun_u - 0.5))
-    )
-    return (own - sun_azimuth + math.pi) % (2 * math.pi) - math.pi
+    """Z rotation of the world mapping that puts the HDRI's column `sun_u` (its sun) at
+    `sun_azimuth`. A mapping rotation r looks the image up at Rz(r) d, so content appears at its
+    own azimuth minus r."""
+    return (hdri_azimuth(sun_u) - sun_azimuth + math.pi) % (2 * math.pi) - math.pi
 
 
 def sun_direction(
     rotation: float, sun_u: float = HDRI_SUN_U, elev_deg: float = HDRI_SUN_ELEV
 ):
     """Unit vector toward the HDRI's sun after a mapping rotation (the inverse of hdri_rotation)."""
-    a = 2 * math.pi * (sun_u - 0.5)
-    own = math.atan2(math.sin(a), -math.cos(a))
-    az = own - rotation
+    az = hdri_azimuth(sun_u) - rotation
     e = math.radians(elev_deg)
     return (math.cos(e) * math.cos(az), math.cos(e) * math.sin(az), math.sin(e))
 
@@ -214,8 +243,10 @@ def ground_z(x, y):
     z = np.where((y >= SIDEWALK[0]) & (y < SIDEWALK[1]), slab_top(x), z)
     z = np.where((y >= VERGE[0]) & (y < VERGE[1]), verge_z(x, y), z)
     z = np.where((y >= KERB[0]) & (y < KERB[1]), 0.0, z)
+    z = np.where((y >= GUTTER[0]) & (y < GUTTER[1]), ROAD_Z + 0.008, z)
     z = np.where((y >= FAR_KERB[0]) & (y < FAR_WALK[1]), 0.0, z)
     z = np.where(y < SIDEWALK[0], -0.02, z)
+    z = np.where(y >= FAR_WALK[1], -0.02, z)
     return z
 
 

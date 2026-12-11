@@ -271,44 +271,36 @@ def sign(col, mats):
     return r
 
 
-def fence(col, mats):
-    """Chain-link along the far side: galvanised posts every 3 m, a top rail, the mesh card."""
+def railing(col, mats):
+    """Galvanised tube railing along the far sidewalk: 48 mm posts every 2.4 m, a top rail at
+    1.07 m and a mid rail, the kind a city puts along a creek path. Reads cleanly through blur."""
     y = L.FENCE_Y
-    h = 1.8
-    for k in range(-10, 11):
+    for k in range(-17, 7):
         cyl(
-            f"fence_post_{k}",
-            0.03,
-            h + 0.05,
+            f"rail_post_{k}",
+            0.024,
+            1.1,
             mats["galv"],
             col,
-            loc=(k * 3.0, y, 0.0),
-            segs=12,
+            loc=(k * 2.4, y, 0.0),
+            segs=16,
         )
-    rail = cyl(
-        "fence_rail",
-        0.02,
-        60.0,
-        mats["galv"],
-        col,
-        loc=(-30.0, y, h),
-        rot=(0, math.pi / 2, 0),
-        segs=12,
-    )
-    rail.name = "fence_rail"
-    me = bpy.data.meshes.new("fence_mesh")
-    me.from_pydata(
-        [(-30, 0, 0.03), (30, 0, 0.03), (30, 0, h), (-30, 0, h)], [], [(0, 1, 2, 3)]
-    )
-    me.materials.append(mats["chain"])
-    ob = bpy.data.objects.new("fence_mesh", me)
-    ob.location = (0, y + 0.03, 0)
-    col.objects.link(ob)
+    for name, z, r in (("rail_top", 1.07, 0.024), ("rail_mid", 0.55, 0.019)):
+        cyl(
+            name,
+            r,
+            57.6,
+            mats["galv"],
+            col,
+            loc=(-40.8, y, z),
+            rot=(0, math.pi / 2, 0),
+            segs=16,
+        )
 
 
 def car(col, mats, x, y, yaw, colour):
     """A generic hatchback: lofted body from a side profile, glass house, wheels in arches."""
-    r = _root(f"car_{colour}", x, y, yaw, col, z=L.ROAD_Z)
+    r = _root(f"car_{colour}", x, y, yaw, col)
     paint = mats[f"car_{colour}"]
     # Side profile (x along the car, z up), extruded across 1.78 m and rounded off.
     prof = [
@@ -404,7 +396,6 @@ def build(col, ground_mats):
             "urban_sign_green", srgb("#1f6b45"), rough=0.35, spec=0.6
         ),
         "sign_white": M.plain("urban_sign_white", srgb("#ecebe6"), rough=0.35),
-        "chain": M.chain_link(),
         "tyre": M.plain("urban_tyre", srgb("#1d1d1d"), rough=0.75),
         "glass_car": M.plain("urban_car_glass", srgb("#0d1114"), rough=0.05, spec=0.8),
         "car_grey": M.plain(
@@ -422,7 +413,7 @@ def build(col, ground_mats):
     trash_can(col, mats)
     light_pole(col, mats)
     sign(col, mats)
-    fence(col, mats)
+    railing(col, mats)
     for x, y, yaw, colour in L.CARS:
         car(col, mats, x, y, yaw, colour)
     return mats

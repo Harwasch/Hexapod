@@ -112,7 +112,7 @@ def concrete(
     rnd = t.n("ShaderNodeObjectInfo").outputs["Random"]
     col = t.n(
         "ShaderNodeHueSaturation",
-        {"Color": col, "Value": t.map_range(rnd, 0, 1, 0.88, 1.08)},
+        {"Color": col, "Value": t.map_range(rnd, 0, 1, 0.8, 1.12)},
     ).outputs[0]
     r = t.map_range(rough, 0.0, 1.0, 0.72, 0.95)
     if edge_dirt:
@@ -249,52 +249,63 @@ def paint_line(name: str = "urban_paint_line"):
     return mat
 
 
-def chain_link(name: str = "urban_chain_link"):
-    """Galvanised chain-link: a 5 cm diamond wire pattern cut out of a flat card."""
-    mat, t = new_material(name)
-    out = t.n("ShaderNodeOutputMaterial")
-    tc = t.n("ShaderNodeTexCoord").outputs["Object"]
-    sep = t.n("ShaderNodeSeparateXYZ", {"Vector": tc})
-    u, v = sep.outputs[0], sep.outputs[2]  # the card lies in the object's x-z plane
-    pitch = 0.05
-    a = t.math("FRACT", t.math("DIVIDE", t.math("ADD", u, v), pitch))
-    b = t.math("FRACT", t.math("DIVIDE", t.math("SUBTRACT", u, v), pitch))
-    wire_a = t.math("LESS_THAN", t.math("ABSOLUTE", t.math("SUBTRACT", a, 0.5)), 0.045)
-    wire_b = t.math("LESS_THAN", t.math("ABSOLUTE", t.math("SUBTRACT", b, 0.5)), 0.045)
-    alpha = t.math("MAXIMUM", wire_a, wire_b)
-    bsdf = t.n(
-        "ShaderNodeBsdfPrincipled",
-        {
-            "Base Color": srgb("#7d807c"),
-            "Metallic": 0.8,
-            "Roughness": 0.45,
-            "Alpha": alpha,
-        },
-    )
-    t.link(bsdf.outputs[0], out.inputs["Surface"])
-    mat.blend_method = "HASHED"
-    return mat
-
-
 def leaf_litter(name: str = "urban_leaf_dry"):
-    """Fallen plane-tree leaves: tan to russet, each leaf its own shade, thin enough to glow."""
+    """Fallen plane-tree leaves, two-sided: a darker, glossier top and a paler, felted underside;
+    each leaf its own colour from late-green through yellow and tan to russet and old brown, with
+    darker veins and browned margins."""
     mat, t = new_material(name)
     out = t.n("ShaderNodeOutputMaterial")
     rnd = t.n("ShaderNodeObjectInfo").outputs["Random"]
     ramp = t.n("ShaderNodeValToRGB", {"Fac": rnd})
     cr = ramp.color_ramp
-    cr.elements[0].color = srgb("#6f5232")
-    cr.elements[1].color = srgb("#9a7d4e")
-    e = cr.elements.new(0.45)
-    e.color = srgb("#573a22")
-    e = cr.elements.new(0.75)
-    e.color = srgb("#86663c")
+    cr.elements[0].color = srgb("#7d7a3a")  # late green
+    cr.elements[1].color = srgb("#4f3420")  # old brown
+    for pos, hexc in (
+        (0.15, "#a08a3c"),
+        (0.3, "#b39556"),
+        (0.5, "#93703f"),
+        (0.68, "#7a4f2a"),
+        (0.84, "#6a4a2c"),
+    ):
+        e = cr.elements.new(pos)
+        e.color = srgb(hexc)
+    col = ramp.outputs[0]
+    oc = t.n("ShaderNodeTexCoord").outputs["Object"]
+    sep = t.n("ShaderNodeSeparateXYZ", {"Vector": oc})
+    rad = t.math(
+        "SQRT",
+        t.math(
+            "ADD",
+            t.math("MULTIPLY", sep.outputs[0], sep.outputs[0]),
+            t.math("MULTIPLY", sep.outputs[1], sep.outputs[1]),
+        ),
+    )
+    # Five main veins radiating from the stalk, a little darker; margins browned and dry.
+    ang = t.math("ARCTAN2", sep.outputs[1], sep.outputs[0])
+    vein = t.map_range(
+        t.math("ABSOLUTE", t.math("SINE", t.math("MULTIPLY", ang, 2.5))),
+        0.0,
+        0.08,
+        1.0,
+        0.0,
+    )
+    col = t.mix(t.math("MULTIPLY", vein, 0.35), col, srgb("#3f2a18"))
+    col = t.mix(t.map_range(rad, 0.045, 0.075, 0.0, 0.6), col, srgb("#4a3019"))
+    back = t.n("ShaderNodeNewGeometry").outputs["Backfacing"]
+    under = t.n(
+        "ShaderNodeHueSaturation", {"Color": col, "Saturation": 0.6, "Value": 1.35}
+    ).outputs[0]
+    col = t.mix(back, col, under)
     bsdf = t.n(
         "ShaderNodeBsdfPrincipled",
-        {"Base Color": ramp.outputs[0], "Roughness": 0.7, "Specular IOR Level": 0.3},
+        {
+            "Base Color": col,
+            "Roughness": t.map_range(back, 0, 1, 0.5, 0.85),
+            "Specular IOR Level": 0.35,
+        },
     )
-    trans = t.n("ShaderNodeBsdfTranslucent", {"Color": ramp.outputs[0]})
-    mix = t.n("ShaderNodeMixShader", {"Fac": 0.25})
+    trans = t.n("ShaderNodeBsdfTranslucent", {"Color": col})
+    mix = t.n("ShaderNodeMixShader", {"Fac": 0.22})
     t.link(bsdf.outputs[0], mix.inputs[1])
     t.link(trans.outputs[0], mix.inputs[2])
     t.link(mix.outputs[0], out.inputs["Surface"])

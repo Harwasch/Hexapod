@@ -162,14 +162,14 @@ def bottle(col):
 
 
 def wrapper(col):
-    """A crumpled snack wrapper: silver foil inside, a plain orange print outside, crimped ends."""
+    """A crumpled chip bag (20 x 13 cm flat): silver foil inside, a plain orange print outside, crimped ends."""
     nx, ny = 28, 18
-    xs, ys = np.linspace(-0.07, 0.07, nx), np.linspace(-0.045, 0.045, ny)
+    xs, ys = np.linspace(-0.1, 0.1, nx), np.linspace(-0.065, 0.065, ny)
     X, Y = np.meshgrid(xs, ys)
     co = np.stack([X.ravel(), Y.ravel(), np.zeros(X.size)], -1)
     co[:, 2] += 0.012 * _noise3(co, 9, 90.0)[:, 0] + 0.008 * np.cos(co[:, 1] * 30)
-    co[:, 1] *= 1 - 0.55 * (np.abs(co[:, 0]) > 0.055)  # crimped seals at both ends
-    co[:, 2] *= 1 + 2.0 * np.abs(co[:, 0]) / 0.07
+    co[:, 1] *= 1 - 0.5 * (np.abs(co[:, 0]) > 0.085)  # crimped seals at both ends
+    co[:, 2] *= 1 + 1.5 * np.abs(co[:, 0]) / 0.1
     faces = [
         (j * nx + i, j * nx + i + 1, (j + 1) * nx + i + 1, (j + 1) * nx + i)
         for j in range(ny - 1)
@@ -293,7 +293,7 @@ def build(col):
     )
     me, cap, label = bottle(col)
     loc = _lying(*L.BOTTLE, 0.0325, -0.012)
-    b = _ob("litter_bottle", me, col, loc=loc, rot=(0.0, math.pi / 2 + 0.06, 1.1))
+    b = _ob("litter_bottle", me, col, loc=loc, rot=(0.0, math.pi / 2 + 0.03, 0.4))
     _ob("litter_bottle_cap", cap, col, loc=(0, 0, 0.192), parent=b)
     _ob("litter_bottle_label", label, col, parent=b)
     wme, _ = wrapper(col)

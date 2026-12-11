@@ -76,6 +76,8 @@ def test_litter_is_on_the_right_ground():
     assert L.VERGE[0] < L.WRAPPER[1] < L.VERGE[1]
     assert all(L.SIDEWALK[0] < y < L.SIDEWALK[1] for _, y in L.BUTTS)
     assert L.GUTTER[0] < L.GUTTER_CAN[1] < L.GUTTER[1]
+    assert L.VERGE[0] < L.BOTTLE[1] < L.VERGE[1]
+    assert float(L.ground_z(-1.0, 2.7)) == L.ROAD_Z + 0.008  # the gutter pan
 
 
 @pytest.mark.parametrize("name", sorted(L.CAMERAS))
@@ -95,3 +97,19 @@ def test_cameras_frame_the_robot(name):
     # The robot's span (~1.05 m across its feet) fills 30-65 % of the frame's width.
     frac = 1.05 / (2 * dist * math.tan(half_w))
     assert 0.3 < frac < 0.65
+
+
+def test_background_turn_keeps_the_sun_turn_separate():
+    """The camera-ray background is turned on its own; the light keeps SUN_AZIMUTH."""
+    assert L.hdri_rotation(L.BG_AZIMUTH, L.BG_U) != pytest.approx(L.hdri_rotation())
+    d = L.sun_direction(L.hdri_rotation())
+    assert math.atan2(d[1], d[0]) == pytest.approx(L.SUN_AZIMUTH)
+    assert 0 < L.BG_DROP < math.radians(12)
+
+
+def test_equirect_convention_matches_the_render_check():
+    """Column 0.6 (the sun) shows at -36 degrees unrotated: a test render's pole shadow fell
+    toward +148 degrees (tools/film/blender/urban/layout.py, hdri_azimuth)."""
+    assert math.degrees(L.hdri_azimuth(0.6)) == pytest.approx(-36.0)
+    d = L.sun_direction(0.0)
+    assert math.degrees(math.atan2(d[1], d[0])) == pytest.approx(-36.0, abs=0.1)

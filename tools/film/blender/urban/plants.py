@@ -6,6 +6,7 @@ group, so the layout is deterministic and keeps the robot's feet and the litter 
 
 from __future__ import annotations
 
+import dataclasses
 import math
 
 import bpy
@@ -134,7 +135,7 @@ def verge_grass(col, src_parent, feet, mat) -> bpy.types.Object:
         & (np.abs(y - L.BENCH["y"]) < L.BENCH["pad"][1] / 2 + 0.05)
     )
     keep &= _clear(x, y, [(f[0], f[1]) for f in feet], 0.07)
-    keep &= _clear(x, y, [L.WRAPPER], 0.09)
+    keep &= _clear(x, y, [L.WRAPPER], 0.15) & _clear(x, y, [L.BOTTLE], 0.16)
     x, y = x[keep], y[keep]
     z = L.ground_z(x, y) - 0.004
     m = len(x)
@@ -222,22 +223,39 @@ def rosette(name: str) -> bpy.types.Mesh:
 
 
 def leaf_mesh(name: str, seed: int) -> bpy.types.Mesh:
-    """A dry plane-tree leaf: five-lobed outline, cupped and curled as it dries."""
+    """A dry plane-tree leaf: five-lobed outline on three rings, so it can cup, curl along its
+    length, roll its margins up and twist, the way leaves dry on pavement."""
     rng = np.random.default_rng(seed)
     n = 40
-    ring = []
+    outline = []
     for k in range(n):
         a = 2 * math.pi * k / n
         lobes = 0.62 + 0.38 * abs(math.cos(2.5 * a)) ** 0.6
-        r = 0.075 * lobes * (0.55 if math.sin(a) < -0.6 else 1.0)
-        ring.append((r * math.cos(a), r * math.sin(a)))
-    curl = rng.uniform(3.0, 6.0)
-    cup = rng.uniform(1.5, 3.5)
+        outline.append(0.075 * lobes * (0.55 if math.sin(a) < -0.6 else 1.0))
+    curl = rng.uniform(4.0, 12.0)
+    cup = rng.uniform(2.0, 5.0)
+    roll = rng.uniform(0.004, 0.014)
+    twist = rng.normal(0, 3.0)
     verts = [(0.0, 0.0, 0.0)]
-    for x, y in ring:
-        z = cup * (x * x + y * y) + curl * max(0.0, y) ** 2
-        verts.append((x, y, z))
+    rings = (0.35, 0.7, 1.0)
+    for s in rings:
+        for k in range(n):
+            a = 2 * math.pi * k / n
+            r = outline[k] * s
+            x, y = r * math.cos(a), r * math.sin(a)
+            z = (
+                cup * (x * x + y * y)
+                + curl * max(0.0, y) ** 2
+                + roll * s**3
+                + twist * x * y
+            )
+            verts.append((x, y, z))
     faces = [(0, 1 + k, 1 + (k + 1) % n) for k in range(n)]
+    for ri in range(len(rings) - 1):
+        o0, o1 = 1 + ri * n, 1 + (ri + 1) * n
+        faces += [
+            (o0 + k, o1 + k, o1 + (k + 1) % n, o0 + (k + 1) % n) for k in range(n)
+        ]
     stem = len(verts)
     verts += [(0.0, -0.002, 0.0), (0.0, 0.002, 0.0), (0.004, -0.045, 0.01)]
     faces.append((stem, stem + 1, stem + 2))
@@ -252,7 +270,7 @@ def leaf_mesh(name: str, seed: int) -> bpy.types.Mesh:
 def fallen_leaves(col, src_parent, feet) -> bpy.types.Object:
     mat = M.leaf_litter()
     meshes = []
-    for k in range(4):
+    for k in range(6):
         me = leaf_mesh(f"leaf_{k}", 70 + k)
         me.materials.append(mat)
         meshes.append(me)
@@ -294,7 +312,7 @@ def fallen_leaves(col, src_parent, feet) -> bpy.types.Object:
         col,
         src,
         np.stack([x, y, z], -1),
-        rng.integers(0, 4, m),
+        rng.integers(0, 6, m),
         rots,
         np.stack([s, s, s], -1),
     )
@@ -322,20 +340,26 @@ PLANE = oaks.Species(
 )
 
 
+OPEN_PLANE = dataclasses.replace(PLANE, cluster_leaves=(12, 20), masses=(5, 6))
+
+
 def street_trees(col, src_parent, assets):
     mats = {
         "bark": oaks.bark_material(assets),
         "leaf": oaks.leaf_material("urban_plane_leaf", PLANE.leaf_color),
     }
     variants = []
-    for seed in (501, 502, 503):
-        tree = oaks.Tree(PLANE, seed, 1.0).build()
+    # The near tree (seed 504) is only seen as its shadow: an open crown, so the shadow it casts
+    # is a dapple of sun flecks rather than a solid shade.
+    for seed, sp in ((504, OPEN_PLANE), (501, PLANE), (502, PLANE), (503, PLANE)):
+        tree = oaks.Tree(sp, seed, 1.0).build()
         me = oaks.variant_mesh(
-            f"plane_{seed}", tree, PLANE, seed, 1.0, mats["bark"], mats["leaf"]
+            f"plane_{seed}", tree, sp, seed, 1.0, mats["bark"], mats["leaf"]
         )
         vc = collection(f"plane_{seed}", src_parent, linked=False)
         vc.objects.link(bpy.data.objects.new(f"plane_{seed}", me))
         variants.append(vc)
+    near, variants = variants[0], variants[1:]
     placed = []
     spots = [(L.TREE, 1.0, 0.4)] + [
         (p, 1.25 + 0.1 * (i % 3), 1.3 * i) for i, p in enumerate(L.FAR_TREES)
@@ -346,10 +370,65 @@ def street_trees(col, src_parent, assets):
     for i, ((x, y), s, yaw) in enumerate(spots):
         e = bpy.data.objects.new(f"street_tree_{i}", None)
         e.instance_type = "COLLECTION"
-        e.instance_collection = variants[i % len(variants)]
+        e.instance_collection = near if i == 0 else variants[i % len(variants)]
         e.location = (x, y, float(L.ground_z(x, y)) - 0.03)
         e.rotation_euler = (0, 0, yaw)
         e.scale = (s, s, s)
         col.objects.link(e)
         placed.append(e)
     return placed
+
+
+# A clipped privet-like shrub for the hedge across the street: dense, dark, flat-topped.
+SHRUB = oaks.Species(
+    1.9,
+    0.95,
+    0.035,
+    0.2,
+    0.3,
+    (4, 6),
+    0.55,
+    0.9,
+    0.05,
+    0.15,
+    0.5,
+    0.05,
+    0.05,
+    1.4,
+    srgb("#3d4f26"),
+    (36, 52),
+)
+
+
+def hedge(col, src_parent, assets):
+    """Shrubs every 1.1 m behind the far railing, with a gap a parked car shows through."""
+    leaf = oaks.leaf_material("urban_shrub_leaf", SHRUB.leaf_color)
+    variants = []
+    for seed in (611, 612, 613):
+        tree = oaks.Tree(SHRUB, seed, 1.0).build()
+        me = oaks.variant_mesh(
+            f"shrub_{seed}", tree, SHRUB, seed, 1.0, oaks.bark_material_cached(), leaf
+        )
+        vc = collection(f"shrub_{seed}", src_parent, linked=False)
+        vc.objects.link(bpy.data.objects.new(f"shrub_{seed}", me))
+        variants.append(vc)
+    rng = np.random.default_rng(61)
+    x = L.HEDGE_X[0]
+    k = 0
+    while x < L.HEDGE_X[1]:
+        if not (L.HEDGE_GAP[0] < x < L.HEDGE_GAP[1]):
+            e = bpy.data.objects.new(f"shrub_{k}", None)
+            e.instance_type = "COLLECTION"
+            e.instance_collection = variants[k % 3]
+            e.location = (
+                x + rng.normal(0, 0.15),
+                L.HEDGE_Y + rng.normal(0, 0.15),
+                -0.03,
+            )
+            e.rotation_euler = (0, 0, rng.uniform(0, 6.3))
+            s = rng.uniform(0.85, 1.15)
+            e.scale = (s, s, s * rng.uniform(0.8, 1.0))
+            col.objects.link(e)
+            k += 1
+        x += 1.1
+    print(f"[urban] hedge: {k} shrubs")

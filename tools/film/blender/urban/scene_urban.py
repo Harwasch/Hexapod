@@ -59,7 +59,8 @@ def reset_scene() -> bpy.types.Scene:
 
 
 def sky(scene, assets: Path) -> None:
-    """The HDRI lights the set and is the far background, turned so its sun is at SUN_AZIMUTH."""
+    """The HDRI, twice: turned so its sun lights the set from SUN_AZIMUTH, and, for camera rays
+    only, turned and lowered so the low-tree, open-sky stretch of it stands behind the robot."""
     from world.nodes import Tree, image
 
     w = bpy.data.worlds.new("urban")
@@ -68,17 +69,29 @@ def sky(scene, assets: Path) -> None:
     t = Tree(w.node_tree)
     t.nodes.clear()
     out = t.n("ShaderNodeOutputWorld")
-    tc = t.n("ShaderNodeTexCoord")
-    m = t.n(
+    gen = t.n("ShaderNodeTexCoord").outputs["Generated"]
+    img = image(assets / "hdri/park_parking_8k.hdr")
+    light = t.n(
+        "ShaderNodeMapping", {"Vector": gen, "Rotation": (0, 0, L.hdri_rotation())}
+    )
+    env_light = t.n("ShaderNodeTexEnvironment", {"Vector": light.outputs[0]}, image=img)
+    # Camera view: bring the view azimuth to +x, pitch the lookup up by BG_DROP (the image moves
+    # down), turn back and on to the background stretch of the image.
+    a = t.n("ShaderNodeMapping", {"Vector": gen, "Rotation": (0, 0, -L.BG_AZIMUTH)})
+    b = t.n(
+        "ShaderNodeMapping", {"Vector": a.outputs[0], "Rotation": (0, -L.BG_DROP, 0)}
+    )
+    c = t.n(
         "ShaderNodeMapping",
-        {"Vector": tc.outputs["Generated"], "Rotation": (0, 0, L.hdri_rotation())},
+        {
+            "Vector": b.outputs[0],
+            "Rotation": (0, 0, L.hdri_rotation(L.BG_AZIMUTH, L.BG_U) + L.BG_AZIMUTH),
+        },
     )
-    env = t.n(
-        "ShaderNodeTexEnvironment",
-        {"Vector": m.outputs[0]},
-        image=image(assets / "hdri/park_parking_8k.hdr"),
-    )
-    bg = t.n("ShaderNodeBackground", {"Color": env.outputs[0], "Strength": HDRI_GAIN})
+    env_view = t.n("ShaderNodeTexEnvironment", {"Vector": c.outputs[0]}, image=img)
+    cam = t.n("ShaderNodeLightPath").outputs["Is Camera Ray"]
+    col = t.mix(cam, env_light.outputs[0], env_view.outputs[0])
+    bg = t.n("ShaderNodeBackground", {"Color": col, "Strength": HDRI_GAIN})
     t.link(bg.outputs[0], out.inputs["Surface"])
     w.cycles.sampling_method = "MANUAL"
     w.cycles.sample_map_resolution = 4096
@@ -136,6 +149,7 @@ def main() -> None:
     plants.crack_weeds(veg, src, grass_mat)
     plants.fallen_leaves(veg, src, st.feet)
     plants.street_trees(veg, src, a.assets)
+    plants.hedge(veg, src, a.assets)
     trash = litter.build(collection("litter", root))
     h = hero.build_hero(scene, collection("robot", root), st)
     hero.pose_arms(
