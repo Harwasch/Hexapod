@@ -98,7 +98,9 @@ export function chaseClock(plan: Plan, frames: number): ChaseClock {
   for (let i = 1; i <= n; i++) {
     const a = Math.min((i - 1) * dt, end);
     const b = Math.min(i * dt, end);
-    tau[i] = (tau[i - 1] ?? 0) + ((b - a) * (1 / chaseRate(plan, a, end) + 1 / chaseRate(plan, b, end))) / 2;
+    tau[i] =
+      (tau[i - 1] ?? 0) +
+      ((b - a) * (1 / chaseRate(plan, a, end) + 1 / chaseRate(plan, b, end))) / 2;
   }
   const total = tau[n] ?? 1;
   const scale = total / (frames / FPS);
