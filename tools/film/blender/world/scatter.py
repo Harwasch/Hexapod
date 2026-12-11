@@ -186,6 +186,11 @@ def build(
     roll = rng.random(len(x))
     shrub = off_swath & (roll < p_shrub)
     rock = off_swath & ~shrub & (roll < p_shrub + p_rock)
+    if world.shrubs is not None:
+        # The real place: shrubs only where its imagery shows brush (world.json "shrubs"), and
+        # no made-up rocks (its grassland shows none; from the air they read as white specks).
+        shrub[:] = False
+        rock[:] = False
     keep = shrub | rock
     pts = np.stack([x[keep], y[keep], h[keep] - 0.05], axis=1)
     pick = np.where(
@@ -199,6 +204,14 @@ def build(
         rng.uniform(0.25, 1.1, keep.sum()) ** 1.5,
     )
     yaw = rng.uniform(0, 2 * math.pi, keep.sum())
+    n_real = 0
+    if world.shrubs:
+        real = np.array([s["pos"] for s in world.shrubs], dtype=np.float64)
+        n_real = len(real)
+        pts = np.concatenate([pts, real])
+        pick = np.concatenate([pick, np.arange(n_real) % n_shrub])
+        scale = np.concatenate([scale, [s["scale"] for s in world.shrubs]])
+        yaw = np.concatenate([yaw, [s["yaw"] for s in world.shrubs]])
 
     me = bpy.data.meshes.new("scatter_points")
     me.vertices.add(len(pts))
@@ -221,5 +234,8 @@ def build(
         if i.item_type == "SOCKET" and i.name == "Sources"
     )
     mod[ident] = src
-    print(f"[scatter] {int(shrub.sum())} shrubs, {int(rock.sum())} rocks")
+    print(
+        f"[scatter] {int(shrub.sum()) + n_real} shrubs ({n_real} from the imagery), "
+        f"{int(rock.sum())} rocks"
+    )
     return ob

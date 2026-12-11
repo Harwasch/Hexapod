@@ -14,7 +14,7 @@ import math
 import bpy
 import numpy as np
 
-from . import fielddetail, lod, palette
+from . import albedo, fielddetail, lod, palette
 from .nodes import Tree, geo_group, group_input, new_material
 
 UP = np.array([0.0, 0.0, 1.0])
@@ -299,7 +299,9 @@ def make_tuft(
     return b.mesh(name)
 
 
-def material(walk: fielddetail.WalkMap | None = None) -> bpy.types.Material:
+def material(
+    walk: fielddetail.WalkMap | None = None, maps: dict | None = None
+) -> bpy.types.Material:
     mat, t = new_material("grass")
     out = t.n("ShaderNodeOutputMaterial")
     part = t.n(
@@ -374,7 +376,11 @@ def material(walk: fielddetail.WalkMap | None = None) -> bpy.types.Material:
         t.map_range(dist, 25.0, 70.0, interp="SMOOTHSTEP"),
         t.map_range(dist, 600.0, 1500.0, 1.0, 0.0),
     )
-    col = fielddetail.apply(t, col, xy, far, walk)
+    # The real place's colour, matched to the terrain's under the tufts (albedo.py).
+    col = albedo.apply(
+        t, col, xy, t.map_range(dist, 15.0, 60.0, interp="SMOOTHSTEP"), maps
+    )
+    col = fielddetail.apply(t, col, xy, far, walk, 0.3 if maps else 1.0)
 
     bsdf = t.n(
         "ShaderNodeBsdfPrincipled",
@@ -392,9 +398,11 @@ def material(walk: fielddetail.WalkMap | None = None) -> bpy.types.Material:
 
 
 def tufts(
-    col: bpy.types.Collection, walk: fielddetail.WalkMap | None = None
+    col: bpy.types.Collection,
+    walk: fielddetail.WalkMap | None = None,
+    maps: dict | None = None,
 ) -> list[bpy.types.Object]:
-    mat = material(walk)
+    mat = material(walk, maps)
     obs = []
     idx = 0
     for k, (name, weight, leaves, leaf_len, culms, culm_h, kind) in enumerate(
@@ -700,8 +708,9 @@ def build(
     col: bpy.types.Collection,
     src_col: bpy.types.Collection,
     walk: fielddetail.WalkMap | None = None,
+    maps: dict | None = None,
 ) -> bpy.types.Object:
-    obs = tufts(src_col, walk)
+    obs = tufts(src_col, walk, maps)
     ng = scatter_group(len(obs), lod.max_cone_cos(samples))
     me = bpy.data.meshes.new("grass")
     ob = bpy.data.objects.new("grass", me)

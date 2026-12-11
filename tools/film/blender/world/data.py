@@ -92,6 +92,11 @@ class World:
     standin: bool = False
     # The rows as walked: {y, from, to} (from/to Blender x, y, z), in the robot's order.
     row_paths: list[dict] = field(default_factory=list)
+    # The real place's shrubs ({pos, scale, yaw}); None on the procedural hill.
+    shrubs: list[dict] | None = None
+    # The real place's ground colour (world.json "albedo": NAIP textures, their extents and
+    # their grass colour); None on the procedural hill.
+    albedo: dict | None = None
 
 
 @dataclass
@@ -188,8 +193,26 @@ def load_world(path: Path | None = None) -> World:
         for r in d.get("rows", [])
         if isinstance(r, dict) and "from" in r and "to" in r
     ]
+    shrubs = d.get("shrubs")
+    if shrubs is not None:
+        shrubs = [
+            {
+                "pos": _vec(s["pos"]),
+                "scale": float(s.get("scale", 1.0)),
+                "yaw": float(s.get("yaw", 0.0)),
+            }
+            for s in shrubs
+        ]
     return World(
-        terrain, oaks, broom, d.get("swath", {}), rows, standin_flag, row_paths
+        terrain,
+        oaks,
+        broom,
+        d.get("swath", {}),
+        rows,
+        standin_flag,
+        row_paths,
+        shrubs,
+        d.get("albedo"),
     )
 
 

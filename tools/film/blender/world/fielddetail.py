@@ -75,27 +75,40 @@ def _noise(t: Tree, xy, scale: float, off: float, detail: float = 3.0):
     ).outputs[0]
 
 
-def apply(t: Tree, col, xy, far, walk: WalkMap | None):
-    """`col` with the field detail mixed in by `far` (0 near, 1 aerial); returns the new colour."""
+def apply(t: Tree, col, xy, far, walk: WalkMap | None, synthetic: float = 1.0):
+    """`col` with the field detail mixed in by `far` (0 near, 1 aerial); returns the new colour.
+
+    `synthetic` scales the made-up patchiness (thin patches, mottling, bare soil): on the real
+    place the imagery carries it (albedo.py), and both at once read as polka dots."""
     # Density: thin where two scales of noise agree, the soil darkening through the stems.
     dens = t.math(
         "ADD",
         _noise(t, xy, 0.09, 13.0),
         t.math("MULTIPLY", t.math("SUBTRACT", _noise(t, xy, 0.33, 71.0), 0.5), 0.6),
     )
-    thin = t.math("MULTIPLY", t.map_range(dens, 0.47, 0.64), far)
+    thin = t.math(
+        "MULTIPLY", t.map_range(dens, 0.47, 0.64), t.math("MULTIPLY", far, synthetic)
+    )
     out = t.mix(
         t.math("MULTIPLY", thin, 0.55), col, (0.74, 0.66, 0.58, 1.0), blend="MULTIPLY"
     )
     # Colour mottling: paler drifts and bronze ones, a few metres across.
     hue = _noise(t, xy, 0.2, -29.0)
     out = t.mix(
-        t.math("MULTIPLY", t.map_range(hue, 0.56, 0.72), t.math("MULTIPLY", far, 0.2)),
+        t.math(
+            "MULTIPLY",
+            t.map_range(hue, 0.56, 0.72),
+            t.math("MULTIPLY", far, 0.2 * synthetic),
+        ),
         out,
         palette.PALE,
     )
     out = t.mix(
-        t.math("MULTIPLY", t.map_range(hue, 0.44, 0.3), t.math("MULTIPLY", far, 0.28)),
+        t.math(
+            "MULTIPLY",
+            t.map_range(hue, 0.44, 0.3),
+            t.math("MULTIPLY", far, 0.28 * synthetic),
+        ),
         out,
         palette.BRONZE,
     )
@@ -130,7 +143,9 @@ def apply(t: Tree, col, xy, far, walk: WalkMap | None):
         _noise(t, xy, 0.055, 5.0, 4.0),
         t.math("MULTIPLY", t.math("SUBTRACT", _noise(t, xy, 0.8, 43.0), 0.5), 0.18),
     )
-    soil = t.math("MULTIPLY", t.map_range(bare, 0.72, 0.78), far)
+    soil = t.math(
+        "MULTIPLY", t.map_range(bare, 0.72, 0.78), t.math("MULTIPLY", far, synthetic)
+    )
     out = t.mix(t.math("MULTIPLY", soil, 0.45), out, (0.16, 0.11, 0.065, 1.0))
 
     if walk is None:

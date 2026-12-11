@@ -12,7 +12,7 @@ from pathlib import Path
 
 import bpy
 
-from . import broom, fielddetail, grass, lod, oaks, scatter, sky, terrain
+from . import albedo, broom, fielddetail, grass, lod, oaks, scatter, sky, terrain
 from .data import Timeline, World, load_timeline, load_world
 from .nodes import collection
 
@@ -33,12 +33,13 @@ def build_world(
     parts: dict = {}
     parts.update(sky.build(tl, collection("sky", root)))
     walk = fielddetail.walk_map(world, tl)
+    maps = albedo.load(world.albedo, assets)
     parts["terrain"] = terrain.build(
-        world, samples, assets, collection("terrain", root), walk
+        world, samples, assets, collection("terrain", root), walk, maps
     )
     tuft_src = collection("grass_tufts", src)
     parts["grass"] = grass.build(
-        parts["terrain"], samples, collection("grass", root), tuft_src, walk
+        parts["terrain"], samples, collection("grass", root), tuft_src, walk, maps
     )
     parts["oaks"] = oaks.build(world, samples, assets, collection("oaks", root), src)
     parts["scatter"] = scatter.build(
