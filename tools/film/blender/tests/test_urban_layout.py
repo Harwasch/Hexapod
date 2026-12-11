@@ -1,0 +1,97 @@
+"""The urban still's set: the robot stands on it believably and the cameras frame it as briefed."""
+
+from __future__ import annotations
+
+import importlib.util
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+BLENDER = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BLENDER))
+
+from urban import layout as L
+
+# robot/__init__.py imports bpy; spec.py itself is plain numbers, so load it on its own.
+_spec = importlib.util.spec_from_file_location("rh_spec", BLENDER / "robot" / "spec.py")
+assert _spec and _spec.loader
+spec = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(spec)
+
+
+@pytest.fixture(scope="module")
+def stance():
+    return L.stance(spec.FEET, spec.FOOT_R, spec.CENTER_HEIGHT, nudge=L.FOOT_NUDGE)
+
+
+def test_hdri_rotation_puts_the_sun_where_asked():
+    for az in (0.0, 1.0, L.SUN_AZIMUTH, -2.5):
+        d = L.sun_direction(L.hdri_rotation(az))
+        got = math.atan2(d[1], d[0])
+        assert abs((got - az + math.pi) % (2 * math.pi) - math.pi) < 1e-9
+        assert math.degrees(math.asin(d[2])) == pytest.approx(L.HDRI_SUN_ELEV)
+
+
+def test_street_section_heights():
+    assert float(L.ground_z(-5.0, 0.0)) == 0.0  # sidewalk top (an unheaved slab)
+    assert float(L.ground_z(0.0, L.KERB[0] + 0.05)) == 0.0
+    assert float(L.ground_z(0.0, 6.0)) == L.ROAD_Z
+    edge = L.verge_z(np.linspace(-10, 10, 200), np.full(200, L.VERGE[0] + 0.01))
+    # The verge soil sits below the slabs at their edge, never above them.
+    assert np.all(edge < 0.0) and np.all(edge > -0.08)
+
+
+def test_heaved_slab_is_a_trip_lip_not_a_ramp():
+    x0 = L.HEAVE["slab"] * L.SLAB
+    top = L.slab_top(np.array([x0 + 0.01, x0 + L.SLAB - 0.01]))
+    assert 0.0 < top[0] < top[1] <= 0.035
+    assert float(L.slab_top(x0 - 0.01)) == 0.0
+
+
+def test_feet_straddle_the_sidewalk_edge(stance):
+    left = [f for i, f in enumerate(stance.feet) if spec.FEET[i][1] > 0]
+    right = [f for i, f in enumerate(stance.feet) if spec.FEET[i][1] < 0]
+    assert all(L.VERGE[0] < y < L.VERGE[1] for _, y, _ in left)
+    assert all(L.SIDEWALK[0] < y < L.SIDEWALK[1] for _, y, _ in right)
+    for x, y, z in right:
+        assert not L.on_joint(x), f"foot in a sidewalk joint at x={x:.3f}"
+    for x, y, z in stance.feet:
+        assert z == pytest.approx(float(L.ground_z(x, y)) + spec.FOOT_R)
+
+
+def test_body_height_within_leg_reach(stance):
+    for x, y, z in stance.feet:
+        h = stance.body[2] - z
+        assert (
+            spec.CENTER_HEIGHT - spec.FOOT_R - 0.06
+            < h
+            < spec.CENTER_HEIGHT - spec.FOOT_R + 0.06
+        )
+
+
+def test_litter_is_on_the_right_ground():
+    assert L.VERGE[0] < L.WRAPPER[1] < L.VERGE[1]
+    assert all(L.SIDEWALK[0] < y < L.SIDEWALK[1] for _, y in L.BUTTS)
+    assert L.GUTTER[0] < L.GUTTER_CAN[1] < L.GUTTER[1]
+
+
+@pytest.mark.parametrize("name", sorted(L.CAMERAS))
+def test_cameras_frame_the_robot(name):
+    c = L.CAMERAS[name]
+    assert 35.0 <= c["lens"] <= 50.0
+    pos, look, focus = (np.array(v, float) for v in (c["pos"], c["look"], L.FOCUS))
+    fwd = (look - pos) / np.linalg.norm(look - pos)
+    to = focus - pos
+    dist = float(np.linalg.norm(to))
+    assert 3.0 < dist < 4.6
+    w, h = c["resolution"]
+    # Full frame: 36 mm on the long side.
+    half_w = math.atan(36 / 2 / c["lens"] * (1 if w >= h else w / h))
+    ang = math.acos(float(fwd @ to) / dist)
+    assert ang < 0.4 * half_w  # the robot near the centre of the frame
+    # The robot's span (~1.05 m across its feet) fills 30-65 % of the frame's width.
+    frac = 1.05 / (2 * dist * math.tan(half_w))
+    assert 0.3 < frac < 0.65
