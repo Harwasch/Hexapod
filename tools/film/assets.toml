@@ -105,3 +105,99 @@ licence = "CC0-1.0"
 licence_url = "https://polyhaven.com/license"
 sha256 = "2605b77d118300ca1529c8465cf999edb75f7de5a73fe873842cce7cd60c5c9a"
 use = "Dry soil under the grass: the bare ground seen between tufts and in the robot's footprints."
+
+# The real place under the film (tools/film/site): US public-domain data, not CC0, so listed as
+# [[source]], not [[asset]]. Each file is a window that tools/film/site/sources.py reads from the
+# published cloud GeoTIFFs (HTTP range reads) into ~/.cache/hex-film/assets/site/oak-bench/raw;
+# its sha256 is of the window as written there (rasterio 1.5.2 / GDAL 3.12.2; another GDAL may write
+# other bytes, and sources.py --check says so). Licence read 2026-12-10 in each source's own
+# metadata (licence_url). Bounds are NAD83 / UTM zone 10N metres (EPSG:26910), W S E N.
+
+[[source]]
+id = "dem_1m"
+name = "USGS 3DEP 1 m bare-earth DEM, lidar project CA_SoCal_Wildfires_B4_2018, tiles x76y385 and x77y385"
+author = "U.S. Geological Survey, 3D Elevation Program"
+acquired = "2018-05-27 to 2018-10-12 (lidar); published 2020-03-30"
+file = "site/oak-bench/raw/dem_1m.tif"
+url = "https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1m/Projects/CA_SoCal_Wildfires_B4_2018/TIFF/USGS_one_meter_x77y385_CA_SoCal_Wildfires_B4_2018.tif"
+also = ["https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1m/Projects/CA_SoCal_Wildfires_B4_2018/TIFF/USGS_one_meter_x76y385_CA_SoCal_Wildfires_B4_2018.tif"]
+page = "https://www.sciencebase.gov/catalog/item/5eaa524d82cefae35a22227d"
+window = [770617.0, 3840577.0, 773603.0, 3843563.0]
+resolution_m = 1.0
+licence = "US-PD"
+licence_url = "https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1m/Projects/CA_SoCal_Wildfires_B4_2018/metadata/USGS_one_meter_x77y385_CA_SoCal_Wildfires_B4_2018_meta.xml"
+sha256 = "3b27f692d4bac13b0aed18187c48ce7bd50cf96baa15c50528dbead6d5f0bde7"
+use = "The terrain from the swath out to 1.3 km: the near, mid and far height grids."
+
+[[source]]
+id = "dem_10m"
+name = "USGS 3DEP 1 m bare-earth DEM, tiles x76y385, x77y385, x76y384 and x77y384, read at 10 m from their overviews"
+author = "U.S. Geological Survey, 3D Elevation Program"
+acquired = "2018-05-27 to 2018-10-12 (lidar); published 2020-03-30"
+file = "site/oak-bench/raw/dem_10m.tif"
+url = "https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1m/Projects/CA_SoCal_Wildfires_B4_2018/TIFF/USGS_one_meter_x77y385_CA_SoCal_Wildfires_B4_2018.tif"
+also = ["https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1m/Projects/CA_SoCal_Wildfires_B4_2018/TIFF/USGS_one_meter_x76y385_CA_SoCal_Wildfires_B4_2018.tif"]
+page = "https://www.sciencebase.gov/catalog/item/5eaa524d82cefae35a22227d"
+window = [768904.0, 3838856.0, 775324.0, 3845276.0]
+resolution_m = 10.0
+also_south = [
+  "https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1m/Projects/CA_SoCal_Wildfires_B4_2018/TIFF/USGS_one_meter_x76y384_CA_SoCal_Wildfires_B4_2018.tif",
+  "https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1m/Projects/CA_SoCal_Wildfires_B4_2018/TIFF/USGS_one_meter_x77y384_CA_SoCal_Wildfires_B4_2018.tif",
+]
+licence = "US-PD"
+licence_url = "https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1m/Projects/CA_SoCal_Wildfires_B4_2018/metadata/USGS_one_meter_x77y385_CA_SoCal_Wildfires_B4_2018_meta.xml"
+sha256 = "95db4aef31061cb6f1f1554b5a90fc72c28a45b642c6adb81b5070f9853a93d1"
+use = "The far height grid, out to 1.3 km."
+
+[[source]]
+id = "naip_06m"
+name = "USDA NAIP 2018 four-band orthoimagery, quarter quads m_3412024_ne and m_3412024_se"
+author = "USDA FPAC-BC Aerial Photography Field Office (via Microsoft Planetary Computer)"
+acquired = "2018-07-15"
+file = "site/oak-bench/raw/naip_06m.tif"
+url = "https://naipeuwest.blob.core.windows.net/naip/v002/ca/2018/ca_060cm_2018/34120/m_3412024_ne_10_060_20180715_20190209.tif"
+also = ["https://naipeuwest.blob.core.windows.net/naip/v002/ca/2018/ca_060cm_2018/34120/m_3412024_se_10_060_20180715_20190209.tif"]
+page = "https://planetarycomputer.microsoft.com/dataset/naip"
+window = [771037.8, 3840997.8, 773182.2, 3843142.2]
+resolution_m = 0.6
+licence = "US-PD"
+licence_url = "https://naipeuwest.blob.core.windows.net/naip/v002/ca/2018/ca_fgdc_2018/34120/m_3412024_ne_10_060_20180715.txt"
+sha256 = "db6065b5b6ec5b3ca6800b9ecf40b5babe2cfe10424a175a6d461c96c8d7757e"
+use = "The ground's colour variation to 1 km, the oaks (one per tree crown) and the shrubs (its brush)."
+
+[[source]]
+id = "naip_48m"
+name = "USDA NAIP 2018 four-band orthoimagery, six quarter quads, read at 4.8 m from their overviews"
+author = "USDA FPAC-BC Aerial Photography Field Office (via Microsoft Planetary Computer)"
+acquired = "2018-07-15 (m_3412024_ne, se) and 2018-07-22 (m_3412024_nw, sw; m_3411917_nw, sw)"
+file = "site/oak-bench/raw/naip_48m.tif"
+url = "https://naipeuwest.blob.core.windows.net/naip/v002/ca/2018/ca_060cm_2018/34120/m_3412024_se_10_060_20180715_20190209.tif"
+also = [
+  "https://naipeuwest.blob.core.windows.net/naip/v002/ca/2018/ca_060cm_2018/34120/m_3412024_ne_10_060_20180715_20190209.tif",
+  "https://naipeuwest.blob.core.windows.net/naip/v002/ca/2018/ca_060cm_2018/34120/m_3412024_nw_10_060_20180722_20190209.tif",
+  "https://naipeuwest.blob.core.windows.net/naip/v002/ca/2018/ca_060cm_2018/34120/m_3412024_sw_10_060_20180722_20190209.tif",
+  "https://naipeuwest.blob.core.windows.net/naip/v002/ca/2018/ca_060cm_2018/34119/m_3411917_nw_11_060_20180722_20190209.tif",
+  "https://naipeuwest.blob.core.windows.net/naip/v002/ca/2018/ca_060cm_2018/34119/m_3411917_sw_11_060_20180722_20190209.tif",
+]
+page = "https://planetarycomputer.microsoft.com/dataset/naip"
+window = [768900.0, 3838861.2, 775317.6, 3845278.8]
+resolution_m = 4.8
+licence = "US-PD"
+licence_url = "https://naipeuwest.blob.core.windows.net/naip/v002/ca/2018/ca_fgdc_2018/34120/m_3412024_ne_10_060_20180715.txt"
+sha256 = "48f3a4c3a1ed8006bf2175946d21b99add21c07235270f6fdb7b89329d354433"
+use = "The ground's colour from 1 km out to 3 km."
+
+[[source]]
+id = "dem_30m"
+name = "USGS 3DEP seamless elevation (1 arc-second and finer), resampled to 30 m by the 3DEP ImageServer"
+author = "U.S. Geological Survey, 3D Elevation Program"
+acquired = "3DEP dynamic service, fetched 2026-12-10"
+file = "site/oak-bench/raw/dem_30m.tif"
+url = "https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer/exportImage"
+page = "https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer"
+window = [764700.0, 3834660.0, 779520.0, 3849480.0]
+resolution_m = 30.0
+licence = "US-PD"
+licence_url = "https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits"
+sha256 = "9cf1162a12e96958753aac3f7a4dc5e8d5ba14e904d5a4f9fd2cf9c92779988e"
+use = "The hills and horizon height grids, 3 to 7 km out (no procedural ridges inside the mesh)."
