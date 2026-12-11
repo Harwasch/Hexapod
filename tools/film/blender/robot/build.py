@@ -2,11 +2,20 @@
 
     from robot import build_robot
     root = build_robot(scene, "tools/film/timeline/out/timeline.json",
-                       "tools/film/timeline/out/world.json")
+                       "tools/film/timeline/out/world.json", dock=True)
+
+Empties other agents attach to (all parented to the body, +Z up in the body frame):
+- `drone_dock`: centre of the landing pad's surface, on the robot built with `dock=True`.
+- `bin_mouth`: centre of the rear hopper's opening.
+- `RH_grasp_l` / `RH_grasp_r`: the point between each gripper's finger pads.
+
+`pose_arms` keys both grippers onto world targets over a frame range (an urban litter shot).
 
 The root object carries custom properties for the scene assembly:
-- `rangehand_pulls`: the timeline's pull events (JSON), and `rangehand_grasp`: the name of
-  the empty between the finger pads; `bake_carried` uses both to move a plant with the hand.
+- `rangehand_pulls`: the timeline's pull events (JSON), each with `arm`, the pulling arm;
+- `rangehand_grasps`: the grasp empties' names, left then right (`rangehand_grasp` is the
+  left's, for older callers); `bake_carried` uses these to move a plant with the hand;
+- `rangehand_arms`: each arm's pivot names, for `pose_arms`.
 """
 
 from __future__ import annotations
@@ -15,19 +24,24 @@ import json
 import math
 
 import bpy
-from mathutils import Matrix, Vector
+from mathutils import Euler, Matrix, Vector
 
+from . import kinematics as K
 from . import materials, model, motion, rig, spec
+
+LID_OPEN = -1.95  # lid flap angle when open (radians about its hinge; flipped up and back)
 
 
 def build_robot(scene, timeline_path, world_path, frames=None, name: str = "Rangehand",
-                terrain: motion.Terrain | None = None):
+                terrain: motion.Terrain | None = None, dock: bool = True):
     """Build the robot into `scene` and key it for every timeline frame (or `frames`, a
-    range of global frames). Returns the root object."""
+    range of global frames). `dock`: this robot carries the drone (landing pad and the
+    `drone_dock` empty); one per film. Returns the root object."""
     coll = bpy.data.collections.new(name)
     scene.collection.children.link(coll)
     mats = materials.make_all()
-    r = model.build_model(coll, mats, name)
+    r = model.build_model(coll, mats, name, dock=dock)
+    _store_names(r)
     heap = _heap(r, coll)
     tl = motion.load(timeline_path)
     world = motion.load(world_path)
@@ -35,9 +49,16 @@ def build_robot(scene, timeline_path, world_path, frames=None, name: str = "Rang
         return r.root
     terrain = terrain or motion.Terrain(world)
     poses = motion.solve(tl, world, terrain, frames)
-    pulls = tl.get("pulls", [])
+    pulls = [dict(q) for q in tl.get("pulls", [])]
+    by_plant = {}
+    for p in poses:
+        if p.pull is not None and p.puller is not None:
+            by_plant.setdefault(p.pull["plant"], p.puller)
+    for q in pulls:
+        q["arm"] = by_plant.get(q["plant"], 0)
     for p in poses:
         apply_pose(r, p)
+        r.bin_lid.rotation_euler = (0.0, lid_angle(pulls, p.frame), 0.0)
         rig.key_all(r, p.frame)
         dropped = sum(1 for q in pulls if q["drop"] + 3 <= p.frame)
         for k, c in enumerate(heap):
@@ -46,11 +67,31 @@ def build_robot(scene, timeline_path, world_path, frames=None, name: str = "Rang
             c.keyframe_insert("hide_viewport", frame=p.frame)
     _linear(r.root)
     r.root["rangehand_pulls"] = json.dumps(pulls)
-    r.root["rangehand_grasp"] = r.grasp.name
     r.root["rangehand_body"] = r.body.name
     r.root["rangehand_foot_r"] = spec.FOOT_R
     scene.render.fps = tl.get("fps", 24)
     return r.root
+
+
+def lid_angle(pulls, frame: float) -> float:
+    """The hopper lid opens as the carrying arm heads for it and shuts after the drop."""
+    a = 0.0
+    for q in pulls:
+        m = q.get("marks", {})
+        if "up" not in m or "open" not in m:
+            continue
+        a = min(a, LID_OPEN * K.smooth(m["up"], m["up"] + 8, frame)
+                * (1 - K.smooth(m["open"] + 3, m["open"] + 13, frame)))
+    return a
+
+
+def _store_names(r: model.Rig) -> None:
+    r.root["rangehand_grasps"] = json.dumps([a.grasp.name for a in r.arms])
+    r.root["rangehand_grasp"] = r.arms[0].grasp.name
+    r.root["rangehand_arms"] = json.dumps([
+        {"yaw": a.yaw.name, "shoulder": a.shoulder.name, "elbow": a.elbow.name,
+         "wrist": a.wrist.name, "roll": a.roll.name, "fingers": [f.name for f in a.fingers],
+         "grasp": a.grasp.name, "side": a.side} for a in r.arms])
 
 
 def apply_pose(r: model.Rig, p: motion.Pose) -> None:
@@ -67,15 +108,115 @@ def apply_pose(r: model.Rig, p: motion.Pose) -> None:
         q = inv @ p.ankles[i]
         yaw, lift, bend, _ = rig_ik(i, q)
         rig.set_leg(r, i, yaw, lift, bend, body_rot, rig.foot_world_rotation(p.heading, p.normals[i]))
-    rig.set_arm(r, p.arm, p.grip)
-    r.pan.rotation_euler = (0.0, 0.0, p.pan)
-    r.tilt.rotation_euler = (0.0, p.tilt, 0.0)
+    for arm, a, g in zip(r.arms, p.arms, p.grips, strict=True):
+        rig.set_arm(arm, a, g)
 
 
 def rig_ik(i: int, q: Vector):
     from .kinematics import leg_ik
 
     return leg_ik(i, (q.x, q.y, q.z))
+
+
+# ---------------------------------------------------------------------------------------------
+# Posing the arms from outside (other shots)
+
+
+def _arms_of(root) -> list[model.Arm]:
+    out = []
+    for d in json.loads(root["rangehand_arms"]):
+        o = bpy.data.objects
+        out.append(model.Arm(side=d["side"], yaw=o[d["yaw"]], shoulder=o[d["shoulder"]],
+                             elbow=o[d["elbow"]], wrist=o[d["wrist"]], roll=o[d["roll"]],
+                             fingers=[o[n] for n in d["fingers"]], grasp=o[d["grasp"]]))
+    return out
+
+
+def _fc(obj, path: str, index: int, frame: float, default: float) -> float:
+    ad = obj.animation_data
+    if ad and ad.action:
+        fc = ad.action.fcurves.find(path, index=index)
+        if fc is not None:
+            return fc.evaluate(frame)
+    return default
+
+
+def _local_at(obj, frame: float) -> Matrix:
+    """An object's own keyed transform (location, XYZ euler) at `frame`, no scene update."""
+    loc = Vector([_fc(obj, "location", i, frame, obj.location[i]) for i in range(3)])
+    rot = Euler([_fc(obj, "rotation_euler", i, frame, obj.rotation_euler[i]) for i in range(3)])
+    return Matrix.Translation(loc) @ rot.to_matrix().to_4x4()
+
+
+def body_at(root, frame: float) -> Matrix:
+    """The body's world matrix at `frame`, read from the root's and body's keys."""
+    body = bpy.data.objects[root["rangehand_body"]]
+    return _local_at(root, frame) @ body.matrix_parent_inverse @ _local_at(body, frame)
+
+
+def _keyed_arm(arm: model.Arm, frame: float) -> tuple[K.ArmPose, float]:
+    pose = K.ArmPose(_fc(arm.yaw, "rotation_euler", 2, frame, 0.0),
+                     -_fc(arm.shoulder, "rotation_euler", 1, frame, 0.0),
+                     _fc(arm.elbow, "rotation_euler", 1, frame, 0.0),
+                     -_fc(arm.wrist, "rotation_euler", 1, frame, 0.0))
+    half = abs(_fc(arm.fingers[0], "location", 1, frame, 0.028))
+    return pose, (0.028 - half) / (0.028 - 0.0075)
+
+
+def pose_arms(root, frames, left=None, right=None, blend: int = 8) -> None:
+    """Key both grippers onto world targets over `frames` (an iterable of whole frames).
+
+    `left` and `right` are callables `fn(frame)` returning the arm's target that frame:
+    - a world point (x, y, z) for the grasp point (between the finger pads), or
+    - a dict {"pos": (x, y, z), "grip": 0..1 (0 open, 1 closed; default 0),
+              "tilt": radians off plumb in the arm's plane (default 0: tool straight down;
+              positive leans the fingertips away from the turret), "roll": radians}, or
+    - None: leave that arm's existing keys alone this frame.
+    Pass None for an arm to leave it entirely alone. The robot's own keys (its folded rest
+    or the pull) blend into the targets over `blend` frames at each end of the run, so call
+    with a range a little wider than the action. Targets must lie within reach: the grasp
+    point at most about 0.7 m from the arm's turret (spec.turret(k), body frame), the
+    turrets sit at the front corners of the deck. The IK runs with kinematics.arm_ik against
+    the body pose keyed at each frame, so call this after build_robot. Example:
+
+        pose_arms(root, range(300, 360),
+                  left=lambda f: {"pos": can_at(f), "grip": grip_curve(f)},
+                  right=None)
+    """
+    arms = _arms_of(root)
+    frames = list(frames)
+    if not frames:
+        return
+    f0, f1 = frames[0], frames[-1]
+    for k, fn in enumerate((left, right)):
+        if fn is None:
+            continue
+        arm = arms[k]
+        for f in frames:
+            t = fn(f)
+            if t is None:
+                continue
+            if not isinstance(t, dict):
+                t = {"pos": t}
+            body = body_at(root, f)
+            rot = body.to_3x3().normalized()
+            plumb = tuple(rot.inverted() @ Vector((0, 0, -1)))
+            tur = Vector(spec.turret(k))
+            local = body.inverted() @ Vector(t["pos"]) - tur
+            way = motion._cyl(local, spec.arm_off(k))
+            ik = motion.goal_pose(k, motion.ArmGoal(way, t.get("tilt", 0.0)), plumb)
+            grip = t.get("grip", 0.0)
+            w = min(1.0, K.ease((f - f0 + 1) / max(1, blend)), K.ease((f1 - f + 1) / max(1, blend)))
+            if w < 1.0:
+                prev, pg = _keyed_arm(arm, f)
+                yaw = prev.yaw + (motion._near(prev.yaw, ik.yaw) - prev.yaw) * w
+                ik = K.ArmPose(yaw, K.lerp(prev.elevation, ik.elevation, w),
+                               K.lerp(prev.bend, ik.bend, w), K.lerp(prev.pitch, ik.pitch, w))
+                grip = K.lerp(pg, grip, w)
+            arm.yaw.rotation_euler.z = _fc(arm.yaw, "rotation_euler", 2, f - 1, ik.yaw)
+            rig.set_arm(arm, ik, grip, t.get("roll", 0.0))
+            rig.key_arm(arm, f)
+    _linear(root)
 
 
 def _linear(root) -> None:
@@ -96,7 +237,7 @@ def _linear(root) -> None:
 
 
 def _heap(r: model.Rig, coll) -> list:
-    """Cut broom piling up in the bin: clumps shown one by one as plants drop in."""
+    """Cut broom piling up in the rear hopper: clumps shown one by one as plants drop in."""
     leaf = bpy.data.materials.get("RH_broom_leaf") or _flat("RH_broom_leaf", (0.13, 0.2, 0.05))
     bloom = bpy.data.materials.get("RH_broom_bloom") or _flat("RH_broom_bloom", (0.75, 0.55, 0.05))
     out = []
@@ -111,8 +252,8 @@ def _heap(r: model.Rig, coll) -> list:
         c.name = f"RH_heap_{i}"
         c.data.materials.append(bloom if i % 3 == 2 else leaf)
         c.parent = r.body
-        c.location = (spec.BIN_X + math.cos(a) * rr, math.sin(a) * rr * 1.2,
-                      spec.BIN_FLOOR + 0.02 + (i // 4) * 0.02)
+        c.location = (spec.BIN_X + math.cos(a) * rr * 0.5, math.sin(a) * rr * 1.6,
+                      spec.BIN_TOP - 0.07 + (i // 4) * 0.025)
         c.scale = (1.3 + (i % 3) * 0.3, 1 + (i % 2) * 0.4, 0.55)
         c.rotation_euler = (i, i * 0.7, 0)
         out.append(c)
@@ -130,13 +271,15 @@ def _flat(name, rgb):
 
 def bake_carried(scene, root, plant, plant_id: int, fall_frames: int = 3) -> bool:
     """Key `plant` (an unparented world object at its broom position) through its pull: still
-    while the root holds, then carried by the hand from `strain` to `release`, a short drop
-    into the bin, then hidden (the bin's heap takes over). Returns False if no such pull."""
+    while the root holds, then carried by the pulling hand from `strain` to `release`, a short
+    drop into the hopper, then hidden (the hopper's heap takes over). Returns False if no
+    such pull."""
     pulls = json.loads(root.get("rangehand_pulls", "[]"))
     ev = next((p for p in pulls if p["plant"] == plant_id), None)
     if ev is None:
         return False
-    grasp = bpy.data.objects[root["rangehand_grasp"]]
+    grasps = json.loads(root.get("rangehand_grasps", "[]")) or [root["rangehand_grasp"]]
+    grasp = bpy.data.objects[grasps[min(ev.get("arm", 0), len(grasps) - 1)]]
     marks = ev["marks"]
     f_closed = round(marks["closed"])
     f_strain = math.ceil(marks["strain"])
