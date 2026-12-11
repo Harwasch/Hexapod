@@ -9,6 +9,7 @@
     uv run tools/film/render/cli.py bench --scene proxy --gpu L40S   # GPU price/performance comparison
     uv run tools/film/render/cli.py forecast                  # measured s/frame x frames x price
     uv run tools/film/render/cli.py stills wide:120 tall:300  # look-test stills
+    uv run tools/film/render/cli.py stills --scene urban urban_wide:1 urban_tall:1   # the urban still
     uv run tools/film/render/cli.py frames --dry-run          # the full film (needs its own approval)
     uv run tools/film/render/cli.py download [--masters]      # frames and stills to ~/.cache/hex-film
     uv run tools/film/render/cli.py spend                     # this film's spend from `modal billing report`
@@ -38,7 +39,6 @@ STATE = CACHE / "render"
 LEDGER = STATE / "ledger.jsonl"
 BENCH = STATE / "bench.json"
 UPLOADED = STATE / "uploaded.json"
-BLEND = CACHE / "blend/hillside.blend"
 TIMELINE = HERE.parent / "timeline/out/timeline.json"
 SPEND_SINCE = "2026-12-10"  # the film's first Modal run
 DEFAULT_GPU = "L40S"  # cheapest per hillside frame and fastest; see README.md
@@ -135,10 +135,17 @@ def existing(prefix: str) -> set[str]:
     }
 
 
-def upload(force: bool = False) -> None:
+def blend_path(scene: str = "hillside") -> Path:
+    return CACHE / "blend" / settings.SCENES[scene]["blend"]
+
+
+def upload(force: bool = False, scene: str = "hillside") -> None:
     """Upload the .blend and its assets to cache/ on the volume; only files that changed."""
-    if not BLEND.exists():
-        raise SystemExit(f"{BLEND} does not exist yet (the world agent builds it)")
+    blend = blend_path(scene)
+    if not blend.exists():
+        raise SystemExit(
+            f"{blend} does not exist yet (build it first; tools/film/README.md)"
+        )
     done = {} if force or not UPLOADED.exists() else json.loads(UPLOADED.read_text())
     todo = {}
     for sub in ("blend", "assets"):
@@ -224,10 +231,12 @@ def fetch(remote: str, local: Path) -> None:
     tmp.replace(local)
 
 
-def blend_task(crop: str, frame: int, out: str, **extra: Any) -> dict[str, Any]:
+def blend_task(
+    crop: str, frame: int, out: str, scene: str = "hillside", **extra: Any
+) -> dict[str, Any]:
     return {
         "scene": "blend",
-        "blend": "cache/blend/hillside.blend",
+        "blend": f"cache/blend/{settings.SCENES[scene]['blend']}",
         "local_cache": str(CACHE),
         "crop": crop,
         "frame": frame,
@@ -358,12 +367,15 @@ def cmd_forecast(args: argparse.Namespace) -> None:
 
 
 def cmd_stills(args: argparse.Namespace) -> None:
-    upload()
-    pairs = plan.parse_pairs(args.pairs)
+    pairs = plan.parse_pairs(args.pairs, settings.SCENES[args.scene]["crops"])
+    upload(scene=args.scene)
     tasks = [
-        blend_task(c, f, f"stills/{c}_{f:04d}.png", force=args.force) for c, f in pairs
+        blend_task(c, f, f"stills/{c}_{f:04d}.png", scene=args.scene, force=args.force)
+        for c, f in pairs
     ]
-    launch(tasks, args.gpu, measured(args.gpu), args)
+    # The bench measured the hillside only; another scene is priced at its timeout (worst case).
+    s = measured(args.gpu) if args.scene == "hillside" else None
+    launch(tasks, args.gpu, s, args)
     dest = CACHE / "stills"
     for t in tasks:
         try:
@@ -475,6 +487,12 @@ def main(argv: list[str] | None = None) -> None:
     sp.add_argument("--timeline", type=Path, default=TIMELINE)
     sp = add("stills", cmd_stills)
     sp.add_argument("pairs", nargs="+", help="crop:frame, e.g. wide:120 tall:300")
+    sp.add_argument(
+        "--scene",
+        default="hillside",
+        choices=sorted(settings.SCENES),
+        help="which .blend: the film (hillside) or a stand-alone still",
+    )
     sp.add_argument(
         "--force", action="store_true", help="re-render stills that already exist"
     )

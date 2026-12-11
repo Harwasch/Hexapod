@@ -10,6 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import settings
 from plan import (
     BudgetError,
     Chapter,
@@ -94,6 +95,32 @@ def test_still_pairs():
     for bad in ["wide", "square:1", "wide:x"]:
         with pytest.raises(ValueError):
             parse_pairs([bad])
+
+
+def test_still_pairs_per_scene():
+    """A still's crops parse for its own scene only; the film's crops stay the film's."""
+    urban = settings.SCENES["urban"]["crops"]
+    assert parse_pairs(["urban_wide:1", "urban_tall:1"], urban) == [
+        ("urban_wide", 1),
+        ("urban_tall", 1),
+    ]
+    with pytest.raises(ValueError):
+        parse_pairs(["wide:1"], urban)
+    with pytest.raises(ValueError):
+        parse_pairs(["urban_wide:1"])  # not a film crop
+
+
+def test_still_crops_stay_out_of_the_film():
+    assert set(settings.CROPS) == {"wide", "tall"}
+    assert settings.crop_spec("urban_tall") == {
+        "camera": "cam_urban_tall",
+        "resolution": (1080, 1920),
+    }
+    assert settings.crop_spec("wide")["camera"] == "cam_wide"
+    with pytest.raises(KeyError):
+        settings.crop_spec("square")
+    with pytest.raises(ValueError):
+        plan_frames([Chapter("a", 0, 1, False)], crops=("urban_wide",))
 
 
 RATES = {
