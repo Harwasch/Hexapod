@@ -68,6 +68,7 @@ def build_robot(scene, timeline_path, world_path, frames=None, name: str = "Rang
     _linear(r.root)
     r.root["rangehand_pulls"] = json.dumps(pulls)
     r.root["rangehand_body"] = r.body.name
+    r.root["rangehand_bin_mouth"] = r.bin_mouth.name
     r.root["rangehand_foot_r"] = spec.FOOT_R
     scene.render.fps = tl.get("fps", 24)
     return r.root
@@ -150,8 +151,7 @@ def _local_at(obj, frame: float) -> Matrix:
 
 def body_at(root, frame: float) -> Matrix:
     """The body's world matrix at `frame`, read from the root's and body's keys."""
-    body = bpy.data.objects[root["rangehand_body"]]
-    return _local_at(root, frame) @ body.matrix_parent_inverse @ _local_at(body, frame)
+    return world_at(bpy.data.objects[root["rangehand_body"]], frame)
 
 
 def _keyed_arm(arm: model.Arm, frame: float) -> tuple[K.ArmPose, float]:
@@ -254,8 +254,8 @@ def _heap(r: model.Rig, coll) -> list:
         c.name = f"RH_heap_{i}"
         c.data.materials.append(bloom if i % 3 == 2 else leaf)
         c.parent = r.body
-        c.location = (spec.BIN_X + math.cos(a) * rr * 0.5, math.sin(a) * rr * 1.6,
-                      spec.BIN_TOP - 0.07 + (i // 4) * 0.025)
+        c.location = (spec.BIN_X + math.cos(a) * rr * 0.4, math.sin(a) * rr * 0.8,
+                      spec.BIN_FLOOR + 0.025 + (i // 4) * 0.02)
         c.scale = (1.3 + (i % 3) * 0.3, 1 + (i % 2) * 0.4, 0.55)
         c.rotation_euler = (i, i * 0.7, 0)
         out.append(c)
@@ -271,33 +271,54 @@ def _flat(name, rgb):
     return m
 
 
+def world_at(obj, frame: float) -> Matrix:
+    """An object's world matrix at `frame` from its own and its parents' keys, without a scene
+    update (a frame_set re-evaluates the whole film scene, grass and all)."""
+    m = _local_at(obj, frame) @ Matrix.Diagonal((*obj.scale, 1.0))
+    if obj.parent is None:
+        return m
+    return world_at(obj.parent, frame) @ obj.matrix_parent_inverse @ m
+
+
 def bake_carried(scene, root, plant, plant_id: int, fall_frames: int = 3) -> bool:
     """Key `plant` (an unparented world object at its broom position) through its pull: still
     while the root holds, then carried by the pulling hand from `strain` to `release`, a short
-    drop into the hopper, then hidden (the hopper's heap takes over). Returns False if no
-    such pull."""
+    drop through the hopper's mouth, then hidden (the hopper's heap takes over). Any
+    visibility keys the plant already has (the world's own "pulled" hook) are replaced.
+    Returns False if no such pull."""
     pulls = json.loads(root.get("rangehand_pulls", "[]"))
     ev = next((p for p in pulls if p["plant"] == plant_id), None)
     if ev is None:
         return False
     grasps = json.loads(root.get("rangehand_grasps", "[]")) or [root["rangehand_grasp"]]
     grasp = bpy.data.objects[grasps[min(ev.get("arm", 0), len(grasps) - 1)]]
+    mouth = bpy.data.objects.get(root.get("rangehand_bin_mouth", ""))
     marks = ev["marks"]
     f_closed = round(marks["closed"])
     f_strain = math.ceil(marks["strain"])
     f_rel = math.floor(marks["release"])
+    f_strain = min(f_strain, f_rel)
     base = plant.matrix_world.copy()
-    scene.frame_set(f_closed)
-    off = grasp.matrix_world.inverted() @ base
-    plant.keyframe_insert("location", frame=f_strain - 1)
-    plant.keyframe_insert("rotation_euler", frame=f_strain - 1)
+    off = world_at(grasp, f_closed).inverted() @ base
+    for o in [plant, *plant.children_recursive]:
+        ad = o.animation_data
+        if ad and ad.action:
+            for fc in [fc for fc in ad.action.fcurves if fc.data_path.startswith("hide")]:
+                ad.action.fcurves.remove(fc)
+        o.hide_render = o.hide_viewport = False
+    _key_world(plant, base, f_strain - 1)
     last = base
     for f in range(f_strain, f_rel + 1):
-        scene.frame_set(f)
-        last = grasp.matrix_world @ off
+        last = world_at(grasp, f) @ off
         _key_world(plant, last, f)
     for k in range(1, fall_frames + 1):
-        m = Matrix.Translation((0, 0, -0.06 * k * k)) @ last
+        if mouth is not None:
+            # Root first into the hopper: slide the plant's base down to the mouth and below.
+            goal = world_at(mouth, f_rel + k).translation + Vector((0, 0, -0.04 * k))
+            u = k / fall_frames
+            m = Matrix.Translation((goal - last.translation) * u) @ last
+        else:
+            m = Matrix.Translation((0, 0, -0.06 * k * k)) @ last
         _key_world(plant, m, f_rel + k)
     # Hide the plant and everything parented to it once it is in the bin.
     for o in [plant, *plant.children_recursive]:
