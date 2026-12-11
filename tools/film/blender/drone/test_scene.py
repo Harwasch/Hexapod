@@ -1,4 +1,4 @@
-"""Drone look-dev: the model in a plain sunlit studio, props blades vs disc at hover rpm.
+"""Drone look-dev: the model in a sunlit studio, bare blades vs blades under the blur disc.
 
     blender -b --python tools/film/blender/drone/test_scene.py -- OUT_DIR [SAMPLES]
 
@@ -65,8 +65,9 @@ def key_props(d: model.Drone, rpm: float, frames) -> None:
 def show(d: model.Drone, disc: bool) -> None:
     for p, dd in zip(d.props, d.discs):
         for o in p.children:
-            o.hide_render = disc
-        dd.hide_render = not disc
+            o.hide_render = False
+        dd.hide_render = False
+        dd["blur"] = 1.0 if disc else 0.0
 
 
 def main() -> None:

@@ -204,15 +204,20 @@ def _key_flight(d: model.Drone, fl: flight.Flight, props: str) -> None:
                 p["spin"] * fl.angle[i] + p["spin"] * 0.7 * d.props.index(p),
             )
             p.keyframe_insert("rotation_euler", index=2, frame=f)
-        if props == "disc":
-            # Real blades until they turn fast enough to blur into a disc, then the disc.
-            fast = fl.rpm[i] > 2000
-            for p, disc in zip(d.props, d.discs):
+        # The blur disc fades in over the blades as they spin up (layered), or replaces them
+        # once they are fast ("disc"); "blades" leaves the shutter alone to blur them.
+        blur = (
+            float(flight.smoothstep(1500.0, 4500.0, fl.rpm[i]))
+            if props != "blades"
+            else 0.0
+        )
+        for p, disc in zip(d.props, d.discs):
+            disc["blur"] = blur
+            disc.keyframe_insert('["blur"]', frame=f)
+            if props == "disc":
                 for o in p.children:
-                    o.hide_render = fast
+                    o.hide_render = blur > 0.5
                     o.keyframe_insert("hide_render", frame=f)
-                disc.hide_render = not fast
-                disc.keyframe_insert("hide_render", frame=f)
         # Anti-collision strobe: a double flash once a second while the props turn.
         if d.strobe is not None:
             on = fl.rpm[i] > 0 and (f % 24) in (0, 3)
@@ -245,16 +250,17 @@ def build_drone(
     path=None,
     ground=None,
     grass: bpy.types.Object | None = None,
-    props: str = "blades",
+    props: str = "layered",
     name: str = "drone",
 ) -> bpy.types.Object:
     """Build the drone on `dock_name` and key its sortie. Returns the drone's root object.
 
     path: world waypoints (x, y, z) between lift-off and the final approach; default a scanning
     weave 12 m up from the launch dock to the landing dock (flight.overwatch).
-    ground: (x, y) -> terrain height (arrays), for the dust ring; default the dock's height
+    ground: (x, y) -> terrain height (arrays), to gate the wash; default the dock's height
     less 0.3 m. grass: the grass object, to add the downwash to.
-    props: "blades" (real props turning at their rpm, blurred by the shutter) or "disc".
+    props: "layered" (real blades turning at their rpm, blurred by the shutter, under a faint
+    blur disc that fades in with the rpm: how footage at 1/48 s reads), "blades" or "disc".
     """
     dock = ensure_dock(scene, dock_name)
     coll = bpy.data.collections.get("drone") or bpy.data.collections.new("drone")
@@ -277,16 +283,13 @@ def build_drone(
         g = fl.pos[:, 2] * 0 + (dpos[:, 2] - 0.3)
     else:
         g = np.asarray(ground(fl.pos[:, 0], fl.pos[:, 1]), dtype=float)
-    # Wash and dust only where they can show: keyed over the frames the drone is low.
+    # Wash keyed only where it can show: the frames the drone is low.
     height = fl.pos[:, 2] - g
     if grass is not None:
         downwash.attach(grass, d.root)
         downwash.key_thrust(
             grass, frames, np.where(height < spec.WASH_NONE + 0.5, fl.thrust, 0.0)
         )
-    dust = downwash.dust_ring(coll, f"{name}_dust")
-    centers = np.stack([fl.pos[:, 0], fl.pos[:, 1], g], -1)
-    downwash.key_dust(dust, frames, centers, height, fl.thrust, fps=scene.render.fps)
     camera.build(scene, frames, dpos, drot, fl.pos, ref=fl.at(fl.marks["lift"]))
     print(
         f"[drone] {name} on {dock.name}: marks {fl.marks}, max height {fl.above_dock.max():.1f} m"

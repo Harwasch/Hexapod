@@ -19,7 +19,7 @@ from . import spec
 
 # (base colour sRGB hex, roughness, metallic, coat) -- paint is the robot's warm white.
 FINISH = {
-    "paint": ("#e4ddd0", 0.45, 0.0, 0.12),
+    "paint": ("#e4ddd0", 0.42, 0.0, 0.3),  # a glossier coat than the robot: it catches the sky
     "graphite": ("#26292d", 0.42, 0.3, 0.0),
     "anodised": ("#1b1e22", 0.36, 0.75, 0.0),
     "metal": ("#a9adb2", 0.3, 1.0, 0.0),
@@ -120,9 +120,10 @@ def _led(name: str, rgb, strength: float) -> bpy.types.Material:
 
 
 def _blur_disc() -> bpy.types.Material:
-    """The prop disc's look when it stands in for the blades: what a 180-degree shutter
-    sees of a two-blade prop turning two revolutions -- a faint dark veil, denser toward the
-    hub where the blades are wide, with soft rings where the twist catches the light."""
+    """What a 1/48 s shutter makes of a prop turning two revolutions: a faint translucent disc,
+    darker toward the hub where the blades are wide, with a little sheen. Its opacity is the
+    object's "blur" property (keyed from the rpm), so it fades in as the props spool up and
+    out as they stop, over the real blades turning underneath."""
     mat = bpy.data.materials.new("DR_prop_disc")
     mat.use_nodes = True
     mat.blend_method = "BLEND"
@@ -130,25 +131,28 @@ def _blur_disc() -> bpy.types.Material:
     nt.nodes.clear()
     out = nt.nodes.new("ShaderNodeOutputMaterial")
     b = nt.nodes.new("ShaderNodeBsdfPrincipled")
-    b.inputs["Base Color"].default_value = _rgb(FINISH["prop"][0])
-    b.inputs["Roughness"].default_value = 0.45
+    b.inputs["Base Color"].default_value = _rgb("#2a2c30")
+    b.inputs["Roughness"].default_value = 0.3
     co = nt.nodes.new("ShaderNodeTexCoord")
-    sep = nt.nodes.new("ShaderNodeSeparateXYZ")
-    nt.links.new(co.outputs["Object"], sep.inputs["Vector"])
     vlen = nt.nodes.new("ShaderNodeVectorMath")
     vlen.operation = "LENGTH"
     nt.links.new(co.outputs["Object"], vlen.inputs[0])
-    # Coverage of the disc by the blades at radius r: chord * 2 / (2 pi r).
+    norm = nt.nodes.new("ShaderNodeMath")
+    norm.operation = "DIVIDE"
+    norm.inputs[1].default_value = spec.PROP_R
+    nt.links.new(vlen.outputs["Value"], norm.inputs[0])
+    # Coverage by the blades at radius r (chord x 2 / 2 pi r), lifted a little: in footage the
+    # disc reads more than the bare geometry says (the blades' sheen smears across it too).
     cov = nt.nodes.new("ShaderNodeFloatCurve")
     curve = cov.mapping.curves[0]
     pts = [
         (0.0, 0.0),
         (0.08, 0.0),
-        (0.11, 0.55),
-        (0.3, 0.24),
-        (0.55, 0.14),
-        (0.8, 0.1),
-        (0.95, 0.07),
+        (0.1, 0.7),
+        (0.22, 0.45),
+        (0.4, 0.26),
+        (0.7, 0.18),
+        (0.93, 0.14),
         (1.0, 0.0),
     ]
     curve.points[0].location = pts[0]
@@ -156,25 +160,14 @@ def _blur_disc() -> bpy.types.Material:
     for p in pts[1:-1]:
         curve.points.new(*p)
     cov.mapping.update()
-    norm = nt.nodes.new("ShaderNodeMath")
-    norm.operation = "DIVIDE"
-    norm.inputs[1].default_value = spec.PROP_R
-    nt.links.new(vlen.outputs["Value"], norm.inputs[0])
     nt.links.new(norm.outputs[0], cov.inputs["Value"])
-    ring = nt.nodes.new("ShaderNodeTexWave")
-    ring.wave_type = "RINGS"
-    ring.inputs["Scale"].default_value = 40.0
-    ring.inputs["Distortion"].default_value = 2.0
-    ring.inputs["Detail"].default_value = 1.0
-    nt.links.new(co.outputs["Object"], ring.inputs["Vector"])
-    rmix = nt.nodes.new("ShaderNodeMapRange")
-    rmix.inputs["To Min"].default_value = 0.94
-    rmix.inputs["To Max"].default_value = 1.06
-    nt.links.new(ring.outputs["Fac"], rmix.inputs["Value"])
+    blur = nt.nodes.new("ShaderNodeAttribute")
+    blur.attribute_type = "OBJECT"
+    blur.attribute_name = "blur"
     alpha = nt.nodes.new("ShaderNodeMath")
     alpha.operation = "MULTIPLY"
     nt.links.new(cov.outputs["Value"], alpha.inputs[0])
-    nt.links.new(rmix.outputs["Result"], alpha.inputs[1])
+    nt.links.new(blur.outputs["Fac"], alpha.inputs[1])
     nt.links.new(alpha.outputs[0], b.inputs["Alpha"])
     nt.links.new(b.outputs[0], out.inputs["Surface"])
     return mat
@@ -511,7 +504,7 @@ def build_model(coll, name: str = "drone") -> Drone:
             loc=(mx, my, spec.PROP_Z + 0.001),
         )
         disc.visible_shadow = False
-        disc.hide_render = disc.hide_viewport = True
+        disc["blur"] = 0.0
         d.props.append(pivot)
         d.discs.append(disc)
 
