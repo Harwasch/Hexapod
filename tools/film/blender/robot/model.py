@@ -317,7 +317,7 @@ def _cells(parent, coll, m, outline) -> None:
                  (cx0 + s - 0.0008, by + BUSBAR_W / 2), (cx0 + 0.0008, by + BUSBAR_W / 2)]
             bars.faces.new([bars.verts.new((x, y, zb)) for x, y in q])
     S.finish("RH_solar_cells", cells, m["solar_cell"], parent, coll)
-    S.finish("RH_solar_busbars", bars, m["metal"], parent, coll)
+    S.finish("RH_solar_busbars", bars, m["solar_bar"], parent, coll)
 
 
 # The drone lands on the glass: four small graphite locating cones take its feet, two thin

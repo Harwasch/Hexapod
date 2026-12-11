@@ -23,12 +23,14 @@ SPEC = {
     # Solar top: mono cells and the backsheet between them, both under one glass clear coat.
     "solar_cell": ("#050a16", 0.5, 0.0, 0.3, 0.0),
     "solar_back": ("#272c35", 0.55, 0.0, 0.3, 0.0),
+    # Busbars: printed silver paste seen through the glass, dull, so the cells stay dark.
+    "solar_bar": ("#5d636b", 0.55, 0.6, 0.3, 0.0),
     # Drone pad: matte grey rubber, a printed black-and-white landing target.
     "pad": ("#3b3e42", 0.78, 0.0, 0.0, 0.1),
     "print_white": ("#e8e7e1", 0.62, 0.0, 0.0, 0.0),
     "print_black": ("#0d0e0f", 0.7, 0.0, 0.0, 0.0),
 }
-GLAZED = {"glass", "lidar", "solar_cell", "solar_back"}  # glass-smooth clear coat
+GLAZED = {"glass", "lidar", "solar_cell", "solar_back", "solar_bar"}  # glass-smooth clear coat
 
 
 def _rgb(hex_: str) -> tuple[float, float, float, float]:
