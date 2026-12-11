@@ -16,6 +16,31 @@ CROPS: dict[str, dict[str, Any]] = {
     "tall": {"camera": "cam_tall", "resolution": (1080, 1920)},
 }
 
+# Stand-alone stills, each from its own .blend (tools/film/blender/urban): crops of their own, kept
+# out of CROPS so the film's per-frame tables (scene.py's shutter, the frame planner) never see them.
+STILL_CROPS: dict[str, dict[str, Any]] = {
+    "urban_wide": {"camera": "cam_urban_wide", "resolution": (1920, 1080)},
+    "urban_tall": {"camera": "cam_urban_tall", "resolution": (1080, 1920)},
+}
+
+# Each scene's .blend (in ~/.cache/hex-film/blend) and the crops it can render.
+SCENES: dict[str, dict[str, Any]] = {
+    "hillside": {"blend": "hillside.blend", "crops": tuple(CROPS)},
+    "urban": {"blend": "urban.blend", "crops": tuple(STILL_CROPS)},
+}
+
+
+def crop_spec(crop: str) -> dict[str, Any]:
+    """Camera and resolution of a film crop or a still's crop."""
+    if crop in CROPS:
+        return CROPS[crop]
+    if crop in STILL_CROPS:
+        return STILL_CROPS[crop]
+    raise KeyError(
+        f"unknown crop {crop!r}; expected one of {sorted(CROPS) + sorted(STILL_CROPS)}"
+    )
+
+
 # Final quality. Adaptive sampling stops early in flat sky; OIDN (on the GPU) cleans the rest.
 CYCLES: dict[str, Any] = {
     "samples": 256,
@@ -99,7 +124,7 @@ def apply(
 
     With `frame`, the shutter is that frame's from the .blend's table (shutter_at).
     """
-    spec = CROPS[crop]
+    spec = crop_spec(crop)
     r = scene.render
     r.engine = "CYCLES"
     r.resolution_x, r.resolution_y = spec["resolution"]

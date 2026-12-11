@@ -12,6 +12,7 @@ The real-time engine (`apps/web/src/lab`) stays in the repo but this page plays 
 | `tools/film/blender/world/`   | world    | bpy scripts: terrain, grass, oaks, broom, flagging, sky, sun, materials                    |
 | `tools/film/blender/robot/`   | robot    | bpy scripts: hexapod + FA-2 arm model, IK rig, tripod gait, pull                           |
 | `tools/film/blender/scene.py` | world    | assembles world + robot + cameras from the timeline into one .blend                        |
+| `tools/film/blender/urban/`   | urban    | a stand-alone still: the robot picking up litter on a city greenway edge (`urban.blend`)   |
 | `tools/film/render/`          | render   | Modal app: Blender + OptiX GPU, resumable per-frame render, cost report                    |
 | `tools/film/assets.toml`      | world    | every external asset: URL, sha256, licence (CC0 only); fetched to the cache                |
 | `tools/film/CREDITS.md`       | world    | human-readable asset credits                                                               |
@@ -42,3 +43,14 @@ derived textures live in `~/.cache/hex-film/assets/site/oak-bench/{raw,derived}`
 - Render settings live in one place: `tools/film/render/settings.py` (Cycles, AgX, OIDN, motion blur, samples).
 - Budget: Modal spend for this film is capped at **$40** total; any forecast above that stops for Harrison's OK.
   Report spend from `modal billing report`, never estimates.
+
+## Urban still
+
+`tools/film/blender/urban/scene_urban.py` builds `~/.cache/hex-film/blend/urban.blend`: one frame, cameras
+`cam_urban_wide` and `cam_urban_tall`, rendered with the film's settings through the still crops `urban_wide` and
+`urban_tall` (`render/settings.py` `STILL_CROPS`, kept out of the film's `CROPS`):
+
+    blender -b --python tools/film/blender/urban/scene_urban.py -- --out ~/.cache/hex-film/blend/urban.blend
+    uv run tools/film/render/cli.py stills --scene urban urban_wide:1 urban_tall:1
+
+The robot is behind `build_hero` and `pose_arms` in `urban/hero.py`, so a new robot model changes one file.

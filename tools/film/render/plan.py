@@ -128,13 +128,22 @@ def pending(jobs: list[FrameJob], existing: set[str]) -> list[FrameJob]:
     return [j for j in jobs if j.key not in existing]
 
 
-def parse_pairs(pairs: list[str]) -> list[tuple[str, int]]:
-    """`wide:120 tall:300` -> [("wide", 120), ("tall", 300)]."""
+def parse_pairs(
+    pairs: list[str], crops: tuple[str, ...] | None = None
+) -> list[tuple[str, int]]:
+    """`wide:120 tall:300` -> [("wide", 120), ("tall", 300)].
+
+    `crops` are the crops the scene renders (settings.SCENES); the film's by default.
+    """
+    allowed = tuple(CROPS) if crops is None else crops
     out = []
     for p in pairs:
         crop, sep, frame = p.partition(":")
-        if not sep or crop not in CROPS or not frame.lstrip("-").isdigit():
-            raise ValueError(f"bad still {p!r}; write crop:frame, e.g. wide:120")
+        if not sep or crop not in allowed or not frame.lstrip("-").isdigit():
+            raise ValueError(
+                f"bad still {p!r}; write crop:frame with a crop of {list(allowed)}, "
+                f"e.g. {allowed[0]}:120"
+            )
         out.append((crop, int(frame)))
     return out
 
