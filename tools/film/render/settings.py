@@ -14,7 +14,12 @@ FPS = 24
 CROPS: dict[str, dict[str, Any]] = {
     "wide": {"camera": "cam_wide", "resolution": (1920, 1080)},
     "tall": {"camera": "cam_tall", "resolution": (1080, 1920)},
+    # Look-dev stills of the drone lifting off the robot's dock (drone/camera.py); not film crops.
+    "drone_wide": {"camera": "cam_drone_wide", "resolution": (1920, 1080)},
+    "drone_tall": {"camera": "cam_drone_tall", "resolution": (1080, 1920)},
 }
+# The crops the film itself is rendered in (the timeline has a camera per frame for each).
+FILM_CROPS = ("wide", "tall")
 
 # Final quality. Adaptive sampling stops early in flat sky; OIDN (on the GPU) cleans the rest.
 CYCLES: dict[str, Any] = {
