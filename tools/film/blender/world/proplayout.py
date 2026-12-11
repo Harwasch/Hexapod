@@ -169,12 +169,13 @@ def tangent_yaw(line: np.ndarray, i: int) -> float:
 def posts_along(
     line: np.ndarray, spacing: float, rng: np.random.Generator
 ) -> np.ndarray:
-    """Fence posts along a polyline, a little uneven as hand-set posts are."""
+    """Fence posts along a polyline, uneven as hand-set posts are (a regular comb of posts and their
+    long golden-hour shadows read as a ladder from the air)."""
     dense = resample(line, 0.25)
     seg = np.hypot(*np.diff(dense, axis=0).T)
     s = np.concatenate([[0.0], np.cumsum(seg)])
     t = np.arange(0.0, s[-1] + 1e-6, spacing)
-    t = np.clip(t + rng.uniform(-0.15, 0.15, len(t)) * (t > 0), 0, s[-1])
+    t = np.clip(t + rng.uniform(-0.45, 0.45, len(t)) * (t > 0), 0, s[-1])
     return np.stack(
         [np.interp(t, s, dense[:, 0]), np.interp(t, s, dense[:, 1])], axis=1
     )
