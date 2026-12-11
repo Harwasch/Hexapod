@@ -90,6 +90,8 @@ class World:
     swath: dict
     rows: list[float]
     standin: bool = False
+    # The rows as walked: {y, from, to} (from/to Blender x, y, z), in the robot's order.
+    row_paths: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -181,7 +183,14 @@ def load_world(path: Path | None = None) -> World:
         for i, b in enumerate(d.get("broom", d.get("targets", [])))
     ]
     rows = [r["y"] if isinstance(r, dict) else float(r) for r in d.get("rows", [])]
-    return World(terrain, oaks, broom, d.get("swath", {}), rows, standin_flag)
+    row_paths = [
+        {"y": float(r["y"]), "from": _vec(r["from"]), "to": _vec(r["to"])}
+        for r in d.get("rows", [])
+        if isinstance(r, dict) and "from" in r and "to" in r
+    ]
+    return World(
+        terrain, oaks, broom, d.get("swath", {}), rows, standin_flag, row_paths
+    )
 
 
 def _camera(c: dict) -> dict:

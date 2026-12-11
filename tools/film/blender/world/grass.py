@@ -14,7 +14,7 @@ import math
 import bpy
 import numpy as np
 
-from . import lod, palette
+from . import fielddetail, lod, palette
 from .nodes import Tree, geo_group, group_input, new_material
 
 UP = np.array([0.0, 0.0, 1.0])
@@ -299,7 +299,7 @@ def make_tuft(
     return b.mesh(name)
 
 
-def material() -> bpy.types.Material:
+def material(walk: fielddetail.WalkMap | None = None) -> bpy.types.Material:
     mat, t = new_material("grass")
     out = t.n("ShaderNodeOutputMaterial")
     part = t.n(
@@ -367,6 +367,14 @@ def material() -> bpy.types.Material:
     col = t.mix(t.math("MULTIPLY", is_stem, 0.5), col, palette.BLADE_BLEACH)
     is_head = t.map_range(part, 1.5, 2.0)
     col = t.mix(t.math("MULTIPLY", is_head, 0.8), col, palette.SEED_HEAD)
+    # The aerials' field detail (fielddetail.py), matched to the terrain under the tufts.
+    dist = t.n("ShaderNodeCameraData").outputs["View Distance"]
+    far = t.math(
+        "MULTIPLY",
+        t.map_range(dist, 25.0, 70.0, interp="SMOOTHSTEP"),
+        t.map_range(dist, 600.0, 1500.0, 1.0, 0.0),
+    )
+    col = fielddetail.apply(t, col, xy, far, walk)
 
     bsdf = t.n(
         "ShaderNodeBsdfPrincipled",
@@ -383,8 +391,10 @@ def material() -> bpy.types.Material:
     return mat
 
 
-def tufts(col: bpy.types.Collection) -> list[bpy.types.Object]:
-    mat = material()
+def tufts(
+    col: bpy.types.Collection, walk: fielddetail.WalkMap | None = None
+) -> list[bpy.types.Object]:
+    mat = material(walk)
     obs = []
     idx = 0
     for k, (name, weight, leaves, leaf_len, culms, culm_h, kind) in enumerate(
@@ -689,8 +699,9 @@ def build(
     samples: list[dict],
     col: bpy.types.Collection,
     src_col: bpy.types.Collection,
+    walk: fielddetail.WalkMap | None = None,
 ) -> bpy.types.Object:
-    obs = tufts(src_col)
+    obs = tufts(src_col, walk)
     ng = scatter_group(len(obs), lod.max_cone_cos(samples))
     me = bpy.data.meshes.new("grass")
     ob = bpy.data.objects.new("grass", me)

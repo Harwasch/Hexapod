@@ -12,7 +12,7 @@ from pathlib import Path
 import bpy
 import numpy as np
 
-from . import lod, palette
+from . import fielddetail, lod, palette
 from .data import Terrain, World
 from .nodes import image, new_material
 from .standin import fbm, smooth
@@ -121,7 +121,9 @@ def build_mesh(world: World, samples: list[dict]) -> bpy.types.Object:
     return ob
 
 
-def material(assets: Path) -> bpy.types.Material:
+def material(
+    assets: Path, walk: fielddetail.WalkMap | None = None
+) -> bpy.types.Material:
     mat, t = new_material("terrain")
     soil = assets / "brown_mud_dry"
     out = t.n("ShaderNodeOutputMaterial")
@@ -266,6 +268,13 @@ def material(assets: Path) -> bpy.types.Material:
     far_grass = t.mix(1.0, far_grass, gcol, blend="MULTIPLY")
 
     dist = cam.outputs["View Distance"]
+    # From 40 to 150 m up: density, mottling, clumps, soil and the trampled rows.
+    aerial = t.math(
+        "MULTIPLY",
+        t.map_range(dist, 20.0, 60.0, interp="SMOOTHSTEP"),
+        t.map_range(dist, 600.0, 1500.0, 1.0, 0.0),
+    )
+    far_grass = fielddetail.apply(t, far_grass, xy, aerial, walk)
     farness = t.map_range(dist, 8.0, 45.0, interp="SMOOTHSTEP")
     color = t.mix(farness, near_ground, far_grass)
     t.link(color, bsdf.inputs["Base Color"])
@@ -316,9 +325,13 @@ def material(assets: Path) -> bpy.types.Material:
 
 
 def build(
-    world: World, samples: list[dict], assets: Path, col: bpy.types.Collection
+    world: World,
+    samples: list[dict],
+    assets: Path,
+    col: bpy.types.Collection,
+    walk: fielddetail.WalkMap | None = None,
 ) -> bpy.types.Object:
     ob = build_mesh(world, samples)
     col.objects.link(ob)
-    ob.data.materials.append(material(assets))
+    ob.data.materials.append(material(assets, walk))
     return ob
