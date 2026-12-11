@@ -21,8 +21,8 @@ SPEC = {
     "glass": ("#040506", 0.04, 0.0, 1.0, 0.0),  # sensor windows
     "lidar": ("#12040a", 0.06, 0.0, 1.0, 0.0),  # IR-dark lidar window, a hint of plum
     # Solar top: mono cells and the backsheet between them, both under one glass clear coat.
-    "solar_cell": ("#0a1630", 0.5, 0.0, 1.0, 0.0),
-    "solar_back": ("#565c66", 0.55, 0.0, 1.0, 0.0),
+    "solar_cell": ("#050a16", 0.5, 0.0, 0.3, 0.0),
+    "solar_back": ("#272c35", 0.55, 0.0, 0.3, 0.0),
     # Drone pad: matte grey rubber, a printed black-and-white landing target.
     "pad": ("#3b3e42", 0.78, 0.0, 0.0, 0.1),
     "print_white": ("#e8e7e1", 0.62, 0.0, 0.0, 0.0),
@@ -68,8 +68,12 @@ def _make(name: str) -> bpy.types.Material:
         bsdf.inputs["Coat Roughness"].default_value = 0.02
         bsdf.inputs["Coat IOR"].default_value = 1.52
     if name.startswith("solar"):
-        # Under glass the cell's own sheen is faint: the clear coat carries the reflection.
-        bsdf.inputs["Specular IOR Level"].default_value = 0.15
+        # Under anti-reflective glass: the cell's own sheen is faint, and a light, faintly
+        # rough coat keeps a crisp highlight without the sky washing the field grey at grazing
+        # angles.
+        bsdf.inputs["Specular IOR Level"].default_value = 0.05
+        bsdf.inputs["Coat Roughness"].default_value = 0.1
+        bsdf.inputs["Coat IOR"].default_value = 1.33
     return mat
 
 

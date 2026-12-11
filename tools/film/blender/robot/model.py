@@ -136,6 +136,10 @@ def build_model(coll, mats, name: str = "Rangehand", dock: bool = True) -> Rig:
     _top(rig, coll, m, dock)
     _sensors(rig, coll, m)
     _hopper(rig, coll, m)
+    # The cuts leave sharp rims; split them so smooth shading does not smear across a rim
+    # into the surrounding shell (dark streaks on the tail).
+    split = rig.shell.modifiers.new("rims", "EDGE_SPLIT")
+    split.split_angle = math.radians(35)
     for i in range(6):
         rig.legs.append(_leg(rig, i, coll, m))
     for k in range(2):
@@ -148,23 +152,35 @@ def build_model(coll, mats, name: str = "Rangehand", dock: bool = True) -> Rig:
 # into a smoked sensor band. The top is a glazed solar field set in a chamfered pocket.
 
 HL, HW = spec.LENGTH / 2, spec.WIDTH / 2
+HR = spec.TAIL  # the tail runs on behind the rear hips
 # (inset from the plan outline, z): from the tucked-under belly line to the flat deck.
 SHELL_RINGS = ((0.05, -0.056), (0.024, -0.052), (0.008, -0.042), (0.0015, -0.028),
                (0.0, -0.012), (0.0015, 0.008), (0.006, 0.026), (0.013, 0.0385),
                (0.022, 0.0462), (0.034, 0.0494), (0.05, 0.0502), (0.09, 0.0505))
 
 
+def _smooth(a: float, b: float, x: float) -> float:
+    t = min(1.0, max(0.0, (x - a) / (b - a)))
+    return t * t * (3 - 2 * t)
+
+
 def taper(x: float) -> float:
-    """Width factor along the body: the nose narrows; the tail narrows a little, clear of
-    the rear legs' hips."""
-    u = x / HL
-    return 1 - 0.2 * u * u if u > 0 else 1 - 0.1 * u * u
+    """Width factor along the body: the nose narrows; behind the rear hips the shell
+    narrows into a tail (clear of the rear legs) that holds the hopper."""
+    if x > 0:
+        u = x / HL
+        return 1 - 0.2 * u * u
+    return 1 - 0.36 * _smooth(0.35, 1.0, -x / HR)
 
 
 def plan(inset: float = 0.0, n: int = 112) -> list[tuple[float, float]]:
-    """The body's plan outline, narrowed toward the nose, shrunk by `inset`."""
-    a, b = HL - inset, HW - inset
-    return [(x, y * taper(x)) for x, y in S.superellipse(a, b, n, 4.2)]
+    """The body's plan outline, narrowed toward the nose and into the tail, shrunk by
+    `inset`."""
+    out = []
+    for x, y in S.superellipse(1.0, HW - inset, n, 4.2):
+        x *= (HL if x > 0 else HR) - inset
+        out.append((x, y * taper(x)))
+    return out
 
 
 def deck_outline(x0: float, x1: float, inset: float, n: int = 96, p: float = 5.0):
@@ -191,7 +207,7 @@ def shell_z(x: float, y: float) -> float:
     """Approximate top-surface height of the shell at (x, y), for parts that sit on it."""
     best = SHELL_RINGS[4][1]
     for inset, z in SHELL_RINGS[4:]:
-        if abs(y) <= outline_half_width(plan(inset, 64), x) and abs(x) <= HL - inset:
+        if abs(y) <= outline_half_width(plan(inset, 64), x) and -(HR - inset) <= x <= HL - inset:
             best = z
     return best
 
@@ -246,10 +262,7 @@ BUSBAR_W = 0.0007
 
 def _top(rig: Rig, coll, m, dock: bool) -> None:
     b = rig.body
-    x_rear = -HL + spec.TOP_INSET
-    x0 = spec.DOCK_X + spec.DOCK_SIZE / 2 + 0.024 if dock else x_rear
-    x1 = spec.TOP_FRONT
-    ins = spec.TOP_INSET
+    x0, x1, ins = spec.TOP_REAR, spec.TOP_FRONT, spec.TOP_INSET
 
     def solar_outline(grow: float):
         return deck_outline(x0 + grow, x1 - grow, ins + grow)
@@ -259,9 +272,8 @@ def _top(rig: Rig, coll, m, dock: bool) -> None:
     _cut(rig.shell, _pocket(solar_outline, floor, chamfer, "RH_cut_solar", coll), b, "solar",
          m["graphite"])
     # The glass: a slab just inside the pocket, a hairline seam round it.
-    glass = solar_outline(0.0012)
-    S.slab("RH_solar_glass", glass, floor + 0.001, spec.SOLAR_Z, 0.0012, m["solar_back"], b,
-           coll, segments=3)
+    S.slab("RH_solar_glass", solar_outline(0.0012), floor + 0.001, spec.SOLAR_Z, 0.0012,
+           m["solar_back"], b, coll, segments=3)
     _cells(b, coll, m, solar_outline(0.006))
     if dock:
         _dock(rig, coll, m)
@@ -308,70 +320,46 @@ def _cells(parent, coll, m, outline) -> None:
     S.finish("RH_solar_busbars", bars, m["metal"], parent, coll)
 
 
-# Landing target: a square fiducial (a 7 x 7 grid: black border round 5 x 5 data cells) in a
-# white quiet zone, four alignment ticks at the corners. Asymmetric, so it reads as a marker,
-# and nothing in it is a logo.
-TARGET = ("1111111",
-          "1010011",
-          "1101101",
-          "1001001",
-          "1110101",
-          "1011001",
-          "1111111")
-TARGET_CELL = 0.021
+# The drone lands on the glass: four small graphite locating cones take its feet, two thin
+# rails charge it, and a thin printed ring with four short ticks is its landing target.
+RING_R = 0.055
+RING_W = 0.0022
 
 
 def _dock(rig: Rig, coll, m) -> None:
     b = rig.body
-    size, cx = spec.DOCK_SIZE, spec.DOCK_X
-    floor = spec.SOLAR_Z - spec.DOCK_DEPTH
-
-    def pad_outline(grow: float):
-        h = size / 2 - grow
-        return [(cx + x, y) for x, y in S.superellipse(h, h, 96, 7.0)]
-
-    _cut(rig.shell, _pocket(pad_outline, floor - 0.004, 0.0045, "RH_cut_dock", coll), b, "dock",
-         m["graphite"])
-    S.slab("RH_dock_pad", pad_outline(0.0012), floor - 0.004, floor, 0.0015, m["pad"], b, coll,
-           segments=3)
-    z = floor + 0.0001
-    quiet = (len(TARGET) + 2) * TARGET_CELL / 2
-    S.finish("RH_dock_quiet", _quad_bm([(cx - quiet, -quiet, cx + quiet, quiet)], z),
-             m["print_white"], b, coll)
-    n = len(TARGET)
-    o = n * TARGET_CELL / 2
-    quads = []
-    for r, row in enumerate(TARGET):
-        for c_, bit in enumerate(row):
-            if bit == "1":
-                x = cx + o - (r + 1) * TARGET_CELL
-                y = -o + c_ * TARGET_CELL
-                quads.append((x, y, x + TARGET_CELL, y + TARGET_CELL))
-    # Corner ticks: L-shapes just inside the pad's corners.
-    t, w, e = 0.032, 0.006, size / 2 - 0.022
+    cx, h = spec.DOCK_X, spec.DOCK_SPAN / 2
+    z = spec.SOLAR_Z
     for sx in (1, -1):
         for sy in (1, -1):
-            ax, ay = cx + sx * e, sy * e
-            quads.append(_rect(ax, ay, ax - sx * t, ay - sy * w))
-            quads.append(_rect(ax, ay, ax - sx * w, ay - sy * t))
-    S.finish("RH_dock_mark", _quad_bm(quads, z + 0.0001), m["print_black"], b, coll)
-    # Two charging rails the drone's legs land on, either side of the target.
+            S.rcyl(f"RH_dock_cone_{'f' if sx > 0 else 'b'}{'l' if sy > 0 else 'r'}", 0.009, 0.011,
+                   0.0015, m["graphite"], b, coll, loc=(cx + sx * h, sy * h, z + 0.0055),
+                   r_top=0.003, n=32)
     for sy in (1, -1):
-        S.rbox(f"RH_dock_rail_{'l' if sy > 0 else 'r'}", (0.15, 0.008, 0.0016), 0.0006, m["metal"],
-               b, coll, loc=(cx, sy * (quiet + 0.012), floor + 0.0008))
-    rig.dock = S.empty("drone_dock", b, coll, loc=(cx, 0.0, floor), size=0.08)
+        S.rbox(f"RH_dock_rail_{'l' if sy > 0 else 'r'}", (0.11, 0.004, 0.0016), 0.0006,
+               m["metal"], b, coll, loc=(cx, sy * (h - 0.012), z + 0.0008))
+    ring = bmesh.new()
+    n = 96
+    zr = z + 0.00025
+    outer = [ring.verts.new((cx + (RING_R + RING_W / 2) * math.cos(2 * math.pi * k / n),
+                             (RING_R + RING_W / 2) * math.sin(2 * math.pi * k / n), zr))
+             for k in range(n)]
+    inner = [ring.verts.new((cx + (RING_R - RING_W / 2) * math.cos(2 * math.pi * k / n),
+                             (RING_R - RING_W / 2) * math.sin(2 * math.pi * k / n), zr))
+             for k in range(n)]
+    for k in range(n):
+        j = (k + 1) % n
+        ring.faces.new((outer[k], outer[j], inner[j], inner[k]))
+    t, w = 0.018, RING_W
+    for qx0, qy0, qx1, qy1 in ((cx + RING_R + 0.006, -w / 2, cx + RING_R + 0.006 + t, w / 2),
+                               (cx - RING_R - 0.006 - t, -w / 2, cx - RING_R - 0.006, w / 2),
+                               (cx - w / 2, RING_R + 0.006, cx + w / 2, RING_R + 0.006 + t),
+                               (cx - w / 2, -RING_R - 0.006 - t, cx + w / 2, -RING_R - 0.006)):
+        ring.faces.new([ring.verts.new(p) for p in ((qx0, qy0, zr), (qx1, qy0, zr),
+                                                    (qx1, qy1, zr), (qx0, qy1, zr))])
+    S.finish("RH_dock_ring", ring, m["print_white"], b, coll)
+    rig.dock = S.empty("drone_dock", b, coll, loc=(cx, 0.0, z), size=0.08)
     rig.dock.empty_display_type = "SINGLE_ARROW"
-
-
-def _rect(x0, y0, x1, y1):
-    return (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
-
-
-def _quad_bm(quads, z):
-    bm = bmesh.new()
-    for x0, y0, x1, y1 in quads:
-        bm.faces.new([bm.verts.new(p) for p in ((x0, y0, z), (x1, y0, z), (x1, y1, z), (x0, y1, z))])
-    return bm
 
 
 # ---------------------------------------------------------------------------------------------
@@ -420,46 +408,28 @@ def _nose_x(y: float) -> float:
 
 
 # ---------------------------------------------------------------------------------------------
-# Rear hopper: an open-topped bin behind the shell, between the rear legs, with a lid flap
-# hinged at its back edge that the arm's drop opens.
+# Hopper: a cavity in the shell's tail, under a flush lid in the shell's own finish, hinged at
+# its back edge; the arm's drop opens it.
 
 
 def _hopper(rig: Rig, coll, m) -> None:
     b = rig.body
-    bx, w, d = spec.BIN_X, spec.BIN_W / 2, spec.BIN_D / 2
-    wall = 0.007
-    top, floor = spec.BIN_TOP, spec.BIN_FLOOR
-    front = -HL + 0.045  # tucked under the shell's tail
+    x0, x1, ins = spec.BIN_X0, spec.BIN_X1, spec.BIN_INSET
 
-    def box(x0, x1, hw, r):
-        cx, a = (x0 + x1) / 2, (x1 - x0) / 2
-        return [(cx + x, y) for x, y in S.superellipse(a, hw, 64, r)]
+    def mouth(grow: float):
+        return deck_outline(x0 - grow, x1 + grow, ins - grow, 64, 6.0)
 
-    rear = bx - d - wall
-    rings = [[(x, y, floor - wall) for x, y in box(rear + 0.02, front, w + wall - 0.02, 5.0)],
-             [(x, y, top) for x, y in box(rear, front, w + wall, 5.0)]]
-    shell = S.finish("RH_hopper", S.loft_bm(rings), m["graphite"], b, coll)
-    bev = shell.modifiers.new("bevel", "BEVEL")
-    bev.width, bev.segments, bev.limit_method = 0.003, 3, "ANGLE"
-    bev.angle_limit = math.radians(30)
-    bev.harden_normals = True
-    cav = [[(x, y, floor) for x, y in box(bx - d + 0.022, bx + d, w - 0.022, 6.0)]]
-    cav.append([(x, y, top + 0.05) for x, y in box(bx - d, bx + d, w, 6.0)])
-    _cut(shell, _cutter("RH_cut_hopper", S.loft_bm(cav), coll), b, "cavity", m["graphite"])
-    shell.modifiers.move(shell.modifiers.find("cavity"), 0)
-    # A graphite rim round the mouth.
-    rim_o = box(bx - d - 0.004, bx + d + 0.004, w + 0.004, 6.0)
-    rim_i = box(bx - d + 0.0005, bx + d - 0.0005, w - 0.0005, 6.0)
-    S.finish("RH_hopper_rim", ring_bm(rim_o, rim_i, top - 0.002, top + 0.003), m["anodised"], b,
-             coll)
-    # The lid: hinged along the back edge; closed it lies over the mouth.
-    hinge = S.empty("RH_bin_lid", b, coll, loc=(bx - d - 0.004, 0.0, top + 0.003))
-    lid = box(0.0, 2 * d + 0.008, w + 0.004, 6.0)
-    S.slab("RH_bin_lid_plate", lid, 0.0, 0.005, 0.002, m["paint"], hinge, coll)
-    S.rcyl("RH_bin_hinge", 0.0045, 2 * w - 0.02, 0.001, m["graphite"], hinge, coll,
-           loc=(0.0, 0.0, 0.0015), axis="y")
+    cav = [[(x, y, spec.BIN_FLOOR) for x, y in mouth(-0.012)],
+           [(x, y, spec.BIN_FLOOR + 0.03) for x, y in mouth(0.0)],
+           [(x, y, spec.DECK + 0.05) for x, y in mouth(0.0)]]
+    _cut(rig.shell, _cutter("RH_cut_hopper", S.loft_bm(cav), coll), b, "hopper", m["graphite"])
+    # The lid: shell-finish, flush with the deck, a dark hairline seam round it.
+    hinge = S.empty("RH_bin_lid", b, coll, loc=(x0 - 0.001, 0.0, spec.BIN_TOP))
+    lid = [(x - (x0 - 0.001), y) for x, y in mouth(-0.0015)]
+    S.slab("RH_bin_lid_plate", lid, -0.006, spec.DECK - spec.BIN_TOP + 0.0004, 0.0015,
+           m["paint"], hinge, coll)
     rig.bin_lid = hinge
-    rig.bin_mouth = S.empty("bin_mouth", b, coll, loc=(bx, 0.0, top), size=0.05)
+    rig.bin_mouth = S.empty("bin_mouth", b, coll, loc=(spec.BIN_X, 0.0, spec.BIN_TOP), size=0.05)
     rig.bin_mouth.empty_display_type = "SINGLE_ARROW"
 
 

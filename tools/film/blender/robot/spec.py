@@ -14,8 +14,9 @@ import math
 # --- Body -----------------------------------------------------------------------------------
 # Round 4 (Harrison, 2026-12-10): a solar top, two arms and a drone dock need deck area, so
 # the shell grew from 0.56 x 0.30 to 0.68 x 0.34 over the same legs (hips and feet unchanged).
-LENGTH = 0.68
+LENGTH = 0.68  # nose to the rear hips' line, symmetric about the centre
 WIDTH = 0.34
+TAIL = 0.42  # the shell runs on behind into a narrowing tail that holds the hopper (round 5)
 THICK = 0.10
 DECK = THICK / 2  # top of the shell above the body centre
 CENTER_HEIGHT = 0.24  # nominal body-centre height above the ground
@@ -65,9 +66,9 @@ def leg_heading(i: int) -> float:
 # Outboard forearms keep the two arms' links >= 6 cm apart when both hold one stem (centre
 # lines; inboard offsets let the forearms converge to 3 cm).
 TURRET_X = 0.29  # turret axes, body frame: at the shoulders of the nose
-TURRET_Y = 0.085
+TURRET_Y = 0.07  # inboard enough that folded wrists clear a rising front knee
 SIDES = (1, -1)  # arm 0 is the left (+y), arm 1 the right
-SHOULDER_H = 0.10  # shoulder pitch axis above the deck (lower than FA-2's 0.16: folds flat)
+SHOULDER_H = 0.055  # shoulder pitch axis above the deck: folded, the arm lies just over the glass
 YAW_Z = DECK + 0.008  # the yaw pivot (turret ring) in the body frame
 SHOULDER_UP = SHOULDER_H - 0.008  # shoulder axis above the yaw pivot
 L1 = 0.31
@@ -78,8 +79,8 @@ GRASP_HEIGHT = 0.06  # the pulling gripper closes on the stem this far above the
 STEADY_HEIGHT = 0.2  # the steadying gripper clamps a stem this far above the root (low: the
 # film's broom is only 0.2-0.4 m tall)
 STEADY_SPREAD = 0.045  # ... on the steadying arm's side of the crown (broom grows many stems
-# from one root). With the far arm pulling, the two arms' centre lines then stay >= 8 cm
-# apart for plants 0.6-0.8 m ahead and up to 0.15 m off the centre line.
+# from one root). Whichever arm pulls, the two arms' centre lines then stay >= 7.5 cm apart
+# for plants 0.6-0.8 m ahead and up to 0.15 m off the centre line.
 PULL_TILT = 0.7  # pulling tool, radians off plumb toward the plant (wrist back, out of the way)
 STEADY_TILT = 0.4  # steadying tool, likewise
 
@@ -95,18 +96,19 @@ def arm_off(k: int) -> float:
 
 
 # --- Top: solar field and drone dock -----------------------------------------------------------
-# The top is a shallow pocket over the whole deck behind the turrets, glazed with a cell field.
-# A robot that carries the drone gives the rear of it to a recessed landing pad instead.
+# The whole deck between the turrets and the hopper lid is one glazed cell field. The drone
+# lands on the glass itself: four small locating cones and two thin charging rails round a
+# thin printed ring, the `drone_dock` empty at its centre.
 TOP_FRONT = 0.236  # front edge of the solar pocket (just behind the turrets)
+TOP_REAR = -0.282  # rear edge (just ahead of the hopper lid)
 TOP_INSET = 0.03  # pocket edge in from the plan outline
-DOCK_SIZE = 0.27  # landing pad, square
-DOCK_X = -0.175  # pad centre, body frame (clear of the folded elbows at x = -0.02)
-DOCK_DEPTH = 0.009  # pad surface below the solar glass
 SOLAR_Z = DECK - 0.0015  # top of the solar glass
+DOCK_X = -0.168  # landing spot centre, body frame (behind the folded elbows at x = -0.02)
+DOCK_SPAN = 0.16  # locating cones on a square this wide (the drone's feet)
 
-# --- Rear hopper: an open-topped bin behind the shell, between the rear legs -----------------
-BIN_X = -LENGTH / 2 - 0.05  # mouth centre, body frame
-BIN_W = 0.2  # across (y)
-BIN_D = 0.085  # fore-aft (x)
-BIN_TOP = DECK - 0.012  # mouth rim
-BIN_FLOOR = -0.08  # hopper floor (about 4 litres)
+# --- Hopper: a cavity in the shell's tail under a flush lid -------------------------------------
+BIN_X0, BIN_X1 = -0.366, -0.298  # mouth, fore-aft, on the flat of the tail (sides follow its taper)
+BIN_INSET = 0.04  # mouth edge in from the plan outline
+BIN_X = (BIN_X0 + BIN_X1) / 2  # mouth centre
+BIN_TOP = DECK - 0.002  # mouth rim (the lid closes flush with the deck)
+BIN_FLOOR = -0.045  # hopper floor
