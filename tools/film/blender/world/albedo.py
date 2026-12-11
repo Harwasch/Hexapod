@@ -39,7 +39,7 @@ TINT = (0.97, 1.02, 1.13)
 # Terracettes: rise between trails (m), tread width (m), strength, tread and riser colour.
 TERRACE_DH = 0.5
 TERRACE_W = 0.4
-TERRACE_K = 1.0
+TERRACE_K = 0.55
 TREAD = (1.45, 1.33, 1.15)
 RISER = (0.62, 0.62, 0.68)
 
@@ -155,7 +155,11 @@ def terraces(t: Tree, xy, maps: dict):
         0.3,
     )
     # The contours, wandered (broad and fine) so the trails drift across them and merge.
-    phase = t.math("DIVIDE", z, TERRACE_DH)
+    # The rise between trails varies 0.7-1.3x over tens of metres, so the spacing is uneven.
+    rise = t.map_range(
+        _noise(t, xy, 0.012, 19.0), 0.3, 0.7, 0.7 * TERRACE_DH, 1.3 * TERRACE_DH
+    )
+    phase = t.math("DIVIDE", z, rise)
     for scale, amp, w in ((0.025, 2.0, 0.0), (0.15, 0.25, 3.0)):
         phase = t.math(
             "MULTIPLY_ADD", t.math("SUBTRACT", _noise(t, xy, scale, w), 0.5), amp, phase
@@ -183,7 +187,13 @@ def terraces(t: Tree, xy, maps: dict):
         t.math("ABSOLUTE", sep.outputs[1]),
     )
     inside = t.map_range(edge, tr["half"] - 60.0, tr["half"] - 5.0, 1.0, 0.0)
-    k = t.math("MULTIPLY", t.math("MULTIPLY", m[0], TERRACE_K), inside)
+    # Strength fades in and out over tens of metres: worn paths beside faint ones.
+    fade = t.map_range(_noise(t, xy, 0.02, 17.0), 0.35, 0.65, 0.15, 1.0)
+    k = t.math(
+        "MULTIPLY",
+        t.math("MULTIPLY", m[0], TERRACE_K),
+        t.math("MULTIPLY", inside, fade),
+    )
     pale = t.mix(
         t.math("MULTIPLY", tread, k), (1.0, 1.0, 1.0), TREAD, data_type="VECTOR"
     )
