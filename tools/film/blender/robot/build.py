@@ -108,8 +108,8 @@ def apply_pose(r: model.Rig, p: motion.Pose) -> None:
         q = inv @ p.ankles[i]
         yaw, lift, bend, _ = rig_ik(i, q)
         rig.set_leg(r, i, yaw, lift, bend, body_rot, rig.foot_world_rotation(p.heading, p.normals[i]))
-    for arm, a, g in zip(r.arms, p.arms, p.grips, strict=True):
-        rig.set_arm(arm, a, g)
+    for arm, a, g, ro in zip(r.arms, p.arms, p.grips, p.rolls, strict=True):
+        rig.set_arm(arm, a, g, ro)
 
 
 def rig_ik(i: int, q: Vector):
@@ -206,6 +206,7 @@ def pose_arms(root, frames, left=None, right=None, blend: int = 8) -> None:
             way = motion._cyl(local, spec.arm_off(k))
             ik = motion.goal_pose(k, motion.ArmGoal(way, t.get("tilt", 0.0)), plumb)
             grip = t.get("grip", 0.0)
+            roll = t.get("roll", 0.0)
             w = min(1.0, K.ease((f - f0 + 1) / max(1, blend)), K.ease((f1 - f + 1) / max(1, blend)))
             if w < 1.0:
                 prev, pg = _keyed_arm(arm, f)
@@ -213,8 +214,9 @@ def pose_arms(root, frames, left=None, right=None, blend: int = 8) -> None:
                 ik = K.ArmPose(yaw, K.lerp(prev.elevation, ik.elevation, w),
                                K.lerp(prev.bend, ik.bend, w), K.lerp(prev.pitch, ik.pitch, w))
                 grip = K.lerp(pg, grip, w)
+                roll = K.lerp(_fc(arm.roll, "rotation_euler", 0, f, 0.0), roll, w)
             arm.yaw.rotation_euler.z = _fc(arm.yaw, "rotation_euler", 2, f - 1, ik.yaw)
-            rig.set_arm(arm, ik, grip, t.get("roll", 0.0))
+            rig.set_arm(arm, ik, grip, roll)
             rig.key_arm(arm, f)
     _linear(root)
 

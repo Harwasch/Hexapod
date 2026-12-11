@@ -39,6 +39,7 @@ REST = (0.0, spec.L2 * math.cos(math.radians(8)) + spec.L1 * math.cos(math.radia
 # The forearm is cocked up 8 degrees so the hanging gripper clears the front legs' femurs.
 REST_JOINTS = K.ArmPose(0.0, math.radians(177), math.radians(169), 0.0)
 REST_GRIP = 1.0  # fingers closed when folded: narrower, clear of the front legs
+REST_ROLL = math.pi / 2  # folded, the gripper turns its wide palm fore-aft: 16 mm slimmer
 BIN_ABOVE = 0.1  # grasp point above the hopper's mouth at release (the plant hangs below it)
 BIN_TILT = 0.75  # tool off plumb toward the bin at release: keeps the wrist within reach
 
@@ -99,6 +100,7 @@ class Pose:
     holds: list[int]
     arms: list[K.ArmPose]  # left, right
     grips: list[float]
+    rolls: list[float]  # gripper roll about the tool axis, per arm
     pull: dict | None = None
     puller: int | None = None  # the arm pulling this frame's plant (0 left, 1 right)
     pulled: int = 0
@@ -412,12 +414,12 @@ class ArmFollower:
     def __init__(self) -> None:
         self.s = {"yaw": K.Spring(13, 0.82), "elevation": K.Spring(13, 0.72),
                   "bend": K.Spring(15, 0.7), "grip": K.Spring(24, 0.9),
-                  "tilt": K.Spring(12, 0.85)}
+                  "tilt": K.Spring(12, 0.85), "roll": K.Spring(12, 0.85)}
 
     def step(self, target: K.ArmPose, grip: float, tilt: float, plumb, dt: float,
-             jump: bool) -> tuple[K.ArmPose, float]:
+             jump: bool, roll: float = 0.0) -> tuple[K.ArmPose, float, float]:
         tg = {"yaw": _near(self.s["yaw"].x, target.yaw), "elevation": target.elevation,
-              "bend": target.bend, "grip": grip, "tilt": tilt}
+              "bend": target.bend, "grip": grip, "tilt": tilt, "roll": roll}
         for key, sp in self.s.items():
             sp.target = tg[key]
             if jump:
@@ -425,9 +427,14 @@ class ArmFollower:
             else:
                 sp.step(dt)
         held = K.ArmPose(self.s["yaw"].x, self.s["elevation"].x, self.s["bend"].x, 0.0)
-        dz, dr = _plane_down(plumb, held.yaw)
-        held.pitch = math.atan2(dz, dr) + self.s["tilt"].x - (held.elevation - held.bend)
-        return held, self.s["grip"].x
+        return with_tool(held, plumb, self.s["tilt"].x), self.s["grip"].x, self.s["roll"].x
+
+
+def with_tool(a: K.ArmPose, plumb, tilt: float) -> K.ArmPose:
+    """`a` with the wrist pitched so the tool hangs `tilt` off plumb in the arm's plane."""
+    dz, dr = _plane_down(plumb, a.yaw)
+    return K.ArmPose(a.yaw, a.elevation, a.bend,
+                     math.atan2(dz, dr) + tilt - (a.elevation - a.bend))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -473,15 +480,17 @@ def solve(timeline: dict, world: dict | None, terrain: Terrain | None = None,
         if pull is not None and pull["plant"] in broom:
             stem = stem_points(body, broom[pull["plant"]]["pos"])
             phase = pull["phase"]
-        held, grips = [], []
+        held, grips, rolls = [], [], []
         for k, g in enumerate(arm_goals(phase, stem)):
-            a, gr = arms[k].step(goal_pose(k, g, plumb), g.grip, g.tilt, plumb, dt, jump)
+            a, gr, ro = arms[k].step(goal_pose(k, g, plumb), g.grip, g.tilt, plumb, dt, jump,
+                                     REST_ROLL * g.rest)
             held.append(a)
             grips.append(gr)
+            rolls.append(ro)
         out.append(Pose(frame=fr.get("f", idx[n]), root=root, heading=heading, body=body,
                         ankles=ankles[n], normals=normals[n], planted=planted[n],
                         holds=[ft.get("hold", 0) for ft in r["feet"]], arms=held,
-                        grips=grips, pull=pull,
+                        grips=grips, rolls=rolls, pull=pull,
                         puller=puller_of(stem[0]) if stem is not None else None,
                         pulled=fr.get("pulled", 0)))
     return out

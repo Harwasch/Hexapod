@@ -25,7 +25,9 @@ def arm_poses(phase: float | None = None, plant=(0.72, 0.05, -0.24)):
         stem = ((plant[0], plant[1], plant[2] + spec.GRASP_HEIGHT),
                 (plant[0], plant[1], plant[2] + spec.STEADY_HEIGHT))
     goals = motion.arm_goals(phase, stem)
-    return [motion.goal_pose(k, g, plumb) for k, g in enumerate(goals)], [g.grip for g in goals]
+    poses = [motion.with_tool(motion.goal_pose(k, g, plumb), plumb, g.tilt)
+             for k, g in enumerate(goals)]
+    return poses, [g.grip for g in goals], [motion.REST_ROLL * g.rest for g in goals]
 
 
 def standing(samples: int, stride: bool = False, dock: bool = True):
@@ -35,18 +37,18 @@ def standing(samples: int, stride: bool = False, dock: bool = True):
     stage.render_settings(scene, samples=samples)
     r = model.build_model(scene.collection, materials.make_all(), dock=dock)
     ankles = rig.nominal_ankles(0.0)
-    arms, grips = arm_poses()
+    arms, grips, rolls = arm_poses()
     pitch = 0.0
     if stride:
         for i in range(6):
             x, y, z = ankles[i]
             ankles[i] = ((x + 0.05, y, z + 0.075) if spec.TRIPOD[i] == 0 else (x - 0.04, y, z))
         plant = (0.72, 0.05, -(spec.CENTER_HEIGHT - 0.012))
-        arms, grips = arm_poses(0.42, plant)
+        arms, grips, rolls = arm_poses(0.42, plant)
         pitch = 0.04
         _stem(scene, plant, pitch)
     body = rig.body_matrix((0.0, 0, spec.CENTER_HEIGHT - 0.012), 0.0, pitch, 0.0)
-    rig.stand_static(r, body, ankles, 0.0, [(0, 0, 1)] * 6, arms, grips)
+    rig.stand_static(r, body, ankles, 0.0, [(0, 0, 1)] * 6, arms, grips, rolls)
     stage.ground(scene)
     return scene, r
 

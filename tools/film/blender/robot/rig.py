@@ -79,7 +79,7 @@ def ankle_body(i: int, ankle_world, body_mw: Matrix) -> Vector:
 
 
 def stand_static(rig: Rig, body_mw: Matrix, ankles_world, heading: float, normals,
-                 arms: list[K.ArmPose], grips: list[float]) -> None:
+                 arms: list[K.ArmPose], grips: list[float], rolls=(0.0, 0.0)) -> None:
     """Pose everything for one moment. `body_mw` is the body's world matrix and the root
     sits at the world origin (the caller places root and body)."""
     rig.body.matrix_world = body_mw
@@ -88,8 +88,8 @@ def stand_static(rig: Rig, body_mw: Matrix, ankles_world, heading: float, normal
         p = ankle_body(i, ankles_world[i], body_mw)
         yaw, lift, bend, _ = K.leg_ik(i, tuple(p))
         set_leg(rig, i, yaw, lift, bend, rot, foot_world_rotation(heading, normals[i]))
-    for arm, a, g in zip(rig.arms, arms, grips, strict=True):
-        set_arm(arm, a, g)
+    for arm, a, g, ro in zip(rig.arms, arms, grips, rolls, strict=True):
+        set_arm(arm, a, g, ro)
 
 
 def key_all(rig: Rig, frame: int) -> None:
