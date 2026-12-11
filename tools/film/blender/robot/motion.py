@@ -1,4 +1,4 @@
-"""Per-frame motion from the film timeline: body, planted feet, swing arcs, arm and mast.
+"""Per-frame motion from the film timeline: body, planted feet, swing arcs and two arms.
 
 Inputs are tools/film/timeline/out/{timeline,world}.json (Blender coordinates, fps 24).
 - Body: the timeline's body pose (the engine's levelling, bob, sway and pull lean), lowered
@@ -6,9 +6,11 @@ Inputs are tools/film/timeline/out/{timeline,world}.json (Blender coordinates, f
 - Feet: every stance (one `hold`) is a single foothold, snapped onto the terrain with this
   robot's pad radius and held constant, so a planted foot cannot slide. Swing arcs between
   footholds are this robot's own: higher than the engine's, to clear the grass.
-- Arm: the engine's pull choreography (reach, grip, strain, the root giving, lift, swing to
-  the bin round the left side, release) solved with this arm's IK, through joint springs
-  for overshoot and settle.
+- Arms: the engine's pull timing (reach, grip, strain, the root giving, lift, swing to the
+  bin, release) played by two arms. One arm grips the stem at its base and pulls; the other
+  clamps the stem higher up and steadies it through the strain and the
+  lift, lets go, and folds away while the puller swings round its own side to the rear
+  hopper. Each arm's IK runs through joint springs for overshoot and settle.
 If a frame has no feet, the feet are solved here with a tripod gait over the root path.
 """
 
@@ -27,13 +29,23 @@ from . import spec
 P = {"lean": 0.16, "hover": 0.19, "grip": 0.3, "closed": 0.36, "strain": 0.47, "lifted": 0.53,
      "up": 0.6, "bin": 0.78, "release": 0.8, "open": 0.85, "back": 0.86}
 
-# Arm waypoints, (yaw, radius, height) of the grasp point about the yaw pivot (body axes).
-# Ready: folded flat, forearm beside the upper arm (elevation and bend both 177 degrees), the
-# gripper hanging just ahead of the nose.
-REST = (0.0, spec.L2 + spec.L1 * math.cos(math.radians(177)),
-        spec.SHOULDER_UP + spec.L1 * math.sin(math.radians(177)) - spec.GRASP)
-BIN_WAY = (math.pi, spec.TURRET_X - spec.BIN_X,
-           spec.DECK + spec.BIN_H + 0.12 + spec.GRASP_HEIGHT - spec.YAW_Z)
+# Arm waypoints, (yaw, radius, height) of the grasp point about an arm's yaw pivot (body axes).
+# Folded: the upper arm flat just over the glass, the forearm beside it rising 7 degrees, the
+# closed gripper level and pointing ahead past the nose. Level and that high, it clears a
+# front knee even when the gait sets that foot under the nose (frames 200-202 of the chase).
+# The pose sits at the IK's singularity (the wrist almost over the shoulder), so it is held
+# and blended in joint space, never solved.
+REST_JOINTS = K.ArmPose(0.0, math.radians(181), math.radians(174), 0.0)
+REST_TILT = math.radians(90)  # tool level, pointing ahead
+REST_GRIP = 1.0
+REST_ROLL = 0.0  # gripper roll when folded (mirrored per arm; kept as a tuning knob)
+_fore = REST_JOINTS.elevation - REST_JOINTS.bend
+REST = (0.0, spec.L1 * math.cos(REST_JOINTS.elevation) + spec.L2 * math.cos(_fore)
+        + spec.GRASP * math.cos(REST_TILT - math.pi / 2),
+        spec.SHOULDER_UP + spec.L1 * math.sin(REST_JOINTS.elevation) + spec.L2 * math.sin(_fore)
+        + spec.GRASP * math.sin(REST_TILT - math.pi / 2))
+BIN_ABOVE = 0.1  # grasp point above the hopper's mouth at release (the plant hangs below it)
+BIN_TILT = 0.75  # tool off plumb toward the bin at release: keeps the wrist within reach
 
 SWING_MIN, SWING_MAX = 0.07, 0.11  # swing apex above the straight line between footholds
 JUMP = 0.3  # a root move this large between frames is a cut in sim time (no swing arc)
@@ -90,11 +102,11 @@ class Pose:
     normals: list[Vector]
     planted: list[bool]
     holds: list[int]
-    arm: K.ArmPose
-    grip: float
-    pan: float
-    tilt: float
+    arms: list[K.ArmPose]  # left, right
+    grips: list[float]
+    rolls: list[float]  # gripper roll about the tool axis, per arm
     pull: dict | None = None
+    puller: int | None = None  # the arm pulling this frame's plant (0 left, 1 right)
     pulled: int = 0
     reach_ok: list[bool] = field(default_factory=list)
 
@@ -225,54 +237,211 @@ def lower_into_reach(body: Matrix, ankles, planted) -> tuple[Matrix, float]:
 # Arm
 
 
-def _cyl(p: Vector) -> tuple[float, float, float]:
-    """(yaw, radial in the arm plane, height) of a point about the yaw pivot."""
-    return K.plane_yaw(p.x, p.y), K.plane_radial(p.x, p.y), p.z
+def _cyl(p, off: float) -> tuple[float, float, float]:
+    """(yaw, radial in the arm plane, height) of a point about an arm's yaw pivot."""
+    return K.plane_yaw(p[0], p[1], off), K.plane_radial(p[0], p[1], off), p[2]
 
 
-def _arc(a, b, u, rise, down):
-    yaw = K.lerp(a[0], b[0], u)
-    r = K.lerp(a[1], b[1], u)
-    h = K.lerp(a[2], b[2], u) + rise * math.sin(math.pi * u)
-    return K.arm_ik((r * math.cos(yaw), r * math.sin(yaw), h), down, yaw)
+def _pt(c) -> tuple[float, float, float]:
+    """Point of (yaw, radius, height); the radius is along the arm plane (offset ignored, as
+    the IK is given the yaw)."""
+    return (c[1] * math.cos(c[0]), c[1] * math.sin(c[0]), c[2])
 
 
-def arm_target(phase: float | None, local: Vector | None, down) -> tuple[K.ArmPose, float]:
-    """Arm pose and grip (0 open .. 1 closed) for a pull phase; `local` is the plant's
-    grasp point relative to the yaw pivot (body axes)."""
-    if phase is None or local is None:
-        return _arc(REST, REST, 0, 0, down), 0.15
-    hover = _cyl(local)
-    hover = (hover[0], hover[1], hover[2] + 0.22)
-    by = hover[0] if abs(hover[0]) > math.pi / 2 else math.pi
-    bin_way = (by, BIN_WAY[1], BIN_WAY[2])
+def _mix(a, b, u: float, rise: float = 0.0, tuck: float = 0.0):
+    """Blend two (yaw, radius, height) waypoints; `rise` arcs up, `tuck` pulls the radius in
+    mid-way (an arm swinging over the legs keeps its hand high and close)."""
+    k = math.sin(math.pi * K.clamp(u))
+    return (K.lerp(a[0], b[0], u), K.lerp(a[1], b[1], u) - tuck * k,
+            K.lerp(a[2], b[2], u) + rise * k)
+
+
+@dataclass
+class ArmGoal:
+    """Where one arm's grasp point should be: a (yaw, radius, height) waypoint about its yaw
+    pivot, the tool's tilt off plumb in the arm plane (positive leans the tool tip outward,
+    the wrist back toward the turret) and the grip (0 open .. 1 closed)."""
+
+    way: tuple[float, float, float]
+    tilt: float = 0.0
+    grip: float = REST_GRIP
+    rest: float = 0.0  # 0 .. 1: blend the solved joints toward the folded pose
+
+
+def _rest() -> ArmGoal:
+    return ArmGoal(REST, REST_TILT, REST_GRIP, 1.0)
+
+
+def _unwind(yaw: float, side: int) -> float:
+    """Yaw for the bin swing, wound round the arm's own (outer) side: 0 .. +2pi on the left,
+    -2pi .. 0 on the right."""
+    if side > 0:
+        return yaw % (2 * math.pi)
+    return -((-yaw) % (2 * math.pi))
+
+
+def bin_way(k: int) -> tuple[float, float, float]:
+    """Arm k's release waypoint above the hopper mouth."""
+    t = spec.turret(k)
+    p = (spec.BIN_X - t[0], -t[1], spec.BIN_TOP + BIN_ABOVE - t[2])
+    c = _cyl(p, spec.arm_off(k))
+    return (_unwind(c[0], spec.SIDES[k]), c[1], c[2])
+
+
+def lift_curve(phase: float) -> float:
+    """Height the plant has come up (m): a centimetre of stretch under strain, then out of the
+    ground fast, slowing as the roots clear (0.3 m at `up`)."""
+    if phase < P["strain"]:
+        return 0.008 * K.smooth(P["closed"], P["strain"], phase)
+    u = 1 - (1 - K.clamp((phase - P["strain"]) / (P["up"] - P["strain"]))) ** 2.4
+    return 0.008 + 0.292 * u
+
+
+def puller_goal(k: int, phase: float, base) -> ArmGoal:
+    """The arm that grips the stem at its base, pulls it up and drops it in the hopper.
+    `base` is the plant's grip point about this arm's yaw pivot."""
+    off = spec.arm_off(k)
+    g = _cyl(base, off)
+    tilt = spec.PULL_TILT
+    # Comes in low from behind, under the steadying hand, rather than down past it.
+    hover = (g[0], g[1] - 0.12, g[2] + 0.08)
+    bw = bin_way(k)
     if phase < P["hover"]:
-        pose = _arc(REST, hover, K.ease((phase - 0.02) / (P["hover"] - 0.02)), 0.06, down)
-    elif phase < P["grip"]:
-        u = K.ease((phase - P["hover"]) / (P["grip"] - P["hover"]))
-        pose = K.arm_ik((local.x, local.y, local.z + 0.22 * (1 - u)), down, hover[0])
-    elif phase < P["strain"]:
-        # Holding on: a centimetre of stretch as the strain builds, the root not giving yet.
-        u = K.smooth(P["closed"], P["strain"], phase)
-        pose = K.arm_ik((local.x, local.y, local.z + 0.008 * u), down, hover[0])
-    elif phase < P["up"]:
-        # It gives: out of the ground fast, slowing as the roots clear.
-        u = 1 - (1 - K.clamp((phase - P["strain"]) / (P["up"] - P["strain"]))) ** 2.4
-        pose = K.arm_ik((local.x, local.y, local.z + 0.008 + 0.292 * u), down, hover[0])
-    elif phase < P["bin"]:
-        lifted = (hover[0], hover[1], local.z + 0.3)
-        pose = _arc(lifted, bin_way, K.ease((phase - P["up"]) / (P["bin"] - P["up"])), 0.08, down)
-    elif phase < P["back"]:
-        pose = _arc(bin_way, bin_way, 0, 0, down)
-    else:
-        pose = _arc(bin_way, REST, K.ease((phase - P["back"]) / (1 - P["back"])), 0.08, down)
+        u = K.ease((phase - 0.02) / (P["hover"] - 0.02))
+        return ArmGoal(hover, K.lerp(REST_TILT, tilt, u), K.lerp(REST_GRIP, 0.0, u), 1 - u)
     closing = K.smooth(P["grip"], P["closed"] - 0.01, phase)
-    opening = K.smooth(P["release"], P["open"], phase)
     if phase < P["grip"]:
-        grip = K.lerp(0.15, 0.0, K.smooth(0, P["hover"], phase))
-    else:
-        grip = closing * (1 - opening)
-    return pose, grip
+        u = K.ease((phase - P["hover"]) / (P["grip"] - P["hover"]))
+        return ArmGoal(_mix(hover, g, u), tilt, 0.0)
+    if phase < P["up"]:
+        return ArmGoal((g[0], g[1], g[2] + lift_curve(phase)), tilt, closing)
+    lifted = (g[0], g[1], g[2] + lift_curve(1.0))
+    if phase < P["bin"]:
+        u = K.ease((phase - P["up"]) / (P["bin"] - P["up"]))
+        return ArmGoal(_mix(lifted, bw, u, 0.1, 0.18), K.lerp(tilt, BIN_TILT, u), 1.0)
+    grip = 1 - K.smooth(P["release"], P["open"], phase)
+    if phase < P["back"]:
+        return ArmGoal(bw, BIN_TILT, grip)
+    u = K.ease((phase - P["back"]) / (1 - P["back"]))
+    return ArmGoal(bw, K.lerp(BIN_TILT, REST_TILT, u), REST_GRIP * u, u)
+
+
+# The steadying arm lets go as the roots break free and is folding away before the carrying
+# arm swings past it.
+STEADY_OPEN = P["lifted"] + 0.02
+
+
+def steady_goal(k: int, phase: float, clamp_pt) -> ArmGoal:
+    """The arm that clamps a stem low on its own side of the crown and holds the plant steady
+    through the strain and the break, lets go and folds away while the other arm carries it."""
+    off = spec.arm_off(k)
+    c = _cyl(clamp_pt, off)
+    tilt = spec.STEADY_TILT
+    pre = (c[0], c[1] - 0.09, c[2] + 0.06)
+    if phase < P["hover"]:
+        u = K.ease(phase / P["hover"])
+        return ArmGoal(pre, K.lerp(REST_TILT, tilt, u), K.lerp(REST_GRIP, 0.0, u), 1 - u)
+    if phase < P["grip"] - 0.03:
+        u = K.ease((phase - P["hover"]) / (P["grip"] - 0.03 - P["hover"]))
+        return ArmGoal(_mix(pre, c, u), tilt, 0.0)
+    grip = K.smooth(P["grip"] - 0.03, P["closed"] - 0.04, phase)
+    grip *= 1 - K.smooth(STEADY_OPEN, STEADY_OPEN + 0.04, phase)
+    held = (c[0], c[1], c[2] + lift_curve(min(phase, STEADY_OPEN)))
+    if phase < STEADY_OPEN + 0.04:
+        return ArmGoal(held, tilt, grip)
+    back = (held[0], held[1] - 0.12, held[2] + 0.08)
+    if phase < STEADY_OPEN + 0.1:
+        u = K.ease((phase - STEADY_OPEN - 0.04) / 0.06)
+        return ArmGoal(_mix(held, back, u), tilt, 0.0)
+    u = K.ease((phase - STEADY_OPEN - 0.1) / (P["bin"] - STEADY_OPEN - 0.1))
+    return ArmGoal(back, K.lerp(tilt, REST_TILT, u), K.lerp(0.0, REST_GRIP, u), u)
+
+
+def puller_of(plant_body, camera_body=None) -> int:
+    """Which arm pulls: the one on the camera's side, so the steadying arm works behind it
+    and the pull reads as one clean arm at chase distance (either way round keeps the links
+    >= 7.5 cm apart). Without a camera, the arm on the far side of the plant."""
+    if camera_body is not None:
+        return 0 if camera_body[1] >= 0 else 1
+    return 1 if plant_body[1] >= 0 else 0
+
+
+def arm_goals(phase: float | None, stem, puller: int | None = None) -> list[ArmGoal]:
+    """Both arms' goals for a pull phase. `stem` is the plant's (base grip, steady clamp)
+    points in the body frame (from world points on the vertical stem); None folds both.
+    `puller` picks the pulling arm (default `puller_of`)."""
+    if phase is None or stem is None:
+        return [_rest(), _rest()]
+    k = puller_of(stem[0]) if puller is None else puller
+    out = []
+    for j in range(2):
+        t = spec.turret(j)
+        p = stem[0] if j == k else stem[1]
+        spread = 0.0 if j == k else spec.SIDES[j] * spec.STEADY_SPREAD
+        p = (p[0] - t[0], p[1] + spread - t[1], p[2] - t[2])
+        out.append(puller_goal(j, phase, p) if j == k else steady_goal(j, phase, p))
+    return out
+
+
+def stem_points(body: Matrix, root_world) -> tuple[tuple, tuple]:
+    """A plant's base grip and steady clamp points (body frame), up its vertical stem."""
+    inv = body.inverted()
+    r = Vector(root_world)
+    return (tuple(inv @ (r + Vector((0, 0, spec.GRASP_HEIGHT)))),
+            tuple(inv @ (r + Vector((0, 0, spec.STEADY_HEIGHT)))))
+
+
+def tool_dir(yaw: float, plumb, tilt: float) -> tuple[float, float, float]:
+    """The tool direction (body axes) `tilt` off `plumb` (world down, body axes) in the arm
+    plane at `yaw`."""
+    dz, dr = _plane_down(plumb, yaw)
+    a = math.atan2(dz, dr) + tilt
+    return (math.cos(a) * math.cos(yaw), math.cos(a) * math.sin(yaw), math.sin(a))
+
+
+def goal_pose(k: int, g: ArmGoal, plumb) -> K.ArmPose:
+    """Joints for one arm's goal: IK for its waypoint, blended toward the folded pose by
+    `g.rest` (the wrist pitch is set later, from the tilt)."""
+    if g.rest >= 1.0:
+        return K.ArmPose(REST_JOINTS.yaw, REST_JOINTS.elevation, REST_JOINTS.bend, 0.0)
+    yaw = g.way[0]
+    a = K.arm_ik(_pt(g.way), tool_dir(yaw, plumb, g.tilt), yaw, spec.arm_off(k))
+    if g.rest > 0.0:
+        w = g.rest
+        # Yaws are wound round each arm's own side (bin_way), so plain 0 unwinds outboard.
+        a = K.ArmPose(K.lerp(a.yaw, REST_JOINTS.yaw, w), K.lerp(a.elevation, REST_JOINTS.elevation, w),
+                      K.lerp(a.bend, REST_JOINTS.bend, w), a.pitch)
+    return a
+
+
+class ArmFollower:
+    """Joint springs for one arm: overshoot and settle, the wrist set last so the tool holds
+    its tilt off plumb whatever the springs above it are doing."""
+
+    def __init__(self) -> None:
+        self.s = {"yaw": K.Spring(13, 0.82), "elevation": K.Spring(13, 0.72),
+                  "bend": K.Spring(15, 0.7), "grip": K.Spring(24, 0.9),
+                  "tilt": K.Spring(12, 0.85), "roll": K.Spring(12, 0.85)}
+
+    def step(self, target: K.ArmPose, grip: float, tilt: float, plumb, dt: float,
+             jump: bool, roll: float = 0.0) -> tuple[K.ArmPose, float, float]:
+        tg = {"yaw": _near(self.s["yaw"].x, target.yaw), "elevation": target.elevation,
+              "bend": target.bend, "grip": grip, "tilt": tilt, "roll": roll}
+        for key, sp in self.s.items():
+            sp.target = tg[key]
+            if jump:
+                sp.snap(tg[key])
+            else:
+                sp.step(dt)
+        held = K.ArmPose(self.s["yaw"].x, self.s["elevation"].x, self.s["bend"].x, 0.0)
+        return with_tool(held, plumb, self.s["tilt"].x), self.s["grip"].x, self.s["roll"].x
+
+
+def with_tool(a: K.ArmPose, plumb, tilt: float) -> K.ArmPose:
+    """`a` with the wrist pitched so the tool hangs `tilt` off plumb in the arm's plane."""
+    dz, dr = _plane_down(plumb, a.yaw)
+    return K.ArmPose(a.yaw, a.elevation, a.bend,
+                     math.atan2(dz, dr) + tilt - (a.elevation - a.bend))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -290,9 +459,8 @@ def solve(timeline: dict, world: dict | None, terrain: Terrain | None = None,
         synth_feet(frs, terrain)
     ankles, normals, planted = solve_feet(frs, terrain)
     broom = {b["id"]: b for b in (world or {}).get("broom", [])}
-    js = {"yaw": K.Spring(13, 0.82), "elevation": K.Spring(13, 0.72),
-          "bend": K.Spring(15, 0.7), "grip": K.Spring(24, 0.9)}
-    head = {"pan": K.Spring(6, 0.8), "tilt": K.Spring(6, 0.8)}
+    arms = [ArmFollower(), ArmFollower()]
+    pullers: dict = {}  # plant id -> pulling arm, fixed for the whole pull
     out: list[Pose] = []
     prev_t, prev_root, heading_prev = None, None, None
     for n, fr in enumerate(frs):
@@ -311,47 +479,33 @@ def solve(timeline: dict, world: dict | None, terrain: Terrain | None = None,
                 or (root - prev_root).length > JUMP)
         dt = 0.0 if jump else max(0.0, t - prev_t)
         prev_t, prev_root = t, root
-        # Arm and mast targets.
+        # Arm targets.
         rot = body.to_3x3().normalized()
-        down = tuple(rot.inverted() @ Vector((0, 0, -1)))
+        plumb = tuple(rot.inverted() @ Vector((0, 0, -1)))
         pull = r.get("pull")
-        local = None
         phase = None
-        plant_local = None
+        stem = None
+        puller = None
         if pull is not None and pull["plant"] in broom:
-            pos = Vector(broom[pull["plant"]]["pos"])
-            grasp_w = pos + Vector((0, 0, spec.GRASP_HEIGHT))
-            plant_local = body.inverted() @ grasp_w
-            local = plant_local - Vector((spec.TURRET_X, 0, spec.YAW_Z))
+            stem = stem_points(body, broom[pull["plant"]]["pos"])
             phase = pull["phase"]
-        arm, grip = arm_target(phase, local, down)
-        targets = {"yaw": arm.yaw, "elevation": arm.elevation, "bend": arm.bend, "grip": grip}
-        targets["yaw"] = _near(js["yaw"].x, targets["yaw"])
-        for k, s in js.items():
-            s.target = targets[k]
-            if jump:
-                s.snap(targets[k])
-            else:
-                s.step(dt)
-        # Keep the tool hanging plumb: the wrist follows the springs above it.
-        held = K.ArmPose(js["yaw"].x, js["elevation"].x, js["bend"].x, 0.0)
-        tool = math.atan2(*_plane_down(down, held.yaw))
-        held.pitch = tool - (held.elevation - held.bend)
-        if plant_local is not None and phase is not None and phase < P["bin"]:
-            d = plant_local - Vector((spec.MAST_X, spec.MAST_Y, spec.MAST_HEAD))
-            head["pan"].target = K.clamp(math.atan2(d.y, d.x) * 0.6, -0.8, 0.8)
-            head["tilt"].target = 0.28
-        else:
-            head["pan"].target, head["tilt"].target = 0.0, 0.1
-        for s in head.values():
-            if jump:
-                s.snap(s.target)
-            else:
-                s.step(dt)
+            if pull["plant"] not in pullers:
+                cam = fr.get("camera", {}).get("wide", {}).get("pos")
+                cam_body = tuple(body.inverted() @ Vector(cam)) if cam else None
+                pullers[pull["plant"]] = puller_of(stem[0], cam_body)
+            puller = pullers[pull["plant"]]
+        held, grips, rolls = [], [], []
+        for k, g in enumerate(arm_goals(phase, stem, puller)):
+            a, gr, ro = arms[k].step(goal_pose(k, g, plumb), g.grip, g.tilt, plumb, dt, jump,
+                                     REST_ROLL * spec.SIDES[k] * g.rest)
+            held.append(a)
+            grips.append(gr)
+            rolls.append(ro)
         out.append(Pose(frame=fr.get("f", idx[n]), root=root, heading=heading, body=body,
                         ankles=ankles[n], normals=normals[n], planted=planted[n],
-                        holds=[ft.get("hold", 0) for ft in r["feet"]], arm=held,
-                        grip=js["grip"].x, pan=head["pan"].x, tilt=head["tilt"].x, pull=pull,
+                        holds=[ft.get("hold", 0) for ft in r["feet"]], arms=held,
+                        grips=grips, rolls=rolls, pull=pull,
+                        puller=puller,
                         pulled=fr.get("pulled", 0)))
     return out
 

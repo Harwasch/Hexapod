@@ -512,6 +512,17 @@ def scatter_group(n_tufts: int, cone_cos: float) -> bpy.types.NodeTree:
         out=1,
     )
     clear = t.math("GREATER_THAN", dxy, 0.75)
+    # Bare spots a metre or two across (gopher work, old cow pats, thin soil): no tufts at all.
+    pos0 = t.n("GeometryNodeInputPosition").outputs[0]
+    bare = t.n(
+        "ShaderNodeTexNoise",
+        {
+            "Vector": t.vmath("ADD", pos0, (31.0, -17.0, 0.0)),
+            "Scale": 0.42,
+            "Detail": 3.0,
+        },
+    ).outputs[0]
+    clear = t.math("MULTIPLY", clear, t.math("LESS_THAN", bare, 0.71))
     keep = t.math("MULTIPLY", t.math("GREATER_THAN", grow, 0.0), clear)
     drop = t.math("LESS_THAN", keep, 0.5)
     # Store what the instancing step needs, then drop the tufts this frame does not use.
@@ -557,6 +568,16 @@ def scatter_group(n_tufts: int, cone_cos: float) -> bpy.types.NodeTree:
         "ShaderNodeTexNoise", {"Vector": pos, "Scale": 0.06, "Detail": 2.0}
     ).outputs[0]
     height = t.map_range(hn, 0.3, 0.7, 0.65, 1.1)
+    # And patch by patch, 2-6 m across: rank wild oats in one, grazed-short brome in the next.
+    hp = t.n(
+        "ShaderNodeTexNoise",
+        {
+            "Vector": t.vmath("ADD", pos, (-7.0, 23.0, 0.0)),
+            "Scale": 0.28,
+            "Detail": 2.0,
+        },
+    ).outputs[0]
+    height = t.math("MULTIPLY", height, t.map_range(hp, 0.38, 0.62, 0.6, 1.3))
     s = t.math(
         "MULTIPLY",
         t.math("MULTIPLY", _rand(t, "FLOAT", 0.75, 1.25, 13), height),

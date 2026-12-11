@@ -308,7 +308,8 @@ def robot(
             if name in params:
                 kw[name] = value
         print("[scene] robot: build_robot", sorted(kw))
-        build_robot(**kw)
+        rh = build_robot(**kw)
+        carry_pulled(scene, rh)
         return root
     print(
         "[scene] robot: placeholder box (tools/film/blender/robot has no build_robot yet)"
@@ -329,6 +330,22 @@ def robot(
     )
     box.data.materials.append(mat)
     return root
+
+
+def carry_pulled(scene: bpy.types.Scene, rh) -> None:
+    """Each pulled broom rides in the pulling hand to the robot's hopper (robot.bake_carried)."""
+    try:
+        from robot import bake_carried  # type: ignore[import-not-found]
+    except ImportError:
+        return
+    if rh is None or "rangehand_pulls" not in rh:
+        return
+    n = 0
+    for ev in json.loads(rh["rangehand_pulls"]):
+        plant = bpy.data.objects.get(f"broom_{ev['plant']}")
+        if plant is not None and bake_carried(scene, rh, plant, ev["plant"]):
+            n += 1
+    print(f"[scene] robot carries {n} pulled plants")
 
 
 def shutter_table(scene: bpy.types.Scene, world, tl) -> None:
@@ -398,7 +415,10 @@ def main() -> None:
     scene.render.fps = tl.fps
     parts = build_world(world, tl, a.assets, haze=not a.no_haze, step=a.lod_step)
     ranch = props.build(
-        world, parts["terrain"], collection("props", bpy.data.collections["world"])
+        world,
+        parts["terrain"],
+        collection("props", bpy.data.collections["world"]),
+        parts.get("layout"),
     )
     if not a.no_haze:
         sky.apply_aerial(tl, ranch["materials"])
