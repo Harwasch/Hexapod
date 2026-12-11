@@ -1,7 +1,8 @@
 /**
- * world.json: the hillside as the engine builds it, in Blender coordinates. Terrain is
- * terrain.ts heightAt sampled on three nested grids (use the finest one that covers a point);
- * oaks are oaks.ts placeOaks at the "high" tier; broom is the plan's 412 targets.
+ * world.json: the hillside, in Blender coordinates. With a site (the real place, terrain.ts
+ * loadSite) the terrain is its lidar heights on four nested grids, the oaks are the crowns its
+ * imagery shows and the shrubs its brush; without one, the engine's procedural hill (heightAt
+ * sampled on the grids, placeOaks at the "high" tier). Broom is the plan's 412 targets.
  */
 import { Ground } from "../../../../apps/web/src/lab/world/ground";
 import { placeOaks, SHAPES } from "../../../../apps/web/src/lab/world/oaks";
@@ -14,17 +15,7 @@ import {
 } from "../../../../apps/web/src/lab/world/plan";
 import { heightAt, SWATH, SWATH_ACRES } from "../../../../apps/web/src/lab/world/terrain";
 import { round, roundVec, toBlender } from "./coords";
-
-/** Blender-frame grid: x = x0 + i * spacing, y = y0 + j * spacing, heights[j * nx + i]. */
-export interface Grid {
-  name: string;
-  x0: number;
-  y0: number;
-  spacing: number;
-  nx: number;
-  ny: number;
-  heights: number[];
-}
+import { type Grid, gridHeight, type Site } from "./terrain";
 
 /**
  * near: the swath, the chase along row 0 and the oaks on its lower edge, at 0.5 m.
@@ -50,14 +41,47 @@ export function sampleGrid(g: (typeof GRIDS)[number]): Grid {
 
 const SPECIES = ["valley", "blue", "valley-wide"] as const;
 
-export function buildWorld(plan: Plan) {
+/** The site's crowns as world.json oaks, trunk base sunk 0.35 m as the engine sinks it. */
+export function siteOaks(site: Site) {
+  return site.oaks.map((o, i) => {
+    const variant = SPECIES.indexOf(o.species);
+    return {
+      id: i,
+      pos: roundVec([o.x, o.y, gridHeight(site.grids, o.x, o.y) - 0.35], 3),
+      scale: round(o.scale),
+      yaw: round(o.yaw),
+      species: o.species,
+      variant: variant < 0 ? 0 : variant,
+      form: 0,
+      radius: round(o.crown / 2, 3),
+      crown: round(o.crown, 2),
+      wide: 1,
+      tall: round(o.tall),
+      lean: round(o.lean),
+      leanAxis: roundVec([Math.cos(o.leanTo), Math.sin(o.leanTo), 0]),
+      tone: round(o.tone),
+      warm: round(o.warm),
+    };
+  });
+}
+
+/** The site's shrubs (coyote brush, poison oak in the draws), standing on the terrain. */
+export function siteShrubs(site: Site) {
+  return site.shrubs.map((s) => ({
+    pos: roundVec([s.x, s.y, gridHeight(site.grids, s.x, s.y) - 0.05], 3),
+    scale: round(s.scale, 3),
+    yaw: round(s.yaw, 3),
+  }));
+}
+
+function proceduralOaks() {
   // placeOaks reads lean from the engine's rendered ground (the "high" tier's 512-segment
   // mesh), so build that ground the way world.ts does.
   const ground = new Ground(512);
   const { n, coords, heights } = ground;
   for (let j = 0; j < n; j++)
     for (let i = 0; i < n; i++) heights[j * n + i] = heightAt(coords[i] ?? 0, coords[j] ?? 0);
-  const oaks = placeOaks("high", ground).map((o, i) => ({
+  return placeOaks("high", ground).map((o, i) => ({
     id: i,
     // On heightAt (the film's terrain), sunk 0.35 m as the engine sinks it.
     pos: roundVec(toBlender(o.x, heightAt(o.x, o.z) - 0.35, o.z), 3),
@@ -75,6 +99,11 @@ export function buildWorld(plan: Plan) {
     tone: round(o.tone),
     warm: round(o.warm),
   }));
+}
+
+/** The world; call with the engine already standing on the site's grids (terrain.ts useGrids). */
+export function buildWorld(plan: Plan, site: Site | null = null) {
+  const oaks = site ? siteOaks(site) : proceduralOaks();
   const broom = plan.targets.map((t, id) => ({
     id,
     pos: roundVec(toBlender(t.x, t.y, t.z), 4),
@@ -100,11 +129,25 @@ export function buildWorld(plan: Plan) {
     version: 1,
     units: "m",
     frame: "blender (x, -z, y) of the engine's (x, y, z); +x east, +y north, +z up",
-    source: "apps/web/src/lab (terrain.ts heightAt, oaks.ts placeOaks high tier, plan.ts makePlan)",
+    source: site
+      ? `${site.name}: USGS 3DEP lidar and USDA NAIP 2018 (tools/film/site); plan.ts makePlan`
+      : "apps/web/src/lab (terrain.ts heightAt, oaks.ts placeOaks high tier, plan.ts makePlan)",
+    site: site
+      ? {
+          name: site.name,
+          centre: site.centre,
+          rotationDeg: site.rotationDeg,
+          datumNavd88: site.datumNavd88,
+          frame:
+            "film +y is true bearing 360 - rotationDeg; z is NAVD88 - datumNavd88 + the procedural hill's height at the centre",
+          sources: site.sources,
+        }
+      : null,
     terrain: {
-      note: "heightAt on nested grids; use the finest grid that covers a point",
-      grids: GRIDS.map(sampleGrid),
+      note: "nested grids; use the finest grid that covers a point",
+      grids: site ? site.grids : GRIDS.map(sampleGrid),
     },
+    albedo: site ? site.albedo : null,
     oakShapes: SHAPES.map((s, i) => ({
       species: SPECIES[i],
       radius: s.radius,
@@ -115,6 +158,7 @@ export function buildWorld(plan: Plan) {
       bark: s.bark,
     })),
     oaks,
+    shrubs: site ? siteShrubs(site) : null,
     broom,
     swath: {
       x0: SWATH.x0,

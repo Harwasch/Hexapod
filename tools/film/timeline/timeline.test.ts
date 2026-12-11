@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { makePlan, ROWS } from "../../../apps/web/src/lab/world/plan";
 import { FOOT_R } from "../../../apps/web/src/lab/world/rover";
@@ -5,8 +7,19 @@ import { heightAt } from "../../../apps/web/src/lab/world/terrain";
 import { fromBlender, quatToBlender, toBlender } from "./src/coords";
 import { axisAngle, rotate } from "./src/quat";
 import { CHAPTERS, chaseEnd, FPS, overviewClock } from "./src/schedule";
+import { type Grid, useGrids } from "./src/terrain";
 import { buildTimeline } from "./src/timeline";
 
+// The film stands on the real terrain the exporter wrote into world.json (the site's cache is
+// not needed: world.json carries its heights, exactly as Blender reads them).
+const OUT = join(import.meta.dirname, "out");
+const world = JSON.parse(readFileSync(join(OUT, "world.json"), "utf8")) as {
+  terrain: { grids: Grid[] };
+  oaks: { pos: number[]; radius: number }[];
+  shrubs: { pos: number[]; scale: number }[];
+  swath: { x0: number; x1: number; y0: number; y1: number };
+};
+useGrids(world.terrain.grids);
 const plan = makePlan();
 const tl = buildTimeline(plan);
 const ground = (p: readonly number[]) => {
@@ -227,5 +240,85 @@ describe("counters", () => {
     const map = tl.frames.find((f) => f.chapter === "map");
     expect(map?.pulled).toBe(412);
     expect(map?.acresLabel).toBe("3.2");
+  });
+});
+
+describe("the real terrain", () => {
+  const near = world.terrain.grids.find((g) => g.name === "near");
+  it("puts the swath on a real slope of believable steepness, rows along its contour", () => {
+    const { x0, x1, y0, y1 } = world.swath;
+    // Least-squares plane over the swath: z = a x + b y + c (2 m samples).
+    let n = 0;
+    let sx = 0;
+    let sy = 0;
+    let sz = 0;
+    let sxx = 0;
+    let syy = 0;
+    let sxz = 0;
+    let syz = 0;
+    let steep = 0;
+    for (let x = x0; x <= x1; x += 2)
+      for (let y = y0; y <= y1; y += 2) {
+        const z = ground([x, y, 0]);
+        n++;
+        sx += x;
+        sy += y;
+        sz += z;
+        sxx += x * x;
+        syy += y * y;
+        sxz += x * z;
+        syz += y * z;
+        const g =
+          Math.hypot(
+            ground([x + 1, y, 0]) - ground([x - 1, y, 0]),
+            ground([x, y + 1, 0]) - ground([x, y - 1, 0]),
+          ) / 2;
+        if (g > 0.35) steep++;
+      }
+    // The grid is symmetric about the swath centre, so x and y decouple.
+    const a = (sxz - (sx * sz) / n) / (sxx - (sx * sx) / n);
+    const b = (syz - (sy * sz) / n) / (syy - (sy * sy) / n);
+    expect(b).toBeGreaterThan(0.1);
+    expect(b).toBeLessThan(0.25);
+    expect(Math.abs(a)).toBeLessThan(0.03);
+    // Real ground rolls (a shoulder, a shallow swale): under 1% of it steeper than 35%.
+    expect(steep / n).toBeLessThan(0.01);
+    expect(near?.spacing).toBe(0.5);
+  });
+  it("keeps every oak and shrub off the swath", () => {
+    const { x0, x1, y0, y1 } = world.swath;
+    const gap = (p: readonly number[]) =>
+      Math.hypot(
+        Math.max(x0 - (p[0] ?? 0), (p[0] ?? 0) - x1, 0),
+        Math.max(y0 - (p[1] ?? 0), (p[1] ?? 0) - y1, 0),
+      );
+    expect(world.oaks.length).toBeGreaterThan(100);
+    for (const o of world.oaks) expect(gap(o.pos)).toBeGreaterThan(o.radius);
+    for (const s of world.shrubs) expect(gap(s.pos)).toBeGreaterThan(s.scale);
+  });
+  for (const crop of ["wide", "tall"] as const)
+    it(`${crop}: keeps every camera above the ground, and the aerials' view of the swath clear`, () => {
+      for (const f of tl.frames) {
+        const c = f.camera[crop];
+        expect((c.pos[2] ?? 0) - ground(c.pos)).toBeGreaterThan(0.44);
+        if (f.chapter !== "opening" && f.chapter !== "map") continue;
+        // No ridge between the camera and its aim (the last 15% is the aim's own ground).
+        for (let i = 1; i <= 85; i++) {
+          const t = i / 100;
+          const p = [0, 1, 2].map(
+            (k) => (c.pos[k] ?? 0) + ((c.look[k] ?? 0) - (c.pos[k] ?? 0)) * t,
+          );
+          expect((p[2] ?? 0) - ground(p)).toBeGreaterThan(2);
+        }
+      }
+    });
+});
+
+describe("export", () => {
+  it("is deterministic and the committed timeline.json is the one this terrain gives", () => {
+    const again = JSON.stringify(buildTimeline(makePlan()));
+    expect(again).toBe(JSON.stringify(tl));
+    const committed = readFileSync(join(OUT, "timeline.json"), "utf8");
+    expect(committed).toBe(`${again}\n`);
   });
 });
