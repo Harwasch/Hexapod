@@ -17,9 +17,10 @@ from mathutils import Vector
 
 from . import spec
 
-# (base colour sRGB hex, roughness, metallic, coat) -- paint is the robot's warm white.
+# (base colour sRGB hex, roughness, metallic, coat) -- paint is the robot's warm white, with a
+# glossier coat than the robot's so the canopy catches the sky.
 FINISH = {
-    "paint": ("#e4ddd0", 0.42, 0.0, 0.3),  # a glossier coat than the robot: it catches the sky
+    "paint": ("#e4ddd0", 0.42, 0.0, 0.3),
     "graphite": ("#26292d", 0.42, 0.3, 0.0),
     "anodised": ("#1b1e22", 0.36, 0.75, 0.0),
     "metal": ("#a9adb2", 0.3, 1.0, 0.0),

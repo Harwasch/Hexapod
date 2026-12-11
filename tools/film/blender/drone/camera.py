@@ -14,12 +14,13 @@ import numpy as np
 from mathutils import Vector
 
 SENSOR_MM = 24.0
-# Dock heading frame: x forward, y left, z up (metres from the pad centre). From the robot's
-# right, a touch forward and just under the drone's height: the low sun (from -x, the left of
-# frame at frame 160) side-lights it, and the drone hovers against the far field, not the ground.
-OFFSET = (0.9, -2.6, 0.55)
-AIM = (0.0, 0.0, 0.46)
-FOV = {"wide": 34.0, "tall": 56.0}  # vertical degrees
+# Dock heading frame: x forward, y left, z up (metres from the pad centre). From behind the
+# robot's right shoulder, toward the low sun's side (it comes from -x at the lift-off), so
+# the warm-white canopy and the robot are front-lit; close enough that the robot fills the
+# lower half and the drone, ~0.8 m up, sits in the upper third.
+OFFSET = (-1.75, -1.75, 0.55)
+AIM = (0.05, 0.0, 0.36)
+FOV = {"wide": 40.0, "tall": 50.0}  # vertical degrees
 FSTOP = 5.6
 
 
