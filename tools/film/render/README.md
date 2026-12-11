@@ -20,6 +20,7 @@ uv run tools/film/render/cli.py spend                      # from `modal billing
 | ---------------- | ----------------------------------------------------------------------------------------------- |
 | `settings.py`    | The render settings (Cycles, AgX, OIDN, motion blur, samples, crops): the only place they live  |
 | `plan.py`        | Pure, unit-tested: frame planner, resume, forecast, budget gate, billed spend                   |
+| `shutter.py`     | Pure, unit-tested: per-frame image motion from the cameras, smoothed into the shutter table     |
 | `render_app.py`  | Modal app `hex-film-render`: image (official 4.2.3 tarball, sha256-checked), volume, `render()` |
 | `blender_job.py` | Runs inside Blender: applies the settings, picks OptiX, writes 16-bit and 8-bit PNGs            |
 | `smoke_scene.py` | Builds the cube (smoke) or the heavier proxy scene in an empty Blender                          |
@@ -39,6 +40,9 @@ uv run tools/film/render/cli.py spend                      # from `modal billing
 - **frames runs detached**, so a dropped laptop link does not cancel it. Never stop a running render without
   asking.
 - Holds render once; a hold with a `source` frame (the `map`) renders nothing.
+- **Shutter.** 180 degrees, except in the overview, where `settings.shutter_rule` shortens it so the
+  ground streaks at most 4 px at 1080p (never under 0.12 of a frame). `scene.py` stores the per-crop
+  table as `scene["hex_film_shutter"]`; `blender_job.py` applies the rendered frame's value.
 
 ## GPU choice: L40S (measured 2026-12-10)
 
