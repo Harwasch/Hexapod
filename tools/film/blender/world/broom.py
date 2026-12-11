@@ -2,9 +2,9 @@
 
 Real broom is no row of identical bushes (BROOM_REFS.md). A plant here is one of a set of variant
 meshes by size class (seedling, juvenile, mid, mature; infestation.py), form (upright, sprawling,
-leaning) and health: green ridged whips from a woody crown, some dead grey stems, sparse summer
-leaves, black seed pods (the film is late summer, past flowering) and only now and then a late
-yellow flower.
+leaning) and health: a dense mass of fine, upright green switches branching from a woody crown,
+a minority of dead grey stems low inside, black seed pods near the tips (the film is late
+summer, past flowering) and only now and then a late yellow flower.
 
 - The plan's targets (world.json "broom") are each their own object, sharing the variant meshes,
   so a pull can hide them from the lift frame (`set_pulled`). Only targets in the chase's rows
@@ -29,40 +29,78 @@ UP = np.array([0.0, 0.0, 1.0])
 # The tape mesh was drawn for a plant at scale ~0.55; it keeps that size on any plant.
 FLAG_SCALE = 0.55
 # Parts (the "part" attribute): what the material colours each piece as.
-LEAF, STEM, FLOWER, DEAD, POD = 0, 1, 2, 3, 4
+TWIG, FLOWER, DEAD, POD, MAIN = 1, 2, 3, 4, 5
 
-# Per class: nominal mesh height, whips (from, to), side whips per whip, leaf and pod rates.
+# Per class: nominal mesh height, main stems (from, to), branches per stem, twigs per branch,
+# pod rate per twig.
 CLASS_SHAPE = {
-    0: (0.25, (2, 5), (0, 2), 0.8, 0.0),
-    1: (0.65, (26, 40), (3, 6), 0.5, 0.25),
-    2: (1.25, (50, 75), (6, 10), 0.45, 0.35),
-    3: (2.3, (85, 120), (7, 12), 0.4, 0.4),
+    0: (0.25, (2, 5), (1, 3), (0, 2), 0.0),
+    1: (0.65, (26, 36), (5, 8), (3, 5), 0.25),
+    2: (1.25, (60, 80), (7, 10), (4, 6), 0.35),
+    3: (2.3, (110, 140), (8, 12), (4, 7), 0.4),
 }
-# Twigs per side whip, per class.
-TWIGS = {0: (0, 1), 1: (1, 4), 2: (3, 6), 3: (4, 8)}
-# Variant meshes per class: (form, dead fraction, flowering).
+# Variant meshes per class: (form, dead fraction, flowering). Dead stems are a minority, and
+# low and inside the bush (old stems the new growth overtopped).
 VARIANTS = {
     0: [("upright", 0.0, False), ("lean", 0.0, False), ("sprawl", 0.0, False)],
     1: [
-        ("upright", 0.05, False),
-        ("sprawl", 0.1, False),
+        ("upright", 0.0, False),
+        ("sprawl", 0.05, False),
         ("lean", 0.0, True),
-        ("upright", 0.2, False),
+        ("upright", 0.1, False),
     ],
     2: [
-        ("upright", 0.12, False),
-        ("sprawl", 0.2, False),
-        ("lean", 0.08, False),
-        ("upright", 0.35, True),
+        ("upright", 0.08, False),
+        ("sprawl", 0.12, False),
+        ("lean", 0.05, False),
+        ("upright", 0.2, True),
     ],
     3: [
-        ("upright", 0.15, False),
-        ("sprawl", 0.25, False),
-        ("lean", 0.18, False),
-        ("upright", 0.45, False),
-        ("sprawl", 0.1, True),
+        ("upright", 0.1, False),
+        ("sprawl", 0.15, False),
+        ("lean", 0.1, False),
+        ("upright", 0.28, False),
+        ("sprawl", 0.08, True),
     ],
 }
+
+
+def _toward(d: np.ndarray, up: float) -> np.ndarray:
+    """Direction `d` pulled toward vertical by `up` (0..1)."""
+    v = d * (1 - up) + UP * up
+    return v / np.linalg.norm(v)
+
+
+def _rotate_off(d: np.ndarray, angle: float, spin: float) -> np.ndarray:
+    """A direction `angle` off `d`, spun `spin` round it."""
+    ref = np.array([1.0, 0.0, 0.0]) if abs(d[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+    a = np.cross(d, ref)
+    a /= np.linalg.norm(a)
+    b = np.cross(d, a)
+    v = d * math.cos(angle) + (a * math.cos(spin) + b * math.sin(spin)) * math.sin(
+        angle
+    )
+    return v / np.linalg.norm(v)
+
+
+def _stem(b, rng, base, direction, length, segs, radius, part, wobble=0.02):
+    el = math.asin(max(-1.0, min(1.0, direction[2])))
+    az = math.atan2(direction[1], direction[0])
+    p, d, t = centreline(
+        base, length, el, az, rng.uniform(-0.08, 0.12), segs, wobble=wobble, rng=rng
+    )
+    tube(
+        b,
+        p,
+        d,
+        t,
+        radius,
+        part,
+        rng.random(),
+        sides=3 if radius < 0.003 else 4,
+        tip=0.35,
+    )
+    return p, d
 
 
 def make_broom(
@@ -73,173 +111,81 @@ def make_broom(
     dead: float = 0.1,
     flowering: bool = False,
 ):
-    """One plant mesh of class `cls` at its nominal height (CLASS_SHAPE), base at the origin."""
+    """One plant at its class's nominal height (CLASS_SHAPE), base at the origin.
+
+    Broom is a mass of fine, upright, ridged green switches: main stems from the root crown,
+    each branching again and again into near-parallel twigs that crowd toward the top, so the
+    bush reads dense and dark from any distance. No strap leaves (in late summer it is mostly
+    green stem, the small leaves too fine to see); black pods near the twig tips.
+    """
     rng = np.random.default_rng(seed)
-    height, whips, sides, leaf_p, pod_p = CLASS_SHAPE[cls]
-    twigs = TWIGS[cls]
-    thick = (height / 0.9) ** 0.55
+    height, mains, branches, twigs, pod_p = CLASS_SHAPE[cls]
+    thick = (height / 0.9) ** 0.5
     b = Builder()
     tips = []
     lean_to = rng.uniform(0, 2 * math.pi)
-    # Old plants stand on a few woody trunks; the whips fan out from their tops.
-    crowns = [np.array([0.0, 0.0, -0.02])]
-    if cls >= 2:
-        crowns = []
-        for _ in range(int(rng.integers(2, 5 if cls == 2 else 7))):
-            az = rng.uniform(0, 2 * math.pi)
-            if form == "lean":
-                az = lean_to + rng.normal(0, 0.5)
-            el = math.radians(rng.uniform(55, 80))
-            p, d, t = centreline(
-                np.array([*rng.normal(0, 0.04 * thick, 2), -0.05]),
-                height * rng.uniform(0.04, 0.12),
-                el,
-                az,
-                rng.uniform(-0.15, 0.15),
-                5,
-                wobble=0.06,
-                rng=rng,
-            )
-            tube(
-                b, p, d, t, 0.009 * thick, DEAD, rng.uniform(0.6, 1.0), sides=5, tip=0.7
-            )
-            crowns.append(p[-1])
-    for _ in range(int(rng.integers(*whips))):
-        # Half the whips from the trunks' tops, half straight from the root crown, spread
-        # across it: a bush from the ground up, not a fan on stilts.
-        if rng.random() < 0.5:
-            base = crowns[int(rng.integers(0, len(crowns)))]
-        else:
-            base = np.array([0.0, 0.0, -0.02])
-        base = base + np.array([*rng.normal(0, 0.03 * thick + 0.02 * cls, 2), 0.0])
-        az = rng.uniform(0, 2 * math.pi)
-        if cls >= 2 and rng.random() < 0.6:
-            # Outer whips lean out the way they stand on the crown: a rounded mass.
-            az = math.atan2(base[1], base[0]) + rng.normal(0, 0.5)
-        if form == "upright":
-            lean = rng.uniform(3, 24 + 8 * cls)
-            curl = rng.uniform(-0.1, 0.25)
-        elif form == "sprawl":
-            lean = rng.uniform(22, 58)
-            curl = rng.uniform(0.15, 0.55)
-        else:
-            az = lean_to + rng.normal(0, 0.8)
-            lean = rng.uniform(14, 42)
-            curl = rng.uniform(0.0, 0.35)
-        lean = math.radians(lean)
-        h = height * rng.uniform(0.45, 1.0)
+    crown_r = 0.03 + 0.05 * cls
+    for _ in range(int(rng.integers(*mains))):
+        a = rng.uniform(0, 2 * math.pi)
+        rr = crown_r * math.sqrt(rng.random())
+        base = np.array([math.cos(a) * rr, math.sin(a) * rr, -0.03])
+        # Outer stems lean out the way they stand on the crown: a vase that rounds over.
+        az = a + rng.normal(0, 0.35)
+        if form == "lean":
+            az = lean_to + rng.normal(0, 0.6)
+        lean = {"upright": (4, 22), "sprawl": (18, 42), "lean": (12, 32)}[form]
+        lean = math.radians(rng.uniform(*lean) * (0.5 + rr / crown_r))
+        d0 = np.array(
+            [
+                math.cos(az) * math.sin(lean),
+                math.sin(az) * math.sin(lean),
+                math.cos(lean),
+            ]
+        )
         is_dead = rng.random() < dead
-        part = DEAD if is_dead else STEM
-        p, d, t = centreline(
-            base, h, math.pi / 2 - lean, az, curl, 9, wobble=0.025, rng=rng
-        )
-        tube(
-            b,
-            p,
-            d,
-            t,
-            rng.uniform(0.003, 0.005) * thick,
-            part,
-            rng.random(),
-            sides=5,
-            tip=0.35,
-        )
-        tips.append((p, d, is_dead))
-        for _ in range(int(rng.integers(sides[0], sides[1] + 1))):
-            k = int(rng.integers(1, 8))
-            spread = rng.uniform(-1.2, 1.2)
-            sd = (
-                d[k] + np.array([math.cos(az + spread), math.sin(az + spread), 0]) * 0.5
+        L = height * (rng.uniform(0.3, 0.6) if is_dead else rng.uniform(0.6, 1.0))
+        part = DEAD if is_dead else MAIN
+        p, d = _stem(b, rng, base, d0, L, 8, rng.uniform(0.0045, 0.0065) * thick, part)
+        if cls == 0:
+            tips.append((p, d))
+        # Branches from the upper two thirds, more of them higher up; then their twigs.
+        for _ in range(int(rng.integers(branches[0], branches[1] + 1))):
+            k = int(np.clip(round(8 * rng.uniform(0.2, 0.95) ** 0.7), 2, 7))
+            bd = _toward(
+                _rotate_off(
+                    d[k], math.radians(rng.uniform(18, 38)), rng.uniform(0, 6.283)
+                ),
+                0.25,
             )
-            sd /= np.linalg.norm(sd)
-            el = math.asin(max(-1, min(1, sd[2])))
-            sp, sdd, st = centreline(
-                p[k],
-                h * rng.uniform(0.25, 0.55),
-                0.5 * el + 0.5 * math.radians(rng.uniform(40, 80)),
-                math.atan2(sd[1], sd[0]),
-                rng.uniform(-0.3, 0.1),
-                5,
-                wobble=0.02,
-                rng=rng,
+            remain = L * (1 - k / 8)
+            bl = max(remain * rng.uniform(0.6, 1.05), 0.03)
+            bp, bdd = _stem(
+                b, rng, p[k], bd, bl, 5, 0.003 * thick, DEAD if is_dead else TWIG
             )
-            sdead = is_dead or rng.random() < dead * 0.3
-            tube(
-                b,
-                sp,
-                sdd,
-                st,
-                0.0018 * thick,
-                DEAD if sdead else STEM,
-                rng.random(),
-                sides=4,
-                tip=0.3,
-            )
-            tips.append((sp, sdd, sdead))
-            # Fine twigs off the side whips: what makes an old broom a dense dark mass, not a fan.
-            for _ in range(int(rng.integers(*twigs))):
-                j = int(rng.integers(1, len(sp) - 1))
-                taz = math.atan2(sdd[j][1], sdd[j][0]) + rng.uniform(-1.4, 1.4)
-                tp_, td_, tt_ = centreline(
-                    sp[j],
-                    h * rng.uniform(0.1, 0.22),
-                    math.radians(rng.uniform(20, 70)),
-                    taz,
-                    rng.uniform(-0.2, 0.2),
-                    3,
-                    wobble=0.03,
-                    rng=rng,
+            if is_dead:
+                continue
+            tips.append((bp, bdd))
+            for _ in range(int(rng.integers(twigs[0], twigs[1] + 1))):
+                j = int(rng.integers(1, 5))
+                td = _toward(
+                    _rotate_off(
+                        bdd[j], math.radians(rng.uniform(15, 35)), rng.uniform(0, 6.283)
+                    ),
+                    0.3,
                 )
-                tube(
-                    b,
-                    tp_,
-                    td_,
-                    tt_,
-                    0.0012 * thick,
-                    DEAD if sdead else STEM,
-                    rng.random(),
-                    sides=3,
-                    tip=0.3,
-                )
-                tips.append((tp_, td_, sdead))
-    # Sparse summer leaves, black pods in the upper part, a late flower here and there.
-    for p, d, is_dead in tips:
-        if is_dead:
-            continue
+                tl = max(bl * (1 - j / 5) * rng.uniform(0.6, 1.1), 0.02)
+                tp, tdd = _stem(b, rng, bp[j], td, tl, 3, 0.0022 * thick, TWIG)
+                tips.append((tp, tdd))
+    # Pods hang from the upper twigs (black, ripe: late summer); a few late flowers.
+    for p, d in tips:
         n = len(p)
-        for i in range(2, n - 1):
-            if rng.random() < leaf_p:
-                # French broom keeps its trifoliate leaves through summer: three leaflets.
-                az = rng.uniform(0, 2 * math.pi)
-                size = rng.uniform(0.01, 0.018) * (1.3 if cls == 0 else 1.0)
-                for da in (-0.55, 0.0, 0.55):
-                    lp, ld, lt = centreline(
-                        p[i],
-                        size * (1.15 if da == 0 else 0.9),
-                        math.radians(rng.uniform(10, 50)),
-                        az + da,
-                        0.3,
-                        2,
-                    )
-                    ribbon(
-                        b,
-                        lp,
-                        ld,
-                        lt,
-                        0.0065,
-                        0.0,
-                        LEAF,
-                        rng.random(),
-                        keel=0.1,
-                        taper=0.6,
-                    )
-            if i > n * 0.3 and rng.random() < pod_p:
-                # A flat, hairy legume 2-4 cm long, hanging off the whip; black when ripe.
+        for i in range(max(1, n - 3), n):
+            if rng.random() < pod_p:
                 az = rng.uniform(0, 2 * math.pi)
                 pp, pd, pt = centreline(
-                    p[i] + np.array([math.cos(az), math.sin(az), 0]) * 0.004,
-                    rng.uniform(0.022, 0.042),
-                    math.radians(rng.uniform(-75, -15)),
+                    p[i] + np.array([math.cos(az), math.sin(az), 0]) * 0.003,
+                    rng.uniform(0.02, 0.04),
+                    math.radians(rng.uniform(-70, -20)),
                     az,
                     rng.uniform(-0.3, 0.3),
                     3,
@@ -249,14 +195,14 @@ def make_broom(
                     pp,
                     pd,
                     pt,
-                    0.0075,
+                    0.007,
                     rng.uniform(-1, 1),
                     POD,
                     rng.random(),
-                    keel=0.25,
+                    keel=0.3,
                     taper=0.3,
                 )
-            if flowering and i > n * 0.5 and rng.random() < 0.12:
+            if flowering and rng.random() < 0.03:
                 az = rng.uniform(0, 2 * math.pi)
                 fb = p[i] + np.array([math.cos(az), math.sin(az), 0]) * 0.004
                 bp, bd, bt = centreline(
@@ -280,7 +226,7 @@ def make_broom(
                 ribbon(
                     b, kp, kd, kt, 0.009, 0.0, FLOWER, rng.random(), keel=0.5, taper=0.4
                 )
-    return b.mesh(name), [(p, d) for p, d, dd in tips if not dd]
+    return b.mesh(name), tips
 
 
 def broom_material() -> bpy.types.Material:
@@ -295,35 +241,30 @@ def broom_material() -> bpy.types.Material:
     part = attr("part")
     along = attr("along")
     brand = attr("brand")
-    # Each plant its own green: some fresh, some olive and drought-tired (per instance).
-    rnd = t.n("ShaderNodeObjectInfo").outputs["Random"]
-    green = t.mix(
-        t.map_range(rnd, 0.0, 1.0),
-        palette.srgb("#2b5a1c"),
-        palette.srgb("#4f6a22"),
-    )
-    stem = t.mix(
-        t.map_range(brand, 0.0, 1.0, 0.0, 0.35), green, palette.srgb("#5c7a2e")
-    )
-    # Woody and brown at the base of every whip.
-    stem = t.mix(t.map_range(along, 0.25, 0.0), stem, palette.srgb("#5a4a32"))
-    dead = t.mix(
-        t.map_range(brand, 0.0, 1.0), palette.srgb("#6b6153"), palette.srgb("#8f877a")
-    )
-    leaf = t.mix(
-        t.map_range(rnd, 0.0, 1.0), palette.srgb("#30621c"), palette.srgb("#58702a")
-    )
-    pod = t.mix(
-        t.map_range(brand, 0.0, 1.0), palette.srgb("#15110d"), palette.srgb("#3a2c1e")
-    )
 
     def is_part(k):
         return t.math(
             "LESS_THAN", t.math("ABSOLUTE", t.math("SUBTRACT", part, float(k))), 0.5
         )
 
-    col = t.mix(is_part(DEAD), stem, dead)
-    col = t.mix(is_part(LEAF), col, leaf)
+    # Each plant its own green, deep to olive (per instance); each switch a shade off it.
+    rnd = t.n("ShaderNodeObjectInfo").outputs["Random"]
+    green = t.mix(
+        t.map_range(rnd, 0.0, 1.0), palette.srgb("#1f4512"), palette.srgb("#3f5a18")
+    )
+    green = t.mix(
+        t.map_range(brand, 0.0, 1.0, 0.0, 0.3), green, palette.srgb("#4e6a1e")
+    )
+    # Main stems go woody brown only in their lowest fifth.
+    base = t.math("MULTIPLY", is_part(MAIN), t.map_range(along, 0.2, 0.0))
+    col = t.mix(base, green, palette.srgb("#4a3c28"))
+    dead = t.mix(
+        t.map_range(brand, 0.0, 1.0), palette.srgb("#5e574b"), palette.srgb("#7d7568")
+    )
+    col = t.mix(is_part(DEAD), col, dead)
+    pod = t.mix(
+        t.map_range(brand, 0.0, 1.0), palette.srgb("#120f0b"), palette.srgb("#2e2418")
+    )
     col = t.mix(is_part(POD), col, pod)
     is_flower = is_part(FLOWER)
     col = t.mix(is_flower, col, palette.BROOM_FLOWER)
@@ -332,13 +273,13 @@ def broom_material() -> bpy.types.Material:
         "ShaderNodeBsdfPrincipled",
         {
             "Base Color": col,
-            "Roughness": t.mix(living, 0.75, 0.42, data_type="FLOAT"),
-            "Specular IOR Level": 0.4,
+            "Roughness": t.mix(living, 0.75, 0.5, data_type="FLOAT"),
+            "Specular IOR Level": 0.35,
         },
     )
     trans = t.n(
         "ShaderNodeBsdfTranslucent",
-        {"Color": t.mix(1.0, col, (1.0, 0.9, 0.4, 1.0), blend="MULTIPLY")},
+        {"Color": t.mix(1.0, col, (0.9, 1.0, 0.45, 1.0), blend="MULTIPLY")},
     )
     mix = t.n(
         "ShaderNodeMixShader",
@@ -346,7 +287,7 @@ def broom_material() -> bpy.types.Material:
             "Fac": t.math(
                 "MULTIPLY",
                 living,
-                t.math("ADD", 0.16, t.math("MULTIPLY", is_flower, 0.25)),
+                t.math("ADD", 0.08, t.math("MULTIPLY", is_flower, 0.25)),
             )
         },
     )
@@ -545,12 +486,9 @@ def build(world, tl, col: bpy.types.Collection, src_parent, lay=None) -> dict:
         rng = np.random.default_rng(10_000 + i)
         _x, y = t["pos"][:2]
         row = int(np.argmin(np.abs(rows - y))) if rows is not None else 0
-        # The plan's 0.35-0.7 m regrowth, spread wider: some barely knee high, a few waist high.
-        # Row 0's (the chase's close-ups and both pulls) keep the plan's own size.
+        # The plan's own sizes (plan.ts: seedlings to waist-high regrowth, by patch).
         h = 0.9 * t["scale"]
-        if row != 0:
-            h *= 0.65 + 0.95 * rng.random() ** 1.4
-        cls = 1 if h < 0.85 else 2
+        cls = 0 if h < 0.3 else 1 if h < 0.8 else 2
         idx, me, tips = meshes[cls][int(rng.integers(0, len(meshes[cls])))]
         s = h / CLASS_SHAPE[cls][0]
         ob = bpy.data.objects.new(f"broom_{pid}", me)
