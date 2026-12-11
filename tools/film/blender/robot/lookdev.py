@@ -27,7 +27,7 @@ def arm_poses(phase: float | None = None, plant=(0.72, 0.05, -0.24)):
     goals = motion.arm_goals(phase, stem)
     poses = [motion.with_tool(motion.goal_pose(k, g, plumb), plumb, g.tilt)
              for k, g in enumerate(goals)]
-    return poses, [g.grip for g in goals], [motion.REST_ROLL * g.rest for g in goals]
+    return poses, [g.grip for g in goals], [motion.REST_ROLL * spec.SIDES[k] * g.rest for k, g in enumerate(goals)]
 
 
 def standing(samples: int, stride: bool = False, dock: bool = True):
