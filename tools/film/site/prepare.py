@@ -50,7 +50,16 @@ SWATH = {"x0": -60.0, "x1": 60.0, "y0": -54.0, "y1": 54.0}
 SWATH_MARGIN = 3.0
 # Colour textures: half-width and pixel size (m).
 NEAR_TEX = (1000.0, 0.5)
-FAR_TEX = (3000.0, 4.0)
+FAR_TEX = (3000.0, 2.0)
+# Cattle terracettes (drawn by the shader along the DEM's contours): the height map they follow
+# and where they run, on this half-width and pixel size (m).
+TERRACE_TEX = (1000.0, 1.0)
+# They start on slopes past TERRACE_SLOPE[0] and are full strength by TERRACE_SLOPE[1].
+TERRACE_SLOPE = (0.14, 0.3)
+# Swales (ground this far below its 10 m neighbourhood, m) stay grey-green longer into summer.
+SWALE_DEPTH = (0.15, 0.9)
+SWALE_TINT = (0.86, 0.97, 1.0)
+SWALE_MAX = 0.7
 # Oaks from the crowns within this half-width (the near texture, where crowns are filled).
 OAK_HALF = 1000.0
 # Shrubs from the brush within this distance of the swath centre.
@@ -312,11 +321,13 @@ def oaks_from(
 
 
 def shrubs_from(brush: np.ndarray, small, xs, ys, step: float, oaks):
-    """Coyote brush and poison oak: one shrub per small dark blob, and a jittered fill of the
-    brush patches (one per ~7 m2), all within SHRUB_RADIUS and clear of the swath and the oaks."""
+    """Coyote brush and poison oak as clumps 2-6 m across: one clump per small dark blob and per
+    ~25 m2 of the brush patches, each two to five bushes round a centre, all within SHRUB_RADIUS
+    and clear of the swath and the oaks. A lone bush reads from the air as a dark dot; a clump has
+    a lit side and a shadow side, as the real brush does."""
     rng = np.random.default_rng(1915)
-    pts = [(x, y, min(2.2, max(0.7, d / 2.2))) for x, y, d in small]
-    cell = 2.7
+    centres = [(x, y, min(2.8, max(1.0, d / 2))) for x, y, d in small]
+    cell = 5.0
     gx = np.arange(-SHRUB_RADIUS, SHRUB_RADIUS, cell)
     X, Y = np.meshgrid(gx, gx)
     X = X + rng.uniform(-0.45, 0.45, X.shape) * cell
@@ -324,20 +335,28 @@ def shrubs_from(brush: np.ndarray, small, xs, ys, step: float, oaks):
     i = np.clip(np.round((X - xs[0]) / step).astype(int), 0, len(xs) - 1)
     j = np.clip(np.round((Y - ys[0]) / step).astype(int), 0, len(ys) - 1)
     cover = ndi.uniform_filter(brush.astype(np.float32), size=int(cell / step))
-    keep = (cover[j, i] > 0.35) & (rng.random(X.shape) < cover[j, i])
-    scales = rng.uniform(0.6, 1.4, X.shape)
-    pts += [
-        (float(x), float(y), float(s))
-        for x, y, s in zip(X[keep], Y[keep], scales[keep])
+    keep = (cover[j, i] > 0.3) & (rng.random(X.shape) < 0.3 + cover[j, i])
+    radii = rng.uniform(1.0, 3.0, X.shape)
+    centres += [
+        (float(x), float(y), float(r)) for x, y, r in zip(X[keep], Y[keep], radii[keep])
     ]
+    pts = []
+    for cx, cy, r in centres:
+        n = int(rng.integers(2, 6))
+        ang = rng.uniform(0, 2 * math.pi, n)
+        dist = np.sqrt(rng.uniform(0, 1, n)) * r * 0.6
+        # The middle bush biggest, the outer ones lower: a mound, not a ring.
+        sc = rng.uniform(0.7, 1.1, n) * (1.35 - 0.5 * dist / max(r, 1e-3))
+        for a, d, k in zip(ang, dist, sc):
+            pts.append((cx + d * math.cos(a), cy + d * math.sin(a), float(k)))
     out = []
     ox = np.array([o["x"] for o in oaks]) if oaks else np.zeros(0)
     oy = np.array([o["y"] for o in oaks]) if oaks else np.zeros(0)
     orad = np.array([o["crown"] * 0.4 for o in oaks]) if oaks else np.zeros(0)
-    for x, y, s in pts:
+    for x, y, sc in pts:
         if (
             math.hypot(x, y) > SHRUB_RADIUS
-            or swath_distance(x, y) < SWATH_MARGIN + 1.5 * s
+            or swath_distance(x, y) < SWATH_MARGIN + 1.5 * sc
         ):
             continue
         if len(ox) and np.any(np.hypot(ox - x, oy - y) < orad):
@@ -346,11 +365,50 @@ def shrubs_from(brush: np.ndarray, small, xs, ys, step: float, oaks):
             {
                 "x": round(x, 2),
                 "y": round(y, 2),
-                "scale": round(s, 3),
+                "scale": round(sc, 3),
                 "yaw": round(float(rng.uniform(0, 2 * math.pi)), 3),
             }
         )
     return out
+
+
+def smoothstep(lo: float, hi: float, v):
+    t = np.clip((v - lo) / (hi - lo), 0.0, 1.0)
+    return t * t * (3 - 2 * t)
+
+
+def swale_tint(
+    rgb: np.ndarray, z: np.ndarray, step: float, reach: float = 10.0
+) -> np.ndarray:
+    """Grey-green the swales: ground below its neighbourhood (`reach` m) keeps moisture longer."""
+    depth = ndi.gaussian_filter(z, reach / step) - z
+    w = smoothstep(*SWALE_DEPTH, depth) * SWALE_MAX
+    tint = np.array(SWALE_TINT, np.float32)[:, None, None]
+    return rgb * (1 + w[None] * (tint - 1))
+
+
+def terraces(z: np.ndarray, tree: np.ndarray, xs, step: float):
+    """Where cattle terracettes run, and the slope there (for their width in the shader).
+
+    Returns (mask, slope): mask 0-1 from the slope (TERRACE_SLOPE), off under and round the oaks
+    and off the swath with a 6 m margin."""
+    gy, gx = np.gradient(z, step)
+    slope = np.hypot(gx, gy)
+    x, y = np.meshgrid(xs, xs)
+    clear = smoothstep(SWATH_MARGIN + 3.0, SWATH_MARGIN + 8.0, swath_distance(x, y))
+    near_tree = ndi.binary_dilation(tree, iterations=max(1, int(3.0 / step)))
+    mask = smoothstep(*TERRACE_SLOPE, slope) * clear * ~near_tree
+    # Too steep for cattle: the trails fade out past 70 %.
+    mask *= 1 - smoothstep(0.6, 0.8, slope)
+    return mask.astype(np.float32), slope.astype(np.float32)
+
+
+def save_png16(path: Path, v: np.ndarray) -> None:
+    """(ny, nx) 0-1 as a 16-bit greyscale PNG, north-up."""
+    from PIL import Image
+
+    a = np.clip(np.round(v * 65535), 0, 65535).astype(np.uint16)[::-1]
+    Image.fromarray(a).save(path)  # uint16: mode I;16
 
 
 def fill(img: np.ndarray, hole: np.ndarray, step: float) -> np.ndarray:
@@ -421,7 +479,6 @@ def main() -> None:
     tree, brush, shadow, open_ground, _ndvi, bright = masks(img)
     z = Raster(raw / "dem_1m.tif", sigma_m=1.5).at(x, y)[0]
     n = normals(z, step)
-    del z
     sun, icpt, slope = fit_shading(bright, n, open_ground)
     print(f"[colour] imagery sun {sun}, bright = {icpt:.1f} + {slope:.1f} cos i")
     cos_i = np.tensordot(
@@ -441,10 +498,29 @@ def main() -> None:
     rgb = fill(rgb, hole, step)
     grass = rgb[:, open_ground & ~hole]
     grass_srgb = np.median(grass, axis=1) / 255
-    save_png(out / "naip_near.png", rgb)
+    save_png(out / "naip_near.png", swale_tint(rgb, z, step))
+    del z
+
+    # Terracettes: the 1 m DEM's heights (the contours they follow) and where they run.
+    half_t, step_t = TERRACE_TEX
+    xs_t = axis(-half_t, half_t - step_t, step_t) + step_t / 2
+    xt, yt = np.meshgrid(xs_t, xs_t)
+    zt = Raster(raw / "dem_1m.tif", sigma_m=0.7).at(xt, yt)[0]
+    k = round(step_t / step)
+    tree_t = (
+        tree[: len(xs_t) * k, : len(xs_t) * k].reshape(len(xs_t), k, -1, k).any((1, 3))
+    )
+    t_mask, t_slope = terraces(zt, tree_t, xs_t, step_t)
+    z_min, z_max = float(zt.min()), float(zt.max())
+    save_png16(out / "terrace_z.png", (zt - z_min) / (z_max - z_min))
+    save_png(
+        out / "terrace_mask.png",
+        np.stack([t_mask, np.clip(t_slope / 0.8, 0, 1), np.zeros_like(t_mask)]) * 255,
+    )
+    print(f"[terrace] {float((t_mask > 0.5).mean()) * 100:.0f} % of +-{half_t:.0f} m")
 
     half_f, step_f = FAR_TEX
-    xs_f, img_f = texture(Raster(raw / "naip_48m.tif"), half_f, step_f)
+    xs_f, img_f = texture(Raster(raw / "naip_24m.tif"), half_f, step_f)
     xf, yf = np.meshgrid(xs_f, xs_f)
     zf = Raster(raw / "dem_10m.tif", sigma_m=10.0).at(xf, yf)[0]
     cos_f = np.tensordot(
@@ -452,7 +528,8 @@ def main() -> None:
         normals(zf, step_f),
         1,
     )
-    save_png(out / "naip_far.png", deshade(img_f[:3], cos_f, icpt, slope))
+    far_rgb = deshade(img_f[:3], cos_f, icpt, slope)
+    save_png(out / "naip_far.png", swale_tint(far_rgb, zf, step_f, reach=40.0))
 
     site = {
         "version": 1,
@@ -480,6 +557,15 @@ def main() -> None:
                 "file": "site/oak-bench/derived/naip_far.png",
                 "half": half_f,
                 "px": step_f,
+            },
+            "terrace": {
+                "z": "site/oak-bench/derived/terrace_z.png",
+                "mask": "site/oak-bench/derived/terrace_mask.png",
+                "half": half_t,
+                "px": step_t,
+                "zMin": round(z_min, 3),
+                "zRange": round(z_max - z_min, 3),
+                "maxSlope": 0.8,
             },
             "grassSrgb": [round(float(c), 4) for c in grass_srgb],
             "grassLinear": [round(float(c), 4) for c in srgb_to_linear(grass_srgb)],

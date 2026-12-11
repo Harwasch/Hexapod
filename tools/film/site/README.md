@@ -25,6 +25,8 @@ The engine's sun (low in the west-north-west of that frame) side-lights the slop
 licence and hash: `[[source]]` in `../assets.toml`; credits and the modifications made: `../CREDITS.md`.
 
 Outputs (`~/.cache/hex-film/assets/site/oak-bench/derived/`): `site.json` (heights, oaks, shrubs, the imagery's grass
-colour and sun), `naip_near.png` (+-1000 m at 0.5 m) and `naip_far.png` (+-3000 m at 4 m). The timeline exporter reads
+colour and sun), `naip_near.png` (+-1000 m at 0.5 m) and `naip_far.png` (+-3000 m at 2 m), both with the swales
+tinted grey-green, and the terracette maps `terrace_z.png` (16-bit heights) and `terrace_mask.png` (where they run,
+and the slope) at 1 m over +-1000 m. The timeline exporter reads
 `site.json` and stands the engine's plan, gait and camera rig on its heights (`timeline/src/terrain.ts`); Blender
 reads the textures through `world.json` (`blender/world/albedo.py`).

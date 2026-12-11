@@ -32,5 +32,6 @@ How the data were modified (the DEM's metadata asks every user to say so):
   shifted to the film's datum.
 - **NAIP:** resampled onto the same frame; its midday terrain shading divided out (85 % of a fitted lambert term for
   the 2018-07-15 sun); tree crowns and their shadows filled with the surrounding ground; used as a ratio to its own
-  grass colour, toned 30 % toward grey, over the film's palette. Tree crowns were segmented into single trees (oak
+  grass colour, toned 20 % toward grey and toward straw, over the film's palette; the swales (ground below
+  its neighbourhood in the DEM) tinted grey-green. Cattle terracettes are drawn along the DEM's contours. Tree crowns were segmented into single trees (oak
   positions and crown widths) and its dark brush into shrub positions; the oak and shrub models are the film's own.

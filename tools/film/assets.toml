@@ -166,11 +166,11 @@ sha256 = "db6065b5b6ec5b3ca6800b9ecf40b5babe2cfe10424a175a6d461c96c8d7757e"
 use = "The ground's colour variation to 1 km, the oaks (one per tree crown) and the shrubs (its brush)."
 
 [[source]]
-id = "naip_48m"
-name = "USDA NAIP 2018 four-band orthoimagery, six quarter quads, read at 4.8 m from their overviews"
+id = "naip_24m"
+name = "USDA NAIP 2018 four-band orthoimagery, six quarter quads, read at 2.4 m from their overviews"
 author = "USDA FPAC-BC Aerial Photography Field Office (via Microsoft Planetary Computer)"
 acquired = "2018-07-15 (m_3412024_ne, se) and 2018-07-22 (m_3412024_nw, sw; m_3411917_nw, sw)"
-file = "site/oak-bench/raw/naip_48m.tif"
+file = "site/oak-bench/raw/naip_24m.tif"
 url = "https://naipeuwest.blob.core.windows.net/naip/v002/ca/2018/ca_060cm_2018/34120/m_3412024_se_10_060_20180715_20190209.tif"
 also = [
   "https://naipeuwest.blob.core.windows.net/naip/v002/ca/2018/ca_060cm_2018/34120/m_3412024_ne_10_060_20180715_20190209.tif",
@@ -180,12 +180,12 @@ also = [
   "https://naipeuwest.blob.core.windows.net/naip/v002/ca/2018/ca_060cm_2018/34119/m_3411917_sw_11_060_20180722_20190209.tif",
 ]
 page = "https://planetarycomputer.microsoft.com/dataset/naip"
-window = [768900.0, 3838861.2, 775317.6, 3845278.8]
-resolution_m = 4.8
+window = [768902.4, 3838863.6, 775317.6, 3845276.4]
+resolution_m = 2.4
 licence = "US-PD"
 licence_url = "https://naipeuwest.blob.core.windows.net/naip/v002/ca/2018/ca_fgdc_2018/34120/m_3412024_ne_10_060_20180715.txt"
-sha256 = "48f3a4c3a1ed8006bf2175946d21b99add21c07235270f6fdb7b89329d354433"
-use = "The ground's colour from 1 km out to 3 km."
+sha256 = "f577aa20ed276b7439055bd16bbfad15e9b96624b473b2aa38a3ca6e35c86d93"
+use = "The ground's colour from 1 km out to 3 km (a 2 m texture)."
 
 [[source]]
 id = "dem_30m"

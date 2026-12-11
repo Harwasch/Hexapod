@@ -82,3 +82,46 @@ def test_fill_replaces_the_hole_with_its_surroundings():
 def test_swath_distance():
     assert prepare.swath_distance(0, 0) == 0
     assert math.isclose(prepare.swath_distance(63, 58), 5.0)
+
+
+def test_swales_go_grey_green_and_ridges_stay():
+    step = 1.0
+    xs = np.arange(-50, 50, step)
+    x, _ = np.meshgrid(xs, xs)
+    z = -1.5 * np.exp(-((x / 6) ** 2))  # a swale along y at x = 0
+    rgb = np.ones((3, len(xs), len(xs)), np.float32) * 200
+    out = prepare.swale_tint(rgb, z, step)
+    mid = out[:, 50, 50]
+    assert mid[0] < 200 * 0.95 and mid[0] < mid[1]  # red down most: grey-green
+    assert np.allclose(out[:, 50, 0], 200)  # the open slope beside it: no tint
+
+
+def test_terraces_run_on_slopes_only_and_skip_the_swath_and_oaks():
+    step = 1.0
+    xs = np.arange(-150, 150, step) + 0.5
+    x, y = np.meshgrid(xs, xs)
+    z = np.where(x < 0, 0.05 * y, 0.35 * y)  # gentle west, steep east
+    tree = np.hypot(x - 120, y) < 5
+    mask, slope = prepare.terraces(z, tree, xs, step)
+    at = lambda px, py: mask[int(py + 150), int(px + 150)]
+    assert at(-120, 100) == 0  # 5 % slope: no trails
+    assert at(100, 100) > 0.99  # 35 %: full strength
+    assert at(10, 0) == 0  # inside the swath
+    assert at(120, 0) == 0  # under an oak
+    assert math.isclose(float(slope[250, 250]), 0.35, abs_tol=1e-6)
+
+
+def test_shrubs_come_as_clumps_clear_of_the_swath():
+    step = 0.5
+    xs = np.arange(-200, 200, step)
+    x, y = np.meshgrid(xs, xs)
+    brush = (np.hypot(x - 120, y - 40) < 12) | (np.hypot(x, y) < 20)
+    shrubs = prepare.shrubs_from(brush, [], xs, xs, step, [])
+    assert shrubs
+    for s in shrubs:
+        assert prepare.swath_distance(s["x"], s["y"]) >= prepare.SWATH_MARGIN
+        assert math.hypot(s["x"] - 120, s["y"] - 40) < 16
+    # Bushes stand in groups: most have a neighbour within 2.5 m.
+    p = np.array([(s["x"], s["y"]) for s in shrubs])
+    d = np.hypot(*(p[:, None] - p[None]).transpose(2, 0, 1)) + np.eye(len(p)) * 1e9
+    assert (d.min(1) < 2.5).mean() > 0.8
