@@ -104,3 +104,28 @@ def test_spline_is_clamped_and_through_knots():
     eps = 1e-6
     ends = flight.clamped_spline(tk, yk, np.array([0.0, eps, 4.0 - eps, 4.0]))[:, 0]
     assert abs(ends[1] - ends[0]) / eps < 1e-3 and abs(ends[3] - ends[2]) / eps < 1e-3
+
+
+def test_waits_for_a_time_lapse_robot_instead_of_chasing_it():
+    """The overview runs rows in a frame or two; the drone must not follow that, only land
+    where the robot stops."""
+    pos, rot = dock_track(False)
+    for i, f in enumerate(FRAMES):
+        if 300 <= f < 490:
+            pos[i, 0] = 40.0 * math.sin(
+                f * 0.9
+            )  # rows back and forth, tens of m per frame
+            pos[i, 1] = 0.2 * (f - 300)
+            rot[i] = yaw_mat(0.0 if (f // 3) % 2 else math.pi)
+        elif f >= 490:
+            pos[i, :2] = (30.0, 38.0)
+            rot[i] = yaw_mat(math.pi)
+    path = flight.overwatch(pos[LAUNCH], pos[LAND])
+    fl = flight.plan(FRAMES, pos, rot, LAUNCH, LAND, path)
+    land = fl.at(LAND)
+    assert np.allclose(fl.pos[land], pos[land])
+    acc = np.diff(fl.pos, n=2, axis=0) * 24 * 24
+    air = slice(fl.at(fl.marks["lift"]) + 1, land - 1)
+    assert np.linalg.norm(acc[air], axis=1).max() < 12.0
+    d = np.abs(np.sum(fl.quat[1:] * fl.quat[:-1], axis=1))
+    assert np.degrees(2 * np.arccos(np.clip(d, -1, 1)))[air].max() < 8.0

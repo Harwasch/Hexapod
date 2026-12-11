@@ -29,6 +29,10 @@ except ImportError:  # loaded on its own by the tests
     import spec  # type: ignore[no-redef]
 
 UP = np.array([0.0, 0.0, 1.0])
+YAW_RATE = 90.0  # degrees per second
+TRACK_SPEED = (
+    1.5  # m/s: the fastest dock the drone follows in (the robot walks under 1)
+)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -59,7 +63,9 @@ def gaussian(a: np.ndarray, sigma: float) -> np.ndarray:
 def quintic(p0, v0, a0, p1, v1, a1, T: float):
     """Coefficients (c0..c5, highest last) of the quintic matching position, velocity and
     acceleration at both ends of [0, T]; works on arrays of any shape (broadcast)."""
-    p0, v0, a0, p1, v1, a1 = (np.asarray(x, dtype=float) for x in (p0, v0, a0, p1, v1, a1))
+    p0, v0, a0, p1, v1, a1 = (
+        np.asarray(x, dtype=float) for x in (p0, v0, a0, p1, v1, a1)
+    )
     M = np.array(
         [
             [T**3, T**4, T**5],
@@ -125,16 +131,36 @@ def mat_to_quat(R: np.ndarray) -> np.ndarray:
         tr = m[0, 0] + m[1, 1] + m[2, 2]
         if tr > 0:
             s = math.sqrt(tr + 1.0) * 2
-            q = ((0.25 * s), (m[2, 1] - m[1, 2]) / s, (m[0, 2] - m[2, 0]) / s, (m[1, 0] - m[0, 1]) / s)
+            q = (
+                (0.25 * s),
+                (m[2, 1] - m[1, 2]) / s,
+                (m[0, 2] - m[2, 0]) / s,
+                (m[1, 0] - m[0, 1]) / s,
+            )
         elif m[0, 0] > m[1, 1] and m[0, 0] > m[2, 2]:
             s = math.sqrt(1.0 + m[0, 0] - m[1, 1] - m[2, 2]) * 2
-            q = ((m[2, 1] - m[1, 2]) / s, 0.25 * s, (m[0, 1] + m[1, 0]) / s, (m[0, 2] + m[2, 0]) / s)
+            q = (
+                (m[2, 1] - m[1, 2]) / s,
+                0.25 * s,
+                (m[0, 1] + m[1, 0]) / s,
+                (m[0, 2] + m[2, 0]) / s,
+            )
         elif m[1, 1] > m[2, 2]:
             s = math.sqrt(1.0 + m[1, 1] - m[0, 0] - m[2, 2]) * 2
-            q = ((m[0, 2] - m[2, 0]) / s, (m[0, 1] + m[1, 0]) / s, 0.25 * s, (m[1, 2] + m[2, 1]) / s)
+            q = (
+                (m[0, 2] - m[2, 0]) / s,
+                (m[0, 1] + m[1, 0]) / s,
+                0.25 * s,
+                (m[1, 2] + m[2, 1]) / s,
+            )
         else:
             s = math.sqrt(1.0 + m[2, 2] - m[0, 0] - m[1, 1]) * 2
-            q = ((m[1, 0] - m[0, 1]) / s, (m[0, 2] + m[2, 0]) / s, (m[1, 2] + m[2, 1]) / s, 0.25 * s)
+            q = (
+                (m[1, 0] - m[0, 1]) / s,
+                (m[0, 2] + m[2, 0]) / s,
+                (m[1, 2] + m[2, 1]) / s,
+                0.25 * s,
+            )
         out[idx] = q
     return out / np.linalg.norm(out, axis=-1, keepdims=True)
 
@@ -144,9 +170,15 @@ def quat_to_mat(q: np.ndarray) -> np.ndarray:
     w, x, y, z = (q[..., i] for i in range(4))
     return np.stack(
         [
-            np.stack([1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)], -1),
-            np.stack([2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)], -1),
-            np.stack([2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)], -1),
+            np.stack(
+                [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)], -1
+            ),
+            np.stack(
+                [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)], -1
+            ),
+            np.stack(
+                [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)], -1
+            ),
         ],
         -2,
     )
@@ -196,14 +228,21 @@ def continuous(q: np.ndarray) -> np.ndarray:
 
 
 def scan_loop(
-    center, radius: float, z: float, n: int = 8, start_deg: float = 0.0, turns: float = 1.0
+    center,
+    radius: float,
+    z: float,
+    n: int = 8,
+    start_deg: float = 0.0,
+    turns: float = 1.0,
 ) -> list[tuple[float, float, float]]:
     """Waypoints of an overwatch circle (counter-clockwise), `turns` times round."""
     m = max(2, round(n * turns))
     out = []
     for k in range(m + 1):
         a = math.radians(start_deg) + 2 * math.pi * turns * k / m
-        out.append((center[0] + radius * math.cos(a), center[1] + radius * math.sin(a), z))
+        out.append(
+            (center[0] + radius * math.cos(a), center[1] + radius * math.sin(a), z)
+        )
     return out
 
 
@@ -225,15 +264,19 @@ def natural_spline(uk: np.ndarray, yk: np.ndarray, u: np.ndarray) -> np.ndarray:
     hh = (u1 - u0)[:, None]
     a = ((u1 - u)[:, None]) / hh
     b = ((u - u0)[:, None]) / hh
-    return a * yk[k] + b * yk[k + 1] + ((a**3 - a) * M[k] + (b**3 - b) * M[k + 1]) * hh * hh / 6.0
+    return (
+        a * yk[k]
+        + b * yk[k + 1]
+        + ((a**3 - a) * M[k] + (b**3 - b) * M[k + 1]) * hh * hh / 6.0
+    )
 
 
 def retime(
     pts: np.ndarray,
     times: np.ndarray,
     a_lat: float = 4.5,
-    a_long: float = 3.5,
-    smooth_s: float = 0.25,
+    a_long: float = 4.0,
+    smooth_s: float = 0.2,
     n: int = 6000,
 ) -> np.ndarray:
     """Positions at `times` (from 0) along a smooth curve through `pts`, at rest at both ends.
@@ -266,7 +309,9 @@ def retime(
     pad = 3 * smooth_s
     inner = T - 2 * pad
     if tt[-1] > inner * 1.001:
-        print(f"[drone] path needs {tt[-1]:.1f} s at the limits, has {inner:.1f} s: flying it faster")
+        print(
+            f"[drone] path needs {tt[-1]:.1f} s at the limits, has {inner:.1f} s: flying it faster"
+        )
     tt *= inner / tt[-1]
     m = 4000
     tg = np.linspace(0.0, T, m)
@@ -306,6 +351,28 @@ def teardrop(
     return [tuple(float(v) for v in p) for p in pts]
 
 
+def overwatch(dock_a, dock_b, height: float = 10.0, weave: float = 3.0, n: int = 4):
+    """Waypoints from over the launch dock to over the landing dock: a scanning weave
+    (alternating `weave` metres either side of the line) `height` above the line between
+    them. Where the two docks are close, an out-and-back teardrop instead."""
+    a = np.asarray(dock_a, dtype=float)
+    b = np.asarray(dock_b, dtype=float)
+    d = b - a
+    dist = float(np.hypot(d[0], d[1]))
+    if dist < 12.0:
+        return teardrop(
+            a, math.atan2(d[1], d[0]) if dist > 1 else 0.7, height=height * 0.9
+        )
+    side = np.array([-d[1], d[0], 0.0]) / dist
+    out = []
+    for k in range(n):
+        u = (k + 1) / (n + 1)
+        p = a + d * u + side * weave * (1 if k % 2 == 0 else -1)
+        p[2] = a[2] + (b[2] - a[2]) * u + height
+        out.append(tuple(float(v) for v in p))
+    return out
+
+
 # ---------------------------------------------------------------------------------------------
 # The plan
 
@@ -313,12 +380,16 @@ def teardrop(
 @dataclass
 class Flight:
     frames: np.ndarray  # (N,) global frames
-    pos: np.ndarray  # (N, 3) world position of the drone origin (between the skid soles)
+    pos: (
+        np.ndarray
+    )  # (N, 3) world position of the drone origin (between the skid soles)
     quat: np.ndarray  # (N, 4) world rotation (w, x, y, z), sign-continuous
     rpm: np.ndarray  # (N,) prop speed
-    angle: np.ndarray  # (N,) accumulated prop angle (rad) at each frame, counter-clockwise
+    angle: (
+        np.ndarray
+    )  # (N,) accumulated prop angle (rad) at each frame, counter-clockwise
     thrust: np.ndarray  # (N,) total thrust over hover thrust (0 when stopped)
-    above_dock: np.ndarray  # (N,) height of the origin above the dock (m)
+    above_dock: np.ndarray  # (N,) height above the dock it left / is coming back to (m)
     marks: dict = field(default_factory=dict)
 
     def at(self, frame: int) -> int:
@@ -339,7 +410,9 @@ def _frame_from(thrust_dir: np.ndarray, yaw: np.ndarray) -> np.ndarray:
     return np.stack([x, y, z], -1)
 
 
-def wobble(frames: np.ndarray, seed: int = 3, lo: float = 0.6, hi: float = 3.2) -> np.ndarray:
+def wobble(
+    frames: np.ndarray, seed: int = 3, lo: float = 0.6, hi: float = 3.2
+) -> np.ndarray:
     """(N, 3) smooth noise in about [-1, 1]: four incommensurate sines per axis between `lo`
     and `hi` Hz (repeatable)."""
     rng = np.random.default_rng(seed)
@@ -348,7 +421,9 @@ def wobble(frames: np.ndarray, seed: int = 3, lo: float = 0.6, hi: float = 3.2) 
     for ax in range(3):
         for _ in range(4):
             f = rng.uniform(lo, hi)
-            out[:, ax] += np.sin(2 * math.pi * f * t + rng.uniform(0, 2 * math.pi)) / 2.5
+            out[:, ax] += (
+                np.sin(2 * math.pi * f * t + rng.uniform(0, 2 * math.pi)) / 2.5
+            )
     return out
 
 
@@ -381,15 +456,39 @@ def plan(
     if i_launch < 1 or i_land > N - 1:
         raise ValueError("launch and land must lie inside the frames")
     if (i_final - i_depart) * dt < 4.0:
-        raise ValueError("land too soon after launch: needs at least 4 s between hovers")
+        raise ValueError(
+            "land too soon after launch: needs at least 4 s between hovers"
+        )
     t = (frames - f0) * dt
 
     pos = P_dock.copy()  # on the dock wherever nothing else is said
+    # Where the drone heads for when it comes back: the dock, built backward from touchdown.
+    # It follows each step the dock makes at walking speed and ignores faster ones, so it is the
+    # dock exactly wherever the robot walks; in the overview's time-lapse (rows a second) it
+    # waits where the robot will stop instead of chasing it.
+    P_aim = P_dock.copy()
+    step = TRACK_SPEED * dt
+    R_aim = R_dock.copy()
+    for i in range(i_land - 1, -1, -1):
+        dd = P_dock[i] - P_dock[i + 1]
+        if float(np.linalg.norm(dd)) <= step:
+            P_aim[i] = P_aim[i + 1] + dd
+            R_aim[i] = R_aim[i + 1] @ (R_dock[i + 1].T @ R_dock[i])
+        else:
+            P_aim[i] = P_aim[i + 1]
+            R_aim[i] = R_aim[i + 1]
+    P_aim = gaussian(P_aim, 3.0)
+    pin = smoothstep(i_land - 0.5 * fps, i_land, np.arange(N))[:, None]
+    P_aim += (P_dock[i_land] - P_aim[i_land]) * pin
+    P_aim[i_land:] = P_dock[i_land:]
 
     # Lift: straight up from where the dock was, carrying the dock's velocity off and losing it.
     anchor = P_dock[i_lift].copy()
     v_dock = (P_dock[min(i_lift + 1, N - 1)] - P_dock[i_lift - 1]) / (2 * dt)
     v_dock[2] = 0.0
+    sp0 = float(np.linalg.norm(v_dock))
+    if sp0 > TRACK_SPEED:
+        v_dock *= TRACK_SPEED / sp0
     tau = 0.5
     T_lift = (i_hover - i_lift) * dt
     c_lift = quintic(0.0, 0.0, 0.0, spec.LIFT_HEIGHT, 0.0, 0.0, T_lift)
@@ -401,14 +500,14 @@ def plan(
 
     # Cruise: through the path to the approach point over the dock, timed like a drone flies.
     start = pos[i_depart].copy()
-    end = P_dock[i_final] + spec.APPROACH_HEIGHT * UP
+    end = P_aim[i_final] + spec.APPROACH_HEIGHT * UP
     pts = np.array([start, *[np.asarray(p, dtype=float) for p in path], end])
     seg = slice(i_depart, i_final + 1)
     pos[seg] = retime(pts, t[seg] - t[i_depart])
     # Follow the dock in: the offset it has walked since the plan's final hover fades in.
     k = np.arange(i_track, i_final + 1)
     wt = smoothstep(i_track, i_final, k)[:, None]
-    pos[k] += (P_dock[k] - P_dock[i_final]) * wt
+    pos[k] += (P_aim[k] - P_aim[i_final]) * wt
 
     # Final descent in the dock's frame: a quintic from the approach hover to the pad,
     # touching down at 0.25 m/s (a firm, deliberate landing, not a float).
@@ -417,9 +516,14 @@ def plan(
     k = np.arange(i_final, i_land + 1)
     h = poly(c_d, t[k] - t[i_final])
     h[-1] = 0.0
-    pos[k] = P_dock[k] + h[:, None] * UP
+    pos[k] = P_aim[k] + h[:, None] * UP
 
-    above = pos[:, 2] - P_dock[:, 2]
+    # Height above the dock it left, then above the dock it is coming back to.
+    to_aim = smoothstep(i_depart, i_final, np.arange(N))[:, None]
+    P_ref = P_dock * (1 - to_aim) + P_aim * to_aim
+    q_ref = slerp(mat_to_quat(R_dock), mat_to_quat(R_aim), to_aim[:, 0])
+    R_ref = quat_to_mat(q_ref)
+    above = pos[:, 2] - P_ref[:, 2]
     air = np.zeros(N)
     flying = np.zeros(N, dtype=bool)
     flying[i_lift + 1 : i_land] = True
@@ -436,19 +540,26 @@ def plan(
     vel = np.gradient(pos, dt, axis=0)
     acc = gaussian(np.gradient(vel, dt, axis=0), 1.5)
     thrust_vec = acc + spec.G * UP
-    tilt = np.arccos(np.clip(thrust_vec[:, 2] / np.linalg.norm(thrust_vec, axis=1), -1, 1))
+    tilt = np.arccos(
+        np.clip(thrust_vec[:, 2] / np.linalg.norm(thrust_vec, axis=1), -1, 1)
+    )
     over = tilt > spec.MAX_TILT
     if np.any(over):
         horiz = thrust_vec[over, :2]
         scale = spec.G * math.tan(spec.MAX_TILT) / np.linalg.norm(horiz, axis=1)
         thrust_vec[over, :2] = horiz * scale[:, None]
         thrust_vec[over, 2] = spec.G
-    yaw_dock = _yaw_of(R_dock)
+    yaw_dock = _yaw_of(R_ref)
     sp = np.linalg.norm(vel[:, :2], axis=1)
     wv = smoothstep(1.0, 3.0, sp) * air
     dirx = (1 - wv) * np.cos(yaw_dock) + wv * np.cos(np.arctan2(vel[:, 1], vel[:, 0]))
     diry = (1 - wv) * np.sin(yaw_dock) + wv * np.sin(np.arctan2(vel[:, 1], vel[:, 0]))
-    yaw = gaussian(np.unwrap(np.arctan2(diry, dirx)), 10.0)
+    yaw = np.unwrap(np.arctan2(diry, dirx))
+    # A camera drone yaws at most ~90 degrees a second in normal flight.
+    lim = math.radians(YAW_RATE) * dt
+    for i in range(1, N):
+        yaw[i] = yaw[i - 1] + float(np.clip(yaw[i] - yaw[i - 1], -lim, lim))
+    yaw = gaussian(yaw, 6.0)
     R_fly = _frame_from(thrust_vec, yaw)
     q_fly = mat_to_quat(R_fly)
     # Attitude wobble: a degree or two about x and y in ground effect, less up high.
@@ -459,28 +570,34 @@ def plan(
         dq[:, 0] = np.cos(half)
         dq[:, 1 + ax] = np.sin(half)
         q_fly = quat_mul(q_fly, dq)
-    q_dock = mat_to_quat(R_dock)
-    quat = continuous(slerp(q_dock, q_fly, air))
+    quat = continuous(slerp(q_ref, q_fly, air))
+    quat[: i_lift + 1] = mat_to_quat(R_dock[: i_lift + 1])
+    quat[i_land:] = mat_to_quat(R_dock[i_land:])
+    quat = continuous(quat)
 
     # Props: spool up on the dock, hover rpm in the air scaled by thrust, spin down after.
     rpm = np.zeros(N)
     ts = (np.arange(N) - i_launch) * dt
-    spool = spec.RPM_IDLE * smoothstep(0.0, 0.2, ts) + (spec.RPM_HOVER * 1.04 - spec.RPM_IDLE) * smoothstep(
-        0.25, spec.SPOOL_S, ts
-    )
+    spool = spec.RPM_IDLE * smoothstep(0.0, 0.2, ts) + (
+        spec.RPM_HOVER * 1.04 - spec.RPM_IDLE
+    ) * smoothstep(0.25, spec.SPOOL_S, ts)
     rpm[i_launch : i_lift + 1] = spool[i_launch : i_lift + 1]
     tn = np.linalg.norm(thrust_vec, axis=1) / spec.G
     rpm[i_lift + 1 : i_land] = spec.RPM_HOVER * np.sqrt(tn[i_lift + 1 : i_land])
     # Lift-off itself takes a little more than hover.
-    rpm[i_lift + 1 : i_land] *= 1.0 + 0.04 * (1 - smoothstep(0.0, 0.6, above[i_lift + 1 : i_land]))
+    rpm[i_lift + 1 : i_land] *= 1.0 + 0.04 * (
+        1 - smoothstep(0.0, 0.6, above[i_lift + 1 : i_land])
+    )
     td = (np.arange(N) - i_land) * dt
     after = np.arange(N) >= i_land
-    down = spec.RPM_HOVER * (1 - smoothstep(0.0, 0.25, td)) + spec.RPM_IDLE * smoothstep(0.0, 0.25, td) * (
+    down = spec.RPM_HOVER * (
+        1 - smoothstep(0.0, 0.25, td)
+    ) + spec.RPM_IDLE * smoothstep(0.0, 0.25, td) * (
         1 - smoothstep(0.35, spec.SPIN_DOWN_S, td)
     )
     rpm[after] = down[after]
     rpm = gaussian(rpm, 1.0)
-    rpm[: i_launch] = 0.0
+    rpm[:i_launch] = 0.0
     rpm[rpm < 1.0] = 0.0
     angle = np.concatenate([[0.0], np.cumsum(rpm[:-1] / 60.0 * 2 * math.pi * dt)])
     thrust = (rpm / spec.RPM_HOVER) ** 2
@@ -494,4 +611,4 @@ def plan(
         "final": f0 + i_final,
         "land": land,
     }
-    return Flight(frames, pos, quat, rpm, angle, thrust, pos[:, 2] - P_dock[:, 2], marks)
+    return Flight(frames, pos, quat, rpm, angle, thrust, pos[:, 2] - P_ref[:, 2], marks)
