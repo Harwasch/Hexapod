@@ -18,17 +18,30 @@ from .nodes import Tree
 # Aerial perspective, as a camera-ray mix in every surface material (see aerial_group). A real
 # volume could not work here: the camera is inside it, so either the low sun's 2 km slant path
 # through it darkened the hill, or (visible to camera rays only) shadow rays never left it and the
-# scene went black. Haze light per unit path, fitted to this sky's own horizon radiance measured
-# at 2 degrees up (Blender 4.2): 0.22 at 90 degrees from the sun, 0.34 opposite it, 1.48 at 30
-# and 5.7 at 8 degrees, so far ridges fade into the horizon sky exactly.
-HAZE_DISTANCE = 3500.0  # 1/e distance: 3 % at 100 m, 25 % at 1 km, 82 % at 6 km
-HAZE_BASE = (0.22, 0.21, 0.15)
-HAZE_BACK = (0.12, 0.14, 0.11)
+# scene went black. The haze colour converges, far away, to this sky's own radiance just above the
+# far ridges (about 5 degrees up, measured in Blender 4.2 at dust 2.6): (0.27, 0.33, 0.31) at 90
+# degrees from the sun, (0.44, 0.57, 0.55) opposite it, (1.43, 1.25, 0.90) at 30 degrees. So a far
+# ridge melts into the sky behind it, while nearer ranges, where blue has scattered in first, read
+# blue-grey (R3, R4 in the aerial reference set) and the side toward the sun reads warm.
+# Green 1/e distance at the valley floor: 3 % at 100 m, 25 % at 1 km.
+HAZE_DISTANCE = 3500.0
+# Extinction per channel relative to green (Rayleigh-leaning): blue goes first, red last.
+HAZE_SPECTRAL = (0.78, 1.0, 1.35)
+# The haze thins with height above the valley floor (scale height, metres).
+HAZE_FLOOR = 0.0
+HAZE_SCALE_HEIGHT = 4000.0
+HAZE_BASE = (0.14, 0.21, 0.22)
+HAZE_BACK = (0.10, 0.12, 0.12)
 HAZE_FORWARD = (4.5, 3.0, 1.33)
 HAZE_G = 0.7
 SUN_STRENGTH = 7.0
 SUN_COLOR = (1.0, 0.72, 0.47)
 SKY_STRENGTH = 0.11
+# The sky as the camera sees it, over the sky that lights the scene. At 0.11 the horizon band came
+# out darker than the sunlit grass; in every reference (R3, R5) it is brighter. Raising the light
+# would change the close-ups, so only camera rays (and the haze, which must match them) get it,
+# and only on the drone shots (key_camera_gain): the chase keeps the sky it was graded with.
+SKY_CAMERA_GAIN = 1.3
 
 
 def world_shader(tl: Timeline) -> bpy.types.World:
@@ -65,8 +78,10 @@ def world_shader(tl: Timeline) -> bpy.types.World:
         "ShaderNodeBackground", {"Color": sky.outputs[0], "Strength": SKY_STRENGTH}
     )
     bg_cam = t.n(
-        "ShaderNodeBackground", {"Color": sky_disc.outputs[0], "Strength": SKY_STRENGTH}
+        "ShaderNodeBackground",
+        {"Color": sky_disc.outputs[0], "Strength": SKY_STRENGTH},
     )
+    bg_cam.name = "sky_camera"
     mix = t.n("ShaderNodeMixShader", {"Fac": path.outputs["Is Camera Ray"]})
     t.link(bg.outputs[0], mix.inputs[1])
     t.link(bg_cam.outputs[0], mix.inputs[2])
@@ -104,12 +119,38 @@ def aerial_group(tl: Timeline) -> bpy.types.NodeTree:
     cam = t.n("ShaderNodeCameraData")
     geo = t.n("ShaderNodeNewGeometry")
     path = t.n("ShaderNodeLightPath")
-    trans = t.math(
-        "EXPONENT", t.math("DIVIDE", cam.outputs["View Distance"], -HAZE_DISTANCE)
+    gain = t.n("ShaderNodeValue")
+    gain.name = "camera_gain"
+    gain.outputs[0].default_value = 1.0  # key_camera_gain raises it on the drone shots
+    # Optical depth along the camera ray: thinner with height (the aerosol is a valley-bottom layer,
+    # so a far ridge top is clearer than the valley floor at the same range), and per channel:
+    # blue is scattered most, so near and mid ranges go blue-grey first and far ones grey out.
+    inc = t.n("ShaderNodeSeparateXYZ", {"Vector": geo.outputs["Incoming"]}).outputs[2]
+    pz = t.n("ShaderNodeSeparateXYZ", {"Vector": geo.outputs["Position"]}).outputs[2]
+    dist = cam.outputs["View Distance"]
+    z_mean = t.math("ADD", pz, t.math("MULTIPLY", t.math("MULTIPLY", inc, dist), 0.5))
+    thin = t.math(
+        "EXPONENT",
+        t.math(
+            "DIVIDE",
+            t.math("MAXIMUM", t.math("SUBTRACT", z_mean, HAZE_FLOOR), 0.0),
+            -HAZE_SCALE_HEIGHT,
+        ),
     )
+    tau = t.math("MULTIPLY", t.math("DIVIDE", dist, HAZE_DISTANCE), thin)
+    trans = [t.math("EXPONENT", t.math("MULTIPLY", tau, -k)) for k in HAZE_SPECTRAL]
     fac = t.math(
-        "MULTIPLY", t.math("SUBTRACT", 1.0, trans), path.outputs["Is Camera Ray"]
+        "MULTIPLY", t.math("SUBTRACT", 1.0, trans[1]), path.outputs["Is Camera Ray"]
     )
+    # Per-channel in-scatter relative to the green one the shader mix carries.
+    rel = [
+        t.math(
+            "DIVIDE",
+            t.math("SUBTRACT", 1.0, tr),
+            t.math("MAXIMUM", t.math("SUBTRACT", 1.0, trans[1]), 1e-5),
+        )
+        for tr in trans
+    ]
     # cos of the angle between the view ray (camera -> surface) and the sun.
     view = t.vmath("SCALE", geo.outputs["Incoming"], None)
     view.node.inputs["Scale"].default_value = -1.0
@@ -123,9 +164,13 @@ def aerial_group(tl: Timeline) -> bpy.types.NodeTree:
 
     def channel(i):
         return t.math(
-            "ADD",
-            t.math("ADD", HAZE_BASE[i], t.math("MULTIPLY", back, HAZE_BACK[i])),
-            t.math("MULTIPLY", hg, HAZE_FORWARD[i]),
+            "MULTIPLY",
+            t.math(
+                "ADD",
+                t.math("ADD", HAZE_BASE[i], t.math("MULTIPLY", back, HAZE_BACK[i])),
+                t.math("MULTIPLY", hg, HAZE_FORWARD[i]),
+            ),
+            t.math("MULTIPLY", rel[i], gain.outputs[0]),
         )
 
     col = t.n(
@@ -138,6 +183,31 @@ def aerial_group(tl: Timeline) -> bpy.types.NodeTree:
     t.link(em.outputs[0], mix.inputs[2])
     t.link(mix.outputs[0], go.inputs[0])
     return ng
+
+
+def key_camera_gain(frames: list[int], weights: list[float]) -> None:
+    """Fade SKY_CAMERA_GAIN in by a per-frame weight (1 on the drone shots, 0 on the chase), on the
+    visible sky and on the haze together, so the chase keeps the sky it was graded with."""
+    w = bpy.context.scene.world
+    bg = w.node_tree.nodes["sky_camera"].inputs["Strength"]
+    ng = bpy.data.node_groups.get("aerial_perspective")  # absent with --no-haze
+    val = ng.nodes["camera_gain"].outputs[0] if ng else None
+    prev = None
+    for f, k in zip(frames, weights, strict=True):
+        if prev is not None and abs(k - prev) < 1e-4:
+            continue
+        g = 1.0 + (SKY_CAMERA_GAIN - 1.0) * k
+        bg.default_value = SKY_STRENGTH * g
+        bg.keyframe_insert("default_value", frame=f)
+        if val is not None:
+            val.default_value = g
+            val.keyframe_insert("default_value", frame=f)
+        prev = k
+    for tree in (w.node_tree, ng):
+        if tree is not None and tree.animation_data and tree.animation_data.action:
+            for fc in tree.animation_data.action.fcurves:
+                for kp in fc.keyframe_points:
+                    kp.interpolation = "LINEAR"
 
 
 def apply_aerial(tl: Timeline, materials) -> int:
