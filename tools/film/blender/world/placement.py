@@ -12,7 +12,11 @@ import numpy as np
 from . import infestation, proplayout
 from .data import Timeline, World
 
-LOW_AGL = 6.0  # cameras below this (m above ground) get a clear sight line to the robot
+LOW_AGL = 6.0
+ROBOT_CHAPTERS = (
+    "descent",
+    "chase",
+)  # cameras below this (m above ground) get a clear sight line to the robot
 
 
 def low_cameras(world: World, tl: Timeline, step: int = 2) -> list:
@@ -26,7 +30,12 @@ def low_cameras(world: World, tl: Timeline, step: int = 2) -> list:
                 continue
             vfov = math.radians(c.get("fov", 40.0))
             half = math.atan(math.tan(vfov / 2) * aspect)
-            out.append((pos, np.asarray(c["look"], dtype=np.float64), half))
+            look = np.asarray(c["look"], dtype=np.float64)
+            if f.get("chapter") not in ROBOT_CHAPTERS:
+                # The low start of the overview looks across the hillside, not at the robot:
+                # keep its lens clear, but let the stand it looks over stand.
+                look = pos + 4.0 * (look - pos) / max(np.linalg.norm(look - pos), 1e-6)
+            out.append((pos, look, half))
     return out
 
 

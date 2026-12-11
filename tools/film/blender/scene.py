@@ -397,7 +397,10 @@ def main() -> None:
     scene.render.fps = tl.fps
     parts = build_world(world, tl, a.assets, haze=not a.no_haze, step=a.lod_step)
     ranch = props.build(
-        world, parts["terrain"], collection("props", bpy.data.collections["world"])
+        world,
+        parts["terrain"],
+        collection("props", bpy.data.collections["world"]),
+        parts.get("layout"),
     )
     if not a.no_haze:
         sky.apply_aerial(tl, ranch["materials"])

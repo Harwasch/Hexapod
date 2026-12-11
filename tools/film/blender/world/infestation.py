@@ -166,7 +166,7 @@ def thomas(
     ctx: Context,
     rng: np.random.Generator,
     stands_per_ha: float = 7.0,
-    offspring: float = 24.0,
+    offspring: float = 30.0,
 ) -> Plants:
     """The raw process, two levels deep: stands (old infestations, by thinning against
     `disturbance`), mature parents round each stand (kept where the ground suits them, so a
@@ -183,10 +183,13 @@ def thomas(
         sx = np.concatenate([ctx.anchors[:, 0], sx])
         sy = np.concatenate([ctx.anchors[:, 1], sy])
         ws = np.concatenate([np.ones(len(ctx.anchors)), ws])
-    k = rng.poisson(4.0, len(sx)) + 1
+    # Anchors are old, dense thickets: more parents, packed closer.
+    anchor = np.arange(len(sx)) < len(ctx.anchors)
+    k = rng.poisson(4.0, len(sx)) + 1 + 9 * anchor
     src = np.repeat(np.arange(len(sx)), k)
-    px = sx[src] + rng.normal(0, 11.0, len(src))
-    py = sy[src] + rng.normal(0, 11.0, len(src))
+    spread = np.where(anchor, 4.5, 11.0)[src]
+    px = sx[src] + rng.normal(0, 1.0, len(src)) * spread
+    py = sy[src] + rng.normal(0, 1.0, len(src)) * spread
     wp = disturbance(ctx, px, py)
     keep = (rng.random(len(src)) < wp / ws[src]) | (rng.random(len(src)) < 0.25)
     keep[np.unique(src, return_index=True)[1]] = True  # every stand has its founder
@@ -237,7 +240,7 @@ def thomas(
 def _age(rng: np.random.Generator, r: np.ndarray) -> np.ndarray:
     """Older near the parent (they germinated first), young on the fringe; skewed young."""
     core = np.exp(-0.5 * r * r)
-    return rng.exponential(0.5, len(r)) * (0.55 + 1.6 * core)
+    return rng.exponential(0.5, len(r)) * (0.5 + 2.3 * core)
 
 
 # ------------------------------------------------------------------ filters
@@ -362,7 +365,7 @@ def thin(p: Plants) -> Plants:
                 for j in grid.get((a, b), ()):
                     d = math.hypot(x - p.xy[j, 0], y - p.xy[j, 1])
                     # Thickets interlock: crowns may overlap, cores may not.
-                    need = 0.55 * (cr[i] + cr[j]) if p.cls[i] else 0.6 * cr[j] + 0.08
+                    need = 0.4 * (cr[i] + cr[j]) if p.cls[i] else 0.6 * cr[j] + 0.08
                     if d < need:
                         ok = False
                         break

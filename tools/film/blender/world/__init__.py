@@ -45,8 +45,12 @@ def build_world(
     parts["scatter"] = scatter.build(
         world, world.terrain.sample, collection("scatter", root), src
     )
-    parts["broom"] = broom.build(world, collection("broom", root))
+    parts["broom"] = broom.build(world, tl, collection("broom", root), src)
     grass.set_input(parts["grass"], "Clearings", parts["broom"].pop("_clearings"))
+    # The ranch layout the infestation followed; props.build places the road and fence from it.
+    parts["layout"] = parts["broom"].pop("_layout")
+    parts["broom_infestation"] = parts["broom"].pop("_infestation")
+    parts["forbs"] = parts["broom"].pop("_forbs")
     for p in tl.pulls:
         plant = parts["broom"].get(p["plant"])
         if plant is not None and p["lift"] > 0:
