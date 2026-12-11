@@ -48,8 +48,8 @@ MAX_TILT = math.radians(30)
 MAX_ACCEL = 6.0  # m/s^2: what the tests hold the planned flight to
 
 # --- Downwash ---------------------------------------------------------------------------------
-WASH_FULL = 0.8  # local height above the grass base under which the wash is full (m)
-WASH_NONE = 2.4  # and over which there is none
+WASH_FULL = 1.0  # local height above the grass base under which the wash is full (m)
+WASH_NONE = 2.8  # and over which there is none
 WASH_RADIUS = 0.5  # footprint radius on the ground at zero height; grows with height
 WASH_SPREAD = 0.7  # footprint radius growth per metre of height
 
