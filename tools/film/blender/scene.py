@@ -25,6 +25,7 @@ sys.path.insert(0, str(HERE.parent / "render"))
 
 import settings as render_settings
 import shutter
+from drone import build_drone
 from world import (
     build_world,
     fetch_assets,
@@ -354,8 +355,8 @@ def shutter_table(scene: bpy.types.Scene, world, tl) -> None:
     """
     chapters = [f["chapter"] for f in tl.frames]
     table: dict = {"start": min(f["frame"] for f in tl.frames)}
-    for crop, spec in render_settings.CROPS.items():
-        w, h = spec["resolution"]
+    for crop in render_settings.FILM_CROPS:
+        w, h = render_settings.CROPS[crop]["resolution"]
         cams = [f[crop] for f in tl.frames]
         motion = shutter.image_motion(cams, w / h, world.terrain.sample)
         table[crop] = shutter.shutters(
@@ -431,6 +432,8 @@ def main() -> None:
     grass.set_input(parts["grass"], "Robot", root)
     grass.set_input(parts["grass"], "Robot Radius", 0.75)
     grass_lod_keys(parts["grass"], tl)
+    # The overwatch drone on the hero robot's dock, with its downwash in the grass.
+    build_drone(scene, ground=world.terrain.sample, grass=parts["grass"])
     look(scene)
     drone_grade(scene, tl, weights)
     sky.key_camera_gain([f["frame"] for f in tl.frames], [w["grade"] for w in weights])
