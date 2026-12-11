@@ -231,8 +231,8 @@ def leaf_mesh(name: str, seed: int) -> bpy.types.Mesh:
         lobes = 0.62 + 0.38 * abs(math.cos(2.5 * a)) ** 0.6
         r = 0.075 * lobes * (0.55 if math.sin(a) < -0.6 else 1.0)
         ring.append((r * math.cos(a), r * math.sin(a)))
-    curl = rng.uniform(1.5, 3.5)
-    cup = rng.uniform(1.0, 2.5)
+    curl = rng.uniform(3.0, 6.0)
+    cup = rng.uniform(1.5, 3.5)
     verts = [(0.0, 0.0, 0.0)]
     for x, y in ring:
         z = cup * (x * x + y * y) + curl * max(0.0, y) ** 2
@@ -266,7 +266,7 @@ def fallen_leaves(col, src_parent, feet) -> bpy.types.Object:
             rng.uniform(L.SIDEWALK[0], L.VERGE[1], 160),
         ),
         (rng.uniform(-14, 14, 420), L.GUTTER[0] + np.abs(rng.normal(0, 0.12, 420))),
-        (rng.uniform(-8, 8, 50), rng.uniform(*L.SIDEWALK, 50)),
+        (rng.uniform(-8, 8, 30), rng.uniform(*L.SIDEWALK, 30)),
     ]
     x = np.concatenate([g[0] for g in groups])
     y = np.concatenate([g[1] for g in groups])
@@ -287,7 +287,7 @@ def fallen_leaves(col, src_parent, feet) -> bpy.types.Object:
         -1,
     )
     z = z + np.where(flip, 0.02, 0.0)
-    s = rng.uniform(0.5, 0.95, m)
+    s = rng.uniform(0.45, 0.8, m)
     print(f"[urban] fallen leaves: {m}")
     return scatter(
         "fallen_leaves",

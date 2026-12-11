@@ -259,13 +259,13 @@ def chain_link(name: str = "urban_chain_link"):
     pitch = 0.05
     a = t.math("FRACT", t.math("DIVIDE", t.math("ADD", u, v), pitch))
     b = t.math("FRACT", t.math("DIVIDE", t.math("SUBTRACT", u, v), pitch))
-    wire_a = t.math("LESS_THAN", t.math("ABSOLUTE", t.math("SUBTRACT", a, 0.5)), 0.07)
-    wire_b = t.math("LESS_THAN", t.math("ABSOLUTE", t.math("SUBTRACT", b, 0.5)), 0.07)
+    wire_a = t.math("LESS_THAN", t.math("ABSOLUTE", t.math("SUBTRACT", a, 0.5)), 0.045)
+    wire_b = t.math("LESS_THAN", t.math("ABSOLUTE", t.math("SUBTRACT", b, 0.5)), 0.045)
     alpha = t.math("MAXIMUM", wire_a, wire_b)
     bsdf = t.n(
         "ShaderNodeBsdfPrincipled",
         {
-            "Base Color": srgb("#9a9c98"),
+            "Base Color": srgb("#7d807c"),
             "Metallic": 0.8,
             "Roughness": 0.45,
             "Alpha": alpha,
@@ -283,12 +283,12 @@ def leaf_litter(name: str = "urban_leaf_dry"):
     rnd = t.n("ShaderNodeObjectInfo").outputs["Random"]
     ramp = t.n("ShaderNodeValToRGB", {"Fac": rnd})
     cr = ramp.color_ramp
-    cr.elements[0].color = srgb("#8a6a3c")
-    cr.elements[1].color = srgb("#b89a62")
+    cr.elements[0].color = srgb("#6f5232")
+    cr.elements[1].color = srgb("#9a7d4e")
     e = cr.elements.new(0.45)
-    e.color = srgb("#6e4a2a")
+    e.color = srgb("#573a22")
     e = cr.elements.new(0.75)
-    e.color = srgb("#a37f45")
+    e.color = srgb("#86663c")
     bsdf = t.n(
         "ShaderNodeBsdfPrincipled",
         {"Base Color": ramp.outputs[0], "Roughness": 0.7, "Specular IOR Level": 0.3},

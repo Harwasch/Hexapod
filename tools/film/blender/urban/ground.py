@@ -122,7 +122,7 @@ def wear(col):
                 )
         pts.append(line[-1])
         for i, (x, y) in enumerate(pts):
-            w = 0.0022 + 0.0015 * rng.random()
+            w = 0.003 + 0.002 * rng.random()
             nx, ny = (
                 pts[min(i + 1, len(pts) - 1)][1] - pts[max(i - 1, 0)][1],
                 -(pts[min(i + 1, len(pts) - 1)][0] - pts[max(i - 1, 0)][0]),

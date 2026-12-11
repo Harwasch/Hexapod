@@ -31,7 +31,9 @@ from urban import layout as L
 from urban import materials as M
 
 FRAME = 1
-EXPOSURE = 0.0  # the HDRI is captured at its true sky level; AgX takes it as is
+# render/settings.py resets the view exposure to 0 on every render, so brightness lives in the
+# light: the HDRI a third of a stop up reads as the clear, dry light of a California late morning.
+HDRI_GAIN = 1.25
 
 
 def args() -> argparse.Namespace:
@@ -76,7 +78,7 @@ def sky(scene, assets: Path) -> None:
         {"Vector": m.outputs[0]},
         image=image(assets / "hdri/park_parking_8k.hdr"),
     )
-    bg = t.n("ShaderNodeBackground", {"Color": env.outputs[0], "Strength": 1.0})
+    bg = t.n("ShaderNodeBackground", {"Color": env.outputs[0], "Strength": HDRI_GAIN})
     t.link(bg.outputs[0], out.inputs["Surface"])
     w.cycles.sampling_method = "MANUAL"
     w.cycles.sample_map_resolution = 4096
@@ -113,7 +115,6 @@ def look(scene) -> None:
     """The film's look stored in the .blend; render/settings.py applies the final settings."""
     render_settings.apply(scene, "urban_wide")
     scene.cycles.device = "CPU"
-    scene.view_settings.exposure = EXPOSURE
     scene.render.use_motion_blur = False  # a still: nothing moves
 
 
