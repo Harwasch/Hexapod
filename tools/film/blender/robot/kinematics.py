@@ -79,12 +79,14 @@ class ArmPose:
 
 
 def arm_ik(p: tuple[float, float, float], down: tuple[float, float, float],
-           yaw: float | None = None) -> ArmPose:
+           yaw: float | None = None, off: float = spec.ARM_Y) -> ArmPose:
     """Joint angles that put the grasp point at p with the tool along `down`.
 
-    p and down are in the yaw pivot's parent frame, relative to the pivot (body axes).
+    p and down are in the yaw pivot's parent frame, relative to the pivot (body axes);
+    `off` is the arm's forearm offset (spec.arm_off(k)). Only the part of `down` in the arm's
+    plane counts.
     """
-    y = plane_yaw(p[0], p[1]) if yaw is None else yaw
+    y = plane_yaw(p[0], p[1], off) if yaw is None else yaw
     c, s = math.cos(y), math.sin(y)
     radial = p[0] * c + p[1] * s
     dr = down[0] * c + down[1] * s
@@ -99,18 +101,36 @@ def arm_ik(p: tuple[float, float, float], down: tuple[float, float, float],
     return ArmPose(y, elev, bend, pitch)
 
 
-def plane_yaw(x: float, y: float) -> float:
-    """Turret yaw whose arm plane (offset ARM_Y from the axis) passes through (x, y)."""
+def plane_yaw(x: float, y: float, off: float = spec.ARM_Y) -> float:
+    """Turret yaw whose arm plane (offset `off` from the axis) passes through (x, y)."""
     rho = math.hypot(x, y)
-    radial = math.sqrt(max(rho * rho - spec.ARM_Y**2, 1e-12))
-    return math.atan2(y, x) - math.atan2(spec.ARM_Y, radial)
+    radial = math.sqrt(max(rho * rho - off**2, 1e-12))
+    return math.atan2(y, x) - math.atan2(off, radial)
 
 
-def plane_radial(x: float, y: float) -> float:
-    return math.sqrt(max(x * x + y * y - spec.ARM_Y**2, 0.0))
+def plane_radial(x: float, y: float, off: float = spec.ARM_Y) -> float:
+    return math.sqrt(max(x * x + y * y - off**2, 0.0))
 
 
-def arm_fk(a: ArmPose) -> tuple[float, float, float]:
+def arm_points(a: ArmPose, off: float = spec.ARM_Y) -> list[tuple[float, float, float]]:
+    """Shoulder, elbow, wrist and grasp points (relative to the yaw pivot, body axes): the
+    arm's centre line, for clearance checks."""
+    fore = a.elevation - a.bend
+    tool = fore + a.pitch
+    c, s = math.cos(a.yaw), math.sin(a.yaw)
+    pts = []
+    r = z = 0.0
+    lat = 0.0
+    for dr, dz, dl in ((0.0, spec.SHOULDER_UP, 0.0),
+                       (spec.L1 * math.cos(a.elevation), spec.L1 * math.sin(a.elevation), off),
+                       (spec.L2 * math.cos(fore), spec.L2 * math.sin(fore), 0.0),
+                       (spec.GRASP * math.cos(tool), spec.GRASP * math.sin(tool), 0.0)):
+        r, z, lat = r + dr, z + dz, lat + dl
+        pts.append((r * c - lat * s, r * s + lat * c, z))
+    return pts
+
+
+def arm_fk(a: ArmPose, off: float = spec.ARM_Y) -> tuple[float, float, float]:
     """Grasp point (yaw pivot's parent frame, relative to the pivot) for a pose."""
     fore = a.elevation - a.bend
     tool = fore + a.pitch
@@ -118,7 +138,40 @@ def arm_fk(a: ArmPose) -> tuple[float, float, float]:
     z = (spec.SHOULDER_UP + spec.L1 * math.sin(a.elevation) + spec.L2 * math.sin(fore)
          + spec.GRASP * math.sin(tool))
     c, s = math.cos(a.yaw), math.sin(a.yaw)
-    return r * c - spec.ARM_Y * s, r * s + spec.ARM_Y * c, z
+    return r * c - off * s, r * s + off * c, z
+
+
+def seg_dist(p1, q1, p2, q2) -> float:
+    """Closest distance between segments p1-q1 and p2-q2 (3-vectors as tuples)."""
+
+    def sub(a, b):
+        return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+    def dot(a, b):
+        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+    d1, d2, r = sub(q1, p1), sub(q2, p2), sub(p1, p2)
+    a, e, f = dot(d1, d1), dot(d2, d2), dot(d2, r)
+    if a < 1e-12 and e < 1e-12:
+        return math.sqrt(dot(r, r))
+    if a < 1e-12:
+        s, t = 0.0, clamp(f / e)
+    else:
+        c = dot(d1, r)
+        if e < 1e-12:
+            s, t = clamp(-c / a), 0.0
+        else:
+            b = dot(d1, d2)
+            den = a * e - b * b
+            s = clamp((b * f - c * e) / den) if den > 1e-12 else 0.0
+            t = (b * s + f) / e
+            if t < 0:
+                s, t = clamp(-c / a), 0.0
+            elif t > 1:
+                s, t = clamp((b - c) / a), 1.0
+    c1 = (p1[0] + d1[0] * s, p1[1] + d1[1] * s, p1[2] + d1[2] * s)
+    c2 = (p2[0] + d2[0] * t, p2[1] + d2[1] * t, p2[2] + d2[2] * t)
+    return math.sqrt(dot(sub(c1, c2), sub(c1, c2)))
 
 
 class Spring:
