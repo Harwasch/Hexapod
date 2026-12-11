@@ -140,9 +140,9 @@ def _bvh(objs, dg) -> BVHTree:
     return BVHTree.FromPolygons(verts, polys)
 
 
-def clearance(scene, frames, step: int = 2) -> dict:
+def clearance(scene, frames, step: int = 1) -> dict:
     """Frames where an arm's meshes touch the other arm, a leg or the body shell/hopper
-    (evaluated geometry; the turret's own pedestal is part of the body, so it is skipped)."""
+    (evaluated geometry, every frame; the turret's own pedestal is part of the body, so it is skipped)."""
     o = bpy.data.objects
     arms = {"arm_l": _meshes_under(o["RH_arm_l_yaw"]), "arm_r": _meshes_under(o["RH_arm_r_yaw"])}
     legs = [m for i in range(6) for m in _meshes_under(o[f"RH_leg{i}_coxa"])]
@@ -158,6 +158,22 @@ def clearance(scene, frames, step: int = 2) -> dict:
             if t[a].overlap(t[b]):
                 hits.setdefault(f"{a}-{b}", []).append(f)
     return {"checked_frames": len(list(frames)[::step]), "contacts": hits}
+
+
+def pose_arms_check(scene, root, frames) -> dict:
+    """build.pose_arms puts each grasp point on its world target (mid-run, fully blended):
+    the left gripper on a point ahead and left of the body, the right one on its mirror."""
+    body = bpy.data.objects[root["rangehand_body"]]
+    f_mid = frames[len(frames) // 2]
+    scene.frame_set(f_mid)
+    mw = body.matrix_world.copy()
+    targets = [mw @ Vector((0.62, s * 0.1, -0.12)) for s in (1, -1)]
+    build.pose_arms(root, frames, left=lambda f: {"pos": targets[0], "grip": 1.0},
+                    right=lambda f: tuple(targets[1]))
+    scene.frame_set(f_mid)
+    grasps = [bpy.data.objects[n] for n in json.loads(root["rangehand_grasps"])]
+    err = [(g.matrix_world.translation - t).length for g, t in zip(grasps, targets, strict=True)]
+    return {"frame": f_mid, "grasp_error_mm": [round(e * 1000, 3) for e in err]}
 
 
 def swing_apex(poses: list[motion.Pose], terrain: motion.Terrain) -> dict:
@@ -295,6 +311,8 @@ def run_synthetic(out: str, samples: int, render: bool, step: int) -> dict:
     res["swing"] = swing_apex(poses, terrain)
     res["reach_misses"] = reach_misses(poses)
     res["clearance"] = clearance(scene, frames)
+    if not render:
+        res["pose_arms"] = pose_arms_check(scene, root, frames[20:44])
     if render:
         stage.sky(scene, 24, 140, strength=0.6, sun_strength=4.5, warm=0.3)
         stage.ground(scene, size=8, height=hill, res=160, center=(0.6, 0.0))
@@ -380,7 +398,7 @@ def main() -> None:
     for render in (False, True):
         if render and "--no-render" in flags:
             break
-        results["synthetic"] = run_synthetic(out, samples, render, step * 4)
+        results.setdefault("synthetic", {}).update(run_synthetic(out, samples, render, step * 4))
         if os.path.exists(TIMELINE) and os.path.exists(WORLD):
             results["timeline"] = run_timeline(out, samples, render, step * 2)
         else:
@@ -400,6 +418,10 @@ def main() -> None:
                 if isinstance(r, dict) and r["clearance"]["contacts"]}
     if touching:
         print(f"RH-TEST FAIL: arm contact {touching}")
+        sys.exit(1)
+    api = results["synthetic"]["pose_arms"]["grasp_error_mm"]
+    if max(api) > 1.0:
+        print(f"RH-TEST FAIL: pose_arms misses its targets by {api} mm")
         sys.exit(1)
     print("RH-TEST PASS")
 

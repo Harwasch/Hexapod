@@ -75,11 +75,13 @@ ARM_Y = 0.05  # left arm's forearm offset beside its upper arm (outboard); the r
 L2 = 0.37
 GRASP = 0.125  # wrist pitch axis to the point between the finger pads
 GRASP_HEIGHT = 0.06  # the pulling gripper closes on the stem this far above the root
-STEADY_HEIGHT = 0.46  # the steadying gripper clamps the stem this far above the root, low
-# under the crown; with PULL_TILT and the far arm pulling, the two arms' centre lines stay
-# >= 6 cm apart for plants 0.6-0.8 m ahead and up to 0.15 m off the centre line.
-PULL_TILT = 0.4  # pulling tool, radians off plumb toward the plant (wrist back, out of the way)
-STEADY_TILT = -0.3  # steadying tool, reaching a little over the stem from above
+STEADY_HEIGHT = 0.2  # the steadying gripper clamps a stem this far above the root (low: the
+# film's broom is only 0.2-0.4 m tall)
+STEADY_SPREAD = 0.045  # ... on the steadying arm's side of the crown (broom grows many stems
+# from one root). With the far arm pulling, the two arms' centre lines then stay >= 8 cm
+# apart for plants 0.6-0.8 m ahead and up to 0.15 m off the centre line.
+PULL_TILT = 0.7  # pulling tool, radians off plumb toward the plant (wrist back, out of the way)
+STEADY_TILT = 0.4  # steadying tool, likewise
 
 
 def turret(k: int) -> tuple[float, float, float]:

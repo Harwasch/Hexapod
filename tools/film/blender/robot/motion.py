@@ -297,7 +297,8 @@ def puller_goal(k: int, phase: float, base) -> ArmGoal:
     off = spec.arm_off(k)
     g = _cyl(base, off)
     tilt = spec.PULL_TILT
-    hover = (g[0], g[1] - 0.06, g[2] + 0.2)
+    # Comes in low from behind, under the steadying hand, rather than down past it.
+    hover = (g[0], g[1] - 0.12, g[2] + 0.08)
     bw = bin_way(k)
     if phase < P["hover"]:
         u = K.ease((phase - 0.02) / (P["hover"] - 0.02))
@@ -325,8 +326,8 @@ STEADY_OPEN = P["lifted"] + 0.02
 
 
 def steady_goal(k: int, phase: float, clamp_pt) -> ArmGoal:
-    """The arm that clamps the stem higher up and holds it steady through the strain and the
-    lift, lets go once the plant is out and folds away while the other arm carries it."""
+    """The arm that clamps a stem low on its own side of the crown and holds the plant steady
+    through the strain and the break, lets go and folds away while the other arm carries it."""
     off = spec.arm_off(k)
     c = _cyl(clamp_pt, off)
     tilt = spec.STEADY_TILT
@@ -367,7 +368,8 @@ def arm_goals(phase: float | None, stem) -> list[ArmGoal]:
     for j in range(2):
         t = spec.turret(j)
         p = stem[0] if j == k else stem[1]
-        p = (p[0] - t[0], p[1] - t[1], p[2] - t[2])
+        spread = 0.0 if j == k else spec.SIDES[j] * spec.STEADY_SPREAD
+        p = (p[0] - t[0], p[1] + spread - t[1], p[2] - t[2])
         out.append(puller_goal(j, phase, p) if j == k else steady_goal(j, phase, p))
     return out
 

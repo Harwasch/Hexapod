@@ -62,22 +62,24 @@ def test_ik_round_trip_both_arms() -> None:
 
 
 def test_two_arm_pull_keeps_links_apart() -> None:
-    """Far arm grips the base, near arm clamps higher: centre lines >= 5.5 cm apart through
-    the lift for plants where the timeline puts them (0.6-0.8 m ahead, within 0.15 m)."""
+    """Far arm grips the base, near arm clamps a stem on its side of the crown: centre lines
+    >= 8 cm apart through the lift for plants where the timeline puts them (0.6-0.8 m
+    ahead, within 0.15 m of the centre line)."""
     worst = 9.0
     for x in (0.6, 0.66, 0.72, 0.8):
         for y in (-0.15, -0.1, -0.05, 0.0, 0.05, 0.1, 0.15):
             for z in (-0.13, -0.22):
                 pull = 1 if y >= 0 else 0
+                sy = spec.SIDES[1 - pull] * spec.STEADY_SPREAD
                 for lift in (0.0, 0.1, 0.2, 0.3):
                     base = (x, y, z + spec.GRASP_HEIGHT + lift)
-                    top = (x, y, z + spec.STEADY_HEIGHT + lift)
+                    top = (x, y + sy, z + spec.STEADY_HEIGHT + lift)
                     _, pp, _ = _solve(pull, base, spec.PULL_TILT)
                     _, ps, _ = _solve(1 - pull, top, spec.STEADY_TILT)
                     for i in range(3):
                         for j in range(3):
                             worst = min(worst, K.seg_dist(pp[i], pp[i + 1], ps[j], ps[j + 1]))
-    assert worst >= 0.055, worst
+    assert worst >= 0.08, worst
 
 
 def test_seg_dist() -> None:
