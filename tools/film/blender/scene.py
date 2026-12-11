@@ -332,6 +332,40 @@ def robot(
     return root
 
 
+# Look-dev close-up of the robot mid-pull (crops hero_wide and hero_tall): locked off 1.9 m out
+# at the front-left quarter, 1.2 m up, so the solar top, the dock and both arms read at once.
+HERO_FRAME = 238
+HERO_OFFSET = (1.25, 0.95, 1.15)  # body frame: +x forward, +y left, +z up (m)
+HERO_FOV = {"wide": 34.0, "tall": 56.0}  # vertical, degrees
+
+
+def hero_cameras(scene: bpy.types.Scene) -> None:
+    from mathutils import Vector
+    from robot.build import body_at  # type: ignore[import-not-found]
+
+    roots = [o for o in bpy.data.objects if "rangehand_body" in o]
+    if not roots:
+        return
+    body = body_at(roots[0], HERO_FRAME)
+    look = body.translation
+    pos = body @ Vector(HERO_OFFSET)
+    for crop, fov in HERO_FOV.items():
+        data = bpy.data.cameras.new(f"cam_hero_{crop}")
+        data.sensor_fit = "VERTICAL"
+        data.sensor_height = 24.0
+        data.lens = 24.0 / (2 * math.tan(math.radians(fov) / 2))
+        data.clip_start = 0.05
+        data.clip_end = 20000.0
+        data.dof.use_dof = True
+        data.dof.aperture_fstop = 5.6
+        data.dof.focus_distance = (look - pos).length
+        ob = bpy.data.objects.new(f"cam_hero_{crop}", data)
+        scene.collection.objects.link(ob)
+        ob.rotation_mode = "QUATERNION"
+        ob.location = pos
+        ob.rotation_quaternion = (look - pos).to_track_quat("-Z", "Y")
+
+
 def carry_pulled(scene: bpy.types.Scene, rh) -> None:
     """Each pulled broom rides in the pulling hand to the robot's hopper (robot.bake_carried)."""
     try:
@@ -434,6 +468,7 @@ def main() -> None:
     grass_lod_keys(parts["grass"], tl)
     # The overwatch drone on the hero robot's dock, with its downwash in the grass.
     build_drone(scene, ground=world.terrain.sample, grass=parts["grass"])
+    hero_cameras(scene)
     look(scene)
     drone_grade(scene, tl, weights)
     sky.key_camera_gain([f["frame"] for f in tl.frames], [w["grade"] for w in weights])

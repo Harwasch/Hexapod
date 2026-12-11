@@ -17,6 +17,9 @@ CROPS: dict[str, dict[str, Any]] = {
     # Look-dev stills of the drone lifting off the robot's dock (drone/camera.py); not film crops.
     "drone_wide": {"camera": "cam_drone_wide", "resolution": (1920, 1080)},
     "drone_tall": {"camera": "cam_drone_tall", "resolution": (1080, 1920)},
+    # Look-dev close-up of the robot mid-pull (scene.py hero_cameras); not film crops.
+    "hero_wide": {"camera": "cam_hero_wide", "resolution": (1920, 1080)},
+    "hero_tall": {"camera": "cam_hero_tall", "resolution": (1080, 1920)},
 }
 # The crops the film itself is rendered in (the timeline has a camera per frame for each).
 FILM_CROPS = ("wide", "tall")

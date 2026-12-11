@@ -111,7 +111,9 @@ def test_still_pairs_per_scene():
 
 
 def test_still_crops_stay_out_of_the_film():
-    assert set(settings.CROPS) == {"wide", "tall"}
+    # CROPS also holds the hillside look-dev crops (drone, hero); the film renders FILM_CROPS only.
+    assert settings.FILM_CROPS == ("wide", "tall")
+    assert not set(settings.STILL_CROPS) & set(settings.CROPS)
     assert settings.crop_spec("urban_tall") == {
         "camera": "cam_urban_tall",
         "resolution": (1080, 1920),
