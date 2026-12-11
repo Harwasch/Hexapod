@@ -14,14 +14,17 @@ import numpy as np
 from mathutils import Vector
 
 SENSOR_MM = 24.0
-# Dock heading frame: x forward, y left, z up (metres from the pad centre). From behind the
-# robot's right shoulder, toward the low sun's side (it comes from -x at the lift-off), so
-# the warm-white canopy and the robot are front-lit; close enough that the robot fills the
-# lower half and the drone, ~0.8 m up, sits in the upper third.
-OFFSET = (-1.75, -1.75, 0.55)
-AIM = (0.05, 0.0, 0.36)
-FOV = {"wide": 40.0, "tall": 50.0}  # vertical degrees
-FSTOP = 5.6
+# Dock heading frame: x forward, y left, z up (metres from the pad centre). Close (1.75 m),
+# behind the robot and a little to its right, on the low sun's side so the canopy and robot
+# are front-lit. 0.45 m over the pad, just above deck height and looking slightly down, so a
+# drone 0.3 m up is seen over the robot's arms against the hillside grass. From the side (or
+# from higher up) the deck is seen from above while the drone is seen level, and the drone
+# reads as hovering metres behind the robot even though it is over the pad. (At 16 degrees of
+# sun the drone's shadow falls ~1 m ahead of the robot, in the grass, not on the solar top.)
+OFFSET = (-1.7, -0.3, 0.45)
+AIM = (0.1, 0.0, 0.2)
+FOV = {"wide": 30.0, "tall": 48.0}  # vertical degrees
+FSTOP = 8.0  # keeps both the robot and the drone sharp this close
 
 
 def build(
