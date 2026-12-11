@@ -24,8 +24,18 @@ sys.path.insert(0, str(HERE.parent / "render"))
 
 import settings as render_settings
 import shutter
-from world import build_world, fetch_assets, grass, load_timeline, load_world, lod
+from world import (
+    build_world,
+    fetch_assets,
+    grass,
+    load_timeline,
+    load_world,
+    lod,
+    props,
+    sky,
+)
 from world.data import OUT
+from world.nodes import collection
 
 CHASE_FSTOP = 4.0
 DEFAULT_ASSETS = fetch_assets.DEFAULT_CACHE
@@ -245,6 +255,12 @@ def main() -> None:
     scene.frame_start, scene.frame_end = min(frames), max(frames)
     scene.render.fps = tl.fps
     parts = build_world(world, tl, a.assets, haze=not a.no_haze, step=a.lod_step)
+    ranch = props.build(
+        world, parts["terrain"], collection("props", bpy.data.collections["world"])
+    )
+    if not a.no_haze:
+        sky.apply_aerial(tl, ranch["materials"])
+    props.finish_alpha(ranch["materials"])
     cameras(scene, tl)
     if all("fov" in f["wide"] for f in tl.frames):
         shutter_table(scene, world, tl)
