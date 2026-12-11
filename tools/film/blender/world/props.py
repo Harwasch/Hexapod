@@ -530,25 +530,42 @@ def trough(col, mats: dict, ground: Ground, pos, yaw: float) -> bpy.types.Object
 def fence(
     col, mats: dict, ground: Ground, lay: proplayout.Layout
 ) -> list[bpy.types.Object]:
-    """Weathered wood posts every ~3.5 m, heavier corner and gate posts, four strands of wire."""
+    """A working ranch fence: a weathered wood post every few, green steel T-posts between, all
+    hand-set (uneven spacing, lean and height), four strands of thin wire.
+
+    Identical evenly spaced posts and their long low-sun shadows read as a ladder from the drone;
+    T-posts cast hairline shadows, so the rhythm breaks up the way a real fence's does."""
     rng = np.random.default_rng(31)
     p = Parts()
+    tp = Parts()
     tops = {}
+    since_wood = 0
     for k, (x, y) in enumerate(lay.posts):
         z = ground.z(x, y)
-        lean = Vector((rng.normal(0, 0.03), rng.normal(0, 0.03), 1)).normalized()
-        h = POST_HEIGHT + rng.uniform(-0.06, 0.06)
-        p.cyl((x, y, z - 0.2), Vector((x, y, z)) + lean * h, 0.055, 0, segs=6)
+        x += rng.normal(0, 0.06)
+        y += rng.normal(0, 0.06)
+        wood = since_wood >= 2 and rng.random() < 0.55 or since_wood >= 4
+        since_wood = 0 if wood else since_wood + 1
+        if wood:
+            lean = Vector((rng.normal(0, 0.05), rng.normal(0, 0.05), 1)).normalized()
+            h = POST_HEIGHT + rng.uniform(-0.15, 0.08)
+            r = rng.uniform(0.045, 0.065)
+            p.cyl((x, y, z - 0.2), Vector((x, y, z)) + lean * h, r, 0, segs=6)
+        else:
+            lean = Vector((rng.normal(0, 0.035), rng.normal(0, 0.035), 1)).normalized()
+            h = 1.25 + rng.uniform(-0.08, 0.05)
+            tp.cyl((x, y, z - 0.1), Vector((x, y, z)) + lean * h, 0.014, 0, segs=4)
         tops[k] = (x, y, z)
     for x, y in lay.corner_posts:
         z = ground.z(x, y)
         p.cyl((x, y, z - 0.2), (x, y, z + 1.6), 0.1, 0, segs=8)
+    tposts = tp.object("fence_tposts", [mats["tpost"]], col)
     posts = p.object("fence_posts", [mats["post"]], col)
 
     # Wires: each fence line, post to post, broken at the gate.
     curve = bpy.data.curves.new("fence_wire", "CURVE")
     curve.dimensions = "3D"
-    curve.bevel_depth = 0.0025
+    curve.bevel_depth = 0.0013  # 12.5 gauge barbed wire, 2.5 mm
     curve.bevel_resolution = 0
     gate = lay.gate.get("pos")
     for f in lay.fences:
@@ -584,7 +601,7 @@ def fence(
     curve.materials.append(mats["wire"])
     wires = bpy.data.objects.new("fence_wire", curve)
     col.objects.link(wires)
-    return [posts, wires]
+    return [posts, tposts, wires]
 
 
 def gate(
@@ -647,9 +664,15 @@ def clear_grass(terrain: bpy.types.Object, lay: proplayout.Layout) -> int:
     return hits
 
 
-def build(world, terrain: bpy.types.Object, col: bpy.types.Collection) -> dict:
-    oaks = np.array([o["pos"][:2] for o in world.oaks]) if world.oaks else None
-    lay = proplayout.layout(world.terrain.sample, world.swath, oaks)
+def build(
+    world,
+    terrain: bpy.types.Object,
+    col: bpy.types.Collection,
+    lay: proplayout.Layout | None = None,
+) -> dict:
+    if lay is None:
+        oaks = np.array([o["pos"][:2] for o in world.oaks]) if world.oaks else None
+        lay = proplayout.layout(world.terrain.sample, world.swath, oaks)
     ground = Ground(terrain)
     mats = {
         "road": road_material(),
@@ -663,7 +686,8 @@ def build(world, terrain: bpy.types.Object, col: bpy.types.Collection) -> dict:
         "galv": galvanised_material(),
         "water": plain("trough_water", palette.srgb("#1d2522"), 0.04),
         "post": wood_post_material(),
-        "wire": plain("fence_wire", palette.srgb("#6f6f6b"), 0.45, metal=0.8),
+        "wire": plain("fence_wire", palette.srgb("#5d5b55"), 0.6, metal=0.6),
+        "tpost": plain("fence_tpost", palette.srgb("#3f4a3a"), 0.55, metal=0.4),
     }
     road = bpy.data.objects.new(
         "ranch_road",

@@ -36,53 +36,86 @@ export interface Target {
   pulledAt: number;
 }
 
+/**
+ * The film's chase opens on these three row-0 plants (the first two pulls and the walk toward
+ * the third), so they keep the positions, sizes and turns the chase was framed on.
+ */
+const CHASE_PLANTS = [
+  { x: -53.9958, z: 51.9285, scale: 0.4428, turn: 2.8303 },
+  { x: -53.5731, z: 53.6, scale: 0.4358, turn: 5.885 },
+  { x: -52.7476, z: 53.35, scale: 0.5356, turn: 0.0648 },
+] as const;
+/** No other row-0 plant west of this, so the chase's first pulls stay the ones above. */
+const CHASE_CLEAR_X = -51.4;
+
+/**
+ * Broom spreads the way a seed shrub does: patches round older plants (seed falls within a few
+ * metres; ants and runoff carry some further), seedlings and small plants round the bigger ones,
+ * and open grass between patches. A Thomas cluster process: patch centres, then plants scattered
+ * round each with its own spread, the bigger ones nearer the centre. The plants do not follow
+ * the rows: the robot crabs toward each one wherever it stands in the row's band.
+ */
 function makeTargets(): Target[] {
   const next = random(11);
   const gauss = () => (next() + next() + next() - 1.5) * 1.15;
-  const points: { x: number; z: number }[] = [];
-  const far = (x: number, z: number) => points.every((p) => Math.hypot(p.x - x, p.z - z) > 0.75);
-  const add = (x: number, z: number) => {
-    const cx = clamp(x, SWATH.x0 + 1, SWATH.x1 - 1);
-    let cz = clamp(z, SWATH.z0 + 0.4, SWATH.z1 - 0.4);
-    // Keep plants off the row line, where the hexapod walks between them: at least 0.7 m
-    // either side of it.
-    const line = rowZ(clamp(Math.floor((SWATH.z1 - cz) / ROW_SPACING), 0, ROWS - 1));
-    if (Math.abs(cz - line) < 0.7) cz = line + (cz >= line ? 0.7 : -0.7);
-    if (far(cx, cz)) points.push({ x: cx, z: cz });
-  };
-  // Row 0, the one the camera rides along: four clusters, so the first minute is busy.
-  for (const [cx, n] of [
-    [-52, 6],
-    [-41, 5],
-    [-27, 7],
-    [-12, 5],
-    [6, 4],
-    [24, 5],
-  ] as const) {
-    for (let i = 0; i < n; i++) add(cx + next() * 6 - 2, rowZ(0) + (next() * 2 - 1) * 1.1);
-  }
-  // The rest spread the way broom does: patches seeded from older plants.
-  const patches = Array.from({ length: 30 }, () => ({
-    x: SWATH.x0 + next() * (SWATH.x1 - SWATH.x0),
-    z: SWATH.z0 + next() * (SWATH.z1 - SWATH.z0 - 4),
-    r: 3 + next() * 8,
-    w: 0.4 + next(),
+  const points: { x: number; z: number; scale: number; turn: number }[] = CHASE_PLANTS.map((p) => ({
+    ...p,
   }));
+  const room = (x: number, z: number, r: number) =>
+    points.every((p) => Math.hypot(p.x - x, p.z - z) > r);
+  const add = (x: number, z: number, core: number) => {
+    if (x < SWATH.x0 + 1 || x > SWATH.x1 - 1 || z < SWATH.z0 + 0.4 || z > SWATH.z1 - 0.4) return;
+    const row = Math.floor((SWATH.z1 - z) / ROW_SPACING);
+    if (row === 0 && x < CHASE_CLEAR_X) return;
+    // Older (taller) near the patch centre, seedlings on its fringe; skewed young.
+    const age = clamp(next() ** 1.6 * (0.35 + 0.9 * core));
+    const scale = 0.24 + 0.74 * age;
+    // Small plants tuck in close to big ones; big ones need more room.
+    if (room(x, z, 0.35 + 0.45 * age)) points.push({ x, z, scale, turn: next() * Math.PI * 2 });
+  };
+  const patches: { x: number; z: number; r: number; w: number }[] = [];
+  // Row 0, the one the camera rides along: patches straddling it, so the first minute is busy.
+  for (const cx of [-48, -36, -22, -6, 12, 31]) {
+    patches.push({
+      x: cx + next() * 6 - 3,
+      z: rowZ(0) + gauss() * 1.2,
+      r: 1.6 + next() * 2.2,
+      w: 1.4,
+    });
+  }
+  // The rest of the swath: patches of every size, with open ground between them.
+  for (let i = 0; i < 34; i++) {
+    patches.push({
+      x: SWATH.x0 + next() * (SWATH.x1 - SWATH.x0),
+      z: SWATH.z0 + next() * (SWATH.z1 - SWATH.z0 - 4),
+      r: 1.5 + next() ** 1.5 * 7,
+      w: 0.3 + next() ** 2 * 1.6,
+    });
+  }
+  const total = patches.reduce((s, p) => s + p.w, 0);
   let guard = 0;
-  while (points.length < TARGET_COUNT && guard++ < 20000) {
-    const roll = next() * patches.reduce((s, p) => s + p.w, 0);
+  while (points.length < TARGET_COUNT && guard++ < 40000) {
+    if (next() < 0.06) {
+      // A stray: seed carried off by ants or water, a lone plant in the open.
+      add(SWATH.x0 + next() * (SWATH.x1 - SWATH.x0), SWATH.z0 + next() * (SWATH.z1 - SWATH.z0), 0);
+      continue;
+    }
+    const roll = next() * total;
     let acc = 0;
     const patch = patches.find((p) => (acc += p.w) >= roll) ?? patches[0];
     if (!patch) break;
-    add(patch.x + gauss() * patch.r, patch.z + gauss() * patch.r);
+    const dx = gauss() * patch.r;
+    const dz = gauss() * patch.r;
+    const core = Math.exp(-(dx * dx + dz * dz) / (2 * patch.r * patch.r));
+    add(patch.x + dx, patch.z + dz, core);
   }
-  return points.slice(0, TARGET_COUNT).map(({ x, z }) => ({
+  return points.slice(0, TARGET_COUNT).map(({ x, z, scale, turn }) => ({
     x,
     z,
     y: heightAt(x, z),
-    // Year-2 regrowth: 0.35–0.7 m plants, shorter than the robot's mast.
-    scale: 0.38 + next() * 0.4,
-    turn: next() * Math.PI * 2,
+    // Year-2 regrowth and the seedlings round it: 0.2-0.9 m plants, shorter than the mast.
+    scale,
+    turn,
     confidence: 0.84 + next() * 0.15,
     row: clamp(Math.floor((SWATH.z1 - z) / ROW_SPACING), 0, ROWS - 1),
     pulledAt: Infinity,
