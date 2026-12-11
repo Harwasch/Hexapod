@@ -4,10 +4,14 @@ Every external asset is CC0 (public domain dedication). Credit is not required, 
 list with URLs and sha256 hashes is `tools/film/assets.toml`; `tools/film/blender/world/fetch_assets.py` downloads
 and checks them.
 
-| Asset                                                        | Author             | Source                                               | Licence                              | Used for                   |
-| ------------------------------------------------------------ | ------------------ | ---------------------------------------------------- | ------------------------------------ | -------------------------- |
-| Bark Willow 02 (2k: colour, normal, roughness, displacement) | Charlotte Baglioni | [Poly Haven](https://polyhaven.com/a/bark_willow_02) | [CC0](https://polyhaven.com/license) | Oak trunks and limbs       |
-| Brown Mud Dry (2k: colour, normal, roughness, displacement)  | Rob Tuytel         | [Poly Haven](https://polyhaven.com/a/brown_mud_dry)  | [CC0](https://polyhaven.com/license) | Dry soil between the grass |
+| Asset                                                        | Author             | Source                                                    | Licence                              | Used for                         |
+| ------------------------------------------------------------ | ------------------ | --------------------------------------------------------- | ------------------------------------ | -------------------------------- |
+| Bark Willow 02 (2k: colour, normal, roughness, displacement) | Charlotte Baglioni | [Poly Haven](https://polyhaven.com/a/bark_willow_02)      | [CC0](https://polyhaven.com/license) | Oak trunks and limbs             |
+| Brown Mud Dry (2k: colour, normal, roughness, displacement)  | Rob Tuytel         | [Poly Haven](https://polyhaven.com/a/brown_mud_dry)       | [CC0](https://polyhaven.com/license) | Dry soil between the grass       |
+| Brushed Concrete 03 (2k: colour, normal, roughness)          | Amal Kumar         | [Poly Haven](https://polyhaven.com/a/brushed_concrete_03) | [CC0](https://polyhaven.com/license) | Urban still: sidewalk, kerb      |
+| Asphalt 02 (2k: colour, normal, roughness)                   | Rob Tuytel         | [Poly Haven](https://polyhaven.com/a/asphalt_02)          | [CC0](https://polyhaven.com/license) | Urban still: bike path, street   |
+| Leafy Grass (2k: colour, normal, roughness)                  | Charlotte Baglioni | [Poly Haven](https://polyhaven.com/a/leafy_grass)         | [CC0](https://polyhaven.com/license) | Urban still: verge soil          |
+| Park Parking HDRI (8k)                                       | Andreas Mischok    | [Poly Haven](https://polyhaven.com/a/park_parking)        | [CC0](https://polyhaven.com/license) | Urban still: sky, sun, far trees |
 
 Built procedurally in Blender (no external asset): the grass, the oak and shrub models, the Scotch broom, the
 flagging tape, the sky (Blender's Nishita model) and the haze.
