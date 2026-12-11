@@ -62,16 +62,15 @@ def test_ik_round_trip_both_arms() -> None:
 
 
 def test_two_arm_pull_keeps_links_apart() -> None:
-    """Far arm grips the base, near arm clamps a stem on its side of the crown: centre lines
-    >= 8 cm apart through the lift for plants where the timeline puts them (0.6-0.8 m
-    ahead, within 0.15 m of the centre line)."""
+    """Either arm grips the base while the other clamps a stem on its own side of the crown:
+    centre lines >= 7.5 cm apart through the lift for plants where the timeline puts them
+    (0.6-0.8 m ahead, within 0.15 m of the centre line)."""
     worst = 9.0
     for x in (0.6, 0.66, 0.72, 0.8):
         for y in (-0.15, -0.1, -0.05, 0.0, 0.05, 0.1, 0.15):
             for z in (-0.13, -0.22):
-                pull = 1 if y >= 0 else 0
-                sy = spec.SIDES[1 - pull] * spec.STEADY_SPREAD
-                for lift in (0.0, 0.1, 0.2, 0.3):
+                for pull, lift in ((p, h) for p in (0, 1) for h in (0.0, 0.1, 0.2, 0.3)):
+                    sy = spec.SIDES[1 - pull] * spec.STEADY_SPREAD
                     base = (x, y, z + spec.GRASP_HEIGHT + lift)
                     top = (x, y + sy, z + spec.STEADY_HEIGHT + lift)
                     _, pp, _ = _solve(pull, base, spec.PULL_TILT)
@@ -79,7 +78,7 @@ def test_two_arm_pull_keeps_links_apart() -> None:
                     for i in range(3):
                         for j in range(3):
                             worst = min(worst, K.seg_dist(pp[i], pp[i + 1], ps[j], ps[j + 1]))
-    assert worst >= 0.08, worst
+    assert worst >= 0.075, worst
 
 
 def test_seg_dist() -> None:
@@ -88,8 +87,11 @@ def test_seg_dist() -> None:
     assert K.seg_dist((0, 0, 0), (1, 1, 0), (1, 0, 0), (0, 1, 0)) < 1e-12
 
 
-def test_dock_pad_clear_of_folded_elbows() -> None:
-    """The folded upper arm ends at the elbow; the pad's front edge stays behind it."""
-    elbow_x = spec.TURRET_X + spec.L1 * math.cos(math.radians(177))
-    assert spec.DOCK_X + spec.DOCK_SIZE / 2 < elbow_x - 0.015
-    assert spec.DOCK_X - spec.DOCK_SIZE / 2 >= -spec.LENGTH / 2 + spec.TOP_INSET - 1e-9
+def test_dock_clear_of_folded_elbows_and_on_the_glass() -> None:
+    """The folded upper arm ends at the elbow; the drone's locating cones stay behind it and
+    on the solar glass, ahead of the hopper lid."""
+    elbow_x = spec.TURRET_X + spec.L1 * math.cos(math.radians(181))
+    h = spec.DOCK_SPAN / 2
+    assert spec.DOCK_X + h < elbow_x - 0.06
+    assert spec.DOCK_X - h > spec.TOP_REAR + spec.TOP_INSET
+    assert spec.TOP_REAR > spec.BIN_X1
