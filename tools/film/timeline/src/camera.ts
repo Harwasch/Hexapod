@@ -5,9 +5,10 @@
  * from the chase's last pose to the scenario's closing aerial.
  */
 import { makeShot, Rig } from "../../../../apps/web/src/lab/engine/rig";
+import type { Aerial, Fit } from "../../../../apps/web/src/lab/engine/scenario";
 import { restoration } from "../../../../apps/web/src/lab/usecases/restoration";
 import { type RoverState } from "../../../../apps/web/src/lab/world/plan";
-import { heightAt } from "../../../../apps/web/src/lab/world/terrain";
+import { heightAt, proceduralHeight } from "../../../../apps/web/src/lab/world/terrain";
 import { clamp, lerp } from "../../../../apps/web/src/lab/world/noise";
 import { type V } from "./quat";
 
@@ -43,10 +44,54 @@ function lerpFov(a: number, b: number, u: number): number {
 
 const beats = restoration.beats;
 
+/**
+ * A scenario aerial moved onto the ground the film stands on: the camera and its aim rise or
+ * fall with the ground under the aim (the swath), so the shot keeps its angle and distance to
+ * the work whatever the real terrain's height there; then, if a ridge between them would hide
+ * the aim, the camera climbs (keeping its aim) until the line of sight clears it by 3 m.
+ */
+export function onGround(view: Aerial): Aerial {
+  const pos = view.pos.map((f) => [...f]) as [number, number][];
+  const look = view.look.map((f) => [...f]) as [number, number][];
+  for (const k of [0, 1] as const) {
+    const lx = look[0]?.[k] ?? 0;
+    const lz = look[2]?.[k] ?? 0;
+    const d = heightAt(lx, lz) - proceduralHeight(lx, lz);
+    (look[1] as number[])[k] = (look[1]?.[k] ?? 0) + d;
+    (pos[1] as number[])[k] = (pos[1]?.[k] ?? 0) + d;
+    const p = { x: pos[0]?.[k] ?? 0, y: pos[1]?.[k] ?? 0, z: pos[2]?.[k] ?? 0 };
+    const l = { x: lx, y: look[1]?.[k] ?? 0, z: lz };
+    (pos[1] as number[])[k] = p.y + climbToSee(p, l, 3);
+  }
+  const fit = (a: number[][]) => a.map((f) => [f[0] ?? 0, f[1] ?? 0] as Fit) as [Fit, Fit, Fit];
+  return { ...view, pos: fit(pos), look: fit(look) };
+}
+
+/**
+ * How far the camera at p must rise for the ground between it and l to stay `margin` below the
+ * line of sight, over the first 85% of it (the last stretch is the aim's own ground).
+ */
+export function climbToSee(p: V, l: V, margin: number): number {
+  let need = 0;
+  for (let i = 1; i <= 170; i++) {
+    const t = i / 200;
+    const x = p.x + (l.x - p.x) * t;
+    const z = p.z + (l.z - p.z) * t;
+    const ray = p.y + (l.y - p.y) * t;
+    // Raising the camera by r raises the ray here by r * (1 - t).
+    need = Math.max(need, (heightAt(x, z) + margin - ray) / (1 - t));
+  }
+  return Math.max(0, need);
+}
+
 export class Cameras {
   private readonly rig: Rig;
   constructor(endState: RoverState) {
-    this.rig = new Rig(heightAt, endState, restoration.camera, beats);
+    const camera = {
+      opening: onGround(restoration.camera.opening),
+      closing: onGround(restoration.camera.closing),
+    };
+    this.rig = new Rig(heightAt, endState, camera, beats);
   }
 
   private shot(q: number, s: RoverState, crop: Crop): Cam {

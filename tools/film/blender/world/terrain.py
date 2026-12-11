@@ -12,7 +12,7 @@ from pathlib import Path
 import bpy
 import numpy as np
 
-from . import fielddetail, lod, palette
+from . import albedo, fielddetail, lod, palette
 from .data import Terrain, World
 from .nodes import image, new_material
 from .standin import fbm, smooth
@@ -122,7 +122,9 @@ def build_mesh(world: World, samples: list[dict]) -> bpy.types.Object:
 
 
 def material(
-    assets: Path, walk: fielddetail.WalkMap | None = None
+    assets: Path,
+    walk: fielddetail.WalkMap | None = None,
+    maps: dict | None = None,
 ) -> bpy.types.Material:
     mat, t = new_material("terrain")
     soil = assets / "brown_mud_dry"
@@ -198,24 +200,35 @@ def material(
             {"Vector": m.outputs[0], "Scale": scale, "Detail": detail},
         ).outputs[0]
 
+    # On the real place the imagery carries the broad variation (albedo.py): the procedural
+    # drifts stay only as a faint undertone, or they would lay fake blobs over the real ones.
+    broad_k = 0.3 if maps else 1.0
     patch_a = nz(0.0045, 40)
     fine = nz(0.022, 11)
     drift = nz(0.007, 21)
     broad = nz(0.0022, -5)
-    col = t.mix(
-        t.map_range(
-            t.math(
-                "ADD", patch_a, t.math("MULTIPLY", t.math("SUBTRACT", fine, 0.5), 0.35)
+    col = (
+        t.mix(
+            t.map_range(
+                t.math(
+                    "ADD",
+                    patch_a,
+                    t.math("MULTIPLY", t.math("SUBTRACT", fine, 0.5), 0.35),
+                ),
+                0.4,
+                0.6,
             ),
-            0.4,
-            0.6,
-        ),
-        palette.GOLD,
-        palette.STRAW,
+            palette.GOLD,
+            palette.STRAW,
+        )
+        if not maps
+        else t.mix(0.5, palette.GOLD, palette.STRAW)
     )
     col = t.mix(
         t.math(
-            "MULTIPLY", t.map_range(t.math("SUBTRACT", 1.0, patch_a), 0.5, 0.66), 0.35
+            "MULTIPLY",
+            t.map_range(t.math("SUBTRACT", 1.0, patch_a), 0.5, 0.66),
+            0.35 * broad_k,
         ),
         col,
         palette.OCHRE,
@@ -224,20 +237,30 @@ def material(
     # hill; at 0.5 to 0.7 they made dark brown blobs 100 m across from the air.
     # Draws a little greener, never muddy: at 0.75 the olive read as brown smears from the air.
     col = t.mix(
-        t.math("MULTIPLY", t.map_range(attr_wet.outputs["Fac"], 0.3, 1.0), 0.35),
+        t.math(
+            "MULTIPLY", t.map_range(attr_wet.outputs["Fac"], 0.3, 1.0), 0.35 * broad_k
+        ),
         col,
         palette.OLIVE,
     )
     col = t.mix(
-        t.math("MULTIPLY", t.map_range(drift, 0.5, 0.6), 0.45), col, palette.PALE
+        t.math("MULTIPLY", t.map_range(drift, 0.5, 0.6), 0.45 * broad_k),
+        col,
+        palette.PALE,
     )
     col = t.mix(
-        t.math("MULTIPLY", t.map_range(t.math("SUBTRACT", 1.0, drift), 0.5, 0.64), 0.3),
+        t.math(
+            "MULTIPLY",
+            t.map_range(t.math("SUBTRACT", 1.0, drift), 0.5, 0.64),
+            0.3 * broad_k,
+        ),
         col,
         palette.BRONZE,
     )
     col = t.mix(
-        t.math("MULTIPLY", t.map_range(broad, 0.52, 0.62), 0.4), col, palette.SAGE
+        t.math("MULTIPLY", t.map_range(broad, 0.52, 0.62), 0.4 * broad_k),
+        col,
+        palette.SAGE,
     )
     # Dry grass seen from afar reads darker and richer than its blades: the canopy shades itself.
     far_grass = t.mix(1.0, col, (0.62, 0.55, 0.46, 1.0), blend="MULTIPLY")
@@ -274,7 +297,10 @@ def material(
         t.map_range(dist, 20.0, 60.0, interp="SMOOTHSTEP"),
         t.map_range(dist, 600.0, 1500.0, 1.0, 0.0),
     )
-    far_grass = fielddetail.apply(t, far_grass, xy, aerial, walk)
+    # The real place's colour, from 15 m out (the close ground keeps the film's own look).
+    real = t.map_range(dist, 15.0, 60.0, interp="SMOOTHSTEP")
+    far_grass = albedo.apply(t, far_grass, xy, real, maps)
+    far_grass = fielddetail.apply(t, far_grass, xy, aerial, walk, 0.3 if maps else 1.0)
     farness = t.map_range(dist, 8.0, 45.0, interp="SMOOTHSTEP")
     color = t.mix(farness, near_ground, far_grass)
     t.link(color, bsdf.inputs["Base Color"])
@@ -330,8 +356,9 @@ def build(
     assets: Path,
     col: bpy.types.Collection,
     walk: fielddetail.WalkMap | None = None,
+    maps: dict | None = None,
 ) -> bpy.types.Object:
     ob = build_mesh(world, samples)
     col.objects.link(ob)
-    ob.data.materials.append(material(assets, walk))
+    ob.data.materials.append(material(assets, walk, maps))
     return ob

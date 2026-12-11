@@ -21,11 +21,27 @@ export function aroundWork(x: number, z: number): number {
   return 1 - smooth(0.75, 1.55, Math.hypot(x / 92, (z - 2) / 84) + warp);
 }
 
+export type HeightSource = (x: number, z: number) => number;
+let source: HeightSource | null = null;
+
+/**
+ * Swap the hillside's heights for another source, or null for the procedural hill. Only the
+ * film's timeline exporter calls it (tools/film/timeline: the real place's lidar terrain), so
+ * the plan, the gait and the camera rig all stand on the ground the film renders.
+ */
+export function setHeightSource(fn: HeightSource | null): void {
+  source = fn;
+}
+
+export function heightAt(x: number, z: number): number {
+  return source ? source(x, z) : proceduralHeight(x, z);
+}
+
 /**
  * A south-facing California slope: valley floor in front (+z), the hill rising to a ridge at
  * about z = -95, and farther ridges fading into haze behind and to both sides.
  */
-export function heightAt(x: number, z: number): number {
+export function proceduralHeight(x: number, z: number): number {
   // Calmer ground over the swath, eased in over 90 m: over 18 m the spurs met it in a 15° crease
   // that raking light drew as a hard line, and the swath read as a table. Inside it nothing
   // changes.

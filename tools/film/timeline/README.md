@@ -1,7 +1,11 @@
 # Film timeline
 
 Writes `out/world.json` and `out/timeline.json` from the real-time engine's own modules (`apps/web/src/lab`), so the
-film follows the engine's plan, terrain, oaks and camera rig. Deterministic: a re-run writes the same bytes.
+film follows the engine's plan and camera rig, standing on the real place (`tools/film/site`: USGS lidar and NAIP
+imagery of the hills above Figueroa Creek). `src/terrain.ts` installs the site's height grids as the engine's height
+source (`terrain.ts setHeightSource`), read exactly as Blender reads them, so the broom targets, the gait, the feet and
+the cameras all sit on the surface Blender meshes. Deterministic: a re-run from the same cache writes the same bytes.
+`HEX_FILM_SITE=procedural` exports the engine's own procedural hill instead.
 
 ```sh
 pnpm exec tsx tools/film/timeline/export.ts
@@ -14,11 +18,17 @@ radians unless a name says `Deg`.
 
 ## world.json
 
-- `terrain.grids[]`: `near` (0.5 m), `mid` (2 m), `far` (10 m, 2.6 km across). Each `{x0, y0, spacing, nx, ny, heights}`,
-  `heights[j * nx + i]` at `(x0 + i * spacing, y0 + j * spacing)`. Use the finest grid that covers a point.
-- `oaks[]`: `pos` (trunk base, sunk 0.35 m as the engine sinks it), `scale`, `yaw` (about +z), `species`
-  (`valley`, `blue`, `valley-wide`; `oakShapes[]` gives each one's size and colours), `form`, `radius`, `wide`, `tall`,
-  `lean` about `leanAxis`, `tone`, `warm`. The engine's `high` tier: 150 near and 420 far.
+- `site`: the real place (name, UTM centre, the frame's rotation from true north, NAVD88 datum, the source windows).
+- `terrain.grids[]`: `near` (0.5 m), `mid` (2 m), `far` (10 m, 2.6 km across), `hills` (25 m, 6 km
+  across), `horizon` (50 m, 14 km across). Each
+  `{x0, y0, spacing, nx, ny, heights}`, `heights[j * nx + i]` at `(x0 + i * spacing, y0 + j * spacing)`. Use the finest
+  grid that covers a point. Heights are the lidar's, lifted so the swath centre sits where the engine's hill had it.
+- `albedo`: the NAIP colour textures (`near`, `far`: cache-relative `file`, `half` width, `px` size), their grass
+  colour (`grassLinear`) and the sun they were shot under.
+- `oaks[]`: one per tree crown in the imagery: `pos` (trunk base, sunk 0.35 m as the engine sinks it), `crown` (m
+  across), `radius`, `scale`, `yaw` (about +z), `species` (`valley`, `blue`, `valley-wide`; `oakShapes[]` gives each
+  one's size and colours), `form`, `wide`, `tall`, `lean` about `leanAxis`, `tone`, `warm`. None reaches the swath.
+- `shrubs[]`: coyote brush and chaparral where the imagery shows dark brush, within 700 m: `pos`, `scale`, `yaw`.
 - `broom[]`: `id` (the plan's target index, used by pull events), `pos`, `scale`, `yaw`, `row`, `pulledAtSim`.
 - `swath` `{x0, x1, y0, y1, acres}`, `rowSpacing`, `rows[]` `{row, y, from, to, dir}` (the order the robot walks them).
 
