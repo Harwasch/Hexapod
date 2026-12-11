@@ -25,8 +25,8 @@ MOTOR_Z = 0.124  # motor base (top of the pod) above the soles
 ARM_Z = 0.1  # arm centreline
 BODY_L, BODY_W, BODY_H = 0.2, 0.095, 0.07
 BODY_Z = 0.075  # bottom of the fuselage above the soles
-SKID_Y = 0.075  # skid rails either side of the centreline
-SKID_L = 0.17
+SKID_Y = 0.08  # skid rails either side of the centreline: the soles sit on the dock's cones
+SKID_L = 0.16  # sole to sole: robot/spec.py DOCK_SPAN, the locating cones' square
 MASS = 1.0  # kg
 
 # --- Props --------------------------------------------------------------------------------------
