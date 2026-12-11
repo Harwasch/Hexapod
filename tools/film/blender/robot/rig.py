@@ -13,7 +13,7 @@ from mathutils import Matrix, Vector
 
 from . import kinematics as K
 from . import spec
-from .model import Rig
+from .model import Arm, Rig
 
 
 def body_matrix(pos, heading: float, pitch: float, roll: float, yaw: float = 0.0) -> Matrix:
@@ -47,16 +47,23 @@ def set_leg(rig: Rig, i: int, yaw: float, lift: float, bend: float, body_rot: Ma
     leg.foot.rotation_euler = local.to_euler("XYZ", prev)
 
 
-def set_arm(rig: Rig, a: K.ArmPose, grip: float, roll: float = 0.0) -> None:
-    """grip 0 = open, 1 = closed on a stem."""
-    rig.yaw.rotation_euler = (0.0, 0.0, _unwrap(rig.yaw.rotation_euler.z, a.yaw))
-    rig.shoulder.rotation_euler = (0.0, -a.elevation, 0.0)
-    rig.elbow.rotation_euler = (0.0, a.bend, 0.0)
-    rig.wrist.rotation_euler = (0.0, -a.pitch, 0.0)
-    rig.roll.rotation_euler = (roll, 0.0, 0.0)
+def set_arm(arm: Arm, a: K.ArmPose, grip: float, roll: float = 0.0) -> None:
+    """Pose one arm. grip 0 = open, 1 = closed on a stem."""
+    arm.yaw.rotation_euler = (0.0, 0.0, _unwrap(arm.yaw.rotation_euler.z, a.yaw))
+    arm.shoulder.rotation_euler = (0.0, -a.elevation, 0.0)
+    arm.elbow.rotation_euler = (0.0, a.bend, 0.0)
+    arm.wrist.rotation_euler = (0.0, -a.pitch, 0.0)
+    arm.roll.rotation_euler = (roll, 0.0, 0.0)
     half = K.lerp(0.028, 0.0075, K.clamp(grip, -0.1, 1.05))
-    for f, side in zip(rig.fingers, (1, -1), strict=True):
+    for f, side in zip(arm.fingers, (1, -1), strict=True):
         f.location = (0.08, side * half, 0.0)
+
+
+def key_arm(arm: Arm, frame: int) -> None:
+    for o in (arm.yaw, arm.shoulder, arm.elbow, arm.wrist, arm.roll):
+        o.keyframe_insert("rotation_euler", frame=frame)
+    for f in arm.fingers:
+        f.keyframe_insert("location", frame=frame)
 
 
 def _unwrap(prev: float, a: float) -> float:
@@ -72,7 +79,7 @@ def ankle_body(i: int, ankle_world, body_mw: Matrix) -> Vector:
 
 
 def stand_static(rig: Rig, body_mw: Matrix, ankles_world, heading: float, normals,
-                 arm: K.ArmPose, grip: float, pan: float = 0.0, tilt: float = 0.0) -> None:
+                 arms: list[K.ArmPose], grips: list[float]) -> None:
     """Pose everything for one moment. `body_mw` is the body's world matrix and the root
     sits at the world origin (the caller places root and body)."""
     rig.body.matrix_world = body_mw
@@ -81,9 +88,8 @@ def stand_static(rig: Rig, body_mw: Matrix, ankles_world, heading: float, normal
         p = ankle_body(i, ankles_world[i], body_mw)
         yaw, lift, bend, _ = K.leg_ik(i, tuple(p))
         set_leg(rig, i, yaw, lift, bend, rot, foot_world_rotation(heading, normals[i]))
-    set_arm(rig, arm, grip)
-    rig.pan.rotation_euler = (0.0, 0.0, pan)
-    rig.tilt.rotation_euler = (0.0, tilt, 0.0)
+    for arm, a, g in zip(rig.arms, arms, grips, strict=True):
+        set_arm(arm, a, g)
 
 
 def key_all(rig: Rig, frame: int) -> None:
@@ -95,10 +101,10 @@ def key_all(rig: Rig, frame: int) -> None:
     for leg in rig.legs:
         for o in (leg.coxa, leg.femur, leg.tibia, leg.foot):
             o.keyframe_insert("rotation_euler", frame=frame)
-    for o in (rig.yaw, rig.shoulder, rig.elbow, rig.wrist, rig.roll, rig.pan, rig.tilt):
-        o.keyframe_insert("rotation_euler", frame=frame)
-    for f in rig.fingers:
-        f.keyframe_insert("location", frame=frame)
+    for arm in rig.arms:
+        key_arm(arm, frame)
+    if rig.bin_lid is not None:
+        rig.bin_lid.keyframe_insert("rotation_euler", frame=frame)
 
 
 def nominal_ankles(heading: float = 0.0, ground=lambda x, y: 0.0):
