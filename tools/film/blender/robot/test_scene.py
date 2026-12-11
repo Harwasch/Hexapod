@@ -7,7 +7,8 @@
 2. Film timeline (tools/film/timeline/out): the chase, walking and two pulls, through
    build_robot exactly as scene.py calls it.
 For both, every planted foot's contact point is read back from Blender's evaluated scene
-and its drift within each stance is measured. Results go to OUT_DIR/drift.json; renders,
+and its drift within each stance is measured, and the two arms' meshes are checked for
+contact with each other, the legs and the body (`clearance`). Results go to OUT_DIR/drift.json; renders,
 contact sheets and review clips beside it. Fixed seeds and inputs: reruns match.
 """
 
@@ -20,6 +21,7 @@ import sys
 
 import bpy
 from mathutils import Vector
+from mathutils.bvhtree import BVHTree
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -119,6 +121,43 @@ def measure(scene, frames, prefix: str = "RH_leg") -> dict:
                    if planted[f - start][i]})
     return {"max_drift_mm": round(worst * 1000, 4), "worst_frame_leg": worst_at,
             "frames": len(frames), "stances": stances, "contacts": contacts}
+
+
+def _meshes_under(obj) -> list:
+    return [o for o in [obj, *obj.children_recursive] if o.type == "MESH" and not o.hide_render]
+
+
+def _bvh(objs, dg) -> BVHTree:
+    verts, polys = [], []
+    for o in objs:
+        ev = o.evaluated_get(dg)
+        me = ev.to_mesh()
+        mw = ev.matrix_world
+        base = len(verts)
+        verts.extend(mw @ v.co for v in me.vertices)
+        polys.extend([base + i for i in p.vertices] for p in me.polygons)
+        ev.to_mesh_clear()
+    return BVHTree.FromPolygons(verts, polys)
+
+
+def clearance(scene, frames, step: int = 2) -> dict:
+    """Frames where an arm's meshes touch the other arm, a leg or the body shell/hopper
+    (evaluated geometry; the turret's own pedestal is part of the body, so it is skipped)."""
+    o = bpy.data.objects
+    arms = {"arm_l": _meshes_under(o["RH_arm_l_yaw"]), "arm_r": _meshes_under(o["RH_arm_r_yaw"])}
+    legs = [m for i in range(6) for m in _meshes_under(o[f"RH_leg{i}_coxa"])]
+    body = [o[n] for n in ("RH_shell", "RH_hopper", "RH_bin_lid_plate") if n in o]
+    hits: dict = {}
+    for f in list(frames)[::step]:
+        scene.frame_set(f)
+        dg = bpy.context.evaluated_depsgraph_get()
+        t = {k: _bvh(v, dg) for k, v in arms.items()}
+        t["legs"], t["body"] = _bvh(legs, dg), _bvh(body, dg)
+        for a, b in (("arm_l", "arm_r"), ("arm_l", "legs"), ("arm_r", "legs"),
+                     ("arm_l", "body"), ("arm_r", "body")):
+            if t[a].overlap(t[b]):
+                hits.setdefault(f"{a}-{b}", []).append(f)
+    return {"checked_frames": len(list(frames)[::step]), "contacts": hits}
 
 
 def swing_apex(poses: list[motion.Pose], terrain: motion.Terrain) -> dict:
@@ -255,6 +294,7 @@ def run_synthetic(out: str, samples: int, render: bool, step: int) -> dict:
     res.pop("contacts")
     res["swing"] = swing_apex(poses, terrain)
     res["reach_misses"] = reach_misses(poses)
+    res["clearance"] = clearance(scene, frames)
     if render:
         stage.sky(scene, 24, 140, strength=0.6, sun_strength=4.5, warm=0.3)
         stage.ground(scene, size=8, height=hill, res=160, center=(0.6, 0.0))
@@ -284,6 +324,7 @@ def run_timeline(out: str, samples: int, render: bool, step: int) -> dict:
     res.pop("contacts")
     res["swing"] = swing_apex(poses, terrain)
     res["reach_misses"] = reach_misses(poses)
+    res["clearance"] = clearance(scene, frames)
     if render:
         sun = tl["sun"]
         to = Vector(sun["toSun"])
@@ -350,9 +391,15 @@ def main() -> None:
     if "--no-render" not in flags:
         lookdev.turntable(out, samples + 4)
         lookdev.hero(out, samples + 12)
+        lookdev.top(out, samples + 12)
     worst = max(r["max_drift_mm"] for r in results.values() if isinstance(r, dict))
     if worst > 2.0:
         print(f"RH-TEST FAIL: stance drift {worst} mm > 2 mm")
+        sys.exit(1)
+    touching = {k: r["clearance"]["contacts"] for k, r in results.items()
+                if isinstance(r, dict) and r["clearance"]["contacts"]}
+    if touching:
+        print(f"RH-TEST FAIL: arm contact {touching}")
         sys.exit(1)
     print("RH-TEST PASS")
 

@@ -13,33 +13,54 @@ import bpy
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from robot import kinematics as K
 from robot import materials, model, motion, rig, spec, stage
 
 
-def rest_arm() -> K.ArmPose:
-    """Ready pose: cocked forward and low, gripper hanging ahead of the nose."""
-    y, r, h = motion.REST
-    return K.arm_ik((r * math.cos(y), r * math.sin(y), h), (0.0, 0.0, -1.0), y)
+def arm_poses(phase: float | None = None, plant=(0.72, 0.05, -0.24)):
+    """Both arms for a still: folded (phase None) or at that pull phase on a plant whose root
+    is at `plant` (body frame, level body)."""
+    plumb = (0.0, 0.0, -1.0)
+    stem = None
+    if phase is not None:
+        stem = ((plant[0], plant[1], plant[2] + spec.GRASP_HEIGHT),
+                (plant[0], plant[1], plant[2] + spec.STEADY_HEIGHT))
+    goals = motion.arm_goals(phase, stem)
+    return [motion.goal_pose(k, g, plumb) for k, g in enumerate(goals)], [g.grip for g in goals]
 
 
-def standing(samples: int, stride: bool = False) -> tuple[bpy.types.Scene, model.Rig]:
-    """The robot at rest, or mid-stride with the arm reaching for a stem (`stride`)."""
+def standing(samples: int, stride: bool = False, dock: bool = True):
+    """The robot at rest, or mid-stride (`stride`) with both arms on a stem: one clamping it
+    high, the other gripping the base."""
     scene = stage.reset()
     stage.render_settings(scene, samples=samples)
-    r = model.build_model(scene.collection, materials.make_all())
+    r = model.build_model(scene.collection, materials.make_all(), dock=dock)
     ankles = rig.nominal_ankles(0.0)
-    arm, grip, pitch, pan = rest_arm(), 0.15, 0.0, 0.0
+    arms, grips = arm_poses()
+    pitch = 0.0
     if stride:
         for i in range(6):
             x, y, z = ankles[i]
             ankles[i] = ((x + 0.05, y, z + 0.075) if spec.TRIPOD[i] == 0 else (x - 0.04, y, z))
-        arm = K.arm_ik((0.46, -0.14, -0.19), (0.0, 0.0, -1.0))
-        grip, pitch, pan = 0.0, 0.04, -0.35
+        plant = (0.72, 0.05, -(spec.CENTER_HEIGHT - 0.012))
+        arms, grips = arm_poses(0.42, plant)
+        pitch = 0.04
+        _stem(scene, plant, pitch)
     body = rig.body_matrix((0.0, 0, spec.CENTER_HEIGHT - 0.012), 0.0, pitch, 0.0)
-    rig.stand_static(r, body, ankles, 0.0, [(0, 0, 1)] * 6, arm, grip, pan=pan, tilt=0.18)
+    rig.stand_static(r, body, ankles, 0.0, [(0, 0, 1)] * 6, arms, grips)
     stage.ground(scene)
     return scene, r
+
+
+def _stem(scene, plant, pitch: float) -> None:
+    """A stand-in broom stem under the hands (the film's broom comes from the world)."""
+    x = plant[0] * math.cos(pitch)
+    bpy.ops.mesh.primitive_cylinder_add(radius=0.008, depth=0.62, location=(x, plant[1], 0.31))
+    stem = bpy.context.active_object
+    stem.name = "lookdev_stem"
+    mat = bpy.data.materials.new("lookdev_stem")
+    mat.use_nodes = True
+    mat.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = (0.1, 0.16, 0.04, 1)
+    stem.data.materials.append(mat)
 
 
 def turntable(out: str, samples: int = 24, views: int = 6) -> str:
@@ -66,12 +87,27 @@ def hero(out: str, samples: int = 32) -> str:
     return stage.render_still(scene, cam, os.path.join(out, "hero_3m.png"))
 
 
+def top(out: str, samples: int = 32) -> list[str]:
+    """Close-ups from above the front quarter: the solar top, the dock pad and both arms,
+    folded and on a stem."""
+    paths = []
+    for tag, stride in (("top_folded", False), ("top_pull", True)):
+        scene, _ = standing(samples, stride=stride)
+        stage.sky(scene, 40, 130, strength=0.8, sun_strength=4.0, warm=0.2)
+        a = math.radians(-35 if stride else 35)
+        cam = stage.camera(scene, tag, (1.7 * math.cos(a), 1.7 * math.sin(a), 1.25),
+                           (0.05 if stride else -0.02, 0.0, 0.22), 45)
+        paths.append(stage.render_still(scene, cam, os.path.join(out, f"{tag}.png")))
+    return paths
+
+
 def main() -> None:
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
     out = argv[0] if argv else os.path.expanduser("~/.cache/hex-film/robot-lookdev")
     samples = int(argv[1]) if len(argv) > 1 else 24
     turntable(out, samples)
     hero(out, samples)
+    top(out, samples)
 
 
 if __name__ == "__main__":
