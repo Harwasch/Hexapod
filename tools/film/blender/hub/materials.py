@@ -107,7 +107,7 @@ def make_all() -> dict[str, bpy.types.Material]:
             "screen": _plain("HUB_screen", "#06080a", 0.08, coat=1.0, emit="#1c2a33", strength=0.6),
             "led": _plain("HUB_led", "#fff4e6", 0.3, emit="#ffe9cf", strength=8.0),
             "led_dim": _plain("HUB_led_dim", "#fff4e6", 0.3, emit="#ffe9cf", strength=1.2),
-            "status": _plain("HUB_status", "#2b6b3a", 0.3, emit="#4cd06a", strength=4.0),
+            "status": _plain("HUB_status", "#2b6b3a", 0.3, emit="#4cd06a", strength=2.0),
             "tote": _plain("HUB_tote", "#7c7a74", 0.7),
             "dish": _plain("HUB_dish", "#eeece6", 0.45),
         }

@@ -29,12 +29,16 @@ FILM_CROPS = ("wide", "tall")
 STILL_CROPS: dict[str, dict[str, Any]] = {
     "urban_wide": {"camera": "cam_urban_wide", "resolution": (1920, 1080)},
     "urban_tall": {"camera": "cam_urban_tall", "resolution": (1080, 1920)},
+    # The Hub deployed at a ranch base camp (tools/film/blender/basecamp).
+    "basecamp_wide": {"camera": "cam_basecamp_wide", "resolution": (1920, 1080)},
+    "basecamp_tall": {"camera": "cam_basecamp_tall", "resolution": (1080, 1920)},
 }
 
 # Each scene's .blend (in ~/.cache/hex-film/blend) and the crops it can render.
 SCENES: dict[str, dict[str, Any]] = {
     "hillside": {"blend": "hillside.blend", "crops": tuple(CROPS)},
-    "urban": {"blend": "urban.blend", "crops": tuple(STILL_CROPS)},
+    "urban": {"blend": "urban.blend", "crops": ("urban_wide", "urban_tall")},
+    "basecamp": {"blend": "basecamp.blend", "crops": ("basecamp_wide", "basecamp_tall")},
 }
 
 
