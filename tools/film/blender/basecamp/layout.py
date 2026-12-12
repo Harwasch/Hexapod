@@ -102,7 +102,7 @@ WALKER = {"xy": (6.4, -1.4), "yaw": math.radians(-20.0)}
 # Cameras: full-frame (36 mm), eye height; lenses of a stills photographer on the ground.
 CAMERAS = {
     "cam_basecamp_wide": {"pos": (8.6, -17.6, 1.7), "look": (0.0, 0.4, 1.6), "lens": 40.0, "fstop": 8.0},
-    "cam_basecamp_tall": {"pos": (4.4, -9.6, 1.35), "look": (1.0, 0.0, 2.1), "lens": 24.0, "fstop": 8.0},
+    "cam_basecamp_tall": {"pos": (4.4, -9.6, 1.35), "look": (1.8, -1.2, 2.0), "lens": 21.0, "fstop": 8.0},
 }
 FOCUS = (0.0, 0.0, 1.5)
 
