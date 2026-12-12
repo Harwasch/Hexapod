@@ -66,4 +66,4 @@ The robot is behind `build_hero` and `pose_arms` in `urban/hero.py`, so a new ro
     blender -b --python tools/film/blender/basecamp/scene_basecamp.py -- --out ~/.cache/hex-film/blend/basecamp.blend
     uv run tools/film/render/cli.py stills --scene basecamp basecamp_wide:1 basecamp_tall:1
 
-The carrier on the ramp is a stand-in box until the carrier package lands (`hub/NOTES.md`).
+The real carrier (`carrier/`) parks outside under the hub's −y wing, on charge (`hub/DESIGN.md`).

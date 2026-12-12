@@ -39,18 +39,66 @@ def test_bays_fit_between_power_rack_and_doors():
     assert bays[-1][0] + S.BAY_PITCH / 2 <= i["x1"]
 
 
-def test_carrier_fits_the_lane_and_door():
-    _ln, w, h = S.CARRIER_SIZE
+def test_the_real_carrier_cannot_share_the_box_with_the_bays():
+    """Why it parks outside: its tyres plus a person's clearance and one parked robot's depth
+    are wider than the box inside (DESIGN.md, "Where the carrier lives")."""
+    _ln, w, _h = S.CARRIER_SIZE
+    assert w == pytest.approx(1.58)
+    length, _ = S.folded_footprint()
+    assert w + 2 * 0.1 + length + 0.1 > V.inner_W
+
+
+def test_robots_walk_the_aisle_and_the_ramp():
     a, b = S.lane(V)
-    assert w + 0.08 <= b - a
-    assert S.RAMP_W >= w + 0.08
-    assert h + 0.2 <= S.DOOR_OPENING[1]
+    assert S.WALK_W + 0.2 <= b - a  # a robot in full stance, with room to turn into a bay
+    assert S.WALK_W + 0.2 <= S.RAMP_W
+    assert S.AISLE_CLEAR_H >= S.ROBOT.CENTER_HEIGHT + 0.25  # parts wall clears a walking robot
+    # The box's ramp is shallower than the carrier's own tail-lift ramp, which the robots walk.
+    assert S.ramp_angle(V) < S.ROBOT_RAMP_DEG == pytest.approx(20.9, abs=0.1)
 
 
-def test_ramp_is_within_the_carriers_climb_limit():
-    assert S.ramp_angle(V) <= S.CARRIER_MAX_RAMP_DEG
-    # The trailer box's floor is too high for its 3 m ramp: a reason the container is the hero.
-    assert S.ramp_angle(S.VARIANTS["trailer"]) > S.CARRIER_MAX_RAMP_DEG
+def test_parked_carrier_sits_under_the_wing_clear_of_struts_ramp_and_kit():
+    x0, x1, y0, y1 = S.carrier_footprint(V)
+    h_roof = S.CARRIER_SIZE[2]
+    wx0, wx1 = S.wing_x(V)
+    _, depth = S.wing_size(V)
+    # Under the wing: inside its reach, its front end under cover, roof and mast below the glass.
+    assert y0 >= -(V.W / 2 + depth) and y1 <= -V.W / 2 - 0.3
+    assert x0 >= wx0 and x1 - wx1 < 0.6
+    mast_y = (y0 + y1) / 2
+    assert S.wing_z_at(V, -1, y1) - h_roof >= 1.0
+    assert S.wing_z_at(V, -1, mast_y) - S.CARRIER_MAST_TOP >= 0.5
+    # Wing struts stand outside the carrier's length, and high enough that it drives off forward
+    # under the one ahead of its nose.
+    for xs in S.strut_xs(V):
+        assert xs < x0 - 0.2 or xs > x1 + 0.2
+    (wy, wz), (ty, tz) = S.strut_line(V, -1)
+
+    def strut_z(y):
+        return wz + (y - wy) / (ty - wy) * (tz - wz)
+
+    assert strut_z(y1) - h_roof >= S.STRUT_CLEAR + 0.2
+    assert strut_z(mast_y) - S.CARRIER_MAST_TOP >= 0.5
+    # The box's ramp (in the aisle, -y side) and the carrier do not overlap.
+    a, _b = S.lane(V)
+    assert y1 < a - 0.5
+    # The coupler sits on the wall beside the carrier's front module, the e-stop by the ramp foot.
+    cx, cy = S.coupler_at(V)
+    assert x0 < cx < x1 and y1 < cy < -V.W / 2
+    ex, ey = S.estop_at(V)
+    assert not (x0 - 0.3 < ex < x1 + 0.3 and y0 - 0.3 < ey < y1 + 0.3)
+    # Inside the perimeter.
+    pw, ph = S.PERIMETER
+    cx0, cy0 = S.PERIMETER_OFFSET
+    assert cx0 - pw / 2 < x0 and x1 + S.CARRIER.LIFT_L + S.CARRIER.FLAP_L < cx0 + pw / 2
+    assert y0 > cy0 - ph / 2
+
+
+def test_carrier_climbs_the_pad_and_hub_power_covers_its_day():
+    assert S.CARRIER_MAX_SLOPE_DEG == pytest.approx(16.7, abs=0.05)
+    day = S.LOADS["carrier: its site day's net use (carrier/spec.py)"]
+    assert day == pytest.approx(S.CARRIER.day_energy_kwh()["net"], abs=0.05)
+    assert S.CARRIER_CHARGE_KW * 4 > S.CARRIER.BATTERY_KWH * 0.5  # half a pack back in under 4 h
 
 
 def test_deployed_wings_clear_the_roof_pad_and_the_dish():

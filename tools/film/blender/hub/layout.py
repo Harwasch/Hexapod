@@ -1,8 +1,7 @@
 """The fleet round the Hub: robots parked in the bays or walking, the carrier on the ramp, the
 drone on its pad. Each placement is one function, so a model can be swapped in one place.
 
-The carrier is a STAND-IN box (claude/film-carrier builds the real one in parallel): only
-`carrier()` below knows that. NOTES.md says what to change when both branches are merged.
+Round 2: the real carrier (carrier/) parks outside under the -y wing; DESIGN.md says why.
 """
 
 from __future__ import annotations
@@ -10,7 +9,7 @@ from __future__ import annotations
 import math
 
 import bpy
-from mathutils import Matrix, Vector
+from mathutils import Matrix
 
 from . import spec as S
 
@@ -56,7 +55,7 @@ def robot(coll, name: str, pose: str = "parked", phase: float = 0.0):
 
 
 def dock_robots(coll, root, v: S.Variant, n: int) -> list:
-    """Park `n` robots in the bays, nose to the +y wall (they walk in from the lane and turn)."""
+    """Park `n` robots in the bays, nose to the +y wall (they walk in along the aisle and turn)."""
     out = []
     centre = 0.5 * (S.ROBOT_NOSE - S.ROBOT_TAIL)  # the shell's mid-length ahead of the body centre
     for k, (bx, by) in enumerate(S.bays(v)[:n]):
@@ -74,49 +73,19 @@ def place_robot(coll, root, name: str, xy, yaw: float, pose: str = "parked", z: 
 
 
 # ---------------------------------------------------------------------------------------------
-# Carrier (STAND-IN)
+# Carrier
 
 
-def carrier(coll, root, v: S.Variant, on_ramp: float = 0.5) -> bpy.types.Object:
-    """The wheeled carrier on the ramp, part way up (`on_ramp`: 0 at the foot, 1 at the sill).
+def carrier(scene, root, v: S.Variant, lift: str = "ramp", load: int = 2) -> bpy.types.Object:
+    """The real carrier (carrier/, claude/film-carrier) parked outside along the -y wall under the
+    -y wing, nose to the box's front end, its tail-lift toward the door end (spec.carrier_park):
+    on charge from the wall coupler, `load` robots stowed, the tail-lift down as a ramp."""
+    from carrier import build_carrier
 
-    STAND-IN: a 2.0 x 1.2 x 1.5 m box named `carrier_STANDIN`. To swap in claude/film-carrier's
-    model, replace the body of this function with `carrier.build_carrier(scene, location,
-    heading, payload=...)` and keep the placement maths (NOTES.md)."""
-    ln, w, h = S.CARRIER_SIZE
-    theta = math.radians(S.ramp_angle(v))
-    sill = Vector((v.L / 2 - 0.12, S.lane_centre(v), v.floor))
-    down = Vector((math.cos(theta), 0.0, -math.sin(theta)))
-    s = v.ramp * (1 - on_ramp)  # distance from the sill down the ramp to the carrier's middle
-    mid = sill + down * s
-    ob = _standin_box(coll, "carrier_STANDIN", (ln, w, h))
-    # Facing out of the box (driving down to work), nose along +x.
-    _attach(ob, root, tuple(mid), yaw=0.0, pitch=theta)
-    return ob
-
-
-def _standin_box(coll, name, size) -> bpy.types.Object:
-    import bmesh
-
-    ln, w, h = size
-    bm = bmesh.new()
-    bmesh.ops.create_cube(bm, size=1.0)
-    bmesh.ops.scale(bm, vec=(ln, w, h), verts=bm.verts)
-    bmesh.ops.translate(bm, vec=(0, 0, h / 2), verts=bm.verts)
-    me = bpy.data.meshes.new(name)
-    bm.to_mesh(me)
-    bm.free()
-    mat = bpy.data.materials.get("HUB_standin") or bpy.data.materials.new("HUB_standin")
-    mat.use_nodes = True
-    b = mat.node_tree.nodes["Principled BSDF"]
-    b.inputs["Base Color"].default_value = (0.18, 0.2, 0.22, 1.0)
-    b.inputs["Roughness"].default_value = 0.6
-    me.materials.append(mat)
-    ob = bpy.data.objects.new(name, me)
-    mod = ob.modifiers.new("bevel", "BEVEL")
-    mod.width = 0.04
-    mod.segments = 2
-    coll.objects.link(ob)
+    x, y, heading = S.carrier_park(v)
+    ob = build_carrier(scene, (0.0, 0.0, 0.0), 0.0, payload="hexapods", name="hub_carrier", load=load,
+                       lift=lift)
+    _attach(ob, root, (x, y, 0.0), yaw=heading)
     return ob
 
 

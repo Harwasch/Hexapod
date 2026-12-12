@@ -6,7 +6,7 @@ Every object is parented under one Empty `root` in the hub frame (spec.py): x to
 y left, z up, origin on the ground under the box. `deployed` 0..1 runs the setup sequence
 (spec.STAGES): doors, ramp, wings, mast, dish. `cut` takes off the roof, the -y wall above
 0.6 m and the -y wing for a look into the bays. `fleet` docks robots in the bays, parks the
-carrier stand-in on the ramp and the drone on its pad (layout.py); `site` adds the perimeter,
+the carrier outside under the -y wing on charge and the drone on its pad (layout.py); `site` adds the perimeter,
 the e-stop post, the operator shelf, the outdoor charge mat and the swap cabinet.
 """
 
@@ -151,6 +151,10 @@ def _box_shell(kit: Kit, v: S.Variant, cut: bool) -> None:
     kit.box("floor_deck", (L - 0.02, W - 0.02, v.floor - z0), (0, 0, (z0 + v.floor) / 2), "graphite")
     if not cut:
         kit.box("roof", (L - 0.02, W - 0.02, 0.05), (0, 0, v.top - 0.025), "box", bevel=0.006)
+        # Weathering: the roof is welded from pressed panels; their seams and shallow bows show.
+        for k in range(1, int(L / S.ROOF_PANEL)):
+            x = -L / 2 + k * S.ROOF_PANEL
+            kit.box("roof_seam", (0.03, W - 0.12, 0.008), (x, 0, v.top + 0.003), "box_edge")
     # Side walls (corrugated), rails, corner posts.
     hw = H - 2 * rail
     for s in (1, -1):
@@ -230,6 +234,9 @@ def _doors(kit: Kit, v: S.Variant, u: float, cut: bool) -> None:
         corrugated("door_leaf", kit, leaf - 0.06, h - 0.2, "y", (0.0, -s * leaf / 2, v.base + v.H / 2), 1, "box", hinge)
         kit.box("door_frame", (0.05, leaf, 0.1), (0, -s * leaf / 2, v.base + 0.08), "box_edge", hinge)
         kit.box("door_frame", (0.05, leaf, 0.1), (0, -s * leaf / 2, v.top - 0.08), "box_edge", hinge)
+        for z in (0.35, 0.95, 1.6, 2.2):  # four hinge knuckles per leaf, on the outer edge
+            kit.cyl("door_knuckle", 0.028, 0.14, (0.03, -s * 0.02, v.base + z * v.H / 2.59), "graphite", hinge, n=12)
+            kit.box("hinge_strap", (0.012, 0.22, 0.06), (0.035, -s * 0.13, v.base + z * v.H / 2.59), "graphite", hinge)
         for f in (0.3, 0.75):
             y = -s * leaf * f
             kit.rod("lock_rod", (0.05, y, v.base + 0.05), (0.05, y, v.top - 0.05), 0.013, "galv", hinge, n=8)
@@ -282,14 +289,12 @@ def _wings(kit: Kit, v: S.Variant, u: float, cut: bool) -> None:
         kit.box("wing_led", (length * 0.6, 0.04, 0.012), (0, -s * (depth - 0.08), S.WING_T / 2 + 0.006), "led_dim", piv)
         if u > 0.97:
             # Two telescoping struts from the side wall up to the frame, clear of the folded doors.
-            for xs in (x0 + 0.6, x0 + length * 0.55):
-                wall = (xs, s * (v.W / 2 + 0.02), v.base + 1.15)
-                c = S.wing_corners(v, s, u)
-                hy_, hz_ = c[0][1], c[0][2]
-                fy, fz = c[3][1], c[3][2]
-                t = 0.62
-                top = (xs, hy_ + (fy - hy_) * t, hz_ + (fz - hz_) * t - S.WING_T / 2 - 0.01)
-                kit.rod("wing_strut", wall, top, 0.022, "metal")
+            # Two telescoping struts from the side wall up to the frame: at the wing's front end and
+            # just ahead of the parked carrier's nose, so neither crosses the carrier (spec.strut_xs).
+            (wy, wz), (ty, tz) = S.strut_line(v, s)
+            for xs in S.strut_xs(v):
+                wall = (xs, wy, wz)
+                kit.rod("wing_strut", wall, (xs, ty, tz), 0.022, "metal")
                 kit.box("strut_foot", (0.08, 0.03, 0.08), wall, "graphite")
 
 
@@ -366,8 +371,8 @@ def _interior(kit: Kit, v: S.Variant, cut: bool) -> None:
     ceil = v.top - 0.08
     la, lb = S.lane(v)
     kit.box("lane_floor", (x1 - x0, lb - la, 0.006), ((x0 + x1) / 2, (la + lb) / 2, f + 0.003), "floor")
-    kit.box("kerb", (x1 - x0 - S.POWER_RACK_D, 0.06, 0.06),
-            ((x0 + S.POWER_RACK_D + x1) / 2, lb + 0.03, f + 0.03), "graphite")
+    kit.box("kerb", (x1 - x0 - S.POWER_RACK_D, 0.06, 0.03),
+            ((x0 + S.POWER_RACK_D + x1) / 2, lb + 0.03, f + 0.015), "graphite")
     # Power rack: battery cabinet (six LFP modules), inverter/charger and compute, across the end.
     rx = x0 + S.POWER_RACK_D / 2
     for k, (y0, y1, name) in enumerate(((-yi, -yi + 0.95, "battery"), (-yi + 0.97, 0.3, "inverter"),
@@ -382,11 +387,24 @@ def _interior(kit: Kit, v: S.Variant, cut: bool) -> None:
             kit.box("cab_seam", (0.004, y1 - y0 - 0.1, 0.006), (face + 0.002, (y0 + y1) / 2, z), "anodised")
             kit.box("cab_led", (0.004, 0.012, 0.012), (face + 0.003, y0 + 0.08, z + 0.05), "status")
         kit.box("cab_vent", (0.004, (y1 - y0) * 0.6, 0.12), (face + 0.002, (y0 + y1) / 2, ceil - 0.2), "anodised")
-    # Lane-end coupler the carrier noses into.
-    kit.box("coupler", (0.12, 0.3, 0.22), (x0 + S.POWER_RACK_D + 0.06, (la + lb) / 2, f + 0.45), "anodised",
-            bevel=0.01)
-    kit.cyl("coupler_cone", 0.06, 0.1, (x0 + S.POWER_RACK_D + 0.15, (la + lb) / 2, f + 0.45), "metal",
-            rot=(0, math.pi / 2, 0), r_top=0.035)
+    # Parts wall on the -y side of the aisle, above a walking robot's height: spare packs charging,
+    # bins of spare feet, legs and grippers.
+    # It hangs on the -y wall, so the cutaway takes it off with the wall.
+    wy = -yi + S.PARTS_WALL_D / 2
+    px0, px1 = x0 + S.POWER_RACK_D + 0.1, x1 - 0.3
+    for xe in () if cut else (px0, (px0 + px1) / 2, px1):
+        kit.box("wall_upright", (0.04, 0.03, ceil - f - S.AISLE_CLEAR_H + 0.1),
+                (xe, -yi + 0.03, f + (S.AISLE_CLEAR_H - 0.1 + ceil - f) / 2), "graphite")
+    for k, zl in enumerate(() if cut else S.WALL_SHELF_Z):
+        kit.box("wall_shelf", (px1 - px0, S.PARTS_WALL_D, 0.025), ((px0 + px1) / 2, wy, f + zl), "anodised")
+        n = int((px1 - px0) // 0.3)
+        for j in range(n):
+            bx = px0 + 0.15 + j * 0.3
+            if k == 0:
+                kit.box("wall_pack", S.PACK, (bx, wy + 0.02, f + zl + 0.0125 + S.PACK[2] / 2), "graphite",
+                        bevel=0.008)
+            elif (j + k) % 3:
+                kit.box("wall_bin", (0.26, S.PARTS_WALL_D - 0.04, 0.2), (bx, wy, f + zl + 0.11), "tote", bevel=0.01)
     # Robot bays along +y: belly plates, uprights between bays, shelves above with swap packs.
     bays = S.bays(v)
     ys0, ys1 = lb + 0.04, yi - 0.02
@@ -467,6 +485,18 @@ def _site(kit: Kit, v: S.Variant) -> None:
     kit.box("estop_box", (0.14, 0.14, 0.14), (ex, ey, S.ESTOP_H - 0.05), "estop_yellow", bevel=0.01)
     kit.cyl("estop_head", 0.04, 0.035, (ex + 0.0, ey, S.ESTOP_H + 0.04), "estop_red", n=20)
     kit.box("estop_base", (0.3, 0.3, 0.06), (ex, ey, 0.03), "graphite")
+    # Outside charge coupler for the carrier parked under the -y wing: a pedestal on the wall with a
+    # cable reel, its lead looped to the carrier's front module.
+    cx_, cy_ = S.coupler_at(v)
+    kit.box("coupler_box", (0.42, 0.22, 0.6), (cx_, cy_, 0.75), "graphite", bevel=0.01)
+    kit.box("coupler_post", (0.1, 0.1, 0.45), (cx_, cy_, 0.225), "graphite")
+    kit.cyl("cable_reel", 0.17, 0.1, (cx_, cy_ - 0.16, 0.72), "anodised", rot=(math.pi / 2, 0, 0), n=24)
+    kit.box("coupler_led", (0.06, 0.004, 0.012), (cx_ + 0.1, cy_ - 0.112, 0.95), "status")
+    px, py, _ = S.carrier_park(v)
+    end = (px - 0.55, py + S.CARRIER.OVERALL_W / 2 - 0.25, 0.62)
+    mid = ((cx_ + end[0]) / 2, (cy_ + end[1]) / 2, 0.06)
+    kit.rod("carrier_lead", (cx_, cy_ - 0.2, 0.62), mid, 0.012, "rubber", n=6)
+    kit.rod("carrier_lead", mid, end, 0.012, "rubber", n=6)
     # Operator shelf on the +y wall, under the wing: fold-down shelf, rugged laptop, stool.
     dx, dy = S.desk_at(v)
     ln, dp, h = S.DESK
@@ -544,8 +574,7 @@ def build_hub(scene, location=(0.0, 0.0, 0.0), heading: float = 0.0, variant: st
     if fleet:
         n = len(S.bays(v)) if docked is None else docked
         layout.dock_robots(coll, root, v, n)
-        if deployed >= 0.99:
-            layout.carrier(coll, root, v)
-            if not cut:
-                layout.drone_on_pad(coll, root, v)
+        if deployed >= 0.99 and not cut:  # the cutaway looks in from the carrier's side
+            layout.carrier(scene, root, v)
+            layout.drone_on_pad(coll, root, v)
     return root

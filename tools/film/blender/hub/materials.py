@@ -90,11 +90,82 @@ def _checker_plate() -> bpy.types.Material:
     return mat
 
 
+def _weathered(base: bpy.types.Material) -> bpy.types.Material:
+    """The bone paint after a season on a ranch: soil dust splashed up the lower walls, settled on
+    the roof, and faint streaks run down from the top rail. By world height (the box stands on
+    level ground at z 0) and the surface normal, broken up by noise."""
+    mat = bpy.data.materials.get("HUB_box_weathered")
+    if mat:
+        return mat
+    mat = base.copy()
+    mat.name = "HUB_box_weathered"
+    nt = mat.node_tree
+    b = nt.nodes["Principled BSDF"]
+    geo = nt.nodes.new("ShaderNodeNewGeometry")
+    sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+    nt.links.new(geo.outputs["Position"], sep.inputs["Vector"])
+    low = nt.nodes.new("ShaderNodeMapRange")  # 1 at the ground, 0 by 0.9 m
+    low.inputs["From Min"].default_value = 0.9
+    low.inputs["From Max"].default_value = 0.15
+    nt.links.new(sep.outputs["Z"], low.inputs["Value"])
+    nrm = nt.nodes.new("ShaderNodeSeparateXYZ")
+    nt.links.new(geo.outputs["Normal"], nrm.inputs["Vector"])
+    up = nt.nodes.new("ShaderNodeMapRange")  # upward faces hold dust
+    up.inputs["From Min"].default_value = 0.8
+    up.inputs["From Max"].default_value = 1.0
+    up.inputs["To Max"].default_value = 0.55
+    nt.links.new(nrm.outputs["Z"], up.inputs["Value"])
+    streak = nt.nodes.new("ShaderNodeTexNoise")  # long vertical streaks
+    streak.inputs["Scale"].default_value = 6.0
+    streak.inputs["Detail"].default_value = 3.0
+    sc = nt.nodes.new("ShaderNodeMapping")
+    sc.inputs["Scale"].default_value = (6.0, 6.0, 0.25)
+    nt.links.new(geo.outputs["Position"], sc.inputs["Vector"])
+    nt.links.new(sc.outputs["Vector"], streak.inputs["Vector"])
+    st = nt.nodes.new("ShaderNodeMapRange")
+    st.inputs["From Min"].default_value = 0.6
+    st.inputs["From Max"].default_value = 0.8
+    st.inputs["To Max"].default_value = 0.22
+    nt.links.new(streak.outputs["Fac"], st.inputs["Value"])
+    blot = nt.nodes.new("ShaderNodeTexNoise")
+    blot.inputs["Scale"].default_value = 3.5
+    blot.inputs["Detail"].default_value = 8.0
+    nt.links.new(geo.outputs["Position"], blot.inputs["Vector"])
+    bl = nt.nodes.new("ShaderNodeMapRange")
+    bl.inputs["From Min"].default_value = 0.35
+    bl.inputs["From Max"].default_value = 0.7
+    bl.inputs["To Min"].default_value = 0.3
+    nt.links.new(blot.outputs["Fac"], bl.inputs["Value"])
+    a = nt.nodes.new("ShaderNodeMath")
+    a.operation = "MAXIMUM"
+    nt.links.new(low.outputs["Result"], a.inputs[0])
+    nt.links.new(up.outputs["Result"], a.inputs[1])
+    a2 = nt.nodes.new("ShaderNodeMath")
+    a2.operation = "MAXIMUM"
+    nt.links.new(a.outputs["Value"], a2.inputs[0])
+    nt.links.new(st.outputs["Result"], a2.inputs[1])
+    k = nt.nodes.new("ShaderNodeMath")
+    k.operation = "MULTIPLY"
+    nt.links.new(a2.outputs["Value"], k.inputs[0])
+    nt.links.new(bl.outputs["Result"], k.inputs[1])
+    k2 = nt.nodes.new("ShaderNodeMath")
+    k2.operation = "MULTIPLY"
+    k2.inputs[1].default_value = 0.6
+    nt.links.new(k.outputs["Value"], k2.inputs[0])
+    mix = nt.nodes.new("ShaderNodeMix")
+    mix.data_type = "RGBA"
+    mix.inputs["A"].default_value = b.inputs["Base Color"].default_value[:]
+    mix.inputs["B"].default_value = RM.DUST
+    nt.links.new(k2.outputs["Value"], mix.inputs["Factor"])
+    nt.links.new(mix.outputs["Result"], b.inputs["Base Color"])
+    return mat
+
+
 def make_all() -> dict[str, bpy.types.Material]:
     m = dict(RM.make_all())
     m.update(
         {
-            "box": m["paint"],  # the box shares the robot's bone paint
+            "box": _weathered(m["paint"]),  # the robot's bone paint, after a season outside
             "box_edge": m["paint_edge"],
             "panel": _panel(),
             "floor": _checker_plate(),

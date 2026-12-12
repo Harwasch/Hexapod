@@ -6,7 +6,8 @@ along the box toward the doors, y to the left seen from the doors, z up.
 
 The design language follows the landing page's hub (apps/web/src/landing/scene.js, "Hub: 20 ft
 container or 16 ft trailer box"): ISO box or trailer box, fold-out solar wings of 1722 x 1134 mm
-panels, telescoping mast, flat satellite dish, swinging doors, a carrier ramp in the lane.
+panels, telescoping mast, flat satellite dish, swinging doors, a ramp. Round 2: the real carrier
+(carrier/spec.py, 3.4 x 1.58 m) parks outside under the -y wing; the inside is all for robots.
 DESIGN.md explains the choices and lists what is assumed.
 """
 
@@ -31,6 +32,7 @@ def _load(name: str, rel: str):
 
 ROBOT = _load("hub_robot_spec", "robot/spec.py")
 DRONE = _load("hub_drone_spec", "drone/spec.py")
+CARRIER = _load("hub_carrier_spec", "carrier/spec.py")
 
 
 # --- The box ------------------------------------------------------------------------------------
@@ -69,20 +71,27 @@ WALL = 0.043  # (W - inner W) / 2 for the ISO box
 CORNER = (0.178, 0.162, 0.118)  # ISO 1161 corner casting
 CORRUGATION_PITCH = 0.278  # side-wall corrugation pitch (scene.js)
 CORRUGATION_DEPTH = 0.036
+ROOF_PANEL = 1.16  # roof panel width between seams
 CRIB = (0.36, 0.36)  # timber crib under each bottom corner casting (plan)
 
 DOOR_OPENING = (2.343, 2.28)  # ISO door opening, width x height above the floor
 DOOR_OPEN_DEG = 270.0  # leaves swing round flat against the side walls
 DOOR_LEAF = DOOR_OPENING[0] / 2 + 0.03
 
-# --- Interior: a carrier lane on the -y side, robot bays along the +y wall ------------------------
-LANE_W = 1.30  # the carrier is 1.2 m wide (claude/film-carrier): 50 mm each side, kerb-guided
+# --- Interior: a robot aisle on the -y side, robot bays along the +y wall -------------------------
+# Round 2: the real carrier is 1.58 m over its tyres, too wide to share the box with the bays
+# (DESIGN.md, "Where the carrier lives"). The old lane is now the robots' aisle, with a parts wall
+# above robot height along the -y wall.
+LANE_W = 1.30  # aisle: a robot walks it in full stance (0.99 m over the feet) and turns into a bay
+PARTS_WALL_D = 0.32  # shelves on the -y wall, above WALL_SHELF_Z
+WALL_SHELF_Z = (0.75, 1.25, 1.75)
+AISLE_CLEAR_H = 0.70  # nothing hangs into the aisle below this (a walking robot is 0.45 tall)
 POWER_RACK_D = 0.60  # battery + inverter + compute cabinets across the closed (front) end
 BAY_PITCH = 1.0  # bays along x
 BAY_GAP_DOOR = 0.20  # clear strip inside the doors
 BAY_SHELF_Z = 0.66  # swap-pack shelf above the bays, above the floor
 SHELF_LEVELS = (0.66, 1.26, 1.80)  # shelves above the bays: swap packs, tools, seed and flagging
-PACK = (0.30, 0.22, 0.16)  # a robot's swap pack (x, y, z)
+PACK = (0.26, 0.18, 0.12)  # a robot's 0.5 kWh swap pack (x, y, z), about 4.5 kg
 PACKS_PER_BAY = 2  # on the shelf above each bay, charging
 CHARGE_PAD = (0.36, 0.24)  # belly contact plate in each bay (spring pogo pins, robot lowers on it)
 
@@ -93,7 +102,7 @@ def interior(v: Variant) -> dict:
 
 
 def lane(v: Variant) -> tuple[float, float]:
-    """Carrier lane, y from the -y wall to its kerb."""
+    """The robots' aisle, y from the -y wall to the bay rack's front."""
     yi = v.inner_W / 2
     return (-yi, -yi + LANE_W)
 
@@ -124,9 +133,9 @@ FOLD_FEET = tuple((0.75 * x, 0.80 * y) for x, y in ROBOT.FEET)  # nominal stance
 FOOT_PAD_R = 0.045  # rubber foot pad radius in plan
 ROBOT_NOSE = ROBOT.LENGTH / 2  # nose ahead of the body centre
 ROBOT_TAIL = ROBOT.TAIL  # tail behind it
-ROBOT_MASS = 28.0  # kg, assumed (shell, six legs, two arms, 1 kWh pack)
-ROBOT_PACK_KWH = 1.0  # assumed swap pack
-ROBOT_CHARGE_KW = 0.35  # bay charger (1 kWh in about 3 h)
+ROBOT_MASS = 16.0  # kg: carrier/spec.py ROBOT_MASS (12 kg host, two arms, top and hopper)
+ROBOT_PACK_KWH = 0.5  # carrier/spec.py ROBOT_PACK_KWH
+ROBOT_CHARGE_KW = 0.2  # bay charger (a 0.5 kWh pack in about 2.5 h)
 FOLDED_HEIGHT = 0.42  # top of the folded arms above the floor (look-dev measured, rounded up)
 
 
@@ -226,12 +235,12 @@ BATTERY_MODULES = 6
 BATTERY_MODULE_KG = 46.0
 BATTERY_DOD = 0.9
 INVERTER_KW = 8.0  # 48 V inverter/charger with a generator input
-CARRIER_CHARGE_KW = 3.3  # lane-end coupler (J1772-class level 2)
+CARRIER_CHARGE_KW = 3.3  # outside coupler on the -y wall (J1772-class level 2)
 
 # Daily energy (kWh/day) on a working day; DESIGN.md has the reasoning for each.
 LOADS = {
-    "robots: 5 packs recharged (1 kWh each)": 5.0,
-    "carrier: half its 12 kWh pack": 6.0,
+    "robots: six packs topped up overnight (half of 0.5 kWh each)": 1.6,
+    "carrier: its site day's net use (carrier/spec.py)": round(CARRIER.day_energy_kwh()["net"], 1),
     "drone: 8 flights x 0.09 kWh": 0.7,
     "satellite terminal (60 W avg)": 1.4,
     "compute and radios (90 W)": 2.2,
@@ -258,8 +267,22 @@ def autonomy_days() -> float:
 # --- Ramp, mast, dish, roof pad ---------------------------------------------------------------------
 RAMP_W = 1.30
 RAMP_T = 0.05
-CARRIER_SIZE = (2.0, 1.2, 1.5)  # the stand-in: claude/film-carrier's box (length, width, height)
-CARRIER_MAX_RAMP_DEG = 15.0  # assumed until carrier/spec.py lands (NOTES.md: swap)
+# The real carrier, from carrier/spec.py: (length, width over the tyres, rack roof), mast top.
+CARRIER_SIZE = (
+    CARRIER.FRONT_X1 - CARRIER.LIFT_X,  # 3.40: nose to the tail-lift columns
+    CARRIER.OVERALL_W,  # 1.58
+    CARRIER.ROOF_Z + CARRIER.ROOF_T,  # 1.54
+)
+CARRIER_MAST_TOP = CARRIER.MAST_TOP  # 1.98
+CARRIER_MAX_SLOPE_DEG = math.degrees(CARRIER.STABILITY_SLOPE)  # 16.7: its rated grade
+ROBOT_RAMP_DEG = math.degrees(CARRIER.ramp_angle())  # 21: the robots already walk the carrier's ramp
+WALK_W = 2 * max(abs(y) for _, y in ROBOT.FEET) + 2 * 0.045  # robot's width over its feet, walking
+
+# Carrier parking: outside, along the -y wall under the -y wing, nose to the front end and its
+# tail-lift toward the door end (so robots walk from the box's ramp foot straight onto it).
+CARRIER_SIDE_GAP = 0.60  # box wall to the carrier's tyres: room for the coupler and a person
+CARRIER_REAR_PAST_DOORS = 0.50  # its tail-lift columns this far past the door end
+STRUT_CLEAR = 0.10  # wing struts above the carrier's roof, at least
 
 
 def ramp_angle(v: Variant) -> float:
@@ -307,7 +330,49 @@ def out_pad_centre(v: Variant) -> tuple[float, float]:
 
 
 def estop_at(v: Variant) -> tuple[float, float]:
-    return (v.L / 2 + 0.35, lane(v)[0] - 0.55)
+    """At the ramp foot on the +y side, between the ramp and the outdoor mat."""
+    return (v.L / 2 + 0.55, lane(v)[1] + 0.45)
+
+
+def carrier_park(v: Variant) -> tuple[float, float, float]:
+    """(x, y, heading) of the parked carrier's origin (the articulation joint, on the ground)."""
+    x = v.L / 2 + CARRIER_REAR_PAST_DOORS + CARRIER.LIFT_X  # LIFT_X is negative: behind the joint
+    y = -(v.W / 2 + CARRIER_SIDE_GAP + CARRIER.OVERALL_W / 2)
+    return (x, y, math.pi)
+
+
+def carrier_footprint(v: Variant) -> tuple[float, float, float, float]:
+    """(x0, x1, y0, y1) the parked carrier covers, tail-lift stowed."""
+    x, y, _ = carrier_park(v)
+    return (x - CARRIER.FRONT_X1, x - CARRIER.LIFT_X, y - CARRIER.OVERALL_W / 2, y + CARRIER.OVERALL_W / 2)
+
+
+def coupler_at(v: Variant) -> tuple[float, float]:
+    """Outside charge coupler on the -y wall, level with the carrier's front module."""
+    x, _, _ = carrier_park(v)
+    return (x - 0.6, -v.W / 2 - 0.12)
+
+
+def wing_z_at(v: Variant, side: int, y: float) -> float:
+    """Underside height of the deployed wing on `side` at lateral position y."""
+    c = wing_corners(v, side, 1.0)
+    (_, y0, z0), (_, y1, z1) = c[1], c[2]
+    t = (y - y0) / (y1 - y0)
+    return z0 + t * (z1 - z0) - WING_T / 2
+
+
+def strut_xs(v: Variant) -> tuple[float, float]:
+    """Wing struts at the wing's front end and just ahead of the parked carrier's nose."""
+    x0, _ = wing_x(v)
+    return (x0 + 0.4, carrier_footprint(v)[0] - 0.25)
+
+
+def strut_line(v: Variant, side: int) -> tuple[tuple[float, float], tuple[float, float]]:
+    """(y, z) of a strut's wall foot and its top under the wing."""
+    c = wing_corners(v, side, 1.0)
+    hy, hz, fy, fz = c[0][1], c[0][2], c[3][1], c[3][2]
+    t = 0.62
+    return ((side * (v.W / 2 + 0.02), v.base + 1.15), (hy + (fy - hy) * t, hz + (fz - hz) * t - WING_T / 2 - 0.01))
 
 
 def desk_at(v: Variant) -> tuple[float, float]:
@@ -325,9 +390,8 @@ def mass_budget(v: Variant, robots: int | None = None) -> dict[str, float]:
         "cabinets, inverter, compute": 180.0,
         "bay racking, shelves, chargers": 220.0,
         "ramp, mast, dish, weather": 140.0,
-        "swap packs": n * PACKS_PER_BAY * 7.5,
-        "robots": n * ROBOT_MASS,
-        "carrier (assumed)": 450.0,
+        "swap packs": n * PACKS_PER_BAY * 4.5,
+        "robots (in the bays)": n * ROBOT_MASS,
     }
 
 
