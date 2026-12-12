@@ -50,7 +50,7 @@ def args() -> argparse.Namespace:
     p.add_argument("--out", type=Path, default=Path.home() / ".cache/hex-film/blend/basecamp.blend")
     p.add_argument("--assets", type=Path, default=fetch_assets.DEFAULT_CACHE)
     p.add_argument("--no-pack", action="store_true", help="keep image paths instead of packing")
-    p.add_argument("--grass", type=int, default=260000, help="tuft candidates before thinning")
+    p.add_argument("--grass", type=int, default=420000, help="tuft candidates before thinning")
     return p.parse_args(argv)
 
 
@@ -186,13 +186,18 @@ def grass_tufts(col, src_parent, road: np.ndarray, n: int) -> bpy.types.Object:
     src = _sources("basecamp_tufts", src_parent, meshes)
     rng = np.random.default_rng(11)
     cam = np.array(L.CAMERAS["cam_basecamp_wide"]["pos"][:2])
-    # Polar samples round the wide camera, looking north: dense near, sparse out to 70 m.
-    rr = 70.0 * np.sqrt(rng.random(n)) ** 1.6
-    th = math.radians(100.0) + rng.uniform(-1.0, 1.0, n) * math.radians(55.0)
+    # Polar samples round the eye-level (tall) camera, looking north: dense near, sparse to 110 m.
+    cam = np.array(L.CAMERAS["cam_basecamp_tall"]["pos"][:2])
+    rr = 110.0 * np.sqrt(rng.random(n)) ** 1.6
+    th = math.radians(95.0) + rng.uniform(-1.0, 1.0, n) * math.radians(70.0)
     x = cam[0] + rr * np.cos(th)
     y = cam[1] + rr * np.sin(th)
-    keep = rng.random(n) < np.clip(1.4 - rr / 60.0, 0.15, 1.0)
-    keep &= np.hypot((x - L.HUB_POS[0]) / 1.25, y - L.HUB_POS[1]) > L.PAD_RADIUS * 0.8
+    keep = rng.random(n) < np.clip(1.4 - rr / 70.0, 0.12, 1.0)
+    # Feathered edges: the grass thins over a metre or two into the pad and the road, trampled
+    # and broken up by noise, instead of stopping on a line.
+    jitter = 0.6 * L._noise(x / 3.0, y / 3.0)
+    rp = np.hypot((x - L.HUB_POS[0]) / 1.25, y - L.HUB_POS[1]) / L.PAD_RADIUS + 0.25 * jitter
+    p_pad = np.clip((rp - 0.75) / 0.35, 0.0, 1.0)
     from mathutils.kdtree import KDTree
 
     line = np.concatenate([road, proplayout.resample(L.ROAD_SPUR, 0.5)])
@@ -201,14 +206,17 @@ def grass_tufts(col, src_parent, road: np.ndarray, n: int) -> bpy.types.Object:
         kd.insert((lx, ly, 0.0), i)
     kd.balance()
     d = np.array([kd.find((px, py, 0.0))[2] for px, py in zip(x, y, strict=True)])
-    keep &= d > proplayout.ROAD_HALF + 0.3
-    x, y = x[keep], y[keep]
+    p_road = np.clip((d - proplayout.ROAD_HALF * 0.8 + 0.8 * jitter) / 1.6, 0.0, 1.0)
+    keep &= rng.random(n) < p_pad * p_road
+    # Short, sparse tufts where they thin (trampled), full height out in the field.
+    edge = np.minimum(p_pad, p_road)
+    x, y, edge = x[keep], y[keep], edge[keep]
     z = L.height(x, y) - 0.01
     m = len(x)
     p = np.array(weights, float) / sum(weights)
     kinds = rng.choice(len(meshes), m, p=p)
     rots = np.stack([rng.normal(0, 0.06, m), rng.normal(0, 0.06, m), rng.uniform(0, 2 * math.pi, m)], -1)
-    s = rng.uniform(0.75, 1.25, m)
+    s = rng.uniform(0.75, 1.25, m) * (0.45 + 0.55 * edge)
     print(f"[basecamp] grass: {m} tufts")
     return scatter("basecamp_grass", col, src, np.stack([x, y, z], -1), kinds, rots, np.stack([s, s, s], -1))
 
@@ -256,7 +264,9 @@ def base(scene, col) -> bpy.types.Object:
     # One robot on the outdoor charge mat (parked, charging), one walking out to work.
     ox, oy = HS.out_pad_centre(v)
     HL.place_robot(hub_col, root, "rangehand_charging", (ox, oy), math.radians(100), "parked", z=0.035)
-    HL.place_robot(hub_col, root, "rangehand_walking", L.WALKER["xy"], L.WALKER["yaw"], "walking", phase=0.3)
+    w = L.WALKER_WORLD
+    HL.place_robot(hub_col, root, "rangehand_walking", L.world_to_hub(w["xy"]), w["yaw_world"] - L.HUB_HEADING,
+                   "walking", phase=0.3)
     return root
 
 

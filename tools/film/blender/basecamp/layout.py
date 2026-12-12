@@ -21,8 +21,9 @@ def sun_dir() -> tuple[float, float, float]:
     return (math.cos(e) * math.sin(a), math.cos(e) * math.cos(a), math.sin(e))
 
 
-# The hub: doors to the south-east, so the camera (south-east, looking north-west) sees the open
-# doors, the carrier on the ramp, the lane-side wing lit edge-on and the mast against the hills.
+# The hub: doors to the south-east. The wide camera is high (6 m, as from the operator's drone or
+# the bank above the road) so the roof, both wings, the dish and the drone pad read; the tall one is
+# at eye height with the walking robot close.
 HUB_POS = (0.0, 0.0)
 HUB_HEADING = math.radians(-35.0)  # the hub's +x (door end) from east, counter-clockwise
 PAD_RADIUS = 8.5  # levelled gravel pad (its x radius is 1.25 times this: world/props.pad_mesh)
@@ -96,15 +97,21 @@ def oaks(seed: int = 7) -> list[dict]:
 
 
 # The fleet round the hub, in the HUB frame (hub/spec.py): one robot on the outdoor charge mat,
-# one walking out from the ramp foot toward the work.
-WALKER = {"xy": (6.4, -1.4), "yaw": math.radians(-20.0)}
+# one walking out past the camera toward the work (given in the world frame: world_to_hub).
+WALKER_WORLD = {"xy": (3.3, -6.6), "yaw_world": math.radians(-60.0)}  # close to the tall camera, heading out
 
 # Cameras: full-frame (36 mm), eye height; lenses of a stills photographer on the ground.
 CAMERAS = {
-    "cam_basecamp_wide": {"pos": (8.6, -17.6, 1.7), "look": (0.0, 0.4, 1.6), "lens": 40.0, "fstop": 8.0},
-    "cam_basecamp_tall": {"pos": (4.4, -9.6, 1.35), "look": (1.8, -1.2, 2.0), "lens": 21.0, "fstop": 8.0},
+    "cam_basecamp_wide": {"pos": (18.0, -20.0, 6.0), "look": (-1.5, 1.0, 0.6), "lens": 35.0, "fstop": 11.0},
+    "cam_basecamp_tall": {"pos": (5.6, -10.4, 1.3), "look": (1.2, -2.6, 1.5), "lens": 22.0, "fstop": 8.0},
 }
 FOCUS = (0.0, 0.0, 1.5)
+
+
+def world_to_hub(p) -> tuple[float, float]:
+    c, s = math.cos(HUB_HEADING), math.sin(HUB_HEADING)
+    dx, dy = p[0] - HUB_POS[0], p[1] - HUB_POS[1]
+    return (c * dx + s * dy, -s * dx + c * dy)
 
 
 def hub_to_world(p) -> tuple[float, float]:
