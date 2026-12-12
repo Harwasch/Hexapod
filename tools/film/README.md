@@ -5,20 +5,22 @@ The real-time engine (`apps/web/src/lab`) stays in the repo but this page plays 
 
 ## Layout
 
-| Path                          | Owner    | What                                                                                       |
-| ----------------------------- | -------- | ------------------------------------------------------------------------------------------ |
-| `tools/film/site/`            | terrain  | The real place: fetches USGS lidar and NAIP windows, derives heights, colour, oaks, shrubs |
-| `tools/film/timeline/`        | timeline | Node exporter: runs the engine's plan and rig code, writes `out/*.json`                    |
-| `tools/film/blender/world/`   | world    | bpy scripts: terrain, grass, oaks, broom, flagging, sky, sun, materials                    |
-| `tools/film/blender/robot/`   | robot    | bpy scripts: hexapod + FA-2 arm model, IK rig, tripod gait, pull                           |
-| `tools/film/blender/scene.py` | world    | assembles world + robot + cameras from the timeline into one .blend                        |
-| `tools/film/blender/urban/`   | urban    | a stand-alone still: the robot picking up litter on a city greenway edge (`urban.blend`)   |
-| `tools/film/render/`          | render   | Modal app: Blender + OptiX GPU, resumable per-frame render, cost report                    |
-| `tools/film/assets.toml`      | world    | every external asset: URL, sha256, licence (CC0 only); fetched to the cache                |
-| `tools/film/CREDITS.md`       | world    | human-readable asset credits                                                               |
-| `tools/film/encode/`          | player   | frames → AVIF/WebP chapter packs, manifest, overlay data, placeholder frames               |
-| `apps/web/src/lab/film/`      | player   | scroll follower, chapter media loader, overlay sync                                        |
-| `apps/web/public/film/`       | player   | encoded chapter media (the only binaries in git)                                           |
+| Path                           | Owner    | What                                                                                       |
+| ------------------------------ | -------- | ------------------------------------------------------------------------------------------ |
+| `tools/film/site/`             | terrain  | The real place: fetches USGS lidar and NAIP windows, derives heights, colour, oaks, shrubs |
+| `tools/film/timeline/`         | timeline | Node exporter: runs the engine's plan and rig code, writes `out/*.json`                    |
+| `tools/film/blender/world/`    | world    | bpy scripts: terrain, grass, oaks, broom, flagging, sky, sun, materials                    |
+| `tools/film/blender/robot/`    | robot    | bpy scripts: hexapod + FA-2 arm model, IK rig, tripod gait, pull                           |
+| `tools/film/blender/scene.py`  | world    | assembles world + robot + cameras from the timeline into one .blend                        |
+| `tools/film/blender/urban/`    | urban    | a stand-alone still: the robot picking up litter on a city greenway edge (`urban.blend`)   |
+| `tools/film/blender/hub/`      | hub      | the field operating base (20 ft container): `build_hub`, spec, DESIGN.md, look-dev stills  |
+| `tools/film/blender/basecamp/` | hub      | a stand-alone still: the Hub deployed by the ranch road at golden hour (`basecamp.blend`)  |
+| `tools/film/render/`           | render   | Modal app: Blender + OptiX GPU, resumable per-frame render, cost report                    |
+| `tools/film/assets.toml`       | world    | every external asset: URL, sha256, licence (CC0 only); fetched to the cache                |
+| `tools/film/CREDITS.md`        | world    | human-readable asset credits                                                               |
+| `tools/film/encode/`           | player   | frames → AVIF/WebP chapter packs, manifest, overlay data, placeholder frames               |
+| `apps/web/src/lab/film/`       | player   | scroll follower, chapter media loader, overlay sync                                        |
+| `apps/web/public/film/`        | player   | encoded chapter media (the only binaries in git)                                           |
 
 Caches and renders never go in git: `~/.cache/hex-film/{assets,blend,frames}`. The real place's data and its
 derived textures live in `~/.cache/hex-film/assets/site/oak-bench/{raw,derived}`.
@@ -54,3 +56,14 @@ derived textures live in `~/.cache/hex-film/assets/site/oak-bench/{raw,derived}`
     uv run tools/film/render/cli.py stills --scene urban urban_wide:1 urban_tall:1
 
 The robot is behind `build_hero` and `pose_arms` in `urban/hero.py`, so a new robot model changes one file.
+
+## Base-camp still
+
+`tools/film/blender/basecamp/scene_basecamp.py` builds `~/.cache/hex-film/blend/basecamp.blend`: the Hub
+(`tools/film/blender/hub`, DESIGN.md) deployed on a gravel pad by the ranch road at golden hour, cameras
+`cam_basecamp_wide` and `cam_basecamp_tall`, crops `basecamp_wide` and `basecamp_tall`:
+
+    blender -b --python tools/film/blender/basecamp/scene_basecamp.py -- --out ~/.cache/hex-film/blend/basecamp.blend
+    uv run tools/film/render/cli.py stills --scene basecamp basecamp_wide:1 basecamp_tall:1
+
+The carrier on the ramp is a stand-in box until the carrier package lands (`hub/NOTES.md`).
