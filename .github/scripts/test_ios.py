@@ -1,0 +1,30 @@
+"""The iOS dispatch can select coverage, but cannot bypass the UI gate."""
+from pathlib import Path
+import unittest
+
+import yaml
+
+
+class IOSWorkflowTests(unittest.TestCase):
+    def setUp(self):
+        path = Path(__file__).resolve().parents[1] / "workflows/ios.yml"
+        self.workflow = yaml.safe_load(path.read_text())
+
+    def test_dispatch_selects_smoke_by_default(self):
+        triggers = self.workflow.get("on", self.workflow.get(True))
+        option = triggers["workflow_dispatch"]["inputs"]["full_ui_tests"]
+        self.assertEqual(option["type"], "boolean")
+        self.assertIs(option["default"], False)
+        job = self.workflow["jobs"]["ui-tests"]
+        runners = [step for step in job["steps"] if "ui_tests.py" in step.get("run", "")]
+        self.assertEqual(len(runners), 1)
+        self.assertEqual(runners[0]["env"]["FULL_UI_TESTS"], "${{ inputs.full_ui_tests }}")
+        self.assertFalse(runners[0].get("continue-on-error", False))
+        self.assertNotIn("full_ui_tests", runners[0].get("if", ""))
+
+    def test_both_suites_gate_testflight(self):
+        jobs = self.workflow["jobs"]
+        self.assertFalse(jobs["ui-tests"].get("continue-on-error", False))
+        self.assertNotIn("if", jobs["ui-tests"])
+        self.assertIn("ui-tests", jobs["testflight"]["needs"])
+        self.assertEqual(jobs["testflight"]["if"], "${{ inputs.testflight }}")

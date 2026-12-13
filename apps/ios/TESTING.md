@@ -226,6 +226,20 @@ xcrun xcresulttool export attachments --path apps/ios/build/HexUITests.xcresult 
   --output-path apps/ios/build/ui-screenshots
 ```
 
+The default smoke suite targets about three minutes of test execution, excluding
+simulator boot and compilation. Both flows retain screenshots.
+
+- `testRecordUploadAndOpenCapture` launches the camera, records a fixture scan,
+  waits for upload, opens Your captures and checks the native viewer and cutaway.
+- `testSettingsLiveSplatToggle` changes Live splat, reopens Settings to check the
+  change and restores the original switch value.
+
+For release validation, select **full_ui_tests** on the iOS workflow dispatch
+(default false) or run `FULL_UI_TESTS=true python3 apps/ios/ci_scripts/ui_tests.py`
+on macOS. This removes the test filters and includes both smoke flows, the globe,
+training, Ask, providers and sign-in. TestFlight waits for the selected UI suite
+as well as the package builds, app build and package tests.
+
 The workflow runs package `tests` and `ui-tests` in parallel after `app`, retaining the full
 result bundle and `ios-ui-screenshots`. Every UI step attaches a screenshot with
 `lifetime = .keepAlways`. Screenshots are evidence produced by the simulator run;
@@ -264,6 +278,9 @@ In UI-test mode:
 - Cesium is created and loaded when its screen opens. The test session forces bundled
   resources, bundled Natural Earth imagery and ellipsoid terrain; no online map providers
   or heap polling. Its clock stops, flights are instant and rendering is on request.
+  The fixture hides WebKit descendants from accessibility snapshots while the native
+  controls remain available. The empty-globe test requires a single hittable Back
+  button and verifies that tapping it returns to the camera.
 - Captures and upload state live in Application Support/UITest/{Captures,Uploads}.
   `-uiTestResetCaptures` clears only that isolated inventory before launch. The harness
   uses it by default; omit it for a relaunch/resume test. `-uiTestGlobeEmpty` selects the
@@ -275,8 +292,11 @@ In UI-test mode:
 `FixtureCaptureServing`, only in Debug UI-test mode. This is the chosen API stub:
 `CaptureUploadQueue` uses it for store/refine, and the capture catalog refresh uses
 it for status. It constructs no URLSession or background upload. Site selection and
-globe snapshots use `FakeGlobeDataSource`. The tests enter a fixture credential through
-Settings and remove it afterward, exercising the existing Keychain UI.
+globe snapshots use `FakeGlobeDataSource`. These fixtures need no credentials.
+Only the full suite's `testSettingsAndKeychainSignIn` enters and removes a token.
+The simulator has intermittently kept the Sign in label after tapping. The test
+still requires Saved. Unsigned Debug UI tests use a process-local token store.
+Verify actual Keychain writes separately on a signed device.
 
 Store writes the real durable `UploadState` to the isolated upload folder, with
 `storedInCloud=true`, no job, and catalog status `not-started`/empty jobs. The real
@@ -302,7 +322,7 @@ provide `capture.row.<local-id>`, `capture.detail`, `capture.status`, `capture.r
 `capture.share`, `capture.delete`, `capture.confirmDelete` and `capture.openGlobe`.
 The globe provides `globe.scanPicker`, `globe.scan.<capture-id>`, `globe.empty` and
 `globe.back`; Settings provides `settings.token`, `settings.signIn`, `settings.signOut`,
-`settings.server`, `settings.providers` and the test-mode `settings.back`.
+`settings.liveSplat`, `settings.server`, `settings.providers` and the test-mode `settings.back`.
 `ci_scripts/test_ui_tests.py` checks the identifiers used by XCUITest against app/module
 accessibility declarations, including generated identifiers.
 
@@ -352,7 +372,7 @@ those screens and identifiers land:
    Wait for identifiers/state predicates, attach a screenshot at every transition,
    and assert the Simulated label and final Ready state. Test cancel/resume separately;
    for relaunch persistence use `launch("yard-small", resetCaptures: false)`.
-6. Run the relevant Linux seam tests and identifier audit, then run `ui_tests.py` on
+6. Run the relevant Linux seam tests and identifier audit, then run `FULL_UI_TESTS=true python3 apps/ios/ci_scripts/ui_tests.py` on
    macOS. Inspect `ios-ui-screenshots` and the xcresult even on failure. Keep the
    300-second per-test limit and four-job TestFlight gate; do not add a bypass input.
 
@@ -430,6 +450,10 @@ radix sorting and cloud placement. AppSupport covers sidecar isolation, deletion
 source selection, admission during a stalled mesh worker, and UI source guards.
 The iOS Metal test reads back the centre pixel before and after the wall cut
 for both an original Gaussian and a merged parent, reusing the published order.
+The unhosted package tests give the renderer a 512 MiB memory budget because
+[`os_proc_available_memory`](https://developer.apple.com/documentation/os/os_proc_available_memory)
+can return zero outside an app. Actual allocations still depend on the fixture
+size and Metal buffer limits. The app always checks process headroom.
 
 ### Capture compatibility and measurement
 

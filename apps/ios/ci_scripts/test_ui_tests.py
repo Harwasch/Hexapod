@@ -83,6 +83,24 @@ class UITestWorkflowTests(unittest.TestCase):
         self.assertEqual(command[command.index('-default-test-execution-time-allowance') + 1], '300')
         self.assertEqual(command[command.index('-maximum-test-execution-time-allowance') + 1], '300')
 
+    def test_smoke_filters_select_existing_flows_and_full_runs_everything(self):
+        destination = 'platform=iOS Simulator,id=fixture'
+        source = (ROOT / 'apps/ios/UITests/HexUITests.swift').read_text()
+        methods = ['testRecordUploadAndOpenCapture', 'testSettingsLiveSplatToggle']
+        for method in methods:
+            self.assertIn(f'func {method}()', source)
+        expected = [f'-only-testing:HexUITests/HexUITests/{name}' for name in methods]
+        with patch.dict(os.environ):
+            os.environ.pop('FULL_UI_TESTS', None)
+            smoke = ui_command(destination)
+            self.assertEqual([arg for arg in smoke if arg.startswith('-only-testing')], expected)
+            os.environ['FULL_UI_TESTS'] = 'false'
+            self.assertEqual(ui_command(destination), smoke)
+            os.environ['FULL_UI_TESTS'] = 'true'
+            full = ui_command(destination)
+            self.assertEqual(full, [arg for arg in smoke if arg not in expected])
+            self.assertFalse(any(arg.startswith('-skip-testing') for arg in full))
+
     def test_only_the_credential_flow_enters_a_token(self):
         source = (ROOT / 'apps/ios/UITests/HexUITests.swift').read_text()
         start = source.index('func testSettingsAndKeychainSignIn()')
