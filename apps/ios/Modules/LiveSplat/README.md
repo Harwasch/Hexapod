@@ -49,7 +49,8 @@ retain angular gaps with at most 15° bin uncertainty. Range enters Closer beyon
 least two seconds. Thresholds are grouped in `ScanGuidance.Thresholds`.
 
 The record button has a 24-segment viewpoint ring. Each 15° sector needs 0.4 seconds
-of nearby, steady observations; revisits retain credit. A newly completed sector
+of nearby observations. Both steady and slowDown count, while tooFast earns
+no credit. Revisits retain credit. A newly completed sector
 emits one subtle haptic. This measures a loop around the anchored subject, not
 phone heading or a percentage of the whole world. A broad walkthrough or a badly
 framed starting view may give a less useful anchor; judge it on the phone.

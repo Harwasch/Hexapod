@@ -85,8 +85,8 @@ public struct ScanGuidance: Sendable {
       if distance > 0.1 {
         far = distance > (far ? Thresholds.farExit : Thresholds.farEnter)
         let dt = lastSample.isFinite ? min(0.2, s.timestamp - lastSample) : 0
-        // Blurred or distant views do not complete sectors or improve elevation credit.
-        if !blurred && !far {
+        // The warning starts at slowDown. Only tooFast disqualifies a nearby viewpoint.
+        if blur < 2 && !far {
           let angle = (atan2(offset.z, offset.x) * 180 / .pi + 360).truncatingRemainder(
             dividingBy: 360)
           let sector = min(CoverageHash.sectorCount - 1, Int(angle / 15))

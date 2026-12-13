@@ -119,3 +119,36 @@ func handHeldWallSweep(degreesPerSecond: Double, fps: Int) {
   }
   #expect(map.cells[rule.key(SIMD3(0, 0, -1))]?.weightedViews == 1)
 }
+
+@Test(arguments: [30, 60])
+func slowerCueStillAllowsSharpWallViewsAndRingCredit(fps: Int) {
+  var meter = MotionBlurMeter()
+  var coverage = MeshCoverage()
+  var guidance = ScanGuidance()
+  var previous: MeshCameraSample?
+  var admission = MeshAdmission()
+  let wall = SIMD3<Float>(0, 0, -1.2)
+  var fades: [Float] = []
+  // 0.2 m/s sideways at 1.2 m and 1/250 s is 2 recorded pixels of smear.
+  for i in 0...(4 * fps) {
+    let t = Double(i) / Double(fps)
+    let x = (t - 2) * 0.2
+    let level = meter.update(time: t, transform: [
+      1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1
+    ], focalPx: 3000, shutterS: 1.0 / 250, depthM: 1.2)
+    let camera = MeshCameraSample(pose: MeshPose(origin: SIMD3(Float(x), 0, 0)), time: t)
+    defer { previous = camera }
+    guard t >= 0.5, admission.admit(t) else { continue }
+    defer { admission.complete() }
+    #expect(level == .slowDown)
+    let view = observation(camera: camera, previous: previous)
+    let result = view.observe(point: wall, normal: SIMD3(0, 0, 1), coverage: &coverage) { _, _ in 1.2 }
+    #expect(result.visible)
+    fades.append(result.opacity)
+    guidance.update(.init(center: wall, camera: camera.pose.origin, observedCells: 1,
+      shortSpreadFraction: result.opacity, timestamp: t), blur: 1, now: t)
+  }
+  #expect(fades.first == 1 && fades.contains { $0 > 0 && $0 < 1 } && fades.last == 0)
+  #expect(guidance.tip == .slower)
+  #expect(guidance.completedSectors != 0)
+}
