@@ -18,7 +18,15 @@
       ZStack {
         Color.black.ignoresSafeArea()
         if let scene {
-          OrbitView(scene: scene, cutaway: cutaway)
+          OrbitView(scene: scene, cutaway: cutaway) {
+            guard self.scene?.id == scene.id else { return }
+            failed = true
+            let url = ScanSidecars(capture: capture.directory).meshURL
+            Task {
+              let fallback = await Task.detached { try? ViewerScene(meshURL: url) }.value
+              if self.scene?.id == scene.id { self.scene = fallback }
+            }
+          }
             .id(scene.id).ignoresSafeArea()
         }
         if loading && scene == nil { ProgressView() }
@@ -67,7 +75,8 @@
         loading = true
         failed = false
         defer { if !Task.isCancelled { loading = false } }
-        let url = ScanSidecars(capture: capture.directory).meshURL
+        let files = ScanSidecars(capture: capture.directory)
+        let url = files.meshURL
         if scene == nil {
           let local = await Task.detached(priority: .userInitiated) {
             try? ViewerScene(meshURL: url)
@@ -80,7 +89,7 @@
           return
         }
         do {
-          let cloud = try await ViewerScene.cloud(source, room: scene?.room)
+          let cloud = try await ViewerScene.cloud(source, room: scene?.room, cache: files.splatCache)
           try Task.checkCancellation()
           scene = cloud
           if cloud.room.slabs.isEmpty { cutaway = false }
@@ -93,11 +102,11 @@
     }
   }
 
-  /// Upload geometry once, retain only positions for splat sorting and picking.
+  /// Keep the mapped tree for chunk staging and full-resolution picking.
   private final class ViewerScene: Sendable {
     enum Content: Sendable {
       case mesh(ScanMeshRenderer, MeshBuffers, ScanMesh)
-      case splat(SavedSplatRenderer, SavedSplatSortData)
+      case splat(SavedSplatRenderer, SplatTree)
     }
     let id = UUID()
     let content: Content
@@ -128,15 +137,15 @@
       radius = max(0.15, simd_distance(low, high) / 2)
     }
 
-    private init(splat: SavedSplat, alignedRoom: RoomCutaway?) throws {
-      content = .splat(try SavedSplatRenderer(scene: splat), SavedSplatSortData(scene: splat))
+    private init(splat: SplatTree, alignedRoom: RoomCutaway?) throws {
+      content = .splat(try SavedSplatRenderer(tree: splat), splat)
       center = splat.center
       radius = splat.radius
       room = alignedRoom ?? RoomCutaway(mesh: ScanMesh())
     }
 
     // Published PLY may be gigabytes. Download to disk and map only for ingestion.
-    static func cloud(_ source: ViewerSource, room: RoomCutaway?) async throws -> ViewerScene {
+    static func cloud(_ source: ViewerSource, room: RoomCutaway?, cache: URL) async throws -> ViewerScene {
       let metadata = try? await URLSession.shared.data(from: source.catalog)
       let frame = CloudSplatFrame(catalog: metadata?.0)
       try Task.checkCancellation()
@@ -146,18 +155,18 @@
         throw LiveSplatError.unavailable
       }
       let data = try Data(contentsOf: file, options: .alwaysMapped)
-      let splat = try SavedSplat(data: data, cloud: frame, displayLimit: 600_000)
+      let splat = try SplatTree.open(data: data, cloud: frame, cache: cache)
       try Task.checkCancellation()
       return try ViewerScene(splat: splat, alignedRoom: frame.aligned ? room : nil)
     }
   }
 
-  /// Draw on demand. Gestures update matrices immediately. Only one background
-  /// depth sort can be outstanding, and neither pan nor clipping changes order.
+  /// Gestures project the last completed order. Sort completion wakes the paused view.
   @MainActor private struct OrbitView: UIViewRepresentable {
     let scene: ViewerScene
     let cutaway: Bool
-    func makeCoordinator() -> Coordinator { Coordinator(scene: scene) }
+    let onFailure: @MainActor () -> Void
+    func makeCoordinator() -> Coordinator { Coordinator(scene: scene, onFailure: onFailure) }
     func makeUIView(context: Context) -> MTKView {
       let view = MTKView(frame: .zero, device: MTLCreateSystemDefaultDevice())
       view.colorPixelFormat = .bgra8Unorm
@@ -199,14 +208,13 @@
       var cutaway = false
       private var orbit = SplatOrbit()
       private var fitted = false
-      private var sorting = false
-      private var sorted: SIMD3<Float>?
-      private var pending: (SIMD3<Float>, Data)?
+      private let onFailure: @MainActor () -> Void
       private let focal: Float = 1.9
       private var revision = 0
       private var draws = 0
 
-      init(scene: ViewerScene) {
+      init(scene: ViewerScene, onFailure: @escaping @MainActor () -> Void) {
+        self.onFailure = onFailure
         self.scene = scene
         super.init()
         orbit.center = scene.center
@@ -291,36 +299,16 @@
             SIMD4(focal / aspect, 0, 0, 0), SIMD4(0, focal, 0, 0),
             SIMD4(0, 0, depth, -1), SIMD4(0, 0, 0.02 * depth, 0)
           ))
-        if case .splat(let renderer, let points) = scene.content {
-          if renderer.update(
-            view: matrix, projection: projection,
-            size: SIMD2(Float(size.width), Float(size.height)), opacity: 1, indices: pending?.1)
-          {
-            if let pending {
-              sorted = pending.0
-              self.pending = nil
-            }
-          } else {
-            view.setNeedsDisplay()
-          }
-          if !sorting && pending == nil {
-            var rows: [Float] = []
-            for row in 0..<4 { for col in 0..<4 { rows.append(matrix[col][row]) } }
-            if SplatSortPolicy.shouldSort(previous: sorted, viewRows: rows),
-              let direction = SplatSortPolicy.direction(viewRows: rows)
-            {
-              sorting = true
-              Task { [weak self, rows] in
-                let data = await Task.detached(priority: .userInitiated) {
-                  points.sortedIndices(viewRows: rows)
-                }.value
-                self?.pending = (direction, data)
-                self?.sorting = false
-                self?.view?.setNeedsDisplay()
-              }
+        if case .splat(let renderer, _) = scene.content {
+          let accepted = renderer.update(view: matrix, projection: projection,
+            size: SIMD2(Float(size.width), Float(size.height)), opacity: 1) { [weak self] seconds in
+            Task { @MainActor [weak self] in
+              guard let self, let view = self.view else { return }
+              if seconds == nil { self.onFailure() } else { view.setNeedsDisplay() }
             }
           }
-          guard sorted != nil else { return }
+          if !accepted { view.setNeedsDisplay() }
+          guard renderer.ready else { return }
         }
         guard let drawable = view.currentDrawable, let command = queue?.makeCommandBuffer() else {
           return

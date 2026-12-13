@@ -3,6 +3,8 @@
   @preconcurrency import Metal
   @preconcurrency import RealityKit
   import Foundation
+  import Darwin
+  import os
   import UIKit
   import simd
 
@@ -15,39 +17,63 @@
       var projection: simd_float4x4
       var viewport: SIMD4<Float>
     }
-    private let points: any MTLBuffer
-    private let standard: any MTLRenderPipelineState
-    private let hdr: any MTLRenderPipelineState
-    private let count: Int
+    private let standard, hdr: any MTLRenderPipelineState
     private let lock = NSLock()
     private var liveCamera = false
     private var liveMatrices: (simd_float4x4, simd_float4x4)?
-    // Shared index storage is reused only after every reader's command completes.
-    private struct OrderSlot {
-      let buffer: any MTLBuffer
-      var readers = 0
-    }
-    private var orderBuffers: [OrderSlot] = []
-    private var orderIndex: Int?
     private var uniforms = Uniforms(view: matrix_identity_float4x4,
       projection: matrix_identity_float4x4, viewport: SIMD4(1, 1, 0, 0))
 
-    public init(scene: SavedSplat) throws {
-      guard let device = MTLCreateSystemDefaultDevice() else { throw LiveSplatError.unavailable }
-      let gaussianCount = scene.gaussians.count
-      count = gaussianCount
-      let buffer = scene.gaussians.withUnsafeBytes { bytes in
-        device.makeBuffer(bytes: bytes.baseAddress!, length: bytes.count, options: .storageModeShared)
+    private final class Slot {
+      let points, order: any MTLBuffer
+      var selection: SplatSelection
+      init(points: any MTLBuffer, order: any MTLBuffer, count: Int) {
+        self.points = points
+        self.order = order
+        selection = SplatSelection(count: count)
       }
-      guard let buffer else { throw LiveSplatError.unavailable }
-      points = buffer
-      var slots: [OrderSlot] = []
-      for _ in 0..<3 {
-        guard let order = device.makeBuffer(length: gaussianCount * MemoryLayout<UInt32>.stride,
-          options: .storageModeShared) else { throw LiveSplatError.unavailable }
-        slots.append(OrderSlot(buffer: order))
+    }
+    private let slots: [Slot]
+    private var flights = SplatFlights()
+    private var budget: SplatBudget
+    private let tree: SplatTree?
+    private let radix: SplatRadix
+    private let sortQueue: any MTLCommandQueue
+    private let staging = DispatchQueue(label: "scan.splat.staging", qos: .userInitiated)
+
+    public convenience init(scene: SavedSplat) throws {
+      try self.init(tree: nil, training: scene.gaussians)
+    }
+    public convenience init(tree: SplatTree) throws {
+      try self.init(tree: tree, training: [])
+    }
+
+    private init(tree: SplatTree?, training: [SavedGaussian]) throws {
+      guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue()
+      else { throw LiveSplatError.unavailable }
+      let limit = SplatBudget.capacity(available: Int(os_proc_available_memory()),
+        maxBuffer: device.maxBufferLength)
+      let capacity = min(limit, tree?.total ?? training.count)
+      // One expansion of the root must always fit. Training has no LOD.
+      guard capacity >= min(131072, tree?.total ?? training.count), capacity >= training.count
+      else { throw LiveSplatError.unavailable }
+      self.tree = tree
+      sortQueue = queue
+      budget = SplatBudget(capacity: capacity)
+      radix = try SplatRadix(device: device, capacity: capacity)
+      func shared(_ bytes: Int) throws -> any MTLBuffer {
+        guard let b = device.makeBuffer(length: bytes, options: .storageModeShared)
+        else { throw LiveSplatError.unavailable }
+        return b
       }
-      orderBuffers = slots
+      let first = try shared(capacity * 32)
+      for (i, point) in training.enumerated() {
+        first.contents().storeBytes(of: try PackedSplat(point), toByteOffset: i * 32, as: PackedSplat.self)
+      }
+      let second = tree == nil ? first : try shared(capacity * 32)
+      slots = try [first, second].map {
+        Slot(points: $0, order: try shared(capacity * 4), count: training.count)
+      }
       let library = try device.makeDefaultLibrary(bundle: .module)
       func pipeline(_ format: MTLPixelFormat) throws -> any MTLRenderPipelineState {
         let descriptor = MTLRenderPipelineDescriptor()
@@ -66,21 +92,64 @@
       hdr = try pipeline(.rgba16Float)
     }
 
+    /// Update projection even during a sort. Return false only when an earlier
+    /// draw is draining and the on-demand viewer needs to retry next frame.
+    /// Completion is called only for a submitted update (nil on failure).
     @discardableResult public func update(view: simd_float4x4, projection: simd_float4x4,
-      size: SIMD2<Float>, opacity: Float, indices: Data? = nil) -> Bool {
-      lock.withLock {
+      size: SIMD2<Float>, opacity: Float,
+      completion: @escaping @Sendable (Double?) -> Void = { _ in }) -> Bool {
+      let pose = view.inverse
+      let camera = SplatView(eye: pose.columns.3.xyz3, right: pose.columns.0.xyz3,
+        up: pose.columns.1.xyz3, back: pose.columns.2.xyz3,
+        focal: SIMD2(projection.columns.0.x, projection.columns.1.y),
+        size: size, far: projection.columns.3.z / (1 + projection.columns.2.z))
+      return lock.withLock {
         uniforms = Uniforms(view: view, projection: projection,
           viewport: SIMD4(max(1,size.x), max(1,size.y), opacity, 0))
-        guard let indices else { return true }
-        guard indices.count == count * MemoryLayout<UInt32>.stride,
-          let slot = orderBuffers.firstIndex(where: { $0.readers == 0 }) else { return false }
-        indices.withUnsafeBytes { bytes in
-          if let base = bytes.baseAddress {
-            orderBuffers[slot].buffer.contents().copyMemory(from: base, byteCount: bytes.count)
-          }
+        guard let slot = flights.begin(camera) else { return !flights.blocked }
+        let target = budget.target
+        staging.async { [self] in
+          stage(slot, camera: camera, target: target, completion: completion)
         }
-        orderIndex = slot
         return true
+      }
+    }
+
+    public var ready: Bool { lock.withLock { flights.ready } }
+
+    private func stage(_ index: Int, camera: SplatView, target: Int,
+      completion: @escaping @Sendable (Double?) -> Void) {
+      let slot = slots[index]
+      if let tree {
+        let selected = tree.select(camera, budget: target)
+        if selected.ids != slot.selection.ids {
+          tree.bytes.withUnsafeBytes { bytes in
+            var offset = 0
+            for id in selected.ids {
+              let node = tree.nodes[id]
+              slot.points.contents().advanced(by: offset).copyMemory(
+                from: bytes.baseAddress!.advanced(by: node.start * 32), byteCount: node.count * 32)
+              offset += node.count * 32
+            }
+          }
+          slot.selection = selected
+        }
+      }
+      let count = slot.selection.count
+      let finish: @Sendable (Double?) -> Void = { [self] seconds in
+        lock.withLock { flights.finish(camera, success: seconds != nil) }
+        completion(seconds)
+      }
+      guard count > 0 else { finish(0); return }
+      guard let command = sortQueue.makeCommandBuffer() else { finish(nil); return }
+      do {
+        try radix.encode(command, points: slot.points, order: slot.order, count: count, back: camera.back)
+        command.addCompletedHandler { buffer in
+          finish(buffer.status == .completed ? buffer.gpuEndTime - buffer.gpuStartTime : nil)
+        }
+        command.commit()
+      } catch {
+        finish(nil)
       }
     }
 
@@ -114,12 +183,17 @@
       var snapshot = lock.withLock { () -> (Uniforms, Int?) in
         var values = uniforms
         if let liveMatrices { values.view = liveMatrices.0; values.projection = liveMatrices.1 }
-        if let orderIndex { orderBuffers[orderIndex].readers += 1 }
-        return (values, orderIndex)
+        return (values, flights.acquire())
       }
       if let slot = snapshot.1 {
-        command.addCompletedHandler { [self] _ in
-          lock.withLock { orderBuffers[slot].readers -= 1 }
+        let drawn = slots[slot].selection.count
+        command.addCompletedHandler { [self] buffer in
+          lock.withLock {
+            flights.release(slot)
+            if tree != nil && buffer.status == .completed {
+              budget.record(seconds: buffer.gpuEndTime - buffer.gpuStartTime, drawn: drawn)
+            }
+          }
         }
       }
       let pass = MTLRenderPassDescriptor()
@@ -129,14 +203,16 @@
       pass.colorAttachments[0].clearColor = MTLClearColor(red: 0.018, green: 0.03, blue: 0.035, alpha: 1)
       guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return }
       guard let slot = snapshot.1 else { encoder.endEncoding(); return }
-      let index = lock.withLock { orderBuffers[slot].buffer }
+      let active = slots[slot]
+      let count = active.selection.count
+      guard count > 0 else { encoder.endEncoding(); return }
       encoder.setRenderPipelineState(target.pixelFormat == .rgba16Float ? hdr : standard)
-      encoder.setVertexBuffer(points, offset: 0, index: 0)
-      encoder.setVertexBuffer(index, offset: 0, index: 1)
+      encoder.setVertexBuffer(active.points, offset: 0, index: 0)
+      encoder.setVertexBuffer(active.order, offset: 0, index: 1)
       snapshot.0.viewport.w = Float(cuts.count)
       bindRoomCuts(cuts, encoder: encoder, vertex: true)
       encoder.setVertexBytes(&snapshot.0, length: MemoryLayout<Uniforms>.stride, index: 2)
-      encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: count)
+      encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: count)
       encoder.endEncoding()
     }
     public func composite(_ context: ARView.PostProcessContext) {

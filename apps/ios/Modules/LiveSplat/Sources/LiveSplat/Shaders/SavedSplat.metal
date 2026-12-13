@@ -1,18 +1,33 @@
 #include <metal_stdlib>
 using namespace metal;
 #include "RoomSlab.h"
+// PackedSplat: 12-byte XYZ, RGBA8, six binary16 factors and a common scale.
+struct PackedPoint {
+    packed_float3 xyz;
+    uint rgba;
+    half xx, yx, yy, zx, zy, zz;
+    float scale;
+};
+static_assert(sizeof(PackedPoint) == 32, "PackedSplat ABI");
+
 struct SavedGaussian { float4 position, color, axisX, axisY, axisZ; };
 struct SavedUniforms { float4x4 view, projection; float4 viewport; };
 struct SavedVertex { float4 position [[position]]; float2 local; float4 color; };
 vertex SavedVertex savedSplatVertex(uint vid [[vertex_id]], uint instance [[instance_id]],
-    device const SavedGaussian* splats [[buffer(0)]], device const uint* order [[buffer(1)]],
+    device const PackedPoint* splats [[buffer(0)]], device const uint* order [[buffer(1)]],
     constant SavedUniforms& u [[buffer(2)]], constant RoomSlab *cuts [[buffer(3)]]) {
-    SavedGaussian g = splats[order[instance]];
+    PackedPoint src = splats[order[instance]];
+    SavedGaussian g;
+    g.position = float4(float3(src.xyz), 1);
+    g.color = float4(as_type<uchar4>(src.rgba)) / 255.0f;
+    g.axisX = float4(src.xx, src.yx, src.zx, 0) * src.scale;
+    g.axisY = float4(0, src.yy, src.zy, 0) * src.scale;
+    g.axisZ = float4(0, 0, src.zz, 0) * src.scale;
     float4 p = u.view * g.position;
     float4 clip = u.projection * p;
     SavedVertex out;
     out.color = g.color;
-    float2 corners[6] = {float2(-1,-1),float2(1,-1),float2(-1,1),float2(-1,1),float2(1,-1),float2(1,1)};
+    float2 corners[4] = {float2(-1,-1),float2(1,-1),float2(-1,1),float2(1,1)};
     out.local = corners[vid] * 3.0;
     if (p.z >= -0.03 || clip.w <= 0) { out.position = float4(2,2,2,1); out.color = 0; return out; }
     for (uint i=0; i<uint(u.viewport.w); ++i) {
@@ -48,15 +63,6 @@ fragment float4 savedSplatFragment(SavedVertex in [[stage_in]]) {
     if (a < 0.0039) discard_fragment();
     return float4(in.color.rgb*a,a);
 }
-
-// PackedSplat: 12-byte XYZ, RGBA8, six binary16 factors and a common scale.
-struct PackedPoint {
-    packed_float3 xyz;
-    uint rgba;
-    half xx, yx, yy, zx, zy, zz;
-    float scale;
-};
-static_assert(sizeof(PackedPoint) == 32, "PackedSplat ABI");
 
 // Camera looks down -Z. Ascending signed view Z is back to front.
 // Omit the constant translation so a large offset cannot collapse depth ties.

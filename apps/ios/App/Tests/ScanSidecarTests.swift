@@ -16,6 +16,7 @@ import Testing
   coverage.observe(point: .zero, normal: SIMD3(0,0,1), camera: SIMD3(0,0,2),
     time: 1, steady: true, angularOK: true)
   try files.save(mesh, coverage: coverage)
+  try Data([1]).write(to: files.splatCache)
   #expect(try FileManager.default.contentsOfDirectory(atPath: bundle.path).isEmpty)
   let bytes = try Data(contentsOf: files.meshURL)
   let restored = try ScanMesh(data: bytes)

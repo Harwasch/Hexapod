@@ -24,10 +24,11 @@
       columns: (
         SIMD4(1, 0, 0, 0), SIMD4(0, 1, 0, 0), SIMD4(0, 0, -1, -1), SIMD4(0, 0, -0.1, 0)
       ))
-    let updated = renderer.update(
-      view: matrix_identity_float4x4, projection: projection,
-      size: SIMD2(64, 64), opacity: 1, indices: Data(repeating: 0, count: 4))
-    #expect(updated)
+    let duration: Double? = await withCheckedContinuation { continuation in
+      renderer.update(view: matrix_identity_float4x4, projection: projection,
+        size: SIMD2(64, 64), opacity: 1) { continuation.resume(returning: $0) }
+    }
+    #expect(duration != nil)
     let mesh = ScanMesh(
       vertices: [SIMD3(-1, -1, -1), SIMD3(1, -1, -1), SIMD3(0, 1, -1)],
       faces: [.init(SIMD3(0, 1, 2), classification: 1)])

@@ -42,7 +42,14 @@ import Testing
     #expect(viewer.contains("\"\(id)\"") && tests.contains("\"\(id)\""))
   }
   #expect(viewer.contains("preferredFramesPerSecond = 60"))
-  #expect(viewer.contains("SplatSortPolicy.shouldSort"))
+  #expect(viewer.contains("SplatTree.open"))
+  #expect(!viewer.contains("displayLimit") && !viewer.contains("sortedIndices"))
+  let training = try String(contentsOf: ios.appendingPathComponent("App/TrainingModel.swift"), encoding: .utf8)
+  #expect(!training.contains("sortedIndices"))
+  let renderer = try String(contentsOf: ios.appendingPathComponent(
+    "Modules/LiveSplat/Sources/LiveSplat/SavedSplatRenderer.swift"), encoding: .utf8)
+  #expect(renderer.contains("os_proc_available_memory()"))
+  #expect(renderer.contains("radix.encode") && !renderer.contains("waitUntilCompleted"))
   #expect(viewer.contains("minimumNumberOfTouches = 2"))
   #expect(viewer.contains("UIPinchGestureRecognizer"))
   #expect(viewer.contains("numberOfTapsRequired = 2"))

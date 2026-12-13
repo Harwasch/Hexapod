@@ -117,3 +117,38 @@ extension SplatTree {
     return SplatSelection(ids: chosen.indices.filter { chosen[$0] }, count: count)
   }
 }
+
+/// Guarded by the renderer lock. A sort owns the inactive geometry/order
+/// pair until GPU completion. Earlier draws may still be reading either slot.
+struct SplatFlights {
+  private var readers = [0, 0]
+  private var current: Int?
+  private var sorted: SplatView?
+  private var writer: Int?
+  private(set) var blocked = false
+  var ready: Bool { current != nil }
+
+  mutating func begin(_ camera: SplatView) -> Int? {
+    blocked = false
+    guard writer == nil, sorted.map({ camera.needsSort(after: $0) }) ?? true else { return nil }
+    let slot = current == 0 ? 1 : 0
+    guard readers[slot] == 0 else { blocked = true; return nil }
+    writer = slot
+    return slot
+  }
+
+  mutating func finish(_ camera: SplatView, success: Bool) {
+    if success {
+      current = writer
+      sorted = camera
+    }
+    writer = nil
+  }
+
+  mutating func acquire() -> Int? {
+    if let current { readers[current] += 1 }
+    return current
+  }
+
+  mutating func release(_ slot: Int) { readers[slot] -= 1 }
+}

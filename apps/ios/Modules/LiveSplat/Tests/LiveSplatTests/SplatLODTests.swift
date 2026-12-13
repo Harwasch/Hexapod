@@ -99,3 +99,24 @@ private func camera(_ z: Float, x: Float = 0, height: Float = 1000) -> SplatView
   #expect(near.count == 2 && near.allSatisfy { tree.nodes[$0].children.isEmpty })
   #expect(mixed.ids.contains { !tree.nodes[$0].children.isEmpty })
 }
+
+@Test func sortWriterNeverReplacesAReaderOrPublishesFailure() {
+  var state = SplatFlights()
+  #expect(state.begin(camera(0)) == 0)
+  #expect(state.begin(camera(1)) == nil)
+  #expect(state.acquire() == nil)
+  state.finish(camera(0), success: true)
+  #expect(state.acquire() == 0)
+  #expect(state.begin(camera(0.001)) == nil)
+  #expect(state.begin(camera(1)) == 1)
+  #expect(state.acquire() == 0)
+  state.finish(camera(1), success: true)
+  #expect(state.acquire() == 1)
+  state.release(0)
+  #expect(state.begin(camera(2)) == nil)
+  state.release(0)
+  #expect(state.begin(camera(2)) == 0)
+  state.finish(camera(2), success: false)
+  #expect(state.acquire() == 1)
+  #expect(state.begin(camera(2)) == 0)
+}

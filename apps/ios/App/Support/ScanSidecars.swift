@@ -7,6 +7,7 @@ struct ScanSidecars: Sendable {
     directory = capture.deletingLastPathComponent().deletingLastPathComponent()
       .appendingPathComponent("ScanData").appendingPathComponent(capture.lastPathComponent)
   }
+  var splatCache: URL { directory.appendingPathComponent("splat.lod") }
   var meshURL: URL { directory.appendingPathComponent("mesh.ply") }
   var logURL: URL { directory.appendingPathComponent("coverage.jsonl") }
   func save(_ mesh: ScanMesh, coverage: MeshCoverage) throws {
