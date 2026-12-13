@@ -224,9 +224,13 @@ import XCTest
     visible("globe.empty")
     visible("globe.scanPicker")
     XCTAssertEqual(app.navigationBars.count, 0)
-    XCTAssertEqual(app.buttons.matching(identifier: "globe.back").count, 1)
-    tap("globe.back", shot: "Home after empty globe")
+    let back = app.buttons.matching(identifier: "globe.back")
+    XCTAssertEqual(back.count, 1)
+    waitUntilReady(back.element)
+    screenshot("Empty globe controls ready")
+    back.element.tap()
     visible("home.globe")
+    screenshot("Home after empty globe")
   }
 
   func testAskAnswerAndEntityCard() {

@@ -154,6 +154,18 @@ class UITestWorkflowTests(unittest.TestCase):
         self.assertNotIn('UIView.setAnimationsEnabled(false)', source)
         self.assertIn('transaction.disablesAnimations = true', source)
 
+    def test_globe_back_stays_above_one_stable_map_container(self):
+        globe = ROOT / 'apps/ios/Modules/Globe/Sources/Globe'
+        view = (globe / 'GlobeView.swift').read_text()
+        body = view.split('public var body: some View {', 1)[1].strip()
+        # Group distributes overlays and tasks to the changing loading/map branches.
+        self.assertTrue(body.startswith('ZStack {'))
+        stack = body[:swift_group_end(body, body.index('{'))]
+        self.assertNotIn('"globe.back"', stack)
+        self.assertEqual(body.count('.accessibilityIdentifier("globe.back")'), 1)
+        web = (globe / 'CesiumGlobeView.swift').read_text()
+        self.assertIn('webView.accessibilityElementsHidden = uiTestMode', web)
+
     def test_scan_sheet_identifiers_belong_to_buttons(self):
         source = (ROOT / 'apps/ios/Modules/Globe/Sources/Globe/GlobeView.swift').read_text()
         # Run 23 never presented the Menu. Use ordinary sheet Buttons, including
