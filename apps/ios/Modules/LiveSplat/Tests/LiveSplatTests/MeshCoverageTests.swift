@@ -105,3 +105,24 @@ import Testing
   #expect(map.cells[.zero] != nil)
   #expect(map.cells[rule.key(SIMD3(2, 0, 0))]?.weightedViews == 1)
 }
+
+@Test func cachedSeamUsesTheNewestFadeWithoutChangingAnInflightDraw() {
+  var coverage = MeshCoverage()
+  let point = SIMD3<Float>(0.01, 0.01, 0.01)
+  let normal = SIMD3<Float>(0, 0, 1)
+  let opacity = coverage.observe(point: point, normal: normal, camera: point + normal,
+    time: 1, blurPixels: 0)
+  let previous = [SIMD4(point, opacity)]
+  let initialRevision = coverage.fadeRevision
+  // Only the other anchor sharing this cell gets the next two turns.
+  for x: Float in [-0.3, 0.3] {
+    coverage.observe(point: point + SIMD3(0.001, 0, 0), normal: normal,
+      camera: point + SIMD3(x, 0, 1), time: Double(x) + 2, blurPixels: 0)
+  }
+  #expect(coverage.opacity(at: point) == 0)
+  #expect(coverage.fadeRevision != initialRevision)
+  let cached = previous.withUnsafeBufferPointer(coverage.refreshedVertices) ?? previous
+  #expect(cached.withUnsafeBufferPointer(coverage.refreshedVertices) == nil)
+  #expect(previous[0].w == 1)
+  #expect(cached[0].w == 0)
+}

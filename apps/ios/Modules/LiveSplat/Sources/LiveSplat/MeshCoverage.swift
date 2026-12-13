@@ -79,6 +79,7 @@ public struct MeshCoverage: Sendable {
   private let maximumViewCosine: Float
   private var slots: [SIMD3<Int32>] = []
   private var candidate = 0
+  private(set) var fadeRevision = 0
   public private(set) var cells: [SIMD3<Int32>: Cell] = [:]
   public init(rule: MeshCoverageRule = .init()) {
     self.rule = rule
@@ -102,6 +103,7 @@ public struct MeshCoverage: Sendable {
     let old = slots[candidate]
     guard time - cells[old]!.lastVisible > rule.retentionSeconds else { return false }
     cells.removeValue(forKey: old)
+    fadeRevision += 1
     slots[candidate] = key
     return true
   }
@@ -128,14 +130,30 @@ public struct MeshCoverage: Sendable {
       let direction = offset / distance
       let weight = rule.weight(distance: distance, cosine: meshDot(direction, unit))
       if weight > 0 {
+        let before = cells[key]!.weightedViews
         cells[key]!.epoch = time
         cells[key]!.normal = unit
         cells[key]!.include(
           direction, weight: weight, maximumCosine: maximumViewCosine, limit: rule.directionLimit)
+        if before != cells[key]!.weightedViews { fadeRevision += 1 }
       }
     }
     let value = cells[key]!
     return rule.opacity(weightedViews: value.weightedViews, spreadDegrees: value.spreadDegrees)
+  }
+
+  /// Other batches can change a shared voxel after its vertices were packed.
+  /// Copy only on a changed fade, leaving previous draw submissions immutable.
+  func refreshedVertices(_ points: UnsafeBufferPointer<SIMD4<Float>>) -> [SIMD4<Float>]? {
+    var updated: [SIMD4<Float>]?
+    for (i, point) in points.enumerated() {
+      let fade = opacity(at: SIMD3(point.x, point.y, point.z))
+      if fade != point.w {
+        if updated == nil { updated = Array(points) }
+        updated?[i].w = fade
+      }
+    }
+    return updated
   }
 
   public func write(to url: URL) throws {

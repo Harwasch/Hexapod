@@ -23,8 +23,24 @@
   /// Immutable buffers. Metal retains submitted resources until command completion.
   public struct ScanMeshBuffers: @unchecked Sendable {
     public var vertexCount: Int { vertices.length / MemoryLayout<SIMD4<Float>>.stride }
-    fileprivate let vertices, indices: any MTLBuffer
+    private var fadeRevision = -1
+    fileprivate private(set) var vertices: any MTLBuffer
+    fileprivate let indices: any MTLBuffer
     fileprivate let classes: (any MTLBuffer)?
+    public mutating func refreshFade(from coverage: MeshCoverage) {
+      guard classes == nil, fadeRevision != coverage.fadeRevision else { return }
+      let points = UnsafeBufferPointer(
+        start: vertices.contents().assumingMemoryBound(to: SIMD4<Float>.self), count: vertexCount)
+      if let updated = coverage.refreshedVertices(points) {
+        let replacement = updated.withUnsafeBytes {
+          vertices.device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
+        }
+        guard let replacement else { return }
+        vertices = replacement
+      }
+      fadeRevision = coverage.fadeRevision
+    }
+
     public init?(_ mesh: ScanMesh, opacity: [Float], device: any MTLDevice) {
       guard !mesh.faces.isEmpty, !mesh.vertices.isEmpty,
         opacity.isEmpty || opacity.count == mesh.vertices.count

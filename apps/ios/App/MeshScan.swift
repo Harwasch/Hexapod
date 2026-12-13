@@ -162,7 +162,9 @@
       var remaining = 200_000
       var draw: [ScanMeshBuffers] = []
       for batch in batches {
-        guard let buffer = cache[batch.id], buffer.vertexCount <= remaining else { continue }
+        guard var buffer = cache[batch.id], buffer.vertexCount <= remaining else { continue }
+        buffer.refreshFade(from: coverage)
+        cache[batch.id] = buffer
         remaining -= buffer.vertexCount
         draw.append(buffer)
       }
