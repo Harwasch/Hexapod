@@ -2,7 +2,7 @@ import Foundation
 
 /// Invert placement.json's canonical = scale * R * ARKit + translation.
 /// Without a verified training frame, present the ENU splat upright alone.
-public struct CloudSplatFrame: Sendable {
+public struct CloudSplatFrame: Sendable, Encodable {
   public let aligned: Bool
   private let x, y, z, translation: SIMD3<Float>
   private struct Capture: Decodable {
