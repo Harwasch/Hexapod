@@ -83,6 +83,25 @@ class UITestWorkflowTests(unittest.TestCase):
         self.assertEqual(command[command.index('-default-test-execution-time-allowance') + 1], '300')
         self.assertEqual(command[command.index('-maximum-test-execution-time-allowance') + 1], '300')
 
+    def test_only_the_credential_flow_enters_a_token(self):
+        source = (ROOT / 'apps/ios/UITests/HexUITests.swift').read_text()
+        start = source.index('func testSettingsAndKeychainSignIn()')
+        end = swift_group_end(source, source.index('{', start))
+        self.assertIn('tap("settings.signIn"', source[start:end])
+        self.assertNotIn('tap("settings.signIn"', source[:start] + source[end:])
+        self.assertNotIn('secureTextFields["settings.token"].typeText', source[:start] + source[end:])
+
+    def test_settings_smoke_toggles_and_restores_live_splat(self):
+        source = (ROOT / 'apps/ios/UITests/HexUITests.swift').read_text()
+        start = source.index('func testSettingsLiveSplatToggle()')
+        flow = source[start:swift_group_end(source, source.index('{', start))]
+        self.assertIn('app.switches["settings.liveSplat"]', flow)
+        self.assertIn('tap("settings.back"', flow)
+        self.assertEqual(flow.count('toggle.tap()'), 2)
+        self.assertIn('waitFor(NSPredicate(format: "value == %@", original)', flow)
+        self.assertGreaterEqual(flow.count('screenshot('), 2)
+        self.assertIn('launchFixture()', flow)
+
     def test_boot_waits_before_testing_and_propagates_boot_failure(self):
         for already_booted in (False, True):
             devices = {'devices': {'runtime': [{'udid': 'fixture'}] if already_booted else []}}
@@ -337,6 +356,9 @@ class UITestWorkflowTests(unittest.TestCase):
         constants = dict(re.findall(r'static let (\w+) = "([^"]+)"', contract))
         for path in sources:
             source = path.read_text()
+            # The Metal canvas assigns its UIKit identifier after its first draw.
+            declared.extend(re.escape(name) for name in re.findall(
+                r'\.accessibilityIdentifier\s*=\s*"([^"]+)"', source))
             # Include both arms of the two identifier ternaries in CameraScreen.
             # Build B keeps its public identifier constants in a portable enum.
             for name in re.findall(r'\bTrainingID\.(\w+)', source):
@@ -350,7 +372,7 @@ class UITestWorkflowTests(unittest.TestCase):
                         pattern += '.*'
                     declared.append(pattern)
         used = set(re.findall(
-            r'"((?:home|scan|fixture|splat|upload|capture|captures|globe|ask|answer|entity|settings|train|result|inplace|refine)\.[^"\\]+)"',
+            r'"((?:home|scan|fixture|splat|upload|capture|captures|viewer|globe|ask|answer|entity|settings|train|result|inplace|refine)\.[^"\\]+)"',
             tests,
         ))
         self.assertGreater(len(used), 25)

@@ -25,6 +25,7 @@
         isOn: Binding(
           get: { preference.previewEnabled },
           set: { preference.previewEnabled = $0 }))
+      .accessibilityIdentifier("settings.liveSplat")
       if preference.previewEnabled {
         Picker(
           "Preview",
