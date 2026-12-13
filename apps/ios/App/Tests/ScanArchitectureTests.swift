@@ -30,3 +30,23 @@ import Testing
   #expect(tests.contains("visible(\"scan.mesh\")"))
   #expect(tests.contains("screenshot(\"Mesh coverage\")"))
 }
+
+@Test func viewerHasNativeControlsAndWaitsForRenderedScreenshots() throws {
+  let ios = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .deletingLastPathComponent().deletingLastPathComponent()
+  let viewer = try String(
+    contentsOf: ios.appendingPathComponent("App/ScanViewer.swift"), encoding: .utf8)
+  let tests = try String(
+    contentsOf: ios.appendingPathComponent("UITests/HexUITests.swift"), encoding: .utf8)
+  for id in ["viewer.canvas", "viewer.cutaway", "viewer.close", "viewer.screen"] {
+    #expect(viewer.contains("\"\(id)\"") && tests.contains("\"\(id)\""))
+  }
+  #expect(viewer.contains("preferredFramesPerSecond = 60"))
+  #expect(viewer.contains("SplatSortPolicy.shouldSort"))
+  #expect(viewer.contains("minimumNumberOfTouches = 2"))
+  #expect(viewer.contains("UIPinchGestureRecognizer"))
+  #expect(viewer.contains("numberOfTapsRequired = 2"))
+  #expect(tests.contains("screenshot(\"LiDAR mesh\")"))
+  #expect(tests.contains("screenshot(\"Dollhouse\")"))
+  #expect(tests.contains("canvas.doubleTap()"))
+}

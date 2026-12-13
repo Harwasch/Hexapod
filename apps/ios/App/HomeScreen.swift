@@ -161,6 +161,11 @@ private struct CaptureQualityBadge: View {
   @State private var deleteConfirmation = false
   @State private var refineConfirmation = false
   @State private var training = false
+  @State private var viewing = false
+  private var viewerSource: ViewerSource? {
+    ViewerSource(capture: capture.local, api: registry.configuration.apiRoot,
+      ready: capture.remote?.status == "complete", fixture: LaunchMode.current.isUITest)
+  }
   @State private var refining = false
   @State private var refineFailed = false
   @State private var deleteFailed = false
@@ -184,6 +189,13 @@ private struct CaptureQualityBadge: View {
         } else {
           CaptureThumbnail(video: capture.video).frame(height: 300)
             .clipShape(RoundedRectangle(cornerRadius: 18))
+        }
+        if viewerSource != nil || FileManager.default.fileExists(
+          atPath: ScanSidecars(capture: capture.local.directory).meshURL.path) {
+          Button { viewing = true } label: {
+            Label("View 3D", systemImage: "cube").frame(maxWidth: .infinity, minHeight: 44)
+          }
+          .buttonStyle(.bordered).accessibilityIdentifier("capture.viewer")
         }
         Button { training = true } label: {
           Label(capture.local.phoneSplat == nil ? "Train on phone" : "View splat", systemImage: "sparkles")
@@ -270,6 +282,9 @@ private struct CaptureQualityBadge: View {
     .toolbar(.visible, for: .navigationBar)
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("capture.detail")
+    .fullScreenCover(isPresented: $viewing) {
+      ScanViewer(capture: capture.local, source: viewerSource)
+    }
     .fullScreenCover(isPresented: $training) {
       TrainingScreen(capture: capture.local, registry: registry) { training = false }
     }
