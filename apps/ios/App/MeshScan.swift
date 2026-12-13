@@ -25,12 +25,11 @@
 
     // Worker only. Cycle through anchors instead of walking every vertex every frame.
     private var coverage = MeshCoverage()
-    private var cache: [UUID: ScanMeshBuffers] = [:]
+    private var cache: [MeshBatch.ID: ScanMeshBuffers] = [:]
     private var latest: [ARMeshAnchor] = []
-    private var cursor = 0
+    private var budget = MeshBudget()
     private let device: any MTLDevice
     private static let anchorLimit = 512
-    private static let vertexBudget = 16_384
 
     init?(size: CGSize) {
       guard let device = MTLCreateSystemDefaultDevice() else { return nil }
@@ -87,7 +86,7 @@
           defer { continuation.resume() }
           var combined = ScanMesh()
           for anchor in latest {
-            guard let mesh = Self.geometry(anchor),
+            guard let mesh = Self.geometry(anchor)?.mesh,
               combined.vertices.count + mesh.vertices.count <= 2_000_000,
               combined.faces.count + mesh.faces.count <= 4_000_000
             else { continue }
@@ -125,28 +124,29 @@
         pixels.load(fromByteOffset: y * stride + x * MemoryLayout<Float>.stride, as: Float.self)
       }
 
-      latest = frame.anchors.prefix(Self.anchorLimit).compactMap { $0 as? ARMeshAnchor }
-      let ids = Set(latest.map(\.identifier))
+      latest = Array(frame.anchors.compactMap { $0 as? ARMeshAnchor }.sorted {
+        simd_distance_squared(camera, $0.transform.columns.3.xyz)
+          < simd_distance_squared(camera, $1.transform.columns.3.xyz)
+      }.prefix(Self.anchorLimit))
+      let anchors = Dictionary(uniqueKeysWithValues: latest.map { ($0.identifier, $0) })
+      let batches = latest.flatMap {
+        MeshBatch.batches(anchor: $0.identifier, vertices: $0.geometry.vertices.count,
+          faces: $0.geometry.faces.count)
+      }
+      let ids = Set(batches.map(\.id))
       cache = cache.filter { ids.contains($0.key) }
-      var remaining = Self.vertexBudget
       var sum = SIMD3<Float>.zero
       var seen = 0
       var incomplete = 0
-      for _ in latest.indices {
-        cursor %= latest.count
-        let anchor = latest[cursor]
-        let count = anchor.geometry.vertices.count
-        if count > remaining && count <= Self.vertexBudget { break }
-        cursor += 1
-        guard count <= remaining, anchor.geometry.faces.count <= count * 4 else { continue }
-        remaining -= count
-        guard let mesh = Self.geometry(anchor) else { continue }
+      for batch in budget.take(batches) {
+        guard let anchor = anchors[batch.id.anchor],
+          let (mesh, indices) = Self.geometry(anchor, faces: batch.faces) else { continue }
         let normals = anchor.geometry.normals
         var fade: [Float] = []
-        fade.reserveCapacity(count)
+        fade.reserveCapacity(mesh.vertices.count)
         let pose = MeshPose(anchor.transform)
         for (i, p) in mesh.vertices.enumerated() {
-          let normal = pose.rotate(Self.read(normals, i))
+          let normal = pose.rotate(Self.read(normals, indices?[i] ?? i))
           let (hit, opacity) = observation.observe(
             point: p, normal: normal, coverage: &coverage, depth: depth)
           fade.append(opacity)
@@ -156,18 +156,14 @@
             if opacity > 0 { incomplete += 1 }
           }
         }
-        cache[anchor.identifier] = ScanMeshBuffers(mesh, opacity: fade, device: device)
+        cache[batch.id] = ScanMeshBuffers(mesh, opacity: fade, device: device)
       }
       // Limit GPU submissions independently of the archive size.
-      var budget = 200_000
+      var remaining = 200_000
       var draw: [ScanMeshBuffers] = []
-      for anchor in latest.sorted(by: {
-        simd_distance_squared(camera, $0.transform.columns.3.xyz)
-          < simd_distance_squared(camera, $1.transform.columns.3.xyz)
-      }) {
-        guard let buffer = cache[anchor.identifier] else { continue }
-        budget -= anchor.geometry.vertices.count
-        if budget < 0 { break }
+      for batch in batches {
+        guard let buffer = cache[batch.id], buffer.vertexCount <= remaining else { continue }
+        remaining -= buffer.vertexCount
         draw.append(buffer)
       }
       lock.withLock {
@@ -187,7 +183,9 @@
         ptr.load(as: Float.self), ptr.load(fromByteOffset: 4, as: Float.self),
         ptr.load(fromByteOffset: 8, as: Float.self))
     }
-    private static func geometry(_ anchor: ARMeshAnchor) -> ScanMesh? {
+    private static func geometry(_ anchor: ARMeshAnchor, faces range: Range<Int>? = nil)
+      -> (mesh: ScanMesh, indices: [Int]?)?
+    {
       let geometry = anchor.geometry
       let v = geometry.vertices
       let f = geometry.faces
@@ -196,7 +194,7 @@
         f.bytesPerIndex == 4 || f.bytesPerIndex == 2
       else { return nil }
       let pose = MeshPose(anchor.transform)
-      let vertices = (0..<v.count).map { pose.position(read(v, $0)) }
+      func position(_ i: Int) -> SIMD3<Float> { pose.position(read(v, i)) }
       let ptr = f.buffer.contents()
       func index(_ i: Int) -> UInt32 {
         f.bytesPerIndex == 4
@@ -204,20 +202,22 @@
           : UInt32(ptr.load(fromByteOffset: i * 2, as: UInt16.self))
       }
       let classes = geometry.classification
-      var faces: [ScanMesh.Face] = []
-      faces.reserveCapacity(f.count)
-      for i in 0..<f.count {
+      func face(_ i: Int) -> ScanMesh.Face? {
         let indices = SIMD3(index(3 * i), index(3 * i + 1), index(3 * i + 2))
-        guard indices.max() < UInt32(v.count) else { continue }
+        guard indices.max() < UInt32(v.count) else { return nil }
         var kind: UInt8 = 0
         if let classes, i < classes.count {
           kind = classes.buffer.contents().load(
             fromByteOffset: classes.offset + i * classes.stride,
             as: UInt8.self)
         }
-        faces.append(.init(indices, classification: kind))
+        return .init(indices, classification: kind)
       }
-      return ScanMesh(vertices: vertices, faces: faces)
+      if let range {
+        let batch = MeshBatch.compact(range, face: face)
+        return (ScanMesh(vertices: batch.indices.map(position), faces: batch.faces), batch.indices)
+      }
+      return (ScanMesh(vertices: (0..<v.count).map(position), faces: (0..<f.count).compactMap(face)), nil)
     }
   }
 

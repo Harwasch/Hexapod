@@ -22,6 +22,7 @@
 
   /// Immutable buffers. Metal retains submitted resources until command completion.
   public struct ScanMeshBuffers: @unchecked Sendable {
+    public var vertexCount: Int { vertices.length / MemoryLayout<SIMD4<Float>>.stride }
     fileprivate let vertices, indices: any MTLBuffer
     fileprivate let classes: (any MTLBuffer)?
     public init?(_ mesh: ScanMesh, opacity: [Float], device: any MTLDevice) {
