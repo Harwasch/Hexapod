@@ -129,6 +129,7 @@
             return
           }
           guard self.active, !self.interrupted else { return }
+          self.model.meshUnavailable = self.meshRejected
           let configuration = self.configuration(fourK: true)
           self.model.attach(view)
           view.session.run(configuration)
@@ -159,16 +160,13 @@
           if let format { configuration.videoFormat = format }
           kind = chosen
         }
-        if !meshRejected, ARWorldTrackingConfiguration.supportsSceneReconstruction(.meshWithClassification),
-          ARWorldTrackingConfiguration.supportsFrameSemantics(configuration.frameSemantics) {
-          configuration.sceneReconstruction = .meshWithClassification
-        }
         camera.configure(configuration, kind: kind)
         return configuration
       }
       private func retryWithoutMesh() {
         guard running, !meshRejected, !model.recording, let view else { return }
         meshRejected = true
+        model.meshUnavailable = true
         model.invalidateSplatOrigin()
         view.session.run(configuration(fourK: true), options: [.resetTracking])
       }
@@ -191,9 +189,28 @@
         startGeneration = UUID()
         starting?.cancel()
         starting = nil
-        view?.session.pause()
         if running { model.suspend() }
+        view?.session.pause()
         running = false
+      }
+    }
+  }
+
+  extension CameraModel {
+    /// Keep one tracking origin. Discard home and previous-scan geometry before
+    /// admission, while exposure is still automatic and the writer is idle.
+    func setReconstruction(_ active: Bool, in view: ARView) {
+      guard !meshUnavailable,
+        let configuration = view.session.configuration as? ARWorldTrackingConfiguration,
+        ARWorldTrackingConfiguration.supportsSceneReconstruction(.meshWithClassification),
+        ARWorldTrackingConfiguration.supportsFrameSemantics(configuration.frameSemantics),
+        let format = frameFeed.camera.settings.0 else { return }
+      configuration.sceneReconstruction = active ? .meshWithClassification : []
+      frameFeed.camera.configure(configuration, kind: format.kind)
+      if active {
+        view.session.run(configuration, options: [.resetSceneReconstruction])
+      } else {
+        view.session.run(configuration)
       }
     }
   }

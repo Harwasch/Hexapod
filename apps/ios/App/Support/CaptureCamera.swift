@@ -26,9 +26,12 @@
     private var sessionFallback: CaptureFormatFallback?
     private var sessionStarted = Date.distantPast
     private var meshEnabled = false
+    private var rejectedMeshFormat = false
     var usesMesh: Bool { mutex.withLock { meshEnabled } }
     var readyToRecord: Bool {
-      mutex.withLock { (!meshEnabled && format?.kind == "default") || probe.verdict == .accepted }
+      mutex.withLock {
+        !rejectedMeshFormat && ((!meshEnabled && format?.kind == "default") || probe.verdict == .accepted)
+      }
     }
     var sharpness: (Bool, Bool) { mutex.withLock { (meter.level == .steady, meter.angularOK) } }
     var onMeshRejected: (@Sendable () -> Void)?
@@ -57,6 +60,7 @@
       let format = configuration.videoFormat
       let persisted = Self.persistedFallback
       mutex.withLock {
+        rejectedMeshFormat = false
         meshEnabled = configuration.sceneReconstruction == .meshWithClassification
         self.format = CaptureVideoFormat(
           kind: kind, width: Int(format.imageResolution.width),
@@ -152,6 +156,16 @@
       let image = frame.camera.imageResolution
       let map = frame.smoothedSceneDepth != nil ? frame.sceneDepth?.depthMap : nil
       let depthSize = map.map { (CVPixelBufferGetWidth($0), CVPixelBufferGetHeight($0)) }
+      let wrongFormat = mutex.withLock {
+        guard meshEnabled, !rejectedMeshFormat, let format, probe.verdict == .pending,
+          format.width != Int(image.width) || format.height != Int(image.height) else { return false }
+        rejectedMeshFormat = true
+        return true
+      }
+      if wrongFormat {
+        onMeshRejected?()
+        return
+      }
       let rejected = mutex.withLock { () -> (CaptureFormatFallback, Bool)? in
         meter.update(
           time: frame.timestamp,

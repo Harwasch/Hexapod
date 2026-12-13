@@ -199,6 +199,8 @@ import simd
       guard let self else { return }
       capturePhase = phase
       switch phase {
+      case .starting:
+        if let view = arView { setReconstruction(true, in: view) }
       case .recording(let start):
         perceptionDriver?.setEnabled(false)
         recordingStarted = start
@@ -212,6 +214,7 @@ import simd
         }
         if splatEnabled || recorder.mesh == nil { installPreview() }
       case .stopping:
+        if let view = arView, frameFeed.camera.usesMesh { setReconstruction(false, in: view) }
         captureDuration = LaunchMode.current.date().timeIntervalSince(
           recordingStarted ?? LaunchMode.current.date())
         frameFeed.setMesh(nil)
@@ -225,14 +228,15 @@ import simd
           splatWorld.record(capture: directory, session: ObjectIdentifier(view.session))
         } else { splatWorld.invalidate() }
         latestCapture = directory
-      case .failed:
+      case .idle, .failed:
+        if let view = arView, frameFeed.camera.usesMesh { setReconstruction(false, in: view) }
+        guard case .failed = phase else { return }
         failureText = "Scan failed"
         frameFeed.setMesh(nil)
         frameFeed.setPreview(nil)
         liveSplat?.stop()
         arView?.renderCallbacks.postProcess = nil
         (overlay as? RealityAnswerOverlay)?.setScanning(false)
-      default: break
       }
     }
     recorder.onChange = { [weak self] active, failure in
@@ -307,6 +311,7 @@ import simd
     }
   }
 
+  var meshUnavailable = false
   private var showingMesh = false
   private var installedSplat = false
   private func installPreview() {
@@ -314,7 +319,10 @@ import simd
     installedSplat = true
     do {
       let processor = try renderer.preparePreview()
-      processor.setActive(true, enabled: splatEnabled)
+      // Coverage-only mode computes guidance but the old draw pass is gated
+      // by enabled. Show coloured depth discs if reconstruction is unavailable.
+      if !splatEnabled { processor.setStyle(splat: false, coverage: true) }
+      processor.setActive(true, enabled: true)
       processor.setViewport(
         view.bounds.size, orientation: view.window?.windowScene?.interfaceOrientation ?? .portrait)
       frameFeed.setPreview(processor)
