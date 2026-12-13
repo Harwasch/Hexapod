@@ -58,3 +58,15 @@ import Testing
     #expect(predicate.contains("abs(dot(d, s.\(axis).xyz)) <= s.\(axis).w"))
   }
 }
+
+@Test func floorLocatesInteriorWhenTheSessionStartedOutsideThisRoom() {
+  let mesh = ScanMesh(vertices: [
+    SIMD3(3,-1,-2), SIMD3(7,-1,-2), SIMD3(5,-1,2),
+    SIMD3(3,-1,-2), SIMD3(3,2,0), SIMD3(3,-1,2)
+  ], faces: [
+    .init(SIMD3(0,1,2), classification: 2), .init(SIMD3(3,4,5), classification: 1)
+  ])
+  let room = RoomCutaway(mesh: mesh)
+  #expect(room.active(eye: SIMD3(5,0,0), enabled: true).isEmpty)
+  #expect(room.active(eye: .zero, enabled: true).count == 1)
+}

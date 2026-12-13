@@ -51,8 +51,19 @@ public struct RoomCutaway: Sendable {
   public init(mesh: ScanMesh) {
     var groups: [Group] = []
     let up = SIMD3<Float>(0, 1, 0)
-    // ARKit session origin is the scanner's initial position inside the room.
-    // Ignore winding. Floors and furniture never become candidate cuts.
+    // The camera session can begin outside the scanned room. Prefer the
+    // area-weighted floor centre to orient walls regardless of face winding.
+    var inside = SIMD3<Float>.zero
+    var floorWeight: Float = 0
+    for face in mesh.faces where face.classification == 2 {
+      let a = mesh.vertices[Int(face.indices.x)]
+      let b = mesh.vertices[Int(face.indices.y)]
+      let c = mesh.vertices[Int(face.indices.z)]
+      let weight = abs(meshCross(b - a, c - a).y)
+      inside += ((a + b + c) / 3) * weight
+      floorWeight += weight
+    }
+    if floorWeight > 0 { inside /= floorWeight }
     for face in mesh.faces where face.classification == 1 || face.classification == 3 {
       let a = mesh.vertices[Int(face.indices.x)]
       let b = mesh.vertices[Int(face.indices.y)]
@@ -69,7 +80,7 @@ public struct RoomCutaway: Sendable {
         guard abs(n.y) < 0.25 else { continue }
         n.y = 0
         n /= sqrt(meshDot(n, n))
-        if meshDot(n, centre) < 0 { n = -n }
+        if meshDot(n, centre - inside) < 0 { n = -n }
       }
       let index =
         groups.firstIndex {
