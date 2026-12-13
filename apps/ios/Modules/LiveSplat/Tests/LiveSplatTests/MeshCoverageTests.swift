@@ -141,3 +141,28 @@ import Testing
   #expect(!shader.contains("mix(background, grey"))
   #expect(!renderer.contains("target.pixelFormat == .rgba16Float ? hdr : standard"))
 }
+
+@Test func packedWallVerticesCarryFractionalThenZeroFadeInFourthFloat() throws {
+  let points: [SIMD3<Float>] = [SIMD3(0, 0, -1.2), SIMD3(0.1, 0, -1.2), SIMD3(0, 0.1, -1.2)]
+  let mesh = ScanMesh(vertices: points)
+  var map = MeshCoverage()
+  for (frame, x) in [Float(-0.35), 0, 0.35].enumerated() {
+    let opacity = points.map {
+      map.observe(point: $0, normal: SIMD3(0, 0, 1), camera: SIMD3(x, 0, 0),
+        time: Double(frame), blurPixels: 2)
+    }
+    let packed = try #require(mesh.packedVertices(opacity: opacity))
+    let floats = packed.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+    #expect(floats.count == 12)
+    for (i, point) in points.enumerated() {
+      let offset = i * 4
+      #expect(Array(floats[offset..<(offset + 3)]) == [point.x, point.y, point.z])
+      let fade = floats[offset + 3]
+      switch frame {
+      case 0: #expect(fade == 1)
+      case 1: #expect(fade > 0 && fade < 1)
+      default: #expect(fade == 0)
+      }
+    }
+  }
+}

@@ -37,7 +37,10 @@
     for (frame, x) in [Float(0), 0.3, -0.3].enumerated() {
       coverage.observe(point: .zero, normal: SIMD3(0, 0, 1), camera: SIMD3(x, 0, 1),
         time: Double(frame), blurPixels: 0)
+      let previous = buffer
       buffer.refreshFade(from: coverage)
+      #expect(buffer.fadedCount == (frame == 0 ? 0 : 3))
+      #expect(previous.fadedCount == (frame < 2 ? 0 : 3))
       let command = try #require(queue.makeCommandBuffer())
       renderer.render(to: target, command: command, buffers: [buffer],
         projectionView: matrix, camera: camera)

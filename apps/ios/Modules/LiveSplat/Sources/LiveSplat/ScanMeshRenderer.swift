@@ -27,6 +27,8 @@
   /// Immutable buffers. Metal retains submitted resources until command completion.
   public struct ScanMeshBuffers: @unchecked Sendable {
     public var vertexCount: Int { vertices.length / MemoryLayout<SIMD4<Float>>.stride }
+    // Count on upload on the mesh worker, never walk the mesh on the render callback.
+    private(set) var fadedCount: Int
     private var fadeRevision = -1
     fileprivate private(set) var vertices: any MTLBuffer
     fileprivate let indices: any MTLBuffer
@@ -41,17 +43,16 @@
         }
         guard let replacement else { return }
         vertices = replacement
+        fadedCount = updated.count { $0.w < 1 }
       }
       fadeRevision = coverage.fadeRevision
     }
 
     public init?(_ mesh: ScanMesh, opacity: [Float], device: any MTLDevice) {
       guard !mesh.faces.isEmpty, !mesh.vertices.isEmpty,
-        opacity.isEmpty || opacity.count == mesh.vertices.count
+        let points = mesh.packedVertices(opacity: opacity)
       else { return nil }
-      let points = mesh.vertices.indices.map { i in
-        SIMD4(mesh.vertices[i], opacity.isEmpty ? 0 : opacity[i])
-      }
+      fadedCount = points.count { $0.w < 1 }
       var triangles: [UInt32] = []
       triangles.reserveCapacity(mesh.faces.count * 3)
       for face in mesh.faces {
@@ -93,6 +94,7 @@
       }
     }
     private var sourceLayout, targetLayout: Layout?
+    private var lastFadeLog = -Double.infinity
 
     public init(device: any MTLDevice, viewer: Bool = false) throws {
       let library = try device.makeDefaultLibrary(bundle: .module)
@@ -266,6 +268,15 @@
       }
       encoder.endEncoding()
       if color !== target { Self.copy(color, to: target, command: command) }
+      if camera != nil, !buffers.isEmpty {
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - lastFadeLog >= 1 {
+          lastFadeLog = now
+          let faded = buffers.reduce(0) { $0 + $1.fadedCount }
+          let total = buffers.reduce(0) { $0 + $1.vertexCount }
+          logger.notice("Submitted vertices with fade < 1: \(faded)/\(total)")
+        }
+      }
     }
   }
 #endif

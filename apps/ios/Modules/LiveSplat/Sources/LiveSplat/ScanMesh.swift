@@ -17,6 +17,14 @@ public struct ScanMesh: Sendable {
     self.vertices = vertices
     self.faces = faces
   }
+  // Direct Metal vertex buffer layout. The classified room viewer has no opacity array.
+  func packedVertices(opacity: [Float]) -> [SIMD4<Float>]? {
+    guard opacity.isEmpty || opacity.count == vertices.count else { return nil }
+    return vertices.indices.map { i in
+      SIMD4(vertices[i], opacity.isEmpty ? 0 : opacity[i])
+    }
+  }
+
   public mutating func append(_ mesh: ScanMesh) {
     let offset = UInt32(vertices.count)
     vertices.append(contentsOf: mesh.vertices)

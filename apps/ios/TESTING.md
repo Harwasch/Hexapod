@@ -450,8 +450,12 @@ radix sorting and cloud placement. AppSupport covers sidecar isolation, deletion
 source selection, admission during a stalled mesh worker, and UI source guards.
 Its 30 and 60 fps wall replays sweep sideways at 0.3 m/s from 1.2 m away.
 At 4K and 1/250 s the 20°/s tracking turn must clear the wall within five
-seconds. The 80°/s turn must earn no views. On iOS, `coverageReachesStripePixels`
+seconds. The 80°/s turn must earn no views. A 0.2 m/s sweep without rotation
+earns ring and mesh credit while Slower is visible. On Metal, `coverageReachesStripePixels`
 reads back two adjacent lines and their gap through a full fade.
+`cameraSurvivesCoveredFacesAndStripeGaps` checks BGRA8, sRGB, RGBA16Float
+and supported 10-bit XR targets, including overlapping foreground and rear faces.
+Separate tests check scaled input, a shader-write-only target and unknown format passthrough.
 A separate Metal test reads back the centre pixel before and after the wall cut
 for both an original Gaussian and a merged parent, reusing the published order.
 The unhosted package tests give the renderer a 512 MiB memory budget because
@@ -480,7 +484,9 @@ depth discs. Never reset the tracking origin during an admitted recording.
    Compare 15 Hz admission, codec backpressure, gaps, memory and thermal state
    to a mesh-disabled run. A stalled worker test cannot establish zero drops.
 2. Inspect the overlay for alignment and occlusion, 2 drawable pixel red lines
-   every 10 pixels at 45°, 50% peak alpha, a faint grey base and continuous fade.
+   every 10 pixels at 45°, 50% peak alpha and continuous fade. Gaps and fully
+   covered faces must show the unmodified camera. Check that TestFlight shows no
+   Vision or pipeline diagnostics even with the testing menu enabled.
    Hold still, turn quickly, move beyond 2.5 m, then return for three full-weight views
    spanning at least 25°. Each view must be at least 5° from every direction
    retained for that voxel. Repeated, blurred or duplicate seam samples should
@@ -493,6 +499,14 @@ depth discs. Never reset the tracking origin during an admitted recording.
    deleted with the local scan. Neither enters the manifest or `capture.hexcap`.
    The API registers that one archive and pipeline normalization rejects
    unreferenced inventory. A failed sidecar write leaves recording valid.
+
+In Console, filter subsystem `Hex` and category `ScanMesh`. Save the source and
+target Metal format IDs, sizes and usage flags logged on layout changes. During
+the sweep, compare the once-per-second cue blur, sensor focal length, shutter
+and centre depth (zero means unavailable) with the submitted vertex count
+whose fade is below one. This count includes offscreen vertices in drawn batches.
+It measures the uploaded data, not visibility or GPU completion. Compare with
+the per-frame `exposureDurationS` in the recording and the local coverage log.
 
 The worker accepts at most one retained frame at 12 Hz, processes up to 16,384
 vertices for observation per update across the nearest 512 mesh anchors, and

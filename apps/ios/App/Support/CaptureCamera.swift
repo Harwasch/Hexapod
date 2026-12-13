@@ -3,6 +3,7 @@
   @preconcurrency import AVFoundation
   import Capture
   import Foundation
+  import OSLog
 
   /// The camera side of a scan: which video format the session runs, the exposure lock held
   /// while recording, each frame's exposure, and the motion-blur cue.
@@ -21,6 +22,8 @@
     private var control = CaptureExposureControl(mode: "auto", whiteBalance: "auto")
     private var device: AVCaptureDevice?
     private var meter = MotionBlurMeter()
+    private let logger = Logger(subsystem: "Hex", category: "ScanMesh")
+    private var lastMotionLog = -Double.infinity
     private var probe = FourKProbe()
     /// This session's rejection, recorded into the default-format session that follows it.
     private var sessionFallback: CaptureFormatFallback?
@@ -68,6 +71,7 @@
         if kind == "4k" { sessionFallback = nil }
         device = ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera
         meter = MotionBlurMeter()
+        lastMotionLog = -Double.infinity
         probe = FourKProbe()
         sessionStarted = Date()
       }
@@ -165,6 +169,7 @@
         onMeshRejected?()
         return
       }
+      var logBlur: Double?
       let rejected = mutex.withLock { () -> (CaptureFormatFallback, Bool)? in
         meter.update(
           time: frame.timestamp,
@@ -172,6 +177,10 @@
             (0..<4).map { Double(frame.camera.transform[$0][row]) }
           },
           focalPx: Double(k[0][0]), shutterS: frame.camera.exposureDuration, depthM: depth)
+        if meshEnabled, frame.timestamp - lastMotionLog >= 1 {
+          lastMotionLog = frame.timestamp
+          logBlur = meter.blurPixels
+        }
         guard meshEnabled || format?.kind == "4k", probe.verdict == .pending else { return nil }
         let verdict = probe.observe(
           time: frame.timestamp, imageWidth: Int(image.width), imageHeight: Int(image.height),
@@ -184,6 +193,10 @@
         if meshEnabled { return (evidence, false) }
         sessionFallback = evidence
         return (evidence, persist)
+      }
+      if let logBlur {
+        let focal = k[0][0], shutter = frame.camera.exposureDuration, centre = depth ?? 0
+        logger.notice("Cue blurPx=\(logBlur) fxPx=\(focal) shutterS=\(shutter) centreM=\(centre)")
       }
       guard let (evidence, persist) = rejected else { return }
       if usesMesh {
