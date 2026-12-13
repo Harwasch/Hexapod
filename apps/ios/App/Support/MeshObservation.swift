@@ -67,8 +67,13 @@ struct MeshObservation {
       let measured = depth(Int(pixel.x), Int(pixel.y))
       visible = measured > 0 && abs(measured + p.z) <= coverage.rule.voxel * 2
     }
+    // Depth establishes which side is visible. Winding must not turn a
+    // front-on hit into a grazing rejection when an anchor is rebuilt.
+    let ray = camera.pose.origin - point
+    let facing = normal.x * ray.x + normal.y * ray.y + normal.z * ray.z
     let opacity = coverage.observe(
-      point: point, normal: normal, camera: camera.pose.origin, time: camera.time,
+      point: point, normal: visible && facing < 0 ? -normal : normal,
+      camera: camera.pose.origin, time: camera.time,
       blurPixels: visible ? blurPixels(point, uv: uv) : .infinity)
     return (visible, opacity)
   }

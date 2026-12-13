@@ -88,3 +88,17 @@ func handHeldWallSweep(degreesPerSecond: Double) {
     #expect((weight > 0) == (distance < map.rule.range))
   }
 }
+
+@Test func depthConfirmedWallAcceptsEitherNormalWindingButRejectsGrazingViews() {
+  let view = observation(camera: .init(pose: MeshPose(), time: 1),
+    previous: .init(pose: MeshPose(), time: 0))
+  func credit(_ normal: SIMD3<Float>, depth: Float = 1) -> Float {
+    var map = MeshCoverage()
+    _ = view.observe(point: SIMD3(0, 0, -1), normal: normal, coverage: &map) { _, _ in depth }
+    return map.cells.values.first?.weightedViews ?? 0
+  }
+  #expect(credit(SIMD3(0, 0, 1)) == 1)
+  #expect(credit(SIMD3(0, 0, -1)) == 1)
+  #expect(credit(SIMD3(1, 0, -0.5)) == 0)
+  #expect(credit(SIMD3(0, 0, -1), depth: 0.6) == 0)
+}
