@@ -22,11 +22,13 @@ fragment float4 scanMeshFragment(MeshVertex in [[stage_in]],
     float3 background = camera.read(uint2(in.position.xy)).rgb;
     float3 base = mix(background, grey, .13);
     // Perpendicular distance in drawable pixels, independent of world depth.
-    float phase = (in.position.x + in.position.y) * 0.70710678 / (2 * style.x);
-    float band = 1 - smoothstep(style.x * .5 - .6, style.x * .5 + .6,
-                                abs(fract(phase) - .5) * 2 * style.x);
+    float halfWidth = style.x * .5;
+    float period = style.y;
+    float phase = (in.position.x + in.position.y) * 0.70710678 / period;
+    float band = 1 - smoothstep(halfWidth - .6, halfWidth + .6,
+                                abs(fract(phase) - .5) * period);
     float3 red = float3(232, 37, 26) / 255.0;
-    return float4(mix(base, red, band * style.y * saturate(in.fade)), 1);
+    return float4(mix(base, red, band * style.z * saturate(in.fade)), 1);
 }
 
 #include "RoomSlab.h"

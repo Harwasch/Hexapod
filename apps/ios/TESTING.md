@@ -475,8 +475,8 @@ depth discs. Never reset the tracking origin during an admitted recording.
    and confidence, pose, exposure and timestamps for every decoded sample.
    Compare 15 Hz admission, codec backpressure, gaps, memory and thermal state
    to a mesh-disabled run. A stalled worker test cannot establish zero drops.
-2. Inspect the overlay for alignment and occlusion, approximately 7 drawable
-   pixel red bands at 45°, a faint grey base and continuous fade. Hold still,
+2. Inspect the overlay for alignment and occlusion, 2 drawable pixel red lines
+   every 10 pixels at 45°, 50% peak alpha, a faint grey base and continuous fade. Hold still,
    turn quickly, move beyond 2.5 m, then return for three full-weight views
    spanning at least 25°. Each view must be at least 5° from every direction
    retained for that voxel. Repeated, blurred or duplicate seam samples should
@@ -491,9 +491,12 @@ depth discs. Never reset the tracking origin during an admitted recording.
    unreferenced inventory. A failed sidecar write leaves recording valid.
 
 The worker accepts at most one retained frame at 12 Hz, processes up to 16,384
-vertices per update across 512 anchors, and caps preview submission at 200,000
-vertices. Larger individual anchors can still be saved. The 5 cm map retains
-200,000 cells. Each tracks the maximum measured angle against up to 32 retained
+vertices for observation per update across the nearest 512 mesh anchors, and
+caps preview submission at 200,000 vertices. Oversized anchors rotate through
+triangle batches. The draw pass refreshes cached vertex fades from the same
+world cells, including seams shared with other batches. The 5 cm map retains
+up to 200,000 depth-confirmed cells in range. At capacity a new sample can
+replace a cell last seen more than five seconds ago. Each tracks the maximum measured angle against up to 32 retained
 directions, replacing the closest direction when full. This bounds work and
 can underestimate spread after saturation. Counts reflect sampled, visible
 mesh vertices, independent of ARKit indices. Coverage requires less than 3 px

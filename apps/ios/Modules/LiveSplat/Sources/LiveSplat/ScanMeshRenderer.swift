@@ -141,7 +141,7 @@
       var matrix = projectionView
       encoder.setVertexBytes(&matrix, length: MemoryLayout<simd_float4x4>.stride, index: 1)
       if let camera {
-        var style = SIMD4(rule.stripeWidth, rule.stripeAlpha, 0, 0)
+        var style = rule.stripeStyle
         encoder.setFragmentBytes(&style, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
         encoder.setFragmentTexture(camera, index: 0)
       } else {
