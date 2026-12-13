@@ -10,8 +10,9 @@ first run `. ~/hw-tools/swift/env.sh`.
 Create the local temporary directories once:
 
 ```bash
-mkdir -p .tmp-test .swift-scratch
-export TMPDIR="$PWD/.tmp-test"
+export TMPDIR="$HOME/.cache/tmp-ios-mesh"
+mkdir -p "$TMPDIR" .swift-scratch
+export HEAVY_CPUS=4
 ```
 
 Run one command for the piece you are changing. Each command limits build jobs to
@@ -119,17 +120,16 @@ in UserDefaults, or `HEX_API_BASE_URL` and `HEX_WEB_BASE_URL` in Info.plist.
 The write credential comes only from the runtime Keychain API. Supply credentials
 in Settings; never commit a token. API URLs may be an origin, `/api`, or `/api/v1`.
 With URL and token, release defaults use Cloud; otherwise deep answering is offline.
-LiveSplat training defaults on. Home → Settings has the Live splat row; the scan
-screen has an icon-only toggle. Both use `LiveSplatPreference.shared`, also injected
-into the real renderer. Off switches immediately to the LiDAR point preview without
-resetting the scan; on requests training again (device fallback still applies).
-The hidden menu selects the provider first: **off** removes the renderer and **fake**
-uses simulated training independent of the user preference. Only **real** follows
-the user toggle. Applying providers keeps the same real camera renderer; standalone
-probes have separate renderers so they cannot reset an active scan.
-App support tests cover the default, live mode changes, override precedence and
-shared preference identity. On a phone, verify the Settings preference persists across navigation and relaunch,
-and repeat with off/fake debug overrides. Globe defaults to the real source;
+Settings → Live splat uses the existing `hex.liveSplat.training` key. Missing means
+off (mesh). Explicit true and false survive upgrades, including previously saved
+style and colour choices. A runtime fallback never writes the preference. With
+Live splat enabled the existing Discs/Splat picker and coverage controls apply.
+An opt-in uses Gaussians unless an explicit Discs choice is stored.
+Both modes collect the same local mesh and coverage when reconstruction works.
+The debug provider still takes precedence. Off removes the renderer, fake uses
+a simulated preview and only real follows the shared preference. Verify settings
+persistence across navigation and relaunch, including the off/fake overrides.
+Globe defaults to the real source;
 missing configuration displays Server unavailable. Saved debug provider
 choices are ignored outside DEBUG or an explicitly enabled TestFlight menu.
 
@@ -254,9 +254,10 @@ In UI-test mode:
 - The camera shows the fixture's first RGB frame, without constructing an ARView or
   starting ARKit, the live perception driver or Vision inference. The answer flow uses
   fixture perception, voice and answers.
-- Recording seeds one tracked CPU splat frame after tracking pre-roll. A static Canvas
-  displays its initial coverage colours at time zero, without Metal or a display link.
-  Guidance resolves once from that frame and freezes, including the tip and coverage ring.
+- Recording seeds one tracked CPU frame after tracking pre-roll. The simulated
+  Canvas uses its footprint to display stripes and freezes the tip and ring.
+  The fixture predates mesh anchors. Debug saves a classified synthetic room
+  beside the replay to exercise the native Metal viewer and cutaway on simulator.
 - Camera timelines use one date; UIKit/SwiftUI animations and haptics are disabled.
   Capture screens refresh once. Replay uses a still image. Standalone developer probes
   and the hardware training benchmark are disabled.
@@ -295,7 +296,7 @@ still select the in-process API. This is a selection check; the Linux default-mo
 regression test separately verifies that ordinary launches select no fixture client.
 
 The existing UI tests use `home.record`, `scan.stop`, `scan.tip`, `fixture.still`,
-`splat.staticPreview`, `upload.done`, `upload.complete`, `home.captures`, `home.globe`,
+`scan.mesh`, `upload.done`, `upload.complete`, `home.captures`, `home.globe`,
 `home.settings`, `ask.microphone`, `answer.pin.1` and `entity.card`. Capture screens
 provide `capture.row.<local-id>`, `capture.detail`, `capture.status`, `capture.refine`,
 `capture.share`, `capture.delete`, `capture.confirmDelete` and `capture.openGlobe`.
@@ -380,7 +381,7 @@ XCTest on Linux and in the existing simulator package-test job. `ScanCodecTests`
 checks real HEVC decoded counts against frame/depth metadata on Apple platforms.
 
 Run every module and App package sequentially through `heavy`, with `--jobs 1`,
-`--scratch-path ./.swift-scratch/<Name>` and `TMPDIR="$PWD/.tmp-test"`. Then run:
+`--scratch-path ./.swift-scratch/<Name>` and `TMPDIR="$HOME/.cache/tmp-ios-mesh"`. Then run:
 
 ```bash
 (cd tools/pipeline && uv run --no-sync pytest -q tests/test_capture_bundle.py tests/test_fixture_bundles.py)
@@ -419,3 +420,83 @@ quality, actual cap growth, memory headroom, thermal handling and checkpoint
 recovery remain phone measurements. See the [module README](Modules/PhoneTrain/README.md)
 for the sweep, complete Apple-only inventory, pinned source API references and
 phone acceptance steps. No user-facing post-scan training UI is included.
+
+## Mesh scan and native viewer
+
+Run the package commands above sequentially through `heavy` with `--jobs 1`.
+Capture covers the instantaneous rotation limit and motion cue. LiveSplat covers
+world voxel deduplication, fading, classification, finite slabs, picking, stable
+radix sorting and cloud placement. AppSupport covers sidecar isolation, deletion,
+source selection, admission during a stalled mesh worker, and UI source guards.
+The iOS-only Metal test renders a Gaussian twice with the same sorted indices
+and checks the centre pixel before and after the wall cut.
+
+### Capture compatibility and measurement
+
+Apple describes [4K video in ARKit 6](https://developer.apple.com/videos/play/wwdc2022/10126/),
+[scene reconstruction support](https://developer.apple.com/documentation/arkit/arworldtrackingconfiguration/scenereconstruction)
+and [resetting only the mesh](https://developer.apple.com/documentation/arkit/arsession/runoptions/resetscenereconstruction).
+These and the local API audits give no per-format guarantee for classified
+reconstruction plus raw and smoothed depth on a 15 Pro. Validate the combination
+on real hardware. Start applies reconstruction to a copy of the running
+configuration, keeping the video format and both depth semantics. Before writer
+admission the depth probe must pass. A session error, image-size mismatch or
+rejected depth probe with mesh retries without mesh first. Only the original
+4K probe without mesh can persist a format fallback. If reconstruction is
+unavailable or no drawable mesh arrives within two seconds, check for coloured
+depth discs. Never reset the tracking origin during an admitted recording.
+
+1. On iPhone 15 Pro and newer, compare five-minute recordings with Live splat
+   off and on. Verify 3840 × 2160 where supported, paired raw/smoothed depth
+   and confidence, pose, exposure and timestamps for every decoded sample.
+   Compare 15 Hz admission, codec backpressure, gaps, memory and thermal state
+   to a mesh-disabled run. A stalled worker test cannot establish zero drops.
+2. Inspect the overlay for alignment and occlusion, approximately 7 drawable
+   pixel red bands at 45°, a faint grey base and continuous fade. Hold still,
+   turn quickly, move beyond 2.5 m, then return for three full-weight views
+   spanning 25°. Neither a blurred frame nor a duplicate anchor seam should
+   earn credit. Check a second scan starts without the first scan's anchors.
+3. Inspect `Application Support/ScanData/<local-id>/mesh.ply` and
+   `coverage.jsonl`. Binary little-endian PLY stores world XYZ floats and
+   three uint indices plus an ARKit classification byte per face. Each JSON
+   line has `key`, `centre`, `weightedViews`, `spreadDegrees` and `normal`.
+   Join locally by capture ID for later holdout analysis. Both files are
+   deleted with the local scan. Neither enters the manifest or `capture.hexcap`.
+   The API registers that one archive and pipeline normalization rejects
+   unreferenced inventory. A failed sidecar write leaves recording valid.
+
+The worker accepts at most one retained frame at 12 Hz, processes up to 16,384
+vertices per update across 512 anchors, and caps preview submission at 200,000
+vertices. Larger individual anchors can still be saved. The 5 cm map retains
+200,000 cells. Each tracks the maximum measured angle against up to 32 retained
+directions, replacing the closest direction when full. This bounds work and
+can underestimate spread after saturation. Counts reflect sampled, visible
+mesh vertices, independent of ARKit indices. The angular gate compares the
+instantaneous rotational smear with MotionBlurMeter's one-pixel steady threshold
+at the frame's focal length and exposure. The smoothed cue must also be steady.
+
+### Viewer acceptance
+
+In Captures → scan → View 3D, orbit with one finger, pan with two, pinch to
+zoom and double-tap a visible surface. Toggle the house icon. Check wall cuts
+from every side, inside and above, including a room offset from world zero.
+The floor stays visible. The viewer groups classified triangles and takes up
+to 16 outward-facing finite slabs with a 12 cm half-thickness. The floor
+centroid defines the inside of a single room, with the session origin as
+fallback. Complex multi-room geometry can need more precise segmentation.
+
+The local mesh appears while a ready capture's `captures/{id}/splat.ply`
+downloads to a temporary file. The viewer memory-maps the canonical ENU PLY,
+samples at most 600,000 Gaussians evenly for display, and transforms centres
+and axes by the inverse of verified `metadata.entityPlacement.placement`.
+Missing or unverified placement shows the splat upright with cutaway disabled.
+Test offline fallback, retry, and the real signed redirect. Profile 60 fps
+during gestures, idle redraws, memory and sort latency on device. Direction
+changes beyond three degrees schedule one background sort. Translation and
+clipping reuse the existing order.
+
+Run HexUITests on macOS as above. Inspect **Mesh coverage**, **LiDAR mesh**,
+**Dollhouse**, **Focus** and **Orbit** attachments. The scan uses `scan.mesh`.
+The viewer flow waits for `capture.viewer`, `viewer.screen`, `viewer.canvas`,
+`viewer.cutaway` and `viewer.close`. These simulated screens exercise the real
+viewer and the fixture scan layout. Verify actual camera stripes separately.
