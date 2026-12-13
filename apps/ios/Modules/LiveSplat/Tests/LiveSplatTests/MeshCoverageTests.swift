@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import LiveSplat
 
-@Test func meshRuleFadesOnlyWhenBothScoresImprove() {
+@Test func meshRuleRetainsDistanceIncidenceAndStyle() {
   let rule = MeshCoverageRule()
   #expect(rule.voxel == 0.05)
   #expect(rule.stripeStyle == SIMD4(3, 10, 0.8, 0))
@@ -12,39 +12,33 @@ import Testing
   #expect(rule.weight(distance: 2.5, cosine: 1) == 0)
   #expect(rule.weight(distance: 3, cosine: 1) == 0)
   #expect(rule.weight(distance: 1, cosine: 0.49) == 0)
-  #expect(rule.opacity(weightedViews: 100, spreadDegrees: 0) == 1)
-  #expect(rule.opacity(weightedViews: 3, spreadDegrees: 12.5) == 0.5)
-  #expect(rule.opacity(weightedViews: 0.75, spreadDegrees: 25) == 0.75)
-  #expect(rule.opacity(weightedViews: 3, spreadDegrees: 25) == 0)
-  #expect(rule.opacity(weightedViews: 10, spreadDegrees: 90) == 0)
 }
 
-@Test func meshCoverageRequiresThreeDistinctViewsEvenAfterHoldingStill() throws {
+@Test func meshBinsRequireCentreAndThreeSectors() {
+  let rule = MeshCoverageRule()
+  #expect(rule.opacity(filledBins: 0) == 1)
+  #expect(rule.opacity(filledBins: 1) == 0.75)
+  #expect(rule.opacity(filledBins: 0b1111110) == 0.25)
+  #expect(rule.opacity(filledBins: 0b1111) == 0)
+  #expect(rule.opacity(filledBins: 0b1111111) == 0)
   var map = MeshCoverage()
-  func sample(_ frame: Int, degrees: Double) -> Float {
-    let radians = degrees * .pi / 180
-    let camera = SIMD3<Float>(Float(sin(radians)), 0, Float(cos(radians)))
-    return map.observe(point: .zero, normal: SIMD3(0, 0, 1), camera: camera,
-      time: Double(frame) / 12, blurPixels: 0)
+  let n = SIMD3<Float>(0, 0, 1)
+  func sample(_ angle: Double, time: Double) -> Float {
+    let radians = angle * .pi / 180
+    return map.observe(point: .zero, normal: n,
+      camera: SIMD3(Float(sin(radians)), 0, Float(cos(radians))), time: time, blurPixels: 0)
   }
-
-  for frame in 0..<120 {
-    #expect(sample(frame, degrees: 0) == 1)
-  }
-  #expect(map.cells[.zero]?.weightedViews == 1)
-  let partial = sample(120, degrees: 30)
-  #expect(partial > 0 && partial < 1)
-  // Near the first direction, even though far from the most recent one.
-  let spread = map.cells[.zero]?.spreadDegrees
-  #expect(sample(121, degrees: -4) == partial)
-  #expect(map.cells[.zero]?.spreadDegrees == spread)
-  #expect(map.cells[.zero]?.weightedViews == 2)
-  #expect(sample(122, degrees: 5) == 0)
-  let cell = try #require(map.cells[.zero])
-  #expect(cell.weightedViews == 3 && cell.spreadDegrees >= 25)
+  #expect(sample(61, time: 0) == 1)
+  #expect(sample(24, time: 1) == 0.75)
+  #expect(sample(-24, time: 2) == 0.75)
+  #expect(sample(26, time: 3) == 0.5)
+  #expect(sample(55, time: 4) == 0.5)
+  #expect(sample(-35, time: 5) == 0.25)
+  #expect(map.observe(point: .zero, normal: n, camera: SIMD3(0, 0.8, 1),
+    time: 6, blurPixels: 0) == 0)
 }
 
-@Test func meshRemeshingSeamsSharpnessAndPairwiseSpread() throws {
+@Test func meshRetainsStrongestSharpWeightPerBinAcrossSeams() throws {
   var map = MeshCoverage()
   let n = SIMD3<Float>(0, 0, 1)
   func sample(_ t: Double, _ ray: SIMD3<Float>, _ blur: Float = 0,
@@ -54,29 +48,37 @@ import Testing
   #expect(sample(0, n, 3) == 1)
   #expect(sample(1, n, .nan) == 1)
   #expect(sample(2, -n) == 1)
-  #expect(sample(3, n * 2, 2.9) == 1)
-  #expect(sample(3, n, point: SIMD3(0.01, 0, 0)) == 1)
+  for i in 3...120 { #expect(sample(Double(i), n * 2.25) == 1) }
+  #expect(map.cells[.zero]?.binWeights[0] == 0.25)
+  #expect(sample(121, n * 2, 2.9) == 0.75)
+  #expect(sample(121, SIMD3(0.7, 0, 1), point: SIMD3(0.01, 0, 0)) == 0.75)
   #expect(map.cells.count == 1)
-  #expect(map.cells[.zero]?.weightedViews == 0.5)
-  #expect(sample(4, n) == 1)
-  #expect(map.cells[.zero]?.weightedViews == 0.5)
-  let partial = sample(5, SIMD3(0, 0.3, 1))
-  let faded = sample(6, SIMD3(0, -0.3, 1))
-  #expect(faded > 0 && faded < partial)
+  #expect(map.cells[.zero]?.binWeights[0] == 0.5)
+  let revision = map.fadeRevision
+  #expect(sample(122, n) == 0.75)
+  #expect(map.fadeRevision == revision)
+  #expect(sample(123, n * 2) == 0.75)
   let cell = try #require(map.cells[.zero])
-  #expect(cell.weightedViews == 2.5 && cell.spreadDegrees > 30)
+  #expect(cell.binWeights == [1, 0, 0, 0, 0, 0, 0])
   #expect(cell.centre == SIMD3(repeating: 0.025) && cell.normal == n)
-  #expect(sample(7, SIMD3(0.3, 0, 1)) == 0)
+}
+
+@Test func remeshingCannotRotateTheFrameUnderAStationaryCamera() {
+  var map = MeshCoverage()
+  for i in 0..<120 {
+    let jitter = i.isMultiple(of: 2) ? Float(0.02) : -0.02
+    map.observe(point: .zero, normal: SIMD3(0, jitter, 1), camera: SIMD3(0.7, 0, 1),
+      time: Double(i), blurPixels: 0)
+  }
+  #expect(map.cells[.zero]?.filledBins.nonzeroBitCount == 1)
 }
 
 @Test func meshCoverageStoragePlateaus() {
   var rule = MeshCoverageRule()
   rule.capacity = 100
-  rule.directionLimit = 4
-  rule.minimumViewSeparation = 10
   var map = MeshCoverage(rule: rule)
   for frame in 0..<300 {
-    // Accept 0, 12, 24, 36 and 48 degrees, then hold still with a full history.
+    // Repeated rays from centre to 48 degrees occupy only two bins.
     let radians = Double(min(frame, 8) * 6) * .pi / 180
     let ray = SIMD3<Float>(Float(sin(radians)), 0, Float(cos(radians)))
     for i in 0..<128 {
@@ -86,7 +88,7 @@ import Testing
     }
   }
   #expect(map.cells.count == 100)
-  #expect(map.cells[.zero]?.weightedViews == 5)
+  #expect(map.cells[.zero]?.filledBins.nonzeroBitCount == 2)
 }
 
 @Test func fullCoverageMapCanFollowTheScanIntoAnotherRoom() {
@@ -104,7 +106,7 @@ import Testing
   sample(2, 61)
   #expect(map.cells.count == 2)
   #expect(map.cells[.zero] != nil)
-  #expect(map.cells[rule.key(SIMD3(2, 0, 0))]?.weightedViews == 1)
+  #expect(map.cells[rule.key(SIMD3(2, 0, 0))]?.filledBins == 1)
 }
 
 @Test func cachedSeamUsesTheNewestFadeWithoutChangingAnInflightDraw() {
@@ -115,16 +117,16 @@ import Testing
     time: 1, blurPixels: 0)
   let previous = [SIMD4(point, opacity)]
   let initialRevision = coverage.fadeRevision
-  // Only the other anchor sharing this cell gets the next two turns.
-  for x: Float in [-0.3, 0.3] {
+  // Only the other anchor sharing this cell gets the next three turns.
+  for (i, ray) in [SIMD3<Float>(-0.7, 0.1, 1), SIMD3(0.7, 0.1, 1), SIMD3(0, 0.7, 1)].enumerated() {
     coverage.observe(point: point + SIMD3(0.001, 0, 0), normal: normal,
-      camera: point + SIMD3(x, 0, 1), time: Double(x) + 2, blurPixels: 0)
+      camera: point + ray, time: Double(i) + 2, blurPixels: 0)
   }
   #expect(coverage.opacity(at: point) == 0)
   #expect(coverage.fadeRevision != initialRevision)
   let cached = previous.withUnsafeBufferPointer(coverage.refreshedVertices) ?? previous
   #expect(cached.withUnsafeBufferPointer(coverage.refreshedVertices) == nil)
-  #expect(previous[0].w == 1)
+  #expect(previous[0].w == 0.75)
   #expect(cached[0].w == 0)
 }
 
@@ -146,10 +148,11 @@ import Testing
   let points: [SIMD3<Float>] = [SIMD3(0, 0, -1.2), SIMD3(0.1, 0, -1.2), SIMD3(0, 0.1, -1.2)]
   let mesh = ScanMesh(vertices: points)
   var map = MeshCoverage()
-  for (frame, x) in [Float(-0.35), 0, 0.35].enumerated() {
+  let cameras: [SIMD3<Float>] = [.zero, .zero, SIMD3(-0.8, 0.2, 0), SIMD3(0.8, 0.2, 0), SIMD3(0, 0.8, 0)]
+  for (frame, camera) in cameras.enumerated() {
     let opacity = points.map {
-      map.observe(point: $0, normal: SIMD3(0, 0, 1), camera: SIMD3(x, 0, 0),
-        time: Double(frame), blurPixels: 2)
+      map.observe(point: $0, normal: SIMD3(0, 0, 1), camera: camera,
+        time: Double(frame), blurPixels: frame == 0 ? 3 : 2)
     }
     let packed = try #require(mesh.packedVertices(opacity: opacity))
     let floats = packed.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
@@ -158,11 +161,70 @@ import Testing
       let offset = i * 4
       #expect(Array(floats[offset..<(offset + 3)]) == [point.x, point.y, point.z])
       let fade = floats[offset + 3]
-      switch frame {
-      case 0: #expect(fade == 1)
-      case 1: #expect(fade > 0 && fade < 1)
-      default: #expect(fade == 0)
+      #expect(fade == 1 - Float(frame) / 4)
+    }
+  }
+}
+
+@Test func standingOrbitNeedsAnOverheadViewForTableAndFloor() {
+  var coverage = MeshCoverage()
+  let up = SIMD3<Float>(0, 1, 0)
+  // Phone 65 cm above a table, walking a circle of radius 80 cm.
+  for step in 0..<72 {
+    let angle = Double(step) * .pi / 36
+    let camera = SIMD3<Float>(0.8 * Float(cos(angle)), 0.65, 0.8 * Float(sin(angle)))
+    coverage.observe(point: .zero, normal: up, camera: camera, time: Double(step), blurPixels: 1)
+  }
+  #expect(coverage.cells[.zero]?.filledBins == 0b1111110)
+  #expect(coverage.opacity(at: .zero) == 0.25)
+  #expect(coverage.observe(point: .zero, normal: up, camera: up * 0.65,
+    time: 72, blurPixels: 1) == 0)
+}
+
+@Test func smallObjectSideNeedsBothSidesOfTheApproach() {
+  var coverage = MeshCoverage()
+  let normal = SIMD3<Float>(0, 0, 1)
+  // Orbit a 12 cm wide object at 50 cm while dipping toward table height.
+  func arc(_ sign: Float, start: Int) {
+    for step in 0...11 {
+      let angle = Double(step * 5) * .pi / 180
+      let camera = SIMD3<Float>(sign * 0.5 * Float(sin(angle)), 0.1 - Float(step) * 0.012,
+        0.5 * Float(cos(angle)) - 0.06)
+      coverage.observe(point: .zero, normal: normal, camera: camera,
+        time: Double(start + step), blurPixels: 1)
+    }
+  }
+  arc(1, start: 0)
+  #expect(coverage.opacity(at: .zero) > 0)
+  arc(-1, start: 12)
+  #expect(coverage.opacity(at: .zero) == 0)
+}
+
+/// Geometry sweep only. AppSupport separately replays tilt, depth and motion blur.
+@Test func compareThreeAndFourRingSectorsOnWallPasses() {
+  var three = 0, four = 0, passes = 0
+  for distance: Float in [0.8, 1.2, 1.5] {
+    for period in [1.0, 1.5, 2, 3, 4] {
+      for phase in 0..<24 {
+        for offset: Float in [-0.1, 0, 0.1] {
+          var map = MeshCoverage()
+          for sample in 0...72 {
+            let t = Double(sample) / 12
+            let x = Float((t - 3) * 0.3)
+            let y = offset + 0.2 * Float(sin(2 * .pi * (t / period + Double(phase) / 24)))
+            map.observe(point: .zero, normal: SIMD3(0, 0, 1), camera: SIMD3(x, y, distance),
+              time: t, blurPixels: 0)
+            if sample == 36 { #expect(map.opacity(at: .zero) > 0) }
+          }
+          let mask = map.cells[.zero]?.filledBins ?? 0
+          #expect(mask & 1 == 1)
+          if map.opacity(at: .zero) == 0 { three += 1 }
+          if (mask >> 1).nonzeroBitCount >= 4 { four += 1 }
+          passes += 1
+        }
       }
     }
   }
+  print("Wall passes clearing with K=3: \(three)/\(passes), K=4: \(four)/\(passes)")
+  #expect(three > four)
 }

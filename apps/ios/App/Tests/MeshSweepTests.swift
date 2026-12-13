@@ -13,14 +13,13 @@ private func observation(
 }
 
 @Test(arguments: [20.0, 80.0], [30, 60])
-func handHeldWallSweep(degreesPerSecond: Double, fps: Int) {
+func constantHeightWallSweep(degreesPerSecond: Double, fps: Int) {
   var admission = MeshAdmission()
   var meter = MotionBlurMeter()
   var map = MeshCoverage()
   var previous: MeshCameraSample?
   var fade: [Float] = []
   var partial = false
-  var firstClear: Double?
   for frame in 0...(5 * fps) {
     let t = Double(frame) / Double(fps)
     let yaw = (t - 2.5) * degreesPerSecond * .pi / 180
@@ -53,17 +52,15 @@ func handHeldWallSweep(degreesPerSecond: Double, fps: Int) {
     }
     if frame == 0 { #expect(fade.allSatisfy { $0 == 1 }) }
     partial = partial || fade.contains { $0 > 0 && $0 < 1 }
-    if firstClear == nil, fade.allSatisfy({ $0 == 0 }) { firstClear = t }
+    #expect(fade.allSatisfy { $0 > 0 })
   }
   #expect(meter.level == .tooFast && !meter.angularOK)
   #expect(map.cells.count == 5)
   if degreesPerSecond == 20 {
     #expect(partial)
-    #expect((firstClear ?? .infinity) <= 5)
-    print("Wall replay at \(fps) fps, cue \(meter.blurPixels) px, cleared at \(firstClear ?? .infinity) s")
-    #expect(fade == [0, 0, 0, 0, 0])
+    #expect(fade.contains(0.25))
   } else {
-    #expect(map.cells.values.allSatisfy { $0.weightedViews == 0 })
+    #expect(map.cells.values.allSatisfy { $0.filledBins == 0 })
     #expect(fade == [1, 1, 1, 1, 1])
   }
 }
@@ -88,7 +85,7 @@ func handHeldWallSweep(degreesPerSecond: Double, fps: Int) {
     #expect(!hit(distance + 0.11))
     #expect(!hit(.nan))
     #expect(!hit(0))
-    let weight = map.cells.values.first?.weightedViews ?? 0
+    let weight = map.cells.values.first?.binWeights.max() ?? 0
     #expect((weight > 0) == (distance < map.rule.range))
   }
 }
@@ -99,7 +96,7 @@ func handHeldWallSweep(degreesPerSecond: Double, fps: Int) {
   func credit(_ normal: SIMD3<Float>, depth: Float = 1) -> Float {
     var map = MeshCoverage()
     _ = view.observe(point: SIMD3(0, 0, -1), normal: normal, coverage: &map) { _, _ in depth }
-    return map.cells.values.first?.weightedViews ?? 0
+    return map.cells.values.first?.binWeights.max() ?? 0
   }
   #expect(credit(SIMD3(0, 0, 1)) == 1)
   #expect(credit(SIMD3(0, 0, -1)) == 1)
@@ -117,7 +114,7 @@ func handHeldWallSweep(degreesPerSecond: Double, fps: Int) {
     _ = view.observe(point: SIMD3(0, 0, z), normal: SIMD3(0, 0, 1),
       coverage: &map) { _, _ in -z }
   }
-  #expect(map.cells[rule.key(SIMD3(0, 0, -1))]?.weightedViews == 1)
+  #expect(map.cells[rule.key(SIMD3(0, 0, -1))]?.filledBins == 1)
 }
 
 @Test(arguments: [30, 60])
@@ -148,7 +145,44 @@ func slowerCueStillAllowsSharpWallViewsAndRingCredit(fps: Int) {
     guidance.update(.init(center: wall, camera: camera.pose.origin, observedCells: 1,
       shortSpreadFraction: result.opacity, timestamp: t), blur: 1, now: t)
   }
-  #expect(fades.first == 1 && fades.contains { $0 > 0 && $0 < 1 } && fades.last == 0)
+  #expect(!fades.isEmpty && fades.allSatisfy { $0 == 0.75 })
   #expect(guidance.tip == .slower)
   #expect(guidance.completedSectors != 0)
+}
+
+@Test(arguments: [30, 60], [0.0, 0.5])
+func trackedWallSweepWithHandheldHeightAndTilt(fps: Int, heightPhase: Double) {
+  var admission = MeshAdmission()
+  var map = MeshCoverage()
+  var previous: MeshCameraSample?
+  let wall = (-2...2).map { SIMD3<Float>(Float($0) * 0.1, 0, -1.2) }
+  var firstClear: Double?
+  for frame in 0...(7 * fps) {
+    let t = Double(frame) / Double(fps)
+    let x = (t - 3.5) * 0.3
+    let y = 0.2 * cos(2 * .pi * (t + heightPhase) / 2.8)
+    let yaw = atan2(x, 1.2)
+    let pitch = atan2(y, hypot(x, 1.2)) + 0.03 * sin(2 * t)
+    let c = Float(cos(yaw)), s = Float(sin(yaw))
+    let cp = Float(cos(pitch)), sp = Float(sin(pitch))
+    let pose = MeshPose(x: SIMD3(c, 0, -s), y: SIMD3(-s * sp, cp, -c * sp),
+      z: SIMD3(s * cp, sp, c * cp), origin: SIMD3(Float(x), Float(y), 0))
+    let camera = MeshCameraSample(pose: pose, time: t)
+    defer { previous = camera }
+    guard admission.admit(t) else { continue }
+    defer { admission.complete() }
+    let view = observation(camera: camera, previous: previous)
+    for point in wall {
+      _ = view.observe(point: point, normal: SIMD3(0, 0, 1), coverage: &map) { col, row in
+        let dx = (Float(col) + 0.5 - 128) / 200
+        let dy = (72 - Float(row) - 0.5) / 200
+        return 1.2 / (pose.z.z - dx * pose.x.z - dy * pose.y.z)
+      }
+    }
+    if firstClear == nil, wall.allSatisfy({ map.opacity(at: $0) == 0 }) { firstClear = t }
+  }
+  let rings = wall.map { (map.cells[map.rule.key($0)]?.filledBins ?? 0) >> 1 }
+  print("Tracked wall at \(fps) fps, phase \(heightPhase) s, ring counts \(rings.map(\.nonzeroBitCount)), clear at \(firstClear ?? .infinity) s")
+  #expect((firstClear ?? .infinity) <= 7)
+  if heightPhase == 0.5 { #expect(rings.contains { $0.nonzeroBitCount == 3 }) }
 }

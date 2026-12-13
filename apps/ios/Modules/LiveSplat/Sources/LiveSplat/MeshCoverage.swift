@@ -7,16 +7,18 @@ public struct MeshCoverageRule: Sendable {
   public var range: Float = 2.5
   public var incidence: Float = 60
   public var blurLimitPixels: Float = 3
-  public var views: Float = 3
-  public var minimumViewSeparation: Float = 5
-  public var spread: Float = 25
+  public var centreDegrees: Float = 25
+  public var ringOuterDegrees: Float = 65
+  public static let ringSectors = 6
+  public let requiredSectors = 3
+  public var minimumBinWeight: Float = 0.5
+  public var horizontalNormalY: Float = 0.95
   public var stripeWidth: Float = 3
   public var stripePeriod: Float = 10
   public var stripeAlpha: Float = 0.8
   var stripeStyle: SIMD4<Float> { SIMD4(stripeWidth, stripePeriod, stripeAlpha, 0) }
   public var capacity = 200_000
   public var retentionSeconds: Double = 5
-  public var directionLimit = 32
   public init() {}
 
   public func key(_ p: SIMD3<Float>) -> SIMD3<Int32> {
@@ -28,8 +30,27 @@ public struct MeshCoverageRule: Sendable {
     return distance <= fullWeight ? 1 : (range - distance) / (range - fullWeight)
   }
 
-  public func opacity(weightedViews: Float, spreadDegrees: Float) -> Float {
-    1 - min(1, weightedViews / views, spreadDegrees / spread)
+  // Bit zero is mandatory. Additional ring sectors cannot replace it.
+  public func opacity(filledBins: UInt8) -> Float {
+    let centre = Int(filledBins & 1)
+    let ring = min(requiredSectors, (filledBins >> 1).nonzeroBitCount)
+    return 1 - Float(centre + ring) / Float(1 + requiredSectors)
+  }
+
+  fileprivate func bin(direction: SIMD3<Float>, normal: SIMD3<Float>) -> Int? {
+    let cosine = meshDot(direction, normal)
+    if cosine >= Float(cos(Double(centreDegrees) * .pi / 180)) { return 0 }
+    guard cosine >= Float(cos(Double(ringOuterDegrees) * .pi / 180)) else { return nil }
+    // Wall horizontal is a boundary. A lateral pass with modest height
+    // variation can sample both sides of it. Near vertical normals use -Z.
+    let reference: SIMD3<Float> = abs(normal.y) < horizontalNormalY
+      ? SIMD3(0, 1, 0) : SIMD3(0, 0, -1)
+    let tangent = meshCross(reference, normal)
+    let bitangent = meshCross(normal, tangent)
+    // Equal-length axes, so their common scale cancels in atan2.
+    let angle = atan2(Double(meshDot(direction, bitangent)), Double(meshDot(direction, tangent)))
+    let sector = Int(floor(angle * Double(Self.ringSectors) / (2 * .pi)))
+    return 1 + (sector + Self.ringSectors) % Self.ringSectors
   }
 }
 
@@ -42,55 +63,40 @@ public struct MeshCoverage: Sendable {
     public let key: SIMD3<Int32>
     public let centre: SIMD3<Float>
     public fileprivate(set) var normal: SIMD3<Float>
-    public fileprivate(set) var weightedViews: Float = 0
-    public fileprivate(set) var spreadDegrees: Float = 0
+    public fileprivate(set) var filledBins: UInt8 = 0
+    public fileprivate(set) var binWeights = [Float](repeating: 0, count: 1 + MeshCoverageRule.ringSectors)
     fileprivate var lastVisible = -Double.infinity
     fileprivate var epoch = -Double.infinity
-    fileprivate var directions: [SIMD3<Float>] = []
-    enum CodingKeys: String, CodingKey { case key, centre, normal, weightedViews, spreadDegrees }
+    enum CodingKeys: String, CodingKey { case key, centre, normal, filledBins, binWeights }
 
     fileprivate mutating func include(
-      _ direction: SIMD3<Float>, weight: Float, maximumCosine: Float, limit: Int
+      direction: SIMD3<Float>, unit: SIMD3<Float>, distance: Float, time: Double, rule: MeshCoverageRule
     ) {
-      var smallest: Float = 1
-      var nearest: Float = -1
-      var index = 0
-      for i in directions.indices {
-        let cosine = meshDot(direction, directions[i])
-        // A repeat earns neither view weight nor additional spread.
-        if cosine > maximumCosine { return }
-        smallest = min(smallest, cosine)
-        if cosine > nearest { nearest = cosine; index = i }
-      }
-      weightedViews += weight
-      if !directions.isEmpty {
-        spreadDegrees = max(spreadDegrees, atan2(
-          sqrt(max(0, 1 - smallest * smallest)), smallest) * 180 / .pi)
-      }
-      // Keep diverse samples and the historical maximum. At saturation this
-      // conservative estimate can miss a pair, never invent angular credit.
-      if directions.count < limit {
-        directions.append(direction)
-      } else {
-        directions[index] = direction
-      }
+      // Anchor the frame on the first usable observation. Remeshing must
+      // never rotate old bins, or award new ones to a stationary phone.
+      let axis = epoch.isFinite ? normal : unit
+      let cosine = min(meshDot(direction, unit), meshDot(direction, axis))
+      let weight = rule.weight(distance: distance, cosine: cosine)
+      guard weight > 0, let bin = rule.bin(direction: direction, normal: axis) else { return }
+      normal = axis
+      epoch = time
+      binWeights[bin] = max(binWeights[bin], weight)
+      if weight >= rule.minimumBinWeight { filledBins |= 1 << bin }
     }
   }
 
   public let rule: MeshCoverageRule
-  private let maximumViewCosine: Float
   private var slots: [SIMD3<Int32>] = []
   private var candidate = 0
   private(set) var fadeRevision = 0
   public private(set) var cells: [SIMD3<Int32>: Cell] = [:]
   public init(rule: MeshCoverageRule = .init()) {
     self.rule = rule
-    maximumViewCosine = Float(cos(Double(rule.minimumViewSeparation) * .pi / 180))
   }
 
   public func opacity(at point: SIMD3<Float>) -> Float {
     guard meshDot(point, point) < 1e12, let cell = cells[rule.key(point)] else { return 1 }
-    return rule.opacity(weightedViews: cell.weightedViews, spreadDegrees: cell.spreadDegrees)
+    return rule.opacity(filledBins: cell.filledBins)
   }
 
   // At saturation probe one slot per new sample. Keep work bounded and protect
@@ -129,19 +135,12 @@ public struct MeshCoverage: Sendable {
     }
     cells[key]!.lastVisible = time
     if blurPixels >= 0, blurPixels < rule.blurLimitPixels, time > cells[key]!.epoch {
-      let direction = offset / distance
-      let weight = rule.weight(distance: distance, cosine: meshDot(direction, unit))
-      if weight > 0 {
-        let before = cells[key]!.weightedViews
-        cells[key]!.epoch = time
-        cells[key]!.normal = unit
-        cells[key]!.include(
-          direction, weight: weight, maximumCosine: maximumViewCosine, limit: rule.directionLimit)
-        if before != cells[key]!.weightedViews { fadeRevision += 1 }
-      }
+      let before = cells[key]!.filledBins
+      cells[key]!.include(direction: offset / distance, unit: unit, distance: distance,
+        time: time, rule: rule)
+      if before != cells[key]!.filledBins { fadeRevision += 1 }
     }
-    let value = cells[key]!
-    return rule.opacity(weightedViews: value.weightedViews, spreadDegrees: value.spreadDegrees)
+    return rule.opacity(filledBins: cells[key]!.filledBins)
   }
 
   /// Other batches can change a shared voxel after its vertices were packed.

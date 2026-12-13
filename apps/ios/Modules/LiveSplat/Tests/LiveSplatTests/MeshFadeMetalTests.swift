@@ -5,7 +5,7 @@
   import simd
   @testable import LiveSplat
 
-  /// Magnify one voxel over the target. Keep the original geometry through all three views.
+  /// Magnify one voxel over the target. Keep the original geometry through all four bins.
   @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
   func coverageReachesStripePixels() async throws {
     let device = try #require(MTLCreateSystemDefaultDevice())
@@ -34,9 +34,11 @@
     }
     var coverage = MeshCoverage()
     var reds: [Int] = []
-    for (frame, x) in [Float(0), 0.3, -0.3].enumerated() {
-      coverage.observe(point: .zero, normal: SIMD3(0, 0, 1), camera: SIMD3(x, 0, 1),
-        time: Double(frame), blurPixels: 0)
+    let cameras: [SIMD3<Float>] = [SIMD3(0, 0, 1), SIMD3(0, 0, 1), SIMD3(0.7, 0, 1),
+      SIMD3(-0.7, 0, 1), SIMD3(0, 0.7, 1)]
+    for (frame, position) in cameras.enumerated() {
+      coverage.observe(point: .zero, normal: SIMD3(0, 0, 1), camera: position,
+        time: Double(frame), blurPixels: frame == 0 ? 3 : 0)
       let previous = buffer
       buffer.refreshFade(from: coverage)
       #expect(buffer.fadedCount == (frame == 0 ? 0 : 3))
@@ -50,8 +52,7 @@
       #expect(redExcess(6, 7) == 0)
     }
     // A full line adds 80% of the red-green difference (232 - 37), rounded to bytes.
-    #expect(reds[0] == 156)
-    #expect(reds[0] > reds[1] && reds[1] > 0 && reds[2] == 0)
+    #expect(reds == [156, 117, 78, 39, 0])
   }
 
   private func finish(_ command: any MTLCommandBuffer) async {

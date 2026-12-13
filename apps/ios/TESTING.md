@@ -417,19 +417,12 @@ visual density and real-bundle frame counts. Linux cannot substitute for these c
 
 ## Phone training Build A
 
-PhoneTrain's Foundation-only dataset preparation and training/report policy tests
-need no network or Apple framework. Keep scratch and temporary files in the
-worktree; `.build` is not git-ignored and must never be staged. Remove scratch
-before running Prettier, which otherwise scans its generated manifests.
+Run the portable PhoneTrain tests after the setup above. Use the same temporary
+directory and job limit as the other mesh checks.
 
 ```bash
-. ~/hw-tools/swift/env.sh
-mkdir -p .build/tmp
-TMPDIR="$PWD/.build/tmp" swift test --package-path apps/ios/Modules/PhoneTrain \
-  --scratch-path "$PWD/.build/swift/PhoneTrain" --jobs 2 --disable-sandbox
-TMPDIR="$PWD/.build/tmp" swift test --package-path apps/ios/App \
-  --scratch-path "$PWD/.build/swift/App" --jobs 2 --disable-sandbox
-TMPDIR="$PWD/.build/tmp" python3 -m unittest discover -s apps/ios/ci_scripts
+heavy swift test --package-path apps/ios/Modules/PhoneTrain \
+  --scratch-path "$PWD/.swift-scratch/PhoneTrain" --jobs 1 --disable-sandbox
 ```
 
 Settings → Testing → **Benchmark train** is present only with
@@ -439,7 +432,21 @@ live beside Captures in Application Support/PhoneTrain. Preset time budgets,
 quality, actual cap growth, memory headroom, thermal handling and checkpoint
 recovery remain phone measurements. See the [module README](Modules/PhoneTrain/README.md)
 for the sweep, complete Apple-only inventory, pinned source API references and
-phone acceptance steps. No user-facing post-scan training UI is included.
+phone acceptance steps.
+
+On the phone, use the post-scan card or capture detail to train the same 4K
+scan with Quick and Best. Check Best starts at 480 × 270, reaches 960 × 540 at
+step 3,000 and finishes 5,000 steps including evaluation, export and result
+display. Record available process memory at session creation and peak
+footprint. A plan estimate at or above 70% of available memory should show
+**Not enough memory for Best** and offer **Try Quick**. Check both retry paths.
+The 600-step benchmark uses a different schedule.
+
+Set a short Auto-Lock interval. Leave the ready scan screen open, record, then
+train for longer than the interval. Each active screen should stay awake.
+Check the prior setting returns on navigation away, save, failure, cancellation,
+pause, cooling and background. Resume to check the timer is acquired again.
+Check idle training choices and completed results can dim.
 
 ## Mesh scan and native viewer
 
@@ -449,10 +456,20 @@ world voxel deduplication, fading, classification, finite slabs, picking, stable
 radix sorting and cloud placement. AppSupport covers sidecar isolation, deletion,
 source selection, admission during a stalled mesh worker, and UI source guards.
 Its 30 and 60 fps wall replays sweep sideways at 0.3 m/s from 1.2 m away.
-At 4K and 1/250 s the 20°/s tracking turn must clear the wall within five
-seconds. The 80°/s turn must earn no views. A 0.2 m/s sweep without rotation
-earns ring and mesh credit while Slower is visible. On Metal, `coverageReachesStripePixels`
-reads back two adjacent lines and their gap through a full fade.
+At 4K and 1/250 s the fixed-height 20°/s turn earns partial credit. The
+80°/s turn must earn none. A short 0.2 m/s sweep without rotation earns centre
+credit while Slower is visible. The seven-second tracked sweep adds ±20 cm
+of height variation and phone tilt. All five wall points must clear for both
+starting phases. Turning in place changes sharpness and visibility but supplies
+no new viewpoint.
+
+LiveSplat also compares K = 3 and K = 4 over 1,080 six-second passes at
+0.3 m/s. It varies wall distance (0.8, 1.2, 1.5 m), mean height offset
+(−10, 0, +10 cm), vertical motion period (1, 1.5, 2, 3, 4 s) and 24 phases.
+This geometry-only sweep assumes sharp views at 12 Hz. Inspect the printed
+counts. K = 3 should clear more passes, and no half-pass should clear.
+On Metal, `coverageReachesStripePixels` reads back two adjacent lines and
+their gap through all four fade steps.
 `cameraSurvivesCoveredFacesAndStripeGaps` checks BGRA8, sRGB, RGBA16Float
 and supported 10-bit XR targets, including overlapping foreground and rear faces.
 Separate tests check scaled input, a shader-write-only target and unknown format passthrough.
@@ -487,15 +504,22 @@ depth discs. Never reset the tracking origin during an admitted recording.
    every 10 pixels at 45°, 80% peak alpha and continuous fade. Gaps and fully
    covered faces must show the unmodified camera. Check that TestFlight shows no
    Vision or pipeline diagnostics even with the testing menu enabled.
-   Hold still, turn quickly, move beyond 2.5 m, then return for three full-weight views
-   spanning at least 25°. Each view must be at least 5° from every direction
-   retained for that voxel. Repeated, blurred or duplicate seam samples should
-   earn no extra credit. Check a second scan starts without the first scan's anchors.
+   Hold still, turn quickly, move beyond 2.5 m, then return. Repeats in one
+   bin, blurred views and duplicate seams must earn no extra credit. Walk
+   around a table with the phone 65 cm above the top and 80 cm from the
+   centre horizontally. Check the centre retains stripes until viewed from
+   above. Repeat facing a wall head-on and sweeping both ways with natural
+   height variation. Inspect a small object from one side and then the
+   other at object height. Start a second scan and check for stale anchors.
 3. Inspect `Application Support/ScanData/<local-id>/mesh.ply` and
    `coverage.jsonl`. Binary little-endian PLY stores world XYZ floats and
    three uint indices plus an ARKit classification byte per face. Each JSON
-   line has `key`, `centre`, `weightedViews`, `spreadDegrees` and `normal`.
-   Join locally by capture ID for later holdout analysis. Both files are
+   line has `key`, `centre`, `normal`, `binWeights` and `filledBins`. The seven
+   weights store the strongest sharp sample per bin. The integer mask uses
+   bit 0 for centre and bits 1–6 for the ring in increasing azimuth, matching
+   the array indices. A zero mask can still have weak views. These fields
+   replace the old `weightedViews` and `spreadDegrees` scores.
+   Join locally by capture ID for holdout PSNR analysis. Both files are
    deleted with the local scan. Neither enters the manifest or `capture.hexcap`.
    The API registers that one archive and pipeline normalization rejects
    unreferenced inventory. A failed sidecar write leaves recording valid.
@@ -514,11 +538,19 @@ caps preview submission at 200,000 vertices. Oversized anchors rotate through
 triangle batches. The draw pass refreshes cached vertex fades from the same
 world cells, including seams shared with other batches. The 5 cm map retains
 up to 200,000 depth-confirmed cells in range. At capacity a new sample can
-replace a cell last seen more than five seconds ago. Each cell tracks the
-maximum measured angle against up to 32 retained directions, replacing the
-closest direction when full. This bounds work and
-can underestimate spread after saturation. Counts reflect sampled, visible
-mesh vertices, independent of ARKit indices. Coverage requires less than 3 px
+replace a cell last seen more than five seconds ago. The first accepted ray
+fixes the voxel's normal. Azimuth starts on world up crossed with that normal
+(use world −Z instead of up when |normal.y| ≥ 0.95). It increases toward the
+normal crossed with the first tangent. The six 60° sectors start at 0°, so
+a horizontal wall sweep can cross a boundary with modest height changes.
+
+Centre includes rays within 25° of the normal. The ring extends to 65°,
+effectively 60° under the incidence gate. Weight is 1 through 1.5 m and
+falls linearly to zero at 2.5 m. A bin fills at weight ≥ 0.5. Fade is
+`1 - (centre + min(3, filled ring sectors)) / 4`. Even six ring sectors
+leave a quarter of the stripe strength until a head-on view arrives.
+
+Coverage requires less than 3 px
 of estimated smear per vertex. It scales the displacement between consecutive
 sensor projections by exposure time divided by the frame interval. During a
 tracking sweep, rotation and translation can partly cancel. The separate motion
