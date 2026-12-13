@@ -59,7 +59,7 @@
         guard experience.stage == .choosing else { return }
         sharpness = record.sharpness
         experience.showResult()
-      } catch { if experience.stage == .choosing { experience.fail() } }
+      } catch { if experience.stage == .choosing { experience.fail(error) } }
     }
     func start() {
       guard operation == nil else { return }
@@ -138,7 +138,7 @@
           experience.prepared()
           try await finishRun(selected)
         } catch {
-          if stopRequested { experience.cancel() } else { experience.fail() }
+          if stopRequested { experience.cancel() } else { experience.fail(error) }
         }
         if !critical {
           try? await releaseSession()
@@ -238,7 +238,7 @@
       if critical, operation == nil {
         critical = false
         operation = Task { [self] in
-          do { try await finishRun(selected) } catch { experience.fail() }
+          do { try await finishRun(selected) } catch { experience.fail(error) }
           if !critical {
             try? await releaseSession()
           }
