@@ -454,8 +454,9 @@ depth discs. Never reset the tracking origin during an admitted recording.
 2. Inspect the overlay for alignment and occlusion, approximately 7 drawable
    pixel red bands at 45°, a faint grey base and continuous fade. Hold still,
    turn quickly, move beyond 2.5 m, then return for three full-weight views
-   spanning 25°. Neither a blurred frame nor a duplicate anchor seam should
-   earn credit. Check a second scan starts without the first scan's anchors.
+   spanning at least 25°. Each view must be at least 5° from every direction
+   retained for that voxel. Repeated, blurred or duplicate seam samples should
+   earn no extra credit. Check a second scan starts without the first scan's anchors.
 3. Inspect `Application Support/ScanData/<local-id>/mesh.ply` and
    `coverage.jsonl`. Binary little-endian PLY stores world XYZ floats and
    three uint indices plus an ARKit classification byte per face. Each JSON

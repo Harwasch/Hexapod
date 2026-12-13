@@ -8,6 +8,7 @@ public struct MeshCoverageRule: Sendable {
   public var range: Float = 2.5
   public var incidence: Float = 60
   public var views: Float = 3
+  public var minimumViewSeparation: Float = 5
   public var spread: Float = 25
   public var stripeWidth: Float = 7
   public var stripeAlpha: Float = 0.85
@@ -44,15 +45,20 @@ public struct MeshCoverage: Sendable {
     fileprivate var directions: [SIMD3<Float>] = []
     enum CodingKeys: String, CodingKey { case key, centre, normal, weightedViews, spreadDegrees }
 
-    fileprivate mutating func include(_ direction: SIMD3<Float>, limit: Int) {
+    fileprivate mutating func include(
+      _ direction: SIMD3<Float>, weight: Float, maximumCosine: Float, limit: Int
+    ) {
       var smallest: Float = 1
       var nearest: Float = -1
       var index = 0
       for i in directions.indices {
         let cosine = meshDot(direction, directions[i])
+        // A repeat earns neither view weight nor additional spread.
+        if cosine > maximumCosine { return }
         smallest = min(smallest, cosine)
         if cosine > nearest { nearest = cosine; index = i }
       }
+      weightedViews += weight
       if !directions.isEmpty {
         spreadDegrees = max(spreadDegrees, atan2(
           sqrt(max(0, 1 - smallest * smallest)), smallest) * 180 / .pi)
@@ -68,8 +74,12 @@ public struct MeshCoverage: Sendable {
   }
 
   public let rule: MeshCoverageRule
+  private let maximumViewCosine: Float
   public private(set) var cells: [SIMD3<Int32>: Cell] = [:]
-  public init(rule: MeshCoverageRule = .init()) { self.rule = rule }
+  public init(rule: MeshCoverageRule = .init()) {
+    self.rule = rule
+    maximumViewCosine = Float(cos(Double(rule.minimumViewSeparation) * .pi / 180))
+  }
 
   /// One contribution per visible voxel per frame, even across anchor seams.
   /// Zero-credit cells are useful negative evidence in the holdout log.
@@ -93,8 +103,8 @@ public struct MeshCoverage: Sendable {
       if weight > 0 {
         cells[key]!.epoch = time
         cells[key]!.normal = unit
-        cells[key]!.weightedViews += weight
-        cells[key]!.include(direction, limit: rule.directionLimit)
+        cells[key]!.include(
+          direction, weight: weight, maximumCosine: maximumViewCosine, limit: rule.directionLimit)
       }
     }
     let value = cells[key]!

@@ -18,6 +18,31 @@ import Testing
   #expect(rule.opacity(weightedViews: 10, spreadDegrees: 90) == 0)
 }
 
+@Test func meshCoverageRequiresThreeDistinctViewsEvenAfterHoldingStill() throws {
+  var map = MeshCoverage()
+  func sample(_ frame: Int, degrees: Double) -> Float {
+    let radians = degrees * .pi / 180
+    let camera = SIMD3<Float>(Float(sin(radians)), 0, Float(cos(radians)))
+    return map.observe(point: .zero, normal: SIMD3(0, 0, 1), camera: camera,
+      time: Double(frame) / 12, steady: true, angularOK: true)
+  }
+
+  for frame in 0..<120 {
+    #expect(sample(frame, degrees: 0) == 1)
+  }
+  #expect(map.cells[.zero]?.weightedViews == 1)
+  let partial = sample(120, degrees: 30)
+  #expect(partial > 0 && partial < 1)
+  // Near the first direction, even though far from the most recent one.
+  let spread = map.cells[.zero]?.spreadDegrees
+  #expect(sample(121, degrees: -4) == partial)
+  #expect(map.cells[.zero]?.spreadDegrees == spread)
+  #expect(map.cells[.zero]?.weightedViews == 2)
+  #expect(sample(122, degrees: 5) == 0)
+  let cell = try #require(map.cells[.zero])
+  #expect(cell.weightedViews == 3 && cell.spreadDegrees >= 25)
+}
+
 @Test func meshRemeshingSeamsSharpnessAndPairwiseSpread() throws {
   var map = MeshCoverage()
   let n = SIMD3<Float>(0, 0, 1)
@@ -33,26 +58,32 @@ import Testing
   #expect(map.cells.count == 1)
   #expect(map.cells[.zero]?.weightedViews == 0.5)
   #expect(sample(4, n) == 1)
-  #expect(sample(5, SIMD3(0, 0.3, 1)) > 0)
-  #expect(sample(6, SIMD3(0, -0.3, 1)) == 0)
+  #expect(map.cells[.zero]?.weightedViews == 0.5)
+  let partial = sample(5, SIMD3(0, 0.3, 1))
+  let faded = sample(6, SIMD3(0, -0.3, 1))
+  #expect(faded > 0 && faded < partial)
   let cell = try #require(map.cells[.zero])
-  #expect(cell.weightedViews == 3.5 && cell.spreadDegrees > 30)
+  #expect(cell.weightedViews == 2.5 && cell.spreadDegrees > 30)
   #expect(cell.centre == SIMD3(repeating: 0.025) && cell.normal == n)
+  #expect(sample(7, SIMD3(0.3, 0, 1)) == 0)
 }
 
 @Test func meshCoverageStoragePlateaus() {
   var rule = MeshCoverageRule()
   rule.capacity = 100
   rule.directionLimit = 4
+  rule.minimumViewSeparation = 10
   var map = MeshCoverage(rule: rule)
   for frame in 0..<300 {
+    // Accept 0, 12, 24, 36 and 48 degrees, then hold still with a full history.
+    let radians = Double(min(frame, 8) * 6) * .pi / 180
+    let ray = SIMD3<Float>(Float(sin(radians)), 0, Float(cos(radians)))
     for i in 0..<128 {
       let p = SIMD3(Float(i) / 10, 0, 0)
       let n = SIMD3<Float>(0, 0, 1)
-      map.observe(point: p, normal: n, camera: p+n, time: Double(frame), steady: true, angularOK: true)
+      map.observe(point: p, normal: n, camera: p + ray, time: Double(frame), steady: true, angularOK: true)
     }
   }
   #expect(map.cells.count == 100)
-  #expect(map.cells[.zero]?.weightedViews == 300)
-  #expect(map.cells[.zero]?.spreadDegrees == 0)
+  #expect(map.cells[.zero]?.weightedViews == 5)
 }
