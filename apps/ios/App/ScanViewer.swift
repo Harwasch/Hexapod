@@ -105,7 +105,7 @@
   /// Keep the mapped tree for chunk staging and full-resolution picking.
   private final class ViewerScene: Sendable {
     enum Content: Sendable {
-      case mesh(ScanMeshRenderer, MeshBuffers, ScanMesh)
+      case mesh(ScanMeshRenderer, ScanMeshBuffers, ScanMesh)
       case splat(SavedSplatRenderer, SplatTree)
     }
     let id = UUID()
@@ -121,7 +121,7 @@
     init(meshURL: URL) throws {
       let mesh = try ScanMesh(data: Data(contentsOf: meshURL, options: .mappedIfSafe))
       guard let device = MTLCreateSystemDefaultDevice(),
-        let buffers = MeshBuffers(mesh, opacity: [], device: device)
+        let buffers = ScanMeshBuffers(mesh, opacity: [], device: device)
       else {
         throw LiveSplatError.unavailable
       }

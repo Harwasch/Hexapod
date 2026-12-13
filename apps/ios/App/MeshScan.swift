@@ -14,7 +14,7 @@
     private let lock = NSLock()
     private var admission = MeshAdmission()
     private var viewport: CGSize
-    private var renderState = MeshRenderState<ScanMeshRenderer, MeshBuffers, simd_float4x4>(
+    private var renderState = MeshRenderState<ScanMeshRenderer, ScanMeshBuffers, simd_float4x4>(
       matrix: matrix_identity_float4x4)
     private var summary: ScanGuidanceSample?
     private var stopped = false
@@ -24,7 +24,7 @@
 
     // Worker only. Cycle through anchors instead of walking every vertex every frame.
     private var coverage = MeshCoverage()
-    private var cache: [UUID: MeshBuffers] = [:]
+    private var cache: [UUID: ScanMeshBuffers] = [:]
     private var latest: [ARMeshAnchor] = []
     private var cursor = 0
     private let device: any MTLDevice
@@ -155,11 +155,11 @@
             if opacity > 0 { incomplete += 1 }
           }
         }
-        cache[anchor.identifier] = MeshBuffers(mesh, opacity: fade, device: device)
+        cache[anchor.identifier] = ScanMeshBuffers(mesh, opacity: fade, device: device)
       }
       // Limit GPU submissions independently of the archive size.
       var budget = 200_000
-      var draw: [MeshBuffers] = []
+      var draw: [ScanMeshBuffers] = []
       for anchor in latest.sorted(by: {
         simd_distance_squared(camera, $0.transform.columns.3.xyz)
           < simd_distance_squared(camera, $1.transform.columns.3.xyz)

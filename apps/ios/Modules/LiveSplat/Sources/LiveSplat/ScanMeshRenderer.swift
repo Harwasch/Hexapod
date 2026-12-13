@@ -21,7 +21,7 @@
   }
 
   /// Immutable buffers. Metal retains submitted resources until command completion.
-  public struct MeshBuffers: @unchecked Sendable {
+  public struct ScanMeshBuffers: @unchecked Sendable {
     fileprivate let vertices, indices: any MTLBuffer
     fileprivate let classes: (any MTLBuffer)?
     public init?(_ mesh: ScanMesh, opacity: [Float], device: any MTLDevice) {
@@ -80,7 +80,7 @@
     }
 
     public func composite(
-      _ context: ARView.PostProcessContext, buffers: [MeshBuffers],
+      _ context: ARView.PostProcessContext, buffers: [ScanMeshBuffers],
       projectionView: simd_float4x4, rule: MeshCoverageRule
     ) {
       let command = context.commandBuffer
@@ -94,7 +94,7 @@
     }
 
     public func render(
-      to target: any MTLTexture, command: any MTLCommandBuffer, buffers: [MeshBuffers],
+      to target: any MTLTexture, command: any MTLCommandBuffer, buffers: [ScanMeshBuffers],
       projectionView: simd_float4x4, camera: (any MTLTexture)? = nil,
       rule: MeshCoverageRule = .init(), cuts: [RoomSlab] = []
     ) {
