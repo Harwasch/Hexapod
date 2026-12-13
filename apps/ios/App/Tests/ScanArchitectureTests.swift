@@ -24,7 +24,7 @@ import Testing
   #expect(source.contains("meshRejected = true"))
   #expect(source.contains("view.session.run(configuration(fourK: true)"))
   let capture = try #require(source.range(of: "ingress.offer(frame)"))
-  #expect(source[capture.upperBound...].contains("offer(frame, sharpness:"))
+  #expect(source[capture.upperBound...].contains("consumers.3?.offer(frame)"))
   #expect(!source.contains("frame.anchors"))
   let tests = try read("UITests/HexUITests.swift")
   #expect(tests.contains("visible(\"scan.mesh\")"))

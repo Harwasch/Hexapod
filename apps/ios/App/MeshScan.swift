@@ -12,6 +12,7 @@
   final class MeshScan: @unchecked Sendable {
     private let queue = DispatchQueue(label: "hex.mesh", qos: .utility)
     private let lock = NSLock()
+    private var previousCamera: MeshCameraSample?
     private var admission = MeshAdmission()
     private var viewport: CGSize
     private var renderState = MeshRenderState<ScanMeshRenderer, ScanMeshBuffers, simd_float4x4>(
@@ -42,9 +43,10 @@
     }
     private struct Input: @unchecked Sendable {
       let frame: ARFrame
-      let steady, angularOK: Bool
+      let camera: MeshCameraSample
+      let previous: MeshCameraSample?
     }
-    func offer(_ frame: ARFrame, sharpness: (Bool, Bool)) {
+    func offer(_ frame: ARFrame) {
       let size = lock.withLock { viewport }
       guard size.width > 0, size.height > 0 else { return }
       let vp =
@@ -53,8 +55,12 @@
           zNear: 0.02, zFar: 100) * frame.camera.viewMatrix(for: .portrait)
       lock.withLock {
         renderState.matrix = vp
-        guard !stopped, admission.admit(frame.timestamp) else { return }
-        let input = Input(frame: frame, steady: sharpness.0, angularOK: sharpness.1)
+        guard !stopped else { return }
+        let camera = MeshCameraSample(pose: MeshPose(frame.camera.transform), time: frame.timestamp)
+        let previous = previousCamera
+        previousCamera = camera
+        guard admission.admit(frame.timestamp) else { return }
+        let input = Input(frame: frame, camera: camera, previous: previous)
         queue.async { [self] in
           autoreleasepool { process(input) }
           lock.withLock { admission.complete() }
@@ -107,20 +113,16 @@
       let width = CVPixelBufferGetWidth(map)
       let height = CVPixelBufferGetHeight(map)
       let stride = CVPixelBufferGetBytesPerRow(map)
-      let inverse = frame.camera.transform.inverse
-      let intrinsics = frame.camera.intrinsics
+      let k = frame.camera.intrinsics
       let image = frame.camera.imageResolution
-      let camera = frame.camera.transform.columns.3.xyz
-      func visible(_ p: SIMD3<Float>) -> Bool {
-        let local = inverse * SIMD4(p, 1)
-        let depth = -local.z
-        guard depth > 0 else { return false }
-        let uv = intrinsics * SIMD3(local.x / depth, -local.y / depth, 1)
-        let x = uv.x * Float(width) / Float(image.width)
-        let y = uv.y * Float(height) / Float(image.height)
-        guard x >= 0, y >= 0, x < Float(width), y < Float(height) else { return false }
-        let measured = pixels.load(fromByteOffset: Int(y) * stride + Int(x) * 4, as: Float.self)
-        return measured > 0 && abs(measured - depth) <= MeshCoverageRule().voxel * 2
+      let camera = input.camera.pose.origin
+      let observation = MeshObservation(
+        camera: input.camera, previous: input.previous,
+        focal: SIMD2(k[0][0], k[1][1]), principal: SIMD2(k[2][0], k[2][1]),
+        imageSize: SIMD2(Float(image.width), Float(image.height)),
+        depthSize: SIMD2(Float(width), Float(height)), shutter: frame.camera.exposureDuration)
+      func depth(_ x: Int, _ y: Int) -> Float {
+        pixels.load(fromByteOffset: y * stride + x * MemoryLayout<Float>.stride, as: Float.self)
       }
 
       latest = frame.anchors.prefix(Self.anchorLimit).compactMap { $0 as? ARMeshAnchor }
@@ -142,12 +144,11 @@
         let normals = anchor.geometry.normals
         var fade: [Float] = []
         fade.reserveCapacity(count)
+        let pose = MeshPose(anchor.transform)
         for (i, p) in mesh.vertices.enumerated() {
-          let normal = (anchor.transform * SIMD4(Self.read(normals, i), 0)).xyz
-          let hit = visible(p)
-          let opacity = coverage.observe(
-            point: p, normal: normal, camera: camera,
-            time: frame.timestamp, steady: hit && input.steady, angularOK: input.angularOK)
+          let normal = pose.rotate(Self.read(normals, i))
+          let (hit, opacity) = observation.observe(
+            point: p, normal: normal, coverage: &coverage, depth: depth)
           fade.append(opacity)
           if hit {
             sum += p
@@ -194,7 +195,8 @@
         geometry.normals.count == v.count, f.indexCountPerPrimitive == 3,
         f.bytesPerIndex == 4 || f.bytesPerIndex == 2
       else { return nil }
-      let vertices = (0..<v.count).map { (anchor.transform * SIMD4(read(v, $0), 1)).xyz }
+      let pose = MeshPose(anchor.transform)
+      let vertices = (0..<v.count).map { pose.position(read(v, $0)) }
       let ptr = f.buffer.contents()
       func index(_ i: Int) -> UInt32 {
         f.bytesPerIndex == 4
@@ -216,6 +218,13 @@
         faces.append(.init(indices, classification: kind))
       }
       return ScanMesh(vertices: vertices, faces: faces)
+    }
+  }
+
+  private extension MeshPose {
+    init(_ transform: simd_float4x4) {
+      let c = transform.columns
+      self.init(x: c.0.xyz, y: c.1.xyz, z: c.2.xyz, origin: c.3.xyz)
     }
   }
 

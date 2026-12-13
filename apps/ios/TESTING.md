@@ -496,9 +496,11 @@ vertices. Larger individual anchors can still be saved. The 5 cm map retains
 200,000 cells. Each tracks the maximum measured angle against up to 32 retained
 directions, replacing the closest direction when full. This bounds work and
 can underestimate spread after saturation. Counts reflect sampled, visible
-mesh vertices, independent of ARKit indices. The angular gate compares the
-instantaneous rotational smear with MotionBlurMeter's one-pixel steady threshold
-at the frame's focal length and exposure. The smoothed cue must also be steady.
+mesh vertices, independent of ARKit indices. Coverage requires less than 3 px
+of estimated smear per vertex. It scales the displacement between consecutive
+sensor projections by exposure time divided by the frame interval. During a
+tracking sweep, rotation and translation can partly cancel. The separate motion
+cue still adds their magnitudes and uses 1 px for steady and 3 px for too fast.
 
 ### Viewer acceptance
 

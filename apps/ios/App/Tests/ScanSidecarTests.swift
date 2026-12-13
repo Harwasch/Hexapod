@@ -14,7 +14,7 @@ import Testing
   mesh.append(mesh)
   var coverage = MeshCoverage()
   coverage.observe(point: .zero, normal: SIMD3(0,0,1), camera: SIMD3(0,0,2),
-    time: 1, steady: true, angularOK: true)
+    time: 1, blurPixels: 0)
   try files.save(mesh, coverage: coverage)
   try Data([1]).write(to: files.splatCache)
   #expect(try FileManager.default.contentsOfDirectory(atPath: bundle.path).isEmpty)

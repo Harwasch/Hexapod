@@ -1,12 +1,12 @@
 import Foundation
 
-/// All lengths in metres, angles in degrees. The shutter-dependent angular
-/// limit comes from Capture's motion cue, so changing that cue changes both.
+/// Lengths in metres, angles in degrees, motion blur in recorded-image pixels.
 public struct MeshCoverageRule: Sendable {
   public var voxel: Float = 0.05
   public var fullWeight: Float = 1.5
   public var range: Float = 2.5
   public var incidence: Float = 60
+  public var blurLimitPixels: Float = 3
   public var views: Float = 3
   public var minimumViewSeparation: Float = 5
   public var spread: Float = 25
@@ -85,7 +85,7 @@ public struct MeshCoverage: Sendable {
   /// Zero-credit cells are useful negative evidence in the holdout log.
   @discardableResult public mutating func observe(
     point: SIMD3<Float>, normal: SIMD3<Float>, camera: SIMD3<Float>, time: Double,
-    steady: Bool, angularOK: Bool
+    blurPixels: Float
   ) -> Float {
     guard meshDot(point, point) < 1e12, meshDot(normal, normal) > 0,
       meshDot(normal, normal).isFinite else { return 1 }
@@ -95,7 +95,7 @@ public struct MeshCoverage: Sendable {
       guard cells.count < rule.capacity else { return 1 }
       cells[key] = Cell(key: key, centre: (SIMD3<Float>(key) + 0.5) * rule.voxel, normal: unit)
     }
-    if steady && angularOK && time > cells[key]!.epoch {
+    if blurPixels >= 0, blurPixels < rule.blurLimitPixels, time > cells[key]!.epoch {
       let offset = camera - point
       let distance = sqrt(meshDot(offset, offset))
       let direction = offset / distance

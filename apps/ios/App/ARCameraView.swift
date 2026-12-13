@@ -264,7 +264,7 @@
       consumers.0?.offer(frame)
       consumers.1?.offer(frame)
       consumers.2?.offer(frame)
-      consumers.3?.offer(frame, sharpness: ingress.camera.sharpness)
+      consumers.3?.offer(frame)
     }
     func sessionWasInterrupted(_ session: ARSession) {
       ingress.stop()

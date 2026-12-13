@@ -24,7 +24,7 @@ import Testing
     let radians = degrees * .pi / 180
     let camera = SIMD3<Float>(Float(sin(radians)), 0, Float(cos(radians)))
     return map.observe(point: .zero, normal: SIMD3(0, 0, 1), camera: camera,
-      time: Double(frame) / 12, steady: true, angularOK: true)
+      time: Double(frame) / 12, blurPixels: 0)
   }
 
   for frame in 0..<120 {
@@ -46,14 +46,14 @@ import Testing
 @Test func meshRemeshingSeamsSharpnessAndPairwiseSpread() throws {
   var map = MeshCoverage()
   let n = SIMD3<Float>(0, 0, 1)
-  func sample(_ t: Double, _ ray: SIMD3<Float>, _ steady: Bool = true, _ angular: Bool = true,
+  func sample(_ t: Double, _ ray: SIMD3<Float>, _ blur: Float = 0,
     point: SIMD3<Float> = .zero) -> Float {
-    map.observe(point: point, normal: n, camera: point + ray, time: t, steady: steady, angularOK: angular)
+    map.observe(point: point, normal: n, camera: point + ray, time: t, blurPixels: blur)
   }
-  #expect(sample(0, n, false) == 1)
-  #expect(sample(1, n, true, false) == 1)
+  #expect(sample(0, n, 3) == 1)
+  #expect(sample(1, n, .nan) == 1)
   #expect(sample(2, -n) == 1)
-  #expect(sample(3, n * 2) == 1)
+  #expect(sample(3, n * 2, 2.9) == 1)
   #expect(sample(3, n, point: SIMD3(0.01, 0, 0)) == 1)
   #expect(map.cells.count == 1)
   #expect(map.cells[.zero]?.weightedViews == 0.5)
@@ -81,7 +81,7 @@ import Testing
     for i in 0..<128 {
       let p = SIMD3(Float(i) / 10, 0, 0)
       let n = SIMD3<Float>(0, 0, 1)
-      map.observe(point: p, normal: n, camera: p + ray, time: Double(frame), steady: true, angularOK: true)
+      map.observe(point: p, normal: n, camera: p + ray, time: Double(frame), blurPixels: 0)
     }
   }
   #expect(map.cells.count == 100)

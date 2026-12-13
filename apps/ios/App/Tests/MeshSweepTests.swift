@@ -1,0 +1,90 @@
+import Capture
+import Foundation
+import LiveSplat
+import Testing
+@testable import AppSupport
+
+private func observation(
+  camera: MeshCameraSample, previous: MeshCameraSample?
+) -> MeshObservation {
+  MeshObservation(camera: camera, previous: previous, focal: SIMD2(3000, 3000),
+    principal: SIMD2(1920, 1080), imageSize: SIMD2(3840, 2160), depthSize: SIMD2(256, 144),
+    shutter: 1.0 / 250)
+}
+
+@Test(arguments: [20.0, 80.0])
+func handHeldWallSweep(degreesPerSecond: Double) {
+  var admission = MeshAdmission()
+  var meter = MotionBlurMeter()
+  var map = MeshCoverage()
+  var previous: MeshCameraSample?
+  var fade: [Float] = []
+  var partial = false
+  for frame in 0...150 {
+    let t = Double(frame) / 30
+    let yaw = (t - 2.5) * degreesPerSecond * .pi / 180
+    let x = (t - 2.5) * 0.3
+    let c = cos(yaw), s = sin(yaw)
+    meter.update(time: t, transform: [
+      c, 0, s, x, 0, 1, 0, 0, -s, 0, c, 0, 0, 0, 0, 1
+    ], focalPx: 3000, shutterS: 1.0 / 250, depthM: 1.2)
+    let pose = MeshPose(x: SIMD3(Float(c), 0, Float(-s)), z: SIMD3(Float(s), 0, Float(c)),
+      origin: SIMD3(Float(x), 0, 0))
+    let camera = MeshCameraSample(pose: pose, time: t)
+    defer { previous = camera }
+    guard admission.admit(t) else { continue }
+    defer { admission.complete() }
+    let view = observation(camera: camera, previous: previous)
+    // Intersect each landscape depth ray with the plane z = -1.2 m.
+    let row = (0..<256).map { column -> Float in
+      let rayX = (Double(column) + 0.5 - 128) / 200
+      return Float(1.2 / (c + s * rayX))
+    }
+    // Re-anchor and reverse vertex order without moving the wall in world space.
+    let shift: Float = frame.isMultiple(of: 2) ? 0 : 0.5
+    let anchor = MeshPose(x: SIMD3(0, 0, 1), z: SIMD3(-1, 0, 0),
+      origin: SIMD3(shift, 0, -1.2))
+    let normal = anchor.rotate(SIMD3(1, 0, 0))
+    fade = (-2...2).map { i in
+      let worldX = Float(shift == 0 ? i : -i) * 0.1 + 0.02
+      let point = anchor.position(SIMD3(0, 0.02, shift - worldX))
+      return view.observe(point: point, normal: normal, coverage: &map) { x, _ in row[x] }.opacity
+    }
+    if frame == 0 { #expect(fade.allSatisfy { $0 == 1 }) }
+    partial = partial || fade.contains { $0 > 0 && $0 < 1 }
+  }
+  #expect(meter.level == .tooFast && !meter.angularOK)
+  #expect(map.cells.count == 5)
+  if degreesPerSecond == 20 {
+    #expect(partial)
+    #expect(fade == [0, 0, 0, 0, 0])
+  } else {
+    #expect(map.cells.values.allSatisfy { $0.weightedViews == 0 })
+    #expect(fade == [1, 1, 1, 1, 1])
+  }
+}
+
+@Test func landscapeDepthUsesOpticalAxisAndRejectsOccluders() {
+  let view = observation(camera: .init(pose: MeshPose(), time: 1),
+    previous: .init(pose: MeshPose(), time: 0))
+  for distance: Float in [1, 2, 3] {
+    // Off-centre, above and to the right. Only one pixel has valid depth.
+    let point = SIMD3<Float>(0.201, 0.101, -1) * distance
+    var pixels = [Float](repeating: 0, count: 256 * 144)
+    var map = MeshCoverage()
+    func hit(_ depth: Float) -> Bool {
+      pixels[51 * 256 + 168] = depth
+      return view.observe(point: point, normal: SIMD3(0, 0, 1), coverage: &map) { x, y in
+        pixels[y * 256 + x]
+      }.visible
+    }
+    #expect(hit(distance + 0.09))
+    #expect(hit(distance - 0.09))
+    #expect(!hit(distance - 0.11))
+    #expect(!hit(distance + 0.11))
+    #expect(!hit(.nan))
+    #expect(!hit(0))
+    let weight = map.cells.values.first?.weightedViews ?? 0
+    #expect((weight > 0) == (distance < map.rule.range))
+  }
+}

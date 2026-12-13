@@ -33,7 +33,6 @@
         !rejectedMeshFormat && ((!meshEnabled && format?.kind == "default") || probe.verdict == .accepted)
       }
     }
-    var sharpness: (Bool, Bool) { mutex.withLock { (meter.level == .steady, meter.angularOK) } }
     var onMeshRejected: (@Sendable () -> Void)?
     var onFourKRejected: (@Sendable () -> Void)?
 
