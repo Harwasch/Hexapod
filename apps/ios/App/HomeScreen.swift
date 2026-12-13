@@ -302,6 +302,7 @@ private struct CaptureQualityBadge: View {
           if FileManager.default.fileExists(atPath: capture.local.uploadDirectory.path) {
             try FileManager.default.removeItem(at: capture.local.uploadDirectory)
           }
+          try ScanSidecars(capture: capture.local.directory).remove()
           let results = PhoneSplatRecord.directory(for: capture.local)
           if FileManager.default.fileExists(atPath: results.path) { try FileManager.default.removeItem(at: results) }
           try FileManager.default.removeItem(at: capture.local.directory)
