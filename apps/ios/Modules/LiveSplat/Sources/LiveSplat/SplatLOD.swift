@@ -122,7 +122,7 @@ extension SplatTree {
 /// pair until GPU completion. Earlier draws may still be reading either slot.
 struct SplatFlights {
   private var readers = [0, 0]
-  private var current: Int?
+  private(set) var current: Int?
   private var sorted: SplatView?
   private var writer: Int?
   private(set) var blocked = false

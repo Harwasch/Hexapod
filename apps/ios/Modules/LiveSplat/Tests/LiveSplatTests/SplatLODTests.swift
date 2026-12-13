@@ -53,18 +53,51 @@ private func camera(_ z: Float, x: Float = 0, height: Float = 1000) -> SplatView
 }
 
 #if os(Linux)
+  // A 14-float binary PLY. The generator holds at most 4096 complete rows.
+  private func fixture(_ n: Int) throws -> Data {
+    let url = tempCache()
+    defer { try? FileManager.default.removeItem(at: url) }
+    let names = ["x","y","z","f_dc_0","f_dc_1","f_dc_2","opacity",
+      "scale_0","scale_1","scale_2","rot_0","rot_1","rot_2","rot_3"]
+    var header = "ply\nformat binary_little_endian 1.0\nelement vertex \(n)\n"
+    for name in names { header += "property float \(name)\n" }
+    try Data((header + "end_header\n").utf8).write(to: url)
+    let file = try FileHandle(forWritingTo: url)
+    try file.seekToEnd()
+    var rows = [Float]()
+    rows.reserveCapacity(4096 * 14)
+    for i in 0..<n {
+      let x = Float(i % 250) * 0.01
+      let y = Float(i / 250 % 200) * 0.01
+      let z = Float(i / 50000) * 0.01
+      rows += [x,y,z, 0,0,0, 1, -5,-5,-5, 1,0,0,0]
+      if rows.count == 4096 * 14 || i+1 == n {
+        try file.write(contentsOf: rows.withUnsafeBytes { Data($0) })
+        rows.removeAll(keepingCapacity: true)
+      }
+    }
+    try file.close()
+    return try Data(contentsOf: url, options: .alwaysMapped)
+  }
+
+  @Test(.enabled(if: ProcessInfo.processInfo.environment["SPLAT_SCALE"] == "1"))
+  func linuxCPUReferenceSort() throws {
+    let sample = try SavedSplatSortData(scene: SavedSplat(data: fixture(1_000_000)))
+    let start = ContinuousClock.now
+    let indices = sample.sortedIndices(viewRows: [1,0,0,0, 0,1,0,0, 0.6,0,0.8,0, 0,0,0,1])
+    let elapsed = start.duration(to: .now)
+    #expect(indices.count == 4_000_000)
+    print("CPU reference radix N=1000000 elapsed=\(elapsed)")
+  }
+
   @Test(.enabled(if: ProcessInfo.processInfo.environment["SPLAT_SCALE"] == "1"))
   func streamedFiveAndTwentyMillion() throws {
     for count in [5_000_000, 20_000_000] {
       let file = tempCache()
       defer { try? FileManager.default.removeItem(at: file) }
+      let data = try fixture(count)
       let start = ContinuousClock.now
-      let tree = try SplatTree.build(at: file) { emit in
-        for i in 0..<count {
-          let p = SIMD3(Float(i % 250), Float(i / 250 % 200), Float(i / 50000))
-          try emit(testPoint(p * 0.01))
-        }
-      }
+      let tree = try SplatTree.open(data: data, cloud: nil, cache: file)
       let loaded = ContinuousClock.now
       #expect(tree.total == count)
       let full = tree.select(camera(8,x: 1), budget: count)

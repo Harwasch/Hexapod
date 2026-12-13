@@ -38,7 +38,7 @@ public struct SavedSplat: Sendable {
     radius = max(0.15, sceneRadius)
   }
 
-  /// Far-to-near, stable ties. Caller runs this off MainActor, one request at a time.
+  /// CPU reference for far-to-near ordering with stable ties.
   public func sortedIndices(viewRows: [Float]) -> Data {
     SavedSplatSortData(scene: self).sortedIndices(viewRows: viewRows)
   }

@@ -8,7 +8,7 @@
   import UIKit
   import simd
 
-  /// Immutable geometry and pipeline, locked camera snapshots. Like MetalPreview,
+  /// Read-only published slots and locked camera snapshots. Like MetalPreview,
   /// RealityKit owns AR compositing and its command buffer: no second AR session,
   /// camera readback, or new world origin. Saved PLY uses keepCrs world metres.
   public final class SavedSplatRenderer: @unchecked Sendable {
@@ -116,6 +116,7 @@
     }
 
     public var ready: Bool { lock.withLock { flights.ready } }
+    var drawCount: Int { lock.withLock { flights.current.map { slots[$0].selection.count } ?? 0 } }
 
     private func stage(_ index: Int, camera: SplatView, target: Int,
       completion: @escaping @Sendable (Double?) -> Void) {

@@ -20,7 +20,7 @@ public enum SplatSortPolicy {
   }
 }
 
-/// The viewer retains only positions for CPU sorting after uploading attributes.
+/// Portable reference for CPU correctness and timing comparisons. Both viewers use Metal.
 /// At 16 bytes per point this replaces the 80-byte CPU Gaussian copy.
 public struct SavedSplatSortData: Sendable {
   private let positions: [SIMD3<Float>]
