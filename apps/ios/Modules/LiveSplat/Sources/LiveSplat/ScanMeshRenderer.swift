@@ -3,9 +3,27 @@
   @preconcurrency import RealityKit
   import simd
 
+  func bindRoomCuts(_ cuts: [RoomSlab], encoder: any MTLRenderCommandEncoder, vertex: Bool) {
+    // Always bind a valid address even for an inactive cutaway.
+    func bind(_ ptr: UnsafeRawPointer, _ length: Int) {
+      if vertex {
+        encoder.setVertexBytes(ptr, length: length, index: 3)
+      } else {
+        encoder.setFragmentBytes(ptr, length: length, index: 1)
+      }
+    }
+    if cuts.isEmpty {
+      var empty = (SIMD4<Float>.zero, SIMD4<Float>.zero, SIMD4<Float>.zero, SIMD4<Float>.zero)
+      withUnsafeBytes(of: &empty) { bind($0.baseAddress!, $0.count) }
+    } else {
+      cuts.withUnsafeBytes { bind($0.baseAddress!, $0.count) }
+    }
+  }
+
   /// Immutable buffers. Metal retains submitted resources until command completion.
   public struct MeshBuffers: @unchecked Sendable {
     fileprivate let vertices, indices: any MTLBuffer
+    fileprivate let classes: (any MTLBuffer)?
     public init?(_ mesh: ScanMesh, opacity: [Float], device: any MTLDevice) {
       guard !mesh.faces.isEmpty, !mesh.vertices.isEmpty,
         opacity.isEmpty || opacity.count == mesh.vertices.count
@@ -26,6 +44,8 @@
         }
       }
       guard let vertices = upload(points), let indices = upload(triangles) else { return nil }
+      classes = opacity.isEmpty ? upload(mesh.faces.map(\.classification)) : nil
+      if opacity.isEmpty && classes == nil { return nil }
       self.vertices = vertices
       self.indices = indices
     }
@@ -37,12 +57,13 @@
     private let standard, hdr: any MTLRenderPipelineState
     private let state: any MTLDepthStencilState
     private var depth: (any MTLTexture)?
-    public init(device: any MTLDevice) throws {
+    public init(device: any MTLDevice, viewer: Bool = false) throws {
       let library = try device.makeDefaultLibrary(bundle: .module)
       func pipeline(_ format: MTLPixelFormat) throws -> any MTLRenderPipelineState {
         let descriptor = MTLRenderPipelineDescriptor()
         descriptor.vertexFunction = library.makeFunction(name: "scanMeshVertex")
-        descriptor.fragmentFunction = library.makeFunction(name: "scanMeshFragment")
+        descriptor.fragmentFunction = library.makeFunction(
+          name: viewer ? "roomMeshFragment" : "scanMeshFragment")
         descriptor.colorAttachments[0].pixelFormat = format
         descriptor.depthAttachmentPixelFormat = .depth32Float
         return try device.makeRenderPipelineState(descriptor: descriptor)
@@ -67,6 +88,16 @@
       let blit = command.makeBlitCommandEncoder()
       blit?.copy(from: context.sourceColorTexture, to: target)
       blit?.endEncoding()
+      render(
+        to: target, command: command, buffers: buffers, projectionView: projectionView,
+        camera: context.sourceColorTexture, rule: rule)
+    }
+
+    public func render(
+      to target: any MTLTexture, command: any MTLCommandBuffer, buffers: [MeshBuffers],
+      projectionView: simd_float4x4, camera: (any MTLTexture)? = nil,
+      rule: MeshCoverageRule = .init(), cuts: [RoomSlab] = []
+    ) {
       guard !buffers.isEmpty else { return }
       if depth?.width != target.width || depth?.height != target.height {
         let d = MTLTextureDescriptor.texture2DDescriptor(
@@ -79,7 +110,9 @@
       guard let depth else { return }
       let pass = MTLRenderPassDescriptor()
       pass.colorAttachments[0].texture = target
-      pass.colorAttachments[0].loadAction = .load
+      pass.colorAttachments[0].loadAction = camera == nil ? .clear : .load
+      pass.colorAttachments[0].clearColor = MTLClearColor(
+        red: 0.018, green: 0.03, blue: 0.035, alpha: 1)
       pass.colorAttachments[0].storeAction = .store
       pass.depthAttachment.texture = depth
       pass.depthAttachment.clearDepth = 1
@@ -90,10 +123,17 @@
       encoder.setDepthStencilState(state)
       var matrix = projectionView
       encoder.setVertexBytes(&matrix, length: MemoryLayout<simd_float4x4>.stride, index: 1)
-      var style = SIMD4(rule.stripeWidth, rule.stripeAlpha, 0, 0)
-      encoder.setFragmentBytes(&style, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
-      encoder.setFragmentTexture(context.sourceColorTexture, index: 0)
+      if let camera {
+        var style = SIMD4(rule.stripeWidth, rule.stripeAlpha, 0, 0)
+        encoder.setFragmentBytes(&style, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
+        encoder.setFragmentTexture(camera, index: 0)
+      } else {
+        var count = UInt32(cuts.count)
+        encoder.setFragmentBytes(&count, length: 4, index: 0)
+        bindRoomCuts(cuts, encoder: encoder, vertex: false)
+      }
       for buffer in buffers {
+        if let classes = buffer.classes { encoder.setFragmentBuffer(classes, offset: 0, index: 2) }
         encoder.setVertexBuffer(buffer.vertices, offset: 0, index: 0)
         encoder.drawIndexedPrimitives(
           type: .triangle, indexCount: buffer.indices.length / 4,

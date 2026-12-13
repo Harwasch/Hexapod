@@ -110,7 +110,7 @@
       lock.withLock { if liveCamera { liveMatrices = (view, projection) } }
     }
 
-    public func render(to target: any MTLTexture, command: any MTLCommandBuffer, clear: Bool) {
+    public func render(to target: any MTLTexture, command: any MTLCommandBuffer, clear: Bool, cuts: [RoomSlab] = []) {
       var snapshot = lock.withLock { () -> (Uniforms, Int?) in
         var values = uniforms
         if let liveMatrices { values.view = liveMatrices.0; values.projection = liveMatrices.1 }
@@ -133,6 +133,8 @@
       encoder.setRenderPipelineState(target.pixelFormat == .rgba16Float ? hdr : standard)
       encoder.setVertexBuffer(points, offset: 0, index: 0)
       encoder.setVertexBuffer(index, offset: 0, index: 1)
+      snapshot.0.viewport.w = Float(cuts.count)
+      bindRoomCuts(cuts, encoder: encoder, vertex: true)
       encoder.setVertexBytes(&snapshot.0, length: MemoryLayout<Uniforms>.stride, index: 2)
       encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: count)
       encoder.endEncoding()

@@ -24,7 +24,7 @@
     render.depthAttachmentPixelFormat = .depth32Float
     _ = try await device.makeRenderPipelineState(descriptor: render)
     for pair in [
-      ("gaussianVertex", "gaussianFragment"), ("scanMeshVertex", "scanMeshFragment")
+      ("gaussianVertex", "gaussianFragment"), ("scanMeshVertex", "scanMeshFragment"), ("scanMeshVertex", "roomMeshFragment")
     ] {
       render.vertexFunction = try #require(library.makeFunction(name: pair.0))
       render.fragmentFunction = try #require(library.makeFunction(name: pair.1))
