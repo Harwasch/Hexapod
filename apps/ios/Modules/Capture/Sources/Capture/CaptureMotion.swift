@@ -31,6 +31,7 @@ public struct MotionBlurMeter: Sendable {
 
   private var previous: (time: Double, rotation: [Double], centre: [Double])?
   public private(set) var blurPixels = 0.0
+  public private(set) var angularOK = false
 
   public init() {}
 
@@ -44,6 +45,7 @@ public struct MotionBlurMeter: Sendable {
   public mutating func update(
     time: Double, transform: [Double], focalPx: Double, shutterS: Double?, depthM: Double?
   ) -> Level {
+    angularOK = false
     guard transform.count == 16, transform.allSatisfy(\.isFinite), focalPx > 0, time.isFinite
     else { return level }
     let rotation = [0, 1, 2, 4, 5, 6, 8, 9, 10].map { transform[$0] }
@@ -58,6 +60,7 @@ public struct MotionBlurMeter: Sendable {
       sqrt(zip(previous.centre, centre).reduce(0) { $0 + ($1.1 - $1.0) * ($1.1 - $1.0) }) / dt
     let shutter = shutterS.flatMap { $0 > 0 && $0.isFinite ? $0 : nil } ?? Self.nominalShutterS
     let depth = depthM.flatMap { $0 > 0.1 && $0.isFinite ? $0 : nil } ?? Self.nominalDepthM
+    angularOK = shutter * focalPx * omega < Self.steadyPixels
     let instant = shutter * focalPx * (omega + speed / depth)
     let alpha = 1 - exp(-dt / max(smoothingS, 1e-3))
     blurPixels += alpha * (instant - blurPixels)
