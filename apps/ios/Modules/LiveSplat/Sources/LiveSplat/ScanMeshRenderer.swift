@@ -1,6 +1,10 @@
-#if canImport(RealityKit) && os(iOS)
+#if canImport(Metal)
+  import Foundation
   @preconcurrency import Metal
-  @preconcurrency import RealityKit
+  import OSLog
+  #if canImport(RealityKit) && os(iOS)
+    @preconcurrency import RealityKit
+  #endif
   import simd
 
   func bindRoomCuts(_ cuts: [RoomSlab], encoder: any MTLRenderCommandEncoder, vertex: Bool) {
@@ -71,51 +75,141 @@
   /// Only used on the render callback. Sample the original feed for every
   /// fragment so hidden layers cannot compound alpha under the closest face.
   public final class ScanMeshRenderer: @unchecked Sendable {
-    private let standard, hdr: any MTLRenderPipelineState
+    private let vertex, fragment: any MTLFunction
+    private let viewer: Bool
     private let state: any MTLDepthStencilState
-    private var depth: (any MTLTexture)?
+    private var pipelines: [MTLPixelFormat: any MTLRenderPipelineState] = [:]
+    private var failedFormats = Set<MTLPixelFormat>()
+    private var depth, staging: (any MTLTexture)?
+    private let logger = Logger(subsystem: "Hex", category: "ScanMesh")
+    private struct Layout: Equatable {
+      let format, usage: UInt
+      let width, height: Int
+      init(_ texture: any MTLTexture) {
+        format = texture.pixelFormat.rawValue
+        usage = texture.usage.rawValue
+        width = texture.width
+        height = texture.height
+      }
+    }
+    private var sourceLayout, targetLayout: Layout?
+
     public init(device: any MTLDevice, viewer: Bool = false) throws {
       let library = try device.makeDefaultLibrary(bundle: .module)
-      func pipeline(_ format: MTLPixelFormat) throws -> any MTLRenderPipelineState {
-        let descriptor = MTLRenderPipelineDescriptor()
-        descriptor.vertexFunction = library.makeFunction(name: "scanMeshVertex")
-        descriptor.fragmentFunction = library.makeFunction(
-          name: viewer ? "roomMeshFragment" : "scanMeshFragment")
-        descriptor.colorAttachments[0].pixelFormat = format
-        descriptor.depthAttachmentPixelFormat = .depth32Float
-        return try device.makeRenderPipelineState(descriptor: descriptor)
-      }
-      standard = try pipeline(.bgra8Unorm)
-      hdr = try pipeline(.rgba16Float)
       let descriptor = MTLDepthStencilDescriptor()
       descriptor.depthCompareFunction = .less
       descriptor.isDepthWriteEnabled = true
-      guard let state = device.makeDepthStencilState(descriptor: descriptor) else {
-        throw LiveSplatError.unavailable
-      }
+      guard let state = device.makeDepthStencilState(descriptor: descriptor),
+        let vertex = library.makeFunction(name: "scanMeshVertex"),
+        let fragment = library.makeFunction(name: viewer ? "roomMeshFragment" : "scanMeshFragment")
+      else { throw LiveSplatError.unavailable }
       self.state = state
+      self.vertex = vertex
+      self.fragment = fragment
+      self.viewer = viewer
+      // Preserve startup failure reporting for the saved viewer and warm up the
+      // common scan formats on the mesh worker before the first render callback.
+      pipelines[.bgra8Unorm] = try makePipeline(.bgra8Unorm)
+      if !viewer { pipelines[.rgba16Float] = try makePipeline(.rgba16Float) }
     }
 
-    public func composite(
-      _ context: ARView.PostProcessContext, buffers: [ScanMeshBuffers],
-      projectionView: simd_float4x4, rule: MeshCoverageRule
-    ) {
-      let command = context.commandBuffer
-      let target = context.targetColorTexture
-      let blit = command.makeBlitCommandEncoder()
-      blit?.copy(from: context.sourceColorTexture, to: target)
-      blit?.endEncoding()
-      render(
-        to: target, command: command, buffers: buffers, projectionView: projectionView,
-        camera: context.sourceColorTexture, rule: rule)
+    // These formats all support floating-point shader colour. Never reinterpret an
+    // unfamiliar attachment as BGRA8, even when it also occupies four bytes.
+    private static func supported(_ format: MTLPixelFormat) -> Bool {
+      switch format {
+      case .bgra8Unorm, .bgra8Unorm_srgb, .rgba8Unorm, .rgba8Unorm_srgb, .rgba16Float,
+        .rgb10a2Unorm, .bgr10a2Unorm, .bgr10_xr, .bgr10_xr_srgb, .bgra10_xr, .bgra10_xr_srgb:
+        return true
+      default: return false
+      }
     }
+
+    private func makePipeline(_ format: MTLPixelFormat) throws -> any MTLRenderPipelineState {
+      let descriptor = MTLRenderPipelineDescriptor()
+      descriptor.vertexFunction = vertex
+      descriptor.fragmentFunction = fragment
+      descriptor.colorAttachments[0].pixelFormat = format
+      descriptor.depthAttachmentPixelFormat = .depth32Float
+      return try vertex.device.makeRenderPipelineState(descriptor: descriptor)
+    }
+
+    private func pipeline(for format: MTLPixelFormat) -> (any MTLRenderPipelineState)? {
+      if let cached = pipelines[format] { return cached }
+      guard !failedFormats.contains(format) else { return nil }
+      do {
+        let value = try makePipeline(format)
+        pipelines[format] = value
+        return value
+      } catch {
+        failedFormats.insert(format)
+        logger.error("Scan pipeline failed for format \(format.rawValue): \(error)")
+        return nil
+      }
+    }
+
+    private static func copy(_ source: any MTLTexture, to target: any MTLTexture,
+      command: any MTLCommandBuffer)
+    {
+      guard source !== target, !source.isFramebufferOnly, !target.isFramebufferOnly,
+        source.textureType == .type2D, target.textureType == .type2D,
+        source.pixelFormat == target.pixelFormat, source.width == target.width,
+        source.height == target.height, source.mipmapLevelCount == target.mipmapLevelCount,
+        let blit = command.makeBlitCommandEncoder() else { return }
+      blit.copy(from: source, to: target)
+      blit.endEncoding()
+    }
+
+    // Allow compute-writable output textures that lack renderTarget usage.
+    // In that case render into the identical format and copy the finished image.
+    private func attachment(for target: any MTLTexture) -> (any MTLTexture)? {
+      if target.usage.isEmpty || target.usage.contains(.renderTarget) { return target }
+      if staging?.pixelFormat != target.pixelFormat || staging?.width != target.width
+        || staging?.height != target.height
+      {
+        let d = MTLTextureDescriptor.texture2DDescriptor(
+          pixelFormat: target.pixelFormat, width: target.width, height: target.height, mipmapped: false)
+        d.storageMode = .private
+        d.usage = .renderTarget
+        staging = target.device.makeTexture(descriptor: d)
+      }
+      return staging
+    }
+
+    #if canImport(RealityKit) && os(iOS)
+      public func composite(
+        _ context: ARView.PostProcessContext, buffers: [ScanMeshBuffers],
+        projectionView: simd_float4x4, rule: MeshCoverageRule
+      ) {
+        render(to: context.targetColorTexture, command: context.commandBuffer, buffers: buffers,
+          projectionView: projectionView, camera: context.sourceColorTexture, rule: rule)
+      }
+    #endif
 
     public func render(
       to target: any MTLTexture, command: any MTLCommandBuffer, buffers: [ScanMeshBuffers],
       projectionView: simd_float4x4, camera: (any MTLTexture)? = nil,
       rule: MeshCoverageRule = .init(), cuts: [RoomSlab] = []
     ) {
-      guard !buffers.isEmpty else { return }
+      if let camera {
+        let input = Layout(camera), output = Layout(target)
+        if input != sourceLayout || output != targetLayout {
+          sourceLayout = input
+          targetLayout = output
+          logger.notice("Source format=\(input.format) \(input.width)x\(input.height) usage=\(input.usage) target format=\(output.format) \(output.width)x\(output.height) usage=\(output.usage)")
+        }
+      }
+      func passthrough() {
+        if let camera { Self.copy(camera, to: target, command: command) }
+      }
+      guard viewer == (camera == nil), target.textureType == .type2D,
+        Self.supported(target.pixelFormat) else { return passthrough() }
+      if let camera {
+        guard camera !== target, camera.textureType == .type2D, !camera.isFramebufferOnly,
+          camera.usage.isEmpty || camera.usage.contains(.shaderRead),
+          Self.supported(camera.pixelFormat) else { return passthrough() }
+      }
+      guard let pipeline = pipeline(for: target.pixelFormat), let color = attachment(for: target)
+      else { return passthrough() }
       if depth?.width != target.width || depth?.height != target.height {
         let d = MTLTextureDescriptor.texture2DDescriptor(
           pixelFormat: .depth32Float,
@@ -124,10 +218,10 @@
         d.storageMode = .private
         depth = target.device.makeTexture(descriptor: d)
       }
-      guard let depth else { return }
+      guard let depth else { return passthrough() }
       let pass = MTLRenderPassDescriptor()
-      pass.colorAttachments[0].texture = target
-      pass.colorAttachments[0].loadAction = camera == nil ? .clear : .load
+      pass.colorAttachments[0].texture = color
+      pass.colorAttachments[0].loadAction = camera == nil ? .clear : .dontCare
       pass.colorAttachments[0].clearColor = MTLClearColor(
         red: 0.018, green: 0.03, blue: 0.035, alpha: 1)
       pass.colorAttachments[0].storeAction = .store
@@ -135,20 +229,34 @@
       pass.depthAttachment.clearDepth = 1
       pass.depthAttachment.loadAction = .clear
       pass.depthAttachment.storeAction = .dontCare
-      guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return }
-      encoder.setRenderPipelineState(target.pixelFormat == .rgba16Float ? hdr : standard)
-      encoder.setDepthStencilState(state)
-      var matrix = projectionView
-      encoder.setVertexBytes(&matrix, length: MemoryLayout<simd_float4x4>.stride, index: 1)
+      guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else {
+        return passthrough()
+      }
+      encoder.setRenderPipelineState(pipeline)
       if let camera {
         var style = rule.stripeStyle
         encoder.setFragmentBytes(&style, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
+        var size = SIMD2(Float(target.width), Float(target.height))
+        encoder.setFragmentBytes(&size, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
         encoder.setFragmentTexture(camera, index: 0)
+
+        // A zero-fade full-screen triangle supplies the camera everywhere, including
+        // when source and output sizes or formats differ. Default depth writes are off.
+        var background = (SIMD4<Float>(-1, -1, 0, 0), SIMD4<Float>(3, -1, 0, 0), SIMD4<Float>(-1, 3, 0, 0))
+        withUnsafeBytes(of: &background) {
+          encoder.setVertexBytes($0.baseAddress!, length: $0.count, index: 0)
+        }
+        var identity = matrix_identity_float4x4
+        encoder.setVertexBytes(&identity, length: MemoryLayout<simd_float4x4>.stride, index: 1)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
       } else {
         var count = UInt32(cuts.count)
         encoder.setFragmentBytes(&count, length: 4, index: 0)
         bindRoomCuts(cuts, encoder: encoder, vertex: false)
       }
+      encoder.setDepthStencilState(state)
+      var matrix = projectionView
+      encoder.setVertexBytes(&matrix, length: MemoryLayout<simd_float4x4>.stride, index: 1)
       for buffer in buffers {
         if let classes = buffer.classes { encoder.setFragmentBuffer(classes, offset: 0, index: 2) }
         encoder.setVertexBuffer(buffer.vertices, offset: 0, index: 0)
@@ -157,6 +265,7 @@
           indexType: .uint32, indexBuffer: buffer.indices, indexBufferOffset: 0)
       }
       encoder.endEncoding()
+      if color !== target { Self.copy(color, to: target, command: command) }
     }
   }
 #endif

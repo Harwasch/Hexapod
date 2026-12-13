@@ -127,3 +127,17 @@ import Testing
   #expect(previous[0].w == 1)
   #expect(cached[0].w == 0)
 }
+
+@Test func scanShaderPreservesCameraAndUsesDrawablePixelCentres() throws {
+  let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/LiveSplat")
+  let shader = try String(contentsOf: root.appendingPathComponent("Shaders/ScanMesh.metal"), encoding: .utf8)
+  let renderer = try String(contentsOf: root.appendingPathComponent("ScanMeshRenderer.swift"), encoding: .utf8)
+  // Linux cannot link Metal. Guard the CPU/MSL contract in addition to the Apple pixel tests.
+  #expect(MemoryLayout<SIMD4<Float>>.stride == 16)
+  #expect(shader.contains("device const float4 *vertices"))
+  #expect(shader.contains("v.xyz, v.w"))
+  #expect(shader.contains("in.position.xy / targetSize"))
+  #expect(!shader.contains("mix(background, grey"))
+  #expect(!renderer.contains("target.pixelFormat == .rgba16Float ? hdr : standard"))
+}

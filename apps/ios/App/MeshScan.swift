@@ -69,12 +69,8 @@
 
     func render(_ context: ARView.PostProcessContext) {
       let snapshot = lock.withLock { renderState.snapshot() }
-      guard let (renderer, buffers, matrix) = snapshot else {
-        let blit = context.commandBuffer.makeBlitCommandEncoder()
-        blit?.copy(from: context.sourceColorTexture, to: context.targetColorTexture)
-        blit?.endEncoding()
-        return
-      }
+      // CameraActions installs this callback only after ready. The renderer is never removed.
+      guard let (renderer, buffers, matrix) = snapshot else { return }
       renderer.composite(
         context, buffers: buffers, projectionView: matrix, rule: MeshCoverageRule())
     }

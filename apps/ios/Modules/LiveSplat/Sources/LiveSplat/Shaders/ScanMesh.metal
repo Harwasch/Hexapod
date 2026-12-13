@@ -14,13 +14,14 @@ vertex MeshVertex scanMeshVertex(uint id [[vertex_id]], device const float4 *ver
 }
 
 fragment float4 scanMeshFragment(MeshVertex in [[stage_in]],
-                                 texture2d<float, access::read> camera [[texture(0)]],
-                                 constant float4 &style [[buffer(0)]]) {
-    float3 normal = normalize(cross(dfdx(in.world), dfdy(in.world)));
-    float light = abs(dot(normal, normalize(float3(.35, 1, .55))));
-    float3 grey = float3(.32 + .4 * light);
-    float3 background = camera.read(uint2(in.position.xy)).rgb;
-    float3 base = mix(background, grey, .13);
+                                 texture2d<float> camera [[texture(0)]],
+                                 constant float4 &style [[buffer(0)]],
+                                 constant float2 &targetSize [[buffer(1)]]) {
+    // Metal handles BGRA ordering and each texture's sRGB transfer. Preserve HDR and
+    // alpha. A covered front face must still write depth to occlude rear stripes.
+    constexpr sampler pixel(coord::normalized, address::clamp_to_edge, filter::nearest);
+    float4 background = camera.sample(pixel, in.position.xy / targetSize);
+    if (in.fade <= 0) return background;
     // Perpendicular distance in drawable pixels, independent of world depth.
     float halfWidth = style.x * .5;
     float period = style.y;
@@ -28,7 +29,8 @@ fragment float4 scanMeshFragment(MeshVertex in [[stage_in]],
     float band = 1 - smoothstep(halfWidth - .6, halfWidth + .6,
                                 abs(fract(phase) - .5) * period);
     float3 red = float3(232, 37, 26) / 255.0;
-    return float4(mix(base, red, band * style.z * saturate(in.fade)), 1);
+    float alpha = band * style.z * saturate(in.fade);
+    return float4(mix(background.rgb, red, alpha), background.a);
 }
 
 #include "RoomSlab.h"
