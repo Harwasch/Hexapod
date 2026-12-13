@@ -15,8 +15,10 @@ struct SavedUniforms { float4x4 view, projection; float4 viewport; };
 struct SavedVertex { float4 position [[position]]; float2 local; float4 color; };
 vertex SavedVertex savedSplatVertex(uint vid [[vertex_id]], uint instance [[instance_id]],
     device const PackedPoint* splats [[buffer(0)]], device const uint* order [[buffer(1)]],
-    constant SavedUniforms& u [[buffer(2)]], constant RoomSlab *cuts [[buffer(3)]]) {
-    PackedPoint src = splats[order[instance]];
+    constant SavedUniforms& u [[buffer(2)]], constant RoomSlab *cuts [[buffer(3)]],
+    device const PackedPoint *tail [[buffer(4)]], constant uint &split [[buffer(5)]]) {
+    uint index = order[instance];
+    PackedPoint src = index < split ? splats[index] : tail[index - split];
     SavedGaussian g;
     g.position = float4(float3(src.xyz), 1);
     g.color = float4(as_type<uchar4>(src.rgba)) / 255.0f;
@@ -68,9 +70,11 @@ fragment float4 savedSplatFragment(SavedVertex in [[stage_in]]) {
 // Omit the constant translation so a large offset cannot collapse depth ties.
 kernel void splatDepth(device const PackedPoint *points [[buffer(0)]],
     device uint2 *pairs [[buffer(1)]], constant uint4 &s [[buffer(2)]],
-    constant float4 &back [[buffer(3)]], uint i [[thread_position_in_grid]]) {
+    constant float4 &back [[buffer(3)]], device const PackedPoint *tail [[buffer(4)]],
+    uint i [[thread_position_in_grid]]) {
     if (i >= s.x) return;
-    float z = dot(float3(points[i].xyz), back.xyz);
+    float3 p = i < s.w ? float3(points[i].xyz) : float3(tail[i - s.w].xyz);
+    float z = dot(p, back.xyz);
     uint bits = z == 0 ? 0u : as_type<uint>(z);
     pairs[i] = uint2(bits ^ ((bits >> 31) ? 0xffffffffu : 0x80000000u), i);
 }

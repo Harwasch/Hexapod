@@ -9,12 +9,12 @@
     let n = 256 * 257 + 7
     let device = try #require(MTLCreateSystemDefaultDevice())
     let pass = try SplatRadix(device: device, capacity: n)
-    let points = try #require(device.makeBuffer(length: n * 32, options: .storageModeShared))
+    let points = try SplatStorage(device: device, capacity: n)
     let order = try #require(device.makeBuffer(length: n * 4, options: .storageModeShared))
     let depths: [Float] = [-2, 0, -1, -0.0, 3.25, -2, 1, -100, 1.125]
     for i in 0..<n {
       let p = try testPoint(SIMD3(1,0,depths[i % depths.count]))
-      points.contents().storeBytes(of: p, toByteOffset: i * 32, as: PackedSplat.self)
+      points.write(p, at: i)
     }
     for sign: Float in [-1,1] {
       let command = try #require(device.makeCommandQueue()?.makeCommandBuffer())

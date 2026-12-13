@@ -13,11 +13,10 @@
     let device = try #require(MTLCreateSystemDefaultDevice())
     let queue = try #require(device.makeCommandQueue())
     let pass = try SplatRadix(device: device, capacity: n)
-    let points = try #require(device.makeBuffer(length: n * 32, options: .storageModeShared))
+    let points = try SplatStorage(device: device, capacity: n)
     let order = try #require(device.makeBuffer(length: n * 4, options: .storageModeShared))
-    let base = points.contents().bindMemory(to: PackedSplat.self, capacity: n)
     for i in 0..<n {
-      base[i] = try testPoint(SIMD3(0, 0, Float((i * 7919) % n) / Float(n)))
+      points.write(try testPoint(SIMD3(0, 0, Float((i * 7919) % n) / Float(n))), at: i)
     }
     var samples = [Double]()
     for _ in 0..<11 {

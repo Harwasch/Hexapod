@@ -44,7 +44,7 @@ struct SplatBudget {
 
   static func capacity(available: Int, maxBuffer: Int) -> Int {
     let spend = min(available / 2, available - (256 << 20))
-    return max(0, min((spend - 128) / 89, maxBuffer / 32, Int(UInt32.max) / 2))
+    return max(0, min((spend - 128) / 89, 2 * (maxBuffer / 32), Int(UInt32.max) / 2))
   }
 
   mutating func record(seconds: Double, drawn: Int) {

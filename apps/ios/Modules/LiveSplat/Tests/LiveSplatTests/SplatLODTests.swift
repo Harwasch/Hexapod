@@ -28,11 +28,12 @@ private func camera(_ z: Float, x: Float = 0, height: Float = 1000) -> SplatView
 
 @Test func memoryIncludesAllResidentOrdersScratchAndHeadroom() {
   let available = 2 << 30
-  let limit = SplatBudget.capacity(available: available, maxBuffer: 512 << 20)
+  let limit = SplatBudget.capacity(available: available, maxBuffer: 256 << 20)
   #expect(limit >= 10_000_000)
+  #expect((limit + 1) / 2 * 32 <= 256 << 20)
   #expect(SplatBudget.bytes(limit) <= available / 2)
-  #expect(SplatBudget.capacity(available: 128 << 20, maxBuffer: 512 << 20) == 0)
-  #expect(SplatBudget.capacity(available: available, maxBuffer: 1 << 20) <= 32768)
+  #expect(SplatBudget.capacity(available: 128 << 20, maxBuffer: 256 << 20) == 0)
+  #expect(SplatBudget.capacity(available: available, maxBuffer: 1 << 20) <= 65536)
   var budget = SplatBudget(capacity: limit)
   #expect(budget.target == limit)
   for _ in 0..<4 { budget.record(seconds: 2.0 / 60, drawn: limit) }
@@ -102,7 +103,7 @@ private func camera(_ z: Float, x: Float = 0, height: Float = 1000) -> SplatView
       #expect(tree.total == count)
       let full = tree.select(camera(8,x: 1), budget: count)
       #expect(full.count == count)
-      let limit = SplatBudget.capacity(available: 512 << 20, maxBuffer: 512 << 20)
+      let limit = SplatBudget.capacity(available: 512 << 20, maxBuffer: 256 << 20)
       var selected = 0
       let elapsed = ContinuousClock().measure {
         for i in 0..<120 {

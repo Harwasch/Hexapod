@@ -25,9 +25,10 @@
       projection: matrix_identity_float4x4, viewport: SIMD4(1, 1, 0, 0))
 
     private final class Slot {
-      let points, order: any MTLBuffer
+      let points: SplatStorage
+      let order: any MTLBuffer
       var selection: SplatSelection
-      init(points: any MTLBuffer, order: any MTLBuffer, count: Int) {
+      init(points: SplatStorage, order: any MTLBuffer, count: Int) {
         self.points = points
         self.order = order
         selection = SplatSelection(count: count)
@@ -66,11 +67,11 @@
         else { throw LiveSplatError.unavailable }
         return b
       }
-      let first = try shared(capacity * 32)
+      let first = try SplatStorage(device: device, capacity: capacity)
       for (i, point) in training.enumerated() {
-        first.contents().storeBytes(of: try PackedSplat(point), toByteOffset: i * 32, as: PackedSplat.self)
+        first.write(try PackedSplat(point), at: i)
       }
-      let second = tree == nil ? first : try shared(capacity * 32)
+      let second = tree == nil ? first : try SplatStorage(device: device, capacity: capacity)
       slots = try [first, second].map {
         Slot(points: $0, order: try shared(capacity * 4), count: training.count)
       }
@@ -128,9 +129,9 @@
             var offset = 0
             for id in selected.ids {
               let node = tree.nodes[id]
-              slot.points.contents().advanced(by: offset).copyMemory(
-                from: bytes.baseAddress!.advanced(by: node.start * 32), byteCount: node.count * 32)
-              offset += node.count * 32
+              slot.points.upload(bytes.baseAddress!.advanced(by: node.start * 32),
+                at: offset, count: node.count)
+              offset += node.count
             }
           }
           slot.selection = selected
@@ -208,7 +209,10 @@
       let count = active.selection.count
       guard count > 0 else { encoder.endEncoding(); return }
       encoder.setRenderPipelineState(target.pixelFormat == .rgba16Float ? hdr : standard)
-      encoder.setVertexBuffer(active.points, offset: 0, index: 0)
+      var split = UInt32(active.points.split)
+      encoder.setVertexBuffer(active.points.first, offset: 0, index: 0)
+      encoder.setVertexBuffer(active.points.second, offset: 0, index: 4)
+      encoder.setVertexBytes(&split, length: 4, index: 5)
       encoder.setVertexBuffer(active.order, offset: 0, index: 1)
       snapshot.0.viewport.w = Float(cuts.count)
       bindRoomCuts(cuts, encoder: encoder, vertex: true)
