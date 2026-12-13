@@ -53,9 +53,13 @@ public struct MotionBlurMeter: Sendable {
     defer { previous = (time, rotation, centre) }
     guard let previous, time > previous.time else { return level }
     let dt = time - previous.time
-    // Angle of R_prevᵀ R: trace = Σ_ij Rprev_ij R_ij.
-    let trace = zip(previous.rotation, rotation).reduce(0) { $0 + $1.0 * $1.1 }
-    let omega = acos(max(-1, min(1, (trace - 1) / 2))) / dt
+    // ||R - Rprev||²_F = 8 sin²(angle / 2). Subtract before squaring so identical
+    // Float poses give zero even when the ARKit columns are slightly short of unit length.
+    let chordSquared = zip(previous.rotation, rotation).reduce(0.0) { sum, pair in
+      let delta = pair.1 - pair.0
+      return sum + delta * delta
+    }
+    let omega = 2 * asin(min(1, sqrt(chordSquared / 8))) / dt
     let speed =
       sqrt(zip(previous.centre, centre).reduce(0) { $0 + ($1.1 - $1.0) * ($1.1 - $1.0) }) / dt
     let shutter = shutterS.flatMap { $0 > 0 && $0.isFinite ? $0 : nil } ?? Self.nominalShutterS

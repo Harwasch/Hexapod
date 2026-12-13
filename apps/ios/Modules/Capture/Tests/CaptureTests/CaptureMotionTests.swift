@@ -123,3 +123,15 @@ private func plan(_ duration: Double, _ iso: Double, maxISO: Double = 2304) -> E
   meter.update(time: 0.06, transform: pose(yaw: 0.012), focalPx: 2830, shutterS: 0.001, depthM: nil)
   #expect(meter.angularOK)
 }
+
+@Test func identicalFloatCameraRotationsCannotCreateBlur() {
+  // ARCamera supplies Float columns. At 45 degrees their squared length rounds below one.
+  let fixed = pose(yaw: .pi / 4).map { Double(Float($0)) }
+  var meter = MotionBlurMeter()
+  for i in 0...60 {
+    meter.update(time: Double(i) / 60, transform: fixed, focalPx: 3000,
+      shutterS: 1.0 / 60, depthM: 1.2)
+  }
+  #expect(meter.blurPixels == 0)
+  #expect(meter.level == .steady && meter.angularOK)
+}
