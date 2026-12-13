@@ -48,3 +48,100 @@ fragment float4 savedSplatFragment(SavedVertex in [[stage_in]]) {
     if (a < 0.0039) discard_fragment();
     return float4(in.color.rgb*a,a);
 }
+
+// PackedSplat: 12-byte XYZ, RGBA8, six binary16 factors and a common scale.
+struct PackedPoint {
+    packed_float3 xyz;
+    uint rgba;
+    half xx, yx, yy, zx, zy, zz;
+    float scale;
+};
+static_assert(sizeof(PackedPoint) == 32, "PackedSplat ABI");
+
+// Camera looks down -Z. Ascending signed view Z is back to front.
+// Omit the constant translation so a large offset cannot collapse depth ties.
+kernel void splatDepth(device const PackedPoint *points [[buffer(0)]],
+    device uint2 *pairs [[buffer(1)]], constant uint4 &s [[buffer(2)]],
+    constant float4 &back [[buffer(3)]], uint i [[thread_position_in_grid]]) {
+    if (i >= s.x) return;
+    float z = dot(float3(points[i].xyz), back.xyz);
+    uint bits = z == 0 ? 0u : as_type<uint>(z);
+    pairs[i] = uint2(bits ^ ((bits >> 31) ? 0xffffffffu : 0x80000000u), i);
+}
+
+// Each 256-record group has eight ordered SIMD groups. Invalid lanes of
+// the final tile participate in all collectives but have no digit.
+kernel void splatHistogram(device const uint2 *pairs [[buffer(0)]],
+    constant uint4 &s [[buffer(2)]], device uint *offsets [[buffer(3)]],
+    uint group [[threadgroup_position_in_grid]], uint warp [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup uint counts[8][16];
+    uint i = group * 256 + warp * 32 + lane;
+    uint digit = i < s.x ? (pairs[i].x >> s.z) & 15u : 16u;
+    for (uint d = 0; d < 16; ++d) {
+        uint n = simd_sum(uint(digit == d));
+        if (!lane) counts[warp][d] = n;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (!warp && lane < 16) {
+        uint n = 0;
+        for (uint w = 0; w < 8; ++w) n += counts[w][lane];
+        offsets[lane * s.y + group] = n;
+    }
+}
+
+// One group per digit scans the group counts in tiles. The trailing 16
+// words are the digit totals, used to compute each bucket's global base.
+kernel void splatPrefix(constant uint4 &s [[buffer(2)]], device uint *offsets [[buffer(3)]],
+    uint digit [[threadgroup_position_in_grid]], uint warp [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup uint sums[8];
+    uint carry = 0;
+    for (uint tile = 0; tile < s.y; tile += 256) {
+        uint i = tile + warp * 32 + lane;
+        uint j = digit * s.y + i;
+        uint n = i < s.y ? offsets[j] : 0;
+        uint before = simd_prefix_exclusive_sum(n);
+        if (lane == 31) sums[warp] = before + n;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        uint base = carry;
+        for (uint w = 0; w < 8; ++w) {
+            if (w < warp) base += sums[w];
+            carry += sums[w];
+        }
+        if (i < s.y) offsets[j] = base + before;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (!warp && !lane) offsets[16 * s.y + digit] = carry;
+}
+
+kernel void splatScatter(device const uint2 *pairs [[buffer(0)]],
+    device uint2 *next [[buffer(1)]], constant uint4 &s [[buffer(2)]],
+    device const uint *offsets [[buffer(3)]], device uint *order [[buffer(4)]],
+    uint group [[threadgroup_position_in_grid]], uint warp [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup uint counts[8][16];
+    threadgroup uint bases[16];
+    uint i = group * 256 + warp * 32 + lane;
+    uint2 item = i < s.x ? pairs[i] : uint2(0);
+    uint digit = i < s.x ? (item.x >> s.z) & 15u : 16u;
+    if (!warp) {
+        uint total = lane < 16 ? offsets[16 * s.y + lane] : 0;
+        uint base = simd_prefix_exclusive_sum(total);
+        if (lane < 16) bases[lane] = base + offsets[lane * s.y + group];
+    }
+    // Stable rank = earlier groups + earlier SIMD groups + earlier lanes.
+    uint rank = 0;
+    for (uint d = 0; d < 16; ++d) {
+        uint hit = uint(digit == d);
+        uint earlier = simd_prefix_exclusive_sum(hit);
+        if (lane == 31) counts[warp][d] = earlier + hit;
+        if (hit) rank = earlier;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (i >= s.x) return;
+    for (uint w = 0; w < warp; ++w) rank += counts[w][digit];
+    uint dest = bases[digit] + rank;
+    if (s.z == 28) order[dest] = item.y;
+    else next[dest] = item;
+}
