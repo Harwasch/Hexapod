@@ -428,8 +428,8 @@ Capture covers the instantaneous rotation limit and motion cue. LiveSplat covers
 world voxel deduplication, fading, classification, finite slabs, picking, stable
 radix sorting and cloud placement. AppSupport covers sidecar isolation, deletion,
 source selection, admission during a stalled mesh worker, and UI source guards.
-The iOS-only Metal test renders a Gaussian twice with the same sorted indices
-and checks the centre pixel before and after the wall cut.
+The iOS Metal test reads back the centre pixel before and after the wall cut
+for both an original Gaussian and a merged parent, reusing the published order.
 
 ### Capture compatibility and measurement
 
@@ -487,14 +487,68 @@ centroid defines the inside of a single room, with the session origin as
 fallback. Complex multi-room geometry can need more precise segmentation.
 
 The local mesh appears while a ready capture's `captures/{id}/splat.ply`
-downloads to a temporary file. The viewer memory-maps the canonical ENU PLY,
-samples at most 600,000 Gaussians evenly for display, and transforms centres
-and axes by the inverse of verified `metadata.entityPlacement.placement`.
-Missing or unverified placement shows the splat upright with cutaway disabled.
-Test offline fallback, retry, and the real signed redirect. Profile 60 fps
-during gestures, idle redraws, memory and sort latency on device. Direction
-changes beyond three degrees schedule one background sort. Translation and
-clipping reuse the existing order.
+downloads to a temporary file. The viewer maps the canonical ENU PLY and
+transforms centres and axes by the inverse of verified
+`metadata.entityPlacement.placement`. Missing or unverified placement shows
+the splat upright with cutaway disabled. Test offline fallback, retry and the
+real signed redirect. The download still happens on a cache hit.
+
+### Large saved scans
+
+From the repository root on Linux, run the normal LiveSplat suite above and
+then this opt-in scale test. Allow about 3 GB of free temporary disk space.
+
+```bash
+. ~/hw-tools/swift/env.sh
+export TMPDIR="$HOME/.cache/tmp-ios-mesh" HEAVY_CPUS=4
+mkdir -p "$TMPDIR" .swift-scratch
+SPLAT_SCALE=1 heavy swift test --package-path apps/ios/Modules/LiveSplat \
+  --scratch-path "$PWD/.swift-scratch/LiveSplat" --jobs 1 --disable-sandbox \
+  -c release --no-parallel --filter 'streamedFiveAndTwentyMillion|linuxCPUReferenceSort'
+```
+
+The fixtures stream 4,096 rows at a time into temporary binary PLY files.
+The test measures ingestion through cache publication, verifies all 5M and
+20M leaf records, then measures selection over 120 poses at a simulated
+512 MiB available. The separate 1M CPU radix measurement is a reference.
+Linux cannot measure Metal sort or frame time.
+
+- Inspect `Application Support/ScanData/<local-id>/splat.lod`. It is replaced
+  atomically, outside the capture archive, and removed with the scan. Reopen
+  unchanged data, then change just the PLY content at the same URL or just
+  the placement. Both changes must invalidate the index. Apple uses SHA-256
+  over the PLY. Linux exercises invalidation with a portable full-file hash.
+- Leaves contain up to 16,384 original records each. Internal chunks store
+  opacity-weighted means and diagonal second moments on an 8 × 8 × 8 grid.
+  Inspect near detail, distant silhouettes and transitions across chunk
+  borders. Frustum tests include Gaussian extent. A projected cell diagonal
+  above one pixel requests refinement. The largest errors get priority.
+  Double-tap picking reads full-detail leaves, respecting the same cuts.
+- A GPU record uses 32 bytes for float XYZ, RGBA8, six half-precision
+  covariance factors and a float scale. For N resident records, budget two
+  geometry/order pairs, two key/index scratch arrays and 16 counters per
+  256-record group plus totals. This takes `88*N + 64*(ceil(N/256)+1)`
+  bytes before allocation rounding. Capacity uses a conservative 89 bytes
+  per record plus 128 bytes, leaving at least half of
+  `os_proc_available_memory()` and at least 256 MiB free. Each geometry
+  buffer holds at most half the points, rounded up. For example, with 2 GiB
+  available and a 256 MiB buffer limit, capacity is 12,064,513. Check actual
+  headroom, mapped pages, memory pressure and thermal behaviour on iPhone 15 Pro.
+- Orbit, pan, pinch and toggle the house icon. Projection follows each draw.
+  Movement over 2 cm or rotation over 1° from the published pose, or a
+  viewport change, schedules selection and a stable eight-pass GPU radix
+  sort. A separate queue prepares the inactive pair. Draws use the last
+  completed pair. Clipping alone must cause no sort. Inspect GPU captures for
+  slot reuse, idle redraws and recovery after fast changes. Draws over 1/60 s
+  cut the next movement's budget. Thirty fast frames allow recovery.
+- On Metal hardware, run LiveSplat tests to compare sorted indices across
+  ties, partial groups and multiple prefix tiles. Use a release test plan
+  with `SPLAT_METAL_PERF=1` and parallel testing off for the timing tests.
+  After one warm-up they check p90 across ten GPU samples. The 1M sort
+  target is six refresh intervals (100 ms) on a Metal Mac or iPhone.
+  The 1M draw target on iPhone is one interval (16.67 ms) at 1024 × 1024.
+  These are acceptance targets. Also profile end-to-end gesture latency,
+  60 Hz presentation, cold and warm loading, and sustained 10M+ scans on device.
 
 Run HexUITests on macOS as above. Inspect **Mesh coverage**, **LiDAR mesh**,
 **Dollhouse**, **Focus** and **Orbit** attachments. The scan uses `scan.mesh`.

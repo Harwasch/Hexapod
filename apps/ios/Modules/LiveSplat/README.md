@@ -103,8 +103,11 @@ is substituted for a trained result.
 `SavedSplatRenderer` uses the same RealityKit postprocess ownership pattern as
 `MetalPreview`: camera passthrough followed by premultiplied Gaussian quads into
 the existing command buffer. It also draws into the result viewer's MTKView.
-Camera matrices update from every live AR frame; CPU sorting runs one request
-at a time off MainActor. The App retains in-place eligibility through a pause
+Camera matrices update from every live AR frame. Saved results and cloud scans
+share a Metal radix pass that publishes a completed order asynchronously.
+The cloud viewer stages visible chunks from a local octree. See the
+[large scan checks](../../TESTING.md#large-saved-scans) for memory accounting,
+cache invalidation and hardware targets. The App retains in-place eligibility through a pause
 of the same session and invalidates it on interruption, dismantling or world reset. This conservatively hides the action rather than
 pretending to relocalize a saved scan.
 
