@@ -448,7 +448,11 @@ Capture covers the instantaneous rotation limit and motion cue. LiveSplat covers
 world voxel deduplication, fading, classification, finite slabs, picking, stable
 radix sorting and cloud placement. AppSupport covers sidecar isolation, deletion,
 source selection, admission during a stalled mesh worker, and UI source guards.
-The iOS Metal test reads back the centre pixel before and after the wall cut
+Its 30 and 60 fps wall replays sweep sideways at 0.3 m/s from 1.2 m away.
+At 4K and 1/250 s the 20°/s tracking turn must clear the wall within five
+seconds. The 80°/s turn must earn no views. On iOS, `coverageReachesStripePixels`
+reads back two adjacent lines and their gap through a full fade.
+A separate Metal test reads back the centre pixel before and after the wall cut
 for both an original Gaussian and a merged parent, reusing the published order.
 The unhosted package tests give the renderer a 512 MiB memory budget because
 [`os_proc_available_memory`](https://developer.apple.com/documentation/os/os_proc_available_memory)
@@ -476,8 +480,8 @@ depth discs. Never reset the tracking origin during an admitted recording.
    Compare 15 Hz admission, codec backpressure, gaps, memory and thermal state
    to a mesh-disabled run. A stalled worker test cannot establish zero drops.
 2. Inspect the overlay for alignment and occlusion, 2 drawable pixel red lines
-   every 10 pixels at 45°, 50% peak alpha, a faint grey base and continuous fade. Hold still,
-   turn quickly, move beyond 2.5 m, then return for three full-weight views
+   every 10 pixels at 45°, 50% peak alpha, a faint grey base and continuous fade.
+   Hold still, turn quickly, move beyond 2.5 m, then return for three full-weight views
    spanning at least 25°. Each view must be at least 5° from every direction
    retained for that voxel. Repeated, blurred or duplicate seam samples should
    earn no extra credit. Check a second scan starts without the first scan's anchors.
@@ -496,8 +500,9 @@ caps preview submission at 200,000 vertices. Oversized anchors rotate through
 triangle batches. The draw pass refreshes cached vertex fades from the same
 world cells, including seams shared with other batches. The 5 cm map retains
 up to 200,000 depth-confirmed cells in range. At capacity a new sample can
-replace a cell last seen more than five seconds ago. Each tracks the maximum measured angle against up to 32 retained
-directions, replacing the closest direction when full. This bounds work and
+replace a cell last seen more than five seconds ago. Each cell tracks the
+maximum measured angle against up to 32 retained directions, replacing the
+closest direction when full. This bounds work and
 can underestimate spread after saturation. Counts reflect sampled, visible
 mesh vertices, independent of ARKit indices. Coverage requires less than 3 px
 of estimated smear per vertex. It scales the displacement between consecutive

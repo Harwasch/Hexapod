@@ -12,16 +12,17 @@ private func observation(
     shutter: 1.0 / 250)
 }
 
-@Test(arguments: [20.0, 80.0])
-func handHeldWallSweep(degreesPerSecond: Double) {
+@Test(arguments: [20.0, 80.0], [30, 60])
+func handHeldWallSweep(degreesPerSecond: Double, fps: Int) {
   var admission = MeshAdmission()
   var meter = MotionBlurMeter()
   var map = MeshCoverage()
   var previous: MeshCameraSample?
   var fade: [Float] = []
   var partial = false
-  for frame in 0...150 {
-    let t = Double(frame) / 30
+  var firstClear: Double?
+  for frame in 0...(5 * fps) {
+    let t = Double(frame) / Double(fps)
     let yaw = (t - 2.5) * degreesPerSecond * .pi / 180
     let x = (t - 2.5) * 0.3
     let c = cos(yaw), s = sin(yaw)
@@ -52,11 +53,14 @@ func handHeldWallSweep(degreesPerSecond: Double) {
     }
     if frame == 0 { #expect(fade.allSatisfy { $0 == 1 }) }
     partial = partial || fade.contains { $0 > 0 && $0 < 1 }
+    if firstClear == nil, fade.allSatisfy({ $0 == 0 }) { firstClear = t }
   }
   #expect(meter.level == .tooFast && !meter.angularOK)
   #expect(map.cells.count == 5)
   if degreesPerSecond == 20 {
     #expect(partial)
+    #expect((firstClear ?? .infinity) <= 5)
+    print("Wall replay at \(fps) fps, cue \(meter.blurPixels) px, cleared at \(firstClear ?? .infinity) s")
     #expect(fade == [0, 0, 0, 0, 0])
   } else {
     #expect(map.cells.values.allSatisfy { $0.weightedViews == 0 })
