@@ -87,3 +87,21 @@ import Testing
   #expect(map.cells.count == 100)
   #expect(map.cells[.zero]?.weightedViews == 5)
 }
+
+@Test func fullCoverageMapCanFollowTheScanIntoAnotherRoom() {
+  var rule = MeshCoverageRule()
+  rule.capacity = 2
+  var map = MeshCoverage(rule: rule)
+  func sample(_ x: Float, _ time: Double) {
+    map.observe(point: SIMD3(x, 0, 0), normal: SIMD3(0, 0, 1),
+      camera: SIMD3(x, 0, 1), time: time, blurPixels: 0)
+  }
+  sample(0, 0)
+  sample(1, 1)
+  sample(0, 60)
+  sample(2, 60)
+  sample(2, 61)
+  #expect(map.cells.count == 2)
+  #expect(map.cells[.zero] != nil)
+  #expect(map.cells[rule.key(SIMD3(2, 0, 0))]?.weightedViews == 1)
+}

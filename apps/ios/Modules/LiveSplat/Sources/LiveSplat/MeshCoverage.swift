@@ -13,6 +13,7 @@ public struct MeshCoverageRule: Sendable {
   public var stripeWidth: Float = 7
   public var stripeAlpha: Float = 0.85
   public var capacity = 200_000
+  public var retentionSeconds: Double = 5
   public var directionLimit = 32
   public init() {}
 
@@ -41,6 +42,7 @@ public struct MeshCoverage: Sendable {
     public fileprivate(set) var normal: SIMD3<Float>
     public fileprivate(set) var weightedViews: Float = 0
     public fileprivate(set) var spreadDegrees: Float = 0
+    fileprivate var lastVisible = -Double.infinity
     fileprivate var epoch = -Double.infinity
     fileprivate var directions: [SIMD3<Float>] = []
     enum CodingKeys: String, CodingKey { case key, centre, normal, weightedViews, spreadDegrees }
@@ -75,10 +77,33 @@ public struct MeshCoverage: Sendable {
 
   public let rule: MeshCoverageRule
   private let maximumViewCosine: Float
+  private var slots: [SIMD3<Int32>] = []
+  private var candidate = 0
   public private(set) var cells: [SIMD3<Int32>: Cell] = [:]
   public init(rule: MeshCoverageRule = .init()) {
     self.rule = rule
     maximumViewCosine = Float(cos(Double(rule.minimumViewSeparation) * .pi / 180))
+  }
+
+  public func opacity(at point: SIMD3<Float>) -> Float {
+    guard meshDot(point, point) < 1e12, let cell = cells[rule.key(point)] else { return 1 }
+    return rule.opacity(weightedViews: cell.weightedViews, spreadDegrees: cell.spreadDegrees)
+  }
+
+  // At saturation probe one slot per new sample. Keep work bounded and protect
+  // the current sweep even if the scene is larger than the coverage log.
+  private mutating func reserve(_ key: SIMD3<Int32>, time: Double) -> Bool {
+    if slots.count < rule.capacity {
+      slots.append(key)
+      return true
+    }
+    guard !slots.isEmpty else { return false }
+    defer { candidate = (candidate + 1) % slots.count }
+    let old = slots[candidate]
+    guard time - cells[old]!.lastVisible > rule.retentionSeconds else { return false }
+    cells.removeValue(forKey: old)
+    slots[candidate] = key
+    return true
   }
 
   /// One contribution per visible voxel per frame, even across anchor seams.
@@ -87,17 +112,19 @@ public struct MeshCoverage: Sendable {
     point: SIMD3<Float>, normal: SIMD3<Float>, camera: SIMD3<Float>, time: Double,
     blurPixels: Float
   ) -> Float {
-    guard meshDot(point, point) < 1e12, meshDot(normal, normal) > 0,
-      meshDot(normal, normal).isFinite else { return 1 }
+    let offset = camera - point
+    let distance = sqrt(meshDot(offset, offset))
+    guard distance > 0, distance < rule.range, time.isFinite,
+      meshDot(point, point) < 1e12, meshDot(normal, normal) > 0,
+      meshDot(normal, normal).isFinite else { return opacity(at: point) }
     let key = rule.key(point)
     let unit = normal / sqrt(meshDot(normal, normal))
     if cells[key] == nil {
-      guard cells.count < rule.capacity else { return 1 }
+      guard reserve(key, time: time) else { return 1 }
       cells[key] = Cell(key: key, centre: (SIMD3<Float>(key) + 0.5) * rule.voxel, normal: unit)
     }
+    cells[key]!.lastVisible = time
     if blurPixels >= 0, blurPixels < rule.blurLimitPixels, time > cells[key]!.epoch {
-      let offset = camera - point
-      let distance = sqrt(meshDot(offset, offset))
       let direction = offset / distance
       let weight = rule.weight(distance: distance, cosine: meshDot(direction, unit))
       if weight > 0 {

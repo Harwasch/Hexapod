@@ -102,3 +102,16 @@ func handHeldWallSweep(degreesPerSecond: Double) {
   #expect(credit(SIMD3(1, 0, -0.5)) == 0)
   #expect(credit(SIMD3(0, 0, -1), depth: 0.6) == 0)
 }
+
+@Test func invisibleVerticesCannotExhaustCoverage() {
+  var rule = MeshCoverageRule()
+  rule.capacity = 2
+  var map = MeshCoverage(rule: rule)
+  let view = observation(camera: .init(pose: MeshPose(), time: 1),
+    previous: .init(pose: MeshPose(), time: 0))
+  for z: Float in [1, -4, -1] {
+    _ = view.observe(point: SIMD3(0, 0, z), normal: SIMD3(0, 0, 1),
+      coverage: &map) { _, _ in -z }
+  }
+  #expect(map.cells[rule.key(SIMD3(0, 0, -1))]?.weightedViews == 1)
+}
