@@ -70,7 +70,7 @@ import Voice
   #expect(
     preference.previewStyle == .discs && !preference.previewEnabled)
   preference.previewEnabled = true
-  preference.previewStyle = .splat
+  #expect(preference.previewStyle == .splat)
   let restored = LiveSplatPreference(store: UserDefaultsLiveSplatStore(defaults: defaults))
   #expect(restored.previewStyle == .splat)
   #expect(restored.previewEnabled)
@@ -107,7 +107,7 @@ import Voice
   #expect(!restored.coverageColoursEnabled && !renderer.preference.coverageColoursEnabled)
   preference.coverageColoursEnabled = true
   #expect(restored.coverageColoursEnabled && renderer.preference.coverageColoursEnabled)
-  #expect(restored.previewEnabled && restored.previewStyle == .discs)
+  #expect(restored.previewEnabled && restored.previewStyle == .splat)
   #expect(try registry.splatRenderers.resolve("real") === renderer)
   #expect(renderer.status == .scanPreview)
   preference.coverageColoursEnabled = false

@@ -126,7 +126,7 @@ import Testing
   preference.coverageColoursEnabled = true
   #expect(LiveSplatPreference(store: store).coverageColoursEnabled)
   #expect(
-    preference.previewEnabled && preference.previewStyle == .discs)
+    preference.previewEnabled && preference.previewStyle == .splat)
   #expect(renderer.sessionGeneration == generation && renderer.splats.count == count)
   preference.previewEnabled = false
   #expect(preference.coverageColoursEnabled && renderer.status == .coverageOnly)
@@ -142,4 +142,16 @@ import Testing
   preference.coverageColoursEnabled = false
   #expect(!LiveSplatPreference(store: store).coverageColoursEnabled)
   #expect(store.values["hex.liveSplat.inset"] == true)
+}
+
+@Test @MainActor func liveOptInSelectsGaussiansUnlessTheUserChoseDiscs() {
+  let store = MemoryPreferenceStore()
+  let preference = LiveSplatPreference(store: store)
+  preference.previewEnabled = true
+  #expect(preference.previewStyle == .splat)
+  preference.previewStyle = .discs
+  preference.previewEnabled = false
+  preference.previewEnabled = true
+  let restored = LiveSplatPreference(store: store)
+  #expect(restored.previewEnabled && restored.previewStyle == .discs)
 }
