@@ -14,6 +14,7 @@
     var captureDetails: (() -> CaptureDetails)?
     var onPhase: ((CapturePhase) -> Void)?
     var onChange: ((Bool, Bool) -> Void)?
+    var mesh: MeshScan?
     private var writer: BackgroundWriter<ScanPacket>?
     private var worker: ScanRecordingWorker?
     private var directory: URL?
@@ -47,6 +48,13 @@
           let worker = try await ScanRecordingWorker.create(directory: directory, device: device)
           // Hold exposure and white balance for the whole scan, before the first frame is
           // admitted, so no frame of it is auto-exposed (CaptureCamera.holdExposure).
+          // A retry may reconfigure the session. Never reset tracking or change
+          // formats in the middle of a recording.
+          let deadline = ContinuousClock.now + .seconds(12)
+          while !ingress.camera.readyToRecord {
+            guard ContinuousClock.now < deadline else { throw CaptureError.invalidFile }
+            try await Task.sleep(for: .milliseconds(50))
+          }
           await ingress.camera.holdExposure()
           guard generation == id, !Task.isCancelled else {
             ingress.camera.releaseExposure()
@@ -82,6 +90,9 @@
       location.stopUpdatingLocation()
       let settings = ingress.camera.settings
       ingress.camera.releaseExposure()
+      mesh?.stop()
+      let scan = mesh
+      mesh = nil
       onChange?(false, false)
       guard let worker, let writer, let directory else {
         fail()
@@ -95,6 +106,7 @@
           // Drain retained frames BEFORE closing the codec and publishing the inventory.
           try await writer.close()
           try await worker.finish(details: details, settings: settings)
+          await scan?.save(for: directory)
           self?.reset()
           self?.onPhase?(.saved(directory))
         } catch {

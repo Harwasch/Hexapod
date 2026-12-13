@@ -199,12 +199,12 @@ private enum CameraStyle {
       }.ignoresSafeArea()
         .accessibilityElement(children: .ignore).accessibilityLabel("Fixture camera still")
         .accessibilityIdentifier("fixture.still")
-      if model.recording, model.splatEnabled, model.previewGeneration > 0,
+      if model.recording, model.previewGeneration > 0,
         let renderer = model.liveSplat as? DefaultLiveSplatRenderer
       {
         FixtureSplatOverlay(renderer: renderer)
           .accessibilityElement(children: .ignore).accessibilityLabel("Static scan preview")
-          .accessibilityIdentifier("splat.staticPreview")
+          .accessibilityIdentifier(model.splatEnabled ? "splat.staticPreview" : "scan.mesh")
           .allowsHitTesting(false).ignoresSafeArea()
       }
     } else {

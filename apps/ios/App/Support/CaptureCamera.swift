@@ -25,7 +25,13 @@
     /// This session's rejection, recorded into the default-format session that follows it.
     private var sessionFallback: CaptureFormatFallback?
     private var sessionStarted = Date.distantPast
-    /// Called once, off the main thread, when the 4K format must be abandoned.
+    private var meshEnabled = false
+    var usesMesh: Bool { mutex.withLock { meshEnabled } }
+    var readyToRecord: Bool {
+      mutex.withLock { (!meshEnabled && format?.kind == "default") || probe.verdict == .accepted }
+    }
+    var sharpness: (Bool, Bool) { mutex.withLock { (meter.level == .steady, meter.angularOK) } }
+    var onMeshRejected: (@Sendable () -> Void)?
     var onFourKRejected: (@Sendable () -> Void)?
 
     var motionLevel: MotionBlurMeter.Level { mutex.withLock { meter.level } }
@@ -51,6 +57,7 @@
       let format = configuration.videoFormat
       let persisted = Self.persistedFallback
       mutex.withLock {
+        meshEnabled = configuration.sceneReconstruction == .meshWithClassification
         self.format = CaptureVideoFormat(
           kind: kind, width: Int(format.imageResolution.width),
           height: Int(format.imageResolution.height), framesPerSecond: format.framesPerSecond,
@@ -152,7 +159,7 @@
             (0..<4).map { Double(frame.camera.transform[$0][row]) }
           },
           focalPx: Double(k[0][0]), shutterS: frame.camera.exposureDuration, depthM: depth)
-        guard format?.kind == "4k", probe.verdict == .pending else { return nil }
+        guard meshEnabled || format?.kind == "4k", probe.verdict == .pending else { return nil }
         let verdict = probe.observe(
           time: frame.timestamp, imageWidth: Int(image.width), imageHeight: Int(image.height),
           depthWidth: depthSize?.0, depthHeight: depthSize?.1)
@@ -161,10 +168,15 @@
         let evidence = CaptureFormatFallback(
           reason: reason, imageWidth: Int(image.width), imageHeight: Int(image.height),
           depthWidth: depthSize?.0, depthHeight: depthSize?.1)
+        if meshEnabled { return (evidence, false) }
         sessionFallback = evidence
         return (evidence, persist)
       }
       guard let (evidence, persist) = rejected else { return }
+      if usesMesh {
+        onMeshRejected?()
+        return
+      }
       if persist, let data = try? JSONEncoder().encode(evidence) {
         UserDefaults.standard.set(data, forKey: Self.fourKFallbackKey)
       }

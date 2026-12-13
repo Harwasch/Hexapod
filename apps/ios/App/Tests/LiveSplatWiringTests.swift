@@ -7,7 +7,7 @@ import Voice
 
 @testable import AppSupport
 
-@Test @MainActor func liveSplatDefaultsToPreviewAndSwitchesWithoutReplacingRenderer() throws {
+@Test @MainActor func liveSplatDefaultsToMeshAndSwitchesWithoutReplacingRenderer() throws {
   let suite = "hex.splat.\(UUID().uuidString)"
   let defaults = try #require(UserDefaults(suiteName: suite))
   defer { defaults.removePersistentDomain(forName: suite) }
@@ -20,8 +20,7 @@ import Voice
   #expect(renderer.preference === preference)
   renderer.start()
   defer { renderer.stop() }
-  #expect(renderer.status == .scanPreview)
-  preference.previewEnabled = false
+  #expect(!preference.previewEnabled)
   #expect(renderer.status == .coverageOnly)
   #expect(try registry.splatRenderers.resolve("real") === renderer)
   preference.previewEnabled = true
@@ -69,7 +68,8 @@ import Voice
   defer { defaults.removePersistentDomain(forName: domain) }
   let preference = LiveSplatPreference(store: UserDefaultsLiveSplatStore(defaults: defaults))
   #expect(
-    preference.previewStyle == .discs && preference.previewEnabled)
+    preference.previewStyle == .discs && !preference.previewEnabled)
+  preference.previewEnabled = true
   preference.previewStyle = .splat
   let restored = LiveSplatPreference(store: UserDefaultsLiveSplatStore(defaults: defaults))
   #expect(restored.previewStyle == .splat)
@@ -98,6 +98,7 @@ import Voice
   let registry = PieceRegistry(defaults: defaults, liveSplatPreference: preference)
   let renderer = try #require(
     try registry.splatRenderers.resolve("real") as? DefaultLiveSplatRenderer)
+  preference.previewEnabled = true
   // On by default: the coverage cue is what a new scanner should see without opening Settings.
   #expect(renderer.preference.coverageColoursEnabled)
   renderer.start()

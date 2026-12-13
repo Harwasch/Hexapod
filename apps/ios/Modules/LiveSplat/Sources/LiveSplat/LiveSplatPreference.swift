@@ -47,7 +47,7 @@ public enum ScanPreviewStyle: String, CaseIterable, Sendable {
     self.store = store
   }
   public var previewEnabled: Bool {
-    get { store.bool(forKey: Self.key) ?? true }
+    get { store.bool(forKey: Self.key) ?? false }
     set { update(newValue, key: Self.key, current: previewEnabled) }
   }
   public var previewStyle: ScanPreviewStyle {

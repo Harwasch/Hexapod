@@ -199,7 +199,7 @@ enum ProviderError: Error, CustomStringConvertible {
         return CameraProviders(
           voice: FakeVoice(), planner: RulePlanner(), perception: FakePerception(),
           liveSplat: DefaultLiveSplatRenderer(
-            preference: LiveSplatPreference(store: DebugSplatPreferenceStore())),
+            preference: LiveSplatPreference(store: DebugSplatPreferenceStore(enabled: false))),
           deep: try FakeDeepAnswering.yardSmall(),
           capture: FixtureCaptureSource(directory: directory, singleFrame: true),
           fakeOverlay: true, simulated: true)
@@ -301,7 +301,8 @@ struct ServiceConfiguration: Sendable {
 
 /// Simulated scan preview is a developer override, independent of the persisted user setting.
 @MainActor private final class DebugSplatPreferenceStore: LiveSplatPreferenceStore {
-  private var enabled = true
+  private var enabled: Bool
+  init(enabled: Bool = true) { self.enabled = enabled }
   func bool(forKey key: String) -> Bool? { enabled }
   func set(_ value: Bool, forKey key: String) { enabled = value }
 }

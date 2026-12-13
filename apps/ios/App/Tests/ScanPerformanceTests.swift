@@ -20,3 +20,21 @@ final class ScanPerformanceTests: XCTestCase {
     }
   }
 }
+
+extension ScanPerformanceTests {
+  func testBlockedMeshWorkerCannotBackpressureRecording() {
+    measure {
+      var mesh = MeshAdmission()
+      var capture = CaptureCadence()
+      var recorded = 0, offered = 0
+      for i in 0..<18_000 {
+        let t = 1000 + Double(i) / 60
+        if capture.admit(t) { recorded += 1 }
+        if mesh.admit(t) { offered += 1 }
+        if i % 60 == 59 { mesh.complete() }
+      }
+      XCTAssertEqual(offered, 300)
+      XCTAssertEqual(recorded, 4500)
+    }
+  }
+}
