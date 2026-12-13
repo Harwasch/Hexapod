@@ -54,7 +54,7 @@
             axisX: SIMD4(0.001,0,0,0), axisY: SIMD4(0,0.001,0,0), axisZ: SIMD4(0,0,0.001,0))))
         }
       }
-      let renderer = try SavedSplatRenderer(tree: tree)
+      let renderer = try SavedSplatRenderer(tree: tree, training: [], availableMemory: rendererTestMemory)
       let projection = simd_float4x4(columns: (
         SIMD4(1,0,0,0), SIMD4(0,1,0,0), SIMD4(0,0,-1.001,-1), SIMD4(0,0,-0.1,0)))
       let sorted: Double? = await withCheckedContinuation { c in

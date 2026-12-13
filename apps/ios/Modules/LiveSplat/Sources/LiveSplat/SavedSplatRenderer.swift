@@ -49,11 +49,13 @@
       try self.init(tree: tree, training: [])
     }
 
-    private init(tree: SplatTree?, training: [SavedGaussian]) throws {
+    // Unhosted Metal tests supply a fixture budget. The public app initializers
+    // always respect process headroom, including a zero reading under pressure.
+    init(tree: SplatTree?, training: [SavedGaussian],
+      availableMemory: Int = Int(os_proc_available_memory())) throws {
       guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue()
       else { throw LiveSplatError.unavailable }
-      let limit = SplatBudget.capacity(available: Int(os_proc_available_memory()),
-        maxBuffer: device.maxBufferLength)
+      let limit = SplatBudget.capacity(available: availableMemory, maxBuffer: device.maxBufferLength)
       let capacity = min(limit, tree?.total ?? training.count)
       // One expansion of the root must always fit. Training has no LOD.
       guard capacity >= min(131072, tree?.total ?? training.count), capacity >= training.count

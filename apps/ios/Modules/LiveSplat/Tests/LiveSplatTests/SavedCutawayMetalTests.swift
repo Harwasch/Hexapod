@@ -27,9 +27,9 @@
       let tree = try SplatTree.build(at: file, leafSize: 1) { emit in
         for _ in 0..<2 { try emit(PackedSplat(saved.gaussians[0])) }
       }
-      renderer = try SavedSplatRenderer(tree: tree)
+      renderer = try SavedSplatRenderer(tree: tree, training: [], availableMemory: rendererTestMemory)
     } else {
-      renderer = try SavedSplatRenderer(scene: saved)
+      renderer = try SavedSplatRenderer(tree: nil, training: saved.gaussians, availableMemory: rendererTestMemory)
     }
     let projection = simd_float4x4(
       columns: (

@@ -26,6 +26,18 @@ private func camera(_ z: Float, x: Float = 0, height: Float = 1000) -> SplatView
   #expect(tree.select(camera(-2), budget: 32).count == 16)
 }
 
+// os_proc_available_memory can return zero outside an app (package xctest).
+// Use the same bounded headroom as the scale fixture for offscreen draws.
+let rendererTestMemory = 512 << 20
+
+@Test func unhostedRendererBudgetAdmitsCutawayAndDrawFixtures() {
+  let maxBuffer = 256 << 20
+  #expect(SplatBudget.capacity(available: 0, maxBuffer: maxBuffer) == 0)
+  let limit = SplatBudget.capacity(available: rendererTestMemory, maxBuffer: maxBuffer)
+  #expect(limit >= 1_000_000)
+  #expect(SplatBudget.bytes(limit) <= rendererTestMemory / 2)
+}
+
 @Test func memoryIncludesAllResidentOrdersScratchAndHeadroom() {
   let available = 2 << 30
   let limit = SplatBudget.capacity(available: available, maxBuffer: 256 << 20)
@@ -103,7 +115,7 @@ private func camera(_ z: Float, x: Float = 0, height: Float = 1000) -> SplatView
       #expect(tree.total == count)
       let full = tree.select(camera(8,x: 1), budget: count)
       #expect(full.count == count)
-      let limit = SplatBudget.capacity(available: 512 << 20, maxBuffer: 256 << 20)
+      let limit = SplatBudget.capacity(available: rendererTestMemory, maxBuffer: 256 << 20)
       var selected = 0
       let elapsed = ContinuousClock().measure {
         for i in 0..<120 {
