@@ -109,6 +109,7 @@
       }
       .preferredColorScheme(.dark).foregroundStyle(HexStyle.text)
       .background(model.inPlace ? Color.clear : HexStyle.background)
+      .keepScreenAwake(model.experience.stage.keepsScreenAwake && !closing)
       .task(id: model.experience.stage) { await pollCloud() }
       .onChange(of: queue.states[model.capture.id]) { _, _ in
         if LaunchMode.current.isUITest { Task { await refreshCloud() } }

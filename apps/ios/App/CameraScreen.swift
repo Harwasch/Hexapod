@@ -151,6 +151,8 @@ private enum CameraStyle {
     // Give the screen its own AX container instead of overriding every control's ID.
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("camera.screen")
+    .keepScreenAwake(model.cameraReady && model.canRecord && model.capturePhase.keepsScreenAwake
+      && model.savedCapture == nil && trainCapture == nil && !showSites)
     .toolbar(.hidden, for: .navigationBar)
     .sheet(isPresented: $showSites) { CameraSitePicker(model: model) }
     .task(id: model.latestCapture) { await loadLatestThumbnail() }

@@ -40,6 +40,7 @@
         }.padding()
       }
       .background(HexStyle.background).navigationTitle("Benchmark train")
+      .keepScreenAwake(running)
       .onChange(of: scenePhase) { _, phase in
         Task { await benchmark.setActive(phase == .active) }
       }
