@@ -483,8 +483,8 @@ depth discs. Never reset the tracking origin during an admitted recording.
    and confidence, pose, exposure and timestamps for every decoded sample.
    Compare 15 Hz admission, codec backpressure, gaps, memory and thermal state
    to a mesh-disabled run. A stalled worker test cannot establish zero drops.
-2. Inspect the overlay for alignment and occlusion, 2 drawable pixel red lines
-   every 10 pixels at 45°, 50% peak alpha and continuous fade. Gaps and fully
+2. Inspect the overlay for alignment and occlusion, 3 drawable pixel red lines
+   every 10 pixels at 45°, 80% peak alpha and continuous fade. Gaps and fully
    covered faces must show the unmodified camera. Check that TestFlight shows no
    Vision or pipeline diagnostics even with the testing menu enabled.
    Hold still, turn quickly, move beyond 2.5 m, then return for three full-weight views

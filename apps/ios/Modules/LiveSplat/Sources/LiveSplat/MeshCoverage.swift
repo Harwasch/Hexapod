@@ -10,9 +10,9 @@ public struct MeshCoverageRule: Sendable {
   public var views: Float = 3
   public var minimumViewSeparation: Float = 5
   public var spread: Float = 25
-  public var stripeWidth: Float = 2
+  public var stripeWidth: Float = 3
   public var stripePeriod: Float = 10
-  public var stripeAlpha: Float = 0.5
+  public var stripeAlpha: Float = 0.8
   var stripeStyle: SIMD4<Float> { SIMD4(stripeWidth, stripePeriod, stripeAlpha, 0) }
   public var capacity = 200_000
   public var retentionSeconds: Double = 5

@@ -49,8 +49,8 @@
       #expect(redExcess(10, 10) == reds[frame])
       #expect(redExcess(6, 7) == 0)
     }
-    // A full line adds half the red-green difference (232 - 37), rounded to bytes.
-    #expect((97...98).contains(reds[0]))
+    // A full line adds 80% of the red-green difference (232 - 37), rounded to bytes.
+    #expect(reds[0] == 156)
     #expect(reds[0] > reds[1] && reds[1] > 0 && reds[2] == 0)
   }
 
@@ -136,21 +136,19 @@
         await finish(command)
         let result = pixels(target)
         if index == 0 {
-          var changed = 0
           for i in result.indices {
             let position = Double(i % 32 + i / 32 + 1) / sqrt(2.0)
             let distance = abs(position.truncatingRemainder(dividingBy: 10) - 5)
             let a = original[i], b = result[i]
             if b != a {
-              changed += 1
+              // A 1.5 px half-width with a 0.6 px smoothstep on each side.
               // The antialiased fringe can quantize back to the original in some channels.
-              try #require(distance < 1.6 && b.x >= a.x && b.y <= a.y && b.z <= a.z && b.w == a.w)
-              if distance <= 0.4 { try #require(b.x > a.x && b.y < a.y && b.z < a.z) }
+              try #require(distance < 2.1 && b.x >= a.x && b.y <= a.y && b.z <= a.z && b.w == a.w)
+              if distance <= 0.9 { try #require(b.x > a.x && b.y < a.y && b.z < a.z) }
             } else {
-              try #require(distance > 0.4)
+              try #require(distance > 0.9)
             }
           }
-          #expect(changed > 0 && changed < result.count / 3)
         } else {
           #expect(result == original, "Covered foreground must hide rear stripes for \(format)")
         }

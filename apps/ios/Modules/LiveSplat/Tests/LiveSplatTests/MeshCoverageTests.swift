@@ -5,7 +5,7 @@ import Testing
 @Test func meshRuleFadesOnlyWhenBothScoresImprove() {
   let rule = MeshCoverageRule()
   #expect(rule.voxel == 0.05)
-  #expect(rule.stripeStyle == SIMD4(2, 10, 0.5, 0))
+  #expect(rule.stripeStyle == SIMD4(3, 10, 0.8, 0))
   #expect(rule.key(SIMD3(-0.001, 0.049, 0.05)) == SIMD3(-1, 0, 1))
   #expect(rule.weight(distance: 1.5, cosine: 0.5) == 1)
   #expect(rule.weight(distance: 2, cosine: 1) == 0.5)
