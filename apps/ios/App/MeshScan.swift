@@ -14,13 +14,11 @@
     private let lock = NSLock()
     private var admission = MeshAdmission()
     private var viewport: CGSize
-    private var matrix = matrix_identity_float4x4
-    private var published: [MeshBuffers] = []
-    private var renderer: ScanMeshRenderer?
+    private var renderState = MeshRenderState<ScanMeshRenderer, MeshBuffers, simd_float4x4>(
+      matrix: matrix_identity_float4x4)
     private var summary: ScanGuidanceSample?
-    private var drawPending = false
     private var stopped = false
-    var ready: Bool { lock.withLock { renderer != nil && !published.isEmpty } }
+    var ready: Bool { lock.withLock { renderState.ready } }
     var guidance: ScanGuidanceSample? { lock.withLock { summary } }
     func resize(_ size: CGSize) { lock.withLock { viewport = size } }
 
@@ -39,7 +37,7 @@
       viewport = size
       queue.async { [self] in
         let value = try? ScanMeshRenderer(device: device)
-        lock.withLock { renderer = value }
+        lock.withLock { renderState.renderer = value }
       }
     }
     private struct Input: @unchecked Sendable {
@@ -54,7 +52,7 @@
           for: .portrait, viewportSize: size,
           zNear: 0.02, zFar: 100) * frame.camera.viewMatrix(for: .portrait)
       lock.withLock {
-        matrix = vp
+        renderState.matrix = vp
         guard !stopped, admission.admit(frame.timestamp) else { return }
         let input = Input(frame: frame, steady: sharpness.0, angularOK: sharpness.1)
         queue.async { [self] in
@@ -65,18 +63,12 @@
     }
 
     func render(_ context: ARView.PostProcessContext) {
-      let snapshot = lock.withLock { () -> (ScanMeshRenderer, [MeshBuffers], simd_float4x4)? in
-        guard !drawPending, let renderer else { return nil }
-        drawPending = true
-        return (renderer, published, matrix)
-      }
+      let snapshot = lock.withLock { renderState.snapshot() }
       guard let (renderer, buffers, matrix) = snapshot else {
         let blit = context.commandBuffer.makeBlitCommandEncoder()
         blit?.copy(from: context.sourceColorTexture, to: context.targetColorTexture)
         blit?.endEncoding()
         return
-      }
-      context.commandBuffer.addCompletedHandler { [self] _ in lock.withLock { drawPending = false }
       }
       renderer.composite(
         context, buffers: buffers, projectionView: matrix, rule: MeshCoverageRule())
@@ -178,7 +170,7 @@
         draw.append(buffer)
       }
       lock.withLock {
-        published = draw
+        renderState.buffers = draw
         if seen > 0 {
           summary = ScanGuidanceSample(
             center: sum / Float(seen), camera: camera,

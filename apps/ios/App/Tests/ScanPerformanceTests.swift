@@ -22,6 +22,23 @@ final class ScanPerformanceTests: XCTestCase {
 }
 
 extension ScanPerformanceTests {
+  func testMeshDrawUsesLatestSnapshotWhilePreviousDrawIsPending() throws {
+    var state = MeshRenderState<String, Int, Int>(matrix: 1)
+    XCTAssertNil(state.snapshot())
+    state.renderer = "mesh"
+    state.buffers = [10]
+    let first = try XCTUnwrap(state.snapshot())
+
+    // The GPU still holds the first snapshot. Even an unchanged mesh must draw again.
+    state.matrix = 2
+    let next = try XCTUnwrap(state.snapshot())
+    XCTAssertEqual(next.buffers, [10])
+    XCTAssertEqual(next.matrix, 2)
+    state.buffers = [20]
+    XCTAssertEqual(state.snapshot()?.buffers, [20])
+    XCTAssertEqual(first.buffers, [10])
+  }
+
   func testBlockedMeshWorkerCannotBackpressureRecording() {
     measure {
       var mesh = MeshAdmission()
