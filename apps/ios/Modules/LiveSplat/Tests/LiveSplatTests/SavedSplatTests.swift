@@ -44,3 +44,35 @@ import Testing
   #expect(abs(saved.gaussians[1].axisX.y - 0.02) < 1e-6)
   #expect(saved.sortedIndices(viewRows: []).isEmpty)
 }
+
+@Test func cloudTransformsCentresAndCovarianceOnlyFromVerifiedMetadata() throws {
+  let metadata = """
+  {"metadata":{"entityPlacement":{"arkitTrainingFrameVerified":true,"placement":{
+    "rotation":[[0,-1,0],[1,0,0],[0,0,1]],"scale":2,"translation":[1,2,3]}}}}
+  """
+  let g = try Gaussian(position: SplatVector(1, 4, 3), scale: SplatVector(0.5, 0.5, 0.5),
+    rotation: [1,0,0,0], opacity: 0.8, color: SplatVector(1,0,0))
+  let data = try SplatPLY.encode([g,g,g])
+  let frame = CloudSplatFrame(catalog: Data(metadata.utf8))
+  #expect(frame.aligned)
+  let scene = try SavedSplat(data: data, cloud: frame, displayLimit: 1)
+  #expect(scene.gaussians.count == 1)
+  #expect(scene.center == SIMD3(1,0,0))
+  #expect(scene.gaussians[0].axisX == SIMD4(0,-0.25,0,0))
+  let unverified = metadata.replacingOccurrences(of: "true", with: "false")
+  let upright = CloudSplatFrame(catalog: Data(unverified.utf8))
+  #expect(!upright.aligned)
+  #expect(try SavedSplat(data: data, cloud: upright).center == SIMD3(1,3,-4))
+  #expect(!CloudSplatFrame(catalog: nil).aligned)
+}
+
+@Test func radixOrderIsStableAcrossSignsAndFocusPicksFrontSample() throws {
+  let points = try [1, -2, 0, -1, 1, -2].map { z in
+    try Gaussian(position: SplatVector(0,0,Double(z)), scale: SplatVector(1,1,1),
+      rotation: [1,0,0,0], opacity: 0.8, color: SplatVector(1,0,0))
+  }
+  let compact = SavedSplatSortData(scene: try SavedSplat(data: SplatPLY.encode(points)))
+  let order = compact.sortedIndices(viewRows: [1,0,0,0, 0,1,0,0, 0,0,1,100, 0,0,0,1])
+  #expect(order == [UInt32(1),5,3,2,0,4].withUnsafeBytes { Data($0) })
+  #expect(compact.hit(eye: .zero, ray: SIMD3(0,0,-1), cuts: []) == SIMD3(0,0,-1))
+}

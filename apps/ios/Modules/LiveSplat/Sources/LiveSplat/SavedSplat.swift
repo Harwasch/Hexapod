@@ -14,9 +14,9 @@ public struct SavedSplat: Sendable {
   public let center: SIMD3<Float>
   public let radius: Float
 
-  public init(data: Data) throws {
+  public init(data: Data, cloud: CloudSplatFrame? = nil, displayLimit: Int? = nil) throws {
     let marker = Data("end_header\n".utf8)
-    guard let range = data.range(of: marker), range.upperBound < 65_536,
+    guard let range = data.prefix(65536).range(of: marker), range.upperBound < 65_536,
       let header = String(data: data[..<range.upperBound], encoding: .utf8),
       header.hasPrefix("ply\nformat binary_little_endian 1.0\n")
     else { throw LiveSplatError.invalidGaussian }
@@ -42,26 +42,32 @@ public struct SavedSplat: Sendable {
       guard let index = names.firstIndex(of: name) else { throw LiveSplatError.invalidGaussian }
       offsets.append(index * 4)
     }
-    guard count > 0, count <= 2_000_000, names.count <= 128,
+    guard count > 0, count <= (displayLimit == nil ? 2_000_000 : 32_000_000), names.count <= 128,
       Set(names).count == names.count else { throw LiveSplatError.invalidGaussian }
     let stride = names.count * 4
     let start = range.upperBound
     guard data.count - start >= count * stride else { throw LiveSplatError.invalidGaussian }
     var output: [SavedGaussian] = []
-    output.reserveCapacity(count)
+    let retained = min(count, displayLimit ?? count)
+    guard retained > 0 else { throw LiveSplatError.invalidGaussian }
+    output.reserveCapacity(retained)
     var low = SIMD3<Float>(repeating: .infinity)
     var high = SIMD3<Float>(repeating: -.infinity)
     try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
-      for i in 0..<count {
-        let base = start + i * stride
-        var v: [Float] = []
+      var v: [Float] = []
+      v.reserveCapacity(offsets.count)
+      for i in 0..<retained {
+        if i.isMultiple(of: 4096) { try Task.checkCancellation() }
+        let base = start + (i * count / retained) * stride
+        v.removeAll(keepingCapacity: true)
         for offset in offsets {
           let bits = bytes.loadUnaligned(fromByteOffset: base + offset, as: UInt32.self)
           let value = Float(bitPattern: UInt32(littleEndian: bits))
           guard value.isFinite else { throw LiveSplatError.invalidGaussian }
           v.append(value)
         }
-        let p = SIMD4(v[0], v[1], v[2], Float(1))
+        let original = SIMD4(v[0], v[1], v[2], Float(1))
+        let p = cloud?.apply(original) ?? original
         for axis in 0..<3 { low[axis] = min(low[axis], p[axis]); high[axis] = max(high[axis], p[axis]) }
         var q = SIMD4(v[10], v[11], v[12], v[13]) // wxyz
         let length = sqrt(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w)
@@ -77,7 +83,8 @@ public struct SavedSplat: Sendable {
         let sh: Float = 0.2820948
         let color = SIMD4(max(0, min(1, 0.5 + sh*v[3])), max(0, min(1, 0.5 + sh*v[4])),
           max(0, min(1, 0.5 + sh*v[5])), alpha)
-        output.append(SavedGaussian(position: p, color: color, axisX: a, axisY: b, axisZ: c))
+        output.append(SavedGaussian(position: p, color: color,
+          axisX: cloud?.apply(a) ?? a, axisY: cloud?.apply(b) ?? b, axisZ: cloud?.apply(c) ?? c))
       }
     }
     gaussians = output
