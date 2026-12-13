@@ -67,3 +67,22 @@ import Testing
   #expect(actions.contains("processor.setActive(true, enabled: true)"))
   #expect(actions.contains("processor.setStyle(splat: false, coverage: true)"))
 }
+
+@Test func releaseCameraExcludesDiagnosticsEvenWithTestFlightTestingEnabled() throws {
+  let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+  let source = try String(contentsOf: app.appendingPathComponent("CameraScreen.swift"), encoding: .utf8)
+  // The screen is outside AppSupport. Check the compilation guard around the actual SwiftUI text.
+  var debugOnly = false
+  for line in source.components(separatedBy: .newlines) {
+    switch line.trimmingCharacters(in: .whitespaces) {
+    case "#if DEBUG": debugOnly = true
+    case "#else", "#endif": debugOnly = false
+    default:
+      if line.contains("model.perceptionPerformance") || line.contains("model.selectionDiagnostics")
+        || line.contains("model.pipelineDiagnostics") || line.contains("camera.perceptionPerformance")
+      {
+        #expect(debugOnly, "Release camera includes \(line)")
+      }
+    }
+  }
+}
