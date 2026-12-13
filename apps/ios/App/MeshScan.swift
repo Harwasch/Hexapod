@@ -76,7 +76,7 @@
 
     func stop() { lock.withLock { stopped = true } }
     func save(for directory: URL) async {
-      await withCheckedContinuation { continuation in
+      await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
         queue.async { [self] in
           defer { continuation.resume() }
           var combined = ScanMesh()
