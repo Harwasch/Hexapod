@@ -249,6 +249,16 @@ The `testflight` job exports and uploads only after both shards, the selected
 UI suite and the archive succeed. See the
 [signing handover](../../docs/DEPLOYMENT.md#iphone-app--testflight-optional).
 
+The app and each package shard cache compiler intermediates and module caches
+separately. A fresh checkout recovers input timestamps only for matching paths
+with identical SHA-256 digests, including shaders and the downloaded globe.
+A source miss can reuse intermediates only within the same OS, architecture,
+Xcode version and build, package manifests, lockfiles and project definition.
+Xcode always runs. Final products, indexes, result bundles and signing outputs
+stay out of the cache. Only the app saves the shared SwiftPM download cache.
+Set `clean_build=true` to skip all Xcode and SwiftPM restores and publish
+fresh entries on success. Normal hits avoid writing a second copy.
+
 The one-day `ios-ui-products` artifact contains `HexUITests.tar`. Extract it
 in a clean `apps/ios` directory on a matching Xcode 26 Mac. Keep the generated
 `.xctestrun` beside the simulator products so `__TESTROOT__` still resolves.

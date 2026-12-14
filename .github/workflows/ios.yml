@@ -7,6 +7,10 @@ on:
         description: Archive, sign and upload to TestFlight
         type: boolean
         default: false
+      clean_build:
+        description: Skip Xcode and SwiftPM cache restores and save fresh caches
+        type: boolean
+        default: false
       full_ui_tests:
         description: Run all UI tests for release validation (default runs smoke tests)
         type: boolean
@@ -55,30 +59,64 @@ jobs:
     needs: globe
     runs-on: macos-26
     timeout-minutes: 30
+    env:
+      CACHE_SCOPE: app
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode 26 explicitly
-        run: |
+        id: xcode
+        env: &dependencies
+          MANIFESTS: ${{ hashFiles('apps/ios/project.yml', 'apps/ios/**/Package.swift', 'apps/ios/**/Package.resolved') }}
+        shell: bash
+        run: &select_xcode |
           xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
           sudo xcode-select --switch "$xcode/Contents/Developer"
-          xcodebuild -version
-      - name: Cache SwiftPM
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/Library/Caches/org.swift.swiftpm
-            apps/ios/Modules/*/.build
-            apps/ios/App/.build
-          key: ${{ runner.os }}-xcode26-spm-${{ hashFiles('apps/ios/**/Package.swift', 'apps/ios/**/Package.resolved') }}
-      - name: Cache DerivedData
-        uses: actions/cache@v4
-        with:
-          path: apps/ios/build/DerivedData
-          key: ${{ runner.os }}-xcode26-app-${{ hashFiles('apps/ios/project.yml', 'apps/ios/**/Package.swift', 'apps/ios/**/Package.resolved') }}
+          xcodebuild -version | tee "$RUNNER_TEMP/xcode-version"
+          version=$(tr '\n ' '--' < "$RUNNER_TEMP/xcode-version")
+          echo "toolchain=${RUNNER_OS}-${RUNNER_ARCH}-$version${MANIFESTS}" >> "$GITHUB_OUTPUT"
+      - name: Restore SwiftPM downloads
+        id: swiftpm
+        if: ${{ !inputs.clean_build }}
+        uses: actions/cache/restore@v4
+        with: &swiftpm
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: ios-spm-${{ steps.xcode.outputs.toolchain }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ios-spm-${{ steps.xcode.outputs.toolchain }}-
       - uses: actions/download-artifact@v4
         with:
           name: ios-globe-resources
           path: apps/ios/Modules/Globe/Sources/Globe/Resources/GlobeWeb
+      - &keys
+        name: Identify compiled inputs
+        id: keys
+        run: |
+          prefix="ios-v1-${{ steps.xcode.outputs.toolchain }}-$CACHE_SCOPE-"
+          source=$(python3 apps/ios/ci_scripts/build_cache.py hash)
+          echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
+          echo "exact=$prefix$source-" >> "$GITHUB_OUTPUT"
+      # The run suffix lets a clean build supersede an immutable entry.
+      # Only cache compiler output. Never restore Products, test runs, logs or indexes.
+      - &restore
+        name: Restore compiled modules
+        id: compiled
+        if: ${{ !inputs.clean_build }}
+        uses: actions/cache/restore@v4
+        with:
+          path: &compiled_paths |
+            apps/ios/build/input-times.json
+            apps/ios/build/DerivedData/Build/Intermediates.noindex
+            apps/ios/build/DerivedData/ModuleCache.noindex
+            apps/ios/Modules/*/.build/DerivedData/Build/Intermediates.noindex
+            apps/ios/Modules/*/.build/DerivedData/ModuleCache.noindex
+            apps/ios/App/.build/DerivedData/Build/Intermediates.noindex
+            apps/ios/App/.build/DerivedData/ModuleCache.noindex
+          key: &compiled_key ${{ steps.keys.outputs.exact }}${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ steps.keys.outputs.exact }}
+            ${{ steps.keys.outputs.prefix }}
+      - &timestamps
+        name: Recover modification times for byte-identical inputs
+        run: python3 apps/ios/ci_scripts/build_cache.py timestamps
       - name: Generate project
         run: |
           brew install xcodegen xcbeautify
@@ -92,8 +130,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p build
-          # Never pick up an old test run from the DerivedData cache.
-          rm -f build/DerivedData/Build/Products/*.xctestrun
+          rm -rf build/DerivedData/Build/Products
           xcodebuild build-for-testing -project Hex.xcodeproj -scheme HexUITests -configuration Debug \
             -destination 'generic/platform=iOS Simulator' -jobs 4 -skipMacroValidation \
             -derivedDataPath build/DerivedData -showBuildTimingSummary \
@@ -139,6 +176,19 @@ jobs:
           compression-level: 0
           overwrite: true
           if-no-files-found: error
+      - &save
+        name: Save compiled modules
+        if: ${{ inputs.clean_build || !startsWith(steps.compiled.outputs.cache-matched-key, steps.keys.outputs.exact) }}
+        uses: actions/cache/save@v4
+        with:
+          path: *compiled_paths
+          key: *compiled_key
+      - name: Save SwiftPM downloads once for all jobs
+        if: ${{ inputs.clean_build || !steps.swiftpm.outputs.cache-matched-key }}
+        uses: actions/cache/save@v4
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: ios-spm-${{ steps.xcode.outputs.toolchain }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   tests:
     needs: globe
@@ -148,25 +198,27 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2]
+    env:
+      CACHE_SCOPE: tests-${{ matrix.shard }}
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode 26 explicitly
-        run: |
-          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
-          sudo xcode-select --switch "$xcode/Contents/Developer"
-          xcodebuild -version
-      - name: Cache SwiftPM
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/Library/Caches/org.swift.swiftpm
-            apps/ios/Modules/*/.build
-            apps/ios/App/.build
-          key: ${{ runner.os }}-xcode26-spm-${{ hashFiles('apps/ios/**/Package.swift', 'apps/ios/**/Package.resolved') }}
+        id: xcode
+        env: *dependencies
+        shell: bash
+        run: *select_xcode
+      - name: Restore SwiftPM downloads
+        id: swiftpm
+        if: ${{ !inputs.clean_build }}
+        uses: actions/cache/restore@v4
+        with: *swiftpm
       - uses: actions/download-artifact@v4
         with:
           name: ios-globe-resources
           path: apps/ios/Modules/Globe/Sources/Globe/Resources/GlobeWeb
+      - *keys
+      - *restore
+      - *timestamps
       - name: Test packages on an available iPhone simulator
         run: python3 apps/ios/ci_scripts/packages.py test --shard ${{ matrix.shard }}
       - name: Upload ios-test-logs
@@ -176,6 +228,7 @@ jobs:
           name: ios-test-logs-${{ matrix.shard }}
           path: apps/ios/build/test-logs
           if-no-files-found: warn
+      - *save
 
   ui-tests:
     needs: app
@@ -280,25 +333,15 @@ jobs:
         if: steps.signing.outputs.ready == 'true'
       - name: Select Xcode 26 explicitly
         if: steps.signing.outputs.ready == 'true'
-        run: |
-          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
-          sudo xcode-select --switch "$xcode/Contents/Developer"
-          xcodebuild -version
-      - name: Cache SwiftPM
-        if: steps.signing.outputs.ready == 'true'
+        id: xcode
+        env: *dependencies
+        shell: bash
+        run: *select_xcode
+      - name: Restore SwiftPM downloads
+        id: swiftpm
+        if: ${{ steps.signing.outputs.ready == 'true' && !inputs.clean_build }}
         uses: actions/cache/restore@v4
-        with:
-          path: |
-            ~/Library/Caches/org.swift.swiftpm
-            apps/ios/Modules/*/.build
-            apps/ios/App/.build
-          key: ${{ runner.os }}-xcode26-spm-${{ hashFiles('apps/ios/**/Package.swift', 'apps/ios/**/Package.resolved') }}
-      - name: Cache DerivedData
-        if: steps.signing.outputs.ready == 'true'
-        uses: actions/cache/restore@v4
-        with:
-          path: apps/ios/build/DerivedData
-          key: ${{ runner.os }}-xcode26-app-${{ hashFiles('apps/ios/project.yml', 'apps/ios/**/Package.swift', 'apps/ios/**/Package.resolved') }}
+        with: *swiftpm
       - uses: actions/download-artifact@v4
         if: steps.signing.outputs.ready == 'true'
         with:

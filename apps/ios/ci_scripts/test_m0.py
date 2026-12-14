@@ -77,7 +77,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIs(self.workflow["concurrency"]["cancel-in-progress"], True)
         self.assertIn("github.ref", self.workflow["concurrency"]["group"])
         self.assertEqual(triggers["workflow_dispatch"]["inputs"]["testflight"]["type"], "boolean")
-        self.assertEqual(set(triggers["workflow_dispatch"]["inputs"]), {"testflight", "full_ui_tests", "bundle_id"})
+        self.assertEqual(set(triggers["workflow_dispatch"]["inputs"]), {"testflight", "full_ui_tests", "clean_build", "bundle_id"})
         for name, job in jobs.items():
             if name == "globe":
                 self.assertEqual(job["runs-on"], "ubuntu-24.04")
@@ -100,16 +100,10 @@ class WorkflowTests(unittest.TestCase):
             if name in ("testflight", "globe", "ui-tests"):
                 self.assertFalse(any("cache" in s.get("uses", "") for s in job["steps"]))
                 continue
-            cache = next(s for s in job["steps"] if s.get("name") == "Cache SwiftPM")
-            for path in ("~/Library/Caches/org.swift.swiftpm", "apps/ios/Modules/*/.build", "apps/ios/App/.build"):
-                self.assertIn(path, cache["with"]["path"])
-            for manifest in ("Package.swift", "Package.resolved"):
-                self.assertIn(manifest, cache["with"]["key"])
-            if name in ("app", "archive"):
-                derived = next(s for s in job["steps"] if s.get("name") == "Cache DerivedData")
-                self.assertIn("project.yml", derived["with"]["key"])
-                self.assertIn("Package.swift", derived["with"]["key"])
-            else:
+            cache = next(s for s in job["steps"] if s.get("id") == "swiftpm")
+            self.assertEqual(cache["with"]["path"], "~/Library/Caches/org.swift.swiftpm")
+            self.assertIn("steps.xcode.outputs.toolchain", cache["with"]["restore-keys"])
+            if name == "tests":
                 self.assertTrue(any("packages.py " in s.get("run", "") for s in job["steps"]))
             if name != "archive":
                 artifact = next(s for s in job["steps"] if s.get("name", "").startswith("Upload "))

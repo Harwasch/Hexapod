@@ -2093,7 +2093,7 @@ Honestly, and not quietly left on the list:
 ### iPhone app — TestFlight (optional)
 
 `.github/workflows/ios.yml` is dispatch-only. Set `bundle_id` to the registered
-identifier. Both `testflight` and `full_ui_tests` default to false. New runs
+identifier. The `testflight`, `clean_build` and `full_ui_tests` switches default to false. New runs
 cancel superseded runs on the same ref.
 
 1. `globe` prepares web resources on Linux. Then `app` (30-minute limit) and two
@@ -2121,8 +2121,9 @@ are 300 seconds. Even on failure, it exports screenshot attachments with
 `xcresulttool export attachments` to `ios-ui-screenshots` and retains the
 result bundle, boot log and test log in `ios-ui-result`.
 
-The archive job restores SwiftPM and app DerivedData caches without saving
-release outputs. It transfers only the encrypted `Hex.xcarchive` tar file in
+Set `clean_build=true` to bypass SwiftPM and compiler cache restores. Successful
+unsigned builds save fresh entries. The archive job only reuses SwiftPM downloads
+and never caches release outputs. It transfers only the encrypted `Hex.xcarchive` tar file in
 `ios-archive` for one day. The archive can contain the bundled phone key.
 GnuPG uses a passphrase derived from the full `ASC_KEY_P8` and run ID.
 Rerun the archive if the artifact expires or the key changes between jobs.
