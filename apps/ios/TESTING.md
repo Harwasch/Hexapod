@@ -237,11 +237,38 @@ simulator boot and compilation. Both flows retain screenshots.
 For release validation, select **full_ui_tests** on the iOS workflow dispatch
 (default false) or run `FULL_UI_TESTS=true python3 apps/ios/ci_scripts/ui_tests.py`
 on macOS. This removes the test filters and includes both smoke flows, the globe,
-training, Ask, providers and sign-in. TestFlight waits for the selected UI suite
-as well as the package builds, app build and package tests.
+training, Ask, providers and sign-in.
 
-The workflow runs package `tests` and `ui-tests` in parallel after `app`, retaining the full
-result bundle and `ios-ui-screenshots`. Every UI step attaches a screenshot with
+### iOS workflow and package timing
+
+The dispatch builds the globe once on Linux. The unsigned `app` build and
+`ui-tests` start together with that bundle. After `app` passes, both `tests` shards
+start. Selecting **testflight** also starts `archive` alongside them. The
+`testflight` job exports and uploads the signed archive only after both shards,
+the selected UI suite and the archive succeed. See the
+[signing handover](../../docs/DEPLOYMENT.md#iphone-app--testflight-optional)
+for credentials and artifact lifetime.
+
+On a Mac with the globe built, run `python3 apps/ios/ci_scripts/packages.py test`
+for all packages. Append `--shard 1` or `--shard 2` to reproduce one runner.
+Each invocation dumps the manifest and runs `xcodebuild test` for its scheme.
+Packages without test targets get a generic iOS Simulator build. The package
+schemes each have their own DerivedData. The app build cannot supply their test
+bundles. A failure leaves the other packages and shard running. Download
+`ios-test-logs-1` and `ios-test-logs-2` for raw logs and `summary.md`.
+
+When adding a package, update `SHARDS` in `ci_scripts/packages.py`. The Linux
+tests and the runner check that each module and App appears exactly once.
+Run 49183101461 spent 67.734 seconds in test bodies across an 18-minute step.
+LiveSplat alone used 50.900 seconds, so its shard gets six builds (52.075 seconds
+of tests). The other gets seven including AppSupport (15.659 seconds of tests).
+For the next rebalance use the elapsed column, which includes manifest lookup,
+compilation, simulator overhead and execution.
+
+### UI results
+
+The workflow retains the full result bundle and `ios-ui-screenshots`.
+Every UI step attaches a screenshot with
 `lifetime = .keepAlways`. Screenshots are evidence produced by the simulator run;
 Linux does not produce substitutes for these attachments. The UI job has a 40-minute
 limit, boots the selected simulator and waits for `bootstatus -b` before Xcode runs,
@@ -374,7 +401,7 @@ those screens and identifiers land:
    for relaunch persistence use `launch("yard-small", resetCaptures: false)`.
 6. Run the relevant Linux seam tests and identifier audit, then run `FULL_UI_TESTS=true python3 apps/ios/ci_scripts/ui_tests.py` on
    macOS. Inspect `ios-ui-screenshots` and the xcresult even on failure. Keep the
-   300-second per-test limit and four-job TestFlight gate; do not add a bypass input.
+   300-second per-test limit and require both package shards and UI success before upload.
 
 For the bundled globe's browser acceptance on a separate port:
 
