@@ -76,7 +76,7 @@ class PackageRunnerTests(unittest.TestCase):
             schemes = [c[c.index('-scheme') + 1] for c in calls]
             self.assertEqual(schemes, ['Multi-Package', 'Single', 'AppSupport'])
 
-    def test_manifest_failure_does_not_stop_other_packages_and_tests_skip_empty_targets(self):
+    def test_manifest_failure_does_not_stop_other_packages_and_builds_packages_without_tests(self):
         with tempfile.TemporaryDirectory() as directory:
             ios = Path(directory)
             for name in ('Modules/Broken', 'Modules/Empty', 'App'):
@@ -97,10 +97,10 @@ class PackageRunnerTests(unittest.TestCase):
 
             with patch.object(packages.subprocess, 'run', side_effect=run), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(packages.run_packages('test', ios, 'platform=iOS Simulator,id=chosen'), 1)
-            self.assertEqual(len(commands), 1)
-            self.assertEqual(commands[0][1], 'test')
-            self.assertIn('platform=iOS Simulator,id=chosen', commands[0])
-            self.assertIn('No test targets', (ios / 'build/test-logs/summary.md').read_text())
+            self.assertEqual([c[1] for c in commands], ['build', 'test'])
+            self.assertIn('generic/platform=iOS Simulator', commands[0])
+            self.assertIn('platform=iOS Simulator,id=chosen', commands[1])
+            self.assertIn('| Modules/Empty | PASS | build |', (ios / 'build/test-logs/summary.md').read_text())
 
     def test_simulator_preference_fallback_and_unavailable_devices(self):
         def device(name, udid, available=True):

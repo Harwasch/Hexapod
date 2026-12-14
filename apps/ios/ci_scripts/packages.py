@@ -30,12 +30,13 @@ def simulator_destination(devices):
 def run_packages(mode, ios=IOS, destination=None):
     logs = ios / 'build' / ('package-logs' if mode == 'build' else 'test-logs')
     logs.mkdir(parents=True, exist_ok=True)
-    rows = ['| Package | Result |', '| --- | --- |']
+    rows = ['| Package | Result | Action |', '| --- | --- | --- |']
     failed = False
     packages = sorted((ios / 'Modules').glob('*/Package.swift')) + [ios / 'App/Package.swift']
     for manifest in packages:
         label = str(manifest.parent.relative_to(ios))
         log_path = logs / f'{manifest.parent.name}.log'
+        action = 'dump-package'
         with log_path.open('w') as log:
             try:
                 result = subprocess.run(
@@ -43,17 +44,17 @@ def run_packages(mode, ios=IOS, destination=None):
                     stdout=subprocess.PIPE, stderr=log, text=True, check=True,
                 )
                 package = json.loads(result.stdout)
-                if mode == 'test' and not any(t['type'] == 'test' for t in package['targets']):
-                    rows.append(f'| {label} | No test targets |')
-                    continue
+                # xcodebuild test builds the scheme. Keep standalone simulator
+                # builds for packages that have no test action.
+                action = 'test' if mode == 'test' and any(t['type'] == 'test' for t in package['targets']) else 'build'
                 # Xcode names a package's scheme after the package only when it has a
                 # single product; with several it is `<name>-Package`, and only that
                 # one carries the test action (PhoneTrain: PhoneTrainPrep + PhoneTrain).
                 multiple = len(package.get('products', [])) > 1
                 scheme = f"{package['name']}-Package" if multiple else package['name']
                 command = [
-                    'xcodebuild', mode, '-scheme', scheme,
-                    '-destination', destination or 'generic/platform=iOS Simulator',
+                    'xcodebuild', action, '-scheme', scheme,
+                    '-destination', destination if action == 'test' else 'generic/platform=iOS Simulator',
                     '-derivedDataPath', str(manifest.parent / '.build' / 'DerivedData'),
                     '-jobs', '4', '-skipMacroValidation', 'CODE_SIGNING_ALLOWED=NO',
                 ]
@@ -63,7 +64,7 @@ def run_packages(mode, ios=IOS, destination=None):
             except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
                 log.write(f'{error}\n')
                 status = 1
-        rows.append(f'| {label} | {"PASS" if status == 0 else "FAIL"} |')
+        rows.append(f'| {label} | {"PASS" if status == 0 else "FAIL"} | {action} |')
         failed = failed or status != 0
     summary = '\n'.join(rows) + '\n'
     print(summary, flush=True)

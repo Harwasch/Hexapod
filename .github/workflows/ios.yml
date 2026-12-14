@@ -28,45 +28,6 @@ env:
   HEX_WEB_BASE_URL: https://twin-web-f57.pages.dev
 
 jobs:
-  packages:
-    runs-on: macos-26
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - name: Select Xcode 26 explicitly
-        run: |
-          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
-          sudo xcode-select --switch "$xcode/Contents/Developer"
-          xcodebuild -version
-      - name: Cache SwiftPM
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/Library/Caches/org.swift.swiftpm
-            apps/ios/Modules/*/.build
-            apps/ios/App/.build
-          key: ${{ runner.os }}-xcode26-spm-${{ hashFiles('apps/ios/**/Package.swift', 'apps/ios/**/Package.resolved') }}
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: pnpm
-      - name: Bundle local globe
-        env:
-          VITE_CESIUM_ION_ACCESS_TOKEN: ${{ secrets.VITE_CESIUM_ION_ACCESS_TOKEN }}
-        run: |
-          pnpm install --frozen-lockfile
-          bash apps/ios/ci_scripts/build_globe.sh
-      - name: Build every package for iOS Simulator
-        run: python3 apps/ios/ci_scripts/packages.py build
-      - name: Upload ios-package-logs
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: ios-package-logs
-          path: apps/ios/build/package-logs
-          if-no-files-found: warn
-
   app:
     runs-on: macos-26
     timeout-minutes: 30
@@ -238,7 +199,7 @@ jobs:
 
   testflight:
     if: ${{ inputs.testflight }}
-    needs: [packages, app, tests, ui-tests]
+    needs: [app, tests, ui-tests]
     runs-on: macos-26
     timeout-minutes: 45
     steps:
