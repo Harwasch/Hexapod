@@ -31,7 +31,7 @@ class IOSWorkflowTests(unittest.TestCase):
         restore = next(s for s in steps if s.get("name") == "Restore UI test products")
         wait = next(s for s in steps if s.get("name") == "Wait for simulator")
         run = next(s for s in steps if "--products" in s.get("run", ""))
-        self.assertTrue(boot["run"].strip().endswith("&"))
+        self.assertIn(" &\n", boot["run"])
         self.assertIn("--booted", run["run"])
         sequence = [boot, fetch, restore, wait, run]
         self.assertEqual(sequence, [s for s in steps if s in sequence])

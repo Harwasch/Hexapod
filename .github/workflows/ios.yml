@@ -198,6 +198,7 @@ jobs:
             python3 ci_scripts/ui_tests.py --boot-only build/ui-destination || status=$?
             echo "$status" > build/ui-boot.status
           ) </dev/null >build/ui-boot.log 2>&1 &
+          echo "$!" > build/ui-boot.pid
       - uses: actions/download-artifact@v4
         with:
           name: ios-ui-products
@@ -208,8 +209,13 @@ jobs:
       - name: Wait for simulator
         working-directory: apps/ios
         run: |
-          while [[ ! -s build/ui-boot.status ]]; do sleep 1; done
+          pid=$(cat build/ui-boot.pid)
+          while [[ ! -s build/ui-boot.status ]] && kill -0 "$pid" 2>/dev/null; do sleep 1; done
           cat build/ui-boot.log
+          if [[ ! -s build/ui-boot.status ]]; then
+            echo "::error::Simulator boot process exited without reporting a result"
+            exit 1
+          fi
           exit "$(cat build/ui-boot.status)"
       - name: Run prebuilt UI tests with screenshots
         working-directory: apps/ios

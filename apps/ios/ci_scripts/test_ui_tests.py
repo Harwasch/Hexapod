@@ -273,6 +273,21 @@ esac
                     self.assertIn('-destination platform=iOS Simulator,id=fixture', calls[-1])
                     self.assertEqual(calls[-1].count('-only-testing:'), 2)
 
+    def test_wait_fails_if_the_background_process_dies_without_reporting(self):
+        steps = self.workflow['jobs']['ui-tests']['steps']
+        wait = next(s for s in steps if s.get('name') == 'Wait for simulator')
+        with tempfile.TemporaryDirectory() as directory:
+            build = Path(directory) / 'build'
+            build.mkdir()
+            (build / 'ui-boot.log').write_text('boot interrupted')
+            stopped = subprocess.Popen(['true'])
+            stopped.wait()
+            (build / 'ui-boot.pid').write_text(str(stopped.pid))
+            result = subprocess.run(['bash', '-e', '-c', wait['run']], cwd=directory,
+                                    capture_output=True, text=True, timeout=3)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('boot interrupted', result.stdout)
+
     def test_real_public_service_defaults_and_token_propagation(self):
         settings = self.project['settings']['base']
         properties = self.project['targets']['Hex']['info']['properties']
@@ -294,6 +309,10 @@ esac
         self.assertIn('--path apps/ios/build/HexUITests.xcresult', export['run'])
         artifact = next(s for s in steps if s.get('with', {}).get('name') == 'ios-ui-screenshots')
         self.assertEqual(artifact['if'], '${{ always() }}')
+        result = next(s for s in steps if s.get('with', {}).get('name') == 'ios-ui-result')
+        self.assertEqual(result['if'], '${{ always() }}')
+        for filename in ('HexUITests.xcresult', 'ui-tests.log', 'ui-boot.log'):
+            self.assertIn('apps/ios/build/' + filename, result['with']['path'].splitlines())
         self.assertEqual(self.workflow['jobs']['ui-tests']['needs'], 'app')
         self.assertEqual(self.workflow['jobs']['testflight']['needs'], ['archive', 'tests', 'ui-tests'])
         self.assertFalse(any('ui_tests.py' in s.get('run', '') for s in self.workflow['jobs']['tests']['steps']))
