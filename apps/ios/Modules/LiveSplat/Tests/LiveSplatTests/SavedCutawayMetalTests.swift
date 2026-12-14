@@ -7,7 +7,7 @@
 
   /// Read back a real fragment before and after clipping, reusing the same
   /// order buffer. The Gaussian and classified wall both lie at z = -1.
-  @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"), arguments: [false, true])
+  @Test(.tags(.appleOnly), .enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"), arguments: [false, true])
   func savedGaussianIsRemovedByTheActiveWallOnly(merged: Bool) async throws {
     let device = try #require(MTLCreateSystemDefaultDevice())
     let queue = try #require(device.makeCommandQueue())

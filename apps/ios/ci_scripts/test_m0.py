@@ -77,7 +77,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIs(self.workflow["concurrency"]["cancel-in-progress"], True)
         self.assertIn("github.ref", self.workflow["concurrency"]["group"])
         self.assertEqual(triggers["workflow_dispatch"]["inputs"]["testflight"]["type"], "boolean")
-        self.assertEqual(set(triggers["workflow_dispatch"]["inputs"]), {"testflight", "full_ui_tests", "clean_build", "bundle_id"})
+        self.assertEqual(set(triggers["workflow_dispatch"]["inputs"]), {"testflight", "full_ui_tests", "clean_build", "full_package_tests", "bundle_id"})
         for name, job in jobs.items():
             if name == "globe":
                 self.assertEqual(job["runs-on"], "ubuntu-24.04")

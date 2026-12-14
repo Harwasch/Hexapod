@@ -5,7 +5,7 @@
 
   @testable import LiveSplat
 
-  @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires a Metal device"))
+  @Test(.tags(.appleOnly), .enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires a Metal device"))
   func packageContainsAllLiveSplatComputeFunctions() async throws {
     let device = try #require(MTLCreateSystemDefaultDevice())
     let library = try await device.makeDefaultLibrary(bundle: .module)

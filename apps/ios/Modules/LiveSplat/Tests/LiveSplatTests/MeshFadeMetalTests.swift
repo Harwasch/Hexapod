@@ -6,7 +6,7 @@
   @testable import LiveSplat
 
   /// Magnify one voxel over the target. Keep the original geometry through all four bins.
-  @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
+  @Test(.tags(.appleOnly), .enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
   func coverageReachesStripePixels() async throws {
     let device = try #require(MTLCreateSystemDefaultDevice())
     let queue = try #require(device.makeCommandQueue())
@@ -104,7 +104,7 @@
     }
   }
 
-  @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
+  @Test(.tags(.appleOnly), .enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
   func cameraSurvivesCoveredFacesAndStripeGaps() async throws {
     let device = try #require(MTLCreateSystemDefaultDevice())
     let queue = try #require(device.makeCommandQueue())
@@ -157,7 +157,7 @@
     }
   }
 
-  @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
+  @Test(.tags(.appleOnly), .enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
   func scaledCameraUsesTheSameTexelsInsideAndOutsideMesh() async throws {
     let device = try #require(MTLCreateSystemDefaultDevice())
     let renderer = try ScanMeshRenderer(device: device)
@@ -184,7 +184,7 @@
     }
   }
 
-  @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
+  @Test(.tags(.appleOnly), .enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
   func unsupportedAttachmentCopiesCameraWithoutDrawing() async throws {
     let device = try #require(MTLCreateSystemDefaultDevice())
     let renderer = try ScanMeshRenderer(device: device)

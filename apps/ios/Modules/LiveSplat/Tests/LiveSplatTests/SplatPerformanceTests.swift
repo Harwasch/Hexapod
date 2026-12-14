@@ -6,7 +6,7 @@
 
   /// Hardware acceptance, opt in on a release build. Measure GPU timestamps
   /// separately so a fast CPU submission cannot hide a slow GPU.
-  @Test(.enabled(if: ProcessInfo.processInfo.environment["SPLAT_METAL_PERF"] == "1"
+  @Test(.tags(.appleOnly), .enabled(if: ProcessInfo.processInfo.environment["SPLAT_METAL_PERF"] == "1"
     && MTLCreateSystemDefaultDevice() != nil))
   func millionPointSortFitsSixRefreshIntervals() throws {
     let n = 1_000_000
@@ -35,7 +35,7 @@
   #if os(iOS)
     import simd
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["SPLAT_METAL_PERF"] == "1"
+    @Test(.tags(.appleOnly), .enabled(if: ProcessInfo.processInfo.environment["SPLAT_METAL_PERF"] == "1"
       && MTLCreateSystemDefaultDevice() != nil))
     func millionPointDrawFitsOneRefreshInterval() async throws {
       let device = try #require(MTLCreateSystemDefaultDevice())

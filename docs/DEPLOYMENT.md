@@ -2093,13 +2093,15 @@ Honestly, and not quietly left on the list:
 ### iPhone app — TestFlight (optional)
 
 `.github/workflows/ios.yml` is dispatch-only. Set `bundle_id` to the registered
-identifier. The `testflight`, `clean_build` and `full_ui_tests` switches default to false. New runs
-cancel superseded runs on the same ref.
+identifier. All four switches default to false. New runs cancel superseded runs
+on the same ref. [All Linux package tests on HWGeekom](../apps/ios/TESTING.md)
+must pass before any push.
 
 1. `globe` prepares web resources on Linux. Then `app` (30-minute limit) and two
-   `tests` shards (45 minutes each) start together on macOS. The shards run all
-   modules and AppSupport, building packages without tests for the simulator.
-   Both report all failures and keep `ios-test-logs-1` and `ios-test-logs-2`.
+   `tests` shards (45 minutes each) start together on macOS. The shards default to
+   Apple-only simulator tests. Set `full_package_tests=true` to run
+   every module and AppSupport. Both modes report all failures and keep
+   `ios-test-logs-1` and `ios-test-logs-2`.
 2. `app` builds the unsigned Debug app and UI runner together with
    `build-for-testing` on the `HexUITests` scheme. It skips macro validation,
    keeps the raw log alongside formatted output and lists every `error:` line

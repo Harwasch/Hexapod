@@ -6,7 +6,7 @@
   import Testing
   @testable import AppSupport
 
-  @Test func recordedHEVCFramesMatchJSONLAndDepthPackets() async throws {
+  @Test(.tags(.appleOnly)) func recordedHEVCFramesMatchJSONLAndDepthPackets() async throws {
     func buffer(_ format: OSType) throws -> CVPixelBuffer {
       var value: CVPixelBuffer?
       let status = CVPixelBufferCreate(nil, 32, 32, format, nil, &value)

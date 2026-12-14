@@ -38,6 +38,22 @@ class IOSWorkflowTests(unittest.TestCase):
         for step in sequence:
             self.assertNotIn("if", step)
 
+    def test_package_coverage_defaults_to_checked_apple_tags(self):
+        triggers = self.workflow.get("on", self.workflow.get(True))
+        option = triggers["workflow_dispatch"]["inputs"]["full_package_tests"]
+        self.assertEqual(option["type"], "boolean")
+        self.assertIs(option["default"], False)
+        jobs = self.workflow["jobs"]
+        check = next(s for s in jobs["globe"]["steps"] if "packages.py check" in s.get("run", ""))
+        self.assertNotIn("if", check)
+        tests = jobs["tests"]
+        self.assertEqual(tests["needs"], "globe")
+        self.assertNotIn("if", tests)
+        self.assertIn("inputs.full_package_tests", tests["env"]["CACHE_SCOPE"])
+        run = next(s for s in tests["steps"] if "packages.py test" in s.get("run", ""))
+        self.assertIn("${{ inputs.full_package_tests && '--full' || '' }}", run["run"])
+        self.assertNotIn("if", run)
+
     def test_both_suites_gate_testflight(self):
         jobs = self.workflow["jobs"]
         self.assertNotIn("if", jobs["ui-tests"])

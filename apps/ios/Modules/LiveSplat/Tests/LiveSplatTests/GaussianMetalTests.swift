@@ -6,7 +6,7 @@
 
   /// Apple-only execution test. Linux verifies the same network in GaussianTests;
   /// it cannot establish Metal compilation, cross-dispatch barriers or draw ordering.
-  @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
+  @Test(.tags(.appleOnly), .enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
   func gpuGaussianSortMatchesPortableOrder() async throws {
     struct Entry {
       var depth: Float

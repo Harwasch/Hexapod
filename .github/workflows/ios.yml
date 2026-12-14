@@ -11,6 +11,10 @@ on:
         description: Skip Xcode and SwiftPM cache restores and save fresh caches
         type: boolean
         default: false
+      full_package_tests:
+        description: Run all package tests on Mac (default runs Apple-only tests)
+        type: boolean
+        default: false
       full_ui_tests:
         description: Run all UI tests for release validation (default runs smoke tests)
         type: boolean
@@ -37,6 +41,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Check Apple-only test markers before starting Macs
+        run: python3 apps/ios/ci_scripts/packages.py check
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -199,7 +205,7 @@ jobs:
       matrix:
         shard: [1, 2]
     env:
-      CACHE_SCOPE: tests-${{ matrix.shard }}
+      CACHE_SCOPE: tests-${{ matrix.shard }}-${{ inputs.full_package_tests }}
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode 26 explicitly
@@ -220,7 +226,7 @@ jobs:
       - *restore
       - *timestamps
       - name: Test packages on an available iPhone simulator
-        run: python3 apps/ios/ci_scripts/packages.py test --shard ${{ matrix.shard }}
+        run: python3 apps/ios/ci_scripts/packages.py test --shard ${{ matrix.shard }} ${{ inputs.full_package_tests && '--full' || '' }}
       - name: Upload ios-test-logs
         if: ${{ always() }}
         uses: actions/upload-artifact@v4

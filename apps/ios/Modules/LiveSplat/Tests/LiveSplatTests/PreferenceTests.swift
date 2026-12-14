@@ -6,7 +6,7 @@ import Testing
 #if canImport(Combine)
   import Combine
 
-  @Test @MainActor func preferencePublishesThroughObservableObjectBeforeChanging() {
+  @Test(.tags(.appleOnly)) @MainActor func preferencePublishesThroughObservableObjectBeforeChanging() {
     func publisher<Object: ObservableObject>(_ object: Object) -> Object.ObjectWillChangePublisher {
       object.objectWillChange
     }

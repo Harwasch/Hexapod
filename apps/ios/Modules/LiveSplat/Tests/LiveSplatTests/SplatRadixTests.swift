@@ -4,7 +4,7 @@
   import Testing
   @testable import LiveSplat
 
-  @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
+  @Test(.tags(.appleOnly), .enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
   func metalDepthIsStableForTiesAcrossGroupsAndPrefixTiles() throws {
     let n = 256 * 257 + 7
     let device = try #require(MTLCreateSystemDefaultDevice())

@@ -15,8 +15,23 @@ mkdir -p "$TMPDIR" .swift-scratch
 export HEAVY_CPUS=4
 ```
 
-Run one command for the piece you are changing. Each command limits build jobs to
-two; run them sequentially. `--disable-sandbox` accommodates the restricted Linux
+**Before any push, every Linux package suite must pass on HWGeekom.**
+Run the following loop from the repository root, including AppSupport and
+the packages with no Apple-only tests. The Mac dispatch assumes this gate
+has passed.
+
+```bash
+set -e
+for package in apps/ios/Modules/* apps/ios/App; do
+  [ -f "$package/Package.swift" ] || continue
+  heavy swift test --package-path "$package" --jobs 2 --disable-sandbox --no-parallel \
+    --scratch-path "$PWD/.swift-scratch/$(basename "$package")"
+done
+python3 -m unittest discover -s apps/ios/ci_scripts
+```
+
+For focused development, run one command for the piece you are changing.
+Each command limits build jobs to two. Run them sequentially. `--disable-sandbox` accommodates the restricted Linux
 runner. Scratch output stays in this worktree.
 
 | Piece        | One command                                                                                                                            | What it exercises                                                                       |
@@ -276,21 +291,52 @@ smoke flow opens the map. Both builds still check the real resources in the app.
 Missing or multiple run files fail the command. If the artifact expired, rerun
 the app job or use the local build command above.
 
-On a Mac with the globe built, run `python3 apps/ios/ci_scripts/packages.py test`
-for all packages. Append `--shard 1` or `--shard 2` to reproduce one runner.
-Each invocation dumps the manifest and runs `xcodebuild test` for its scheme.
-Packages without test targets get a generic iOS Simulator build. The package
-schemes each have their own DerivedData. The app build cannot supply their test
-bundles. A failure leaves the other packages and shard running. Download
-`ios-test-logs-1` and `ios-test-logs-2` for raw logs and `summary.md`.
+On macOS the default is **Apple-only package tests**. Run
+`python3 apps/ios/ci_scripts/packages.py test` after building the globe.
+Use `--shard 1` or `--shard 2` for one runner. The runner skips unselected
+manifests before invoking SwiftPM. Selected schemes can still build those
+libraries as dependencies. For example, AppSupport needs PhoneTrain.
 
-When adding a package, update `SHARDS` in `ci_scripts/packages.py`. The Linux
-tests and the runner check that each module and App appears exactly once.
-Run 49183101461 spent 67.734 seconds in test bodies across an 18-minute step.
-LiveSplat alone used 50.900 seconds, so its shard gets six builds (52.075 seconds
-of tests). The other gets seven including AppSupport (15.659 seconds of tests).
-For the next rebalance use the elapsed column, which includes manifest lookup,
-compilation, simulator overhead and execution.
+| Shard | Package    | Simulator tests | Coverage                                                       |
+| ----- | ---------- | --------------- | -------------------------------------------------------------- |
+| 1     | ARAnswer   | 3               | RealityKit highlight lifecycle and Metal library               |
+| 1     | LiveSplat  | 12              | Metal shaders, fusion, sorting, mesh, cutaway, RGB and Combine |
+| 1     | Perception | 2               | Camera buffer ownership and Vision input validation            |
+| 2     | AppSupport | 1               | Recorded HEVC, timestamps and depth packets                    |
+| 2     | Capture    | 1               | AVFoundation compression settings                              |
+| 2     | Networking | 1               | Darwin connectivity waiting                                    |
+
+Counts are test functions. Two parameterized functions each cover two cases.
+Metal availability checks still apply. Two additional LiveSplat performance
+tests require hardware and explicit opt-in. Globe's single WebKit test is
+disabled without an app host. Cloud, EntitySchema, Globe, PhoneTrain, Router,
+Upload and Voice have no runnable Apple-only simulator tests.
+
+For all 13 package schemes, select `full_package_tests=true` (default false)
+or append `--full` locally. This removes the tag and XCTest filters, including
+for AppSupport, and builds any testless packages for a generic simulator.
+The setting is independent of `full_ui_tests`. A failure leaves the other
+packages and shard running. Download `ios-test-logs-1` and `ios-test-logs-2`
+for raw logs and `summary.md` with elapsed time per package.
+
+When adding an Apple-only test, copy `AppleOnly.swift` into its test target
+if needed. Keep `@Test(.tags(.appleOnly))` on one line inside the platform
+guard. Put additional traits after the tag. Split guarded assertions out
+of otherwise portable tests. Run `python3 apps/ios/ci_scripts/packages.py check`.
+The Linux globe job runs this check too. It flags unmarked Apple imports and
+guarded tests, treating unknown imports as Apple-only until reviewed.
+Update the counts in `test_packages.py` and assign every new package to
+`SHARDS` once. The runner uses Xcode's
+[`-only-testing-tags` filter](https://developer.apple.com/documentation/xcode-release-notes/xcode-16_3-release-notes)
+and checks the Swift Testing log count to catch a filter matching nothing.
+
+In [run 49183101461](https://github.com/Harwasch/Hexapod/actions/runs/49183101461),
+test bodies took 67.734 seconds of about 18 minutes, including 50.900 seconds
+for LiveSplat. From destination selection through successive Xcode completion
+timestamps, the six selected schemes accounted for roughly 283 and 265 seconds
+on the new shards. The full split is about 548 and 543 seconds. These are
+estimates from serial, unfiltered builds. Use the new elapsed column to
+rebalance after measuring simulator startup, cache transfers and compilation.
 
 ### UI results
 

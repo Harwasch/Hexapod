@@ -10,9 +10,12 @@ your registered identifier. The shell opens an AR camera with icon-only record
 and hold-to-talk controls. Both controls call no-op integration hooks in M0.
 Older devices and devices without LiDAR have disabled controls.
 
+Run [all Linux package suites on HWGeekom](TESTING.md) before any push.
 Dispatch the **iOS** workflow manually for simulator validation. After Linux
 bundles the globe, two package test shards start alongside the unsigned app
-build. The shards retain per-package logs and summaries. The app job builds
+build. By default they run tests that require Apple frameworks or iOS. Set `full_package_tests=true`
+for all package suites or `clean_build=true` to bypass cache restores.
+The shards retain per-package logs and summaries. The app job builds
 the UI runner with the app, retains its raw log and reports every `error:` line.
 The UI job runs those products on a simulator.
 See [testing](TESTING.md#ios-workflow-and-package-timing) for the smoke and
@@ -29,17 +32,6 @@ bundle identifier and signing access in the Apple account first. Xcode uses
 automatic provisioning and signing. No private key is committed or uploaded as an
 artifact. Xcode Cloud runs `ci_scripts/ci_post_clone.sh` after checkout; configure
 its workflow to use this script directory.
-
-Linux validation (Swift 6.2, up to four build jobs):
-
-```bash
-. ~/hw-tools/swift/env.sh
-export TMPDIR="$HOME/.cache/hex-ios-m0"
-mkdir -p "$TMPDIR"
-for module in EntitySchema LiveSplat Voice Router Perception ARAnswer; do
-  swift test --package-path "apps/ios/Modules/$module" --jobs 4
-done
-```
 
 With PyYAML, jsonschema, GnuPG, shasum and tar installed, run
 `python3 -m unittest discover -s apps/ios/ci_scripts -v`. These tests validate the
