@@ -92,9 +92,11 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p build
-          xcodebuild build -project Hex.xcodeproj -scheme Hex -configuration Debug \
+          # Never pick up an old test run from the DerivedData cache.
+          rm -f build/DerivedData/Build/Products/*.xctestrun
+          xcodebuild build-for-testing -project Hex.xcodeproj -scheme HexUITests -configuration Debug \
             -destination 'generic/platform=iOS Simulator' -jobs 4 -skipMacroValidation \
-            -derivedDataPath build/DerivedData \
+            -derivedDataPath build/DerivedData -showBuildTimingSummary \
             HEX_BUNDLE_ID="$HEX_BUNDLE_ID" HEX_API_BASE_URL="$HEX_API_BASE_URL" \
             HEX_WEB_BASE_URL="$HEX_WEB_BASE_URL" CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/app.log | xcbeautify
       - name: Show every build error
@@ -116,6 +118,20 @@ jobs:
           name: ios-app-log
           path: apps/ios/build/app.log
           if-no-files-found: warn
+      - name: Pack UI test products
+        working-directory: apps/ios
+        run: |
+          # Keep the .xctestrun next to its __TESTROOT__ products, including modes and symlinks.
+          tar -cf "$RUNNER_TEMP/HexUITests.tar" build/DerivedData/Build/Products
+      - name: Share UI test products
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-ui-products
+          path: ${{ runner.temp }}/HexUITests.tar
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+          if-no-files-found: error
 
   tests:
     needs: globe
@@ -155,7 +171,7 @@ jobs:
           if-no-files-found: warn
 
   ui-tests:
-    needs: globe
+    needs: app
     runs-on: macos-26
     timeout-minutes: 40
     steps:
@@ -165,29 +181,18 @@ jobs:
           xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
           sudo xcode-select --switch "$xcode/Contents/Developer"
           xcodebuild -version
-      - name: Cache SwiftPM
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/Library/Caches/org.swift.swiftpm
-            apps/ios/Modules/*/.build
-            apps/ios/App/.build
-          key: ${{ runner.os }}-xcode26-spm-${{ hashFiles('apps/ios/**/Package.swift', 'apps/ios/**/Package.resolved') }}
       - uses: actions/download-artifact@v4
         with:
-          name: ios-globe-resources
-          path: apps/ios/Modules/Globe/Sources/Globe/Resources/GlobeWeb
-      - name: Generate UI test project
-        if: ${{ !cancelled() }}
-        run: |
-          brew install xcodegen
-          cd apps/ios
-          xcodegen generate
-      - name: Boot simulator and run UI tests with screenshots
-        if: ${{ !cancelled() }}
+          name: ios-ui-products
+          path: ${{ runner.temp }}
+      - name: Restore UI test products
+        working-directory: apps/ios
+        run: tar -xf "$RUNNER_TEMP/HexUITests.tar"
+      - name: Run prebuilt UI tests with screenshots
+        working-directory: apps/ios
         env:
           FULL_UI_TESTS: ${{ inputs.full_ui_tests }}
-        run: python3 apps/ios/ci_scripts/ui_tests.py
+        run: python3 ci_scripts/ui_tests.py --products build/DerivedData/Build/Products
       - name: Export UI screenshots
         if: ${{ always() }}
         run: |

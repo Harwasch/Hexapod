@@ -97,7 +97,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("grep 'error:'", errors["run"])
         self.assertNotIn("head", errors["run"])
         for name, job in jobs.items():
-            if name in ("testflight", "globe"):
+            if name in ("testflight", "globe", "ui-tests"):
                 self.assertFalse(any("cache" in s.get("uses", "") for s in job["steps"]))
                 continue
             cache = next(s for s in job["steps"] if s.get("name") == "Cache SwiftPM")
@@ -109,8 +109,6 @@ class WorkflowTests(unittest.TestCase):
                 derived = next(s for s in job["steps"] if s.get("name") == "Cache DerivedData")
                 self.assertIn("project.yml", derived["with"]["key"])
                 self.assertIn("Package.swift", derived["with"]["key"])
-            elif name == "ui-tests":
-                self.assertTrue(any("ui_tests.py" in s.get("run", "") for s in job["steps"]))
             else:
                 self.assertTrue(any("packages.py " in s.get("run", "") for s in job["steps"]))
             if name != "archive":

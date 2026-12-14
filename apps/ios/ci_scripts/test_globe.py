@@ -33,7 +33,9 @@ class GlobeTests(unittest.TestCase):
         copy = (ROOT / "apps/web/scripts/copy-globe-embed.mjs").read_text()
         target = "apps/ios/Modules/Globe/Sources/Globe/Resources/GlobeWeb"
         self.assertIn(target + "/", copy)
-        for name in ("globe", "app", "tests", "ui-tests", "archive"):
+        self.assertFalse(any(s.get("with", {}).get("name") == "ios-globe-resources"
+                             for s in jobs["ui-tests"]["steps"]))
+        for name in ("globe", "app", "tests", "archive"):
             steps = jobs[name]["steps"]
             artifact = next(s for s in steps if s.get("with", {}).get("name") == "ios-globe-resources")
             action = "upload" if name == "globe" else "download"

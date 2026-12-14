@@ -1,6 +1,8 @@
 """Run app UI tests on the same available simulator policy as the package gate."""
+import argparse
 import json
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -11,21 +13,29 @@ from packages import IOS, simulator_destination
 SMOKE_TESTS = ('testRecordUploadAndOpenCapture', 'testSettingsLiveSplatToggle')
 
 
-def ui_command(destination, ios=IOS):
+def ui_command(destination, ios=IOS, products=None):
     full = os.environ.get('FULL_UI_TESTS', 'false').lower() == 'true'
     filters = [] if full else [f'-only-testing:HexUITests/HexUITests/{test}' for test in SMOKE_TESTS]
+    if products is not None:
+        runs = list(products.resolve().glob('*.xctestrun'))
+        if len(runs) != 1 or not runs[0].is_file():
+            raise ValueError(f'Expected one .xctestrun in {products}, found {runs}')
+        action = ['test-without-building', '-xctestrun', str(runs[0])]
+    else:
+        # Local runs still build from the generated project.
+        action = [
+            'test', '-project', 'Hex.xcodeproj', '-scheme', 'HexUITests',
+            '-configuration', 'Debug', '-derivedDataPath', str(ios / 'build/UI-DerivedData'),
+            '-jobs', '4', '-skipMacroValidation', 'CODE_SIGNING_ALLOWED=NO',
+            'HEX_API_BASE_URL=' + os.environ.get('HEX_API_BASE_URL', 'https://twin-api.fly.dev'),
+            'HEX_WEB_BASE_URL=' + os.environ.get('HEX_WEB_BASE_URL', 'https://twin-web-f57.pages.dev'),
+        ]
     return [
-        'xcodebuild', 'test', '-project', 'Hex.xcodeproj', '-scheme', 'HexUITests',
-        '-configuration', 'Debug', '-destination', destination,
-        '-derivedDataPath', str(ios / 'build/UI-DerivedData'),
+        'xcodebuild', *action, '-destination', destination,
         '-resultBundlePath', str(ios / 'build/HexUITests.xcresult'),
         '-test-timeouts-enabled', 'YES', '-default-test-execution-time-allowance', '300',
         '-maximum-test-execution-time-allowance', '300',
-        '-jobs', '4', '-parallel-testing-enabled', 'NO', '-skipMacroValidation',
-        *filters,
-        'CODE_SIGNING_ALLOWED=NO',
-        'HEX_API_BASE_URL=' + os.environ.get('HEX_API_BASE_URL', 'https://twin-api.fly.dev'),
-        'HEX_WEB_BASE_URL=' + os.environ.get('HEX_WEB_BASE_URL', 'https://twin-web-f57.pages.dev'),
+        '-parallel-testing-enabled', 'NO', *filters,
     ]
 
 
@@ -44,17 +54,20 @@ def boot_simulator(destination):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--products', type=Path, help='Run the .xctestrun in a restored Build/Products directory')
+    args = parser.parse_args()
     devices = subprocess.run(
         ['xcrun', 'simctl', 'list', 'devices', 'available', '--json'],
         capture_output=True, text=True, check=True,
     )
     destination = simulator_destination(json.loads(devices.stdout)['devices'])
+    command = ui_command(destination, products=args.products)
     boot_simulator(destination)
     result = IOS / 'build/HexUITests.xcresult'
     if result.exists():
         shutil.rmtree(result)
     result.parent.mkdir(parents=True, exist_ok=True)
-    command = ui_command(destination)
     print(f'UI test destination: {destination}', flush=True)
     print('Selected UI tests:', [arg for arg in command if arg.startswith('-only-testing:')] or 'all',
           flush=True)

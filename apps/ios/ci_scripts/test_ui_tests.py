@@ -1,8 +1,10 @@
 """Dispatch workflow and UI target contracts, without Apple tools."""
 import json
 import os
+import plistlib
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -90,16 +92,87 @@ class UITestWorkflowTests(unittest.TestCase):
         for method in methods:
             self.assertIn(f'func {method}()', source)
         expected = [f'-only-testing:HexUITests/HexUITests/{name}' for name in methods]
-        with patch.dict(os.environ):
-            os.environ.pop('FULL_UI_TESTS', None)
-            smoke = ui_command(destination)
-            self.assertEqual([arg for arg in smoke if arg.startswith('-only-testing')], expected)
-            os.environ['FULL_UI_TESTS'] = 'false'
-            self.assertEqual(ui_command(destination), smoke)
-            os.environ['FULL_UI_TESTS'] = 'true'
-            full = ui_command(destination)
-            self.assertEqual(full, [arg for arg in smoke if arg not in expected])
-            self.assertFalse(any(arg.startswith('-skip-testing') for arg in full))
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ):
+            products = Path(directory)
+            run = products / 'HexUITests_iphonesimulator26.6-arm64.xctestrun'
+            run.touch()
+            for source_dir in (None, products):
+                os.environ.pop('FULL_UI_TESTS', None)
+                smoke = ui_command(destination, products=source_dir)
+                self.assertEqual([arg for arg in smoke if arg.startswith('-only-testing')], expected)
+                os.environ['FULL_UI_TESTS'] = 'false'
+                self.assertEqual(ui_command(destination, products=source_dir), smoke)
+                os.environ['FULL_UI_TESTS'] = 'true'
+                full = ui_command(destination, products=source_dir)
+                self.assertEqual(full, [arg for arg in smoke if arg not in expected])
+                self.assertFalse(any(arg.startswith('-skip-testing') for arg in full))
+                if source_dir:
+                    self.assertEqual(full[:4], ['xcodebuild', 'test-without-building', '-xctestrun', str(run)])
+                    self.assertNotIn('-scheme', full)
+                    self.assertNotIn('-project', full)
+                    self.assertNotIn('-derivedDataPath', full)
+                    self.assertIn(destination, full)
+                    self.assertEqual(full.count('300'), 2)
+
+    def test_missing_or_ambiguous_products_do_not_fall_back_to_a_build(self):
+        with tempfile.TemporaryDirectory() as directory:
+            products = Path(directory)
+            with self.assertRaisesRegex(ValueError, 'one .xctestrun'):
+                ui_command('fixture', products=products)
+            for name in ('cached', 'current'):
+                (products / f'{name}.xctestrun').touch()
+            with self.assertRaisesRegex(ValueError, 'one .xctestrun'):
+                ui_command('fixture', products=products)
+
+    def test_ui_products_relocate_with_the_runner_and_executable_modes(self):
+        jobs = self.workflow['jobs']
+        app = jobs['app']['steps']
+        ui = jobs['ui-tests']['steps']
+        build = next(s for s in app if s.get('name') == 'Build without signing')
+        self.assertIn('xcodebuild build-for-testing -project Hex.xcodeproj -scheme HexUITests', build['run'])
+        self.assertIn('-derivedDataPath build/DerivedData', build['run'])
+        self.assertEqual(self.project['schemes']['HexUITests']['build']['targets']['Hex'], 'all')
+        pack = next(s for s in app if s.get('name') == 'Pack UI test products')
+        share = next(s for s in app if s.get('name') == 'Share UI test products')['with']
+        fetch = next(s for s in ui if s.get('uses') == 'actions/download-artifact@v4')['with']
+        self.assertEqual(share['name'], fetch['name'])
+        self.assertEqual(share['path'], fetch['path'] + '/HexUITests.tar')
+        self.assertEqual(share['retention-days'], 1)
+        self.assertEqual(share['if-no-files-found'], 'error')
+        restore = next(s for s in ui if s.get('name') == 'Restore UI test products')
+        runner = next(s for s in ui if '--products' in s.get('run', ''))
+        self.assertNotIn('xcodegen', str(ui))
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ, RUNNER_TEMP=directory)
+            source = Path(directory) / 'build machine'
+            target = Path(directory) / 'test machine'
+            target.mkdir()
+            relative = Path('build/DerivedData/Build/Products')
+            products = source / relative
+            debug = products / 'Debug-iphonesimulator'
+            host = debug / 'HexUITests-Runner.app'
+            bundle = host / 'PlugIns/HexUITests.xctest'
+            bundle.mkdir(parents=True)
+            app_dir = debug / 'Hex.app'
+            app_dir.mkdir()
+            (app_dir / 'Hex').touch(mode=0o755)
+            (app_dir / 'link').symlink_to('Hex')
+            paths = dict(TestHostPath='__TESTROOT__/Debug-iphonesimulator/HexUITests-Runner.app',
+                         TestBundlePath='__TESTHOST__/PlugIns/HexUITests.xctest',
+                         UITargetAppPath='__TESTROOT__/Debug-iphonesimulator/Hex.app')
+            (products / 'HexUITests.xctestrun').write_bytes(plistlib.dumps(paths))
+            for step, cwd in ((pack, source), (restore, target)):
+                subprocess.run(['bash', '-eo', 'pipefail', '-c', step['run']], cwd=cwd, env=env, check=True)
+            restored = target / runner['run'].split('--products ')[1].strip()
+            command = ui_command('fixture', products=restored)
+            run = Path(command[command.index('-xctestrun') + 1])
+            paths = plistlib.loads(run.read_bytes())
+            root = str(run.parent)
+            host = paths['TestHostPath'].replace('__TESTROOT__', root)
+            self.assertTrue(Path(paths['TestBundlePath'].replace('__TESTHOST__', host)).is_dir())
+            app_dir = Path(paths['UITargetAppPath'].replace('__TESTROOT__', root))
+            self.assertTrue((app_dir / 'link').is_symlink())
+            self.assertTrue(os.access(app_dir / 'Hex', os.X_OK))
 
     def test_only_the_credential_flow_enters_a_token(self):
         source = (ROOT / 'apps/ios/UITests/HexUITests.swift').read_text()
@@ -159,7 +232,7 @@ class UITestWorkflowTests(unittest.TestCase):
         self.assertIn('--path apps/ios/build/HexUITests.xcresult', export['run'])
         artifact = next(s for s in steps if s.get('with', {}).get('name') == 'ios-ui-screenshots')
         self.assertEqual(artifact['if'], '${{ always() }}')
-        self.assertEqual(self.workflow['jobs']['ui-tests']['needs'], 'globe')
+        self.assertEqual(self.workflow['jobs']['ui-tests']['needs'], 'app')
         self.assertEqual(self.workflow['jobs']['testflight']['needs'], ['archive', 'tests', 'ui-tests'])
         self.assertFalse(any('ui_tests.py' in s.get('run', '') for s in self.workflow['jobs']['tests']['steps']))
 
