@@ -577,10 +577,19 @@ LiveSplat also compares K = 3 and K = 4 over 1,080 six-second passes at
 (−10, 0, +10 cm), vertical motion period (1, 1.5, 2, 3, 4 s) and 24 phases.
 This geometry-only sweep assumes sharp views at 12 Hz. Inspect the printed
 counts. K = 3 should clear more passes, and no half-pass should clear.
+Linux also checks the first missing view, nearest open sector, tabletop and
+wall directions, distance-only hints, temporal smoothing and the 20-byte
+scan vertex. AppSupport checks depth, winding and blur for distant hits.
+Run `python3 apps/ios/ci_scripts/packages.py check` to audit Apple-only markers.
+
 On Metal, `coverageReachesStripePixels` reads back two adjacent lines and
-their gap through all four fade steps.
-`cameraSurvivesCoveredFacesAndStripeGaps` checks BGRA8, sRGB, RGBA16Float
-and supported 10-bit XR targets, including overlapping foreground and rear faces.
+their gap through all four fade steps. `MeshFadeMetalTests` also samples
+the dimmed background, white edges, red contour and dots. A quarter second
+must move the stripe notches four pixels right, or up after a 90° rotation.
+Reduce Motion and unobserved patches must stay still.
+`coveredFacesPreserveCameraAndHideRearStripes` checks exact camera pixels
+on BGRA8, sRGB, RGBA16Float and supported 10-bit XR targets, including
+overlapping foreground and rear faces.
 Separate tests check scaled input, a shader-write-only target and unknown format passthrough.
 A separate Metal test reads back the centre pixel before and after the wall cut
 for both an original Gaussian and a merged parent, reusing the published order.
@@ -609,17 +618,25 @@ depth discs. Never reset the tracking origin during an admitted recording.
    and confidence, pose, exposure and timestamps for every decoded sample.
    Compare 15 Hz admission, codec backpressure, gaps, memory and thermal state
    to a mesh-disabled run. A stalled worker test cannot establish zero drops.
-2. Inspect the overlay for alignment and occlusion, 3 drawable pixel red lines
-   every 10 pixels at 45°, 80% peak alpha and continuous fade. Gaps and fully
-   covered faces must show the unmodified camera. Check that TestFlight shows no
-   Vision or pipeline diagnostics even with the testing menu enabled.
-   Hold still, turn quickly, move beyond 2.5 m, then return. Repeats in one
-   bin, blurred views and duplicate seams must earn no extra credit. Walk
-   around a table with the phone 65 cm above the top and 80 cm from the
-   centre horizontally. Check the centre retains stripes until viewed from
-   above. Repeat facing a wall head-on and sweeping both ways with natural
-   height variation. Inspect a small object from one side and then the
-   other at object height. Start a second scan and check for stale anchors.
+2. Scan white, dark and red surfaces under different lighting. Check alignment,
+   occlusion and readability. At full need, look for 55% camera brightness,
+   opaque red stripes 4 drawable pixels wide every 16 pixels, a 1.5 px white
+   edge at 75% opacity and a 2 px solid red contour where need crosses ⅛.
+   Watch the overlay fade to the exact camera image on completed patches.
+   Verify TestFlight shows no Vision or pipeline diagnostics.
+   - Before the first useful view, expect static 45° stripes. Turn quickly,
+     then hold still. Repeats, blur and duplicate seams must earn no extra credit.
+   - Aim straight at a fresh wall from beyond 2.5 m. White-edged red dots
+     (3 px radius) ask for a closer view. Move inside 2 m and sweep sideways
+     with natural height variation. Leave a sector open on the left and
+     approach it. Check the notches move left along the stripes.
+   - Circle a table with the phone 65 cm above the top and 80 cm from the
+     centre horizontally. Check the centre keeps asking for a move up and
+     over the table until seen from above. Check for flicker as bins change.
+   - Toggle Reduce Motion during the scan. Direction should follow the view
+     with the crawl stopped. Turn it off and check one period per second.
+     Inspect a small object from both sides at object height. Start a second
+     scan and check for stale anchors and directions.
 3. Inspect `Application Support/ScanData/<local-id>/mesh.ply` and
    `coverage.jsonl`. Binary little-endian PLY stores world XYZ floats and
    three uint indices plus an ARKit classification byte per face. Each JSON
@@ -658,6 +675,17 @@ effectively 60° under the incidence gate. Weight is 1 through 1.5 m and
 falls linearly to zero at 2.5 m. A bin fills at weight ≥ 0.5. Fade is
 `1 - (centre + min(3, filled ring sectors)) / 4`. Even six ring sectors
 leave a quarter of the stripe strength until a head-on view arrives.
+
+Hints use the same 16,384-vertex observation budget. A sharp, depth-confirmed
+ray gets dots only if the same angle at full weight would reduce need. The
+default bin threshold still admits views through 2 m. Distant hits outside
+the coverage map can show dots without allocating a cell. Otherwise target
+the normal first, then the nearest unfilled sector centre at 42.5° from
+the normal. The movement vector runs from the camera to that ray at the
+current radius. Matching vertices in the same voxel blend directions with
+a 0.20 s time constant. The extra four bytes hold signed XYZ and a dot
+flag. Each draw projects the vector with the current matrix and normalizes
+the interpolated direction. The saved viewer keeps its 16-byte vertices.
 
 Coverage requires less than 3 px
 of estimated smear per vertex. It scales the displacement between consecutive
