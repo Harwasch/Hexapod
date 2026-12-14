@@ -110,6 +110,10 @@ jobs:
     needs: app
     runs-on: macos-26
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode 26 explicitly
@@ -130,12 +134,12 @@ jobs:
           name: ios-globe-resources
           path: apps/ios/Modules/Globe/Sources/Globe/Resources/GlobeWeb
       - name: Test packages on an available iPhone simulator
-        run: python3 apps/ios/ci_scripts/packages.py test
+        run: python3 apps/ios/ci_scripts/packages.py test --shard ${{ matrix.shard }}
       - name: Upload ios-test-logs
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: ios-test-logs
+          name: ios-test-logs-${{ matrix.shard }}
           path: apps/ios/build/test-logs
           if-no-files-found: warn
 

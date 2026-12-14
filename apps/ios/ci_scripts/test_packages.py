@@ -9,10 +9,38 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import yaml
+
 import packages
 
 
 class PackageRunnerTests(unittest.TestCase):
+    def test_matrix_runs_every_real_manifest_once_with_independent_logs(self):
+        root = packages.IOS.parents[1]
+        jobs = yaml.safe_load((root / '.github/workflows/ios.yml').read_text())['jobs']
+        tests = jobs['tests']
+        self.assertIs(tests['strategy']['fail-fast'], False)
+        shards = tests['strategy']['matrix']['shard']
+        self.assertCountEqual(shards, [1, 2])
+        self.assertCountEqual(shards, packages.SHARDS)
+        self.assertNotIn('continue-on-error', tests)
+        runner = next(step for step in tests['steps'] if 'packages.py' in step.get('run', ''))
+        self.assertIn('packages.py test --shard ${{ matrix.shard }}', runner['run'])
+        self.assertNotIn('continue-on-error', runner)
+        upload = next(step for step in tests['steps'] if step.get('uses') == 'actions/upload-artifact@v4')
+        self.assertEqual(upload['if'], '${{ always() }}')
+        self.assertEqual(upload['with']['name'], 'ios-test-logs-${{ matrix.shard }}')
+        self.assertEqual(upload['with']['path'], 'apps/ios/build/test-logs')
+        expected = list(packages.IOS.glob('Modules/*/Package.swift')) + [packages.IOS / 'App/Package.swift']
+        actual = [path for shard in shards for path in packages.manifests(packages.IOS, shard)]
+        self.assertCountEqual(actual, expected)
+
+    def test_shards_reject_missing_or_duplicate_assignments_before_building(self):
+        for names in [(), ('App', 'App')]:
+            with patch.dict(packages.SHARDS, {1: names}):
+                with self.assertRaisesRegex(ValueError, 'exactly once'):
+                    packages.manifests(packages.IOS, 2)
+
     def test_build_collects_failures_and_still_builds_app_support(self):
         with tempfile.TemporaryDirectory() as directory:
             ios = Path(directory)

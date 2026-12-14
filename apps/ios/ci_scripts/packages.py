@@ -1,12 +1,33 @@
 """Build/test every local package with the iOS SDK, retaining all failures."""
 
+import argparse
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 IOS = Path(__file__).resolve().parents[1]
+
+
+# Run 49183101461: 67.734 s of tests in 18 min of serial package invocations.
+# LiveSplat alone took 50.900 s. Give it one fewer build and put the wide
+# AppSupport graph and the next longest tests (ARAnswer, Perception) opposite.
+SHARDS = {
+    1: ('Capture', 'Globe', 'LiveSplat', 'PhoneTrain', 'Router', 'Upload'),  # 52.075 s
+    2: ('ARAnswer', 'Cloud', 'EntitySchema', 'Networking', 'Perception', 'Voice', 'App'),  # 15.659 s
+}
+
+
+def manifests(ios, shard=None):
+    paths = sorted((ios / 'Modules').glob('*/Package.swift')) + [ios / 'App/Package.swift']
+    if shard is None:
+        return paths
+    assigned = [name for group in SHARDS.values() for name in group]
+    if sorted(assigned) != sorted(path.parent.name for path in paths):
+        raise ValueError('Assign each module and App exactly once in packages.py SHARDS')
+    return [path for path in paths if path.parent.name in SHARDS[shard]]
 
 
 def simulator_destination(devices):
@@ -27,13 +48,13 @@ def simulator_destination(devices):
     return f'platform=iOS Simulator,id={max(candidates)[1]}'
 
 
-def run_packages(mode, ios=IOS, destination=None):
+def run_packages(mode, ios=IOS, destination=None, shard=None):
     logs = ios / 'build' / ('package-logs' if mode == 'build' else 'test-logs')
     logs.mkdir(parents=True, exist_ok=True)
-    rows = ['| Package | Result | Action |', '| --- | --- | --- |']
+    rows = ['| Package | Result | Action | Elapsed |', '| --- | --- | --- | --- |']
     failed = False
-    packages = sorted((ios / 'Modules').glob('*/Package.swift')) + [ios / 'App/Package.swift']
-    for manifest in packages:
+    for manifest in manifests(ios, shard):
+        started = time.monotonic()
         label = str(manifest.parent.relative_to(ios))
         log_path = logs / f'{manifest.parent.name}.log'
         action = 'dump-package'
@@ -64,7 +85,8 @@ def run_packages(mode, ios=IOS, destination=None):
             except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
                 log.write(f'{error}\n')
                 status = 1
-        rows.append(f'| {label} | {"PASS" if status == 0 else "FAIL"} | {action} |')
+        elapsed = time.monotonic() - started
+        rows.append(f'| {label} | {"PASS" if status == 0 else "FAIL"} | {action} | {elapsed:.1f} s |')
         failed = failed or status != 0
     summary = '\n'.join(rows) + '\n'
     print(summary, flush=True)
@@ -76,18 +98,19 @@ def run_packages(mode, ios=IOS, destination=None):
 
 
 def main():
-    mode = sys.argv[1]
-    if mode not in ('build', 'test'):
-        raise ValueError('Expected build or test')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('mode', choices=('build', 'test'))
+    parser.add_argument('--shard', type=int, choices=SHARDS)
+    args = parser.parse_args()
     destination = None
-    if mode == 'test':
+    if args.mode == 'test':
         result = subprocess.run(
             ['xcrun', 'simctl', 'list', 'devices', 'available', '--json'],
             capture_output=True, text=True, check=True,
         )
         destination = simulator_destination(json.loads(result.stdout)['devices'])
         print(f'Test destination: {destination}', flush=True)
-    return run_packages(mode, destination=destination)
+    return run_packages(args.mode, destination=destination, shard=args.shard)
 
 
 if __name__ == '__main__':
