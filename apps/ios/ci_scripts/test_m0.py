@@ -73,7 +73,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(set(jobs), {"globe", "app", "tests", "ui-tests", "archive", "testflight"})
         self.assertNotIn("needs", jobs["globe"])
         self.assertEqual(jobs["app"]["needs"], "globe")
-        self.assertEqual(jobs["tests"]["needs"], "app")
+        self.assertEqual(jobs["tests"]["needs"], "globe")
         self.assertIs(self.workflow["concurrency"]["cancel-in-progress"], True)
         self.assertIn("github.ref", self.workflow["concurrency"]["group"])
         self.assertEqual(triggers["workflow_dispatch"]["inputs"]["testflight"]["type"], "boolean")

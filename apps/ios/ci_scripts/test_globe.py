@@ -41,7 +41,7 @@ class GlobeTests(unittest.TestCase):
             self.assertEqual(artifact["with"]["path"], target)
             if name == "globe":
                 continue
-            self.assertEqual(jobs[name]["needs"], "globe" if name in ("app", "ui-tests") else "app")
+            self.assertEqual(jobs[name]["needs"], "app" if name == "archive" else "globe")
             build = next(i for i, step in enumerate(steps)
                          if any(cmd in step.get("run", "") for cmd in ("xcodegen generate", "packages.py test")))
             self.assertLess(steps.index(artifact), build)

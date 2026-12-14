@@ -118,7 +118,7 @@ jobs:
           if-no-files-found: warn
 
   tests:
-    needs: app
+    needs: globe
     runs-on: macos-26
     timeout-minutes: 45
     strategy:
