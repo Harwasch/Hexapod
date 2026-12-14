@@ -90,7 +90,9 @@ class UITestWorkflowTests(unittest.TestCase):
         source = (ROOT / 'apps/ios/UITests/HexUITests.swift').read_text()
         methods = ['testRecordUploadAndOpenCapture', 'testSettingsLiveSplatToggle']
         for method in methods:
-            self.assertIn(f'func {method}()', source)
+            start = source.index(f'func {method}()')
+            flow = source[start:swift_group_end(source, source.index('{', start))]
+            self.assertNotIn('home.globe', flow)
         expected = [f'-only-testing:HexUITests/HexUITests/{name}' for name in methods]
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ):
             products = Path(directory)
@@ -133,6 +135,7 @@ class UITestWorkflowTests(unittest.TestCase):
         self.assertIn('-derivedDataPath build/DerivedData', build['run'])
         self.assertEqual(self.project['schemes']['HexUITests']['build']['targets']['Hex'], 'all')
         pack = next(s for s in app if s.get('name') == 'Pack UI test products')
+        self.assertEqual(pack['env']['FULL_UI_TESTS'], '${{ inputs.full_ui_tests }}')
         share = next(s for s in app if s.get('name') == 'Share UI test products')['with']
         fetch = next(s for s in ui if s.get('uses') == 'actions/download-artifact@v4')['with']
         self.assertEqual(share['name'], fetch['name'])
@@ -145,8 +148,6 @@ class UITestWorkflowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             env = dict(os.environ, RUNNER_TEMP=directory)
             source = Path(directory) / 'build machine'
-            target = Path(directory) / 'test machine'
-            target.mkdir()
             relative = Path('build/DerivedData/Build/Products')
             products = source / relative
             debug = products / 'Debug-iphonesimulator'
@@ -161,8 +162,17 @@ class UITestWorkflowTests(unittest.TestCase):
                          TestBundlePath='__TESTHOST__/PlugIns/HexUITests.xctest',
                          UITargetAppPath='__TESTROOT__/Debug-iphonesimulator/Hex.app')
             (products / 'HexUITests.xctestrun').write_bytes(plistlib.dumps(paths))
-            for step, cwd in ((pack, source), (restore, target)):
-                subprocess.run(['bash', '-eo', 'pipefail', '-c', step['run']], cwd=cwd, env=env, check=True)
+            globe = app_dir / 'Globe_Globe.bundle/GlobeWeb/globe-embed.html'
+            globe.parent.mkdir(parents=True)
+            globe.touch()
+            for full in ('false', 'true'):
+                env['FULL_UI_TESTS'] = full
+                target = Path(directory) / f'test machine {full}'
+                target.mkdir()
+                for step, cwd in ((pack, source), (restore, target)):
+                    subprocess.run(['bash', '-eo', 'pipefail', '-c', step['run']], cwd=cwd, env=env, check=True)
+                self.assertEqual((target / globe.relative_to(source)).exists(), full == 'true')
+                self.assertTrue((target / (app_dir / 'Hex').relative_to(source)).exists())
             restored = target / runner['run'].split('--products ')[1].strip()
             command = ui_command('fixture', products=restored)
             run = Path(command[command.index('-xctestrun') + 1])

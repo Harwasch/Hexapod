@@ -120,9 +120,16 @@ jobs:
           if-no-files-found: warn
       - name: Pack UI test products
         working-directory: apps/ios
+        env:
+          FULL_UI_TESTS: ${{ inputs.full_ui_tests }}
         run: |
+          # Smoke opens only native screens. Leave the app build and its cache intact.
+          exclude=()
+          if [[ "$FULL_UI_TESTS" != true ]]; then
+            exclude=(--exclude=GlobeWeb)
+          fi
           # Keep the .xctestrun next to its __TESTROOT__ products, including modes and symlinks.
-          tar -cf "$RUNNER_TEMP/HexUITests.tar" build/DerivedData/Build/Products
+          tar -cf "$RUNNER_TEMP/HexUITests.tar" "${exclude[@]}" build/DerivedData/Build/Products
       - name: Share UI test products
         uses: actions/upload-artifact@v4
         with:
