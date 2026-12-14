@@ -35,24 +35,64 @@ vertex MeshVertex scanMeshVertex(uint id [[vertex_id]], device const ScanVertex 
     return {clip, world, v.fade, direction, float(v.hint.w)};
 }
 
+struct ScanStyle {
+    float4 stripe;  // width, period, opacity, camera multiplier
+    float4 edge;    // white width and opacity, red contour width and threshold
+    float4 ink;     // red RGB, dot radius
+    float4 screen;  // drawable width, height, crawl offset, reserved
+};
+
 fragment float4 scanMeshFragment(MeshVertex in [[stage_in]],
                                  texture2d<float> camera [[texture(0)]],
-                                 constant float4 &style [[buffer(0)]],
-                                 constant float2 &targetSize [[buffer(1)]]) {
-    // Metal handles BGRA ordering and each texture's sRGB transfer. Preserve HDR and
-    // alpha. A covered front face must still write depth to occlude rear stripes.
+                                 constant ScanStyle &style [[buffer(0)]]) {
+    // Derivatives must run before any lanes return the unmodified camera.
+    float gradient = fwidth(in.fade);
+    float2 targetSize = style.screen.xy;
     constexpr sampler pixel(coord::normalized, address::clamp_to_edge, filter::nearest);
     float4 background = camera.sample(pixel, in.position.xy / targetSize);
     if (in.fade <= 0) return background;
-    // Perpendicular distance in drawable pixels, independent of world depth.
-    float halfWidth = style.x * .5;
-    float period = style.y;
-    float phase = (in.position.x + in.position.y) * 0.70710678 / period;
-    float band = 1 - smoothstep(halfWidth - .6, halfWidth + .6,
-                                abs(fract(phase) - .5) * period);
-    float3 red = float3(232, 37, 26) / 255.0;
-    float alpha = band * style.z * saturate(in.fade);
-    return float4(mix(background.rgb, red, alpha), background.a);
+
+    float need = saturate(in.fade);
+    float period = style.stripe.y;
+    float2 p = in.position.xy;
+    float distance;
+    float notchMask = 1;
+    if (in.closer >= .5) {
+        float2 cell = (fract(p / period) - .5) * period;
+        distance = length(cell) - style.ink.w;
+    } else {
+        bool guided = dot(in.direction, in.direction) > 1e-4;
+        float2 dir = guided ? normalize(in.direction) : float2(.70710678, -.70710678);
+        // Pivot about the display centre to limit phase shifts as the phone turns.
+        if (guided) p -= .5 * targetSize;
+        float across = abs(fract(dot(p, float2(-dir.y, dir.x)) / period) - .5) * period;
+        distance = across - .5 * style.stripe.x;
+        if (guided) {
+            // Translation along a continuous stripe is invisible. Carry a
+            // pointed white notch along its length, tip first, every period.
+            float along = dot(p, dir) + across - style.screen.z;
+            float notch = abs(fract(along / period + .5) - .5) * period;
+            notchMask = smoothstep(-.5, .5, notch - style.edge.x);
+        }
+    }
+
+    float core = (1 - smoothstep(-.5, .5, distance)) * notchMask;
+    float rim = 1 - smoothstep(-.5, .5, distance - style.edge.x);
+    float3 red = style.ink.xyz;
+    float3 dim = background.rgb * style.stripe.w;
+    float3 outlined = mix(dim, float3(1), rim * style.edge.y);
+    float3 painted = mix(outlined, red, core * style.stripe.z);
+
+    // Centre the contour halfway between covered and the last quarter of
+    // need. Uniform triangles have no contour. Fade even subpixel slivers.
+    float threshold = style.edge.w;
+    float contour = 0;
+    if (gradient > 0) {
+        float pixels = abs(need - threshold) / gradient;
+        contour = saturate(.5 * style.edge.z + .5 - pixels) * smoothstep(0.0, .5 * threshold, need);
+    }
+    float3 color = mix(background.rgb, painted, need);
+    return float4(mix(color, red, contour), background.a);
 }
 
 #include "RoomSlab.h"

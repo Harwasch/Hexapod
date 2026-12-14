@@ -14,10 +14,27 @@ public struct MeshCoverageRule: Sendable {
   public var minimumBinWeight: Float = 0.5
   public var horizontalNormalY: Float = 0.95
   public var hintTimeConstant: Double = 0.20
-  public var stripeWidth: Float = 3
-  public var stripePeriod: Float = 10
-  public var stripeAlpha: Float = 0.8
-  var stripeStyle: SIMD4<Float> { SIMD4(stripeWidth, stripePeriod, stripeAlpha, 0) }
+  // Widths, period and radius are in drawable pixels.
+  public var stripeWidth: Float = 4
+  public var stripePeriod: Float = 16
+  public var stripeAlpha: Float = 1
+  public var dimFactor: Float = 0.55
+  public var edgeWidth: Float = 1.5
+  public var edgeAlpha: Float = 0.75
+  public var outlineWidth: Float = 2
+  public var outlineThreshold: Float = 0.125
+  public var dotRadius: Float = 3
+  public var crawlHz: Double = 1
+  public var red = SIMD3<Float>(232, 37, 26) / 255
+
+  var stripeStyle: SIMD4<Float> { SIMD4(stripeWidth, stripePeriod, stripeAlpha, dimFactor) }
+  var edgeStyle: SIMD4<Float> { SIMD4(edgeWidth, edgeAlpha, outlineWidth, outlineThreshold) }
+
+  func crawlOffset(time: Double, reduceMotion: Bool) -> Float {
+    // Reduce in Double first so sub-pixel steps survive long uptimes.
+    reduceMotion ? 0 : Float((time * crawlHz).truncatingRemainder(dividingBy: 1)) * stripePeriod
+  }
+
   public var capacity = 200_000
   public var retentionSeconds: Double = 5
   public init() {}

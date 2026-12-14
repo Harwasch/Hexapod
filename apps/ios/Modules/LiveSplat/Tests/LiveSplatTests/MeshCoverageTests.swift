@@ -5,7 +5,10 @@ import Testing
 @Test func meshRuleRetainsDistanceIncidenceAndStyle() {
   let rule = MeshCoverageRule()
   #expect(rule.voxel == 0.05)
-  #expect(rule.stripeStyle == SIMD4(3, 10, 0.8, 0))
+  #expect(rule.stripeStyle == SIMD4(4, 16, 1, 0.55))
+  #expect(rule.edgeStyle == SIMD4(1.5, 0.75, 2, 0.125))
+  #expect(rule.crawlOffset(time: 1000000.25, reduceMotion: false) == 4)
+  #expect(rule.crawlOffset(time: 1000000.25, reduceMotion: true) == 0)
   #expect(rule.key(SIMD3(-0.001, 0.049, 0.05)) == SIMD3(-1, 0, 1))
   #expect(rule.weight(distance: 1.5, cosine: 0.5) == 1)
   #expect(rule.weight(distance: 2, cosine: 1) == 0.5)
@@ -140,6 +143,8 @@ import Testing
   #expect(shader.contains("device const ScanVertex *vertices"))
   #expect(shader.contains("char4 hint;"))
   #expect(shader.contains("in.position.xy / targetSize"))
+  #expect(shader.contains("fwidth(in.fade)"))
+  #expect(shader.contains("normalize(in.direction)"))
   #expect(!shader.contains("mix(background, grey"))
   #expect(!renderer.contains("target.pixelFormat == .rgba16Float ? hdr : standard"))
 }

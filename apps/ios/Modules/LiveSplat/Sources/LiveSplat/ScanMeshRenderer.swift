@@ -201,17 +201,19 @@
     #if canImport(RealityKit) && os(iOS)
       public func composite(
         _ context: ARView.PostProcessContext, buffers: [ScanMeshBuffers],
-        projectionView: simd_float4x4, rule: MeshCoverageRule
+        projectionView: simd_float4x4, rule: MeshCoverageRule, reduceMotion: Bool
       ) {
         render(to: context.targetColorTexture, command: context.commandBuffer, buffers: buffers,
-          projectionView: projectionView, camera: context.sourceColorTexture, rule: rule)
+          projectionView: projectionView, camera: context.sourceColorTexture, rule: rule,
+          time: ProcessInfo.processInfo.systemUptime, reduceMotion: reduceMotion)
       }
     #endif
 
     public func render(
       to target: any MTLTexture, command: any MTLCommandBuffer, buffers: [ScanMeshBuffers],
       projectionView: simd_float4x4, camera: (any MTLTexture)? = nil,
-      rule: MeshCoverageRule = .init(), cuts: [RoomSlab] = []
+      rule: MeshCoverageRule = .init(), cuts: [RoomSlab] = [],
+      time: Double = 0, reduceMotion: Bool = false
     ) {
       if let camera {
         let input = Layout(camera), output = Layout(target)
@@ -257,11 +259,13 @@
       }
       encoder.setRenderPipelineState(pipeline)
       if let camera {
-        var style = rule.stripeStyle
-        encoder.setFragmentBytes(&style, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
         var size = SIMD2(Float(target.width), Float(target.height))
         encoder.setVertexBytes(&size, length: MemoryLayout<SIMD2<Float>>.stride, index: 2)
-        encoder.setFragmentBytes(&size, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
+        var style = (rule.stripeStyle, rule.edgeStyle, SIMD4(rule.red, rule.dotRadius),
+          SIMD4(size.x, size.y, rule.crawlOffset(time: time, reduceMotion: reduceMotion), 0))
+        withUnsafeBytes(of: &style) {
+          encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 0)
+        }
         encoder.setFragmentTexture(camera, index: 0)
 
         // A zero-fade full-screen triangle supplies the camera everywhere, including

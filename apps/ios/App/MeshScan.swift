@@ -21,7 +21,15 @@
     private var stopped = false
     var ready: Bool { lock.withLock { renderState.ready } }
     var guidance: ScanGuidanceSample? { lock.withLock { summary } }
-    func resize(_ size: CGSize) { lock.withLock { viewport = size } }
+    // Sample UIKit on the existing UI tick, never on the Metal callback.
+    private var reduceMotion = true
+    @MainActor func resize(_ size: CGSize) {
+      let reduced = UIAccessibility.isReduceMotionEnabled
+      lock.withLock {
+        viewport = size
+        reduceMotion = reduced
+      }
+    }
 
     // Worker only. Cycle through anchors instead of walking every vertex every frame.
     private var coverage = MeshCoverage()
@@ -68,11 +76,11 @@
     }
 
     func render(_ context: ARView.PostProcessContext) {
-      let snapshot = lock.withLock { renderState.snapshot() }
+      let (snapshot, reduced) = lock.withLock { (renderState.snapshot(), reduceMotion) }
       // CameraActions installs this callback only after ready. The renderer is never removed.
       guard let (renderer, buffers, matrix) = snapshot else { return }
       renderer.composite(
-        context, buffers: buffers, projectionView: matrix, rule: MeshCoverageRule())
+        context, buffers: buffers, projectionView: matrix, rule: MeshCoverageRule(), reduceMotion: reduced)
     }
 
     func stop() { lock.withLock { stopped = true } }
