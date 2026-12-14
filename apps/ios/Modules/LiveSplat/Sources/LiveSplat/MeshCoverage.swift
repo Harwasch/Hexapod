@@ -22,6 +22,10 @@ public struct MeshCoverageRule: Sendable {
   public var retentionSeconds: Double = 5
   public init() {}
 
+  func hintBlend(elapsed: Double) -> Float {
+    Float(1 - exp(-max(0, elapsed) / hintTimeConstant))
+  }
+
   public func key(_ p: SIMD3<Float>) -> SIMD3<Int32> {
     SIMD3(Int32(floor(p.x / voxel)), Int32(floor(p.y / voxel)), Int32(floor(p.z / voxel)))
   }
@@ -228,13 +232,15 @@ public struct MeshCoverage: Sendable {
 
   /// Other batches can change a shared voxel after its vertices were packed.
   /// Copy only on a changed fade, leaving previous draw submissions immutable.
-  func refreshedVertices(_ points: UnsafeBufferPointer<SIMD4<Float>>) -> [SIMD4<Float>]? {
-    var updated: [SIMD4<Float>]?
+  func refreshedVertices(_ points: UnsafeBufferPointer<ScanVertex>) -> [ScanVertex]? {
+    var updated: [ScanVertex]?
     for (i, point) in points.enumerated() {
-      let fade = opacity(at: SIMD3(point.x, point.y, point.z))
-      if fade != point.w {
+      let fade = opacity(at: point.position)
+      if fade != point.fade {
         if updated == nil { updated = Array(points) }
-        updated?[i].w = fade
+        // Another batch earned this bin. Don't keep directing the phone
+        // toward it before this vertex gets its next observation turn.
+        updated?[i] = ScanVertex(point.position, fade: fade)
       }
     }
     return updated

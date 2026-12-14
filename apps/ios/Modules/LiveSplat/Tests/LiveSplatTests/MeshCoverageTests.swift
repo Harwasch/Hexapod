@@ -115,7 +115,7 @@ import Testing
   let normal = SIMD3<Float>(0, 0, 1)
   let opacity = coverage.observe(point: point, normal: normal, camera: point + normal,
     time: 1, blurPixels: 0)
-  let previous = [SIMD4(point, opacity)]
+  let previous = [ScanVertex(point, fade: opacity, hint: .move(normal))]
   let initialRevision = coverage.fadeRevision
   // Only the other anchor sharing this cell gets the next three turns.
   for (i, ray) in [SIMD3<Float>(-0.7, 0.1, 1), SIMD3(0.7, 0.1, 1), SIMD3(0, 0.7, 1)].enumerated() {
@@ -126,8 +126,8 @@ import Testing
   #expect(coverage.fadeRevision != initialRevision)
   let cached = previous.withUnsafeBufferPointer(coverage.refreshedVertices) ?? previous
   #expect(cached.withUnsafeBufferPointer(coverage.refreshedVertices) == nil)
-  #expect(previous[0].w == 0.75)
-  #expect(cached[0].w == 0)
+  #expect(previous[0].fade == 0.75)
+  #expect(cached[0].fade == 0 && cached[0].hint == .zero)
 }
 
 @Test func scanShaderPreservesCameraAndUsesDrawablePixelCentres() throws {
@@ -136,9 +136,9 @@ import Testing
   let shader = try String(contentsOf: root.appendingPathComponent("Shaders/ScanMesh.metal"), encoding: .utf8)
   let renderer = try String(contentsOf: root.appendingPathComponent("ScanMeshRenderer.swift"), encoding: .utf8)
   // Linux cannot link Metal. Guard the CPU/MSL contract in addition to the Apple pixel tests.
-  #expect(MemoryLayout<SIMD4<Float>>.stride == 16)
-  #expect(shader.contains("device const float4 *vertices"))
-  #expect(shader.contains("v.xyz, v.w"))
+  #expect(MemoryLayout<ScanVertex>.stride == 20)
+  #expect(shader.contains("device const ScanVertex *vertices"))
+  #expect(shader.contains("char4 hint;"))
   #expect(shader.contains("in.position.xy / targetSize"))
   #expect(!shader.contains("mix(background, grey"))
   #expect(!renderer.contains("target.pixelFormat == .rgba16Float ? hdr : standard"))
@@ -156,9 +156,9 @@ import Testing
     }
     let packed = try #require(mesh.packedVertices(opacity: opacity))
     let floats = packed.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
-    #expect(floats.count == 12)
+    #expect(floats.count == 15)
     for (i, point) in points.enumerated() {
-      let offset = i * 4
+      let offset = i * 5
       #expect(Array(floats[offset..<(offset + 3)]) == [point.x, point.y, point.z])
       let fade = floats[offset + 3]
       #expect(fade == 1 - Float(frame) / 4)

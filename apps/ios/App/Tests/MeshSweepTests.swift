@@ -186,3 +186,17 @@ func trackedWallSweepWithHandheldHeightAndTilt(fps: Int, heightPhase: Double) {
   #expect((firstClear ?? .infinity) <= 7)
   if heightPhase == 0.5 { #expect(rings.contains { $0.nonzeroBitCount == 3 }) }
 }
+
+@Test func distanceHintNeedsDepthConfirmationAndSharpnessEvenOutsideTheCoverageMap() {
+  let camera = MeshCameraSample(pose: MeshPose(), time: 1)
+  let sharp = observation(camera: camera, previous: .init(pose: MeshPose(), time: 0))
+  var coverage = MeshCoverage()
+  func hint(_ view: MeshObservation, depth: Float) -> MeshHint {
+    view.observe(point: SIMD3(0, 0, -3), normal: SIMD3(0, 0, -1),
+      coverage: &coverage) { _, _ in depth }.hint
+  }
+  #expect(hint(sharp, depth: 3) == .closer)
+  #expect(hint(sharp, depth: 1) == .diagonal)
+  #expect(hint(observation(camera: camera, previous: nil), depth: 3) == .diagonal)
+  #expect(coverage.cells.isEmpty)
+}

@@ -26,7 +26,12 @@
 
   /// Immutable buffers. Metal retains submitted resources until command completion.
   public struct ScanMeshBuffers: @unchecked Sendable {
-    public var vertexCount: Int { vertices.length / MemoryLayout<SIMD4<Float>>.stride }
+    public let vertexCount: Int
+    private let hintTime: Double
+    private var scanVertices: UnsafeBufferPointer<ScanVertex> {
+      UnsafeBufferPointer(start: vertices.contents().assumingMemoryBound(to: ScanVertex.self),
+        count: vertexCount)
+    }
     // Count on upload on the mesh worker, never walk the mesh on the render callback.
     private(set) var fadedCount: Int
     private var fadeRevision = -1
@@ -35,24 +40,24 @@
     fileprivate let classes: (any MTLBuffer)?
     public mutating func refreshFade(from coverage: MeshCoverage) {
       guard classes == nil, fadeRevision != coverage.fadeRevision else { return }
-      let points = UnsafeBufferPointer(
-        start: vertices.contents().assumingMemoryBound(to: SIMD4<Float>.self), count: vertexCount)
-      if let updated = coverage.refreshedVertices(points) {
+      if let updated = coverage.refreshedVertices(scanVertices) {
         let replacement = updated.withUnsafeBytes {
           vertices.device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
         }
         guard let replacement else { return }
         vertices = replacement
-        fadedCount = updated.count { $0.w < 1 }
+        fadedCount = updated.count { $0.fade < 1 }
       }
       fadeRevision = coverage.fadeRevision
     }
 
-    public init?(_ mesh: ScanMesh, opacity: [Float], device: any MTLDevice) {
-      guard !mesh.faces.isEmpty, !mesh.vertices.isEmpty,
-        let points = mesh.packedVertices(opacity: opacity)
-      else { return nil }
-      fadedCount = points.count { $0.w < 1 }
+    public init?(_ mesh: ScanMesh, opacity: [Float], device: any MTLDevice,
+      hints: [MeshHint] = [], previous: Self? = nil, time: Double = 0,
+      rule: MeshCoverageRule = .init())
+    {
+      guard !mesh.faces.isEmpty, !mesh.vertices.isEmpty else { return nil }
+      vertexCount = mesh.vertices.count
+      hintTime = time
       var triangles: [UInt32] = []
       triangles.reserveCapacity(mesh.faces.count * 3)
       for face in mesh.faces {
@@ -65,10 +70,26 @@
           device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
         }
       }
-      guard let vertices = upload(points), let indices = upload(triangles) else { return nil }
-      classes = opacity.isEmpty ? upload(mesh.faces.map(\.classification)) : nil
-      if opacity.isEmpty && classes == nil { return nil }
-      self.vertices = vertices
+      guard let indices = upload(triangles) else { return nil }
+      if opacity.isEmpty {
+        // The saved viewer never needs hints. Keep its original float4 stride.
+        guard let vertices = upload(mesh.vertices.map { SIMD4($0, Float.zero) }),
+          let classes = upload(mesh.faces.map(\.classification)) else { return nil }
+        self.vertices = vertices
+        self.classes = classes
+        fadedCount = 0
+      } else {
+        let prior = previous?.classes == nil ? previous : nil
+        let blend = rule.hintBlend(elapsed: time - (prior?.hintTime ?? time))
+        let packed = withExtendedLifetime(prior) {
+          mesh.packedVertices(opacity: opacity, hints: hints, previous: prior?.scanVertices,
+            blend: blend, rule: rule)
+        }
+        guard let packed, let vertices = upload(packed) else { return nil }
+        self.vertices = vertices
+        classes = nil
+        fadedCount = packed.count { $0.fade < 1 }
+      }
       self.indices = indices
     }
   }
@@ -102,7 +123,7 @@
       descriptor.depthCompareFunction = .less
       descriptor.isDepthWriteEnabled = true
       guard let state = device.makeDepthStencilState(descriptor: descriptor),
-        let vertex = library.makeFunction(name: "scanMeshVertex"),
+        let vertex = library.makeFunction(name: viewer ? "roomMeshVertex" : "scanMeshVertex"),
         let fragment = library.makeFunction(name: viewer ? "roomMeshFragment" : "scanMeshFragment")
       else { throw LiveSplatError.unavailable }
       self.state = state
@@ -239,12 +260,14 @@
         var style = rule.stripeStyle
         encoder.setFragmentBytes(&style, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
         var size = SIMD2(Float(target.width), Float(target.height))
+        encoder.setVertexBytes(&size, length: MemoryLayout<SIMD2<Float>>.stride, index: 2)
         encoder.setFragmentBytes(&size, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
         encoder.setFragmentTexture(camera, index: 0)
 
         // A zero-fade full-screen triangle supplies the camera everywhere, including
         // when source and output sizes or formats differ. Default depth writes are off.
-        var background = (SIMD4<Float>(-1, -1, 0, 0), SIMD4<Float>(3, -1, 0, 0), SIMD4<Float>(-1, 3, 0, 0))
+        var background = (ScanVertex(SIMD3(-1, -1, 0), fade: 0),
+          ScanVertex(SIMD3(3, -1, 0), fade: 0), ScanVertex(SIMD3(-1, 3, 0), fade: 0))
         withUnsafeBytes(of: &background) {
           encoder.setVertexBytes($0.baseAddress!, length: $0.count, index: 0)
         }
@@ -259,7 +282,7 @@
       encoder.setDepthStencilState(state)
       var matrix = projectionView
       encoder.setVertexBytes(&matrix, length: MemoryLayout<simd_float4x4>.stride, index: 1)
-      for buffer in buffers {
+      for buffer in buffers where (buffer.classes != nil) == viewer {
         if let classes = buffer.classes { encoder.setFragmentBuffer(classes, offset: 0, index: 2) }
         encoder.setVertexBuffer(buffer.vertices, offset: 0, index: 0)
         encoder.drawIndexedPrimitives(

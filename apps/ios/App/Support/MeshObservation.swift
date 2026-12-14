@@ -58,7 +58,7 @@ struct MeshObservation {
   func observe(
     point: SIMD3<Float>, normal: SIMD3<Float>, coverage: inout MeshCoverage,
     depth: (Int, Int) -> Float
-  ) -> (visible: Bool, opacity: Float) {
+  ) -> (visible: Bool, opacity: Float, hint: MeshHint) {
     let p = camera.pose.local(point)
     let uv = project(p)
     let pixel = uv * depthSize / imageSize
@@ -67,15 +67,20 @@ struct MeshObservation {
       let measured = depth(Int(pixel.x), Int(pixel.y))
       visible = measured > 0 && abs(measured + p.z) <= coverage.rule.voxel * 2
     }
-    guard visible else { return (false, coverage.opacity(at: point)) }
+    guard visible else {
+      return (false, coverage.opacity(at: point), coverage.hint(at: point, camera: camera.pose.origin))
+    }
     // Depth establishes which side is visible. Winding must not turn a
     // front-on hit into a grazing rejection when an anchor is rebuilt.
     let ray = camera.pose.origin - point
     let facing = normal.x * ray.x + normal.y * ray.y + normal.z * ray.z
+    let axis = facing < 0 ? -normal : normal
+    let blur = blurPixels(point, uv: uv)
     let opacity = coverage.observe(
-      point: point, normal: facing < 0 ? -normal : normal,
+      point: point, normal: axis,
       camera: camera.pose.origin, time: camera.time,
-      blurPixels: blurPixels(point, uv: uv))
-    return (visible, opacity)
+      blurPixels: blur)
+    let hint = coverage.hint(at: point, camera: camera.pose.origin, visibleNormal: axis, blurPixels: blur)
+    return (visible, opacity, hint)
   }
 }

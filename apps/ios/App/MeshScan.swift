@@ -139,20 +139,24 @@
           let (mesh, indices) = Self.geometry(anchor, faces: batch.faces) else { continue }
         let normals = anchor.geometry.normals
         var fade: [Float] = []
+        var hints: [MeshHint] = []
+        hints.reserveCapacity(mesh.vertices.count)
         fade.reserveCapacity(mesh.vertices.count)
         let pose = MeshPose(anchor.transform)
         for (i, p) in mesh.vertices.enumerated() {
           let normal = pose.rotate(Self.read(normals, indices?[i] ?? i))
-          let (hit, opacity) = observation.observe(
+          let (hit, opacity, hint) = observation.observe(
             point: p, normal: normal, coverage: &coverage, depth: depth)
           fade.append(opacity)
+          hints.append(hint)
           if hit {
             sum += p
             seen += 1
             if opacity > 0 { incomplete += 1 }
           }
         }
-        cache[batch.id] = ScanMeshBuffers(mesh, opacity: fade, device: device)
+        cache[batch.id] = ScanMeshBuffers(mesh, opacity: fade, device: device, hints: hints,
+          previous: cache[batch.id], time: frame.timestamp, rule: coverage.rule)
       }
       // Limit GPU submissions independently of the archive size.
       var remaining = 200_000

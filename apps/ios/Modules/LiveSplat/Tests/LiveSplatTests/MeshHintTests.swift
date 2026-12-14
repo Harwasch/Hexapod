@@ -77,3 +77,21 @@ private let wall = SIMD3<Float>(0, 0, 1)
   #expect(MeshHint.none.smoothed(from: up, blend: 0.25) == .none)
   #expect(up.smoothed(from: .move(SIMD3(0, -1, 0)), blend: 0.5) == up)
 }
+
+@Test func scanVertexAddsOnlyFourBytesAndBlendsOnlyMatchingCells() {
+  #expect(MemoryLayout<ScanVertex>.stride == 20)
+  #expect(MemoryLayout<ScanVertex>.offset(of: \.hint) == 16)
+  let rule = MeshCoverageRule()
+  let old = ScanVertex(.zero, fade: 0.75, hint: .move(SIMD3(-1, 0, 0)))
+  #expect(old.hint == SIMD4(-127, 0, 0, 0))
+  let dots = ScanVertex(.zero, fade: 1, hint: .closer)
+  #expect(dots.hint == SIMD4(0, 0, 0, 1))
+  let blend = rule.hintBlend(elapsed: 1.0 / 12)
+  #expect(blend > 0 && blend < 0.5 && rule.hintBlend(elapsed: 1) > blend)
+  let up = MeshHint.move(SIMD3(0, 1, 0))
+  let next = ScanVertex(.zero, fade: 0.5, hint: up, previous: old, blend: blend, rule: rule)
+  #expect(next.hint.x < 0 && next.hint.y > 0)
+  let changed = ScanVertex(wall, fade: 0.5, hint: up, previous: old, blend: blend, rule: rule)
+  #expect(changed.hint == SIMD4(0, 127, 0, 0))
+  #expect(ScanVertex(.zero, fade: 0, hint: up).hint == .zero)
+}

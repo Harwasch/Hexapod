@@ -1,16 +1,38 @@
 #include <metal_stdlib>
 using namespace metal;
 
+struct ScanVertex {
+    packed_float3 world;
+    float fade;
+    char4 hint;
+};
+
 struct MeshVertex {
     float4 position [[position]];
     float3 world;
     float fade;
+    float2 direction;
+    float closer;
 };
 
-vertex MeshVertex scanMeshVertex(uint id [[vertex_id]], device const float4 *vertices [[buffer(0)]],
+vertex MeshVertex roomMeshVertex(uint id [[vertex_id]], device const float4 *vertices [[buffer(0)]],
                                  constant float4x4 &vp [[buffer(1)]]) {
     float4 v = vertices[id];
-    return {vp * float4(v.xyz, 1), v.xyz, v.w};
+    return {vp * float4(v.xyz, 1), v.xyz, 0, float2(0), 0};
+}
+
+vertex MeshVertex scanMeshVertex(uint id [[vertex_id]], device const ScanVertex *vertices [[buffer(0)]],
+                                 constant float4x4 &vp [[buffer(1)]],
+                                 constant float2 &targetSize [[buffer(2)]]) {
+    ScanVertex v = vertices[id];
+    float3 world = float3(v.world);
+    float4 clip = vp * float4(world, 1);
+    float4 delta = vp * float4(float3(v.hint.xyz), 0);
+    // Derivative of clip.xy / clip.w, up to a positive scale. Account for
+    // drawable aspect and Metal's downward screen Y before interpolation.
+    float2 pixels = (delta.xy * clip.w - clip.xy * delta.w) * float2(targetSize.x, -targetSize.y);
+    float2 direction = dot(pixels, pixels) > 0 ? normalize(pixels) : float2(0);
+    return {clip, world, v.fade, direction, float(v.hint.w)};
 }
 
 fragment float4 scanMeshFragment(MeshVertex in [[stage_in]],
