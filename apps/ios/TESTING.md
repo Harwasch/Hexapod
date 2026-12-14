@@ -300,7 +300,7 @@ libraries as dependencies. For example, AppSupport needs PhoneTrain.
 | Shard | Package    | Simulator tests | Coverage                                                       |
 | ----- | ---------- | --------------- | -------------------------------------------------------------- |
 | 1     | ARAnswer   | 3               | RealityKit highlight lifecycle and Metal library               |
-| 1     | LiveSplat  | 12              | Metal shaders, fusion, sorting, mesh, cutaway, RGB and Combine |
+| 1     | LiveSplat  | 16              | Metal shaders, fusion, sorting, mesh, cutaway, RGB and Combine |
 | 1     | Perception | 2               | Camera buffer ownership and Vision input validation            |
 | 2     | AppSupport | 1               | Recorded HEVC, timestamps and depth packets                    |
 | 2     | Capture    | 1               | AVFoundation compression settings                              |
