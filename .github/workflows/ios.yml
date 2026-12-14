@@ -201,23 +201,25 @@ jobs:
             apps/ios/build/ui-tests.log
           if-no-files-found: warn
 
-  testflight:
+  archive:
     if: ${{ inputs.testflight }}
-    needs: [app, tests, ui-tests]
+    needs: app
+    outputs:
+      ready: ${{ steps.signing.outputs.ready }}
     runs-on: macos-26
     timeout-minutes: 45
     steps:
       - name: Check signing secrets
         id: signing
         env:
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID != '' }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID != '' }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 != '' }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID != '' }}
         run: |
           ready=true
           for name in ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8 APPLE_TEAM_ID; do
-            if [[ -z "${!name}" ]]; then
+            if [[ "${!name}" != true ]]; then
               echo "::notice::TestFlight skipped: missing $name"
               ready=false
             fi
@@ -236,7 +238,7 @@ jobs:
           xcodebuild -version
       - name: Cache SwiftPM
         if: steps.signing.outputs.ready == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/Library/Caches/org.swift.swiftpm
@@ -245,32 +247,100 @@ jobs:
           key: ${{ runner.os }}-xcode26-spm-${{ hashFiles('apps/ios/**/Package.swift', 'apps/ios/**/Package.resolved') }}
       - name: Cache DerivedData
         if: steps.signing.outputs.ready == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: apps/ios/build/DerivedData
           key: ${{ runner.os }}-xcode26-app-${{ hashFiles('apps/ios/project.yml', 'apps/ios/**/Package.swift', 'apps/ios/**/Package.resolved') }}
-      - uses: pnpm/action-setup@v4
-        if: steps.signing.outputs.ready == 'true'
-      - uses: actions/setup-node@v4
+      - uses: actions/download-artifact@v4
         if: steps.signing.outputs.ready == 'true'
         with:
-          node-version: "22"
-          cache: pnpm
-      - name: Bundle local globe
-        env:
-          VITE_CESIUM_ION_ACCESS_TOKEN: ${{ secrets.VITE_CESIUM_ION_ACCESS_TOKEN }}
-        if: steps.signing.outputs.ready == 'true'
-        run: |
-          pnpm install --frozen-lockfile
-          bash apps/ios/ci_scripts/build_globe.sh
+          name: ios-globe-resources
+          path: apps/ios/Modules/Globe/Sources/Globe/Resources/GlobeWeb
       - name: Generate project
         if: steps.signing.outputs.ready == 'true'
         run: |
           brew install xcodegen
           cd apps/ios
           xcodegen generate
-      - name: Prepare API key and export options
+      - name: Archive with an ad hoc signature
         if: steps.signing.outputs.ready == 'true'
+        working-directory: apps/ios
+        env:
+          HEX_API_PHONE_TOKEN: ${{ secrets.PHONE_API_TOKEN }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          HEX_BUNDLE_ID: ${{ inputs.bundle_id }}
+        run: |
+          set -o pipefail
+          signing_dir="$RUNNER_TEMP/hex-signing-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -m 700 -p "$signing_dir"
+          # Automatic signing here would need a registered device for a development profile.
+          xcodebuild archive -quiet -project Hex.xcodeproj -scheme Hex -configuration Release \
+            -destination 'generic/platform=iOS' -jobs 4 \
+            -archivePath "$signing_dir/Hex.xcarchive" \
+            -derivedDataPath build/DerivedData \
+            HEX_BUNDLE_ID="$HEX_BUNDLE_ID" HEX_API_BASE_URL="$HEX_API_BASE_URL" \
+            HEX_WEB_BASE_URL="$HEX_WEB_BASE_URL" HEX_API_PHONE_TOKEN="$HEX_API_PHONE_TOKEN" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            CODE_SIGN_STYLE=Automatic CODE_SIGN_IDENTITY=- AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" 2>&1 | python3 -u -c '
+          import os, sys
+          token = os.environ.get("HEX_API_PHONE_TOKEN", "")
+          for line in sys.stdin:
+              sys.stdout.write(line.replace(token, "<phone credential>") if token else line)
+          '
+      - name: Protect signed archive
+        if: steps.signing.outputs.ready == 'true'
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/hex-signing-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          # Preserve modes, symlinks and dSYMs. Info.plist may contain the phone key.
+          # Hash the whole multiline PEM with the run ID before GPG reads one line.
+          tar -cf Hex.tar Hex.xcarchive
+          printf 'hex-archive-%s\n%s' "$GITHUB_RUN_ID" "$ASC_KEY_P8" | shasum -a 256 |
+            gpg --batch --pinentry-mode loopback --passphrase-fd 0 --no-symkey-cache \
+              --s2k-count 65011712 --symmetric --output Hex.tar.gpg Hex.tar
+      - name: Share signed archive
+        if: steps.signing.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-archive
+          path: ${{ runner.temp }}/hex-signing-${{ github.run_id }}-${{ github.run_attempt }}/Hex.tar.gpg
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+          if-no-files-found: error
+      - name: Remove signing material
+        if: ${{ always() && steps.signing.outputs.ready == 'true' }}
+        run: rm -rf -- "$RUNNER_TEMP/hex-signing-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+
+  testflight:
+    if: ${{ inputs.testflight && needs.archive.outputs.ready == 'true' }}
+    needs: [archive, tests, ui-tests]
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - name: Select Xcode 26 explicitly
+        run: |
+          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          sudo xcode-select --switch "$xcode/Contents/Developer"
+          xcodebuild -version
+      - uses: actions/download-artifact@v4
+        with:
+          name: ios-archive
+          path: ${{ runner.temp }}/hex-signing-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Restore signed archive
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/hex-signing-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          chmod 700 .
+          printf 'hex-archive-%s\n%s' "$GITHUB_RUN_ID" "$ASC_KEY_P8" | shasum -a 256 |
+            gpg --batch --pinentry-mode loopback --passphrase-fd 0 --no-symkey-cache \
+              --decrypt --output Hex.tar Hex.tar.gpg
+          tar -xf Hex.tar
+      - name: Prepare API key and export options
         env:
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -297,39 +367,17 @@ jobs:
           }
           (directory / "ExportOptions.plist").write_bytes(plistlib.dumps(options))
           PY
-      - name: Archive and upload
-        if: steps.signing.outputs.ready == 'true'
-        working-directory: apps/ios
+      - name: Export and upload to TestFlight
         env:
-          HEX_API_PHONE_TOKEN: ${{ secrets.PHONE_API_TOKEN }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          HEX_BUNDLE_ID: ${{ inputs.bundle_id }}
         run: |
-          set -o pipefail
           signing_dir="$RUNNER_TEMP/hex-signing-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           auth=(-allowProvisioningUpdates -authenticationKeyPath "$signing_dir/AuthKey.p8"
             -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
-          # Archive with an ad hoc code signature: an automatically signed archive asks for a
-          # development profile, which needs a registered device. The export below re-signs
-          # for the App Store with a cloud-managed distribution certificate (Admin-role key).
-          xcodebuild archive -quiet -project Hex.xcodeproj -scheme Hex -configuration Release \
-            -destination 'generic/platform=iOS' -jobs 4 \
-            -archivePath "$signing_dir/Hex.xcarchive" \
-            -derivedDataPath build/DerivedData \
-            HEX_BUNDLE_ID="$HEX_BUNDLE_ID" HEX_API_BASE_URL="$HEX_API_BASE_URL" \
-            HEX_WEB_BASE_URL="$HEX_WEB_BASE_URL" HEX_API_PHONE_TOKEN="$HEX_API_PHONE_TOKEN" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
-            CODE_SIGN_STYLE=Automatic CODE_SIGN_IDENTITY=- AD_HOC_CODE_SIGNING_ALLOWED=YES \
-            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" 2>&1 | python3 -u -c '
-          import os, sys
-          token = os.environ.get("HEX_API_PHONE_TOKEN", "")
-          for line in sys.stdin:
-              sys.stdout.write(line.replace(token, "<phone credential>") if token else line)
-          '
           xcodebuild -exportArchive -archivePath "$signing_dir/Hex.xcarchive" \
             -exportOptionsPlist "$signing_dir/ExportOptions.plist" \
             -exportPath "$signing_dir/export" "${auth[@]}"
       - name: Remove signing material
-        if: ${{ always() && steps.signing.outputs.ready == 'true' }}
+        if: ${{ always() }}
         run: rm -rf -- "$RUNNER_TEMP/hex-signing-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"

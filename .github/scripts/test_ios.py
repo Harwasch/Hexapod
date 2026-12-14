@@ -24,7 +24,11 @@ class IOSWorkflowTests(unittest.TestCase):
 
     def test_both_suites_gate_testflight(self):
         jobs = self.workflow["jobs"]
-        self.assertFalse(jobs["ui-tests"].get("continue-on-error", False))
         self.assertNotIn("if", jobs["ui-tests"])
-        self.assertIn("ui-tests", jobs["testflight"]["needs"])
-        self.assertEqual(jobs["testflight"]["if"], "${{ inputs.testflight }}")
+        self.assertEqual(jobs["archive"]["needs"], "app")
+        self.assertEqual(jobs["archive"]["if"], "${{ inputs.testflight }}")
+        self.assertEqual(jobs["testflight"]["needs"], ["archive", "tests", "ui-tests"])
+        self.assertEqual(jobs["testflight"]["if"], "${{ inputs.testflight && needs.archive.outputs.ready == 'true' }}")
+        for name in ("tests", "ui-tests", "archive"):
+            self.assertFalse(jobs[name].get("continue-on-error", False))
+            self.assertFalse(any(step.get("continue-on-error") for step in jobs[name]["steps"]))
