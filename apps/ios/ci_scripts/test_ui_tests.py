@@ -211,6 +211,58 @@ class UITestWorkflowTests(unittest.TestCase):
                 boot_simulator('platform=iOS Simulator,id=fixture')
             self.assertEqual(run.call_count, 2)
 
+    def test_background_boot_and_prebuilt_runner_share_one_checked_device(self):
+        steps = self.workflow['jobs']['ui-tests']['steps']
+        commands = {s.get('name'): s.get('run') for s in steps}
+        for failure in (False, True):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                ios = Path(directory)
+                scripts = ios / 'ci_scripts'
+                scripts.mkdir()
+                for name in ('ui_tests.py', 'packages.py'):
+                    (scripts / name).write_bytes((ROOT / 'apps/ios/ci_scripts' / name).read_bytes())
+                products = ios / 'build/DerivedData/Build/Products'
+                products.mkdir(parents=True)
+                (products / 'HexUITests.xctestrun').touch()
+                xcrun = ios / 'xcrun'
+                xcrun.write_text("""#!/bin/bash
+echo "$*" >> calls
+case "$*" in
+  'simctl list devices available --json')
+    echo '{"devices":{"runtime.iOS-26-0":[{"name":"iPhone 17 Pro","isAvailable":true,"udid":"fixture"}]}}' ;;
+  'simctl list devices booted --json') echo '{"devices":{}}' ;;
+  'simctl boot fixture') exit 0 ;;
+  'simctl bootstatus fixture -b') exit "$BOOT_STATUS" ;;
+  *) exit 42 ;;
+esac
+""")
+                xcrun.chmod(0o755)
+                xcode = ios / 'xcodebuild'
+                xcode.write_text('#!/bin/bash\necho "$*" >> calls\nexit 17\n')
+                xcode.chmod(0o755)
+                env = dict(os.environ, PATH=directory + os.pathsep + os.environ['PATH'],
+                           BOOT_STATUS='9' if failure else '0', FULL_UI_TESTS='false')
+
+                def run(name):
+                    return subprocess.run(['bash', '-e', '-c', commands[name]], cwd=ios,
+                                          env=env, capture_output=True, text=True, timeout=10)
+
+                self.assertEqual(run('Start simulator boot').returncode, 0)
+                wait = run('Wait for simulator')
+                if failure:
+                    self.assertNotEqual(wait.returncode, 0)
+                    self.assertIn('CalledProcessError', wait.stdout)
+                    self.assertFalse((ios / 'build/ui-destination').exists())
+                else:
+                    self.assertEqual(wait.returncode, 0, wait.stdout)
+                    result = run('Run prebuilt UI tests with screenshots')
+                    self.assertEqual(result.returncode, 17, result.stderr)
+                    calls = (ios / 'calls').read_text().splitlines()
+                    self.assertEqual(calls[-2], 'simctl bootstatus fixture -b')
+                    self.assertIn('test-without-building -xctestrun', calls[-1])
+                    self.assertIn('-destination platform=iOS Simulator,id=fixture', calls[-1])
+                    self.assertEqual(calls[-1].count('-only-testing:'), 2)
+
     def test_real_public_service_defaults_and_token_propagation(self):
         settings = self.project['settings']['base']
         properties = self.project['targets']['Hex']['info']['properties']

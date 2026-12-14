@@ -181,6 +181,16 @@ jobs:
           xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
           sudo xcode-select --switch "$xcode/Contents/Developer"
           xcodebuild -version
+      - name: Start simulator boot
+        working-directory: apps/ios
+        run: |
+          mkdir -p build
+          # A later Actions shell cannot wait on this shell's child PID.
+          (
+            status=0
+            python3 ci_scripts/ui_tests.py --boot-only build/ui-destination || status=$?
+            echo "$status" > build/ui-boot.status
+          ) </dev/null >build/ui-boot.log 2>&1 &
       - uses: actions/download-artifact@v4
         with:
           name: ios-ui-products
@@ -188,11 +198,19 @@ jobs:
       - name: Restore UI test products
         working-directory: apps/ios
         run: tar -xf "$RUNNER_TEMP/HexUITests.tar"
+      - name: Wait for simulator
+        working-directory: apps/ios
+        run: |
+          while [[ ! -s build/ui-boot.status ]]; do sleep 1; done
+          cat build/ui-boot.log
+          exit "$(cat build/ui-boot.status)"
       - name: Run prebuilt UI tests with screenshots
         working-directory: apps/ios
         env:
           FULL_UI_TESTS: ${{ inputs.full_ui_tests }}
-        run: python3 ci_scripts/ui_tests.py --products build/DerivedData/Build/Products
+        run: |
+          python3 ci_scripts/ui_tests.py --booted "$(cat build/ui-destination)" \
+            --products build/DerivedData/Build/Products
       - name: Export UI screenshots
         if: ${{ always() }}
         run: |
@@ -215,6 +233,7 @@ jobs:
           path: |
             apps/ios/build/HexUITests.xcresult
             apps/ios/build/ui-tests.log
+            apps/ios/build/ui-boot.log
           if-no-files-found: warn
 
   archive:

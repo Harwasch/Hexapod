@@ -16,11 +16,27 @@ class IOSWorkflowTests(unittest.TestCase):
         self.assertEqual(option["type"], "boolean")
         self.assertIs(option["default"], False)
         job = self.workflow["jobs"]["ui-tests"]
-        runners = [step for step in job["steps"] if "ui_tests.py" in step.get("run", "")]
+        runners = [step for step in job["steps"] if "--products" in step.get("run", "")]
         self.assertEqual(len(runners), 1)
         self.assertEqual(runners[0]["env"]["FULL_UI_TESTS"], "${{ inputs.full_ui_tests }}")
         self.assertFalse(runners[0].get("continue-on-error", False))
         self.assertNotIn("full_ui_tests", runners[0].get("if", ""))
+
+    def test_simulator_boot_overlaps_product_transfer_and_gates_testing(self):
+        job = self.workflow["jobs"]["ui-tests"]
+        self.assertEqual(job["needs"], "app")
+        steps = job["steps"]
+        boot = next(s for s in steps if "--boot-only" in s.get("run", ""))
+        fetch = next(s for s in steps if s.get("with", {}).get("name") == "ios-ui-products")
+        restore = next(s for s in steps if s.get("name") == "Restore UI test products")
+        wait = next(s for s in steps if s.get("name") == "Wait for simulator")
+        run = next(s for s in steps if "--products" in s.get("run", ""))
+        self.assertTrue(boot["run"].strip().endswith("&"))
+        self.assertIn("--booted", run["run"])
+        sequence = [boot, fetch, restore, wait, run]
+        self.assertEqual(sequence, [s for s in steps if s in sequence])
+        for step in sequence:
+            self.assertNotIn("if", step)
 
     def test_both_suites_gate_testflight(self):
         jobs = self.workflow["jobs"]

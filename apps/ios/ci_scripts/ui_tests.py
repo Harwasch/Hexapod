@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 
 from packages import IOS, simulator_destination
 
@@ -56,14 +57,24 @@ def boot_simulator(destination):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--products', type=Path, help='Run the .xctestrun in a restored Build/Products directory')
+    boot = parser.add_mutually_exclusive_group()
+    boot.add_argument('--boot-only', type=Path, metavar='FILE', help='Write the destination once ready and exit')
+    boot.add_argument('--booted', help='Reuse a destination already checked by --boot-only')
     args = parser.parse_args()
-    devices = subprocess.run(
-        ['xcrun', 'simctl', 'list', 'devices', 'available', '--json'],
-        capture_output=True, text=True, check=True,
-    )
-    destination = simulator_destination(json.loads(devices.stdout)['devices'])
+    destination = args.booted
+    if destination is None:
+        start = time.monotonic()
+        devices = subprocess.run(
+            ['xcrun', 'simctl', 'list', 'devices', 'available', '--json'],
+            capture_output=True, text=True, check=True,
+        )
+        destination = simulator_destination(json.loads(devices.stdout)['devices'])
+        boot_simulator(destination)
+        print(f'Simulator ready after {time.monotonic() - start:.1f}s: {destination}', flush=True)
+        if args.boot_only:
+            args.boot_only.write_text(destination)
+            return 0
     command = ui_command(destination, products=args.products)
-    boot_simulator(destination)
     result = IOS / 'build/HexUITests.xcresult'
     if result.exists():
         shutil.rmtree(result)
