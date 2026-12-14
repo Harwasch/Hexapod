@@ -47,11 +47,11 @@ public enum ScanPreviewStyle: String, CaseIterable, Sendable {
     self.store = store
   }
   public var previewEnabled: Bool {
-    get { store.bool(forKey: Self.key) ?? true }
+    get { store.bool(forKey: Self.key) ?? false }
     set { update(newValue, key: Self.key, current: previewEnabled) }
   }
   public var previewStyle: ScanPreviewStyle {
-    get { (store.bool(forKey: Self.styleKey) ?? false) ? .splat : .discs }
+    get { (store.bool(forKey: Self.styleKey) ?? previewEnabled) ? .splat : .discs }
     set { update(newValue == .splat, key: Self.styleKey, current: previewStyle == .splat) }
   }
   /// Retired preferences are deliberately ignored; this cue defaults on for every install.

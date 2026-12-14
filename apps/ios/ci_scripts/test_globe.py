@@ -20,14 +20,11 @@ class GlobeTests(unittest.TestCase):
     def test_both_build_paths_generate_resources_before_xcode(self):
         workflow = (ROOT / ".github/workflows/ios.yml").read_text()
         jobs = yaml.safe_load(workflow)["jobs"]
-        self.assertEqual(workflow.count("bash apps/ios/ci_scripts/build_globe.sh"), 3)
-        for name in ("packages", "app", "testflight"):
-            steps = jobs[name]["steps"]
-            bundle = next(i for i, step in enumerate(steps) if step.get("name") == "Bundle local globe")
-            build = next(i for i, step in enumerate(steps) if step.get("name") in (
-                "Build every package for iOS Simulator", "Generate project"))
-            self.assertLess(bundle, build)
-        self.assertTrue(any(s.get("uses") == "actions/download-artifact@v4" for s in jobs["tests"]["steps"]))
+        self.assertEqual(workflow.count("bash apps/ios/ci_scripts/build_globe.sh"), 1)
+        steps = jobs["globe"]["steps"]
+        bundle = next(i for i, step in enumerate(steps) if step.get("name") == "Bundle local globe")
+        share = next(i for i, step in enumerate(steps) if step.get("uses") == "actions/upload-artifact@v4")
+        self.assertLess(bundle, share)
         cloud = (ROOT / "apps/ios/ci_scripts/ci_post_clone.sh").read_text()
         self.assertLess(cloud.index("build_globe.sh"), cloud.index("xcodegen generate"))
         package = (ROOT / "apps/ios/Modules/Globe/Package.swift").read_text()
@@ -36,11 +33,17 @@ class GlobeTests(unittest.TestCase):
         copy = (ROOT / "apps/web/scripts/copy-globe-embed.mjs").read_text()
         target = "apps/ios/Modules/Globe/Sources/Globe/Resources/GlobeWeb"
         self.assertIn(target + "/", copy)
-        artifact_paths = [
-            step["with"]["path"]
-            for job in jobs.values()
-            for step in job["steps"]
-            if step.get("uses", "").startswith(("actions/upload-artifact", "actions/download-artifact"))
-            and step.get("with", {}).get("name") == "ios-globe-resources"
-        ]
-        self.assertEqual(artifact_paths, [target, target, target])
+        self.assertFalse(any(s.get("with", {}).get("name") == "ios-globe-resources"
+                             for s in jobs["ui-tests"]["steps"]))
+        for name in ("globe", "app", "tests", "archive"):
+            steps = jobs[name]["steps"]
+            artifact = next(s for s in steps if s.get("with", {}).get("name") == "ios-globe-resources")
+            action = "upload" if name == "globe" else "download"
+            self.assertEqual(artifact["uses"], f"actions/{action}-artifact@v4")
+            self.assertEqual(artifact["with"]["path"], target)
+            if name == "globe":
+                continue
+            self.assertEqual(jobs[name]["needs"], "app" if name == "archive" else "globe")
+            build = next(i for i, step in enumerate(steps)
+                         if any(cmd in step.get("run", "") for cmd in ("xcodegen generate", "packages.py test")))
+            self.assertLess(steps.index(artifact), build)

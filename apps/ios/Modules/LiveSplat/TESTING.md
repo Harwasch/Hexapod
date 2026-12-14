@@ -32,11 +32,12 @@ also point inside that temporary directory.
   persisted off, stale keys ignored, shared active renderer and scan continuity.
 - Existing tests: voxel hashing/fusion/eviction, radii, coverage/replay, Gaussian
   normals/covariance/projection/sort, lifecycle, reversible quality and PLY validation.
-  Five-minute synthetic references assert flat allocated arrays and an 8 ms mean
-  CPU budget for 128 samples/keyframe. They do not measure full GPU work or RSS.
+  Five-minute synthetic references assert flat allocated arrays and report mean CPU
+  time for 128 samples/keyframe. Only physical iOS devices enforce the 8 ms budget.
+  They do not measure full GPU work or RSS.
 - App's existing capture admission test runs five minutes of synthetic 60 Hz input
-  with exactly 4,500 admissions and a mean admission target below 0.5 ms. Existing
-  bounded-writer, publication and capture bundle tests are unchanged.
+  with exactly 4,500 admissions. Linux and Simulator log the mean time per frame.
+  Physical iOS devices also enforce the 0.5 ms admission target.
 
 ## Apple compile and execution checks
 

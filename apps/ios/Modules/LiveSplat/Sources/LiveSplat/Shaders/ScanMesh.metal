@@ -1,0 +1,110 @@
+#include <metal_stdlib>
+using namespace metal;
+
+struct ScanVertex {
+    packed_float3 world;
+    float fade;
+    char4 hint;
+};
+
+struct MeshVertex {
+    float4 position [[position]];
+    float3 world;
+    float fade;
+    float2 direction;
+    float closer;
+};
+
+vertex MeshVertex roomMeshVertex(uint id [[vertex_id]], device const float4 *vertices [[buffer(0)]],
+                                 constant float4x4 &vp [[buffer(1)]]) {
+    float4 v = vertices[id];
+    return {vp * float4(v.xyz, 1), v.xyz, 0, float2(0), 0};
+}
+
+vertex MeshVertex scanMeshVertex(uint id [[vertex_id]], device const ScanVertex *vertices [[buffer(0)]],
+                                 constant float4x4 &vp [[buffer(1)]],
+                                 constant float2 &targetSize [[buffer(2)]]) {
+    ScanVertex v = vertices[id];
+    float3 world = float3(v.world);
+    float4 clip = vp * float4(world, 1);
+    float4 delta = vp * float4(float3(v.hint.xyz), 0);
+    // Derivative of clip.xy / clip.w, up to a positive scale. Account for
+    // drawable aspect and Metal's downward screen Y before interpolation.
+    float2 pixels = (delta.xy * clip.w - clip.xy * delta.w) * float2(targetSize.x, -targetSize.y);
+    float2 direction = dot(pixels, pixels) > 0 ? normalize(pixels) : float2(0);
+    return {clip, world, v.fade, direction, float(v.hint.w)};
+}
+
+struct ScanStyle {
+    float4 stripe;  // width, period, opacity, camera multiplier
+    float4 edge;    // white width and opacity, red contour width and threshold
+    float4 ink;     // red RGB, dot radius
+    float4 screen;  // drawable width, height, crawl offset, reserved
+};
+
+fragment float4 scanMeshFragment(MeshVertex in [[stage_in]],
+                                 texture2d<float> camera [[texture(0)]],
+                                 constant ScanStyle &style [[buffer(0)]]) {
+    // Derivatives must run before any lanes return the unmodified camera.
+    float gradient = fwidth(in.fade);
+    float2 targetSize = style.screen.xy;
+    constexpr sampler pixel(coord::normalized, address::clamp_to_edge, filter::nearest);
+    float4 background = camera.sample(pixel, in.position.xy / targetSize);
+    if (in.fade <= 0) return background;
+
+    float need = saturate(in.fade);
+    float period = style.stripe.y;
+    float2 p = in.position.xy;
+    float distance;
+    float notchMask = 1;
+    if (in.closer >= .5) {
+        float2 cell = (fract(p / period) - .5) * period;
+        distance = length(cell) - style.ink.w;
+    } else {
+        bool guided = dot(in.direction, in.direction) > 1e-4;
+        float2 dir = guided ? normalize(in.direction) : float2(.70710678, -.70710678);
+        // Pivot about the display centre to limit phase shifts as the phone turns.
+        if (guided) p -= .5 * targetSize;
+        float across = abs(fract(dot(p, float2(-dir.y, dir.x)) / period) - .5) * period;
+        distance = across - .5 * style.stripe.x;
+        if (guided) {
+            // Translation along a continuous stripe is invisible. Carry a
+            // pointed white notch along its length, tip first, every period.
+            float along = dot(p, dir) + across - style.screen.z;
+            float notch = abs(fract(along / period + .5) - .5) * period;
+            notchMask = smoothstep(-.5, .5, notch - style.edge.x);
+        }
+    }
+
+    float core = (1 - smoothstep(-.5, .5, distance)) * notchMask;
+    float rim = 1 - smoothstep(-.5, .5, distance - style.edge.x);
+    float3 red = style.ink.xyz;
+    float3 dim = background.rgb * style.stripe.w;
+    float3 outlined = mix(dim, float3(1), rim * style.edge.y);
+    float3 painted = mix(outlined, red, core * style.stripe.z);
+
+    // Centre the contour halfway between covered and the last quarter of
+    // need. Uniform triangles have no contour. Fade even subpixel slivers.
+    float threshold = style.edge.w;
+    float contour = 0;
+    if (gradient > 0) {
+        float pixels = abs(need - threshold) / gradient;
+        contour = saturate(.5 * style.edge.z + .5 - pixels) * smoothstep(0.0, .5 * threshold, need);
+    }
+    float3 color = mix(background.rgb, painted, need);
+    return float4(mix(color, red, contour), background.a);
+}
+
+#include "RoomSlab.h"
+fragment float4 roomMeshFragment(MeshVertex in [[stage_in]], uint face [[primitive_id]],
+                                  constant uint &count [[buffer(0)]],
+                                  constant RoomSlab *cuts [[buffer(1)]],
+                                  device const uchar *classes [[buffer(2)]]) {
+    for (uint i=0; i<count; ++i) {
+        if (classes[face] == uchar(cuts[i].centre.w) && insideCut(in.world, cuts[i]))
+            discard_fragment();
+    }
+    float3 n = normalize(cross(dfdx(in.world), dfdy(in.world)));
+    float light = .38 + .48 * abs(dot(n, normalize(float3(.35, 1, .55))));
+    return float4(light * float3(.81, .92, .95), 1);
+}

@@ -4,7 +4,7 @@
   import Testing
   @testable import ARAnswer
 
-  @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
+  @Test(.tags(.appleOnly), .enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
   @MainActor func inactiveHighlightAndScanningUninstallThePostprocess() throws {
     let view = ARView(frame: .zero, cameraMode: .nonAR, automaticallyConfigureSession: false)
     let overlay = try RealityAnswerOverlay(view: view)
@@ -28,7 +28,7 @@
 #endif
 
 #if canImport(RealityKit) && os(iOS)
-  @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
+  @Test(.tags(.appleOnly), .enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
   @MainActor func worldSurfaceRenderingYieldsThePostprocessToScanning() throws {
     let view = ARView(frame: .zero, cameraMode: .nonAR, automaticallyConfigureSession: false)
     let overlay = try RealityAnswerOverlay(view: view)

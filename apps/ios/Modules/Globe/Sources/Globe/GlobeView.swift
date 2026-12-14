@@ -50,8 +50,10 @@
       return !uiTestMode && selected == GlobeImplementation.appleMaps.rawValue
     }
 
+    // Keep the Back button and load tasks on one container as the content
+    // changes from connecting to the site list and then to the web view.
     public var body: some View {
-      Group {
+      ZStack {
         if failed {
           VStack(spacing: 12) {
             Label("Globe unavailable", systemImage: "wifi.exclamationmark")
@@ -112,6 +114,7 @@
           else { ProgressView("Connecting…") }
         }
       }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
       .overlay(alignment: .topLeading) {
         Button {
           dismiss()

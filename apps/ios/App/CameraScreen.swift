@@ -25,7 +25,6 @@ private enum CameraStyle {
   @State private var showSites = false
   @State private var trainCapture: LocalCapture?
   private let registry: PieceRegistry?
-  @AppStorage("hex.testflight.debugEnabled") private var testFlightDebug = false
   @State private var latestThumbnail: UIImage?
   @State private var fixtureBackground: UIImage?
   private let onCaptures: (() -> Void)?
@@ -41,17 +40,6 @@ private enum CameraStyle {
     self.onCaptures = onCaptures
     self.onSettings = onSettings
     self.onGlobe = onGlobe
-  }
-
-  private var showPerceptionPerformance: Bool {
-    #if DEBUG
-      let debug = true
-    #else
-      let debug = false
-    #endif
-    return PieceRegistry.menuAvailable(
-      debug: debug,
-      receipt: Bundle.main.appStoreReceiptURL?.lastPathComponent, enabled: testFlightDebug)
   }
 
   var body: some View {
@@ -91,7 +79,7 @@ private enum CameraStyle {
                 .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 .accessibilityIdentifier("scan.tip")
             }
-            if showPerceptionPerformance {
+            #if DEBUG
               Text(
                 model.perceptionPerformance + "\n" + model.selectionDiagnostics + "\n"
                   + model.pipelineDiagnostics
@@ -99,7 +87,7 @@ private enum CameraStyle {
                 .padding(.horizontal, 8).padding(.vertical, 4)
                 .background(.black.opacity(0.65), in: Capsule())
                 .allowsHitTesting(false).accessibilityIdentifier("camera.perceptionPerformance")
-            }
+            #endif
             if !model.answerEntities.isEmpty {
               HStack {
                 Spacer()
@@ -163,6 +151,8 @@ private enum CameraStyle {
     // Give the screen its own AX container instead of overriding every control's ID.
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("camera.screen")
+    .keepScreenAwake(model.cameraReady && model.canRecord && model.capturePhase.keepsScreenAwake
+      && model.savedCapture == nil && trainCapture == nil && !showSites)
     .toolbar(.hidden, for: .navigationBar)
     .sheet(isPresented: $showSites) { CameraSitePicker(model: model) }
     .task(id: model.latestCapture) { await loadLatestThumbnail() }
@@ -199,12 +189,12 @@ private enum CameraStyle {
       }.ignoresSafeArea()
         .accessibilityElement(children: .ignore).accessibilityLabel("Fixture camera still")
         .accessibilityIdentifier("fixture.still")
-      if model.recording, model.splatEnabled, model.previewGeneration > 0,
+      if model.recording, model.previewGeneration > 0,
         let renderer = model.liveSplat as? DefaultLiveSplatRenderer
       {
         FixtureSplatOverlay(renderer: renderer)
           .accessibilityElement(children: .ignore).accessibilityLabel("Static scan preview")
-          .accessibilityIdentifier("splat.staticPreview")
+          .accessibilityIdentifier(model.splatEnabled ? "splat.staticPreview" : "scan.mesh")
           .allowsHitTesting(false).ignoresSafeArea()
       }
     } else {

@@ -1,8 +1,10 @@
 """Dispatch workflow and UI target contracts, without Apple tools."""
 import json
 import os
+import plistlib
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -83,6 +85,124 @@ class UITestWorkflowTests(unittest.TestCase):
         self.assertEqual(command[command.index('-default-test-execution-time-allowance') + 1], '300')
         self.assertEqual(command[command.index('-maximum-test-execution-time-allowance') + 1], '300')
 
+    def test_smoke_filters_select_existing_flows_and_full_runs_everything(self):
+        destination = 'platform=iOS Simulator,id=fixture'
+        source = (ROOT / 'apps/ios/UITests/HexUITests.swift').read_text()
+        methods = ['testRecordUploadAndOpenCapture', 'testSettingsLiveSplatToggle']
+        for method in methods:
+            start = source.index(f'func {method}()')
+            flow = source[start:swift_group_end(source, source.index('{', start))]
+            self.assertNotIn('home.globe', flow)
+        expected = [f'-only-testing:HexUITests/HexUITests/{name}' for name in methods]
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ):
+            products = Path(directory)
+            run = products / 'HexUITests_iphonesimulator26.6-arm64.xctestrun'
+            run.touch()
+            for source_dir in (None, products):
+                os.environ.pop('FULL_UI_TESTS', None)
+                smoke = ui_command(destination, products=source_dir)
+                self.assertEqual([arg for arg in smoke if arg.startswith('-only-testing')], expected)
+                os.environ['FULL_UI_TESTS'] = 'false'
+                self.assertEqual(ui_command(destination, products=source_dir), smoke)
+                os.environ['FULL_UI_TESTS'] = 'true'
+                full = ui_command(destination, products=source_dir)
+                self.assertEqual(full, [arg for arg in smoke if arg not in expected])
+                self.assertFalse(any(arg.startswith('-skip-testing') for arg in full))
+                if source_dir:
+                    self.assertEqual(full[:4], ['xcodebuild', 'test-without-building', '-xctestrun', str(run)])
+                    self.assertNotIn('-scheme', full)
+                    self.assertNotIn('-project', full)
+                    self.assertNotIn('-derivedDataPath', full)
+                    self.assertIn(destination, full)
+                    self.assertEqual(full.count('300'), 2)
+
+    def test_missing_or_ambiguous_products_do_not_fall_back_to_a_build(self):
+        with tempfile.TemporaryDirectory() as directory:
+            products = Path(directory)
+            with self.assertRaisesRegex(ValueError, 'one .xctestrun'):
+                ui_command('fixture', products=products)
+            for name in ('cached', 'current'):
+                (products / f'{name}.xctestrun').touch()
+            with self.assertRaisesRegex(ValueError, 'one .xctestrun'):
+                ui_command('fixture', products=products)
+
+    def test_ui_products_relocate_with_the_runner_and_executable_modes(self):
+        jobs = self.workflow['jobs']
+        app = jobs['app']['steps']
+        ui = jobs['ui-tests']['steps']
+        build = next(s for s in app if s.get('name') == 'Build without signing')
+        self.assertIn('xcodebuild build-for-testing -project Hex.xcodeproj -scheme HexUITests', build['run'])
+        self.assertIn('-derivedDataPath build/DerivedData', build['run'])
+        self.assertEqual(self.project['schemes']['HexUITests']['build']['targets']['Hex'], 'all')
+        pack = next(s for s in app if s.get('name') == 'Pack UI test products')
+        self.assertEqual(pack['env']['FULL_UI_TESTS'], '${{ inputs.full_ui_tests }}')
+        share = next(s for s in app if s.get('name') == 'Share UI test products')['with']
+        fetch = next(s for s in ui if s.get('uses') == 'actions/download-artifact@v4')['with']
+        self.assertEqual(share['name'], fetch['name'])
+        self.assertEqual(share['path'], fetch['path'] + '/HexUITests.tar')
+        self.assertEqual(share['retention-days'], 1)
+        self.assertEqual(share['if-no-files-found'], 'error')
+        restore = next(s for s in ui if s.get('name') == 'Restore UI test products')
+        runner = next(s for s in ui if '--products' in s.get('run', ''))
+        self.assertNotIn('xcodegen', str(ui))
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ, RUNNER_TEMP=directory)
+            source = Path(directory) / 'build machine'
+            relative = Path('build/DerivedData/Build/Products')
+            products = source / relative
+            debug = products / 'Debug-iphonesimulator'
+            host = debug / 'HexUITests-Runner.app'
+            bundle = host / 'PlugIns/HexUITests.xctest'
+            bundle.mkdir(parents=True)
+            app_dir = debug / 'Hex.app'
+            app_dir.mkdir()
+            (app_dir / 'Hex').touch(mode=0o755)
+            (app_dir / 'link').symlink_to('Hex')
+            paths = dict(TestHostPath='__TESTROOT__/Debug-iphonesimulator/HexUITests-Runner.app',
+                         TestBundlePath='__TESTHOST__/PlugIns/HexUITests.xctest',
+                         UITargetAppPath='__TESTROOT__/Debug-iphonesimulator/Hex.app')
+            (products / 'HexUITests.xctestrun').write_bytes(plistlib.dumps(paths))
+            globe = app_dir / 'Globe_Globe.bundle/GlobeWeb/globe-embed.html'
+            globe.parent.mkdir(parents=True)
+            globe.touch()
+            for full in ('false', 'true'):
+                env['FULL_UI_TESTS'] = full
+                target = Path(directory) / f'test machine {full}'
+                target.mkdir()
+                for step, cwd in ((pack, source), (restore, target)):
+                    subprocess.run(['bash', '-eo', 'pipefail', '-c', step['run']], cwd=cwd, env=env, check=True)
+                self.assertEqual((target / globe.relative_to(source)).exists(), full == 'true')
+                self.assertTrue((target / (app_dir / 'Hex').relative_to(source)).exists())
+            restored = target / runner['run'].split('--products ')[1].strip()
+            command = ui_command('fixture', products=restored)
+            run = Path(command[command.index('-xctestrun') + 1])
+            paths = plistlib.loads(run.read_bytes())
+            root = str(run.parent)
+            host = paths['TestHostPath'].replace('__TESTROOT__', root)
+            self.assertTrue(Path(paths['TestBundlePath'].replace('__TESTHOST__', host)).is_dir())
+            app_dir = Path(paths['UITargetAppPath'].replace('__TESTROOT__', root))
+            self.assertTrue((app_dir / 'link').is_symlink())
+            self.assertTrue(os.access(app_dir / 'Hex', os.X_OK))
+
+    def test_only_the_credential_flow_enters_a_token(self):
+        source = (ROOT / 'apps/ios/UITests/HexUITests.swift').read_text()
+        start = source.index('func testSettingsAndKeychainSignIn()')
+        end = swift_group_end(source, source.index('{', start))
+        self.assertIn('tap("settings.signIn"', source[start:end])
+        self.assertNotIn('tap("settings.signIn"', source[:start] + source[end:])
+        self.assertNotIn('secureTextFields["settings.token"].typeText', source[:start] + source[end:])
+
+    def test_settings_smoke_toggles_and_restores_live_splat(self):
+        source = (ROOT / 'apps/ios/UITests/HexUITests.swift').read_text()
+        start = source.index('func testSettingsLiveSplatToggle()')
+        flow = source[start:swift_group_end(source, source.index('{', start))]
+        self.assertIn('app.switches["settings.liveSplat"]', flow)
+        self.assertIn('tap("settings.back"', flow)
+        self.assertEqual(flow.count('toggle.tap()'), 2)
+        self.assertIn('waitFor(NSPredicate(format: "value == %@", original)', flow)
+        self.assertGreaterEqual(flow.count('screenshot('), 2)
+        self.assertIn('launchFixture()', flow)
+
     def test_boot_waits_before_testing_and_propagates_boot_failure(self):
         for already_booted in (False, True):
             devices = {'devices': {'runtime': [{'udid': 'fixture'}] if already_booted else []}}
@@ -101,6 +221,73 @@ class UITestWorkflowTests(unittest.TestCase):
                 boot_simulator('platform=iOS Simulator,id=fixture')
             self.assertEqual(run.call_count, 2)
 
+    def test_background_boot_and_prebuilt_runner_share_one_checked_device(self):
+        steps = self.workflow['jobs']['ui-tests']['steps']
+        commands = {s.get('name'): s.get('run') for s in steps}
+        for failure in (False, True):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                ios = Path(directory)
+                scripts = ios / 'ci_scripts'
+                scripts.mkdir()
+                for name in ('ui_tests.py', 'packages.py'):
+                    (scripts / name).write_bytes((ROOT / 'apps/ios/ci_scripts' / name).read_bytes())
+                products = ios / 'build/DerivedData/Build/Products'
+                products.mkdir(parents=True)
+                (products / 'HexUITests.xctestrun').touch()
+                xcrun = ios / 'xcrun'
+                xcrun.write_text("""#!/bin/bash
+echo "$*" >> calls
+case "$*" in
+  'simctl list devices available --json')
+    echo '{"devices":{"runtime.iOS-26-0":[{"name":"iPhone 17 Pro","isAvailable":true,"udid":"fixture"}]}}' ;;
+  'simctl list devices booted --json') echo '{"devices":{}}' ;;
+  'simctl boot fixture') exit 0 ;;
+  'simctl bootstatus fixture -b') exit "$BOOT_STATUS" ;;
+  *) exit 42 ;;
+esac
+""")
+                xcrun.chmod(0o755)
+                xcode = ios / 'xcodebuild'
+                xcode.write_text('#!/bin/bash\necho "$*" >> calls\nexit 17\n')
+                xcode.chmod(0o755)
+                env = dict(os.environ, PATH=directory + os.pathsep + os.environ['PATH'],
+                           BOOT_STATUS='9' if failure else '0', FULL_UI_TESTS='false')
+
+                def run(name):
+                    return subprocess.run(['bash', '-e', '-c', commands[name]], cwd=ios,
+                                          env=env, capture_output=True, text=True, timeout=10)
+
+                self.assertEqual(run('Start simulator boot').returncode, 0)
+                wait = run('Wait for simulator')
+                if failure:
+                    self.assertNotEqual(wait.returncode, 0)
+                    self.assertIn('CalledProcessError', wait.stdout)
+                    self.assertFalse((ios / 'build/ui-destination').exists())
+                else:
+                    self.assertEqual(wait.returncode, 0, wait.stdout)
+                    result = run('Run prebuilt UI tests with screenshots')
+                    self.assertEqual(result.returncode, 17, result.stderr)
+                    calls = (ios / 'calls').read_text().splitlines()
+                    self.assertEqual(calls[-2], 'simctl bootstatus fixture -b')
+                    self.assertIn('test-without-building -xctestrun', calls[-1])
+                    self.assertIn('-destination platform=iOS Simulator,id=fixture', calls[-1])
+                    self.assertEqual(calls[-1].count('-only-testing:'), 2)
+
+    def test_wait_fails_if_the_background_process_dies_without_reporting(self):
+        steps = self.workflow['jobs']['ui-tests']['steps']
+        wait = next(s for s in steps if s.get('name') == 'Wait for simulator')
+        with tempfile.TemporaryDirectory() as directory:
+            build = Path(directory) / 'build'
+            build.mkdir()
+            (build / 'ui-boot.log').write_text('boot interrupted')
+            stopped = subprocess.Popen(['true'])
+            stopped.wait()
+            (build / 'ui-boot.pid').write_text(str(stopped.pid))
+            result = subprocess.run(['bash', '-e', '-c', wait['run']], cwd=directory,
+                                    capture_output=True, text=True, timeout=3)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('boot interrupted', result.stdout)
+
     def test_real_public_service_defaults_and_token_propagation(self):
         settings = self.project['settings']['base']
         properties = self.project['targets']['Hex']['info']['properties']
@@ -110,9 +297,8 @@ class UITestWorkflowTests(unittest.TestCase):
             self.assertEqual(properties[key], '$(' + key + ')')
         self.assertIn('vars.VITE_API_BASE_URL', self.workflow['env']['HEX_API_BASE_URL'])
         self.assertNotIn('HEX_API_WRITE_TOKEN', properties)
-        for name in ('packages', 'app', 'testflight'):
-            bundle = next(s for s in self.workflow['jobs'][name]['steps'] if s.get('name') == 'Bundle local globe')
-            self.assertEqual(bundle['env']['VITE_CESIUM_ION_ACCESS_TOKEN'], '${{ secrets.VITE_CESIUM_ION_ACCESS_TOKEN }}')
+        bundle = next(s for s in self.workflow['jobs']['globe']['steps'] if s.get('name') == 'Bundle local globe')
+        self.assertEqual(bundle['env']['VITE_CESIUM_ION_ACCESS_TOKEN'], '${{ secrets.VITE_CESIUM_ION_ACCESS_TOKEN }}')
 
     def test_screenshots_export_even_after_failure_and_block_testflight(self):
         steps = self.workflow['jobs']['ui-tests']['steps']
@@ -123,8 +309,12 @@ class UITestWorkflowTests(unittest.TestCase):
         self.assertIn('--path apps/ios/build/HexUITests.xcresult', export['run'])
         artifact = next(s for s in steps if s.get('with', {}).get('name') == 'ios-ui-screenshots')
         self.assertEqual(artifact['if'], '${{ always() }}')
+        result = next(s for s in steps if s.get('with', {}).get('name') == 'ios-ui-result')
+        self.assertEqual(result['if'], '${{ always() }}')
+        for filename in ('HexUITests.xcresult', 'ui-tests.log', 'ui-boot.log'):
+            self.assertIn('apps/ios/build/' + filename, result['with']['path'].splitlines())
         self.assertEqual(self.workflow['jobs']['ui-tests']['needs'], 'app')
-        self.assertEqual(self.workflow['jobs']['testflight']['needs'], ['packages', 'app', 'tests', 'ui-tests'])
+        self.assertEqual(self.workflow['jobs']['testflight']['needs'], ['archive', 'tests', 'ui-tests'])
         self.assertFalse(any('ui_tests.py' in s.get('run', '') for s in self.workflow['jobs']['tests']['steps']))
 
     def test_fixture_resources_are_debug_only(self):
@@ -153,6 +343,18 @@ class UITestWorkflowTests(unittest.TestCase):
         # Keep native presentations working while SwiftUI quiets fixture views.
         self.assertNotIn('UIView.setAnimationsEnabled(false)', source)
         self.assertIn('transaction.disablesAnimations = true', source)
+
+    def test_globe_back_stays_above_one_stable_map_container(self):
+        globe = ROOT / 'apps/ios/Modules/Globe/Sources/Globe'
+        view = (globe / 'GlobeView.swift').read_text()
+        body = view.split('public var body: some View {', 1)[1].strip()
+        # Group distributes overlays and tasks to the changing loading/map branches.
+        self.assertTrue(body.startswith('ZStack {'))
+        stack = body[:swift_group_end(body, body.index('{'))]
+        self.assertNotIn('"globe.back"', stack)
+        self.assertEqual(body.count('.accessibilityIdentifier("globe.back")'), 1)
+        web = (globe / 'CesiumGlobeView.swift').read_text()
+        self.assertIn('webView.accessibilityElementsHidden = uiTestMode', web)
 
     def test_scan_sheet_identifiers_belong_to_buttons(self):
         source = (ROOT / 'apps/ios/Modules/Globe/Sources/Globe/GlobeView.swift').read_text()
@@ -325,6 +527,9 @@ class UITestWorkflowTests(unittest.TestCase):
         constants = dict(re.findall(r'static let (\w+) = "([^"]+)"', contract))
         for path in sources:
             source = path.read_text()
+            # The Metal canvas assigns its UIKit identifier after its first draw.
+            declared.extend(re.escape(name) for name in re.findall(
+                r'\.accessibilityIdentifier\s*=\s*"([^"]+)"', source))
             # Include both arms of the two identifier ternaries in CameraScreen.
             # Build B keeps its public identifier constants in a portable enum.
             for name in re.findall(r'\bTrainingID\.(\w+)', source):
@@ -338,7 +543,7 @@ class UITestWorkflowTests(unittest.TestCase):
                         pattern += '.*'
                     declared.append(pattern)
         used = set(re.findall(
-            r'"((?:home|scan|fixture|splat|upload|capture|captures|globe|ask|answer|entity|settings|train|result|inplace|refine)\.[^"\\]+)"',
+            r'"((?:home|scan|fixture|splat|upload|capture|captures|viewer|globe|ask|answer|entity|settings|train|result|inplace|refine)\.[^"\\]+)"',
             tests,
         ))
         self.assertGreater(len(used), 25)

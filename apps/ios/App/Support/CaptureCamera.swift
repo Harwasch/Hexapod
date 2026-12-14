@@ -3,6 +3,7 @@
   @preconcurrency import AVFoundation
   import Capture
   import Foundation
+  import OSLog
 
   /// The camera side of a scan: which video format the session runs, the exposure lock held
   /// while recording, each frame's exposure, and the motion-blur cue.
@@ -21,11 +22,21 @@
     private var control = CaptureExposureControl(mode: "auto", whiteBalance: "auto")
     private var device: AVCaptureDevice?
     private var meter = MotionBlurMeter()
+    private let logger = Logger(subsystem: "Hex", category: "ScanMesh")
+    private var lastMotionLog = -Double.infinity
     private var probe = FourKProbe()
     /// This session's rejection, recorded into the default-format session that follows it.
     private var sessionFallback: CaptureFormatFallback?
     private var sessionStarted = Date.distantPast
-    /// Called once, off the main thread, when the 4K format must be abandoned.
+    private var meshEnabled = false
+    private var rejectedMeshFormat = false
+    var usesMesh: Bool { mutex.withLock { meshEnabled } }
+    var readyToRecord: Bool {
+      mutex.withLock {
+        !rejectedMeshFormat && ((!meshEnabled && format?.kind == "default") || probe.verdict == .accepted)
+      }
+    }
+    var onMeshRejected: (@Sendable () -> Void)?
     var onFourKRejected: (@Sendable () -> Void)?
 
     var motionLevel: MotionBlurMeter.Level { mutex.withLock { meter.level } }
@@ -51,6 +62,8 @@
       let format = configuration.videoFormat
       let persisted = Self.persistedFallback
       mutex.withLock {
+        rejectedMeshFormat = false
+        meshEnabled = configuration.sceneReconstruction == .meshWithClassification
         self.format = CaptureVideoFormat(
           kind: kind, width: Int(format.imageResolution.width),
           height: Int(format.imageResolution.height), framesPerSecond: format.framesPerSecond,
@@ -58,6 +71,7 @@
         if kind == "4k" { sessionFallback = nil }
         device = ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera
         meter = MotionBlurMeter()
+        lastMotionLog = -Double.infinity
         probe = FourKProbe()
         sessionStarted = Date()
       }
@@ -145,6 +159,17 @@
       let image = frame.camera.imageResolution
       let map = frame.smoothedSceneDepth != nil ? frame.sceneDepth?.depthMap : nil
       let depthSize = map.map { (CVPixelBufferGetWidth($0), CVPixelBufferGetHeight($0)) }
+      let wrongFormat = mutex.withLock {
+        guard meshEnabled, !rejectedMeshFormat, let format, probe.verdict == .pending,
+          format.width != Int(image.width) || format.height != Int(image.height) else { return false }
+        rejectedMeshFormat = true
+        return true
+      }
+      if wrongFormat {
+        onMeshRejected?()
+        return
+      }
+      var logBlur: Double?
       let rejected = mutex.withLock { () -> (CaptureFormatFallback, Bool)? in
         meter.update(
           time: frame.timestamp,
@@ -152,7 +177,11 @@
             (0..<4).map { Double(frame.camera.transform[$0][row]) }
           },
           focalPx: Double(k[0][0]), shutterS: frame.camera.exposureDuration, depthM: depth)
-        guard format?.kind == "4k", probe.verdict == .pending else { return nil }
+        if meshEnabled, frame.timestamp - lastMotionLog >= 1 {
+          lastMotionLog = frame.timestamp
+          logBlur = meter.blurPixels
+        }
+        guard meshEnabled || format?.kind == "4k", probe.verdict == .pending else { return nil }
         let verdict = probe.observe(
           time: frame.timestamp, imageWidth: Int(image.width), imageHeight: Int(image.height),
           depthWidth: depthSize?.0, depthHeight: depthSize?.1)
@@ -161,10 +190,19 @@
         let evidence = CaptureFormatFallback(
           reason: reason, imageWidth: Int(image.width), imageHeight: Int(image.height),
           depthWidth: depthSize?.0, depthHeight: depthSize?.1)
+        if meshEnabled { return (evidence, false) }
         sessionFallback = evidence
         return (evidence, persist)
       }
+      if let logBlur {
+        let focal = k[0][0], shutter = frame.camera.exposureDuration, centre = depth ?? 0
+        logger.notice("Cue blurPx=\(logBlur) fxPx=\(focal) shutterS=\(shutter) centreM=\(centre)")
+      }
       guard let (evidence, persist) = rejected else { return }
+      if usesMesh {
+        onMeshRejected?()
+        return
+      }
       if persist, let data = try? JSONEncoder().encode(evidence) {
         UserDefaults.standard.set(data, forKey: Self.fourKFallbackKey)
       }

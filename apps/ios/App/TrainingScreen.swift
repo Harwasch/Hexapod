@@ -109,6 +109,7 @@
       }
       .preferredColorScheme(.dark).foregroundStyle(HexStyle.text)
       .background(model.inPlace ? Color.clear : HexStyle.background)
+      .keepScreenAwake(model.experience.stage.keepsScreenAwake && !closing)
       .task(id: model.experience.stage) { await pollCloud() }
       .onChange(of: queue.states[model.capture.id]) { _, _ in
         if LaunchMode.current.isUITest { Task { await refreshCloud() } }
@@ -246,8 +247,14 @@
     private var failure: some View {
       VStack(spacing: 16) {
         Image(systemName: "sparkles").font(.largeTitle).foregroundStyle(HexStyle.teal)
-        Text("Let’s try that again").font(.title3.weight(.semibold))
+        Text(model.experience.failureTitle(best: model.best)).font(.title3.weight(.semibold))
         Text("Your scan is safe.").font(.footnote).foregroundStyle(HexStyle.muted)
+        if model.best && model.experience.memoryLimited {
+          Button("Try Quick", systemImage: "bolt") {
+            model.best = false
+            model.start()
+          }
+        }
         Button("Retry", systemImage: "arrow.clockwise") { model.start() }
           .frame(minHeight: 48).accessibilityIdentifier(TrainingID.retry)
       }.frame(maxWidth: .infinity).padding(24)

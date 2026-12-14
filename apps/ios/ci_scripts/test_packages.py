@@ -9,10 +9,100 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import yaml
+
 import packages
 
 
 class PackageRunnerTests(unittest.TestCase):
+    def test_matrix_runs_every_real_manifest_once_with_independent_logs(self):
+        root = packages.IOS.parents[1]
+        jobs = yaml.safe_load((root / '.github/workflows/ios.yml').read_text())['jobs']
+        tests = jobs['tests']
+        self.assertIs(tests['strategy']['fail-fast'], False)
+        shards = tests['strategy']['matrix']['shard']
+        self.assertCountEqual(shards, [1, 2])
+        self.assertCountEqual(shards, packages.SHARDS)
+        self.assertNotIn('continue-on-error', tests)
+        runner = next(step for step in tests['steps'] if 'packages.py' in step.get('run', ''))
+        self.assertIn('packages.py test --shard ${{ matrix.shard }}', runner['run'])
+        self.assertNotIn('continue-on-error', runner)
+        upload = next(step for step in tests['steps'] if step.get('uses') == 'actions/upload-artifact@v4')
+        self.assertEqual(upload['if'], '${{ always() }}')
+        self.assertEqual(upload['with']['name'], 'ios-test-logs-${{ matrix.shard }}')
+        self.assertEqual(upload['with']['path'], 'apps/ios/build/test-logs')
+        expected = list(packages.IOS.glob('Modules/*/Package.swift')) + [packages.IOS / 'App/Package.swift']
+        actual = [path for shard in shards for path in packages.manifests(packages.IOS, shard)]
+        self.assertCountEqual(actual, expected)
+
+    def test_apple_inventory_counts_functions_once_and_omits_host_and_device_cases(self):
+        counts = packages.apple_inventory(packages.IOS)
+        self.assertEqual({name: n for name, n in counts.items() if n}, {
+            'ARAnswer': 3, 'Capture': 1, 'LiveSplat': 16, 'Networking': 1, 'Perception': 2, 'App': 1,
+        })
+        self.assertEqual([sum(counts[name] for name in group) for group in packages.SHARDS.values()], [21, 3])
+
+    def test_new_apple_imports_and_untagged_guarded_siblings_fail_the_check(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'FeatureTests.swift'
+            for code in [
+                '@preconcurrency import Metal', 'import UIKit', 'import NewFramework',
+                '@Test(.tags(.appleOnly)) func portable() {}',
+                '#if os(iOS)\n@Test func newTest() {}\n#endif',
+                '#if canImport(ARKit)\n@Test(.tags(.appleOnly)) func old() {}\n@Test func new() {}\n#endif',
+                '#if canImport(RealityKit)\nfinal class Scene: XCTestCase { }\n#endif',
+            ]:
+                path.write_text(code)
+                with self.subTest(code=code), self.assertRaisesRegex(ValueError, 'appleOnly'):
+                    packages.simulator_tests(path, packages.PORTABLE)
+            path.write_text('#if canImport(FoundationNetworking)\nimport FoundationNetworking\n#endif\n'
+                            '#if !os(iOS)\n@Test func linux() {}\n#endif')
+            self.assertEqual(packages.simulator_tests(path, packages.PORTABLE), 0)
+
+    def test_default_skips_portable_manifests_and_rejects_silent_filter_misses(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ios = Path(directory)
+            for name in ('Modules/Native', 'Modules/Extra', 'Modules/Portable', 'App'):
+                target = ios / name / 'Tests'
+                target.mkdir(parents=True)
+                (target.parent / 'Package.swift').touch()
+                code = '@Test func shared() {}'
+                if name != 'Modules/Portable':
+                    code += '\n#if os(iOS)\n@Test(.tags(.appleOnly)) func apple() {}\n#endif'
+                (target / 'Tests.swift').write_text(code)
+
+            calls = []
+
+            def run(command, **kwargs):
+                parent = kwargs['cwd'].name
+                self.assertNotEqual(parent, 'Portable')
+                if command[0] == 'swift':
+                    data = {'name': parent, 'targets': [{'type': 'test'}]}
+                    return subprocess.CompletedProcess(command, 0, json.dumps(data))
+                calls.append(command)
+                if parent == 'Extra':
+                    kwargs['stdout'].write('Executed 3 tests, with 0 failures\n')
+                if parent != 'Native':
+                    kwargs['stdout'].write('✔ Test run with 1 test in 0 suites passed after 1 second.\n')
+                return subprocess.CompletedProcess(command, 0)
+
+            with patch.object(packages.subprocess, 'run', side_effect=run), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(packages.run_packages('test', ios, 'fixture'), 1)
+            self.assertEqual(len(calls), 3)
+            for command in calls:
+                self.assertEqual(command[command.index('-only-testing-tags') + 1], 'appleOnly')
+            self.assertIn('-skip-testing:AppSupportTests/ScanPerformanceTests', calls[-1])
+            summary = (ios / 'build/test-logs/summary.md').read_text()
+            self.assertIn('Modules/Native | FAIL', summary)
+            self.assertIn('Modules/Extra | FAIL', summary)
+            self.assertIn('App | PASS | test (1 Apple-only)', summary)
+
+    def test_shards_reject_missing_or_duplicate_assignments_before_building(self):
+        for names in [(), ('App', 'App')]:
+            with patch.dict(packages.SHARDS, {1: names}):
+                with self.assertRaisesRegex(ValueError, 'exactly once'):
+                    packages.manifests(packages.IOS, 2)
+
     def test_build_collects_failures_and_still_builds_app_support(self):
         with tempfile.TemporaryDirectory() as directory:
             ios = Path(directory)
@@ -72,11 +162,12 @@ class PackageRunnerTests(unittest.TestCase):
                 packages.os.environ, {}, clear=False
             ), contextlib.redirect_stdout(io.StringIO()):
                 packages.os.environ.pop('GITHUB_STEP_SUMMARY', None)
-                self.assertEqual(packages.run_packages('test', ios, destination='x'), 0)
+                self.assertEqual(packages.run_packages('test', ios, destination='x', full=True), 0)
+            self.assertTrue(all('-only-testing-tags' not in c for c in calls))
             schemes = [c[c.index('-scheme') + 1] for c in calls]
             self.assertEqual(schemes, ['Multi-Package', 'Single', 'AppSupport'])
 
-    def test_manifest_failure_does_not_stop_other_packages_and_tests_skip_empty_targets(self):
+    def test_manifest_failure_does_not_stop_other_packages_and_builds_packages_without_tests(self):
         with tempfile.TemporaryDirectory() as directory:
             ios = Path(directory)
             for name in ('Modules/Broken', 'Modules/Empty', 'App'):
@@ -96,11 +187,11 @@ class PackageRunnerTests(unittest.TestCase):
                 return subprocess.CompletedProcess(command, 0)
 
             with patch.object(packages.subprocess, 'run', side_effect=run), contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(packages.run_packages('test', ios, 'platform=iOS Simulator,id=chosen'), 1)
-            self.assertEqual(len(commands), 1)
-            self.assertEqual(commands[0][1], 'test')
-            self.assertIn('platform=iOS Simulator,id=chosen', commands[0])
-            self.assertIn('No test targets', (ios / 'build/test-logs/summary.md').read_text())
+                self.assertEqual(packages.run_packages('test', ios, 'platform=iOS Simulator,id=chosen', full=True), 1)
+            self.assertEqual([c[1] for c in commands], ['build', 'test'])
+            self.assertIn('generic/platform=iOS Simulator', commands[0])
+            self.assertIn('platform=iOS Simulator,id=chosen', commands[1])
+            self.assertIn('| Modules/Empty | PASS | build |', (ios / 'build/test-logs/summary.md').read_text())
 
     def test_simulator_preference_fallback_and_unavailable_devices(self):
         def device(name, udid, available=True):

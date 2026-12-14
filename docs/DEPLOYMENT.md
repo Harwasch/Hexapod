@@ -2092,25 +2092,46 @@ Honestly, and not quietly left on the list:
 
 ### iPhone app — TestFlight (optional)
 
-`.github/workflows/ios.yml` is dispatch-only, with `testflight` (boolean, default false)
-and `bundle_id` inputs. New runs cancel superseded runs on the same ref. The `packages`
-(20-minute limit) and `app` (30-minute limit) jobs start in parallel without secrets.
-`packages` builds every local module and AppSupport for iOS Simulator, retains every
-package log, and reports all failures together. `app` builds the unsigned simulator app
-with macro validation skipped, retains its raw log alongside formatted console output,
-and lists every `error:` line in the step summary. `tests` follows `app` (45-minute limit),
-running each package with test targets on an available iPhone 17 Pro simulator, or the
-newest available iPhone/runtime. A separate `ui-tests` job also follows `app` and
-runs in parallel with `tests` (40-minute limit). It generates the `HexUITests` scheme,
-boots the simulator and waits for boot completion, then runs the app UI flows with
-per-test timeouts enabled and a 300-second default and maximum execution allowance. Screenshot attachments are retained on passing tests,
-exported with `xcresulttool export attachments`, and uploaded as `ios-ui-screenshots`
-even after a test failure. `ios-ui-result` retains the result bundle and raw UI log.
-SwiftPM and app DerivedData are cached by manifests.
+`.github/workflows/ios.yml` is dispatch-only. Set `bundle_id` to the registered
+identifier. All four switches default to false. New runs cancel superseded runs
+on the same ref. [All Linux package tests on HWGeekom](../apps/ios/TESTING.md)
+must pass before any push.
 
-With `testflight=true`, `testflight` waits for all four jobs (45-minute limit), then
-archives, signs and uploads the app. It skips with a message unless all four of these
-repository secrets exist. Make the key in App Store Connect → Users and Access →
+1. `globe` prepares web resources on Linux. Then `app` (30-minute limit) and two
+   `tests` shards (45 minutes each) start together on macOS. The shards default to
+   Apple-only simulator tests. Set `full_package_tests=true` to run
+   every module and AppSupport. Both modes report all failures and keep
+   `ios-test-logs-1` and `ios-test-logs-2`.
+2. `app` builds the unsigned Debug app and UI runner together with
+   `build-for-testing` on the `HexUITests` scheme. It skips macro validation,
+   keeps the raw log alongside formatted output and lists every `error:` line
+   in the step summary. It shares a tar of the simulator products and
+   `.xctestrun` as `ios-ui-products` for one day. Rerun `app` if it expires.
+3. After `app` passes, `ui-tests` (40-minute limit) boots the simulator while
+   downloading those products. With `testflight=true`, `archive` starts at the
+   same time (45-minute limit) and creates an ad hoc signed Release archive.
+4. Only `testflight` (15-minute limit) runs the App Store Connect export, which
+   applies the distribution signature and uploads the app and symbols. It requires
+   a successful archive, both shards and the selected UI suite. With the input
+   off, neither release job runs.
+
+The simulator jobs prefer an available iPhone 17 Pro and fall back to the newest
+available iPhone/runtime. After checking boot readiness, the UI job runs
+`test-without-building -xctestrun` with the two smoke filters or, with
+`full_ui_tests=true`, all flows. The default and maximum per-test allowances
+are 300 seconds. Even on failure, it exports screenshot attachments with
+`xcresulttool export attachments` to `ios-ui-screenshots` and retains the
+result bundle, boot log and test log in `ios-ui-result`.
+
+Set `clean_build=true` to bypass SwiftPM and compiler cache restores. Successful
+unsigned builds save fresh entries. The archive job only reuses SwiftPM downloads
+and never caches release outputs. It transfers only the encrypted `Hex.xcarchive` tar file in
+`ios-archive` for one day. The archive can contain the bundled phone key.
+GnuPG uses a passphrase derived from the full `ASC_KEY_P8` and run ID.
+Rerun the archive if the artifact expires or the key changes between jobs.
+Both jobs clean their temporary directories. Missing signing secrets skip
+archiving and upload with a notice. Configure all four repository secrets below.
+Make the key in App Store Connect → Users and Access →
 Integrations → App Store Connect API, with the **Admin** role: Apple lets only Admin keys
 use the cloud-managed distribution certificate the upload is signed with.
 
@@ -2122,14 +2143,14 @@ use the cloud-managed distribution certificate the upload is signed with.
 | `APPLE_TEAM_ID` | the 10-character team id (Membership details page) |
 
 The iOS globe bundles local Cesium resources. With dependencies already present, run
-`heavy bash apps/ios/ci_scripts/build_globe.sh` before XcodeGen. The independent `packages` and `app` jobs, plus the optional `testflight` job,
-provision Node/pnpm, install the lockfile, and run this command before their Xcode build.
-The package build needs the generated Globe resource directory even for compilation;
-`tests` and `ui-tests` download the real globe resources from `app` instead of rebuilding them.
+`heavy bash apps/ios/ci_scripts/build_globe.sh` before XcodeGen. The `globe` job provisions
+Node/pnpm, installs the lockfile and runs this command. The app, package shards
+and archive download the same `ios-globe-resources` artifact. Full UI tests get
+the globe inside the prebuilt app. The smoke transfer excludes `GlobeWeb`.
 Xcode Cloud's `ci_post_clone.sh` uses the same command and requires Node 22.12+, pnpm 10
 and the installed web dependencies in its environment. The generated approximately 11 MB
 resource tree is ignored in git; the source entry, schema and tiny splat fixture are tracked.
-All three globe builds receive the existing `VITE_CESIUM_ION_ACCESS_TOKEN` repository
+Only `globe` receives the existing `VITE_CESIUM_ION_ACCESS_TOKEN` repository
 secret, the same public read token used by the deployed web build. The embedded globe
 uses world imagery and terrain with that token. Without it, OpenStreetMap imagery
 covers bundled Natural Earth; a network failure keeps the bundled map and displays
@@ -2138,7 +2159,8 @@ Map offline. Terrain unavailability is visible. No server secret enters the glob
 The app's public `HEX_API_BASE_URL` defaults to `https://twin-api.fly.dev` (the app
 named in `fly.toml`), and `HEX_WEB_BASE_URL` to `https://twin-web-f57.pages.dev`.
 The workflow uses `vars.VITE_API_BASE_URL` when set and explicitly passes both build
-settings to app builds, UI tests and archives. These are substituted into Info.plist.
+settings to the simulator build and archive. UI tests use the values already
+substituted into the simulator app's Info.plist.
 Settings stores a pasted API credential in the Keychain and shows only that value.
 It overrides the bundled phone key; clearing it restores the bundled fallback.
 The optional GitHub secret `PHONE_API_TOKEN` is the phone key itself. Only the

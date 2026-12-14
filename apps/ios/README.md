@@ -10,19 +10,22 @@ your registered identifier. The shell opens an AR camera with icon-only record
 and hold-to-talk controls. Both controls call no-op integration hooks in M0.
 Older devices and devices without LiDAR have disabled controls.
 
-Dispatch the **iOS** workflow manually for simulator validation. `packages` (20-minute
-limit) and `app` (30-minute limit) run in parallel; `tests` (30-minute limit) follows
-`app`. Every module and AppSupport builds against the iOS Simulator SDK, so UIKit/ARKit
-paths compile. Package failures are collected into a summary table with individual log
-artifacts. The unsigned app build uses xcbeautify, preserves its raw log, and reports
-all `error:` lines in the summary. Tests run for packages with test targets on an available
-iPhone 17 Pro simulator, falling back to the newest available iPhone/runtime. SwiftPM
-and app DerivedData caches reduce repeat work. Each independent build bundles the globe;
-tests reuse the app job's globe artifact. New dispatches cancel older runs on the same ref.
+Run [all Linux package suites on HWGeekom](TESTING.md) before any push.
+Dispatch the **iOS** workflow manually for simulator validation. After Linux
+bundles the globe, two package test shards start alongside the unsigned app
+build. By default they run tests that require Apple frameworks or iOS. Set `full_package_tests=true`
+for all package suites or `clean_build=true` to bypass cache restores.
+The shards retain per-package logs and summaries. The app job builds
+the UI runner with the app, retains its raw log and reports every `error:` line.
+The UI job runs those products on a simulator.
+See [testing](TESTING.md#ios-workflow-and-package-timing) for the smoke and
+full UI suites, shard selection and timings. New dispatches cancel older runs
+on the same ref.
 
-Set `testflight=true` and `bundle_id` to archive and upload after all three jobs pass
-(`testflight` has a 45-minute limit). Required repository secrets: `ASC_KEY_ID`,
-`ASC_ISSUER_ID`, `ASC_KEY_P8` (the complete PEM key), and `APPLE_TEAM_ID`. Missing
+Set `testflight=true` and `bundle_id` to archive alongside UI tests.
+Upload waits for both shards, UI tests and the archive. Configure `ASC_KEY_ID`,
+`ASC_ISSUER_ID`, `ASC_KEY_P8` (the complete PEM key) and `APPLE_TEAM_ID` as
+[repository secrets](../../docs/DEPLOYMENT.md#iphone-app--testflight-optional). Missing
 secrets skip upload with a notice. The API key needs access to certificates,
 identifiers and profiles and permission to upload builds; configure the app record,
 bundle identifier and signing access in the Apple account first. Xcode uses
@@ -30,21 +33,10 @@ automatic provisioning and signing. No private key is committed or uploaded as a
 artifact. Xcode Cloud runs `ci_scripts/ci_post_clone.sh` after checkout; configure
 its workflow to use this script directory.
 
-Linux validation (Swift 6.2, up to four build jobs):
-
-```bash
-. ~/hw-tools/swift/env.sh
-export TMPDIR="$HOME/.cache/hex-ios-m0"
-mkdir -p "$TMPDIR"
-for module in EntitySchema LiveSplat Voice Router Perception ARAnswer; do
-  swift test --package-path "apps/ios/Modules/$module" --jobs 4
-done
-```
-
-Additional Linux checks (using the existing PyYAML and jsonschema environment):
-`python3 -m unittest discover -s apps/ios/ci_scripts -v`. These validate the schema
-fixture and exercise the workflow's actual missing-secret, key preparation and
-cleanup shell steps without contacting Apple.
+With PyYAML, jsonschema, GnuPG, shasum and tar installed, run
+`python3 -m unittest discover -s apps/ios/ci_scripts -v`. These tests validate the
+schema fixture and exercise the workflow's signing checks, encrypted archive
+transfer and cleanup without contacting Apple.
 
 The manifests retain tools version 6.0 and spell the iOS minimum as `.iOS("26.0")`:
 `.iOS(.v26)` requires PackageDescription 6.2 even with a Swift 6.2 compiler.

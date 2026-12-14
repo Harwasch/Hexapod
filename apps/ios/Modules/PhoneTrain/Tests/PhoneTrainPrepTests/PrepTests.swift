@@ -49,7 +49,10 @@ final class PrepTests: XCTestCase {
     }.joined(separator: "\n")
     try log.write(
       to: root.appendingPathComponent("frames.jsonl"), atomically: true, encoding: .utf8)
-    XCTAssertEqual(try CaptureFrame.read(from: root).count, 2)
+    for name in ["mesh.ply", "coverage.jsonl", "splat.lod"] {
+      try Data("unrelated".utf8).write(to: root.appendingPathComponent(name))
+    }
+    XCTAssertEqual(try CaptureFrame.read(from: root).map(\.index), [0, 1])
     try "".write(to: root.appendingPathComponent("frames.jsonl"), atomically: true, encoding: .utf8)
     XCTAssertThrowsError(try CaptureFrame.read(from: root))
   }
