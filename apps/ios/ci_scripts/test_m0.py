@@ -70,14 +70,18 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn("steps.signing.outputs.ready == 'true'", step["if"])
         self.assertIn("always()", self.archive[-1]["if"])
         jobs = self.workflow["jobs"]
-        self.assertEqual(set(jobs), {"app", "tests", "ui-tests", "archive", "testflight"})
-        self.assertNotIn("needs", jobs["app"])
+        self.assertEqual(set(jobs), {"globe", "app", "tests", "ui-tests", "archive", "testflight"})
+        self.assertNotIn("needs", jobs["globe"])
+        self.assertEqual(jobs["app"]["needs"], "globe")
         self.assertEqual(jobs["tests"]["needs"], "app")
         self.assertIs(self.workflow["concurrency"]["cancel-in-progress"], True)
         self.assertIn("github.ref", self.workflow["concurrency"]["group"])
         self.assertEqual(triggers["workflow_dispatch"]["inputs"]["testflight"]["type"], "boolean")
         self.assertEqual(set(triggers["workflow_dispatch"]["inputs"]), {"testflight", "full_ui_tests", "bundle_id"})
         for name, job in jobs.items():
+            if name == "globe":
+                self.assertEqual(job["runs-on"], "ubuntu-24.04")
+                continue
             self.assertEqual(job["timeout-minutes"], {"app": 30, "tests": 45, "ui-tests": 40, "archive": 45, "testflight": 15}[name])
             self.assertEqual(job["runs-on"], "macos-26")
             select = next(s for s in job["steps"] if s.get("name") == "Select Xcode 26 explicitly")
@@ -93,7 +97,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("grep 'error:'", errors["run"])
         self.assertNotIn("head", errors["run"])
         for name, job in jobs.items():
-            if name == "testflight":
+            if name in ("testflight", "globe"):
                 self.assertFalse(any("cache" in s.get("uses", "") for s in job["steps"]))
                 continue
             cache = next(s for s in job["steps"] if s.get("name") == "Cache SwiftPM")
@@ -225,7 +229,7 @@ class WorkflowTests(unittest.TestCase):
         for step in self.archive:
             if "cache" in step.get("uses", ""):
                 self.assertEqual(step["uses"], "actions/cache/restore@v4")
-        for job in ("app", "tests", "ui-tests"):
+        for job in ("globe", "app", "tests", "ui-tests"):
             self.assertNotIn("secrets.ASC_", json.dumps(self.workflow["jobs"][job]))
             self.assertNotIn("secrets.APPLE_TEAM_ID", json.dumps(self.workflow["jobs"][job]))
 

@@ -28,7 +28,31 @@ env:
   HEX_WEB_BASE_URL: https://twin-web-f57.pages.dev
 
 jobs:
+  globe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - name: Bundle local globe
+        env:
+          VITE_CESIUM_ION_ACCESS_TOKEN: ${{ secrets.VITE_CESIUM_ION_ACCESS_TOKEN }}
+        run: |
+          pnpm install --frozen-lockfile
+          bash apps/ios/ci_scripts/build_globe.sh
+      - name: Share globe resources with Xcode jobs
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-globe-resources
+          path: apps/ios/Modules/Globe/Sources/Globe/Resources/GlobeWeb
+          if-no-files-found: error
+
   app:
+    needs: globe
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -51,23 +75,10 @@ jobs:
         with:
           path: apps/ios/build/DerivedData
           key: ${{ runner.os }}-xcode26-app-${{ hashFiles('apps/ios/project.yml', 'apps/ios/**/Package.swift', 'apps/ios/**/Package.resolved') }}
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: pnpm
-      - name: Bundle local globe
-        env:
-          VITE_CESIUM_ION_ACCESS_TOKEN: ${{ secrets.VITE_CESIUM_ION_ACCESS_TOKEN }}
-        run: |
-          pnpm install --frozen-lockfile
-          bash apps/ios/ci_scripts/build_globe.sh
-      - name: Share globe resources with simulator tests
-        uses: actions/upload-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           name: ios-globe-resources
           path: apps/ios/Modules/Globe/Sources/Globe/Resources/GlobeWeb
-          if-no-files-found: error
       - name: Generate project
         run: |
           brew install xcodegen xcbeautify
@@ -144,7 +155,7 @@ jobs:
           if-no-files-found: warn
 
   ui-tests:
-    needs: app
+    needs: globe
     runs-on: macos-26
     timeout-minutes: 40
     steps:

@@ -147,7 +147,7 @@ class UITestWorkflowTests(unittest.TestCase):
             self.assertEqual(properties[key], '$(' + key + ')')
         self.assertIn('vars.VITE_API_BASE_URL', self.workflow['env']['HEX_API_BASE_URL'])
         self.assertNotIn('HEX_API_WRITE_TOKEN', properties)
-        bundle = next(s for s in self.workflow['jobs']['app']['steps'] if s.get('name') == 'Bundle local globe')
+        bundle = next(s for s in self.workflow['jobs']['globe']['steps'] if s.get('name') == 'Bundle local globe')
         self.assertEqual(bundle['env']['VITE_CESIUM_ION_ACCESS_TOKEN'], '${{ secrets.VITE_CESIUM_ION_ACCESS_TOKEN }}')
 
     def test_screenshots_export_even_after_failure_and_block_testflight(self):
@@ -159,7 +159,7 @@ class UITestWorkflowTests(unittest.TestCase):
         self.assertIn('--path apps/ios/build/HexUITests.xcresult', export['run'])
         artifact = next(s for s in steps if s.get('with', {}).get('name') == 'ios-ui-screenshots')
         self.assertEqual(artifact['if'], '${{ always() }}')
-        self.assertEqual(self.workflow['jobs']['ui-tests']['needs'], 'app')
+        self.assertEqual(self.workflow['jobs']['ui-tests']['needs'], 'globe')
         self.assertEqual(self.workflow['jobs']['testflight']['needs'], ['archive', 'tests', 'ui-tests'])
         self.assertFalse(any('ui_tests.py' in s.get('run', '') for s in self.workflow['jobs']['tests']['steps']))
 

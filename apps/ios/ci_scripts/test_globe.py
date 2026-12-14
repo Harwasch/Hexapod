@@ -21,10 +21,10 @@ class GlobeTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/ios.yml").read_text()
         jobs = yaml.safe_load(workflow)["jobs"]
         self.assertEqual(workflow.count("bash apps/ios/ci_scripts/build_globe.sh"), 1)
-        steps = jobs["app"]["steps"]
+        steps = jobs["globe"]["steps"]
         bundle = next(i for i, step in enumerate(steps) if step.get("name") == "Bundle local globe")
-        build = next(i for i, step in enumerate(steps) if step.get("name") == "Generate project")
-        self.assertLess(bundle, build)
+        share = next(i for i, step in enumerate(steps) if step.get("uses") == "actions/upload-artifact@v4")
+        self.assertLess(bundle, share)
         cloud = (ROOT / "apps/ios/ci_scripts/ci_post_clone.sh").read_text()
         self.assertLess(cloud.index("build_globe.sh"), cloud.index("xcodegen generate"))
         package = (ROOT / "apps/ios/Modules/Globe/Package.swift").read_text()
@@ -33,11 +33,15 @@ class GlobeTests(unittest.TestCase):
         copy = (ROOT / "apps/web/scripts/copy-globe-embed.mjs").read_text()
         target = "apps/ios/Modules/Globe/Sources/Globe/Resources/GlobeWeb"
         self.assertIn(target + "/", copy)
-        for name in ("app", "tests", "ui-tests", "archive"):
+        for name in ("globe", "app", "tests", "ui-tests", "archive"):
             steps = jobs[name]["steps"]
             artifact = next(s for s in steps if s.get("with", {}).get("name") == "ios-globe-resources")
-            action = "upload" if name == "app" else "download"
+            action = "upload" if name == "globe" else "download"
             self.assertEqual(artifact["uses"], f"actions/{action}-artifact@v4")
             self.assertEqual(artifact["with"]["path"], target)
-            if name != "app":
-                self.assertEqual(jobs[name]["needs"], "app")
+            if name == "globe":
+                continue
+            self.assertEqual(jobs[name]["needs"], "globe" if name in ("app", "ui-tests") else "app")
+            build = next(i for i, step in enumerate(steps)
+                         if any(cmd in step.get("run", "") for cmd in ("xcodegen generate", "packages.py test")))
+            self.assertLess(steps.index(artifact), build)
