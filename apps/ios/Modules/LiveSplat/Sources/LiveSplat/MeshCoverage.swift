@@ -13,6 +13,7 @@ public struct MeshCoverageRule: Sendable {
   public let requiredSectors = 3
   public var minimumBinWeight: Float = 0.5
   public var horizontalNormalY: Float = 0.95
+  public var hintTimeConstant: Double = 0.20
   public var stripeWidth: Float = 3
   public var stripePeriod: Float = 10
   public var stripeAlpha: Float = 0.8
@@ -41,21 +42,67 @@ public struct MeshCoverageRule: Sendable {
     let cosine = meshDot(direction, normal)
     if cosine >= Float(cos(Double(centreDegrees) * .pi / 180)) { return 0 }
     guard cosine >= Float(cos(Double(ringOuterDegrees) * .pi / 180)) else { return nil }
-    // Wall horizontal is a boundary. A lateral pass with modest height
-    // variation can sample both sides of it. Near vertical normals use -Z.
-    let reference: SIMD3<Float> = abs(normal.y) < horizontalNormalY
-      ? SIMD3(0, 1, 0) : SIMD3(0, 0, -1)
-    let tangent = meshCross(reference, normal)
+    let tangent = tangent(to: normal)
     let bitangent = meshCross(normal, tangent)
     // Equal-length axes, so their common scale cancels in atan2.
     let angle = atan2(Double(meshDot(direction, bitangent)), Double(meshDot(direction, tangent)))
     let sector = Int(floor(angle * Double(Self.ringSectors) / (2 * .pi)))
     return 1 + (sector + Self.ringSectors) % Self.ringSectors
   }
+
+  private func tangent(to normal: SIMD3<Float>) -> SIMD3<Float> {
+    // Wall horizontal is a boundary. A lateral pass with modest height
+    // variation can sample both sides of it. Near vertical normals use -Z.
+    let reference: SIMD3<Float> = abs(normal.y) < horizontalNormalY
+      ? SIMD3(0, 1, 0) : SIMD3(0, 0, -1)
+    return meshCross(reference, normal)
+  }
+
+  private static let midpoints: [SIMD2<Float>] = (0..<ringSectors).map {
+    let angle = (Double($0) + 0.5) * 2 * .pi / Double(ringSectors)
+    return SIMD2(Float(cos(angle)), Float(sin(angle)))
+  }
+
+  fileprivate func target(normal: SIMD3<Float>, ray: SIMD3<Float>, filled: UInt8) -> SIMD3<Float> {
+    guard filled & 1 != 0 else { return normal }
+    let axis = tangent(to: normal)
+    let u = axis / sqrt(meshDot(axis, axis))
+    let v = meshCross(normal, u)
+    let x = meshDot(ray, u), y = meshDot(ray, v)
+    // All candidates have the same polar angle. Maximise the azimuthal
+    // dot product, with a stable first-sector tie break straight on.
+    var best = -Float.infinity
+    var sector = SIMD2<Float>.zero
+    for (i, centre) in Self.midpoints.enumerated() where filled & (2 << i) == 0 {
+      let score = x * centre.x + y * centre.y
+      if score > best {
+        best = score
+        sector = centre
+      }
+    }
+    let angle = (centreDegrees + min(incidence, ringOuterDegrees)) * .pi / 360
+    return normal * cos(angle) + (u * sector.x + v * sector.y) * sin(angle)
+  }
 }
 
 func meshDot(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> Float {
   a.x*b.x + a.y*b.y + a.z*b.z
+}
+
+public enum MeshHint: Equatable, Sendable {
+  case none, diagonal, closer, move(SIMD3<Float>)
+
+  var direction: SIMD3<Float>? {
+    if case let .move(vector) = self { return vector }
+    return nil
+  }
+
+  func smoothed(from previous: Self, blend: Float) -> Self {
+    guard let a = previous.direction, let b = direction,
+      meshDot(a, b) > -0.99 else { return self }  // Don't get stuck on opposite vectors.
+    let mixed = a + (b - a) * blend
+    return .move(mixed / sqrt(meshDot(mixed, mixed)))
+  }
 }
 
 public struct MeshCoverage: Sendable {
@@ -97,6 +144,42 @@ public struct MeshCoverage: Sendable {
   public func opacity(at point: SIMD3<Float>) -> Float {
     guard meshDot(point, point) < 1e12, let cell = cells[rule.key(point)] else { return 1 }
     return rule.opacity(filledBins: cell.filledBins)
+  }
+
+  /// Supply a facing normal only on a depth-confirmed hit. A distant hit can
+  /// request a closer look without taking a slot in the in-range coverage log.
+  public func hint(at point: SIMD3<Float>, camera: SIMD3<Float>,
+    visibleNormal: SIMD3<Float>? = nil, blurPixels: Float = .infinity) -> MeshHint
+  {
+    guard meshDot(point, point) < 1e12 else { return .diagonal }
+    let cell = cells[rule.key(point)]
+    let filled = cell?.filledBins ?? 0
+    let need = rule.opacity(filledBins: filled)
+    guard need > 0 else { return .none }
+    let offset = camera - point
+    let distance = sqrt(meshDot(offset, offset))
+    guard distance > 0, distance.isFinite else { return .diagonal }
+    let ray = offset / distance
+    // Would the same sharp ray at full weight actually reduce need?
+    if distance > rule.fullWeight, blurPixels >= 0, blurPixels < rule.blurLimitPixels,
+      let visibleNormal, meshDot(visibleNormal, visibleNormal) > 0
+    {
+      let unit = visibleNormal / sqrt(meshDot(visibleNormal, visibleNormal))
+      let axis = cell.flatMap { $0.epoch.isFinite ? $0.normal : nil } ?? unit
+      let cosine = min(meshDot(ray, unit), meshDot(ray, axis))
+      if rule.weight(distance: distance, cosine: cosine) < rule.minimumBinWeight,
+        rule.weight(distance: rule.fullWeight, cosine: cosine) >= rule.minimumBinWeight,
+        let bin = rule.bin(direction: ray, normal: axis),
+        rule.opacity(filledBins: filled | (1 << bin)) < need
+      {
+        return .closer
+      }
+    }
+    guard let cell, filled != 0 else { return .diagonal }
+    // Move to the target ray at the current radius, not out along the ray.
+    let delta = rule.target(normal: cell.normal, ray: ray, filled: filled) - ray
+    let length = sqrt(meshDot(delta, delta))
+    return length > 0 ? .move(delta / length) : .diagonal
   }
 
   // At saturation probe one slot per new sample. Keep work bounded and protect
