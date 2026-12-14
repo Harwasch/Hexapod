@@ -2096,27 +2096,30 @@ Honestly, and not quietly left on the list:
 identifier. Both `testflight` and `full_ui_tests` default to false. New runs
 cancel superseded runs on the same ref.
 
-1. `globe` prepares the web resources on Linux. The unsigned `app` build (30-minute
-   limit) and `ui-tests` (40-minute limit) then start together on macOS. The app
-   build skips macro validation, keeps the raw log alongside formatted output
-   and lists every `error:` line in the step summary.
-2. After `app` passes, two `tests` shards (45-minute limit each) split the
-   simulator builds and tests for all modules and AppSupport. A package
-   without tests gets a simulator build. Both shards report all failures and
-   keep per-package logs in `ios-test-logs-1` and `ios-test-logs-2`.
-3. With `testflight=true`, `archive` starts alongside the shards (45-minute limit).
-   It creates an ad hoc signed Release archive. Only the gated `testflight` job
-   (15-minute limit) runs the App Store Connect export, which applies the
-   distribution signature and uploads the app and symbols. It requires a
-   successful archive, both shards and the selected UI suite. With the input
+1. `globe` prepares web resources on Linux. Then `app` (30-minute limit) and two
+   `tests` shards (45 minutes each) start together on macOS. The shards run all
+   modules and AppSupport, building packages without tests for the simulator.
+   Both report all failures and keep `ios-test-logs-1` and `ios-test-logs-2`.
+2. `app` builds the unsigned Debug app and UI runner together with
+   `build-for-testing` on the `HexUITests` scheme. It skips macro validation,
+   keeps the raw log alongside formatted output and lists every `error:` line
+   in the step summary. It shares a tar of the simulator products and
+   `.xctestrun` as `ios-ui-products` for one day. Rerun `app` if it expires.
+3. After `app` passes, `ui-tests` (40-minute limit) boots the simulator while
+   downloading those products. With `testflight=true`, `archive` starts at the
+   same time (45-minute limit) and creates an ad hoc signed Release archive.
+4. Only `testflight` (15-minute limit) runs the App Store Connect export, which
+   applies the distribution signature and uploads the app and symbols. It requires
+   a successful archive, both shards and the selected UI suite. With the input
    off, neither release job runs.
 
 The simulator jobs prefer an available iPhone 17 Pro and fall back to the newest
-available iPhone/runtime. The UI job generates the `HexUITests` scheme, waits
-for simulator boot and runs the smoke flows or, with `full_ui_tests=true`, all
-flows. The default and maximum per-test allowances are 300 seconds. Even on
-failure, it exports screenshot attachments with `xcresulttool export attachments`
-to `ios-ui-screenshots` and retains the result bundle and log in `ios-ui-result`.
+available iPhone/runtime. After checking boot readiness, the UI job runs
+`test-without-building -xctestrun` with the two smoke filters or, with
+`full_ui_tests=true`, all flows. The default and maximum per-test allowances
+are 300 seconds. Even on failure, it exports screenshot attachments with
+`xcresulttool export attachments` to `ios-ui-screenshots` and retains the
+result bundle, boot log and test log in `ios-ui-result`.
 
 The archive job restores SwiftPM and app DerivedData caches without saving
 release outputs. It transfers only the encrypted `Hex.xcarchive` tar file in
@@ -2138,8 +2141,9 @@ use the cloud-managed distribution certificate the upload is signed with.
 
 The iOS globe bundles local Cesium resources. With dependencies already present, run
 `heavy bash apps/ios/ci_scripts/build_globe.sh` before XcodeGen. The `globe` job provisions
-Node/pnpm, installs the lockfile and runs this command. The app, UI tests,
-package shards and archive all download the same `ios-globe-resources` artifact.
+Node/pnpm, installs the lockfile and runs this command. The app, package shards
+and archive download the same `ios-globe-resources` artifact. Full UI tests get
+the globe inside the prebuilt app. The smoke transfer excludes `GlobeWeb`.
 Xcode Cloud's `ci_post_clone.sh` uses the same command and requires Node 22.12+, pnpm 10
 and the installed web dependencies in its environment. The generated approximately 11 MB
 resource tree is ignored in git; the source entry, schema and tiny splat fixture are tracked.
@@ -2152,7 +2156,8 @@ Map offline. Terrain unavailability is visible. No server secret enters the glob
 The app's public `HEX_API_BASE_URL` defaults to `https://twin-api.fly.dev` (the app
 named in `fly.toml`), and `HEX_WEB_BASE_URL` to `https://twin-web-f57.pages.dev`.
 The workflow uses `vars.VITE_API_BASE_URL` when set and explicitly passes both build
-settings to app builds, UI tests and archives. These are substituted into Info.plist.
+settings to the simulator build and archive. UI tests use the values already
+substituted into the simulator app's Info.plist.
 Settings stores a pasted API credential in the Keychain and shows only that value.
 It overrides the bundled phone key; clearing it restores the bundled fallback.
 The optional GitHub secret `PHONE_API_TOKEN` is the phone key itself. Only the

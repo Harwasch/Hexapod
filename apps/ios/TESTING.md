@@ -241,13 +241,30 @@ training, Ask, providers and sign-in.
 
 ### iOS workflow and package timing
 
-The dispatch builds the globe once on Linux. The unsigned `app` build and
-`ui-tests` start together with that bundle. After `app` passes, both `tests` shards
-start. Selecting **testflight** also starts `archive` alongside them. The
-`testflight` job exports and uploads the signed archive only after both shards,
-the selected UI suite and the archive succeed. See the
-[signing handover](../../docs/DEPLOYMENT.md#iphone-app--testflight-optional)
-for credentials and artifact lifetime.
+After Linux builds the globe, the two `tests` shards and `app` start together.
+The `app` job runs `xcodebuild build-for-testing` on the `HexUITests` scheme
+for a generic iOS Simulator. This builds the unsigned Debug app and its UI
+runner. Once `app` passes, `ui-tests` and the optional `archive` job start.
+The `testflight` job exports and uploads only after both shards, the selected
+UI suite and the archive succeed. See the
+[signing handover](../../docs/DEPLOYMENT.md#iphone-app--testflight-optional).
+
+The one-day `ios-ui-products` artifact contains `HexUITests.tar`. Extract it
+in a clean `apps/ios` directory on a matching Xcode 26 Mac. Keep the generated
+`.xctestrun` beside the simulator products so `__TESTROOT__` still resolves.
+Run the prebuilt smoke suite from the repository root.
+
+```bash
+python3 apps/ios/ci_scripts/ui_tests.py --products apps/ios/build/DerivedData/Build/Products
+```
+
+This uses [Apple's test-without-building command](https://developer.apple.com/library/archive/technotes/tn2339/_index.html)
+with `-xctestrun` and both smoke filters. For the full suite use a `full_ui_tests=true`
+artifact and set `FULL_UI_TESTS=true` to remove the filters. Only that artifact
+includes the embedded globe. The smoke archive omits `GlobeWeb` because neither
+smoke flow opens the map. Both builds still check the real resources in the app.
+Missing or multiple run files fail the command. If the artifact expired, rerun
+the app job or use the local build command above.
 
 On a Mac with the globe built, run `python3 apps/ios/ci_scripts/packages.py test`
 for all packages. Append `--shard 1` or `--shard 2` to reproduce one runner.
@@ -267,12 +284,21 @@ compilation, simulator overhead and execution.
 
 ### UI results
 
-The workflow retains the full result bundle and `ios-ui-screenshots`.
-Every UI step attaches a screenshot with
-`lifetime = .keepAlways`. Screenshots are evidence produced by the simulator run;
-Linux does not produce substitutes for these attachments. The UI job has a 40-minute
-limit, boots the selected simulator and waits for `bootstatus -b` before Xcode runs,
-and gives each test a 300-second default and maximum execution allowance.
+The UI job starts simulator discovery and boot in the background before
+downloading products. It checks the `bootstatus -b` result immediately before
+running Xcode on that same UDID. The job has a 40-minute limit and gives each
+test a 300-second default and maximum execution allowance. Every UI step
+attaches a screenshot with `lifetime = .keepAlways`. Even on failure, look for
+`ios-ui-screenshots` and the result bundle, boot log and test log in `ios-ui-result`.
+
+Run 49183101461 spent 4m39s selecting and booting the simulator, 7m25s between
+launching Xcode and the start of its test operation, and 3m39s in that operation
+(including 2m30s in the two smoke tests). Exporting 25 attachments took another
+14s. The job printed only the tail of Xcode's log, so the 7m25s cannot be split
+between package resolution, compilation, linking and other startup work. Check
+the build timing summary in `ios-app-log` and the boot elapsed time in
+`ui-boot.log` when comparing runs. The wait step measures only the boot time
+left after restoring the products.
 
 UI fixtures launch with `-uiTestFixture yard-small`. The Xcode build copies the
 recorded bundle under `UITestFixtures/yard-small` only in Debug and removes it in

@@ -11,14 +11,15 @@ and hold-to-talk controls. Both controls call no-op integration hooks in M0.
 Older devices and devices without LiDAR have disabled controls.
 
 Dispatch the **iOS** workflow manually for simulator validation. After Linux
-bundles the globe, the unsigned app build and UI tests start together. The app
-build retains its raw log and reports every `error:` line. Two package test
-shards follow the app build and retain per-package logs and summaries.
+bundles the globe, two package test shards start alongside the unsigned app
+build. The shards retain per-package logs and summaries. The app job builds
+the UI runner with the app, retains its raw log and reports every `error:` line.
+The UI job runs those products on a simulator.
 See [testing](TESTING.md#ios-workflow-and-package-timing) for the smoke and
 full UI suites, shard selection and timings. New dispatches cancel older runs
 on the same ref.
 
-Set `testflight=true` and `bundle_id` to archive alongside the package tests.
+Set `testflight=true` and `bundle_id` to archive alongside UI tests.
 Upload waits for both shards, UI tests and the archive. Configure `ASC_KEY_ID`,
 `ASC_ISSUER_ID`, `ASC_KEY_P8` (the complete PEM key) and `APPLE_TEAM_ID` as
 [repository secrets](../../docs/DEPLOYMENT.md#iphone-app--testflight-optional). Missing
