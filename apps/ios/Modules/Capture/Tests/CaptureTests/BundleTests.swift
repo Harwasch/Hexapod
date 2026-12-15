@@ -209,3 +209,28 @@ import Testing
   let plain = CaptureVideoFormat(kind: "4k", width: 3840, height: 2160, framesPerSecond: 30)
   #expect(!String(decoding: try JSONEncoder().encode(plain), as: UTF8.self).contains("fallback"))
 }
+
+@Test func modelArchiveWithOptionalVideo() throws {
+  for video in [false, true] {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let folder = root.appendingPathComponent("capture")
+    let writer = try CaptureBundleWriter(directory: folder, device: "fixture")
+    if video { try Data([1]).write(to: folder.appendingPathComponent("rgb.mov")) }
+    var frame = CaptureFrame(index: 0, timestamp: 0,
+      transform: [1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],
+      intrinsics: [100,0,50,0,100,40,0,0,1], imageWidth: 100, imageHeight: 80,
+      trackingState: "normal", exposure: .init(durationS: 0.002))
+    try writer.append(frame)
+    frame.timestamp = 0.4
+    #expect(throws: CaptureError.self) { try writer.appendStill(frame, blurPixels: 1.5, jpeg: Data([1])) }
+    try writer.appendStill(frame, blurPixels: 1, jpeg: Data([1]))
+    _ = try writer.finish(model: true, video: video)
+    let archive = root.appendingPathComponent("capture.hexcap")
+    try CaptureArchive.write(bundle: folder, to: archive)
+    let manifest = try CaptureArchive.readManifest(from: archive)
+    #expect(manifest.version == 2 && manifest.mode == "model")
+    #expect((manifest.video != nil) == video)
+    #expect(manifest.files.contains { $0.path == "still_00000000.jpg" })
+  }
+}

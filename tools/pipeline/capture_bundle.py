@@ -1,4 +1,4 @@
-"""Hex capture v1: strict archive parsing and ARKit camera-to-COLMAP conversion.
+"""Hex capture v1 and v2: strict archive parsing and ARKit camera-to-COLMAP conversion.
 
 No archive member is extracted with tarfile.extract: links, paths, duplicates,
 undeclared payloads, expanded sizes and malformed frame identities fail closed.
@@ -18,6 +18,7 @@ from typing import Any
 
 import numpy as np
 import numpy.typing as npt
+from PIL import Image
 
 import video
 
@@ -43,6 +44,7 @@ class Bundle:
     frames: list[dict[str, Any]]
     locations: list[dict[str, Any]]
     location: dict[str, object] | None
+    stills: tuple[dict[str, Any], ...] = ()
 
 
 def safe_name(name: object) -> str:
@@ -396,6 +398,50 @@ def validate_capture_info(path: Path) -> None:
         raise ValueError("capture-info.json must contain a JSON object")
 
 
+def read_stills(
+    directory: Path, inventory: dict[str, int], used: set[str]
+) -> tuple[dict[str, Any], ...]:
+    if inventory["stills.json"] > MAX_MANIFEST:
+        raise ValueError("still log too large")
+    rows = json.loads((directory / "stills.json").read_text())
+    if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_FRAMES:
+        raise ValueError("invalid still count")
+    previous = -1.0
+    size = None
+    for i, row in enumerate(rows):
+        name = f"still_{i:08d}.jpg"
+        if not isinstance(row, dict) or row.get("file") != name or name not in inventory:
+            raise ValueError("invalid still reference")
+        used.add(name)
+        frame, blur = row.get("frame"), row.get("blurPixels")
+        if (
+            not isinstance(frame, dict)
+            or frame.get("trackingState") != "normal"
+            or frame.get("exposureDurationS") is None
+            or not finite_number(blur)
+            or not 0 <= blur < 1.5
+            or frame.get("depth") is not None
+            or frame.get("smoothedDepth") is not None
+        ):
+            raise ValueError("invalid still metadata")
+        # Still timestamps use the depth stream origin, so the first need not be zero.
+        timestamp = frame.get("timestamp")
+        if not finite_number(timestamp) or timestamp < 0 or timestamp <= previous:
+            raise ValueError("invalid still timestamp")
+        validate_frame({**frame, "timestamp": 0 if i == 0 else timestamp}, i, previous)
+        previous = timestamp
+        with Image.open(directory / name, formats=["JPEG"]) as image:
+            if (
+                image.size != (frame["imageWidth"], frame["imageHeight"])
+                or (size and image.size != size)
+                or image.width * image.height > 16_000_000
+            ):
+                raise ValueError("incorrect still dimensions")
+            size = image.size
+            image.load()
+    return tuple(rows)
+
+
 def read_bundle(directory: Path) -> Bundle:
     manifest_path = directory / "manifest.json"
     if manifest_path.stat().st_size > MAX_MANIFEST:
@@ -404,11 +450,23 @@ def read_bundle(directory: Path) -> Bundle:
     if (
         not isinstance(manifest, dict)
         or type(manifest.get("version")) is not int
-        or manifest["version"] != 1
+        or manifest["version"] not in (1, 2)
         or manifest.get("format") != "hex-capture"
     ):
         raise ValueError("unsupported capture bundle version/format")
-    if manifest.get("video") != "rgb.mov" or manifest.get("frameLog") != "frames.jsonl":
+    model = manifest["version"] == 2
+    if model and (
+        manifest.get("mode") != "model"
+        or manifest.get("stillLog") != "stills.json"
+        or manifest.get("video") not in (None, "rgb.mov")
+        or manifest.get("frameLog") != "frames.jsonl"
+    ):
+        raise ValueError("invalid model bundle streams")
+    if not model and (
+        manifest.get("video") != "rgb.mov"
+        or manifest.get("frameLog") != "frames.jsonl"
+        or manifest.get("mode", "splat") != "splat"
+    ):
         raise ValueError("v1 requires rgb.mov and frames.jsonl")
     if not isinstance(manifest.get("device"), str) or not isinstance(
         manifest.get("startedAt"), str
@@ -443,7 +501,11 @@ def read_bundle(directory: Path) -> Bundle:
     actual = {p.name for p in directory.iterdir()}
     if sum(inventory.values()) > MAX_BYTES:
         raise ValueError("bundle too large")
-    required = {"rgb.mov", "frames.jsonl"}
+    required = {"frames.jsonl"}
+    if model:
+        required.add("stills.json")
+    if manifest.get("video"):
+        required.add("rgb.mov")
     if missing_required := required - set(inventory):
         raise ValueError(
             f"referenced files missing from inventory={diagnostic_names(missing_required)}"
@@ -451,7 +513,8 @@ def read_bundle(directory: Path) -> Bundle:
     if empty_required := {name for name in required if inventory[name] == 0}:
         raise ValueError(f"required bundle files empty={diagnostic_names(empty_required)}")
     frames: list[dict[str, Any]] = []
-    used = {"rgb.mov", "frames.jsonl"}
+    used = required.copy()
+    stills = read_stills(directory, inventory, used) if model else ()
     # Known optional app metadata, opaque to reconstruction. Existing inventory
     # checks still enforce a regular file, exact size and the total byte bound.
     if "capture-info.json" in inventory:
@@ -525,7 +588,7 @@ def read_bundle(directory: Path) -> Bundle:
     for key, actual_count in counts.items():
         if integer(manifest.get(key + "FrameCount"), key + "FrameCount") != actual_count:
             raise ValueError("depth count mismatch")
-    return Bundle(directory, manifest, frames, locations, location)
+    return Bundle(directory, manifest, frames, locations, location, stills)
 
 
 def unpack(archive: Path, destination: Path) -> Bundle:

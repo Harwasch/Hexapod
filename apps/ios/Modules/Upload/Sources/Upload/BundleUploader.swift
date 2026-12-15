@@ -1,3 +1,4 @@
+import Capture
 import Networking
 import Foundation
 
@@ -195,10 +196,14 @@ public actor BundleUploader {
     let size = try FileManager.default.attributesOfItem(atPath: archive.path)[.size] as! NSNumber
     guard size.uint64Value == state.totalBytes else { throw UploadError.changedArchive }
     if state.captureID == nil {
+      var begin = Begin(name: state.name, siteId: state.siteID, placement: state.placement)
+      if try CaptureArchive.readManifest(from: archive).version == 2 {
+        begin.metadata["bundleVersion"] = 2
+      }
       let capture = try await request(
         "captures/bundles/" + state.bundleID.uuidString,
         method: "PUT",
-        body: Begin(name: state.name, siteId: state.siteID, placement: state.placement),
+        body: begin,
         as: Identifier.self)
       state.captureID = capture.id
       try save()
