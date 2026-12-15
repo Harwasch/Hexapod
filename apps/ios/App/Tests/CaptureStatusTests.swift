@@ -37,7 +37,7 @@ import Upload
   let stored = try JSONDecoder().decode(
     CatalogCaptureState.self, from: Data("{\"status\":\"not-started\",\"jobs\":[]}".utf8))
   #expect(CaptureStatus.label(upload: upload, remote: stored, unavailable: false) == "Stored in cloud")
-  #expect(CaptureStatus.symbol(label: "Stored in cloud") == "checkmark.icloud")
+  #expect(UploadPresentation(upload, starting: false, waiting: false).phase == .stored)
   #expect(CaptureStatus.refineVisible(upload: upload, remote: stored))
   #expect(CaptureStatus.refineEnabled(upload: upload, remote: stored, unavailable: false))
   #expect(!CaptureStatus.refineEnabled(upload: upload, remote: stored, unavailable: true))
@@ -109,4 +109,72 @@ import Upload
       from: Data("{\"status\":\"not-started\",\"jobs\":[{\"status\":\"\(status)\",\"createdAt\":\"2026\",\"steps\":[]}]}".utf8))
     #expect(CaptureStatus.refineEnabled(upload: upload, remote: remote, unavailable: false))
   }
+}
+
+@Test func transferIndicatorUsesAcknowledgementsDuringRetryAndWaitsForStorage() throws {
+  var upload = try UploadState(name: "Model", totalBytes: 1_045_093_376)
+  upload.partSize = 8 * 1024 * 1024
+  for part in 1...17 { try upload.acknowledge(part: part, etag: "etag") }
+  upload.lastError = "Upload failed"
+  let failed = UploadPresentation(upload, starting: false, waiting: false)
+  #expect(failed.phase == .failed && failed.canRetry)
+  let retry = UploadPresentation(upload, starting: true, waiting: false)
+  #expect(retry.phase == .uploading && !retry.canRetry)
+  #expect(retry.percent == "14%")
+  try upload.acknowledge(part: 18, etag: "etag")
+  let paused = UploadPresentation(upload, starting: false, waiting: true)
+  #expect(paused.phase == .paused && paused.canRetry)
+  #expect(paused.percent == "14%" && paused.progress > retry.progress)
+  let active = UploadPresentation(upload, starting: false, waiting: false)
+  #expect(active.phase == .uploading && !active.canRetry)
+  #expect(active.progress == paused.progress)
+  upload.storedInCloud = true
+  let stored = UploadPresentation(upload, starting: false, waiting: true)
+  #expect(stored.phase == .stored && !stored.canRetry)
+  let fresh = UploadPresentation(nil, starting: true, waiting: false)
+  #expect(fresh.phase == .uploading && fresh.percent == "0%")
+}
+
+@Test func captureScreensUseTheSameIndicatorAndKeepDiagnosticsSeparateFromMedia() throws {
+  let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+  let home = try String(contentsOf: app.appendingPathComponent("HomeScreen.swift"), encoding: .utf8)
+  #expect(home.components(separatedBy: "UploadIndicator(upload:").count == 3)
+  #expect(home.contains("if upload.canRetry"))
+  #expect(!home.contains("Button(\"Retry upload\""))
+  #expect(!home.contains("capture.local.upload?.lastError"))
+  #expect(home.contains("ShareLink(item: log)"))
+  #expect(home.contains("UploadDiagnostics.file(in: capture.local.uploadDirectory)"))
+  #expect(home.contains("ShareLink(item: capture.video)"))
+}
+
+private struct WaitingUpload: FixtureCaptureServing {
+  let started = AsyncStream<Void>.makeStream()
+  let release = AsyncStream<Void>.makeStream()
+
+  func store(_ capture: LocalCapture, siteName: String?, siteID: UUID?) async throws -> UploadState {
+    started.continuation.yield()
+    for await _ in release.stream { break }
+    throw URLError(.timedOut)
+  }
+  func refine(_ capture: LocalCapture) throws -> UploadState { throw UploadError.invalidState }
+  func status(_ capture: LocalCapture) throws -> CatalogCaptureState { throw UploadError.invalidState }
+}
+
+@Test @MainActor func retryShowsProgressBeforeTheFirstResponseAndBlocksDeletion() async throws {
+  var upload = try UploadState(name: "Scan", totalBytes: 16 * 1024 * 1024)
+  upload.partSize = 8 * 1024 * 1024
+  try upload.acknowledge(part: 1, etag: "one")
+  upload.lastError = "Upload failed"
+  let capture = LocalCapture(directory: URL(fileURLWithPath: "/fixture"), upload: upload)
+  let api = WaitingUpload()
+  let queue = CaptureUploadQueue(fixtureAPI: api)
+  let attempt = Task { await queue.enqueue(capture) }
+  for await _ in api.started.stream { break }
+  let retry = queue.presentation(for: capture, backgrounded: false)
+  #expect(retry.phase == .uploading && retry.percent == "50%" && !retry.canRetry)
+  #expect(!queue.canDelete(capture))
+  #expect(queue.presentation(for: capture, backgrounded: true).phase == .paused)
+  api.release.continuation.finish()
+  await attempt.value
+  #expect(queue.presentation(for: capture, backgrounded: false).canRetry)
 }

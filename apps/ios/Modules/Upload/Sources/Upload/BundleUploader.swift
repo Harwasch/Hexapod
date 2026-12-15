@@ -11,6 +11,8 @@ private struct RemoteFile: Decodable {
   var id: String
   var status: String
   var bytes: UInt64?
+  var partsCompleted: Int?
+  var partsTotal: Int?
 }
 private struct PartURL: Decodable {
   var partNumber: Int
@@ -90,6 +92,7 @@ public actor BundleUploader {
   private var outstanding: Set<Int> = []
   private var retrying = false
   private var windowError: UploadError?
+  private var phase: UploadDiagnostics.Phase = .begin
   private var pumping = false
   private var pumpAgain = false
   private var eventsFinished: (@MainActor @Sendable () -> Void)?
@@ -146,6 +149,11 @@ public actor BundleUploader {
     background = session
   }
 
+  // One queue observes each uploader, even when no capture screen is visible.
+  private nonisolated let changes = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+  public nonisolated var updates: AsyncStream<Void> { changes.stream }
+  deinit { changes.continuation.finish() }
+
   public var snapshot: UploadState { state }
   public var sessionIdentifier: String { "hex.bundle." + state.bundleID.uuidString.lowercased() }
 
@@ -156,7 +164,10 @@ public actor BundleUploader {
     _ = session()
   }
 
-  private func save() throws { try state.save(to: directory.appendingPathComponent("upload.json")) }
+  private func save() throws {
+    defer { changes.continuation.yield() }
+    try state.save(to: directory.appendingPathComponent("upload.json"))
+  }
 
   private func session() -> any PartSession {
     if let background { return background }
@@ -171,8 +182,8 @@ public actor BundleUploader {
     #endif
     config.httpMaximumConnectionsPerHost = 1
     let delegate = TransferDelegate(
-      completed: { [weak self] part, status, etag, failed in
-        await self?.completed(part: part, status: status, etag: etag, failed: failed)
+      completed: { [weak self] part, status, etag, error, response in
+        await self?.completed(part: part, status: status, etag: etag, error: error, response: response)
       }, drained: { [weak self] in await self?.drained() })
     let queue = OperationQueue()
     queue.maxConcurrentOperationCount = 1
@@ -195,7 +206,9 @@ public actor BundleUploader {
     request.httpBody = try JSONEncoder().encode(body)
     let (data, response) = try await transport.data(for: request)
     let status = response.statusCode
-    guard (200..<300).contains(status) else { throw UploadError.http(status) }
+    guard (200..<300).contains(status) else {
+      throw UploadError.http(status, detail: UploadDiagnostics.detail(data, credential: credential))
+    }
     return try JSONDecoder().decode(Response.self, from: data)
   }
 
@@ -219,6 +232,8 @@ public actor BundleUploader {
     defer { pumping = false }
     repeat {
       pumpAgain = false
+      phase = state.captureID == nil ? .begin : .parts
+      var logged = false
       var finish: FinishBackgroundTask?
       do {
         let session = session()
@@ -238,13 +253,17 @@ public actor BundleUploader {
           // Re-sign failed PUTs, including expired URLs. Bound retries if a
           // whole fresh window also fails without a single acknowledgement.
           windowError = nil
-          if error.permanent || retrying { throw error }
+          if error.permanent || retrying {
+            logged = true  // Each PUT was logged at the delegate callback.
+            throw error
+          }
           retrying = true
         }
         finish = await beginBackgroundTask()
         try await pump(session)
         await finish?()
       } catch {
+        if !logged { log(error, phase: phase) }
         state.record(error)
         try? save()
         await finish?()
@@ -300,6 +319,7 @@ public actor BundleUploader {
       state.clearInterruption()
       try save()
     }
+    phase = .parts
     let capturePath = "captures/" + state.captureID!
     let file = try await request(
       capturePath + "/bundle-upload", method: "PUT",
@@ -307,6 +327,7 @@ public actor BundleUploader {
     guard file.bytes == state.totalBytes else { throw UploadError.changedArchive }
     if let fileID = state.fileID, fileID != file.id { throw UploadError.invalidState }
     state.fileID = file.id
+    state.observe(completed: file.partsCompleted, total: file.partsTotal)
     state.clearInterruption()
     if file.status == "complete" { state.storedInCloud = true }
     try save()
@@ -314,6 +335,7 @@ public actor BundleUploader {
     let filePath = capturePath + "/files/" + file.id
     let next = state.partSize == nil ? 1 : try state.nextPart()
     guard let next else {
+      phase = .complete
       let stored = try await request(
         filePath + "/complete", method: "POST",
         body: Complete(parts: state.completed), as: RemoteFile.self)
@@ -376,30 +398,44 @@ public actor BundleUploader {
     try output.synchronize()
   }
 
-  func completed(part: Int?, status: Int, etag: String?, failed: Bool) async {
+  private func log(
+    _ error: any Error, phase: UploadDiagnostics.Phase, part: Int? = nil,
+    status: Int? = nil, response: Data? = nil
+  ) {
+    UploadDiagnostics.record(error, in: directory, captureID: state.captureID ?? directory.lastPathComponent,
+      phase: phase, part: part, status: status, response: response)
+  }
+
+  func completed(
+    part: Int?, status: Int, etag: String?, error: (any Error)? = nil, response: Data? = nil
+  ) async {
     guard let part else {
+      log(error ?? UploadError.invalidState, phase: .parts, status: status, response: response)
       state.record(UploadError.invalidState)
       try? save()
       return
     }
     outstanding.remove(part)
     try? FileManager.default.removeItem(at: partFile(part))
-    if !failed, (200..<300).contains(status), let etag, !etag.isEmpty {
+    if error == nil, (200..<300).contains(status), let etag, !etag.isEmpty {
       do {
         try state.acknowledge(part: part, etag: etag)
         try save()
         retrying = false
       } catch {
+        log(error, phase: .parts, part: part, status: status)
         state.record(error)
         try? save()
         return
       }
-    } else if windowError?.permanent != true {
+    } else {
+      let failure: UploadError = (200..<300).contains(status) ? .missingETag : .http(status)
+      log(error ?? failure, phase: .parts, part: part, status: status, response: response)
       // Preserve a permanent rejection even if a later PUT times out.
       // A 403 on a signed PUT can mean expiration. API 403s remain permanent.
-      if failed || status == 403 { windowError = .http(0) }
-      else if (200..<300).contains(status) { windowError = .missingETag }
-      else { windowError = .http(status) }
+      if windowError?.permanent != true {
+        windowError = error != nil || status == 403 ? .http(0) : failure
+      }
     }
     if outstanding.isEmpty { try? await advance() }
   }
@@ -415,27 +451,35 @@ public actor BundleUploader {
 
 /// URLSession calls delegates on one serial queue; chained tasks preserve event order
 /// while persisting each ETag before allowing the OS completion handler to run.
-private final class TransferDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-  let completed: @Sendable (Int?, Int, String?, Bool) async -> Void
+private final class TransferDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+  let completed: @Sendable (Int?, Int, String?, (any Error)?, Data?) async -> Void
   let drained: @Sendable () async -> Void
   private var pending: Task<Void, Never>?
+  private var responses: [Int: Data] = [:]
   init(
-    completed: @escaping @Sendable (Int?, Int, String?, Bool) async -> Void,
+    completed: @escaping @Sendable (Int?, Int, String?, (any Error)?, Data?) async -> Void,
     drained: @escaping @Sendable () async -> Void
   ) {
     self.completed = completed
     self.drained = drained
+  }
+  func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+    guard let status = (dataTask.response as? HTTPURLResponse)?.statusCode,
+      !(200..<300).contains(status) else { return }
+    let id = dataTask.taskIdentifier
+    let remaining = 4096 - (responses[id]?.count ?? 0)
+    responses[id, default: Data()].append(data.prefix(remaining))
   }
   func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
     let part = task.taskDescription.flatMap(Int.init)
     let response = task.response as? HTTPURLResponse
     let status = response?.statusCode ?? 0
     let etag = response?.value(forHTTPHeaderField: "ETag")
-    let failed = error != nil
+    let body = responses.removeValue(forKey: task.taskIdentifier)
     let previous = pending
     pending = Task {
       await previous?.value
-      await completed(part, status, etag, failed)
+      await completed(part, status, etag, error, body)
     }
   }
   func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {

@@ -425,18 +425,6 @@ private enum CameraStyle {
   }
 }
 
-private struct ProgressRing: View {
-  let progress: Double
-  var body: some View {
-    ZStack {
-      Circle().stroke(CameraStyle.muted.opacity(0.25), lineWidth: 4)
-      Circle().trim(from: 0, to: min(1, max(0, progress)))
-        .stroke(CameraStyle.teal, style: StrokeStyle(lineWidth: 4, lineCap: .round))
-        .rotationEffect(.degrees(-90))
-    }.padding(6)
-  }
-}
-
 @MainActor private struct CaptureUploadScreen: View {
   let capture: LocalCapture
   let siteName: String?
@@ -452,7 +440,9 @@ private struct ProgressRing: View {
   @Environment(\.scenePhase) private var scenePhase
   private var state: UploadState? { queue.states[capture.id] }
   private var issue: String? { queue.issues[capture.id] }
-  private var progress: Double { CaptureUploadQueue.progress(state) }
+  private var transfer: UploadPresentation {
+    queue.presentation(for: capture, backgrounded: scenePhase == .background)
+  }
 
   var body: some View {
     ZStack {
@@ -474,33 +464,18 @@ private struct ProgressRing: View {
           }.clipShape(RoundedRectangle(cornerRadius: 18))
         }.accessibilityLabel("Replay capture")
         HStack(spacing: 16) {
-          if issue == "Sign in" {
-            Button("Sign in") { onSettings?() }.foregroundStyle(CameraStyle.amber)
-              .frame(minWidth: 56, minHeight: 56).disabled(onSettings == nil)
-          } else if let paused = PausedUploadLabel(state) {
-            Button { Task { await upload() } } label: {
-              paused.labelStyle(.titleAndIcon).frame(minWidth: 56, minHeight: 56)
-            }
-            .foregroundStyle(CameraStyle.amber)
-            .accessibilityHint("Retry upload")
-          } else if let issue {
+          UploadIndicator(upload: transfer)
+            .accessibilityIdentifier(transfer.phase == .stored ? "upload.complete" : "upload.progress")
+          if transfer.canRetry, let issue {
             Button {
-              if issue == "Location needed" { onSite() } else { Task { await upload() } }
+              if issue == "Sign in" { onSettings?() }
+              else if issue == "Location needed" { onSite() }
+              else { Task { await upload() } }
             } label: {
-              Label(
-                issue,
-                systemImage: issue == "Location needed" ? "location.slash" : "arrow.clockwise"
-              )
-              .labelStyle(.iconOnly).frame(minWidth: 56, minHeight: 56)
-            }.accessibilityLabel(issue)
-          } else {
-            ZStack {
-              ProgressRing(progress: progress)
-              Text("\(Int(progress * 100))%").font(
-                .system(size: 13, weight: .medium, design: .monospaced))
-            }.frame(width: 56, height: 56).accessibilityLabel(
-              "Uploaded \(Int(progress * 100)) percent")
-              .accessibilityIdentifier(progress == 1 ? "upload.complete" : "upload.progress")
+              Image(systemName: issue == "Sign in" ? "person.crop.circle" :
+                (issue == "Location needed" ? "location.slash" : "arrow.clockwise"))
+                .frame(width: 44, height: 44)
+            }.accessibilityLabel(issue).disabled(issue == "Sign in" && onSettings == nil)
           }
           VStack(alignment: .leading, spacing: 3) {
             Text(siteName ?? "Capture").font(.system(size: 17, weight: .semibold)).lineLimit(1)
@@ -510,9 +485,6 @@ private struct ProgressRing: View {
             }
             if state?.jobID != nil {
               ProgressView()
-            } else if state?.uploadComplete == true {
-              Image(systemName: "checkmark.icloud").accessibilityLabel("Stored in cloud")
-                .font(.caption).foregroundStyle(CameraStyle.teal)
             }
           }
           Spacer(minLength: 0)
@@ -540,11 +512,10 @@ private struct ProgressRing: View {
     .task {
       preview = await CapturePreview.image(directory: capture.directory)
       await upload()
-      while !Task.isCancelled {
-        await queue.refresh(capture)
-        if LaunchMode.current.isUITest { return }
-        try? await Task.sleep(for: .seconds(1))
-      }
+      if LaunchMode.current.isUITest { return }
+      // Reconcile any delegate events delivered during startup. The queue
+      // observes subsequent acknowledgements even after this screen closes.
+      await queue.refresh(capture)
     }
     .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await upload() } } }
     .onChange(of: siteID) { _, _ in Task { await upload() } }

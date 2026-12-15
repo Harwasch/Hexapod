@@ -62,7 +62,8 @@ enum HexStyle {
                 CaptureQualityBadge(quality: CaptureQuality(phone: capture.local.phoneSplat != nil,
                   cloud: capture.remote?.status == "complete" || capture.local.cloudSplat != nil),
                   model: capture.local.isModel)
-                CaptureStatusPill(capture: capture)
+                UploadIndicator(upload: queue.presentation(for: capture.local, backgrounded: phase == .background))
+                ReconstructionStatus(capture: capture)
               }
             }
             .padding(12).background(HexStyle.panel, in: RoundedRectangle(cornerRadius: 18))
@@ -179,8 +180,10 @@ private struct CaptureQualityBadge: View {
   @State private var deleteFailed = false
   @State private var connectionRetry = 0
   @State private var queue = CaptureUploadQueue.shared
-  private var deletionAllowed: Bool {
-    capture.local.upload == nil ? queue.issues[capture.id] != nil : !capture.uploadActive
+  @Environment(\.scenePhase) private var phase
+  @State private var shareOptions = false
+  private var upload: UploadPresentation {
+    queue.presentation(for: capture.local, backgrounded: phase == .background)
   }
   @Environment(\.dismiss) private var dismiss
   var body: some View {
@@ -213,7 +216,7 @@ private struct CaptureQualityBadge: View {
             .accessibilityIdentifier(TrainingID.start)
         }
         Text(capture.name).font(.title2.weight(.semibold))
-        CaptureStatusPill(capture: capture).accessibilityIdentifier("capture.status")
+        ReconstructionStatus(capture: capture)
         if CaptureStatus.refineVisible(upload: capture.local.upload, remote: capture.remote) {
           Button {
             refineConfirmation = true
@@ -242,7 +245,7 @@ private struct CaptureQualityBadge: View {
             connectionRetry += 1
           }.frame(minHeight: 44)
         }
-        if let error = capture.remote?.fullError ?? capture.local.upload?.lastError {
+        if let error = capture.remote?.fullError {
           Text(error).font(.footnote).textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -257,30 +260,18 @@ private struct CaptureQualityBadge: View {
           Image(systemName: "globe.americas").accessibilityLabel("Not mapped yet")
             .foregroundStyle(HexStyle.muted).frame(minHeight: 44)
         }
-        if capture.local.upload?.uploadComplete != true {
-          if APICredentials.token.isEmpty {
-            NavigationLink("Sign in") { SettingsScreen(registry: registry) }.frame(minHeight: 44)
-          } else {
-            Button("Retry upload", systemImage: "arrow.clockwise") {
-              Task { await CaptureUploadQueue.shared.enqueue(capture.local) }
-            }.frame(minHeight: 44).disabled(capture.uploadActive)
-          }
-        }
         if let url = capture.local.cloudSplat?.shareURL(webBaseURL: registry.configuration.webBaseURL) {
           ShareLink(item: url) { Label("Share cloud scan", systemImage: "cloud") }
             .frame(minHeight: 48).accessibilityIdentifier(TrainingID.shareCloud)
         }
         HStack(spacing: 32) {
-          ShareLink(item: capture.video) {
-            Label("Share", systemImage: "square.and.arrow.up")
-          }
-            .frame(minHeight: 44).accessibilityIdentifier("capture.share")
+          share
           Button(role: .destructive) {
             deleteConfirmation = true
           } label: {
             Label("Delete", systemImage: "trash")
           }.frame(minHeight: 44).accessibilityIdentifier("capture.delete")
-            .disabled(!deletionAllowed)
+            .disabled(!queue.canDelete(capture.local))
         }
         if deleteFailed { Label("Delete failed", systemImage: "exclamationmark.circle") }
       }.padding(20)
@@ -290,6 +281,26 @@ private struct CaptureQualityBadge: View {
     .toolbar(.visible, for: .navigationBar)
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("capture.detail")
+    .toolbar {
+      ToolbarItem(placement: .topBarTrailing) {
+        HStack(spacing: 4) {
+          UploadIndicator(upload: upload).accessibilityIdentifier("capture.status")
+          if upload.canRetry {
+            if APICredentials.token.isEmpty {
+              NavigationLink { SettingsScreen(registry: registry) } label: {
+                Image(systemName: "person.crop.circle").frame(width: 44, height: 44)
+              }.accessibilityLabel("Sign in")
+            } else {
+              Button {
+                Task { await queue.enqueue(capture.local) }
+              } label: {
+                Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
+              }.accessibilityLabel("Retry upload").accessibilityIdentifier("capture.retry")
+            }
+          }
+        }
+      }
+    }
     .fullScreenCover(isPresented: $viewing) {
       ScanViewer(capture: capture.local, source: viewerSource)
     }
@@ -355,6 +366,34 @@ private struct CaptureQualityBadge: View {
     }
     .onDisappear { player?.pause() }
   }
+
+  // Keep media sharing one tap away when there is no diagnostics file. Never
+  // attach a local log to a photo or video without an explicit selection.
+  private var share: some View {
+    let log = UploadDiagnostics.file(in: capture.local.uploadDirectory)
+    return Group {
+      if FileManager.default.fileExists(atPath: log.path) {
+        Button { shareOptions = true } label: {
+          Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44)
+        }.accessibilityLabel("Share")
+        .popover(isPresented: $shareOptions) {
+          HStack(spacing: 16) {
+            ShareLink(item: capture.video) {
+              Image(systemName: capture.video.pathExtension == "jpg" ? "photo" : "video")
+                .frame(width: 44, height: 44)
+            }.accessibilityLabel("Share")
+            ShareLink(item: log) {
+              Image(systemName: "doc.text.magnifyingglass").frame(width: 44, height: 44)
+            }.accessibilityLabel("Share diagnostics").accessibilityIdentifier("capture.diagnostics")
+          }.padding().presentationCompactAdaptation(.popover)
+        }
+      } else {
+        ShareLink(item: capture.video) {
+          Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44)
+        }.accessibilityLabel("Share")
+      }
+    }.frame(minHeight: 44).accessibilityIdentifier("capture.share")
+  }
 }
 
 @MainActor private struct CaptureThumbnail: View {
@@ -398,31 +437,49 @@ struct PausedUploadLabel: View {
   }
 }
 
-private struct CaptureStatusPill: View {
-  let capture: CaptureRow
-  private var label: String { capture.status }
-  private var color: Color {
-    if label.hasPrefix("Failed") { return .red }
-    if label == "Ready" || label == "Stored in cloud" {
-      return Color(red: 185 / 255, green: 196 / 255, blue: 106 / 255)
-    }
-    return label.hasPrefix("Uploading") ? HexStyle.teal : HexStyle.amber
-  }
+struct UploadIndicator: View {
+  let upload: UploadPresentation
+
   var body: some View {
     Group {
-      if let paused = PausedUploadLabel(capture.local.upload) {
-        paused
-      } else if capture.local.isModel {
-        Image(systemName: label.hasPrefix("Failed") ? "exclamationmark.icloud" :
-          (label == "Ready" ? "checkmark.icloud" : CaptureStatus.symbol(label: label)))
-      } else {
-        Label(label, systemImage: CaptureStatus.symbol(label: label))
+      switch upload.phase {
+      case .uploading:
+        ZStack {
+          Circle().stroke(HexStyle.muted.opacity(0.3), lineWidth: 3)
+          Circle().trim(from: 0, to: upload.progress)
+            .stroke(HexStyle.teal, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+            .rotationEffect(.degrees(-90))
+          Text(upload.percent).font(.system(size: 11, weight: .semibold, design: .monospaced))
+        }.frame(width: 38, height: 38).padding(3)
+          .accessibilityElement(children: .ignore).accessibilityLabel("Uploading \(upload.percent)")
+      case .paused:
+        Label(upload.percent, systemImage: "pause.circle")
+          .labelStyle(.titleAndIcon).font(.subheadline.monospacedDigit())
+          .foregroundStyle(HexStyle.amber).accessibilityLabel("Paused \(upload.percent)")
+      case .failed:
+        Image(systemName: "exclamationmark.icloud").foregroundStyle(.red)
+          .accessibilityLabel("Upload failed")
+      case .stored:
+        Image(systemName: "checkmark.icloud").foregroundStyle(HexStyle.teal)
+          .accessibilityLabel("Stored in cloud")
       }
+    }.fixedSize()
+  }
+}
+
+private struct ReconstructionStatus: View {
+  let capture: CaptureRow
+  var body: some View {
+    if capture.local.upload?.uploadComplete == true, let remote = capture.remote,
+      remote.status != "complete", remote.jobs?.isEmpty == false {
+      HStack(spacing: 4) {
+        Image(systemName: remote.label.hasPrefix("Failed") ? "exclamationmark.triangle" : "gearshape")
+        if let percent = remote.label.split(separator: " ").last, percent.hasSuffix("%") {
+          Text(String(percent)).monospacedDigit()
+        }
+      }.font(.caption).foregroundStyle(HexStyle.amber)
+        .accessibilityElement(children: .ignore).accessibilityLabel(remote.label)
     }
-      .font(.system(size: 12, weight: .semibold, design: .monospaced))
-      .padding(.horizontal, 10).padding(.vertical, 5)
-      .foregroundStyle(color).background(color.opacity(0.15), in: Capsule())
-      .accessibilityLabel(label)
   }
 }
 
@@ -458,13 +515,6 @@ private struct CaptureRow: Identifiable, Sendable {
     return date.formatted(date: .abbreviated, time: .omitted)
   }
   var video: URL { local.directory.appendingPathComponent(manifest?.video ?? "still_00000000.jpg") }
-  var status: String {
-    CaptureStatus.label(upload: local.upload, remote: remote, unavailable: serverUnavailable)
-  }
-
-  var uploadActive: Bool {
-    local.upload.map { !$0.uploadComplete && $0.lastError == nil && $0.paused != true } ?? false
-  }
   var route: GlobeRoute? {
     local.isModel ? nil : CaptureStatus.trainedRoute(upload: local.upload, remote: remote)
   }

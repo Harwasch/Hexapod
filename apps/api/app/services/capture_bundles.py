@@ -35,7 +35,9 @@ def begin(
     key = int.from_bytes(bundle_id.bytes[:8], "big", signed=True)
     db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
     version = payload.metadata.get("bundleVersion", 1)
-    if type(version) is not int or version not in (1, 2):
+    # iOS encodes numeric metadata as Doubles. JSON 2 and 2.0 denote the same
+    # version, but booleans also compare equal to integers in Python.
+    if type(version) not in (int, float) or version not in (1, 2):
         raise InvalidInputError("unsupported capture bundle version")
     requested = MODEL_FORMAT if version == 2 else FORMAT
     slug = f"hex-{bundle_id}"

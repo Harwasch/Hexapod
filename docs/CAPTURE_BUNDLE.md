@@ -4,7 +4,8 @@
 
 The existing flat USTAR upload carries `mode=model`, `version=2`,
 `stillLog=stills.json` and an optional `video=rgb.mov`. The client announces
-`metadata.bundleVersion=2` when starting the multipart upload. The API checks
+`metadata.bundleVersion=2` when starting the multipart upload. The API accepts
+both `2` and `2.0` in this numeric metadata field and checks
 the immutable version on resume and schedules `model-reconstruct` on the existing
 processing route. The upload queue and explicit cloud processing controls are
 shared with v1. On dual captures the phone can train a splat from the video.
@@ -16,7 +17,9 @@ contains the latest classified LiDAR triangles in world coordinates.
 `stills.json` is an ordered array of `{file, blurPixels, frame}` records. Each
 `frame` uses the v1 row-major ARKit pose, pinhole intrinsics and exposure
 fields, with an independent zero-based index and seconds since the start of
-the depth timeline. JPEGs use unrotated sensor coordinates and names such as
+the depth timeline. The phone encodes each full-resolution frame as an sRGB
+JPEG at quality 0.95. Size varies with detail and sensor noise. The files use
+unrotated sensor coordinates and names such as
 `still_00000000.jpg`. The first still may be later than zero.
 
 The automatic shutter requires eight distinct incomplete 5 cm cells per
@@ -328,8 +331,8 @@ are saved in `upload.json`.
    A changed size, type, or conflicting upload is rejected.
 4. Existing `POST /captures/{id}/files/{fileId}/parts` returns fresh presigned
    URLs and the server's part size. Each part is materialized as an on-disk file
-   using bounded reads, then submitted through background URLSession. Only one
-   part is outstanding. No API Authorization header accompanies the storage PUT.
+   using bounded reads, then submitted through background URLSession in windows
+   of up to 32 parts. No API Authorization header accompanies the storage PUT.
 5. Each successful PUT's ETag is atomically persisted before continuing. On
    relaunch, reconnect the same background session identifier before querying
    outstanding tasks. Missing acknowledgments are safely retried at the same
@@ -341,8 +344,19 @@ are saved in `upload.json`.
    job, including after it finishes. Explicit reruns use the existing job retry
    tools. Worker wakeup follows the existing committed-job behavior.
 
-All three new endpoints require the existing write token, not the narrower
-phone-handoff upload token. OpenAPI and TypeScript contracts include the routes.
+The app displays the greater of locally acknowledged bytes and the server's
+reported part fraction. The API learns about progress when the client asks
+for the next window. Only saved ETags let the client skip individual parts.
+The cloud check appears after the API confirms storage.
+
+Each failed upload attempt appends a local record to `upload-diagnostics.jsonl`
+in the capture's upload directory. It includes the time, capture ID (local ID
+before Begin succeeds), phase, part number when applicable, available HTTP
+status or URL error code, and a filtered server message. Under Share, the
+document icon exports this file separately from the capture media.
+
+The bundle endpoints accept the write token or the scoped phone key.
+OpenAPI and TypeScript contracts include the routes.
 Archive validation runs in normalize before Modal pose/training dispatch, so
 acceptance of a job means queued, not validated or reconstructed.
 

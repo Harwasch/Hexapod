@@ -282,3 +282,30 @@ func backgroundSessionCompletionRunsOnMainActorOnce(corrupt: Bool) async throws 
   try state.acknowledge(part: 1, etag: "first")
   #expect(state.transferLabel == "Uploading 100%")
 }
+
+@Test func modelProgressRoundsAcknowledgementsAcrossRelaunch() throws {
+  let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: url) }
+  var state = try UploadState(name: "Model", totalBytes: 1_045_093_376)
+  state.partSize = 8 * 1024 * 1024
+  for part in 1...17 { try state.acknowledge(part: part, etag: "etag") }
+  state.record(URLError(.networkConnectionLost))
+  try state.save(to: url)
+  let restored = try UploadState.load(from: url)
+  #expect(restored.transferLabel == "Paused · 14%")
+  #expect(try restored.nextPart() == 18)
+}
+
+@Test func serverProgressSurvivesRetryButNeverSubstitutesForMissingETags() throws {
+  var state = try UploadState(name: "Model", totalBytes: 1_045_093_376)
+  state.partSize = 8 * 1024 * 1024
+  state.observe(completed: 17, total: 125)
+  state.observe(completed: 0, total: 125)
+  state.observe(completed: 130, total: 125)
+  let restored = try JSONDecoder().decode(UploadState.self, from: JSONEncoder().encode(state))
+  #expect(restored.progressLabel == "14%")
+  #expect(try restored.nextPart() == 1)
+  state.observe(completed: 999, total: 1000)
+  #expect(state.progressLabel == "99%")
+  #expect(!state.uploadComplete)
+}

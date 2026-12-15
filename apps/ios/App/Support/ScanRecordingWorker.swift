@@ -1,3 +1,7 @@
+enum ModelStillEncoding {
+  static let jpegQuality = 0.95
+}
+
 #if canImport(ARKit) && os(iOS)
   @preconcurrency import ARKit
   @preconcurrency import AVFoundation
@@ -152,7 +156,8 @@
       guard
         let jpeg = context.jpegRepresentation(
           of: CIImage(cvPixelBuffer: sample.image),
-          colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!, options: [quality: 1.0])
+          colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
+          options: [quality: ModelStillEncoding.jpegQuality])
       else { throw CaptureError.recordingFailed }
       try bundle.appendStill(metadata, blurPixels: blur, jpeg: jpeg)
       stillIndex += 1

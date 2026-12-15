@@ -488,15 +488,20 @@ def test_unknown_job_is_404(client: TestClient) -> None:
     assert client.post(f"/api/v1/jobs/{missing}/cancel").status_code == 404
 
 
-@pytest.mark.parametrize("model", [False, True])
+@pytest.mark.parametrize("version", [None, 2, 2.0])
 def test_bundle_resume_and_queue_use_existing_ledger(
-    client: TestClient, db: Session, model: bool
+    client: TestClient, db: Session, version: float | None
 ) -> None:
     import uuid
 
     key = uuid.uuid4()
     url = f"/api/v1/captures/bundles/{key}"
-    begin = {"name": "ARKit", "kind": "video", "metadata": {"bundleVersion": 2} if model else {}}
+    model = version is not None
+    begin = {
+        "name": "ARKit",
+        "kind": "video",
+        "metadata": {"bundleVersion": version, "lat": 37.5, "lon": -122.2} if model else {},
+    }
     capture = client.put(url, json=begin).json()
     assert client.put(url, json=begin).json()["id"] == capture["id"]
     base = f"/api/v1/captures/{capture['id']}"

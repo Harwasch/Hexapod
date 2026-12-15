@@ -1,10 +1,16 @@
+import Testing
+@testable import AppSupport
+
+@Test func modelStillsUseHighQualityJPEG() {
+  #expect(ModelStillEncoding.jpegQuality == 0.95)
+}
+
 #if canImport(ARKit) && os(iOS)
   @preconcurrency import AVFoundation
   import Capture
   import CoreVideo
   import Foundation
-  import Testing
-  @testable import AppSupport
+  import ImageIO
 
   @Test(.tags(.appleOnly)) func recordedHEVCFramesMatchJSONLAndDepthPackets() async throws {
     func buffer(_ format: OSType) throws -> CVPixelBuffer {
@@ -50,6 +56,11 @@
     #expect(row.frame.timestamp == 0.25 && row.frame.iso == 100 && row.blurPixels == 0.4)
     let jpeg = try Data(contentsOf: modelRoot.appendingPathComponent(row.file))
     #expect(jpeg.starts(with: [0xff, 0xd8]))
+    let source = try #require(CGImageSourceCreateWithData(jpeg as CFData, nil))
+    let decodedStill = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+    #expect(decodedStill.width == CVPixelBufferGetWidth(image))
+    #expect(decodedStill.height == CVPixelBufferGetHeight(image))
+    #expect((decodedStill.colorSpace?.name as String?) == (CGColorSpace.sRGB as String))
     #expect(!FileManager.default.fileExists(atPath: modelRoot.appendingPathComponent("rgb.mov").path))
     var cadence = CaptureCadence()
     for i in 0..<300 where cadence.admit(Double(i) / 60) {

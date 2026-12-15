@@ -4,12 +4,16 @@ import Networking
 
 public enum UploadError: Error {
   case invalidPlan, invalidState, changedArchive, missingLocation
-  case http(Int)
+  case http(Int, detail: String? = nil)
   case missingETag, invalidURL, missingCredentials
+
+  public static func isPermanent(_ error: any Error) -> Bool {
+    (error as? UploadError)?.permanent ?? (error is DecodingError || error is CaptureError)
+  }
 
   var permanent: Bool {
     switch self {
-    case .http(let status): return (400...499).contains(status) && !RetryPolicy.retryable(status: status)
+    case .http(let status, _): return (400...499).contains(status) && !RetryPolicy.retryable(status: status)
     case .missingCredentials, .missingETag: return false
     case .invalidPlan, .invalidState, .changedArchive, .missingLocation, .invalidURL: return true
     }
@@ -97,6 +101,8 @@ public struct UploadState: Codable, Equatable, Sendable {
   public var fileID: String?
   public var partSize: UInt64?
   public var completed: [CompletedPart] = []
+  // Display only. A server count cannot replace the ETags needed for completion.
+  private var serverProgress: Double?
   public var jobID: String?
   /// Set only after the server acknowledges the completed archive. Optional for v1 files.
   public var storedInCloud: Bool?
@@ -106,7 +112,7 @@ public struct UploadState: Codable, Equatable, Sendable {
   // Persist categories only. Transport errors can include the full signed URL.
   mutating func record(_ error: any Error) {
     // A malformed manifest in the immutable archive cannot recover on retry.
-    let permanent = (error as? UploadError)?.permanent ?? (error is DecodingError || error is CaptureError)
+    let permanent = UploadError.isPermanent(error)
     lastError = permanent ? "Upload failed" : nil
     paused = permanent ? nil : true
   }
@@ -116,7 +122,16 @@ public struct UploadState: Codable, Equatable, Sendable {
     paused = nil
   }
 
+  mutating func observe(completed: Int?, total: Int?) {
+    guard let completed, let total, total > 0, (0...total).contains(completed) else { return }
+    serverProgress = max(serverProgress ?? 0, Double(completed) / Double(total))
+  }
+
   public var progress: Double {
+    max(serverProgress ?? 0, acknowledgedFraction)
+  }
+
+  private var acknowledgedFraction: Double {
     if uploadComplete { return 1 }
     guard let size = partSize, size > 0, totalBytes > 0 else { return 0 }
     let bytes = completed.reduce(UInt64(0)) { sum, part in
@@ -129,7 +144,10 @@ public struct UploadState: Codable, Equatable, Sendable {
     return min(1, Double(bytes) / Double(totalBytes))
   }
 
-  public var progressLabel: String { "\(Int(progress * 100))%" }
+  public var progressLabel: String {
+    let percent = progress >= 1 ? 100 : min(99, Int((progress * 100).rounded()))
+    return "\(percent)%"
+  }
 
   public var transferLabel: String {
     if lastError != nil { return "Failed · Upload failed" }

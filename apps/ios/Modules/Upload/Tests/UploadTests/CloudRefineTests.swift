@@ -15,6 +15,8 @@ private actor StoredTransport: APITransport {
   let multipart: Bool
   init(multipart: Bool = false) { self.multipart = multipart }
   var timeoutOnce = false
+  var rejection: (path: String?, message: String)?
+  func rejectNextRequest(_ detail: String, path: String? = nil) { rejection = (path, detail) }
   func timeOutNextRequest() { timeoutOnce = true }
   func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
     let url = request.url!
@@ -22,6 +24,11 @@ private actor StoredTransport: APITransport {
     #expect(request.value(forHTTPHeaderField: "X-Hex-Refine")
       == (url.path.hasSuffix("process-bundle") ? "1" : nil))
     #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-key")
+    if let rejection, rejection.path == nil || rejection.path == url.lastPathComponent {
+      self.rejection = nil
+      let body = try JSONEncoder().encode(["detail": rejection.message])
+      return (body, HTTPURLResponse(url: url, statusCode: 422, httpVersion: nil, headerFields: nil)!)
+    }
     if timeoutOnce {
       timeoutOnce = false
       throw URLError(.timedOut)
@@ -209,11 +216,11 @@ func batchedBeginAnnouncesBundleVersionOnlyForModel(model: Bool) async throws {
   var finished = false
   await restored.onBackgroundEventsFinished { finished = true }
   try await restored.resume()  // A simultaneous foreground must wait for the ETags.
-  await restored.completed(part: 2, status: 200, etag: "two", failed: false)
+  await restored.completed(part: 2, status: 200, etag: "two")
   #expect(!FileManager.default.fileExists(atPath: second.path))
   #expect(FileManager.default.fileExists(atPath: first.path))
   #expect(try UploadState.load(from: stateURL).completed.map(\.partNumber) == [2])
-  await restored.completed(part: 1, status: 403, etag: nil, failed: false)
+  await restored.completed(part: 1, status: 403, etag: nil)
   #expect(!FileManager.default.fileExists(atPath: first.path))
   #expect(await transport.paths.count == 2)
   #expect(!finished)
@@ -222,7 +229,7 @@ func batchedBeginAnnouncesBundleVersionOnlyForModel(model: Bool) async throws {
   #expect(started == 2 && ended == 2)
   #expect(parts.puts == [1, 2, 1])
   #expect(!FileManager.default.fileExists(atPath: second.path))
-  await restored.completed(part: 1, status: 200, etag: "one", failed: false)
+  await restored.completed(part: 1, status: 200, etag: "one")
   #expect(try UploadState.load(from: stateURL).uploadComplete)
   #expect(!FileManager.default.fileExists(atPath: first.path))
   #expect(started == 3 && ended == 3)
@@ -236,8 +243,8 @@ func batchedBeginAnnouncesBundleVersionOnlyForModel(model: Bool) async throws {
   let parts = RecordedParts()
   let uploader = try await startBatch(
     root: root, model: true, site: UUID(), transport: StoredTransport(multipart: true), parts: parts)
-  await uploader.completed(part: 1, status: 400, etag: nil, failed: false)
-  await uploader.completed(part: 2, status: 503, etag: nil, failed: false)
+  await uploader.completed(part: 1, status: 400, etag: nil)
+  await uploader.completed(part: 2, status: 503, etag: nil)
   #expect(parts.puts == [1, 2])
   #expect(await uploader.snapshot.transferLabel == "Failed · Upload failed")
 }
@@ -262,17 +269,68 @@ func batchedBeginAnnouncesBundleVersionOnlyForModel(model: Bool) async throws {
   try await uploader.resume()
   for _ in 1...2 {
     let count = await transport.paths.count
-    await uploader.completed(part: 1, status: 0, etag: nil, failed: true)
+    await uploader.completed(part: 1, status: 0, etag: nil, error: URLError(.cancelled))
     #expect(await transport.paths.count == count)
-    await uploader.completed(part: 2, status: 503, etag: nil, failed: false)
+    await uploader.completed(part: 2, status: 503, etag: nil)
   }
   #expect(parts.puts == [1, 2, 1, 2])
+  let failures = try diagnostics(in: directory)
+  #expect(failures.count == 4)
+  #expect(failures.first?.urlError == URLError.cancelled.rawValue)
+  #expect(failures.last?.httpStatus == 503)
+  #expect(failures.allSatisfy { $0.phase == .parts && $0.captureID == "capture" })
   #expect(try UploadState.load(from: stateURL).transferLabel == "Paused · 0%")
   try await uploader.resume()
   #expect(parts.puts == [1, 2, 1, 2, 1, 2])
   #expect(try UploadState.load(from: stateURL).transferLabel == "Uploading 0%")
-  await uploader.completed(part: 1, status: 200, etag: "one", failed: false)
+  await uploader.completed(part: 1, status: 200, etag: "one")
   #expect(await transport.paths.count == 6)
-  await uploader.completed(part: 2, status: 200, etag: "two", failed: false)
+  await uploader.completed(part: 2, status: 200, etag: "two")
   #expect(try UploadState.load(from: stateURL).uploadComplete)
+}
+
+private func diagnostics(in directory: URL) throws -> [UploadDiagnostics.Entry] {
+  let decoder = JSONDecoder()
+  decoder.dateDecodingStrategy = .iso8601
+  return try Data(contentsOf: UploadDiagnostics.file(in: directory)).split(separator: 10)
+    .map { try decoder.decode(UploadDiagnostics.Entry.self, from: Data($0)) }
+}
+
+@Test func diagnosticsFollowModelFromBeginThroughPartRetryAndComplete() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let archive = try makeUploadArchive(root: root, model: true, payloadBytes: 5 * 1024 * 1024)
+  let directory = archive.deletingLastPathComponent()
+  let base = URL(string: "https://api.example.test/api/v1")!
+  _ = try BundleUploader(
+    directory: directory, archive: archive, siteID: UUID(), apiBase: base, token: { "test-key" })
+  let transport = StoredTransport(multipart: true)
+  let parts = RecordedParts()
+  let uploader = try await BundleUploader(
+    directory: directory, apiBase: base, token: { "test-key" }, transport: transport, session: parts)
+  await transport.rejectNextRequest("unsupported version test-key https://host/?X-Amz-Signature=private")
+  await #expect(throws: UploadError.self) { try await uploader.resume() }
+  try await uploader.resume()
+  await uploader.completed(part: 1, status: 403, etag: nil,
+    response: Data("<Error><Message>Expired</Message><RequestId>private</RequestId></Error>".utf8))
+  await uploader.completed(part: 2, status: 200, etag: "two")
+  var events = uploader.updates.makeAsyncIterator()
+  _ = await events.next()
+  #expect(await uploader.snapshot.completed.map(\.partNumber) == [2])
+  #expect(parts.puts == [1, 2, 1])
+  await transport.rejectNextRequest("invalid completion", path: "complete")
+  await uploader.completed(part: 1, status: 200, etag: "one")
+  #expect(await uploader.snapshot.lastError != nil)
+  try await uploader.resume()
+  #expect(await uploader.snapshot.uploadComplete)
+  let log = try diagnostics(in: directory)
+  #expect(log.map(\.phase) == [.begin, .parts, .complete])
+  #expect(log.map(\.httpStatus) == [422, 403, 422])
+  #expect(log.first?.captureID == directory.lastPathComponent)
+  #expect(log.first?.detail?.hasPrefix("unsupported version") == true)
+  #expect(log.last?.captureID == "capture")
+  #expect(log[1].part == 1 && log[1].detail == "Expired")
+  #expect(log.last?.detail == "invalid completion")
+  let exported = try String(contentsOf: UploadDiagnostics.file(in: directory), encoding: .utf8)
+  #expect(!exported.contains("test-key") && !exported.contains("private"))
 }
