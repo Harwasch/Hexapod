@@ -203,9 +203,9 @@ func trackedWallSweepWithHandheldHeightAndTilt(fps: Int, heightPhase: Double) {
 
 @Test func shutterRequiresNoveltyAndSteadiness() {
   var gate = StillGate()
-  #expect(!gate.admit(time: 0, manual: false, cells: 7) == true)
+  #expect(gate.admit(time: 0, manual: false, cells: 7) == false)
   #expect(gate.admit(time: 0, manual: false, cells: 8) == true)
-  #expect(!gate.admit(time: 0.99, manual: true, cells: 0) == true)
+  #expect(gate.admit(time: 0.99, manual: true, cells: 0) == false)
   #expect(gate.admit(time: 1, manual: true, cells: 0) == true)
   #expect(StillGate.blur(gyro: 0.1, speed: 0.05, distance: 1, focal: 2000, shutter: 0.005) == nil)
   #expect(StillGate.blur(gyro: 0.01, speed: 0.02, distance: 1, focal: 2000, shutter: 0.005) != nil)

@@ -35,6 +35,22 @@
     let depth = try ScanDepth(
       map: buffer(kCVPixelFormatType_DepthFloat32),
       confidence: buffer(kCVPixelFormatType_OneComponent8))
+    let modelRoot = root.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: modelRoot) }
+    let model = try await ScanRecordingWorker.create(
+      directory: modelRoot, device: "synthetic-still-test", model: true, recordVideo: false)
+    try await model.append(ScanSample(image: image, depth: depth, timestamp: 10))
+    var still = ScanSample(image: image, depth: nil, timestamp: 10.25)
+    still.exposure = CaptureExposure(durationS: 0.002, iso: 100)
+    try await model.appendStill(still, blur: 0.4)
+    try await model.finish(details: nil)
+    let rows = try JSONDecoder().decode([CaptureStill].self,
+      from: Data(contentsOf: modelRoot.appendingPathComponent("stills.json")))
+    let row = try #require(rows.first)
+    #expect(row.frame.timestamp == 0.25 && row.frame.iso == 100 && row.blurPixels == 0.4)
+    let jpeg = try Data(contentsOf: modelRoot.appendingPathComponent(row.file))
+    #expect(jpeg.starts(with: [0xff, 0xd8]))
+    #expect(!FileManager.default.fileExists(atPath: modelRoot.appendingPathComponent("rgb.mov").path))
     var cadence = CaptureCadence()
     for i in 0..<300 where cadence.admit(Double(i) / 60) {
       try await worker.append(ScanSample(image: image, depth: depth, timestamp: Double(i) / 60))

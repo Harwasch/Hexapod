@@ -53,6 +53,21 @@
     }
     // The core fades by one quarter per useful bin.
     #expect(reds == [232, 174, 116, 58, 0])
+
+    // The same attachment path renders model states with just an edge at green.
+    var colours: [SIMD4<UInt16>] = []
+    for fade: Float in [1, 0.5, 0] {
+      let command = try #require(queue.makeCommandBuffer())
+      renderer.render(to: target, command: command, buffers: [try triangle(device, fade: fade)],
+        projectionView: matrix_identity_float4x4, camera: camera, rule: .model())
+      await finish(command)
+      let image = pixels(target)
+      colours.append(image[16 * 32 + 16])
+      if fade == 0 { #expect(image[16 * 32].y > image[16 * 32].x) }
+    }
+    #expect(colours[0].x > colours[0].y)
+    #expect(colours[1].y > colours[0].y && colours[1].x > colours[1].y)
+    #expect(colours[2] == .zero)
   }
 
   private func finish(_ command: any MTLCommandBuffer) async {

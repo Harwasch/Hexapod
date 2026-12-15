@@ -70,7 +70,7 @@ private enum CameraStyle {
         GeometryReader { geometry in
           VStack {
             header(at: date)
-            if model.recording, let tip = model.scanGuidance.tip {
+            if model.recording, !model.modelMode, let tip = model.scanGuidance.tip {
               Image(systemName: tip.symbol).accessibilityLabel(tip.rawValue)
                 .font(.system(size: 15, weight: .semibold))
                 .padding(.horizontal, 15).padding(.vertical, 10)
@@ -223,12 +223,8 @@ private enum CameraStyle {
           if model.recording {
             Circle().fill(CameraStyle.red).frame(width: 9, height: 9)
             Text(CapturePhase.time(model.capturePhase.elapsed(at: date))).monospacedDigit()
-          } else if case .stopping = model.capturePhase {
+          } else if model.capturePhase.isBusy {
             CameraActivityIndicator(tint: CameraStyle.teal)
-
-          } else if case .starting = model.capturePhase {
-            CameraActivityIndicator(tint: CameraStyle.teal)
-
           } else {
             Image(systemName: "mappin.and.ellipse").foregroundStyle(CameraStyle.teal)
             if let name = model.siteName { Text(name).lineLimit(1) }
@@ -271,9 +267,16 @@ private enum CameraStyle {
         .position(x: 34, y: 42)
         Button(action: model.toggleRecording) {
           ZStack {
-            ScanCoverageRing(
-              sectors: model.recording ? model.scanGuidance.completedSectors : 0,
-              recording: model.recording)
+            if model.recording && model.modelMode {
+              Circle().stroke(.white.opacity(0.2), lineWidth: 4)
+              Circle().trim(from: 0, to: min(1, CGFloat(model.stillCount) / 11))
+                .stroke(CameraStyle.teal, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            } else {
+              ScanCoverageRing(
+                sectors: model.recording ? model.scanGuidance.completedSectors : 0,
+                recording: model.recording)
+            }
             if model.recording {
               RoundedRectangle(cornerRadius: 8).fill(CameraStyle.red).frame(width: 32, height: 32)
             } else if model.capturePhase.isBusy {
@@ -303,6 +306,7 @@ private enum CameraStyle {
         }
         if model.modelMode && model.recording {
           icon("camera.shutter.button.fill", label: "Shutter", action: model.shutter)
+            .symbolEffect(.bounce, value: model.stillCount)
             .position(x: geometry.size.width - 36, y: 42)
         }
         // Keep the same gesture host alive when Listening moves the microphone.
@@ -504,12 +508,12 @@ private struct ProgressRing: View {
           Spacer(minLength: 0)
         }
         if capture.hasVideo {
-        Button(action: train) {
-          Label("Train on phone", systemImage: "sparkles")
-            .font(.headline).frame(maxWidth: .infinity).frame(height: 56)
-            .background(CameraStyle.teal, in: RoundedRectangle(cornerRadius: 14))
-            .foregroundStyle(CameraStyle.background)
-        }.accessibilityIdentifier(TrainingID.start)
+          Button(action: train) {
+            Label("Train on phone", systemImage: "sparkles")
+              .font(.headline).frame(maxWidth: .infinity).frame(height: 56)
+              .background(CameraStyle.teal, in: RoundedRectangle(cornerRadius: 14))
+              .foregroundStyle(CameraStyle.background)
+          }.accessibilityIdentifier(TrainingID.start)
         }
         Button(action: done) {
           Text("Done").font(.system(size: 16, weight: .semibold)).foregroundStyle(

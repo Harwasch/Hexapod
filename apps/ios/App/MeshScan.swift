@@ -20,6 +20,8 @@
       matrix: matrix_identity_float4x4)
     private var summary: ScanGuidanceSample?
     private var stopped = false
+    private var accepted = 0
+    var stillCount: Int { lock.withLock { accepted } }
     var ready: Bool { lock.withLock { renderState.ready } }
     var guidance: ScanGuidanceSample? { lock.withLock { summary } }
     // Sample UIKit on the existing UI tick, never on the Metal callback.
@@ -241,11 +243,14 @@
       let frame = input.frame
       guard let session, !pending, !lock.withLock({ stopped }),
         frame.timestamp - gate.last >= 1, let previous = input.previous,
-        let gyro = gyroRate(), let distance = CaptureCamera.centreDepth(frame)
+        let gyro = gyroRate()
       else { return }
       let dt = frame.timestamp - previous.time
       guard dt > 0, dt < 0.15 else { return }
       let origin = input.camera.pose.origin
+      // Close-ups can be inside the LiDAR near plane. Use a conservative 10 cm
+      // motion estimate for a requested shutter if no reliable depth is available.
+      guard let distance = CaptureCamera.centreDepth(frame) ?? (manual ? 0.1 : nil) else { return }
       let speed = Double(simd_distance(origin, previous.pose.origin)) / dt
       let k = frame.camera.intrinsics
       let scale = Float(4032 / frame.camera.imageResolution.width)
@@ -308,6 +313,7 @@
           guard forced || hits.count >= gate.minimumCells,
             ingress?.still(still, blur: measured) == true
           else { return }
+          lock.withLock { accepted += 1 }
           for hit in hits.values {
             coverage.still(
               point: hit.point, normal: hit.normal, camera: pose.origin,

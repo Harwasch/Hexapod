@@ -47,6 +47,7 @@ import simd
   var siteID: UUID?
   private var recordingStarted: Date?
   var modelMode = false
+  private(set) var stillCount = 0
   func shutter() { recorder.mesh?.shutter() }
   var splatEnabled: Bool {
     if modelMode { return false }
@@ -207,6 +208,7 @@ import simd
       case .recording(let start):
         perceptionDriver?.setEnabled(false)
         recordingStarted = start
+        stillCount = 0
         (overlay as? RealityAnswerOverlay)?.setScanning(true)
         liveSplat?.start()
         showingMesh = false
@@ -366,6 +368,7 @@ import simd
     if recording {
       if let renderer = liveSplat as? DefaultLiveSplatRenderer, let view = arView {
         let mesh = recorder.mesh
+        if modelMode { stillCount = mesh?.stillCount ?? 0 }
         mesh?.resize(view.bounds.size)
         let useMesh = !splatEnabled && mesh?.ready == true
         if showingMesh != useMesh || (!useMesh && !installedSplat &&

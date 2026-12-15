@@ -196,11 +196,11 @@ private struct CaptureQualityBadge: View {
           .buttonStyle(.bordered).accessibilityIdentifier("capture.viewer")
         }
         if capture.local.hasVideo {
-        Button { training = true } label: {
-          Label(capture.local.phoneSplat == nil ? "Train on phone" : "View splat", systemImage: "sparkles")
-            .font(.headline).frame(maxWidth: .infinity).frame(height: 56)
-        }.buttonStyle(.borderedProminent).tint(HexStyle.teal)
-          .accessibilityIdentifier(TrainingID.start)
+          Button { training = true } label: {
+            Label(capture.local.phoneSplat == nil ? "Train on phone" : "View splat", systemImage: "sparkles")
+              .font(.headline).frame(maxWidth: .infinity).frame(height: 56)
+          }.buttonStyle(.borderedProminent).tint(HexStyle.teal)
+            .accessibilityIdentifier(TrainingID.start)
         }
         Text(capture.name).font(.title2.weight(.semibold))
         CaptureStatusPill(label: capture.status).accessibilityIdentifier("capture.status")
@@ -224,7 +224,7 @@ private struct CaptureQualityBadge: View {
               unavailable: capture.serverUnavailable))
         }
         if refineFailed {
-          Label("Could not start refinement. Try again.", systemImage: "exclamationmark.icloud")
+          Image(systemName: "exclamationmark.icloud").accessibilityLabel("Refinement failed")
             .font(.footnote)
         }
         if capture.serverUnavailable {
@@ -304,7 +304,9 @@ private struct CaptureQualityBadge: View {
       }.accessibilityIdentifier(TrainingID.confirm)
       Button("Cancel", role: .cancel) {}.accessibilityIdentifier(TrainingID.decline)
     } message: {
-      Text("Estimated cost: \(CaptureStatus.cloudRefineEstimatedCost) per scan. Your upload is already stored.")
+      if !capture.local.isModel {
+        Text("Estimated cost: \(CaptureStatus.cloudRefineEstimatedCost) per scan. Your upload is already stored.")
+      }
     }
     .confirmationDialog(
       "Delete local scan?", isPresented: $deleteConfirmation, titleVisibility: .visible

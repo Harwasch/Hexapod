@@ -134,27 +134,30 @@
     func write(_ packet: ScanPacket) throws {
       switch packet {
       case .still(let transfer, let blur):
-        let sample = ScanSample(transfer.frame, exposure: transfer.exposure)
-        guard model, let origin, sample.timestamp >= origin else { return }
-        let metadata = CaptureFrame(
-          index: stillIndex, timestamp: sample.timestamp - origin,
-          transform: sample.transform, intrinsics: sample.intrinsics,
-          imageWidth: CVPixelBufferGetWidth(sample.image),
-          imageHeight: CVPixelBufferGetHeight(sample.image),
-          trackingState: sample.tracking, exposure: sample.exposure)
-        let quality = CIImageRepresentationOption(
-          rawValue: kCGImageDestinationLossyCompressionQuality as String)
-        guard
-          let jpeg = context.jpegRepresentation(
-            of: CIImage(cvPixelBuffer: sample.image),
-            colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!, options: [quality: 1.0])
-        else { throw CaptureError.recordingFailed }
-        try bundle.appendStill(metadata, blurPixels: blur, jpeg: jpeg)
-        stillIndex += 1
+        try appendStill(ScanSample(transfer.frame, exposure: transfer.exposure), blur: blur)
       case .location(let fix): try bundle.appendLocation(fix)
       case .frame(let transfer): try append(ScanSample(transfer.frame, exposure: transfer.exposure))
       }
     }
+    func appendStill(_ sample: ScanSample, blur: Double) throws {
+      guard model, let origin, sample.timestamp >= origin else { throw CaptureError.invalidFrame }
+      let metadata = CaptureFrame(
+        index: stillIndex, timestamp: sample.timestamp - origin,
+        transform: sample.transform, intrinsics: sample.intrinsics,
+        imageWidth: CVPixelBufferGetWidth(sample.image),
+        imageHeight: CVPixelBufferGetHeight(sample.image),
+        trackingState: sample.tracking, exposure: sample.exposure)
+      let quality = CIImageRepresentationOption(
+        rawValue: kCGImageDestinationLossyCompressionQuality as String)
+      guard
+        let jpeg = context.jpegRepresentation(
+          of: CIImage(cvPixelBuffer: sample.image),
+          colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!, options: [quality: 1.0])
+      else { throw CaptureError.recordingFailed }
+      try bundle.appendStill(metadata, blurPixels: blur, jpeg: jpeg)
+      stillIndex += 1
+    }
+
     func append(_ frame: ScanSample) throws {
       if width == 0 {
         guard frame.tracking == "normal" else { return }
