@@ -822,3 +822,47 @@ def test_model_bundle(tmp_path: Path, video: bool) -> None:
     (root / "stills.json").write_text(json.dumps([row]))
     with pytest.raises(ValueError, match="still metadata"):
         bundle.read_bundle(root)
+
+
+def test_model_archive_to_pose_inputs(tmp_path: Path) -> None:
+    from PIL import Image
+
+    from conftest import make_recipe
+    from executor import execute
+    from runners import LocalRunner, RunnerSet
+    from workdir import Workdir
+
+    source = tmp_path / "capture"
+    payloads = {"mesh.ply": b"opaque lidar snapshot"}
+    rows = []
+    for i in range(11):
+        still = frame(i)
+        del still["depth"]
+        still.update(timestamp=i + 0.25, exposureDurationS=0.002)
+        name = f"still_{i:08d}.jpg"
+        rows.append({"file": name, "frame": still, "blurPixels": 1})
+        photo = io.BytesIO()
+        Image.new("RGB", (320, 240), (i * 20, 0, 0)).save(photo, format="JPEG")
+        payloads[name] = photo.getvalue()
+    payloads["stills.json"] = json.dumps(rows).encode()
+    manifest = make_bundle(source, payloads=payloads)
+    (source / "rgb.mov").unlink()
+    del manifest["video"]
+    manifest.update(version=2, mode="model", stillLog="stills.json")
+    manifest["files"] = [f for f in manifest["files"] if f["path"] != "rgb.mov"]
+    (source / "manifest.json").write_text(json.dumps(manifest))
+    work = Workdir.create(tmp_path / "run")
+    upload = work.input_path("upload")
+    upload.mkdir()
+    archive(source, upload / "capture.hexcap")
+    recipe = make_recipe([{"id": "normalize", "impl": "model_stills"}], inputs=["upload"])
+    execute(recipe, work, RunnerSet(cpu=LocalRunner()))
+    out = work.stage_dir("normalize") / "out"
+    assert (out / "holdout/still_00000005.jpg").read_bytes() == payloads["still_00000005.jpg"]
+    assert (out / "frames/frame_00000005.jpg").read_bytes() == payloads["still_00000006.jpg"]
+    meta = json.loads((out / "frames_meta.json").read_text())
+    assert meta["format"] == "hex-capture-v2"
+    assert len(meta["arkit"]) == 10
+    previous = -1.0
+    for index, record in enumerate(meta["arkit"]):
+        previous = bundle.validate_frame(record, index, previous)

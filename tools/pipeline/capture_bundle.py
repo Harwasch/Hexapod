@@ -418,6 +418,7 @@ def read_stills(
             not isinstance(frame, dict)
             or frame.get("trackingState") != "normal"
             or frame.get("exposureDurationS") is None
+            or blur is None
             or not finite_number(blur)
             or not 0 <= blur < 1.5
             or frame.get("depth") is not None
@@ -426,7 +427,12 @@ def read_stills(
             raise ValueError("invalid still metadata")
         # Still timestamps use the depth stream origin, so the first need not be zero.
         timestamp = frame.get("timestamp")
-        if not finite_number(timestamp) or timestamp < 0 or timestamp <= previous:
+        if (
+            timestamp is None
+            or not finite_number(timestamp)
+            or timestamp < 0
+            or timestamp <= previous
+        ):
             raise ValueError("invalid still timestamp")
         validate_frame({**frame, "timestamp": 0 if i == 0 else timestamp}, i, previous)
         previous = timestamp

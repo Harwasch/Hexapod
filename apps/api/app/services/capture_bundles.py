@@ -113,7 +113,7 @@ def completed_capture(db: Session, capture_id: uuid.UUID) -> Capture:
 
 def process(db: Session, capture_id: uuid.UUID, *, phone: bool = False) -> Job:
     capture = completed_capture(db, capture_id)
-    model = capture.metadata_["bundleFormat"] == MODEL_FORMAT
+    model = (capture.metadata_ or {}).get("bundleFormat") == MODEL_FORMAT
     recipe = "model-reconstruct" if model else "photo-reconstruct"
     payload = JobCreate(recipe=recipe, params={} if model else PARAMS)
     if phone:
