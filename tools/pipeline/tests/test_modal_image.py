@@ -158,7 +158,9 @@ def test_gpu_functions_reserve_cpu_and_size_their_thread_pools_to_it() -> None:
     cores, memory = float(str(values["GPU_CPU_CORES"])), int(str(values["GPU_MEMORY_MIB"]))
     assert cores >= 2.0 and memory >= 4096
     source = APP.read_text(encoding="utf-8")
-    assert source.count("cpu=GPU_CPU_CORES") == 3 and source.count("memory=GPU_MEMORY_MIB") == 3
+    assert source.count("cpu=GPU_CPU_CORES") == 2
+    assert source.count("cpu=(GPU_CPU_CORES, 4)") == 1
+    assert source.count("memory=GPU_MEMORY_MIB") == 3
     assert "**THREAD_ENV" in source
     for variable in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
         assert f'"{variable}": "{int(2 * cores)}"' in source
@@ -323,6 +325,6 @@ def test_holdout_build_check_rejects_incompatible_renderer_or_parser(
 def test_mesh_has_a_dedicated_l4_function_and_bundled_scene_tools() -> None:
     source = APP.read_text()
     assert 'name="run_stage_mesh_l4"' in source
-    assert 'image=mesh_image,' in source
+    assert "image=mesh_image," in source
     assert '"/opt/scan-to-scene"' in source
     assert "OpenMVS_USE_CUDA=ON" in APP.with_name("mesh_image.py").read_text()
