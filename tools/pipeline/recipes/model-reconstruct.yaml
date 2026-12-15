@@ -1,0 +1,24 @@
+name: model-reconstruct
+version: 1
+description: Reconstruct a textured mesh in the metric capture frame.
+inputs: [upload]
+stages:
+  - id: normalize
+    impl: model_stills
+  - id: pose
+    impl: colmap
+    params:
+      capture_bundle: true
+      arkit_refine: true
+      arkit_shared_lens: true
+      colmap: "4.2"
+    gpu:
+      tier: cpu4
+      preemptible: false
+  - id: mesh
+    impl: textured_mesh
+    params:
+      backend: openmvs
+    gpu:
+      tier: l4
+      preemptible: false

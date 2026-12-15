@@ -17,6 +17,8 @@ from app.services.errors import ConflictError, InvalidInputError
 from app.storage import ObjectStorage
 
 FORMAT = "hex-capture-v1"
+MODEL_FORMAT = "hex-capture-v2"
+FORMATS = (FORMAT, MODEL_FORMAT)
 CONTENT_TYPE = "application/x-hex-capture"
 PARAMS = {"normalize": {"capture_bundle": True}, "pose": {"capture_bundle": True}}
 
@@ -32,12 +34,16 @@ def begin(
     # create a second capture. Transaction lock also covers simultaneous first requests.
     key = int.from_bytes(bundle_id.bytes[:8], "big", signed=True)
     db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
+    version = payload.metadata.get("bundleVersion", 1)
+    if type(version) is not int or version not in (1, 2):
+        raise InvalidInputError("unsupported capture bundle version")
+    requested = MODEL_FORMAT if version == 2 else FORMAT
     slug = f"hex-{bundle_id}"
     existing = db.scalar(select(Capture).where(Capture.slug == slug))
     if existing is not None:
         if phone_settings is not None:
             phone_access.capture(db, existing.id)
-        if existing.metadata_.get("bundleFormat") != FORMAT:
+        if existing.metadata_.get("bundleFormat") != requested:
             raise ConflictError("bundle identifier belongs to another capture")
         return existing
     if payload.kind != CaptureKind.VIDEO:
@@ -50,7 +56,7 @@ def begin(
             update={"metadata": {**payload.metadata, "origin": phone_access.ORIGIN}}
         )
     value = payload.model_copy(
-        update={"slug": slug, "metadata": {**payload.metadata, "bundleFormat": FORMAT}}
+        update={"slug": slug, "metadata": {**payload.metadata, "bundleFormat": requested}}
     )
     return captures.create_capture(db, value)
 
@@ -59,8 +65,8 @@ def locked_capture(db: Session, capture_id: uuid.UUID) -> Capture:
     capture = captures.get_capture(db, capture_id)
     db.execute(select(Capture.id).where(Capture.id == capture_id).with_for_update())
     db.refresh(capture)
-    if capture.kind != CaptureKind.VIDEO or capture.metadata_.get("bundleFormat") != FORMAT:
-        raise InvalidInputError("capture is not a hex-capture-v1 bundle")
+    if capture.kind != CaptureKind.VIDEO or capture.metadata_.get("bundleFormat") not in FORMATS:
+        raise InvalidInputError("capture is not a supported bundle")
     return capture
 
 
@@ -106,20 +112,21 @@ def completed_capture(db: Session, capture_id: uuid.UUID) -> Capture:
 
 
 def process(db: Session, capture_id: uuid.UUID, *, phone: bool = False) -> Job:
-    completed_capture(db, capture_id)
+    capture = completed_capture(db, capture_id)
+    model = capture.metadata_["bundleFormat"] == MODEL_FORMAT
+    recipe = "model-reconstruct" if model else "photo-reconstruct"
+    payload = JobCreate(recipe=recipe, params={} if model else PARAMS)
     if phone:
-        return jobs.create_on_demand(
-            db, capture_id, JobCreate(recipe="photo-reconstruct", params=PARAMS), retry_failed=True
-        )
+        return jobs.create_on_demand(db, capture_id, payload, retry_failed=True)
     existing = db.scalar(
         select(Job)
-        .where(Job.capture_id == capture_id, Job.recipe == "photo-reconstruct")
+        .where(Job.capture_id == capture_id, Job.recipe == recipe)
         .order_by(Job.created_at)
     )
     if existing is not None:
-        if existing.params != PARAMS:
+        if existing.params != payload.params:
             raise ConflictError("capture already has a different reconstruction")
         return existing
     # Validation of untrusted archive contents runs in normalize, before any paid pose
     # or training stage. The API never downloads a multi-gigabyte capture into memory.
-    return jobs.create_job(db, capture_id, JobCreate(recipe="photo-reconstruct", params=PARAMS))
+    return jobs.create_job(db, capture_id, payload)

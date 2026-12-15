@@ -4881,3 +4881,44 @@ def _tool_versions() -> dict[str, str]:
         "numpy": np.__version__,
         "pillow": PIL.__version__,
     }
+
+
+@stage_impl(
+    "model_stills",
+    consumes=("upload",),
+    produces=(
+        FRAMES,
+        FRAMES_META,
+        ArtifactDecl(
+            "holdout",
+            kind="dir",
+            required_members=("cameras.json",),
+            stub_members=("cameras.json",),
+        ),
+    ),
+    summary="Validate high resolution JPEGs and reserve unseen cameras",
+)
+def model_stills(ctx: StageContext) -> StageOutcome:
+    import model_scan
+
+    return model_scan.normalize(ctx)
+
+
+@stage_impl(
+    "textured_mesh",
+    consumes=("frames", "poses", "holdout"),
+    produces=(
+        ArtifactDecl("model.glb", content_type="model/gltf-binary"),
+        ArtifactDecl(
+            "scene",
+            kind="dir",
+            required_members=("scene.blend", "lod0.glb", "lod1.glb", "lod2.glb"),
+            stub_members=("scene.blend", "lod0.glb", "lod1.glb", "lod2.glb"),
+        ),
+    ),
+    summary="Reconstruct, bake, score and compress textured geometry",
+)
+def textured_mesh(ctx: StageContext) -> StageOutcome:
+    import model_scan
+
+    return model_scan.reconstruct(ctx)

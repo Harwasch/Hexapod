@@ -481,3 +481,24 @@ def latest_splat_key(db: Session, capture_id: uuid.UUID) -> str:
     if key is None:
         raise NotFoundError("finished splat for capture", capture_id)
     return key
+
+
+def latest_model_key(db: Session, capture_id: uuid.UUID) -> str:
+    get_capture(db, capture_id)
+    key = db.scalar(
+        select(Artifact.storage_key)
+        .join(JobStep, Artifact.job_step_id == JobStep.id)
+        .join(Job, JobStep.job_id == Job.id)
+        .where(
+            Job.capture_id == capture_id,
+            Job.status == RunStatus.COMPLETE,
+            Job.recipe == "model-reconstruct",
+            Artifact.kind == ArtifactKind.MESH,
+            Artifact.storage_key.endswith("/model.glb"),
+        )
+        .order_by(Job.finished_at.desc())
+        .limit(1)
+    )
+    if key is None:
+        raise NotFoundError("finished mesh for capture", capture_id)
+    return key

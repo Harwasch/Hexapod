@@ -1,0 +1,176 @@
+"""Still-only normalization and the GPU mesh stage. Holdouts never reach SfM."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import sys
+from pathlib import Path
+from typing import Any
+
+import arkit_ingest
+import capture_bundle as bundle
+from contracts import StageContext, StageOutcome
+
+
+def partition(capture: bundle.Bundle, frames: Path, held: Path) -> dict[str, Any]:
+    rows = capture.stills
+    count = max(1, round(len(rows) / 10))
+    if len(rows) - count < arkit_ingest.MIN_TRACKED_FRAMES:
+        raise ValueError("a model needs at least eleven sharp stills")
+    # Midpoints of equal time-ordered groups, not a contiguous section of the orbit.
+    holdout = {(2 * i + 1) * len(rows) // (2 * count) for i in range(count)}
+    train, cameras, names = [], [], []
+    for i, row in enumerate(rows):
+        frame = row["frame"]
+        original = capture.directory / row["file"]
+        if i in holdout:
+            shutil.copyfile(original, held / original.name)
+            cameras.append({**frame, "file": original.name})
+            continue
+        name = bundle.frame_name(len(train), ".jpg")
+        shutil.copyfile(original, frames / name)
+        names.append({"name": name, "original": original.name})
+        train.append(
+            {
+                **frame,
+                "index": len(train),
+                "timestamp": frame["timestamp"] - rows[0]["frame"]["timestamp"],
+            }
+        )
+    (held / "cameras.json").write_text(json.dumps(cameras))
+    return {"schema": "frames_meta/1", "format": "hex-capture-v2", "frames": names, "arkit": train}
+
+
+def normalize(ctx: StageContext) -> StageOutcome:
+    upload = ctx.input("upload")
+    files = list(upload.iterdir()) if upload.is_dir() else [upload]
+    if len(files) != 1 or files[0].suffix != ".hexcap":
+        raise ValueError("expected one capture archive")
+    directory = ctx.work_dir / "capture-bundle"
+    if directory.exists():
+        shutil.rmtree(directory)
+    capture = bundle.unpack(files[0], directory)
+    meta = partition(capture, ctx.output("frames"), ctx.output("holdout"))
+    ctx.output("frames_meta.json").write_text(json.dumps(meta))
+    return StageOutcome(
+        metrics={
+            "frames": len(meta["frames"]),
+            "holdout": len(capture.stills) - len(meta["frames"]),
+        }
+    )
+
+
+def openmvs(ctx: StageContext) -> Path:
+    dense = ctx.work_dir / "dense"
+    dense.mkdir(exist_ok=True)
+    ctx.run(
+        [
+            "colmap",
+            "image_undistorter",
+            "--image_path",
+            str(ctx.input("frames")),
+            "--input_path",
+            str(ctx.input("poses")),
+            "--output_path",
+            str(dense),
+            "--output_type",
+            "COLMAP",
+        ]
+    )
+    for command in [
+        ["InterfaceCOLMAP", "-i", str(dense), "-o", "scene.mvs"],
+        [
+            "DensifyPointCloud",
+            "scene.mvs",
+            "-o",
+            "dense.mvs",
+            "--resolution-level",
+            "0",
+            "--cuda-device",
+            "0",
+        ],
+        ["ReconstructMesh", "dense.mvs", "-o", "surface.mvs"],
+        [
+            "RefineMesh",
+            "dense.mvs",
+            "-m",
+            "surface.ply",
+            "-o",
+            "high.mvs",
+            "--cuda-device",
+            "0",
+            "--resolution-level",
+            "0",
+        ],
+        [
+            "TextureMesh",
+            "dense.mvs",
+            "-m",
+            "high.ply",
+            "-o",
+            "atlas.obj",
+            "--export-type",
+            "obj",
+            "--resolution-level",
+            "0",
+            "--max-texture-size",
+            "8192",
+        ],
+    ]:
+        ctx.run([*command, "--max-threads", "4"])
+    return ctx.work_dir / "atlas.obj"
+
+
+def reconstruct(ctx: StageContext) -> StageOutcome:
+    if ctx.param("backend", "openmvs") != "openmvs":
+        raise ValueError("only OpenMVS is enabled")
+    source = openmvs(ctx)
+    tools = Path(__file__).resolve().parent.parent / "scan-to-scene"
+    scene = ctx.output("scene")
+    ctx.run([sys.executable, str(tools / "materials.py"), str(source)])
+    ctx.run(
+        [
+            "blender",
+            "-b",
+            "-t",
+            "4",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+            "-P",
+            str(tools / "bake.py"),
+            "--",
+            str(source),
+            str(scene),
+        ]
+    )
+    ctx.run(
+        [
+            sys.executable,
+            str(tools / "refine.py"),
+            str(scene / "native.glb"),
+            str(ctx.input("holdout")),
+            str(scene / "scores"),
+            "--iterations",
+            "0",
+        ]
+    )
+    shutil.copyfile(scene / "native.glb", ctx.output("model.glb"))
+    for level, ratio in enumerate(("1", "0.5", "0.2")):
+        ctx.run(
+            [
+                "gltfpack",
+                "-i",
+                str(scene / "native.glb"),
+                "-o",
+                str(scene / f"lod{level}.glb"),
+                "-si",
+                ratio,
+                "-cc",
+                "-tc",
+                "-tu",
+            ]
+        )
+    scores = json.loads((scene / "scores" / "iterations.jsonl").read_text())
+    return StageOutcome(metrics={"psnr": scores["psnr"], "lpips": scores["lpips"]})

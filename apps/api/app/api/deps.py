@@ -331,7 +331,7 @@ def require_bundle_part_token(
     require_write_or_phone_key(request, settings, phone_credentials)
     if getattr(request.state, "api_credential", None) == "phone":
         row = phone_access.capture(db, capture_id)
-        if row.metadata_.get("bundleFormat") != "hex-capture-v1" or not any(
+        if row.metadata_.get("bundleFormat") not in ("hex-capture-v1", "hex-capture-v2") or not any(
             file.id == file_id
             and file.filename == "capture.hexcap"
             and file.content_type == "application/x-hex-capture"

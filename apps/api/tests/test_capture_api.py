@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import _db
 from app.main import create_app
 from app.models import Artifact, Job, JobStep
-from app.models.enums import CaptureStatus
+from app.models.enums import ArtifactKind, CaptureStatus, RunStatus
 from app.services import captures as capture_service
 from app.services import recipes as recipe_service
 from app.storage import S3Storage, get_storage
@@ -488,13 +488,17 @@ def test_unknown_job_is_404(client: TestClient) -> None:
     assert client.post(f"/api/v1/jobs/{missing}/cancel").status_code == 404
 
 
-def test_bundle_resume_and_queue_use_existing_ledger(client: TestClient, db: Session) -> None:
+@pytest.mark.parametrize("model", [False, True])
+def test_bundle_resume_and_queue_use_existing_ledger(
+    client: TestClient, db: Session, model: bool
+) -> None:
     import uuid
 
     key = uuid.uuid4()
     url = f"/api/v1/captures/bundles/{key}"
-    capture = client.put(url, json={"name": "ARKit", "kind": "video"}).json()
-    assert client.put(url, json={"name": "ARKit", "kind": "video"}).json()["id"] == capture["id"]
+    begin = {"name": "ARKit", "kind": "video", "metadata": {"bundleVersion": 2} if model else {}}
+    capture = client.put(url, json=begin).json()
+    assert client.put(url, json=begin).json()["id"] == capture["id"]
     base = f"/api/v1/captures/{capture['id']}"
     payload = {
         "filename": "capture.hexcap",
@@ -515,13 +519,38 @@ def test_bundle_resume_and_queue_use_existing_ledger(client: TestClient, db: Ses
     assert client.post(file_base + "/complete", json={"parts": completed}).status_code == 200
     job = client.post(base + "/process-bundle")
     assert job.status_code == 202, job.text
-    assert job.json()["recipe"] == "photo-reconstruct"
-    assert job.json()["params"] == {
-        "normalize": {"capture_bundle": True},
-        "pose": {"capture_bundle": True},
-    }
+    assert client.get(base + "/model.glb").status_code == 404
+    assert job.json()["recipe"] == ("model-reconstruct" if model else "photo-reconstruct")
+    assert job.json()["params"] == (
+        {}
+        if model
+        else {
+            "normalize": {"capture_bundle": True},
+            "pose": {"capture_bundle": True},
+        }
+    )
     assert client.post(base + "/process-bundle").json()["id"] == job.json()["id"]
     assert db.scalar(select(func.count()).select_from(Job)) == 1
+    if model:
+        finished = db.scalar(select(Job))
+        assert finished
+        step = JobStep(
+            job=finished,
+            stage_id="mesh",
+            impl="textured_mesh",
+            ordinal=2,
+            status=RunStatus.COMPLETE,
+        )
+        db.add(
+            Artifact(job_step=step, kind=ArtifactKind.MESH, storage_key="runs/test/mesh/model.glb")
+        )
+        db.commit()
+        assert client.get(base + "/model.glb").status_code == 404
+        finished.status = RunStatus.COMPLETE
+        db.commit()
+        result = client.get(base + "/model.glb", follow_redirects=False)
+        assert result.status_code == 307
+        assert "/mesh/model.glb?" in result.headers["location"]
 
 
 def test_bundle_endpoint_rejects_ordinary_video(client: TestClient) -> None:
