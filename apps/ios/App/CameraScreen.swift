@@ -477,6 +477,12 @@ private struct ProgressRing: View {
           if issue == "Sign in" {
             Button("Sign in") { onSettings?() }.foregroundStyle(CameraStyle.amber)
               .frame(minWidth: 56, minHeight: 56).disabled(onSettings == nil)
+          } else if let paused = PausedUploadLabel(state) {
+            Button { Task { await upload() } } label: {
+              paused.labelStyle(.titleAndIcon).frame(minWidth: 56, minHeight: 56)
+            }
+            .foregroundStyle(CameraStyle.amber)
+            .accessibilityHint("Retry upload")
           } else if let issue {
             Button {
               if issue == "Location needed" { onSite() } else { Task { await upload() } }

@@ -1,10 +1,19 @@
 import Capture
 import Foundation
+import Networking
 
 public enum UploadError: Error {
   case invalidPlan, invalidState, changedArchive, missingLocation
   case http(Int)
-  case missingETag, invalidURL
+  case missingETag, invalidURL, missingCredentials
+
+  var permanent: Bool {
+    switch self {
+    case .http(let status): return (400...499).contains(status) && !RetryPolicy.retryable(status: status)
+    case .missingCredentials, .missingETag: return false
+    case .invalidPlan, .invalidState, .changedArchive, .missingLocation, .invalidURL: return true
+    }
+  }
 }
 
 /// Geographic capture placement. ARKit's local origin is never treated as GPS.
@@ -92,6 +101,41 @@ public struct UploadState: Codable, Equatable, Sendable {
   /// Set only after the server acknowledges the completed archive. Optional for v1 files.
   public var storedInCloud: Bool?
   public var lastError: String?
+  public private(set) var paused: Bool?
+
+  // Persist categories only. Transport errors can include the full signed URL.
+  mutating func record(_ error: any Error) {
+    // A malformed manifest in the immutable archive cannot recover on retry.
+    let permanent = (error as? UploadError)?.permanent ?? (error is DecodingError || error is CaptureError)
+    lastError = permanent ? "Upload failed" : nil
+    paused = permanent ? nil : true
+  }
+
+  mutating func clearInterruption() {
+    lastError = nil
+    paused = nil
+  }
+
+  public var progress: Double {
+    if uploadComplete { return 1 }
+    guard let size = partSize, size > 0, totalBytes > 0 else { return 0 }
+    let bytes = completed.reduce(UInt64(0)) { sum, part in
+      guard part.partNumber > 0, UInt64(part.partNumber - 1) <= (totalBytes - 1) / size else {
+        return sum
+      }
+      let offset = UInt64(part.partNumber - 1) * size
+      return sum + min(size, totalBytes - offset, totalBytes - sum)
+    }
+    return min(1, Double(bytes) / Double(totalBytes))
+  }
+
+  public var progressLabel: String { "\(Int(progress * 100))%" }
+
+  public var transferLabel: String {
+    if lastError != nil { return "Failed · Upload failed" }
+    return paused == true ? "Paused · \(progressLabel)" : "Uploading \(progressLabel)"
+  }
+
   public var uploadComplete: Bool { storedInCloud == true || jobID != nil }
 
   public init(bundleID: UUID = UUID(), name: String, totalBytes: UInt64) throws {
@@ -107,16 +151,25 @@ public struct UploadState: Codable, Equatable, Sendable {
     completed.removeAll { $0.partNumber == part }
     completed.append(CompletedPart(partNumber: part, etag: etag))
     completed.sort { $0.partNumber < $1.partNumber }
+    clearInterruption()
   }
 
-  public func nextPart() throws -> Int? {
+  static let windowSize = 32
+
+  public func nextPart() throws -> Int? { try nextWindow().first }
+
+  // The server signs a contiguous range. Already acknowledged parts within
+  // that range still consume slots, but must not be uploaded again.
+  func nextWindow() throws -> [Int] {
     guard let partSize else { throw UploadError.invalidState }
     let plan = try ChunkPlan(totalBytes: totalBytes, partSize: partSize)
     let done = Set(completed.map(\.partNumber))
     guard done.count == completed.count,
       completed.allSatisfy({ (1...plan.count).contains($0.partNumber) && !$0.etag.isEmpty })
     else { throw UploadError.invalidState }
-    return (1...plan.count).first { !done.contains($0) }
+    guard let first = (1...plan.count).first(where: { !done.contains($0) }) else { return [] }
+    let last = min(plan.count, first + Self.windowSize - 1)
+    return (first...last).filter { !done.contains($0) }
   }
 
   public func save(to url: URL) throws {
@@ -124,9 +177,15 @@ public struct UploadState: Codable, Equatable, Sendable {
   }
 
   public static func load(from url: URL) throws -> UploadState {
-    let state = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
+    var state = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
     guard state.version == 1, state.totalBytes > 0 else { throw UploadError.invalidState }
     if state.partSize != nil { _ = try state.nextPart() }
+    else if !state.completed.isEmpty { throw UploadError.invalidState }
+    // The previous build used this single category for every interruption.
+    if state.lastError == "Upload needs retry" {
+      state.lastError = nil
+      state.paused = true
+    }
     return state
   }
 }

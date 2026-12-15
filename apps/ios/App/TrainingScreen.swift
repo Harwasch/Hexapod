@@ -329,7 +329,9 @@
         }.buttonStyle(.borderedProminent).tint(HexStyle.teal)
           .accessibilityIdentifier(TrainingID.refine).disabled(refining || cloudRunning)
       }
-      if remote != nil || refining || cloudRunning {
+      if let paused = PausedUploadLabel(queue.states[model.capture.id] ?? model.capture.upload) {
+        paused.font(.caption).accessibilityIdentifier(TrainingID.refineProgress)
+      } else if remote != nil || refining || cloudRunning {
         Label(cloudLabel, systemImage: "icloud.and.arrow.up").font(.caption)
           .accessibilityElement(children: .ignore)
           .accessibilityLabel(cloudLabel)

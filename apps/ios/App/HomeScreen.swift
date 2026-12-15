@@ -34,6 +34,7 @@ enum HexStyle {
 @MainActor struct CapturesScreen: View {
   let registry: PieceRegistry
   @State private var captures: [CaptureRow] = []
+  @State private var queue = CaptureUploadQueue.shared
   @State private var unavailable = false
   @Environment(\.scenePhase) private var phase
   init(registry: PieceRegistry) { self.registry = registry }
@@ -61,7 +62,7 @@ enum HexStyle {
                 CaptureQualityBadge(quality: CaptureQuality(phone: capture.local.phoneSplat != nil,
                   cloud: capture.remote?.status == "complete" || capture.local.cloudSplat != nil),
                   model: capture.local.isModel)
-                CaptureStatusPill(label: capture.status, iconOnly: capture.local.isModel)
+                CaptureStatusPill(capture: capture)
               }
             }
             .padding(12).background(HexStyle.panel, in: RoundedRectangle(cornerRadius: 18))
@@ -86,7 +87,7 @@ enum HexStyle {
     .navigationBarBackButtonHidden().toolbar(.hidden, for: .navigationBar)
     .safeAreaInset(edge: .top, spacing: 0) { CapturePageHeader() }
     .refreshable { await reload() }
-    .task(id: phase) {
+    .task(id: phase == .active ? queue.uploadRevision : nil) {
       guard phase == .active else { return }
       while !Task.isCancelled {
         await reload()
@@ -101,6 +102,7 @@ enum HexStyle {
       var rows = try await Task.detached(priority: .utility) {
         try LocalCapture.list(at: root).map(CaptureRow.init).sorted { $0.date > $1.date }
       }.value
+      guard !Task.isCancelled else { return }
       let previous = Dictionary(
         uniqueKeysWithValues: captures.compactMap { row in
           row.remote.map { (row.id, $0) }
@@ -111,6 +113,7 @@ enum HexStyle {
       for index in rows.indices {
         guard !Task.isCancelled else { return }
         await rows[index].refresh(configuration: registry.configuration)
+        guard !Task.isCancelled else { return }
         captures = rows
       }
       captures = rows
@@ -210,7 +213,7 @@ private struct CaptureQualityBadge: View {
             .accessibilityIdentifier(TrainingID.start)
         }
         Text(capture.name).font(.title2.weight(.semibold))
-        CaptureStatusPill(label: capture.status, iconOnly: capture.local.isModel).accessibilityIdentifier("capture.status")
+        CaptureStatusPill(capture: capture).accessibilityIdentifier("capture.status")
         if CaptureStatus.refineVisible(upload: capture.local.upload, remote: capture.remote) {
           Button {
             refineConfirmation = true
@@ -336,12 +339,15 @@ private struct CaptureQualityBadge: View {
     } message: {
       Text("The uploaded copy stays on the server.")
     }
-    .task(id: connectionRetry) {
+    .task {
       if !LaunchMode.current.isUITest && capture.local.hasVideo { player = AVPlayer(url: capture.video) }
+    }
+    .task(id: [connectionRetry, queue.uploadRevision]) {
       capture.serverUnavailable = false
       while !Task.isCancelled {
         var updated = capture
         await updated.refresh(configuration: registry.configuration)
+        guard !Task.isCancelled else { return }
         capture = updated
         if LaunchMode.current.isUITest || capture.serverUnavailable { return }
         do { try await Task.sleep(for: .seconds(3)) } catch { return }
@@ -378,9 +384,23 @@ private struct CaptureQualityBadge: View {
   }
 }
 
+struct PausedUploadLabel: View {
+  let upload: UploadState
+
+  init?(_ upload: UploadState?) {
+    guard let upload, upload.paused == true, !upload.uploadComplete else { return nil }
+    self.upload = upload
+  }
+
+  var body: some View {
+    Label(upload.progressLabel, systemImage: "pause.circle")
+      .accessibilityLabel(upload.transferLabel)
+  }
+}
+
 private struct CaptureStatusPill: View {
-  let label: String
-  let iconOnly: Bool
+  let capture: CaptureRow
+  private var label: String { capture.status }
   private var color: Color {
     if label.hasPrefix("Failed") { return .red }
     if label == "Ready" || label == "Stored in cloud" {
@@ -390,7 +410,9 @@ private struct CaptureStatusPill: View {
   }
   var body: some View {
     Group {
-      if iconOnly {
+      if let paused = PausedUploadLabel(capture.local.upload) {
+        paused
+      } else if capture.local.isModel {
         Image(systemName: label.hasPrefix("Failed") ? "exclamationmark.icloud" :
           (label == "Ready" ? "checkmark.icloud" : CaptureStatus.symbol(label: label)))
       } else {
@@ -441,7 +463,7 @@ private struct CaptureRow: Identifiable, Sendable {
   }
 
   var uploadActive: Bool {
-    local.upload.map { !$0.uploadComplete && $0.lastError == nil } ?? false
+    local.upload.map { !$0.uploadComplete && $0.lastError == nil && $0.paused != true } ?? false
   }
   var route: GlobeRoute? {
     local.isModel ? nil : CaptureStatus.trainedRoute(upload: local.upload, remote: remote)

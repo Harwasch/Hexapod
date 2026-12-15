@@ -10,15 +10,49 @@ import Testing
 
 private actor StoredTransport: APITransport {
   var paths: [String] = []
+  var beginBody: Data?
+  private var registeredBytes: UInt64 = 0
+  let multipart: Bool
+  init(multipart: Bool = false) { self.multipart = multipart }
+  var timeoutOnce = false
+  func timeOutNextRequest() { timeoutOnce = true }
   func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
     let url = request.url!
     paths.append(url.path)
     #expect(request.value(forHTTPHeaderField: "X-Hex-Refine")
       == (url.path.hasSuffix("process-bundle") ? "1" : nil))
     #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-key")
-    let json = url.path.hasSuffix("bundle-upload")
-      ? "{\"id\":\"file\",\"status\":\"complete\",\"bytes\":3}"
-      : "{\"id\":\"job\"}"
+    if timeoutOnce {
+      timeoutOnce = false
+      throw URLError(.timedOut)
+    }
+    let json: String
+    switch url.lastPathComponent {
+    case _ where url.deletingLastPathComponent().lastPathComponent == "bundles":
+      #expect(request.httpMethod == "PUT")
+      beginBody = request.httpBody
+      json = #"{"id":"capture"}"#
+    case "bundle-upload" where multipart:
+      struct Registration: Decodable { let bytes: UInt64 }
+      registeredBytes = try JSONDecoder().decode(Registration.self, from: request.httpBody!).bytes
+      json = #"{"id":"file","status":"in_progress","bytes":\#(registeredBytes)}"#
+    case "parts":
+      let body = try JSONDecoder().decode([String: Int].self, from: request.httpBody!)
+      #expect(body == ["firstPartNumber": 1, "count": 32])
+      json = """
+        {"partSize":5242880,"partsTotal":2,"parts":[
+          {"partNumber":1,"url":"https://storage.example.test/1"},
+          {"partNumber":2,"url":"https://storage.example.test/2"}]}
+        """
+    case "complete":
+      let body = try JSONDecoder().decode([String: [CompletedPart]].self, from: request.httpBody!)
+      #expect(body["parts"]?.map(\.etag) == ["one", "two"])
+      json = #"{"id":"file","status":"complete","bytes":\#(registeredBytes)}"#
+    case "bundle-upload":
+      json = #"{"id":"file","status":"complete","bytes":3}"#
+    default:
+      json = #"{"id":"job"}"#
+    }
     return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
   }
 }
@@ -37,14 +71,19 @@ private actor StoredTransport: APITransport {
   let uploader = try BundleUploader(
     directory: directory, apiBase: base, token: { "test-key" }, transport: transport)
   await #expect(throws: UploadError.self) { try await uploader.refineInCloud() }
+  await transport.timeOutNextRequest()
+  await #expect(throws: URLError.self) { try await uploader.resume() }
+  let interrupted = try UploadState.load(from: directory.appendingPathComponent("upload.json"))
+  #expect(interrupted.lastError == nil)
+  #expect(interrupted.transferLabel == "Paused · 0%")
   try await uploader.resume()
   let stored = await uploader.snapshot
-  #expect(stored.uploadComplete && stored.jobID == nil)
-  #expect(await transport.paths == ["/api/v1/captures/capture/bundle-upload"])
+  #expect(stored.uploadComplete && stored.jobID == nil && stored.paused != true)
+  #expect(await transport.paths == Array(repeating: "/api/v1/captures/capture/bundle-upload", count: 2))
   let restored = try BundleUploader(
     directory: directory, apiBase: base, token: { "test-key" }, transport: transport)
   try await restored.resume()
-  #expect(await transport.paths.count == 1)
+  #expect(await transport.paths.count == 2)
   try await restored.refineInCloud()
   #expect(await transport.paths.last == "/api/v1/captures/capture/process-bundle")
   #expect(try UploadState.load(from: directory.appendingPathComponent("upload.json")).jobID == "job")
@@ -61,3 +100,179 @@ private actor StoredTransport: APITransport {
     #expect(manifest[target].contains("\"Networking\""))
   }
 #endif
+
+/// Simulate the daemon finishing a batch before delivering any of its callbacks.
+private final class RecordedParts: PartSession, @unchecked Sendable {
+  private let lock = NSLock()
+  private var submitted: [Int] = []
+  private var active: Set<Int> = []
+  var puts: [Int] { lock.withLock { submitted } }
+  func setActive(_ parts: Set<Int>) { lock.withLock { active = parts } }
+  func activeParts() async throws -> Set<Int> { lock.withLock { active } }
+  func submit(_ request: URLRequest, file: URL, part: Int) {
+    #expect(request.httpMethod == "PUT")
+    #expect(request.url?.absoluteString == "https://storage.example.test/\(part)")
+    #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+    #expect(file.lastPathComponent == "part-\(part).body")
+    #expect(FileManager.default.fileExists(atPath: file.path))
+    lock.withLock { submitted.append(part) }
+  }
+}
+
+private func startBatch(
+  root: URL, model: Bool, site: UUID, transport: StoredTransport, parts: RecordedParts
+) async throws -> BundleUploader {
+  let archive = try makeUploadArchive(root: root, model: model, payloadBytes: 5 * 1024 * 1024)
+  let directory = archive.deletingLastPathComponent()
+  let base = URL(string: "https://api.example.test/api/v1")!
+  _ = try BundleUploader(
+    directory: directory, archive: archive, siteID: site, apiBase: base, token: { "test-key" })
+  let uploader = try await BundleUploader(
+    directory: directory, apiBase: base, token: { "test-key" }, transport: transport, session: parts)
+  try await uploader.resume()
+  return uploader
+}
+
+@Test(arguments: [false, true])
+func batchedBeginAnnouncesBundleVersionOnlyForModel(model: Bool) async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let site = UUID()
+  let transport = StoredTransport(multipart: true)
+  let parts = RecordedParts()
+  let uploader = try await startBatch(
+    root: root, model: model, site: site, transport: transport, parts: parts)
+  #expect(await uploader.snapshot.captureID == "capture")
+  let body = try #require(await transport.beginBody)
+  struct Start: Decodable {
+    let siteId: UUID
+    let metadata: [String: Int]
+  }
+  let start = try JSONDecoder().decode(Start.self, from: body)
+  #expect(start.siteId == site)
+  #expect(start.metadata == (model ? ["bundleVersion": 2] : [:]))
+  #expect(parts.puts == [1, 2])
+}
+
+@Test @MainActor func backgroundWindowDrainsBeforeReSigningOnlyExpiredParts() async throws {
+  let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: directory) }
+  let archive = directory.appendingPathComponent("capture.hexcap")
+  let stateURL = directory.appendingPathComponent("upload.json")
+  let first = directory.appendingPathComponent("part-1.body")
+  let second = directory.appendingPathComponent("part-2.body")
+  let legacy = directory.appendingPathComponent("part.body")
+  let stale = directory.appendingPathComponent("part-32.body")
+  for file in [legacy, stale] { try Data([0]).write(to: file) }
+  let size = 5 * 1024 * 1024
+  try (Data(count: size) + Data([7])).write(to: archive)
+  let base = URL(string: "https://api.example.test/api/v1")!
+  var state = try UploadState(name: "Scan", totalBytes: UInt64(size + 1))
+  state.apiBase = base.absoluteString
+  state.captureID = "capture"
+  state.record(UploadError.http(401))
+  try state.save(to: stateURL)
+  let transport = StoredTransport(multipart: true)
+  let parts = RecordedParts()
+  var started = 0
+  var ended = 0
+  func makeUploader() async throws -> BundleUploader {
+    try await BundleUploader(
+      directory: directory, apiBase: base, token: { "test-key" }, transport: transport,
+      session: parts, beginBackgroundTask: {
+        started += 1
+        return { ended += 1 }
+      })
+  }
+
+  let uploader = try await makeUploader()
+  try await uploader.resume()
+  #expect(try UploadState.load(from: stateURL).transferLabel == "Uploading 0%")
+  #expect(parts.puts == [1, 2])
+  #expect(try Data(contentsOf: second) == Data([7]))
+  #expect(!FileManager.default.fileExists(atPath: legacy.path))
+  #expect(!FileManager.default.fileExists(atPath: stale.path))
+  #expect(started == 1 && ended == 1)
+
+  // A foreground notification may beat the completion callbacks to the actor.
+  try await uploader.resume()
+  #expect(parts.puts == [1, 2])
+  let restored = try await makeUploader()
+  parts.setActive([1, 2])
+  try Data([0]).write(to: stale)
+  try await restored.resume()
+  #expect(!FileManager.default.fileExists(atPath: stale.path))
+  #expect(try Data(contentsOf: second) == Data([7]))
+  #expect(parts.puts == [1, 2])
+  parts.setActive([])
+  var finished = false
+  await restored.onBackgroundEventsFinished { finished = true }
+  try await restored.resume()  // A simultaneous foreground must wait for the ETags.
+  await restored.completed(part: 2, status: 200, etag: "two", failed: false)
+  #expect(!FileManager.default.fileExists(atPath: second.path))
+  #expect(FileManager.default.fileExists(atPath: first.path))
+  #expect(try UploadState.load(from: stateURL).completed.map(\.partNumber) == [2])
+  await restored.completed(part: 1, status: 403, etag: nil, failed: false)
+  #expect(!FileManager.default.fileExists(atPath: first.path))
+  #expect(await transport.paths.count == 2)
+  #expect(!finished)
+  await restored.drained()
+  #expect(finished)
+  #expect(started == 2 && ended == 2)
+  #expect(parts.puts == [1, 2, 1])
+  #expect(!FileManager.default.fileExists(atPath: second.path))
+  await restored.completed(part: 1, status: 200, etag: "one", failed: false)
+  #expect(try UploadState.load(from: stateURL).uploadComplete)
+  #expect(!FileManager.default.fileExists(atPath: first.path))
+  #expect(started == 3 && ended == 3)
+  #expect(await transport.paths.map { URL(fileURLWithPath: $0).lastPathComponent }
+    == ["bundle-upload", "parts", "bundle-upload", "parts", "bundle-upload", "complete"])
+}
+
+@Test func permanentRejectionSurvivesALaterTransientFailureInTheSameWindow() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let parts = RecordedParts()
+  let uploader = try await startBatch(
+    root: root, model: true, site: UUID(), transport: StoredTransport(multipart: true), parts: parts)
+  await uploader.completed(part: 1, status: 400, etag: nil, failed: false)
+  await uploader.completed(part: 2, status: 503, etag: nil, failed: false)
+  #expect(parts.puts == [1, 2])
+  #expect(await uploader.snapshot.transferLabel == "Failed · Upload failed")
+}
+
+@Test func cancelledWindowRetriesOnceThenPausesUntilForeground() async throws {
+  let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: directory) }
+  let archive = directory.appendingPathComponent("capture.hexcap")
+  let stateURL = directory.appendingPathComponent("upload.json")
+  let size = 5 * 1024 * 1024
+  try Data(count: size + 1).write(to: archive)
+  let base = URL(string: "https://api.example.test/api/v1")!
+  var state = try UploadState(name: "Scan", totalBytes: UInt64(size + 1))
+  state.apiBase = base.absoluteString
+  state.captureID = "capture"
+  try state.save(to: stateURL)
+  let transport = StoredTransport(multipart: true)
+  let parts = RecordedParts()
+  let uploader = try await BundleUploader(
+    directory: directory, apiBase: base, token: { "test-key" }, transport: transport, session: parts)
+  try await uploader.resume()
+  for _ in 1...2 {
+    let count = await transport.paths.count
+    await uploader.completed(part: 1, status: 0, etag: nil, failed: true)
+    #expect(await transport.paths.count == count)
+    await uploader.completed(part: 2, status: 503, etag: nil, failed: false)
+  }
+  #expect(parts.puts == [1, 2, 1, 2])
+  #expect(try UploadState.load(from: stateURL).transferLabel == "Paused · 0%")
+  try await uploader.resume()
+  #expect(parts.puts == [1, 2, 1, 2, 1, 2])
+  #expect(try UploadState.load(from: stateURL).transferLabel == "Uploading 0%")
+  await uploader.completed(part: 1, status: 200, etag: "one", failed: false)
+  #expect(await transport.paths.count == 6)
+  await uploader.completed(part: 2, status: 200, etag: "two", failed: false)
+  #expect(try UploadState.load(from: stateURL).uploadComplete)
+}

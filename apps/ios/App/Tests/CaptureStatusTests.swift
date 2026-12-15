@@ -5,6 +5,30 @@ import Upload
 
 @testable import AppSupport
 
+@Test @MainActor func queueRefreshShowsPausedProgressUntilTheNextAcknowledgement() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let capture = LocalCapture(directory: root.appendingPathComponent("Captures/scan"), upload: nil)
+  try FileManager.default.createDirectory(at: capture.uploadDirectory, withIntermediateDirectories: true)
+  let url = capture.uploadDirectory.appendingPathComponent("upload.json")
+  var upload = try UploadState(name: "Scan", totalBytes: 16 * 1024 * 1024)
+  upload.partSize = 8 * 1024 * 1024
+  try upload.acknowledge(part: 1, etag: "first")
+  upload.lastError = "Upload needs retry"
+  try upload.save(to: url)
+  let queue = CaptureUploadQueue(fixtureAPI: nil)
+  await queue.refresh(capture)
+  let paused = try #require(queue.states[capture.id])
+  #expect(CaptureStatus.label(upload: paused, remote: nil, unavailable: false) == "Paused · 50%")
+  #expect(paused.progressLabel == "50%")
+  #expect(queue.issues[capture.id] == "Retry upload")
+  try upload.acknowledge(part: 2, etag: "second")
+  try upload.save(to: url)
+  await queue.refresh(capture)
+  #expect(queue.issues[capture.id] == nil)
+  #expect(queue.states[capture.id]?.transferLabel == "Uploading 100%")
+}
+
 @Test func storedUploadMapsToCloudCheckAndRefineWaitsForCompletion() throws {
   var upload = try UploadState(name: "Scan", totalBytes: 100)
   upload.captureID = UUID().uuidString
