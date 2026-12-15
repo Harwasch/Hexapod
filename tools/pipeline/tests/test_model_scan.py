@@ -59,4 +59,5 @@ def test_fallback_undistorts_before_dense_mesh(tmp_path: Path) -> None:
         "TextureMesh",
     ]
     assert commands[0][1] == "image_undistorter"
+    assert commands[0][commands[0].index("--output_path") + 1] == str(tmp_path)
     assert "8192" in commands[-1]

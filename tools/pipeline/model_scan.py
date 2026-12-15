@@ -20,7 +20,8 @@ def partition(capture: bundle.Bundle, frames: Path, held: Path) -> dict[str, Any
         raise ValueError("a model needs at least eleven sharp stills")
     # Midpoints of equal time-ordered groups, not a contiguous section of the orbit.
     holdout = {(2 * i + 1) * len(rows) // (2 * count) for i in range(count)}
-    train, cameras, names = [], [], []
+    train: list[dict[str, Any]] = []
+    cameras, names = [], []
     for i, row in enumerate(rows):
         frame = row["frame"]
         original = capture.directory / row["file"]
@@ -62,7 +63,8 @@ def normalize(ctx: StageContext) -> StageOutcome:
 
 
 def openmvs(ctx: StageContext) -> Path:
-    dense = ctx.work_dir / "dense"
+    # InterfaceCOLMAP resolves images/ relative to the process working directory.
+    dense = ctx.work_dir
     dense.mkdir(exist_ok=True)
     ctx.run(
         [
@@ -156,7 +158,6 @@ def reconstruct(ctx: StageContext) -> StageOutcome:
             "0",
         ]
     )
-    shutil.copyfile(scene / "native.glb", ctx.output("model.glb"))
     for level, ratio in enumerate(("1", "0.5", "0.2")):
         ctx.run(
             [
@@ -170,7 +171,10 @@ def reconstruct(ctx: StageContext) -> StageOutcome:
                 "-cc",
                 "-tc",
                 "-tu",
+                "-tj",
+                "4",
             ]
         )
+    (scene / "native.glb").replace(ctx.output("model.glb"))
     scores = json.loads((scene / "scores" / "iterations.jsonl").read_text())
     return StageOutcome(metrics={"psnr": scores["psnr"], "lpips": scores["lpips"]})
