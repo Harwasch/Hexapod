@@ -233,3 +233,38 @@ import Testing
   print("Wall passes clearing with K=3: \(three)/\(passes), K=4: \(four)/\(passes)")
   #expect(three > four)
 }
+
+@Test func stillEvidenceUsesExactRaysAndOneCreditPerExposure() {
+  var coverage = MeshCoverage(rule: .model())
+  let normal = SIMD3<Float>(0, 0, 1)
+  func add(_ angle: Float, _ time: Double, focal: Float = 3000, blur: Float = 0,
+    commit: Bool = true) -> Bool
+  {
+    let a = angle * .pi / 180
+    return coverage.still(point: .zero, normal: normal, camera: SIMD3(sin(a), 0, cos(a)),
+      time: time, focalPixels: focal, blurPixels: blur, commit: commit)
+  }
+  #expect(!add(61, 1))
+  #expect(!add(0, 1, blur: 1.5))
+  #expect(!add(0, 1, focal: 999))
+  #expect(!add(45, 1, focal: 1100))
+  #expect(add(0, 1, commit: false))
+  coverage.observe(point: .zero, normal: normal, camera: normal, time: 1, blurPixels: 0)
+  #expect(coverage.cells.isEmpty)
+  #expect(add(0, 1, focal: 1000))
+  #expect(!add(20, 1))
+  #expect(add(1, 2))
+  #expect(add(14, 3))
+  #expect(coverage.opacity(at: .zero) == 0.5)
+  #expect(!add(0, 4))
+  #expect(add(16, 4))
+  #expect(coverage.opacity(at: .zero) == 0)
+  #expect(!add(50, 5))
+  coverage = MeshCoverage(rule: .model(detail: 0.002))
+  #expect(add(30, 1))
+  #expect(add(55, 2))
+  #expect(add(-30, 3))
+  #expect(coverage.opacity(at: .zero) > 0)
+  #expect(add(0, 4, focal: 500))
+  #expect(coverage.opacity(at: .zero) == 0)
+}

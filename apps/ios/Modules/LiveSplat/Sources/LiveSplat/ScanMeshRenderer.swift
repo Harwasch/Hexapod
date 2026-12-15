@@ -262,7 +262,7 @@
         var size = SIMD2(Float(target.width), Float(target.height))
         encoder.setVertexBytes(&size, length: MemoryLayout<SIMD2<Float>>.stride, index: 2)
         var style = (rule.stripeStyle, rule.edgeStyle, SIMD4(rule.red, rule.dotRadius),
-          SIMD4(size.x, size.y, rule.crawlOffset(time: time, reduceMotion: reduceMotion), 0))
+          SIMD4(size.x, size.y, rule.crawlOffset(time: time, reduceMotion: reduceMotion), rule.stillDetail == nil ? 0 : 1))
         withUnsafeBytes(of: &style) {
           encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 0)
         }
@@ -270,8 +270,8 @@
 
         // A zero-fade full-screen triangle supplies the camera everywhere, including
         // when source and output sizes or formats differ. Default depth writes are off.
-        var background = (ScanVertex(SIMD3(-1, -1, 0), fade: 0),
-          ScanVertex(SIMD3(3, -1, 0), fade: 0), ScanVertex(SIMD3(-1, 3, 0), fade: 0))
+        var background = (ScanVertex(SIMD3(-1, -1, 0), fade: -1),
+          ScanVertex(SIMD3(3, -1, 0), fade: -1), ScanVertex(SIMD3(-1, 3, 0), fade: -1))
         withUnsafeBytes(of: &background) {
           encoder.setVertexBytes($0.baseAddress!, length: $0.count, index: 0)
         }

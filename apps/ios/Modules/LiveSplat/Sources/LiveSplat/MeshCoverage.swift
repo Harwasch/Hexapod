@@ -2,6 +2,14 @@ import Foundation
 
 /// Lengths in metres, angles in degrees, motion blur in recorded-image pixels.
 public struct MeshCoverageRule: Sendable {
+  /// nil selects the continuous video rule. Still detail is metres per sensor pixel.
+  public var stillDetail: Float?
+  public static func model(detail: Float = 0.001) -> Self {
+    var rule = Self()
+    rule.stillDetail = detail
+    rule.blurLimitPixels = 1.5
+    return rule
+  }
   public var voxel: Float = 0.05
   public var fullWeight: Float = 1.5
   public var range: Float = 2.5
@@ -133,9 +141,29 @@ public struct MeshCoverage: Sendable {
     public fileprivate(set) var normal: SIMD3<Float>
     public fileprivate(set) var filledBins: UInt8 = 0
     public fileprivate(set) var binWeights = [Float](repeating: 0, count: 1 + MeshCoverageRule.ringSectors)
+    public fileprivate(set) var stillCount = 0
+    public fileprivate(set) var separated = false
+    // Until one pair qualifies, even rays in the same angular bin may be 15° apart.
+    fileprivate var rays: [SIMD3<Float>] = []
+    fileprivate var stillOpacity: Float {
+      if stillCount == 0 { return 1 }
+      return stillCount >= 3 && separated && filledBins & 1 != 0 ? 0 : 0.5
+    }
+
+    fileprivate mutating func addStill(ray: SIMD3<Float>, bin: Int, time: Double) {
+      if !separated {
+        separated = rays.contains { meshDot($0, ray) <= cos(Float.pi / 12) }
+        if separated { rays.removeAll() } else { rays.append(ray) }
+      }
+      stillCount += 1
+      epoch = time
+      lastVisible = time
+      filledBins |= 1 << bin
+      binWeights[bin] = 1
+    }
     fileprivate var lastVisible = -Double.infinity
     fileprivate var epoch = -Double.infinity
-    enum CodingKeys: String, CodingKey { case key, centre, normal, filledBins, binWeights }
+    enum CodingKeys: String, CodingKey { case key, centre, normal, filledBins, binWeights, stillCount, separated }
 
     fileprivate mutating func include(
       direction: SIMD3<Float>, unit: SIMD3<Float>, distance: Float, time: Double, rule: MeshCoverageRule
@@ -164,7 +192,43 @@ public struct MeshCoverage: Sendable {
 
   public func opacity(at point: SIMD3<Float>) -> Float {
     guard meshDot(point, point) < 1e12, let cell = cells[rule.key(point)] else { return 1 }
-    return rule.opacity(filledBins: cell.filledBins)
+    return rule.stillDetail == nil ? rule.opacity(filledBins: cell.filledBins) : cell.stillOpacity
+  }
+
+  /// A dry run powers shutter admission. Only an accepted JPEG commits evidence.
+  @discardableResult public mutating func still(
+    point: SIMD3<Float>, normal: SIMD3<Float>, camera: SIMD3<Float>, time: Double,
+    focalPixels: Float, blurPixels: Float, commit: Bool
+  ) -> Bool {
+    guard let detail = rule.stillDetail, time.isFinite, focalPixels > 0, focalPixels.isFinite,
+      blurPixels >= 0, blurPixels < rule.blurLimitPixels,
+      meshDot(point, point) < 1e12, meshDot(normal, normal) > 0 else { return false }
+    let offset = camera - point
+    let distance = sqrt(meshDot(offset, offset))
+    guard distance > 0, distance.isFinite else { return false }
+    let key = rule.key(point)
+    let ray = offset / distance
+    let unit = normal / sqrt(meshDot(normal, normal))
+    let axis = cells[key]?.normal ?? unit
+    let cosine = min(meshDot(ray, axis), meshDot(ray, unit))
+    guard cosine >= cos(rule.incidence * .pi / 180),
+      distance / (focalPixels * cosine) <= detail,
+      let bin = rule.bin(direction: ray, normal: axis) else { return false }
+    if let cell = cells[key] {
+      guard time > cell.epoch, cell.stillOpacity > 0 else { return false }
+      if cell.stillCount >= 3 && cell.filledBins & (1 << bin) != 0 &&
+        (cell.separated || !cell.rays.contains { meshDot($0, ray) <= cos(Float.pi / 12) }) {
+        return false
+      }
+    }
+    guard commit else { return true }
+    if cells[key] == nil {
+      guard reserve(key, time: time) else { return false }
+      cells[key] = Cell(key: key, centre: (SIMD3<Float>(key) + 0.5) * rule.voxel, normal: axis)
+    }
+    cells[key]!.addStill(ray: ray, bin: bin, time: time)
+    fadeRevision += 1
+    return true
   }
 
   /// Supply a facing normal only on a depth-confirmed hit. A distant hit can
@@ -228,7 +292,7 @@ public struct MeshCoverage: Sendable {
   ) -> Float {
     let offset = camera - point
     let distance = sqrt(meshDot(offset, offset))
-    guard distance > 0, distance < rule.range, time.isFinite,
+    guard rule.stillDetail == nil, distance > 0, distance < rule.range, time.isFinite,
       meshDot(point, point) < 1e12, meshDot(normal, normal) > 0,
       meshDot(normal, normal).isFinite else { return opacity(at: point) }
     let key = rule.key(point)

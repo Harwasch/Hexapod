@@ -39,10 +39,11 @@ struct ScanStyle {
     float4 stripe;  // width, period, opacity, camera multiplier
     float4 edge;    // white width and opacity, red contour width and threshold
     float4 ink;     // red RGB, dot radius
-    float4 screen;  // drawable width, height, crawl offset, reserved
+    float4 screen;  // drawable width, height, crawl offset, still mode
 };
 
 fragment float4 scanMeshFragment(MeshVertex in [[stage_in]],
+                                 float3 bary [[barycentric_coord]],
                                  texture2d<float> camera [[texture(0)]],
                                  constant ScanStyle &style [[buffer(0)]]) {
     // Derivatives must run before any lanes return the unmodified camera.
@@ -50,6 +51,15 @@ fragment float4 scanMeshFragment(MeshVertex in [[stage_in]],
     float2 targetSize = style.screen.xy;
     constexpr sampler pixel(coord::normalized, address::clamp_to_edge, filter::nearest);
     float4 background = camera.sample(pixel, in.position.xy / targetSize);
+    if (style.screen.w > 0) {
+        float3 pixels = bary / max(fwidth(bary), float3(1e-6));
+        if (in.fade < 0) return background;
+        float edge = 1 - smoothstep(.4, 1.4, min(pixels.x, min(pixels.y, pixels.z)));
+        float3 color = in.fade < .25 ? float3(.1, 1, .5)
+                      : in.fade < .75 ? float3(1, .56, .05) : style.ink.rgb;
+        float alpha = in.fade < .25 ? edge * .28 : .22 + edge * .48;
+        return float4(mix(background.rgb, color, alpha), background.a);
+    }
     if (in.fade <= 0) return background;
 
     float need = saturate(in.fade);
