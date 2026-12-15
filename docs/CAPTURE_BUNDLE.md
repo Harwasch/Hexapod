@@ -1,4 +1,74 @@
-# Hex capture bundle v1
+# Hex capture bundles
+
+## Model captures (v2)
+
+The existing flat USTAR upload carries `mode=model`, `version=2`,
+`stillLog=stills.json` and an optional `video=rgb.mov`. The client announces
+`metadata.bundleVersion=2` when starting the multipart upload. The API checks
+the immutable version on resume and schedules `model-reconstruct` on the existing
+processing route. The upload queue and explicit cloud processing controls are
+shared with v1. On dual captures the phone can train a splat from the video.
+
+`frames.jsonl` retains the tracking and depth timeline. With video it follows
+the HEVC samples. Without video it follows the depth samples. Both store raw
+and smoothed depth with confidence at about 5 Hz. The optional `mesh.ply`
+contains the latest classified LiDAR triangles in world coordinates.
+`stills.json` is an ordered array of `{file, blurPixels, frame}` records. Each
+`frame` uses the v1 row-major ARKit pose, pinhole intrinsics and exposure
+fields, with an independent zero-based index and seconds since the start of
+the depth timeline. JPEGs use unrotated sensor coordinates and names such as
+`still_00000000.jpg`. The first still may be later than zero.
+
+The automatic shutter requires eight distinct incomplete 5 cm cells per
+exposure. The manual shutter bypasses this count. Both require normal tracking,
+steady motion and under 1.5 pixels of estimated smear. The defaults in
+`StillGate` are design choices awaiting device measurements. Change the
+surface detail threshold in `MeshCoverageRule.model(detail:)` in metres per pixel.
+
+Use at least eleven stills. Normalize reserves the midpoint of each of
+approximately ten equal groups per hundred images, retaining at least ten
+training images. The CPU pose step reuses the fixed ARKit baseline and the
+gated 4.2 bundle adjustment with a shared OPENCV lens. Inspect
+`poses/poses.json` for the actual acceptance decision. Only the training images
+are undistorted and passed to OpenMVS. The mesh stays in the capture frame.
+
+Deploy the pipeline with its dedicated `run_stage_mesh_l4` function before
+enabling the recipe in a worker. Test the isolated build with
+`modal run --detach infra/modal/mesh_image.py::check`. This builds the image
+and checks the executables without a GPU. The six-hour stage limit allows
+twice a provisional three-hour budget per stage for a small scan. Actual
+throughput and memory limits are unmeasured. Check the forecast and spend
+before running a capture. The full stage timeout can exceed $5.
+
+For a separate test, `heavy modal run --detach infra/modal/mesh_smoke.py::smoke`
+generates a 30-view synthetic orbit on one L4 with no object storage credentials.
+It runs the recipe and up to two rounds of edits, with a 40-minute limit for a
+20-minute forecast, no retries and a single container. Check current rates and
+`modal billing report --for today` before starting. Monitor the detached run to
+completion. The synthetic test exercises the file formats and scoring path.
+It cannot measure iPhone reconstruction quality.
+
+For local tests, put Blender 4.2 and gltfpack 1.3 on PATH. Run
+`heavy tools/pipeline/.venv/bin/python -m pytest -q tools/scan-to-scene/test_scene.py`
+after syncing the pipeline project. This needs no GPU or model downloads.
+
+[RealityScan terms](https://www.realityscan.com/eula) make the download a
+licence decision. This implementation uses [OpenMVS](https://github.com/cdcseacave/openMVS/tree/v2.3.0)
+instead. The material estimator is
+[Marigold IID Appearance](https://huggingface.co/prs-eth/marigold-iid-appearance-v1-1)
+under OpenRAIL++, as [CHORD](https://github.com/ubisoft/ComfyUI-Chord) is
+research-only. Check applicable terms before distribution or service deployment.
+Atlas tiles are processed at native resolution with overlap. The high-to-low
+tangent normal bake uses the measured geometry.
+
+The native viewer fetches `GET /api/v1/captures/{capture_id}/model.glb`.
+The mesh step also stores a packed `scene/scene.blend`, `scene/lod{0,1,2}.glb`
+for Three.js with MeshoptDecoder and KTX2Loader, and the evaluation log under
+`scene/scores/`. For iterative edits use the [Blender skill](../tools/scan-to-scene/SKILL.md)
+with the native GLB and private normalize holdout. The API does not register a
+mesh-only capture as a globe splat.
+
+## Splat captures (v1)
 
 M1 owns `apps/ios/Modules/Capture` and `apps/ios/Modules/Upload`. Both are local
 Swift packages. They use Swift tools 6.0 and `.iOS("26.0")`: PackageDescription
