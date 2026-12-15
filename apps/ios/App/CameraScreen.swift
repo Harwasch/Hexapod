@@ -271,7 +271,7 @@ private enum CameraStyle {
           ZStack {
             if model.recording && model.modelMode {
               Circle().stroke(.white.opacity(0.2), lineWidth: 4)
-              Circle().trim(from: 0, to: min(1, CGFloat(model.stillCount) / 11))
+              Circle().trim(from: 0, to: min(1, CGFloat(model.stillCount) / CGFloat(CaptureManifest.minimumModelStills)))
                 .stroke(CameraStyle.teal, style: StrokeStyle(lineWidth: 4, lineCap: .round))
                 .rotationEffect(.degrees(-90))
             } else {
@@ -485,7 +485,7 @@ private struct ProgressRing: View {
                 issue,
                 systemImage: issue == "Location needed" ? "location.slash" : "arrow.clockwise"
               )
-              .font(.caption).frame(minHeight: 56)
+              .labelStyle(.iconOnly).frame(minWidth: 56, minHeight: 56)
             }.accessibilityLabel(issue)
           } else {
             ZStack {

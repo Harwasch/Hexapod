@@ -210,7 +210,7 @@ import Testing
   #expect(!String(decoding: try JSONEncoder().encode(plain), as: UTF8.self).contains("fallback"))
 }
 
-@Test func modelArchiveWithOptionalVideo() throws {
+@Test(arguments: [10, 11]) func modelArchiveWithOptionalVideo(count: Int) throws {
   for video in [false, true] {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -224,12 +224,17 @@ import Testing
     try writer.append(frame)
     frame.timestamp = 0.4
     #expect(throws: CaptureError.self) { try writer.appendStill(frame, blurPixels: 1.5, jpeg: Data([1])) }
-    try writer.appendStill(frame, blurPixels: 1, jpeg: Data([1]))
+    for i in 0..<count {
+      frame.index = i
+      frame.timestamp = Double(i) + 0.4
+      try writer.appendStill(frame, blurPixels: 1, jpeg: Data([1]))
+    }
     _ = try writer.finish(model: true, video: video)
     let archive = root.appendingPathComponent("capture.hexcap")
     try CaptureArchive.write(bundle: folder, to: archive)
     let manifest = try CaptureArchive.readManifest(from: archive)
     #expect(manifest.version == 2 && manifest.mode == "model")
+    #expect(manifest.enoughViews == (count >= 11))
     #expect((manifest.video != nil) == video)
     #expect(manifest.files.contains { $0.path == "still_00000000.jpg" })
   }

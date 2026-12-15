@@ -59,8 +59,9 @@ enum HexStyle {
               }.frame(maxWidth: .infinity, alignment: .leading)
               VStack(spacing: 8) {
                 CaptureQualityBadge(quality: CaptureQuality(phone: capture.local.phoneSplat != nil,
-                  cloud: capture.remote?.status == "complete" || capture.local.cloudSplat != nil))
-                CaptureStatusPill(label: capture.status)
+                  cloud: capture.remote?.status == "complete" || capture.local.cloudSplat != nil),
+                  model: capture.local.isModel)
+                CaptureStatusPill(label: capture.status, iconOnly: capture.local.isModel)
               }
             }
             .padding(12).background(HexStyle.panel, in: RoundedRectangle(cornerRadius: 18))
@@ -120,6 +121,7 @@ enum HexStyle {
 
 private struct CaptureQualityBadge: View {
   let quality: CaptureQuality
+  let model: Bool
   var body: some View {
     HStack(spacing: 6) {
       if quality.phone {
@@ -127,8 +129,13 @@ private struct CaptureQualityBadge: View {
           .accessibilityIdentifier(TrainingID.phoneBadge)
       }
       if quality.cloud {
-        Image(systemName: "cloud.fill").accessibilityLabel("Cloud splat")
-          .accessibilityIdentifier(TrainingID.cloudBadge)
+        if model {
+          Image(systemName: "cube.fill").accessibilityLabel("Cloud mesh")
+            .accessibilityIdentifier(TrainingID.cloudBadge)
+        } else {
+          Image(systemName: "cloud.fill").accessibilityLabel("Cloud splat")
+            .accessibilityIdentifier(TrainingID.cloudBadge)
+        }
       }
     }.font(.system(size: 12)).foregroundStyle(HexStyle.teal)
   }
@@ -203,7 +210,7 @@ private struct CaptureQualityBadge: View {
             .accessibilityIdentifier(TrainingID.start)
         }
         Text(capture.name).font(.title2.weight(.semibold))
-        CaptureStatusPill(label: capture.status).accessibilityIdentifier("capture.status")
+        CaptureStatusPill(label: capture.status, iconOnly: capture.local.isModel).accessibilityIdentifier("capture.status")
         if CaptureStatus.refineVisible(upload: capture.local.upload, remote: capture.remote) {
           Button {
             refineConfirmation = true
@@ -219,7 +226,7 @@ private struct CaptureQualityBadge: View {
           .buttonStyle(.borderedProminent).frame(minHeight: 44)
           .accessibilityIdentifier("capture.refine")
           .disabled(
-            refining || !CaptureStatus.refineEnabled(
+            refining || capture.manifest?.enoughViews == false || !CaptureStatus.refineEnabled(
               upload: capture.local.upload, remote: capture.remote,
               unavailable: capture.serverUnavailable))
         }
@@ -373,6 +380,7 @@ private struct CaptureQualityBadge: View {
 
 private struct CaptureStatusPill: View {
   let label: String
+  let iconOnly: Bool
   private var color: Color {
     if label.hasPrefix("Failed") { return .red }
     if label == "Ready" || label == "Stored in cloud" {
@@ -381,7 +389,14 @@ private struct CaptureStatusPill: View {
     return label.hasPrefix("Uploading") ? HexStyle.teal : HexStyle.amber
   }
   var body: some View {
-    Label(label, systemImage: CaptureStatus.symbol(label: label))
+    Group {
+      if iconOnly {
+        Image(systemName: label.hasPrefix("Failed") ? "exclamationmark.icloud" :
+          (label == "Ready" ? "checkmark.icloud" : CaptureStatus.symbol(label: label)))
+      } else {
+        Label(label, systemImage: CaptureStatus.symbol(label: label))
+      }
+    }
       .font(.system(size: 12, weight: .semibold, design: .monospaced))
       .padding(.horizontal, 10).padding(.vertical, 5)
       .foregroundStyle(color).background(color.opacity(0.15), in: Capsule())
@@ -394,7 +409,6 @@ private struct CaptureRow: Identifiable, Sendable {
   let manifest: CaptureManifest?
   let details: CaptureDetails?
   let date: Date
-  let durationSeconds: Double?
   var remote: CatalogCaptureState?
   var serverUnavailable = false
   var id: String { local.id }
@@ -407,9 +421,6 @@ private struct CaptureRow: Identifiable, Sendable {
     manifest = try? JSONDecoder().decode(
       CaptureManifest.self,
       from: Data(contentsOf: local.directory.appendingPathComponent("manifest.json")))
-    durationSeconds = manifest.flatMap {
-      Self.lastTimestamp(in: local.directory.appendingPathComponent($0.frameLog))
-    }
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
     date =
@@ -425,28 +436,6 @@ private struct CaptureRow: Identifiable, Sendable {
     return date.formatted(date: .abbreviated, time: .omitted)
   }
   var video: URL { local.directory.appendingPathComponent(manifest?.video ?? "still_00000000.jpg") }
-  var subtitle: String {
-    let day =
-      Calendar.current.isDateInToday(date)
-      ? "Today" : date.formatted(.dateTime.month(.abbreviated).day())
-    return "\(day) · \(duration)"
-  }
-  var duration: String {
-    guard let durationSeconds else { return "—" }
-    let seconds = Int(max(0, durationSeconds))
-    return String(format: "%02d:%02d", seconds / 60, seconds % 60)
-  }
-  private static func lastTimestamp(in log: URL) -> Double? {
-    guard let handle = try? FileHandle(forReadingFrom: log) else { return nil }
-    defer { try? handle.close() }
-    do {
-      let size = try handle.seekToEnd()
-      try handle.seek(toOffset: size > 16_384 ? size - 16_384 : 0)
-      let data = try handle.readToEnd() ?? Data()
-      guard let last = data.split(separator: 10).last else { return nil }
-      return try JSONDecoder().decode(CaptureFrame.self, from: Data(last)).timestamp
-    } catch { return nil }
-  }
   var status: String {
     CaptureStatus.label(upload: local.upload, remote: remote, unavailable: serverUnavailable)
   }

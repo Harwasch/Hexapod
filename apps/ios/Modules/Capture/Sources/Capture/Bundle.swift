@@ -178,6 +178,13 @@ public struct CaptureManifest: Codable, Equatable, Sendable {
   public var mode: String?
   public var video: String? = "rgb.mov"
   public var stillLog: String?
+  // Ten training views plus one reserved for scoring.
+  public static let minimumModelStills = 11
+  public var enoughViews: Bool {
+    mode != "model" || files.lazy.filter {
+      $0.path.hasPrefix("still_") && $0.path.hasSuffix(".jpg")
+    }.count >= Self.minimumModelStills
+  }
   public var supported: Bool {
     format == "hex-capture" && ((version == 1 && video == "rgb.mov" && (mode ?? "splat") == "splat")
       || (version == 2 && mode == "model" && stillLog == "stills.json"
