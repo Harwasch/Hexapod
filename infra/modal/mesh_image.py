@@ -57,6 +57,10 @@ base = (
         # Backport the remaining-length fix for OpenMVS #1136. Ubuntu 24.04's
         # fortified snprintf aborts in the progress timer on multi-unit durations.
         "sed -i 's/_sntprintf(buf+len, 128,/_sntprintf(buf+len, sizeof(buf)-len,/g' /mvs/libs/Common/Util.h && "
+        # v2.3 omits per-face texture indices for a single atlas. Mirror its
+        # PLY writer's handling of that case in SaveOBJ.
+        "sed -i 's/const auto texIdx = faceTexindices\\[idxFace\\];/const auto texIdx = faceTexindices.empty() ? 0 : faceTexindices[idxFace];/' /mvs/libs/MVS/Mesh.cpp && "
+        "grep -q 'const auto texIdx = faceTexindices.empty()' /mvs/libs/MVS/Mesh.cpp && "
         "cmake -S /mvs -B /build -DCMAKE_BUILD_TYPE=Release -DOpenMVS_BUILD_VIEWER=OFF "
         "-DOpenMVS_MAX_CUDA_COMPATIBILITY=OFF -DOpenMVS_USE_PYTHON=OFF -DOpenMVS_USE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89 "
         "-DVCG_ROOT=/vcglib -DCMAKE_LIBRARY_PATH=/usr/local/cuda/lib64/stubs && "
