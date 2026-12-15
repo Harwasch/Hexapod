@@ -25,6 +25,7 @@
     private let logger = Logger(subsystem: "Hex", category: "ScanMesh")
     private var lastMotionLog = -Double.infinity
     private var probe = FourKProbe()
+    private var formatChange = ScanFormatChange(from: nil, to: .zero)
     /// This session's rejection, recorded into the default-format session that follows it.
     private var sessionFallback: CaptureFormatFallback?
     private var sessionStarted = Date.distantPast
@@ -64,6 +65,9 @@
       mutex.withLock {
         rejectedMeshFormat = false
         meshEnabled = configuration.sceneReconstruction == .meshWithClassification
+        formatChange = ScanFormatChange(
+          from: self.format.map { SIMD2($0.width, $0.height) },
+          to: SIMD2(Int(format.imageResolution.width), Int(format.imageResolution.height)))
         self.format = CaptureVideoFormat(
           kind: kind, width: Int(format.imageResolution.width),
           height: Int(format.imageResolution.height), framesPerSecond: format.framesPerSecond,
@@ -157,6 +161,9 @@
       let k = frame.camera.intrinsics
       let depth = Self.centreDepth(frame)
       let image = frame.camera.imageResolution
+      if mutex.withLock({ formatChange.stale(SIMD2(Int(image.width), Int(image.height))) }) {
+        return
+      }
       let map = frame.smoothedSceneDepth != nil ? frame.sceneDepth?.depthMap : nil
       let depthSize = map.map { (CVPixelBufferGetWidth($0), CVPixelBufferGetHeight($0)) }
       let wrongFormat = mutex.withLock {

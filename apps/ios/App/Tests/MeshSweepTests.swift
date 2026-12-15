@@ -211,3 +211,13 @@ func trackedWallSweepWithHandheldHeightAndTilt(fps: Int, heightPhase: Double) {
   #expect(StillGate.blur(gyro: 0.01, speed: 0.02, distance: 1, focal: 2000, shutter: 0.005) != nil)
   #expect(StillGate.blur(gyro: 0.2, speed: 0, distance: 1, focal: 2000, shutter: 0.001) == nil)
 }
+
+@Test func formatSwitchIgnoresOnlyTheOldPreviewUntilTheNewStreamStarts() {
+  var change = ScanFormatChange(from: [3840, 2160], to: [1920, 1440])
+  #expect(change.stale([3840, 2160]) == true)
+  #expect(change.stale([1280, 720]) == false)
+  #expect(change.stale([1920, 1440]) == false)
+  #expect(change.stale([3840, 2160]) == false)
+  var same = ScanFormatChange(from: [3840, 2160], to: [3840, 2160])
+  #expect(same.stale([3840, 2160]) == false)
+}

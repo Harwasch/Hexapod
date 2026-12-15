@@ -23,3 +23,20 @@ struct StillGate {
     return true
   }
 }
+
+/// ARKit can still deliver queued video frames after a format switch. Do not let
+/// those frames reject mesh support or count toward the new format's depth probe.
+struct ScanFormatChange {
+  private var previous: SIMD2<Int>?
+  private let target: SIMD2<Int>
+
+  init(from: SIMD2<Int>?, to: SIMD2<Int>) {
+    previous = from == to ? nil : from
+    target = to
+  }
+
+  mutating func stale(_ size: SIMD2<Int>) -> Bool {
+    if size == target { previous = nil }
+    return size == previous
+  }
+}

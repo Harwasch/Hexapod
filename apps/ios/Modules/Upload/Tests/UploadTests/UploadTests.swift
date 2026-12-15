@@ -190,3 +190,13 @@ import Testing
   #expect((payload["metadata"] as? [String: Double]) == [:])
   #expect((payload["siteId"] as? String) == site.uuidString)
 }
+
+@Test func modelStartAnnouncesAnIntegerVersionWithoutReplacingPlacement() throws {
+  let begin = Begin(name: "scan", siteId: nil,
+    placement: try BundlePlacement(latitude: 37, longitude: -122, uncertaintyM: 12), version: 2)
+  let data = try JSONEncoder().encode(begin)
+  let body = String(decoding: data, as: UTF8.self)
+  #expect(body.contains(#""bundleVersion":2"#))
+  #expect(!body.contains(#""bundleVersion":2."#))
+  #expect(begin.metadata["lat"] == 37)
+}

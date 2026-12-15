@@ -27,7 +27,7 @@ struct Begin: Encodable {
   var siteId: UUID?
   var metadata: [String: Double]
 
-  init(name: String, siteId: UUID?, placement: BundlePlacement?) {
+  init(name: String, siteId: UUID?, placement: BundlePlacement?, version: Int = 1) {
     self.name = name
     self.siteId = siteId
     metadata =
@@ -37,6 +37,7 @@ struct Begin: Encodable {
           "locationAccuracyM": $0.uncertaintyM,
         ]
       } ?? [:]
+    if version == 2 { metadata["bundleVersion"] = 2 }
   }
 }
 private struct Register: Encodable {
@@ -196,10 +197,9 @@ public actor BundleUploader {
     let size = try FileManager.default.attributesOfItem(atPath: archive.path)[.size] as! NSNumber
     guard size.uint64Value == state.totalBytes else { throw UploadError.changedArchive }
     if state.captureID == nil {
-      var begin = Begin(name: state.name, siteId: state.siteID, placement: state.placement)
-      if try CaptureArchive.readManifest(from: archive).version == 2 {
-        begin.metadata["bundleVersion"] = 2
-      }
+      let begin = Begin(
+        name: state.name, siteId: state.siteID, placement: state.placement,
+        version: try CaptureArchive.readManifest(from: archive).version)
       let capture = try await request(
         "captures/bundles/" + state.bundleID.uuidString,
         method: "PUT",

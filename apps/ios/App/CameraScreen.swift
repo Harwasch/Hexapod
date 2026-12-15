@@ -80,13 +80,15 @@ private enum CameraStyle {
                 .accessibilityIdentifier("scan.tip")
             }
             #if DEBUG
-              Text(
-                model.perceptionPerformance + "\n" + model.selectionDiagnostics + "\n"
-                  + model.pipelineDiagnostics
-              ).font(.caption2.monospaced())
-                .padding(.horizontal, 8).padding(.vertical, 4)
-                .background(.black.opacity(0.65), in: Capsule())
-                .allowsHitTesting(false).accessibilityIdentifier("camera.perceptionPerformance")
+              if !model.modelMode {
+                Text(
+                  model.perceptionPerformance + "\n" + model.selectionDiagnostics + "\n"
+                    + model.pipelineDiagnostics
+                ).font(.caption2.monospaced())
+                  .padding(.horizontal, 8).padding(.vertical, 4)
+                  .background(.black.opacity(0.65), in: Capsule())
+                  .allowsHitTesting(false).accessibilityIdentifier("camera.perceptionPerformance")
+              }
             #endif
             if !model.answerEntities.isEmpty {
               HStack {
@@ -289,7 +291,7 @@ private enum CameraStyle {
         .accessibilityLabel(model.recording ? "Stop scan" : "Start scan")
         .accessibilityValue(
           model.recording
-            ? "Viewpoints \(Int(model.scanGuidance.fraction * 100)) percent, \(model.scanGuidance.tip?.rawValue ?? "Scanning")"
+            ? model.modelMode ? "\(model.stillCount) stills" : "Viewpoints \(Int(model.scanGuidance.fraction * 100)) percent, \(model.scanGuidance.tip?.rawValue ?? "Scanning")"
             : ""
         )
         .accessibilityIdentifier(model.recording ? "scan.stop" : "home.record")
@@ -496,8 +498,10 @@ private struct ProgressRing: View {
           }
           VStack(alignment: .leading, spacing: 3) {
             Text(siteName ?? "Capture").font(.system(size: 17, weight: .semibold)).lineLimit(1)
-            Text(CapturePhase.time(duration)).font(.system(size: 13, design: .monospaced))
-              .foregroundStyle(CameraStyle.muted)
+            if !capture.isModel {
+              Text(CapturePhase.time(duration)).font(.system(size: 13, design: .monospaced))
+                .foregroundStyle(CameraStyle.muted)
+            }
             if state?.jobID != nil {
               ProgressView()
             } else if state?.uploadComplete == true {

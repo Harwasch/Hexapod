@@ -53,6 +53,11 @@ final class PrepTests: XCTestCase {
       try Data("unrelated".utf8).write(to: root.appendingPathComponent(name))
     }
     XCTAssertEqual(try CaptureFrame.read(from: root).map(\.index), [0, 1])
+    let dual = Data(
+      #"{"version":2,"mode":"model","format":"hex-capture","frameCount":2,"video":"rgb.mov","frameLog":"frames.jsonl"}"#
+        .utf8)
+    try dual.write(to: root.appendingPathComponent("manifest.json"))
+    XCTAssertEqual(try CaptureFrame.read(from: root).map(\.index), [0, 1])
     try "".write(to: root.appendingPathComponent("frames.jsonl"), atomically: true, encoding: .utf8)
     XCTAssertThrowsError(try CaptureFrame.read(from: root))
   }
