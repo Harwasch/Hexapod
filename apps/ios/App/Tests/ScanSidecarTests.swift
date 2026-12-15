@@ -48,5 +48,6 @@ import Testing
   try CloudSplatRecord(siteID: UUID(), scanID: id).save(for: capture)
   #expect(ViewerSource(capture: capture, api: base, ready: true, fixture: true) == nil)
   let source = try #require(ViewerSource(capture: capture, api: base, ready: false, fixture: false))
+  #expect(source.glb.path == "/api/v1/captures/\(id.uuidString)/model.glb")
   #expect(source.ply.path == "/api/v1/captures/\(id.uuidString)/splat.ply")
 }

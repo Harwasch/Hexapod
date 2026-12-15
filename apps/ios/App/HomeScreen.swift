@@ -56,8 +56,6 @@ enum HexStyle {
                 .frame(width: 76, height: 76).clipShape(RoundedRectangle(cornerRadius: 12))
               VStack(alignment: .leading, spacing: 6) {
                 Text(capture.name).font(.system(size: 16, weight: .semibold)).lineLimit(1)
-                Text(capture.subtitle).font(.system(size: 12, design: .monospaced))
-                  .foregroundStyle(HexStyle.muted)
               }.frame(maxWidth: .infinity, alignment: .leading)
               VStack(spacing: 8) {
                 CaptureQualityBadge(quality: CaptureQuality(phone: capture.local.phoneSplat != nil,
@@ -197,14 +195,14 @@ private struct CaptureQualityBadge: View {
           }
           .buttonStyle(.bordered).accessibilityIdentifier("capture.viewer")
         }
+        if capture.local.hasVideo {
         Button { training = true } label: {
           Label(capture.local.phoneSplat == nil ? "Train on phone" : "View splat", systemImage: "sparkles")
             .font(.headline).frame(maxWidth: .infinity).frame(height: 56)
         }.buttonStyle(.borderedProminent).tint(HexStyle.teal)
           .accessibilityIdentifier(TrainingID.start)
+        }
         Text(capture.name).font(.title2.weight(.semibold))
-        Text(capture.subtitle).font(.system(.caption, design: .monospaced))
-          .foregroundStyle(HexStyle.muted)
         CaptureStatusPill(label: capture.status).accessibilityIdentifier("capture.status")
         if CaptureStatus.refineVisible(upload: capture.local.upload, remote: capture.remote) {
           Button {
@@ -246,7 +244,7 @@ private struct CaptureQualityBadge: View {
           }
           .frame(minHeight: 44).accessibilityIdentifier("capture.openGlobe")
         } else {
-          Label("Not mapped yet", systemImage: "globe.americas")
+          Image(systemName: "globe.americas").accessibilityLabel("Not mapped yet")
             .foregroundStyle(HexStyle.muted).frame(minHeight: 44)
         }
         if capture.local.upload?.uploadComplete != true {
@@ -330,7 +328,7 @@ private struct CaptureQualityBadge: View {
       Text("The uploaded copy stays on the server.")
     }
     .task(id: connectionRetry) {
-      if !LaunchMode.current.isUITest { player = AVPlayer(url: capture.video) }
+      if !LaunchMode.current.isUITest && capture.local.hasVideo { player = AVPlayer(url: capture.video) }
       capture.serverUnavailable = false
       while !Task.isCancelled {
         var updated = capture
@@ -357,6 +355,10 @@ private struct CaptureQualityBadge: View {
       }
     }.clipped().accessibilityHidden(true)
       .task(id: video) {
+        if video.pathExtension == "jpg" {
+          thumbnail = await CapturePreview.image(directory: video.deletingLastPathComponent())
+          return
+        }
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: video))
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 600, height: 600)
@@ -420,7 +422,7 @@ private struct CaptureRow: Identifiable, Sendable {
     if let name = local.upload?.name, name != "Capture", !name.isEmpty { return name }
     return date.formatted(date: .abbreviated, time: .omitted)
   }
-  var video: URL { local.directory.appendingPathComponent(manifest?.video ?? "rgb.mov") }
+  var video: URL { local.directory.appendingPathComponent(manifest?.video ?? "still_00000000.jpg") }
   var subtitle: String {
     let day =
       Calendar.current.isDateInToday(date)
@@ -451,7 +453,7 @@ private struct CaptureRow: Identifiable, Sendable {
     local.upload.map { !$0.uploadComplete && $0.lastError == nil } ?? false
   }
   var route: GlobeRoute? {
-    CaptureStatus.trainedRoute(upload: local.upload, remote: remote)
+    local.isModel ? nil : CaptureStatus.trainedRoute(upload: local.upload, remote: remote)
   }
   mutating func refresh(configuration: ServiceConfiguration) async {
     if let upload = try? UploadState.load(
@@ -523,6 +525,7 @@ private struct CaptureRow: Identifiable, Sendable {
 @MainActor struct SettingsScreen: View {
   @Environment(\.dismiss) private var dismiss
   let registry: PieceRegistry
+  @AppStorage("model.video") private var modelVideo = false
   @State private var token = ""
   @State private var saved = false
   @State private var saveFailed = false
@@ -539,6 +542,10 @@ private struct CaptureRow: Identifiable, Sendable {
   }
   var body: some View {
     Form {
+      Section {
+        Toggle(isOn: $modelVideo) { Label("4K video", systemImage: "cube") }
+          .accessibilityLabel("Model, 4K video").accessibilityIdentifier("model.video")
+      }
       Section { LiveSplatSettingsRow(preference: registry.liveSplatPreference) }
       Section("Server") {
         Text(registry.configuration.baseURL?.absoluteString ?? "Not configured")

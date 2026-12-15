@@ -15,6 +15,8 @@ struct LocalCapture: Identifiable, Sendable {
     else { return nil }
     return try? JSONDecoder().decode(CaptureDetails.self, from: data)
   }
+  var isModel: Bool { FileManager.default.fileExists(atPath: directory.appendingPathComponent("stills.json").path) }
+  var hasVideo: Bool { FileManager.default.fileExists(atPath: directory.appendingPathComponent("rgb.mov").path) }
   var isSimulated: Bool {
     struct Identity: Decodable { let device: String }
     guard let data = try? Data(contentsOf: directory.appendingPathComponent("manifest.json")),

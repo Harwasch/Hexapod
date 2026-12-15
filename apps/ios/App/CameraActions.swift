@@ -46,8 +46,11 @@ import simd
   var siteName: String?
   var siteID: UUID?
   private var recordingStarted: Date?
+  var modelMode = false
+  func shutter() { recorder.mesh?.shutter() }
   var splatEnabled: Bool {
-    (liveSplat as? DefaultLiveSplatRenderer)?.preference.previewEnabled ?? (liveSplat != nil)
+    if modelMode { return false }
+    return (liveSplat as? DefaultLiveSplatRenderer)?.preference.previewEnabled ?? (liveSplat != nil)
   }
   var coverage: Double { usesLiveCapture ? scanCoverage : (liveSplat?.coverageFraction ?? 0) }
   var answerEntities: [EntitySchema.Entity] { presentation.entities }
@@ -209,10 +212,11 @@ import simd
         showingMesh = false
         installedSplat = false
         if frameFeed.camera.usesMesh, let view = arView {
-          recorder.mesh = MeshScan(size: view.bounds.size)
+          recorder.mesh = MeshScan(size: view.bounds.size, session: modelMode ? view.session : nil,
+            ingress: modelMode ? recorder.ingress : nil)
           frameFeed.setMesh(recorder.mesh)
         }
-        if splatEnabled || recorder.mesh == nil { installPreview() }
+        if !modelMode && (splatEnabled || recorder.mesh == nil) { installPreview() }
       case .stopping:
         if let view = arView, frameFeed.camera.usesMesh { setReconstruction(false, in: view) }
         captureDuration = LaunchMode.current.date().timeIntervalSince(
@@ -371,7 +375,7 @@ import simd
             frameFeed.setPreview(nil)
             renderer.processor?.setActive(false, enabled: false)
             view.renderCallbacks.postProcess = { @Sendable context in mesh.render(context) }
-          } else {
+          } else if !modelMode {
             installPreview()
           }
         }
@@ -481,6 +485,7 @@ import simd
     if !recording {
       clearAnswer()
     }
+    recorder.model = modelMode
     recorder.toggleRecording()
   }
 

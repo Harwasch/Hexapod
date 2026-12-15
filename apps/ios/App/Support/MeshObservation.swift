@@ -67,6 +67,9 @@ struct MeshObservation {
       let measured = depth(Int(pixel.x), Int(pixel.y))
       visible = measured > 0 && abs(measured + p.z) <= coverage.rule.voxel * 2
     }
+    if coverage.rule.stillDetail != nil {
+      return (visible, coverage.opacity(at: point), .none)
+    }
     guard visible else {
       return (false, coverage.opacity(at: point), coverage.hint(at: point, camera: camera.pose.origin))
     }

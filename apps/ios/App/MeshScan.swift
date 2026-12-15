@@ -3,6 +3,7 @@
   @preconcurrency import Metal
   @preconcurrency import RealityKit
   import Foundation
+  @preconcurrency import CoreMotion
   import LiveSplat
   import UIKit
   import simd
@@ -39,9 +40,26 @@
     private let device: any MTLDevice
     private static let anchorLimit = 512
 
-    init?(size: CGSize) {
+    private let rule: MeshCoverageRule
+    private let session: ARSession?
+    private let ingress: ScanIngress?
+    private let motion = CMMotionManager()
+    private var gate = StillGate()
+    private var pending = false
+    private var manual = false
+    func shutter() { queue.async { [self] in manual = true } }
+
+    init?(size: CGSize, session: ARSession? = nil, ingress: ScanIngress? = nil) {
       guard let device = MTLCreateSystemDefaultDevice() else { return nil }
       self.device = device
+      self.session = session
+      self.ingress = ingress
+      rule = session == nil ? MeshCoverageRule() : .model()
+      coverage = MeshCoverage(rule: rule)
+      if session != nil {
+        motion.gyroUpdateInterval = 1.0 / 100
+        motion.startGyroUpdates()
+      }
       viewport = size
       queue.async { [self] in
         let value = try? ScanMeshRenderer(device: device)
@@ -80,10 +98,13 @@
       // CameraActions installs this callback only after ready. The renderer is never removed.
       guard let (renderer, buffers, matrix) = snapshot else { return }
       renderer.composite(
-        context, buffers: buffers, projectionView: matrix, rule: MeshCoverageRule(), reduceMotion: reduced)
+        context, buffers: buffers, projectionView: matrix, rule: rule, reduceMotion: reduced)
     }
 
-    func stop() { lock.withLock { stopped = true } }
+    func stop() {
+      lock.withLock { stopped = true }
+      motion.stopGyroUpdates()
+    }
     func save(for directory: URL) async {
       await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
         queue.async { [self] in
@@ -96,7 +117,12 @@
             else { continue }
             combined.append(mesh)
           }
-          // Sidecar failure must never invalidate or cancel a finalized recording.
+          if session != nil, !combined.faces.isEmpty {
+            do {
+              try combined.encoded().write(
+                to: directory.appendingPathComponent("mesh.ply"), options: .atomic)
+            } catch { NSLog("Could not retain scan mesh") }
+          }
           do { try ScanSidecars(capture: directory).save(combined, coverage: coverage) } catch {
             NSLog("Local scan geometry could not be saved")
           }
@@ -128,13 +154,15 @@
         pixels.load(fromByteOffset: y * stride + x * MemoryLayout<Float>.stride, as: Float.self)
       }
 
-      latest = Array(frame.anchors.compactMap { $0 as? ARMeshAnchor }.sorted {
-        simd_distance_squared(camera, $0.transform.columns.3.xyz)
-          < simd_distance_squared(camera, $1.transform.columns.3.xyz)
-      }.prefix(Self.anchorLimit))
+      latest = Array(
+        frame.anchors.compactMap { $0 as? ARMeshAnchor }.sorted {
+          simd_distance_squared(camera, $0.transform.columns.3.xyz)
+            < simd_distance_squared(camera, $1.transform.columns.3.xyz)
+        }.prefix(Self.anchorLimit))
       let anchors = Dictionary(uniqueKeysWithValues: latest.map { ($0.identifier, $0) })
       let batches = latest.flatMap {
-        MeshBatch.batches(anchor: $0.identifier, vertices: $0.geometry.vertices.count,
+        MeshBatch.batches(
+          anchor: $0.identifier, vertices: $0.geometry.vertices.count,
           faces: $0.geometry.faces.count)
       }
       let ids = Set(batches.map(\.id))
@@ -142,9 +170,11 @@
       var sum = SIMD3<Float>.zero
       var seen = 0
       var incomplete = 0
+      var visible: [Surface] = []
       for batch in budget.take(batches) {
         guard let anchor = anchors[batch.id.anchor],
-          let (mesh, indices) = Self.geometry(anchor, faces: batch.faces) else { continue }
+          let (mesh, indices) = Self.geometry(anchor, faces: batch.faces)
+        else { continue }
         let normals = anchor.geometry.normals
         var fade: [Float] = []
         var hints: [MeshHint] = []
@@ -158,14 +188,20 @@
           fade.append(opacity)
           hints.append(hint)
           if hit {
+            if session != nil, opacity > 0 {
+              let facing = simd_dot(normal, camera - p) < 0 ? -normal : normal
+              visible.append(Surface(point: p, normal: facing))
+            }
             sum += p
             seen += 1
             if opacity > 0 { incomplete += 1 }
           }
         }
-        cache[batch.id] = ScanMeshBuffers(mesh, opacity: fade, device: device, hints: hints,
+        cache[batch.id] = ScanMeshBuffers(
+          mesh, opacity: fade, device: device, hints: hints,
           previous: cache[batch.id], time: frame.timestamp, rule: coverage.rule)
       }
+      if session != nil { requestStill(input, visible) }
       // Limit GPU submissions independently of the archive size.
       var remaining = 200_000
       var draw: [ScanMeshBuffers] = []
@@ -183,6 +219,100 @@
             center: sum / Float(seen), camera: camera,
             observedCells: seen, shortSpreadFraction: Float(incomplete) / Float(seen),
             timestamp: frame.timestamp)
+        }
+      }
+    }
+
+    private struct Surface: Sendable {
+      let point, normal: SIMD3<Float>
+    }
+
+    private func gyroRate() -> Double? {
+      guard let data = motion.gyroData,
+        abs(ProcessInfo.processInfo.systemUptime - data.timestamp) < 0.15
+      else { return nil }
+      let w = data.rotationRate
+      return sqrt(w.x * w.x + w.y * w.y + w.z * w.z)
+    }
+
+    // Preview frames only nominate visible surfaces. Reproject against the actual
+    // shutter pose and calibration before making any permanent contribution.
+    private func requestStill(_ input: Input, _ visible: [Surface]) {
+      let frame = input.frame
+      guard let session, !pending, !lock.withLock({ stopped }),
+        frame.timestamp - gate.last >= 1, let previous = input.previous,
+        let gyro = gyroRate(), let distance = CaptureCamera.centreDepth(frame)
+      else { return }
+      let dt = frame.timestamp - previous.time
+      guard dt > 0, dt < 0.15 else { return }
+      let origin = input.camera.pose.origin
+      let speed = Double(simd_distance(origin, previous.pose.origin)) / dt
+      let k = frame.camera.intrinsics
+      let scale = Float(4032 / frame.camera.imageResolution.width)
+      guard
+        let blur = StillGate.blur(
+          gyro: gyro, speed: speed, distance: distance,
+          focal: Double(max(k[0][0], k[1][1]) * scale), shutter: frame.camera.exposureDuration)
+      else { return }
+      let focal = min(k[0][0], k[1][1]) * scale
+      var keys = Set<SIMD3<Int32>>()
+      for hit in visible
+      where coverage.still(
+        point: hit.point, normal: hit.normal,
+        camera: origin, time: frame.timestamp, focalPixels: focal, blurPixels: Float(blur),
+        commit: false)
+      {
+        keys.insert(rule.key(hit.point))
+        if keys.count >= gate.minimumCells { break }
+      }
+      let forced = manual
+      guard gate.admit(time: frame.timestamp, manual: forced, cells: keys.count) else { return }
+      pending = true
+      manual = false
+      let start = input.camera
+      session.captureHighResolutionFrame { [weak self] still, error in
+        guard let self else { return }
+        let snapshot = still.map { ScanFrame($0) }
+        self.queue.async { [self] in
+          defer { pending = false }
+          guard !lock.withLock({ stopped }), let still = snapshot?.frame,
+            case .normal = still.camera.trackingState, let current = gyroRate(),
+            CVPixelBufferGetWidth(still.capturedImage) >= 4000
+          else { return }
+          let pose = MeshPose(still.camera.transform)
+          let elapsed = still.timestamp - start.time
+          let velocity =
+            elapsed > 0 ? Double(simd_distance(pose.origin, start.pose.origin)) / elapsed : speed
+          let lens = still.camera.intrinsics
+          guard
+            let measured = StillGate.blur(
+              gyro: max(gyro, current), speed: max(speed, velocity),
+              distance: distance, focal: Double(max(lens[0][0], lens[1][1])),
+              shutter: still.camera.exposureDuration)
+          else { return }
+          let f = min(lens[0][0], lens[1][1])
+          var hits: [SIMD3<Int32>: Surface] = [:]
+          for hit in visible {
+            let p = pose.local(hit.point)
+            guard p.z < 0 else { continue }
+            let u = lens[2][0] - lens[0][0] * p.x / p.z
+            let v = lens[2][1] + lens[1][1] * p.y / p.z
+            guard u >= 0, v >= 0, u < Float(CVPixelBufferGetWidth(still.capturedImage)),
+              v < Float(CVPixelBufferGetHeight(still.capturedImage)),
+              coverage.still(
+                point: hit.point, normal: hit.normal, camera: pose.origin,
+                time: still.timestamp, focalPixels: f, blurPixels: Float(measured), commit: false)
+            else { continue }
+            hits[rule.key(hit.point)] = hit
+          }
+          guard forced || hits.count >= gate.minimumCells,
+            ingress?.still(still, blur: measured) == true
+          else { return }
+          for hit in hits.values {
+            coverage.still(
+              point: hit.point, normal: hit.normal, camera: pose.origin,
+              time: still.timestamp, focalPixels: f, blurPixels: Float(measured), commit: true)
+          }
         }
       }
     }
@@ -227,12 +357,14 @@
         let batch = MeshBatch.compact(range, face: face)
         return (ScanMesh(vertices: batch.indices.map(position), faces: batch.faces), batch.indices)
       }
-      return (ScanMesh(vertices: (0..<v.count).map(position), faces: (0..<f.count).compactMap(face)), nil)
+      return (
+        ScanMesh(vertices: (0..<v.count).map(position), faces: (0..<f.count).compactMap(face)), nil
+      )
     }
   }
 
-  private extension MeshPose {
-    init(_ transform: simd_float4x4) {
+  extension MeshPose {
+    fileprivate init(_ transform: simd_float4x4) {
       let c = transform.columns
       self.init(x: c.0.xyz, y: c.1.xyz, z: c.2.xyz, origin: c.3.xyz)
     }

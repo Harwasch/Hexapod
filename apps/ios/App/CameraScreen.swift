@@ -71,7 +71,7 @@ private enum CameraStyle {
           VStack {
             header(at: date)
             if model.recording, let tip = model.scanGuidance.tip {
-              Label(tip.rawValue, systemImage: tip.symbol)
+              Image(systemName: tip.symbol).accessibilityLabel(tip.rawValue)
                 .font(.system(size: 15, weight: .semibold))
                 .padding(.horizontal, 15).padding(.vertical, 10)
                 .background(.ultraThinMaterial, in: Capsule())
@@ -121,6 +121,15 @@ private enum CameraStyle {
               ) { model.card = nil }.padding(.horizontal, 20)
             } else if model.isTalking {
               listening
+            }
+            if model.usesLiveCapture && !model.capturePhase.isBusy && !model.isTalking
+              && model.question.isEmpty && model.card == nil {
+              Picker("Scan", selection: $model.modelMode) {
+                Image(systemName: "circle.hexagongrid.fill").accessibilityLabel("Splat").tag(false)
+                Image(systemName: "cube").accessibilityLabel("Model").tag(true)
+              }
+              .pickerStyle(.segmented).labelsHidden().frame(width: 132)
+              .background(.ultraThinMaterial, in: Capsule()).accessibilityIdentifier("scan.mode")
             }
             if model.card == nil { controls }
           }
@@ -216,10 +225,10 @@ private enum CameraStyle {
             Text(CapturePhase.time(model.capturePhase.elapsed(at: date))).monospacedDigit()
           } else if case .stopping = model.capturePhase {
             CameraActivityIndicator(tint: CameraStyle.teal)
-            Text("Saving")
+
           } else if case .starting = model.capturePhase {
             CameraActivityIndicator(tint: CameraStyle.teal)
-            Text("Starting")
+
           } else {
             Image(systemName: "mappin.and.ellipse").foregroundStyle(CameraStyle.teal)
             if let name = model.siteName { Text(name).lineLimit(1) }
@@ -291,6 +300,10 @@ private enum CameraStyle {
         if !model.question.isEmpty && !model.isTalking {
           answer.frame(width: max(44, geometry.size.width - 88))
             .position(x: (geometry.size.width - 88) / 2, y: 42)
+        }
+        if model.modelMode && model.recording {
+          icon("camera.shutter.button.fill", label: "Shutter", action: model.shutter)
+            .position(x: geometry.size.width - 36, y: 42)
         }
         // Keep the same gesture host alive when Listening moves the microphone.
         microphone(size: 56).scaleEffect(model.isTalking ? 80.0 / 56 : 1)
@@ -482,20 +495,22 @@ private struct ProgressRing: View {
             Text(CapturePhase.time(duration)).font(.system(size: 13, design: .monospaced))
               .foregroundStyle(CameraStyle.muted)
             if state?.jobID != nil {
-              Text("Refining").font(.caption).foregroundStyle(CameraStyle.teal)
+              ProgressView()
             } else if state?.uploadComplete == true {
-              Label("Stored in cloud", systemImage: "checkmark.icloud")
+              Image(systemName: "checkmark.icloud").accessibilityLabel("Stored in cloud")
                 .font(.caption).foregroundStyle(CameraStyle.teal)
             }
           }
           Spacer(minLength: 0)
         }
+        if capture.hasVideo {
         Button(action: train) {
           Label("Train on phone", systemImage: "sparkles")
             .font(.headline).frame(maxWidth: .infinity).frame(height: 56)
             .background(CameraStyle.teal, in: RoundedRectangle(cornerRadius: 14))
             .foregroundStyle(CameraStyle.background)
         }.accessibilityIdentifier(TrainingID.start)
+        }
         Button(action: done) {
           Text("Done").font(.system(size: 16, weight: .semibold)).foregroundStyle(
             CameraStyle.background
@@ -531,7 +546,7 @@ private struct ProgressRing: View {
   @State private var still: UIImage?
   var body: some View {
     Group {
-      if LaunchMode.current.isUITest {
+      if LaunchMode.current.isUITest || !LocalCapture(directory: directory, upload: nil).hasVideo {
         if let still { Image(uiImage: still).resizable().scaledToFit() }
       } else {
         VideoPlayer(player: player)
@@ -546,7 +561,7 @@ private struct ProgressRing: View {
         .accessibilityLabel("Close replay").padding()
       }
       .task {
-        if LaunchMode.current.isUITest {
+        if LaunchMode.current.isUITest || !LocalCapture(directory: directory, upload: nil).hasVideo {
           still = await CapturePreview.image(directory: directory)
         } else {
           player = AVPlayer(url: directory.appendingPathComponent("rgb.mov"))

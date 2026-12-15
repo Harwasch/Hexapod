@@ -515,6 +515,8 @@ def read_bundle(directory: Path) -> Bundle:
     frames: list[dict[str, Any]] = []
     used = required.copy()
     stills = read_stills(directory, inventory, used) if model else ()
+    if model and "mesh.ply" in inventory:
+        used.add("mesh.ply")  # Optional LiDAR snapshot, never fed to external tools.
     # Known optional app metadata, opaque to reconstruction. Existing inventory
     # checks still enforce a regular file, exact size and the total byte bound.
     if "capture-info.json" in inventory:

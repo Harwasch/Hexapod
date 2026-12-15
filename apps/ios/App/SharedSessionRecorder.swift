@@ -14,6 +14,8 @@
     var captureDetails: (() -> CaptureDetails)?
     var onPhase: ((CapturePhase) -> Void)?
     var onChange: ((Bool, Bool) -> Void)?
+    var model = false
+    var recordVideo: Bool { !model || UserDefaults.standard.bool(forKey: "model.video") }
     var mesh: MeshScan?
     private var writer: BackgroundWriter<ScanPacket>?
     private var worker: ScanRecordingWorker?
@@ -45,7 +47,9 @@
             String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self)
           }
           let directory = root.appendingPathComponent(UUID().uuidString)
-          let worker = try await ScanRecordingWorker.create(directory: directory, device: device)
+          let video = recordVideo
+          let worker = try await ScanRecordingWorker.create(directory: directory, device: device,
+            model: model, recordVideo: video)
           // Hold exposure and white balance for the whole scan, before the first frame is
           // admitted, so no frame of it is auto-exposed (CaptureCamera.holdExposure).
           // A retry may reconfigure the session. Never reset tracking or change
@@ -55,6 +59,7 @@
             guard ContinuousClock.now < deadline else { throw CaptureError.invalidFile }
             try await Task.sleep(for: .milliseconds(50))
           }
+          guard !model || ingress.camera.usesMesh else { throw CaptureError.unsupported }
           await ingress.camera.holdExposure()
           guard generation == id, !Task.isCancelled else {
             ingress.camera.releaseExposure()
@@ -64,7 +69,7 @@
           self.worker = worker
           self.writer = writer
           self.directory = directory
-          ingress.start(writer)
+          ingress.start(writer, video: video)
           finishing = false
           isRecording = true
           location.delegate = self
@@ -105,8 +110,8 @@
         do {
           // Drain retained frames BEFORE closing the codec and publishing the inventory.
           try await writer.close()
-          try await worker.finish(details: details, settings: settings)
           await scan?.save(for: directory)
+          try await worker.finish(details: details, settings: settings)
           self?.reset()
           self?.onPhase?(.saved(directory))
         } catch {

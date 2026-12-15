@@ -1,13 +1,31 @@
 #if os(iOS)
   import LiveSplat
+  @preconcurrency import GLTFKit2
+  import SceneKit
   @preconcurrency import MetalKit
   import SwiftUI
   import simd
+
+  private struct NativeMesh: @unchecked Sendable {
+    let value: GLTFAsset
+    static func load(_ url: URL) async throws -> Self {
+      try await withCheckedThrowingContinuation { continuation in
+        GLTFAsset.load(with: url, options: [:]) { _, status, asset, error, _ in
+          if status == .complete, let asset {
+            continuation.resume(returning: NativeMesh(value: asset))
+          } else if let error {
+            continuation.resume(throwing: error)
+          }
+        }
+      }
+    }
+  }
 
   @MainActor struct ScanViewer: View {
     let capture: LocalCapture
     let source: ViewerSource?
     @Environment(\.dismiss) private var dismiss
+    @State private var textured: SCNScene?
     @State private var scene: ViewerScene?
     @State private var cutaway = false
     @State private var loading = true
@@ -17,7 +35,10 @@
     var body: some View {
       ZStack {
         Color.black.ignoresSafeArea()
-        if let scene {
+        if let textured {
+          SceneView(scene: textured, options: [.allowsCameraControl, .autoenablesDefaultLighting])
+            .ignoresSafeArea()
+        } else if let scene {
           OrbitView(scene: scene, cutaway: cutaway) {
             guard self.scene?.id == scene.id else { return }
             failed = true
@@ -40,7 +61,9 @@
             .accessibilityLabel("Close").accessibilityIdentifier("viewer.close")
             Spacer()
             if capture.isSimulated { Text("Simulated").font(.caption.bold()) }
-            if let scene {
+            if textured != nil {
+              Image(systemName: "cube.fill").accessibilityLabel("Model")
+            } else if let scene {
               Image(systemName: scene.isCloud ? "cloud.fill" : "cube")
                 .accessibilityLabel(scene.isCloud ? "Cloud splat" : "LiDAR mesh")
             }
@@ -60,7 +83,7 @@
               Image(systemName: cutaway ? "house.fill" : "house")
                 .foregroundStyle(cutaway ? HexStyle.teal : .white)
             }
-            .disabled(scene?.room.slabs.isEmpty != false)
+            .disabled(textured != nil || scene?.room.slabs.isEmpty != false)
             .accessibilityLabel("Cutaway").accessibilityValue(cutaway ? "On" : "Off")
             .accessibilityIdentifier("viewer.cutaway")
           }
@@ -89,6 +112,16 @@
           return
         }
         do {
+          if capture.isModel {
+            let (file, response) = try await URLSession.shared.download(from: source.glb)
+            defer { try? FileManager.default.removeItem(at: file) }
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw LiveSplatError.unavailable }
+            let asset = try await NativeMesh.load(file)
+            try Task.checkCancellation()
+            textured = GLTFSCNSceneSource(asset: asset.value).defaultScene
+            failed = textured == nil
+            return
+          }
           let cloud = try await ViewerScene.cloud(source, room: scene?.room, cache: files.splatCache)
           try Task.checkCancellation()
           scene = cloud

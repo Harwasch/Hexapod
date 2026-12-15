@@ -5,6 +5,10 @@
 
   @MainActor enum CapturePreview {
     static func image(directory: URL) async -> UIImage? {
+      if let image = UIImage(contentsOfFile: directory.appendingPathComponent("still_00000000.jpg").path),
+        let pixels = image.cgImage {
+        return UIImage(cgImage: pixels, scale: 1, orientation: .right)
+      }
       let thumbnail = directory.appendingPathComponent("thumbnail.jpg")
       if let data = try? await Task.detached(
         priority: .utility,

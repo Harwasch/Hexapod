@@ -206,7 +206,19 @@
         ARWorldTrackingConfiguration.supportsFrameSemantics(configuration.frameSemantics),
         let format = frameFeed.camera.settings.0 else { return }
       configuration.sceneReconstruction = active ? .meshWithClassification : []
-      frameFeed.camera.configure(configuration, kind: format.kind)
+      var kind = format.kind
+      if modelMode {
+        if active, !UserDefaults.standard.bool(forKey: "model.video"),
+          let still = ARWorldTrackingConfiguration.recommendedVideoFormatForHighResolutionFrameCapturing {
+          configuration.videoFormat = still
+          kind = "default"
+        } else if !active {
+          let (video, choice) = CaptureCamera.videoFormat()
+          configuration.videoFormat = video ?? ARWorldTrackingConfiguration().videoFormat
+          kind = choice
+        }
+      }
+      frameFeed.camera.configure(configuration, kind: kind)
       if active {
         view.session.run(configuration, options: [.resetSceneReconstruction])
       } else {

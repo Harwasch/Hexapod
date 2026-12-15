@@ -4,6 +4,7 @@ import Foundation
 /// local UUID nor a successful upload by itself implies reconstruction.
 struct ViewerSource: Sendable {
   let catalog: URL
+  var glb: URL { catalog.appendingPathComponent("model.glb") }
   var ply: URL { catalog.appendingPathComponent("splat.ply") }
   init?(capture: LocalCapture, api: URL?, ready: Bool, fixture: Bool) {
     guard !fixture, let api,
