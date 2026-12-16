@@ -44,8 +44,12 @@
     fileprivate let buffer: any MTLBuffer
     fileprivate let grid: SIMD2<UInt32>
 
-    public init?(_ coverage: MeshCoverage, device: any MTLDevice) {
-      let table = MeshCellTable(coverage)
+    fileprivate let published: Double?
+
+    public init?(_ coverage: MeshCoverage, device: any MTLDevice,
+      creditedAt: Double? = nil, published: Double? = nil) {
+      self.published = published
+      let table = MeshCellTable(coverage, creditedAt: creditedAt)
       grid = SIMD2(UInt32(table.slots.count - 1), (1 / coverage.rule.voxel).bitPattern)
       guard let buffer = table.slots.withUnsafeBytes({
         device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
@@ -306,9 +310,11 @@
           linear = 1
         default: linear = 0
         }
+        let age = time - (cells?.published ?? -.infinity)
+        let pulse: Float = !reduceMotion && age >= 0 ? max(0, 1 - Float(age / 0.34)) : 0
         var style = (rule.stripeStyle, rule.edgeStyle, SIMD4(rule.red, rule.dotRadius),
           SIMD4(size.x, size.y, rule.crawlOffset(time: time, reduceMotion: reduceMotion), rule.stillDetail == nil ? 0 : 1),
-          planes?.x ?? .zero, planes?.y ?? .zero, SIMD4<Float>(linear, 0, 0, 0))
+          planes?.x ?? .zero, planes?.y ?? .zero, SIMD4<Float>(linear, pulse, 0, 0))
         withUnsafeBytes(of: &style) {
           encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 0)
         }

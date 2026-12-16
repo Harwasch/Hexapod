@@ -15,7 +15,7 @@ struct MeshCellTable {
     return x &* 73856093 ^ y &* 19349663 ^ z &* 83492791
   }
 
-  init(_ coverage: MeshCoverage) {
+  init(_ coverage: MeshCoverage, creditedAt: Double? = nil) {
     var size = 16
     while size < 2 * coverage.cells.count { size *= 2 }
     slots = Array(repeating: .zero, count: size)
@@ -25,7 +25,7 @@ struct MeshCellTable {
       let key = cell.key
       var i = Int(Self.hash(key)) & (size - 1)
       while slots[i].w != 0 { i = (i + 1) & (size - 1) }
-      slots[i] = SIMD4(key, Int32(state))
+      slots[i] = SIMD4(key, Int32(state) | (cell.epoch == creditedAt ? 16 : 0))
     }
   }
 

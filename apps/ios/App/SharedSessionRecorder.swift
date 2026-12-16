@@ -81,8 +81,9 @@
           finishing = false
           isRecording = true
           location.delegate = self
-          location.requestWhenInUseAuthorization()
-          location.startUpdatingLocation()
+          if [.authorizedAlways, .authorizedWhenInUse].contains(location.authorizationStatus) {
+            location.startUpdatingLocation()
+          }
           onChange?(true, false)
           onPhase?(.recording(Date()))
         } catch { if generation == id { fail(error) } }

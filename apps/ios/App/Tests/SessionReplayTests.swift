@@ -219,6 +219,8 @@ private func replayWalk(_ walk: Walk) throws {
   #expect(replay.saved == !failed)
   #expect(replay.upload == (failed ? nil : "queued"))
   let map = replay.survey.coverage
+  let credit = replay.survey.visibleCredit(surfaces + surfaces)
+  #expect(credit == (failed ? 0 : walk == .room ? 1 : 0.5))
   let fade = map.modelFade(at: pose.position(points[5]))
   #expect(fade == (failed ? 1 : walk == .room ? 0 : 0.5))
   if walk == .correction { #expect(map.modelFade(at: old) == 1) }

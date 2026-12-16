@@ -344,6 +344,48 @@ esac
         self.assertNotIn('UIView.setAnimationsEnabled(false)', source)
         self.assertIn('transaction.disablesAnimations = true', source)
 
+    def test_embed_status_icons_keep_height_warning_and_credits(self):
+        globe = ROOT / 'apps/ios/Modules/Globe/Sources/Globe/CesiumGlobeView.swift'
+        source = globe.read_text()
+        self.assertIn('GlobePresentation.install(in: configuration)', source)
+        training = (ROOT / 'apps/ios/App/TrainingCloudPreview.swift').read_text()
+        self.assertIn('GlobePresentation.install(in: config)', training)
+        script = source.split('let source = """', 1)[1].split('"""', 1)[0]
+        harness = """
+        const assert = require('node:assert/strict');
+        const status = {dataset:{}, textContent:'Loading scan'};
+        const credits = {textContent:'credit'};
+        const nodes = {status, credits};
+        const icons = [];
+        let ready;
+        const document = {
+          getElementById: id => nodes[id], body:{append: node => icons.push(node)},
+          addEventListener: (_, callback) => { ready = callback; },
+          createElement: () => ({style:{}, setAttribute(k,v){ this[k]=v; }})
+        };
+        class MutationObserver {
+          constructor(callback) { this.callback = callback; }
+          observe(node) { node.render = this.callback; }
+        }
+        """
+        checks = """
+        assert.ok(status.hidden && icons[0].hidden);
+        nodes['map-status'] = {dataset:{}, textContent:'Imagery unavailable'};
+        ready();
+        assert.equal(icons.length, 2);
+        assert.equal(icons[1].hidden, false);
+        status.textContent = 'Terrain unavailable · height unverified';
+        status.render();
+        assert.equal(icons[0]['aria-label'], status.textContent);
+        assert.equal(icons[0].hidden, false);
+        assert.equal(icons[0].textContent, '⚠');
+        status.textContent = '';
+        status.render();
+        assert.ok(icons[0].hidden);
+        assert.deepEqual(credits, {textContent:'credit'});
+        """
+        subprocess.run(['node', '-e', harness + script + checks], check=True)
+
     def test_globe_back_stays_above_one_stable_map_container(self):
         globe = ROOT / 'apps/ios/Modules/Globe/Sources/Globe'
         view = (globe / 'GlobeView.swift').read_text()
@@ -366,7 +408,8 @@ esac
         self.assertIn('.sheet(isPresented: $showScans)', source)
         sheet = source.split('.sheet(isPresented: $showScans)', 1)[1]
         self.assertIn('.presentationDetents([.large])', sheet.split('private func scanButton', 1)[0])
-        self.assertIn('Section("Scan")', source)
+        self.assertIn('ForEach(snapshot.property.epochs) { scan in scanButton(scan) }', source)
+        self.assertNotIn('Section("Scan")', source)
         self.assertIn('scanButton(scan)', source)
         button = source.split('private func scanButton', 1)[1]
         button = button.split('private func openScan', 1)[0]
@@ -422,7 +465,7 @@ esac
     def test_both_refine_cost_confirmations_use_alerts_with_cancel(self):
         for filename in ('TrainingScreen.swift', 'HomeScreen.swift'):
             source = (ROOT / 'apps/ios/App' / filename).read_text()
-            alert = re.search(r'\.alert\(\s*"Refine in cloud\?",\s*isPresented: \$refineConfirmation\s*\)\s*\{', source)
+            alert = re.search(r'\.alert\(\s*"Refine ≈ \\\(CaptureStatus\.cloudRefineEstimatedCost\)\?",\s*isPresented: \$refineConfirmation\s*\)\s*\{', source)
             self.assertIsNotNone(alert, filename)
             actions = source[alert.end() - 1:swift_group_end(source, alert.end() - 1)]
             self.assertIn('.accessibilityIdentifier(TrainingID.confirm)', actions)
@@ -445,7 +488,7 @@ esac
         self.assertIn('if LaunchMode.current.isUITest {', camera.split('private struct CameraActivityIndicator:', 1)[1])
         self.assertIn('closing && !LaunchMode.current.isUITest', training)
         self.assertNotRegex(training, r'\.animation\(\.ease')
-        self.assertEqual(training.count('.animation(LaunchMode.current.isUITest ? nil : .ease'), 3)
+        self.assertEqual(training.count('.animation(reduced || LaunchMode.current.isUITest ? nil : .ease'), 3)
 
     def test_fixture_rendering_and_catalog_tasks_are_finite(self):
         ios = ROOT / 'apps/ios'
@@ -456,8 +499,8 @@ esac
         self.assertRegex(training, r'await model.loadExisting\(\)\s*if LaunchMode.current.isUITest \{ return \}')
         self.assertIn('if LaunchMode.current.isUITest || cloudPollDecision == .stop { return }', training)
         home = (ios / 'App/HomeScreen.swift').read_text()
-        self.assertIn('if LaunchMode.current.isUITest || captures.contains', home)
-        self.assertIn('if LaunchMode.current.isUITest || capture.serverUnavailable { return }', home)
+        self.assertIn('if LaunchMode.current.isUITest || capture.cloudReady || capture.local.upload?.uploadComplete != true { return }', home)
+        self.assertIn('if LaunchMode.current.isUITest || capture.cloudReady { return }', home)
         self.assertIn('if LaunchMode.current.isUITest { return }', camera)
 
     def test_queried_controls_keep_their_accessibility_constructs(self):
@@ -468,15 +511,15 @@ esac
         # Source-level guards complement the identifier inventory: Text, Image and
         # Button are not interchangeable in XCUI queries (run 23 refine.progress).
         cases = [
-            (home, r'SecureField\("Write token"[\s\S]*?\.accessibilityIdentifier\("settings.token"\)'),
-            (home, r'Button\(saved \? "Saved" : "Sign in"\)[\s\S]*?\.accessibilityIdentifier\("settings.signIn"\)'),
+            (home, r'SecureField\("Token"[\s\S]*?\.accessibilityIdentifier\("settings.token"\)'),
+            (home, r'Button \{[\s\S]*?\.accessibilityLabel\(saved \? "Saved" : "Sign in"\)[\s\S]*?\.accessibilityIdentifier\("settings.signIn"\)'),
             (home, r'Button\("Sign out"\)[\s\S]*?\.accessibilityIdentifier\("settings.signOut"\)'),
-            (home, r'Text\("Providers"\)\s*\.accessibilityIdentifier\("settings.providers"\)\s*\.accessibilityValue\('),
-            (home, r'Text\(registry.configuration.baseURL[^\n]*\)[\s\S]*?\.accessibilityIdentifier\("settings.server"\)'),
+            (home, r'Image\(systemName: "switch.2"\)\.accessibilityLabel\("Providers"\)\s*\.accessibilityIdentifier\("settings.providers"\)\s*\.accessibilityValue\('),
+            (home, r'Image\(systemName: "server.rack"\)\.accessibilityLabel\("Server"\)[\s\S]*?\.accessibilityIdentifier\("settings.server"\)'),
             (home, r'Image\(systemName: "iphone"\)\.accessibilityLabel\("Phone splat"\)\s*\.accessibilityIdentifier\(TrainingID.phoneBadge\)'),
             (home, r'Image\(systemName: "cloud.fill"\)\.accessibilityLabel\("Cloud splat"\)\s*\.accessibilityIdentifier\(TrainingID.cloudBadge\)'),
             (home, r'NavigationLink\s*\{[\s\S]*?\.accessibilityElement\(children: \.contain\)\s*\.accessibilityIdentifier\("capture.row.'),
-            (camera, r'Button\(action: model.toggleRecording\)[\s\S]*?\.accessibilityIdentifier\(model.recording \? "scan.stop" : "home.record"\)'),
+            (camera, r'Button\(action: record\)[\s\S]*?\.accessibilityIdentifier\(model.recording \? "scan.stop" : "home.record"\)'),
             (camera, r'Button\(action: train\)[\s\S]*?\.accessibilityIdentifier\(TrainingID.start\)'),
             (camera, r'Button\(action: done\)[\s\S]*?\.accessibilityIdentifier\("upload.done"\)'),
             (camera, r'\.accessibilityLabel\("Subject \\\(pin.id \+ 1\)"\)\s*\.accessibilityIdentifier\("answer.pin.'),

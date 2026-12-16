@@ -14,6 +14,8 @@
     private let route: GlobeRoute?
     private let webBaseURL: URL?
     private let onOpenScan: (@MainActor (GlobeRoute) -> Void)?
+    @AppStorage("hex.globe.site") private var lastSite = ""
+    @AppStorage("hex.globe.epoch") private var lastEpoch = ""
     @State private var sites: [GlobeSite] = []
     @State private var snapshot: GlobeSnapshot?
     @State private var selectedPin: GlobePin?
@@ -56,36 +58,38 @@
       ZStack {
         if failed {
           VStack(spacing: 12) {
-            Label("Globe unavailable", systemImage: "wifi.exclamationmark")
-            Button("Retry", systemImage: "arrow.clockwise") { retry += 1 }.frame(minHeight: 44)
+            Image(systemName: "wifi.exclamationmark").accessibilityLabel("Globe unavailable")
+            Button("Retry", systemImage: "arrow.clockwise") { retry += 1 }.labelStyle(.iconOnly).frame(minHeight: 44)
           }
         } else if scanPending {
           VStack(spacing: 12) {
-            Label("Scan pending", systemImage: "clock")
-            Button("Refresh") { retry += 1 }.frame(minHeight: 44)
+            Image(systemName: "clock").accessibilityLabel("Scan pending")
+            Button("Refresh", systemImage: "arrow.clockwise") { retry += 1 }.labelStyle(.iconOnly).frame(minHeight: 44)
           }
         } else if let snapshot {
           ZStack {
             if usesAppleMaps {
               AppleMapsGlobeView(
                 snapshot: snapshot, selectedScan: selectedScan ?? effectiveRoute?.scanID,
-                onPin: { selectedPin = $0 }, onScan: { selectedScan = $0 }
+                onPin: { selectedPin = $0 }, onScan: { selectedScan = $0; openScan($0, siteID: snapshot.property.id) }
               )
               .ignoresSafeArea()
             } else {
               CesiumGlobeView(
                 snapshot: snapshot, scanID: selectedScan ?? effectiveRoute?.scanID,
                 fixture: fixture, webBaseURL: webBaseURL, uiTestMode: uiTestMode,
-                onPin: { selectedPin = $0 }, onScan: { selectedScan = $0 }
+                onPin: { selectedPin = $0 }, onScan: { selectedScan = $0; openScan($0, siteID: snapshot.property.id) }
               )
               .ignoresSafeArea()
             }
           }
           .overlay(alignment: .bottom) {
             if snapshot.property.epochs.isEmpty {
-              Label("No scans yet", systemImage: "viewfinder")
+              Image(systemName: "viewfinder").accessibilityLabel("No scans yet")
                 .padding(12).background(.regularMaterial, in: Capsule())
                 .padding(.bottom, 64).accessibilityIdentifier("globe.empty")
+            } else if !uiTestMode {
+              epochs(snapshot)
             }
           }
           .overlay(alignment: .topTrailing) {
@@ -101,7 +105,7 @@
           }
         } else if effectiveRoute == nil && loadedSites {
           if sites.isEmpty {
-            Label("No sites yet", systemImage: "globe.americas")
+            Image(systemName: "globe.americas").accessibilityLabel("No sites yet")
               .accessibilityIdentifier("globe.noSites")
           } else {
             List(sites) { site in
@@ -110,8 +114,8 @@
             }.scrollContentBackground(.hidden)
           }
         } else {
-          if uiTestMode { Text("Connecting…") }
-          else { ProgressView("Connecting…") }
+          if uiTestMode { Image(systemName: "globe") }
+          else { ProgressView() }
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -130,6 +134,11 @@
         let session = uiTestMode ? CesiumGlobeSession.uiTest : CesiumGlobeSession.shared
         session.configure(webBaseURL: webBaseURL, fixture: fixture)
       }
+      .onChange(of: selectedScan) { _, value in
+        guard !fixture, let value, let site = snapshot?.property.id else { return }
+        lastSite = site.uuidString
+        lastEpoch = value.uuidString
+      }
       .task(id: LoadKey(route: effectiveRoute, retry: retry)) {
         failed = false
         scanPending = false
@@ -146,13 +155,15 @@
             }
             snapshot = loaded.resolvingAssetURLs(relativeTo: webBaseURL)
             selectedScan =
-              route.scanID ?? loaded.property.epochs.first.map { $0.captureId ?? $0.id }
+              route.scanID ?? initialEpoch(loaded.property)
           } else {
             let loaded = try await source.sites()
             try Task.checkCancellation()
             sites = loaded
             loadedSites = true
-            selectedSite = globeInitialRoute(sites: loaded)
+            if !fixture, let site = loaded.first(where: { $0.id.uuidString == lastSite }) ?? loaded.first {
+              selectedSite = GlobeRoute(siteID: site.id)
+            } else { selectedSite = globeInitialRoute(sites: loaded) }
           }
         } catch is CancellationError {} catch { if !Task.isCancelled { failed = true } }
       }
@@ -163,9 +174,9 @@
               .accessibilityIdentifier("globe.entityCard")
             Text(globeScanDate(pin.observedAt))
             if let uncertainty = pin.uncertaintyM { Text("±\(uncertainty, specifier: "%.1f") m") }
-            Button("Scan", systemImage: "viewfinder") { openScan(pin.scanId, siteID: pin.siteId) }
+            Button("Scan", systemImage: "viewfinder") { openScan(pin.scanId, siteID: pin.siteId) }.labelStyle(.iconOnly)
           }
-          .toolbar { Button("Done") { selectedPin = nil } }
+
         }
         .presentationDetents([.medium])
       }
@@ -181,7 +192,7 @@
       NavigationStack {
         List {
           if sites.count > 1 && route == nil {
-            Section("Site") {
+            Section {
               ForEach(sites) { site in
                 Button(site.name) {
                   showScans = false
@@ -192,15 +203,15 @@
               }
             }
           }
-          Section("Scan") {
-            if snapshot.property.epochs.isEmpty { Text("No scans yet") }
+          Section {
+            if snapshot.property.epochs.isEmpty { Image(systemName: "viewfinder") }
             ForEach(snapshot.property.epochs) { scan in scanButton(scan) }
           }
           if let selectedScan {
             Button("Open scan", systemImage: "viewfinder") {
               showScans = false
               openScan(selectedScan, siteID: snapshot.property.id)
-            }.frame(minHeight: 44)
+            }.labelStyle(.iconOnly).frame(minHeight: 44)
           }
         }
         .buttonStyle(.plain)
@@ -209,10 +220,37 @@
         .toolbar(.visible, for: .navigationBar)
         .toolbar {
           ToolbarItem(placement: .confirmationAction) {
-            Button("Done") { showScans = false }
+            Button("Close", systemImage: "xmark") { showScans = false }.labelStyle(.iconOnly)
           }
         }
       }
+    }
+
+    private func initialEpoch(_ property: GlobeProperty) -> UUID? {
+      if !fixture, property.id.uuidString == lastSite, let id = UUID(uuidString: lastEpoch),
+        property.epochs.contains(where: { ($0.captureId ?? $0.id) == id }) { return id }
+      return property.epochs.first.map { $0.captureId ?? $0.id }
+    }
+
+    private func epochs(_ snapshot: GlobeSnapshot) -> some View {
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 10) {
+          ForEach(snapshot.property.epochs) { scan in
+            let id = scan.captureId ?? scan.id
+            Button {
+              if selectedScan == id { openScan(id, siteID: snapshot.property.id) }
+              else { selectedScan = id }
+            } label: {
+              HStack {
+                Image(systemName: selectedScan == id ? "cube.fill" : "viewfinder")
+                Text(globeScanDate(scan.observedAt)).lineLimit(1)
+              }.font(.subheadline.monospacedDigit()).padding(.horizontal, 14).frame(height: 48)
+                .background(.regularMaterial, in: Capsule())
+                .foregroundStyle(selectedScan == id ? Color.orange : Color.white)
+            }
+          }
+        }.padding(.horizontal, 16)
+      }.padding(.bottom, 44)
     }
 
     private func scanButton(_ scan: GlobeScan) -> some View {
@@ -336,6 +374,9 @@
         GlobeView(
           source: FakeGlobeDataSource(), route: GlobeRoute(siteID: FakeGlobeDataSource.siteID),
           fixture: true, renderer: .cesium)
+          .overlay(alignment: .bottomLeading) {
+            Text("Simulated").padding(8).background(.regularMaterial, in: Capsule()).padding(16)
+          }
       }
     }
   }

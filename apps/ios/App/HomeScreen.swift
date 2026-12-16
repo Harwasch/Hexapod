@@ -23,6 +23,7 @@ enum UIFixtureLaunch {
 
 /// Shared with the hidden benchmark screen, so not file-private.
 enum HexStyle {
+  static let red = Color(red: 1, green: 0.31, blue: 0.31)
   static let background = Color(red: 13 / 255, green: 21 / 255, blue: 23 / 255)
   static let panel = Color(red: 20 / 255, green: 32 / 255, blue: 35 / 255)
   static let text = Color(red: 228 / 255, green: 236 / 255, blue: 233 / 255)
@@ -42,93 +43,127 @@ enum HexStyle {
   @State private var queue = CaptureUploadQueue.shared
   @State private var unavailable = false
   @Environment(\.scenePhase) private var phase
-  init(registry: PieceRegistry) { self.registry = registry }
-
+  @Environment(\.dismiss) private var dismiss
+  @AppStorage("hex.selectedCapture") private var selected = ""
+  private var columns: [GridItem] { Array(repeating: GridItem(.flexible(), spacing: 12), count: 2) }
+  private var sections: [String] {
+    var seen = Set<String>()
+    return captures.map(\.group).filter { seen.insert($0).inserted }
+  }
+  private var live: String? {
+    if captures.contains(where: { $0.id == selected && !$0.local.interrupted }) { return selected }
+    return captures.first(where: { $0.isModel && !$0.local.interrupted })?.id
+  }
   var body: some View {
     ScrollView {
-      LazyVStack(spacing: 12) {
-        if unavailable {
-          Label("Unavailable", systemImage: "wifi.exclamationmark").padding(32)
-        } else if captures.isEmpty {
-          Label("No scans yet", systemImage: "square.stack").padding(48)
-            .accessibilityIdentifier("captures.empty")
-        }
-        ForEach(captures) { capture in
-          NavigationLink {
-            CaptureDetailScreen(registry: registry, capture: capture)
-          } label: {
-            HStack(spacing: 14) {
-              CaptureThumbnail(video: capture.video)
-                .frame(width: 76, height: 76).clipShape(RoundedRectangle(cornerRadius: 12))
-              VStack(alignment: .leading, spacing: 6) {
-                Text(capture.name).font(.system(size: 16, weight: .semibold)).lineLimit(1)
-              }.frame(maxWidth: .infinity, alignment: .leading)
-              VStack(spacing: 8) {
-                if capture.local.interrupted {
-                  interruptedIcon
-                } else {
-                  CaptureQualityBadge(quality: CaptureQuality(phone: capture.local.phoneSplat != nil,
-                    cloud: capture.cloudReady),
-                    model: capture.isModel)
-                  UploadIndicator(upload: queue.presentation(for: capture.local, backgrounded: phase == .background))
-                  ReconstructionStatus(capture: capture, compact: true)
-                }
-              }
+      if unavailable {
+        Button { Task { await reload() } } label: { Image(systemName: "arrow.clockwise").instrument() }
+          .accessibilityLabel("Reload captures")
+      } else if captures.isEmpty {
+        Button { dismiss() } label: { Image(systemName: "viewfinder").font(.system(size: 60, weight: .light)) }
+          .accessibilityLabel("Scan").accessibilityIdentifier("captures.empty").padding(.top, 160)
+      }
+      LazyVGrid(columns: columns, spacing: 12) {
+        ForEach(sections, id: \.self) { key in
+          Section {
+            ForEach(captures.filter { $0.group == key }) { row in
+              CaptureTile(registry: registry, capture: row, live: live == row.id,
+                upload: queue.presentation(for: row.local, backgrounded: phase == .background))
             }
-            .padding(12).background(HexStyle.panel, in: RoundedRectangle(cornerRadius: 18))
-          }
-          .buttonStyle(.plain)
-          .accessibilityElement(children: .contain)
-          .accessibilityIdentifier("capture.row.\(capture.id)")
-          .contextMenu {
-            if let record = capture.local.phoneSplat {
-              ShareLink(item: record.url(for: capture.local)) { Label("Phone PLY", systemImage: "iphone") }
-                .accessibilityIdentifier(TrainingID.share)
-            }
-            if let url = capture.local.cloudSplat?.shareURL(webBaseURL: registry.configuration.webBaseURL) {
-              ShareLink(item: url) { Label("Cloud scan", systemImage: "cloud") }
-                .accessibilityIdentifier(TrainingID.shareCloud)
-            }
+          } header: {
+            Text(key).font(.subheadline.weight(.semibold)).foregroundStyle(HexStyle.muted)
+              .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 14)
           }
         }
-      }.padding(20)
+      }.padding(.horizontal, 16)
     }
     .background(HexStyle.background).foregroundStyle(HexStyle.text)
     .navigationBarBackButtonHidden().toolbar(.hidden, for: .navigationBar)
     .safeAreaInset(edge: .top, spacing: 0) { CapturePageHeader() }
     .refreshable { await reload() }
     .task(id: phase == .active ? queue.uploadRevision : nil) {
-      guard phase == .active else { return }
-      while !Task.isCancelled {
-        await reload()
-        if LaunchMode.current.isUITest || captures.contains(where: { $0.serverUnavailable }) { return }
-        do { try await Task.sleep(for: .seconds(3)) } catch { return }
-      }
+      if phase == .active { await reload() }
     }
   }
   private func reload() async {
     do {
       let root = CaptureRow.root
-      var rows = try await Task.detached(priority: .utility) {
+      let next = try await Task.detached(priority: .utility) {
         try LocalCapture.list(at: root).map(CaptureRow.init).sorted { $0.date > $1.date }
       }.value
       guard !Task.isCancelled else { return }
-      let previous = Dictionary(
-        uniqueKeysWithValues: captures.compactMap { row in
-          row.remote.map { (row.id, $0) }
-        })
-      for index in rows.indices { rows[index].remote = previous[rows[index].id] }
-      captures = rows
-      unavailable = false
-      for index in rows.indices {
-        guard !Task.isCancelled else { return }
-        await rows[index].refresh(configuration: registry.configuration)
-        guard !Task.isCancelled else { return }
-        captures = rows
-      }
-      captures = rows
+      captures = next
       unavailable = false
     } catch { unavailable = true }
+  }
+}
+
+@MainActor private struct CaptureTile: View {
+  let registry: PieceRegistry
+  @State var capture: CaptureRow
+  let live: Bool
+  let upload: UploadPresentation
+  @Environment(\.scenePhase) private var phase
+
+  var body: some View {
+    NavigationLink {
+      CaptureDetailScreen(registry: registry, capture: capture)
+    } label: {
+      Rectangle().fill(HexStyle.panel).aspectRatio(0.79, contentMode: .fit)
+        .overlay {
+          if live && !LaunchMode.current.isUITest {
+            ScanViewer(capture: capture.local, source: nil, embedded: true, poster: true)
+              .allowsHitTesting(false).accessibilityHidden(true)
+          } else { CaptureThumbnail(video: capture.video) }
+        }
+        .overlay {
+          LinearGradient(colors: [.black.opacity(0.34), .clear, .black.opacity(0.75)],
+            startPoint: .top, endPoint: .bottom)
+        }
+        .overlay(alignment: .top) {
+          HStack {
+            Image(systemName: capture.symbol)
+            Spacer()
+            if capture.local.isSimulated { Text("Simulated").font(.caption2.bold()) }
+            if capture.local.interrupted { interruptedIcon }
+            else { UploadIndicator(upload: upload) }
+          }.padding(12)
+        }
+        .overlay(alignment: .bottom) {
+          HStack(spacing: 5) {
+            ModelRing(id: capture.id, interactive: false)
+            CaptureQualityBadge(quality: CaptureQuality(phone: capture.local.phoneSplat != nil,
+              cloud: capture.cloudReady), model: capture.isModel)
+            Spacer(minLength: 0)
+            ReconstructionStatus(capture: capture, compact: true)
+          }.padding(10)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 23, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 23).stroke(live ? HexStyle.amber : .white.opacity(0.13)))
+    }
+    .buttonStyle(.plain).accessibilityElement(children: .contain)
+    .accessibilityIdentifier("capture.row.\(capture.id)")
+    .contextMenu {
+      if let record = capture.local.phoneSplat {
+        ShareLink(item: record.url(for: capture.local)) { Label("Phone PLY", systemImage: "iphone") }
+          .accessibilityIdentifier(TrainingID.share)
+      }
+      if let url = capture.local.cloudSplat?.shareURL(webBaseURL: registry.configuration.webBaseURL) {
+        ShareLink(item: url) { Label("Cloud scan", systemImage: "cloud") }
+          .accessibilityIdentifier(TrainingID.shareCloud)
+      }
+    }
+    .task(id: phase == .active ? CaptureUploadQueue.shared.uploadRevision : nil) {
+      guard phase == .active, !capture.local.interrupted else { return }
+      while !Task.isCancelled {
+        var next = capture
+        await next.refresh(configuration: registry.configuration)
+        guard !Task.isCancelled else { return }
+        capture = next
+        if LaunchMode.current.isUITest || capture.cloudReady || capture.local.upload?.uploadComplete != true { return }
+        do { try await Task.sleep(for: .seconds(next.serverUnavailable ? 12 : 4)) } catch { return }
+      }
+    }
   }
 }
 
@@ -165,7 +200,7 @@ private struct CaptureQualityBadge: View {
           .foregroundStyle(HexStyle.text).frame(width: 44, height: 44)
           .background(HexStyle.panel, in: Circle())
       }.accessibilityLabel("Back").accessibilityIdentifier("captures.back")
-      Text("Captures").font(.system(size: 28, weight: .semibold))
+      Image(systemName: "square.grid.2x2").foregroundStyle(HexStyle.amber).accessibilityLabel("Captures")
       Spacer()
     }.padding(.horizontal, 20).padding(.top, 16)
       .background(HexStyle.background)
@@ -180,6 +215,11 @@ private struct CaptureQualityBadge: View {
   @State private var refineConfirmation = false
   @State private var training = false
   @State private var viewing = false
+  @State private var comparisons: [CaptureRow] = []
+  @State private var comparing = false
+  @State private var placing = false
+  @AppStorage("hex.selectedCapture") private var selected = ""
+  private var hasPhone: Bool { ModelQueue.shared.jobs[capture.id]?.phase == .ready }
   private var viewerSource: ViewerSource? {
     ViewerSource(capture: capture.local, api: registry.configuration.apiRoot,
       remote: capture.remote, fixture: LaunchMode.current.isUITest)
@@ -198,29 +238,30 @@ private struct CaptureQualityBadge: View {
   var body: some View {
     ScrollView {
       VStack(spacing: 20) {
-        if let route = capture.route {
-          GlobeScreen(registry: registry, route: route).frame(height: 360)
-            .clipShape(RoundedRectangle(cornerRadius: 18))
-            .accessibilityIdentifier("capture.trainedScan")
+        if capture.isModel {
+          ScanViewer(capture: capture.local, source: nil, embedded: true)
+            .frame(height: 330).clipShape(RoundedRectangle(cornerRadius: 26))
         } else if let player {
-          VideoPlayer(player: player).frame(height: 300)
-            .clipShape(RoundedRectangle(cornerRadius: 18))
+          VideoPlayer(player: player).frame(height: 300).clipShape(RoundedRectangle(cornerRadius: 26))
             .accessibilityLabel("Scan replay")
-        } else {
-          CaptureThumbnail(video: capture.video).frame(height: 300)
-            .clipShape(RoundedRectangle(cornerRadius: 18))
-        }
-        if viewerSource != nil || FileManager.default.fileExists(
-          atPath: ScanSidecars(capture: capture.local.directory).meshURL.path) {
-          Button { viewing = true } label: {
-            if capture.isModel {
-              Image(systemName: viewerSource == nil ? "viewfinder" : "cube.fill")
-                .frame(width: 44, height: 44).accessibilityLabel("View model")
-            } else {
-              Label("View 3D", systemImage: "cube").frame(maxWidth: .infinity, minHeight: 44)
-            }
+        } else { CaptureThumbnail(video: capture.video).frame(height: 300).clipped() }
+        HStack(spacing: 18) {
+          ModelRing(id: capture.id)
+          if viewerSource != nil || hasPhone || FileManager.default.fileExists(
+            atPath: ScanSidecars(capture: capture.local.directory).meshURL.path) {
+            Button { viewing = true } label: {
+              Image(systemName: viewerSource == nil ? "cube" : "cube.fill").instrument()
+            }.accessibilityLabel("View 3D").accessibilityIdentifier("capture.viewer")
           }
-          .buttonStyle(.bordered).accessibilityIdentifier("capture.viewer")
+          if !comparisons.isEmpty && hasPhone {
+            Button { comparing = true } label: { Image(systemName: "rectangle.split.2x1").instrument() }
+              .accessibilityLabel("Compare engines")
+          }
+          if let route = capture.route {
+            NavigationLink { GlobeScreen(registry: registry, route: route) } label: {
+              Image(systemName: "globe.americas").instrument()
+            }.accessibilityLabel("Open on globe").accessibilityIdentifier("capture.openGlobe")
+          }
         }
         if capture.local.canTrainSplat {
           Button { training = true } label: {
@@ -229,64 +270,32 @@ private struct CaptureQualityBadge: View {
           }.buttonStyle(.borderedProminent).tint(HexStyle.teal)
             .accessibilityIdentifier(TrainingID.start)
         }
-        if !capture.isModel { Text(capture.name).font(.title2.weight(.semibold)) }
+
         ReconstructionStatus(capture: capture, compact: false)
         if capture.isModel && refining { ProgressView() }
         if capture.showRefine {
           Button {
             refineConfirmation = true
           } label: {
-            if capture.isModel {
-              Image(systemName: "cube").font(.title2).frame(width: 44, height: 44)
-                .accessibilityLabel("Refine model in cloud")
-            } else {
-              Label {
-                Text("Refine in cloud")
-              } icon: {
-                Image(systemName: "cloud").overlay(alignment: .topTrailing) {
-                  Image(systemName: "sparkles").font(.system(size: 9)).offset(x: 5, y: -3)
-                }
-              }
-            }
+            HStack {
+              Image(systemName: "cube")
+              Image(systemName: capture.manifest?.enoughViews == false ? "circle.dotted" : "cloud")
+              Text("≈ \(CaptureStatus.cloudRefineEstimatedCost)").monospacedDigit()
+            }.frame(height: 44).padding(.horizontal, 14)
           }
-          .buttonStyle(.borderedProminent).frame(minHeight: 44)
+          .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).foregroundStyle(.black)
+          .accessibilityLabel("Refine in cloud, estimated \(CaptureStatus.cloudRefineEstimatedCost)")
           .accessibilityIdentifier("capture.refine")
           .disabled(
             refining || capture.manifest?.enoughViews == false || !CaptureStatus.refineEnabled(
               upload: capture.local.upload, remote: capture.remote,
               unavailable: capture.serverUnavailable))
         }
-        if refineFailed {
-          if capture.isModel {
-            Image(systemName: "exclamationmark.icloud").foregroundStyle(.red)
-              .accessibilityLabel("Refinement failed")
-          } else {
-            Image(systemName: "exclamationmark.icloud").accessibilityLabel("Refinement failed")
-              .font(.footnote)
-          }
-        }
+        if refineFailed { Image(systemName: "exclamationmark.icloud").foregroundStyle(.red).accessibilityLabel("Refinement failed") }
         if capture.serverUnavailable {
           Button { connectionRetry += 1 } label: {
-            if capture.isModel {
-              Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
-                .accessibilityLabel("Retry connection")
-            } else { Text("Retry connection") }
-          }.frame(minHeight: 44)
-        }
-        if !capture.isModel, let error = capture.remote?.fullError {
-          Text(error).font(.footnote).textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        if let route = capture.route {
-          NavigationLink {
-            GlobeScreen(registry: registry, route: route)
-          } label: {
-            Label("Open on globe", systemImage: "globe.americas")
-          }
-          .frame(minHeight: 44).accessibilityIdentifier("capture.openGlobe")
-        } else if !capture.isModel {
-          Image(systemName: "globe.americas").accessibilityLabel("Not mapped yet")
-            .foregroundStyle(HexStyle.muted).frame(minHeight: 44)
+            Image(systemName: "wifi.exclamationmark").instrument()
+          }.accessibilityLabel("Retry connection")
         }
         if !capture.isModel, let url = capture.local.cloudSplat?.shareURL(webBaseURL: registry.configuration.webBaseURL) {
           ShareLink(item: url) { Label("Share cloud scan", systemImage: "cloud") }
@@ -301,7 +310,7 @@ private struct CaptureQualityBadge: View {
               Image(systemName: "trash").frame(width: 44, height: 44).accessibilityLabel("Delete")
             } else { Label("Delete", systemImage: "trash") }
           }.frame(minHeight: 44).accessibilityIdentifier("capture.delete")
-            .disabled(!queue.canDelete(capture.local))
+            .disabled(!queue.canDelete(capture.local) || ModelQueue.shared.active == capture.id)
         }
         if deleteFailed {
           if capture.isModel {
@@ -311,7 +320,8 @@ private struct CaptureQualityBadge: View {
       }.padding(20)
     }
     .background(HexStyle.background).foregroundStyle(HexStyle.text)
-    .navigationTitle(capture.isModel ? "" : "Scan").navigationBarTitleDisplayMode(.inline)
+    .labelStyle(.iconOnly)
+    .navigationTitle(capture.name).navigationBarTitleDisplayMode(.inline)
     .toolbar(.visible, for: .navigationBar)
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("capture.detail")
@@ -325,6 +335,10 @@ private struct CaptureQualityBadge: View {
               NavigationLink { SettingsScreen(registry: registry) } label: {
                 Image(systemName: "person.crop.circle").frame(width: 44, height: 44)
               }.accessibilityLabel("Sign in")
+            } else if queue.issues[capture.id] == "Location needed" {
+              Button { placing = true } label: {
+                Image(systemName: "location.slash").frame(width: 44, height: 44)
+              }.accessibilityLabel("Select site")
             } else {
               Button {
                 Task { await queue.enqueue(capture.local) }
@@ -339,11 +353,19 @@ private struct CaptureQualityBadge: View {
     .fullScreenCover(isPresented: $viewing) {
       ScanViewer(capture: capture.local, source: viewerSource)
     }
+    .sheet(isPresented: $placing) {
+      CameraSitePicker(siteID: capture.details?.siteID, choose: { id, name in
+        Task { await queue.enqueue(capture.local, siteName: name, siteID: id) }
+      }, requireSite: true)
+    }
+    .fullScreenCover(isPresented: $comparing) {
+      EngineComparison(first: capture.local, candidates: comparisons)
+    }
     .fullScreenCover(isPresented: $training) {
       TrainingScreen(capture: capture.local, registry: registry) { training = false }
     }
     .alert(
-      "Refine in cloud?", isPresented: $refineConfirmation
+      "Refine ≈ \(CaptureStatus.cloudRefineEstimatedCost)?", isPresented: $refineConfirmation
     ) {
       Button("Refine in cloud") {
         refining = true
@@ -365,10 +387,6 @@ private struct CaptureQualityBadge: View {
         }
       }.accessibilityIdentifier(TrainingID.confirm)
       Button("Cancel", role: .cancel) {}.accessibilityIdentifier(TrainingID.decline)
-    } message: {
-      if !capture.isModel {
-        Text("Estimated cost: \(CaptureStatus.cloudRefineEstimatedCost) per scan. Your upload is already stored.")
-      }
     }
     .confirmationDialog(
       "Delete local scan?", isPresented: $deleteConfirmation, titleVisibility: .visible
@@ -376,6 +394,8 @@ private struct CaptureQualityBadge: View {
       Button("Delete local scan", role: .destructive) {
         // An active uploader owns these files. Deletion is available once it stops.
         do {
+          guard ModelQueue.shared.active != capture.id, queue.canDelete(capture.local) else { return }
+          ModelQueue.shared.forget(capture.id)
           if FileManager.default.fileExists(atPath: capture.local.uploadDirectory.path) {
             try FileManager.default.removeItem(at: capture.local.uploadDirectory)
           }
@@ -388,10 +408,19 @@ private struct CaptureQualityBadge: View {
       }
       .accessibilityIdentifier("capture.confirmDelete")
       Button("Cancel", role: .cancel) {}
-    } message: {
-      if !capture.isModel && !capture.local.interrupted { Text("The uploaded copy stays on the server.") }
     }
     .task {
+      selected = capture.id
+      if capture.isModel {
+        let current = capture
+        comparisons = await Task.detached {
+          let rows = (try? LocalCapture.list(at: CaptureRow.root)) ?? []
+          return rows.map(CaptureRow.init).filter {
+            $0.isModel && !$0.local.interrupted && $0.details?.siteID == current.details?.siteID &&
+              $0.symbol != current.symbol && ModelQueue.validModel(ScanSidecars(capture: $0.local.directory).model)
+          }.sorted { abs($0.date.timeIntervalSince(current.date)) < abs($1.date.timeIntervalSince(current.date)) }
+        }.value
+      }
       if !LaunchMode.current.isUITest && !capture.local.interrupted && capture.local.hasVideo { player = AVPlayer(url: capture.video) }
     }
     .task(id: [connectionRetry, queue.uploadRevision]) {
@@ -401,12 +430,9 @@ private struct CaptureQualityBadge: View {
         await updated.refresh(configuration: registry.configuration)
         guard !Task.isCancelled else { return }
         capture = updated
-        if LaunchMode.current.isUITest || capture.serverUnavailable { return }
+        if LaunchMode.current.isUITest || capture.cloudReady { return }
         do { try await Task.sleep(for: .seconds(3)) } catch { return }
       }
-    }
-    .onChange(of: capture.modelProgress?.ready) { _, ready in
-      if ready == true, viewerSource != nil { viewing = true }
     }
     .onDisappear { player?.pause() }
   }
@@ -420,7 +446,7 @@ private struct CaptureQualityBadge: View {
         ShareLink(item: capture.local.directory) {
           Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44)
         }.accessibilityLabel("Share local scan")
-      } else if FileManager.default.fileExists(atPath: log.path) {
+      } else {
         Button { shareOptions = true } label: {
           Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44)
         }.accessibilityLabel("Share")
@@ -430,15 +456,21 @@ private struct CaptureQualityBadge: View {
               Image(systemName: capture.video.pathExtension == "jpg" ? "photo" : "video")
                 .frame(width: 44, height: 44)
             }.accessibilityLabel("Share")
+            ShareLink(item: capture.local.directory) {
+              Image(systemName: "folder").frame(width: 44, height: 44)
+            }.accessibilityLabel("Share raw bundle")
+            if hasPhone {
+              ShareLink(item: ScanSidecars(capture: capture.local.directory).model) {
+                Image(systemName: "cube").frame(width: 44, height: 44)
+              }.accessibilityLabel("Share phone model")
+            }
+            if FileManager.default.fileExists(atPath: log.path) {
             ShareLink(item: log) {
               Image(systemName: "doc.text.magnifyingglass").frame(width: 44, height: 44)
             }.accessibilityLabel("Share diagnostics").accessibilityIdentifier("capture.diagnostics")
+            }
           }.padding().presentationCompactAdaptation(.popover)
         }
-      } else {
-        ShareLink(item: capture.video) {
-          Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44)
-        }.accessibilityLabel("Share")
       }
     }.frame(minHeight: 44).accessibilityIdentifier("capture.share")
   }
@@ -457,17 +489,46 @@ private struct CaptureQualityBadge: View {
       }
     }.clipped().accessibilityHidden(true)
       .task(id: video) {
-        if video.pathExtension == "jpg" {
-          thumbnail = await CapturePreview.image(directory: video.deletingLastPathComponent())
-          return
-        }
-        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: video))
-        generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: 600, height: 600)
-        if let result = try? await generator.image(at: .zero), !Task.isCancelled {
-          thumbnail = UIImage(cgImage: result.image)
-        }
+        thumbnail = await CapturePreview.image(directory: video.deletingLastPathComponent())
       }
+  }
+}
+
+@MainActor private struct EngineComparison: View {
+  let first: LocalCapture
+  let candidates: [CaptureRow]
+  @State private var selection = 0
+  @Environment(\.dismiss) private var dismiss
+  var body: some View {
+    VStack(spacing: 2) {
+      ForEach([first] + candidates.dropFirst(selection).prefix(1).map(\.local)) { item in
+        ScanViewer(capture: item, source: nil, embedded: true)
+          .overlay(alignment: .topLeading) {
+            HStack {
+              Image(systemName: ModelQueue.shared.jobs[item.id]?.engine.symbol ?? "cube")
+              Text(CaptureRow(item).date.formatted(date: .abbreviated, time: .shortened))
+            }.font(.caption.monospacedDigit()).padding(12).background(.regularMaterial, in: Capsule()).padding()
+          }.clipped()
+      }
+      if candidates.count > 1 {
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: 10) {
+            ForEach(candidates.indices, id: \.self) { index in
+              Button { selection = index } label: {
+                CaptureThumbnail(video: candidates[index].video)
+                  .frame(width: 72, height: 56).clipShape(RoundedRectangle(cornerRadius: 12))
+                  .overlay(RoundedRectangle(cornerRadius: 12).stroke(
+                    selection == index ? HexStyle.amber : .clear, lineWidth: 2))
+              }.accessibilityLabel(candidates[index].date.formatted())
+                .accessibilityAddTraits(selection == index ? .isSelected : [])
+            }
+          }.padding(12)
+        }.sensoryFeedback(.selection, trigger: selection)
+      }
+    }.overlay(alignment: .topTrailing) {
+      Button { dismiss() } label: { Image(systemName: "xmark").instrument() }
+        .accessibilityLabel("Close").padding()
+    }
   }
 }
 
@@ -480,7 +541,7 @@ struct PausedUploadLabel: View {
   }
 
   var body: some View {
-    Label(upload.progressLabel, systemImage: "pause.circle")
+    Image(systemName: "pause.circle")
       .accessibilityLabel(upload.transferLabel)
   }
 }
@@ -505,8 +566,8 @@ struct UploadIndicator: View {
         }.frame(width: 38, height: 38).padding(3)
           .accessibilityElement(children: .ignore).accessibilityLabel("Uploading \(upload.percent)")
       case .paused:
-        Label(upload.percent, systemImage: "pause.circle")
-          .labelStyle(.titleAndIcon).font(.subheadline.monospacedDigit())
+        Image(systemName: "pause.circle")
+          .font(.subheadline.monospacedDigit())
           .foregroundStyle(HexStyle.amber).accessibilityLabel("Paused \(upload.percent)")
       case .failed:
         Image(systemName: "exclamationmark.icloud").foregroundStyle(.red)
@@ -618,6 +679,14 @@ private struct CaptureRow: Identifiable, Sendable {
     if let name = local.upload?.name, name != "Capture", !name.isEmpty { return name }
     return date.formatted(date: .abbreviated, time: .omitted)
   }
+  var group: String {
+    let dateLabel = date.formatted(date: .abbreviated, time: .omitted)
+    return name == dateLabel ? dateLabel : "\(name)  ·  \(dateLabel)"
+  }
+  var symbol: String {
+    guard isModel else { return "circle.hexagongrid.fill" }
+    return local.frozenArea || manifest?.engine == "area" ? ModelEngine.area.symbol : ModelEngine.triangles.symbol
+  }
   var video: URL { local.directory.appendingPathComponent(manifest?.video ?? "still_00000000.jpg") }
   var modelProgress: CatalogCaptureState.ModelProgress? {
     isModel ? remote?.modelProgress : nil
@@ -631,7 +700,9 @@ private struct CaptureRow: Identifiable, Sendable {
     return CaptureStatus.refineVisible(upload: local.upload, remote: remote)
   }
   var route: GlobeRoute? {
-    isModel ? nil : CaptureStatus.trainedRoute(upload: local.upload, remote: remote)
+    if let route = CaptureStatus.trainedRoute(upload: local.upload, remote: remote) { return route }
+    if let site = details?.siteID { return GlobeRoute(siteID: site) }
+    return nil
   }
   mutating func refresh(configuration: ServiceConfiguration) async {
     guard !local.interrupted else { return }
@@ -646,7 +717,7 @@ private struct CaptureRow: Identifiable, Sendable {
         ModelDiagnostics.recordJob(fetched.modelProgress, previous: remote?.modelProgress, for: local)
       }
       remote = fetched
-      if let route, let scanID = route.scanID {
+      if !isModel, let route, let scanID = route.scanID {
         try? CloudSplatRecord(siteID: route.siteID, scanID: scanID).saveIfChanged(for: local)
       }
       serverUnavailable = false
@@ -658,10 +729,28 @@ private struct CaptureRow: Identifiable, Sendable {
   @Environment(\.dismiss) private var dismiss
   let registry: PieceRegistry
   let route: GlobeRoute?
+  @State private var native: CaptureRow?
+  @State private var focus: GlobeRoute?
+  @AppStorage("hex.selectedCapture") private var selected = ""
   @AppStorage("hex.testflight.debugEnabled") private var testing = false
   init(registry: PieceRegistry, route: GlobeRoute? = nil) {
     self.registry = registry
     self.route = route
+  }
+  private func open(_ value: GlobeRoute) {
+    guard let id = value.scanID else { return }
+    Task {
+      let item = await Task.detached {
+        (try? LocalCapture.list(at: CaptureRow.root))?.first {
+          $0.upload?.captureID.flatMap(UUID.init(uuidString:)) == id || $0.cloudSplat?.scanID == id
+        }
+      }.value
+      guard let item else { focus = value; return }
+      selected = item.id
+      var row = CaptureRow(item)
+      await row.refresh(configuration: registry.configuration)
+      native = row
+    }
   }
   private var debugChoices: Bool {
     #if DEBUG
@@ -679,7 +768,8 @@ private struct CaptureRow: Identifiable, Sendable {
         GlobeView(
           source: LaunchMode.current.emptyGlobe
             ? FakeGlobeDataSource(includeScans: false) : source,
-          route: route, webBaseURL: registry.configuration.webBaseURL,
+          route: focus ?? route, webBaseURL: registry.configuration.webBaseURL,
+          onOpenScan: { value in open(value) },
           fixture: choice == "fake", uiTestMode: LaunchMode.current.isUITest
         )
         .overlay(alignment: .bottomLeading) {
@@ -689,9 +779,9 @@ private struct CaptureRow: Identifiable, Sendable {
           }
         }
       } else {
-        Label("Server unavailable", systemImage: "wifi.exclamationmark")
+        Image(systemName: "wifi.exclamationmark").accessibilityLabel("Server unavailable")
           .overlay(alignment: .topLeading) {
-            Button("Back", systemImage: "chevron.left") { dismiss() }
+            Button("Back", systemImage: "chevron.left") { dismiss() }.labelStyle(.iconOnly)
               .accessibilityIdentifier("globe.back")
           }
       }
@@ -699,6 +789,10 @@ private struct CaptureRow: Identifiable, Sendable {
     .background(HexStyle.background)
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("globe.screen")
+    .fullScreenCover(item: $native) { row in
+      ScanViewer(capture: row.local, source: ViewerSource(capture: row.local,
+        api: registry.configuration.apiRoot, remote: row.remote, fixture: LaunchMode.current.isUITest))
+    }
     .navigationBarBackButtonHidden()
     .toolbar(.hidden, for: .navigationBar)
   }
@@ -709,6 +803,8 @@ private struct CaptureRow: Identifiable, Sendable {
   let registry: PieceRegistry
   @AppStorage("model.video") private var modelVideo = false
   @State private var token = ""
+  @AppStorage(ModelEngine.key) private var engine = ModelEngine.triangles
+  @State private var account = false
   @State private var saved = false
   @State private var saveFailed = false
   @FocusState private var editingToken: Bool
@@ -725,19 +821,54 @@ private struct CaptureRow: Identifiable, Sendable {
   var body: some View {
     Form {
       Section {
-        Toggle(isOn: $modelVideo) { Label("4K video", systemImage: "cube") }
-          .accessibilityLabel("Model, 4K video").accessibilityIdentifier("model.video")
+        HStack(spacing: 12) {
+          ForEach(ModelEngine.allCases, id: \.self) { item in
+            let available = ModelCapabilities.available(item)
+            Button {
+              engine = item
+            } label: {
+              ZStack(alignment: .bottomTrailing) {
+                RoundedRectangle(cornerRadius: 20).fill(.thinMaterial)
+                  .overlay {
+                    Image(systemName: item == .triangles ? "triangle" : "viewfinder")
+                      .font(.system(size: 42, weight: .light))
+                      .overlay {
+                        Image(systemName: item == .triangles ? "triangle.fill" : "square.grid.3x3.fill")
+                          .font(.system(size: 15)).offset(y: item == .triangles ? 6 : 0)
+                      }
+                  }
+                  .overlay(RoundedRectangle(cornerRadius: 20)
+                    .stroke(engine == item ? HexStyle.amber : .white.opacity(0.14), lineWidth: 2))
+                Image(systemName: !available ? "nosign" : engine == item ? "checkmark.circle.fill" : "circle")
+                  .font(.caption).padding(10)
+              }.frame(height: 112).foregroundStyle(engine == item ? HexStyle.amber : HexStyle.text)
+            }.buttonStyle(.plain).disabled(!available)
+              .accessibilityLabel(item == .triangles ? "Guided triangles" : "Apple area")
+              .accessibilityValue(available ? "" : "Unsupported on this device")
+              .accessibilityAddTraits(engine == item ? .isSelected : [])
+              .accessibilityIdentifier("engine.\(item.rawValue)")
+          }
+        }.sensoryFeedback(.selection, trigger: engine)
+        if engine == .triangles {
+          Toggle(isOn: $modelVideo) { Image(systemName: "video").accessibilityLabel("Record model video") }
+            .accessibilityIdentifier("model.video")
+        }
       }
       Section { LiveSplatSettingsRow(preference: registry.liveSplatPreference) }
-      Section("Server") {
-        Text(registry.configuration.baseURL?.absoluteString ?? "Not configured")
-          .font(.footnote).foregroundStyle(HexStyle.muted).textSelection(.enabled)
-          .accessibilityIdentifier("settings.server")
-        SecureField("Write token", text: $token)
+      Section {
+        Button { account.toggle() } label: {
+          HStack {
+            Image(systemName: "key")
+            Spacer()
+            Image(systemName: account ? "chevron.up" : "chevron.down")
+          }.frame(minHeight: 44)
+        }.accessibilityLabel("Account").accessibilityIdentifier("settings.account")
+        if account {
+        SecureField("Token", text: $token)
           .focused($editingToken).submitLabel(.done).onSubmit { editingToken = false }
           .textContentType(.password).textInputAutocapitalization(.never).autocorrectionDisabled()
           .accessibilityIdentifier("settings.token")
-        Button(saved ? "Saved" : "Sign in") {
+        Button {
           editingToken = false
           do {
             try APICredentials.setWriteToken(token)
@@ -745,7 +876,11 @@ private struct CaptureRow: Identifiable, Sendable {
             saveFailed = false
             Task { await CaptureUploadQueue.shared.resumeQueued() }
           } catch { saveFailed = true }
-        }.frame(minHeight: 44).accessibilityIdentifier("settings.signIn")
+        } label: {
+          Image(systemName: saved ? "checkmark.circle.fill" : saveFailed ? "key.slash" : "arrow.right.circle")
+            .foregroundStyle(saveFailed ? Color.red : saved ? HexStyle.teal : HexStyle.amber)
+            .frame(maxWidth: .infinity, minHeight: 44)
+        }.accessibilityLabel(saved ? "Saved" : "Sign in").accessibilityIdentifier("settings.signIn")
           .disabled(token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         if !token.isEmpty {
           Button("Sign out") {
@@ -757,11 +892,14 @@ private struct CaptureRow: Identifiable, Sendable {
             } catch { saveFailed = true }
           }.frame(minHeight: 44).accessibilityIdentifier("settings.signOut")
         }
-        if saveFailed { Label("Sign-in failed", systemImage: "exclamationmark.circle") }
+        }
       }
       #if DEBUG
         Section {
-          Text("Providers")
+          Image(systemName: "server.rack").accessibilityLabel("Server")
+            .accessibilityValue(registry.configuration.baseURL?.absoluteString ?? "")
+            .accessibilityIdentifier("settings.server")
+          Image(systemName: "switch.2").accessibilityLabel("Providers")
             .accessibilityIdentifier("settings.providers")
             .accessibilityValue(
               PieceRegistry.options.map { "\($0.key):\(registry.choice($0.key))" }.joined(
@@ -778,23 +916,26 @@ private struct CaptureRow: Identifiable, Sendable {
       }
     }
     .scrollContentBackground(.hidden).background(HexStyle.background)
-    .navigationTitle("Settings")
+    .navigationTitle("")
+    .navigationBarTitleDisplayMode(.inline)
+    .labelStyle(.iconOnly)
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("settings.screen")
-    .navigationBarBackButtonHidden(LaunchMode.current.isUITest)
+    .navigationBarBackButtonHidden()
     .toolbar {
-      if LaunchMode.current.isUITest {
-        ToolbarItem(placement: .topBarLeading) {
+      ToolbarItem(placement: .topBarLeading) {
           Button("Back", systemImage: "chevron.left") { dismiss() }
             .accessibilityIdentifier("settings.back")
-        }
       }
     }
     .toolbar(.visible, for: .navigationBar)
     .onAppear { token = APICredentials.writeToken }
     .onChange(of: token) { _, _ in saved = false }
     .sheet(isPresented: $showTesting) {
-      PieceDebugMenu(registry: registry) { showTesting = false }
+      PieceDebugMenu(registry: registry) {
+        registry.defaults.set(UUID().uuidString, forKey: "hex.camera.revision")
+        showTesting = false
+      }
     }
   }
 }

@@ -80,3 +80,37 @@ import Testing
     }
   }
 }
+
+@Test func generateAreaArchive() throws {
+  let root = try URL(fileURLWithPath: #require(ProcessInfo.processInfo.environment["SWIFT_BUNDLE_OUT"]))
+  let directory = root.appendingPathComponent("area")
+  let bundle = try CaptureBundleWriter(directory: directory, device: "Simulated area")
+  let jpeg = try Data(contentsOf: root.appendingPathComponent("sample.jpg"))
+  var members: [Member] = []
+  for i in 0..<11 {
+    let member = Member(file: String(format: "area_%08d.bin", i), path: "images/\(i).HEIC", bytes: 1)
+    try Data([UInt8(i)]).write(to: directory.appendingPathComponent(member.file))
+    members.append(member)
+    let frame = CaptureFrame(index: i, timestamp: Double(i),
+      transform: [1,0,0,Double(i)/10, 0,1,0,0, 0,0,1,0, 0,0,0,1],
+      intrinsics: [32,0,16, 0,32,16, 0,0,1], imageWidth: 32, imageHeight: 32, trackingState: "normal")
+    try bundle.appendArea(frame, original: member.file, jpeg: jpeg)
+  }
+  try JSONEncoder().encode(AreaIndex(members: members)).write(to: directory.appendingPathComponent("area.json"))
+  try Data("{}\n".utf8).write(to: directory.appendingPathComponent("session.jsonl"))
+  try Data().write(to: directory.appendingPathComponent("session.bin"))
+  let manifest = try bundle.finish(model: true, video: false)
+  #expect(manifest.enoughViews && manifest.engine == "area")
+  try CaptureArchive.write(bundle: directory, to: root.appendingPathComponent("area.hexcap"))
+}
+
+private struct Member: Encodable {
+  let file: String
+  let path: String
+  let bytes: Int
+}
+
+private struct AreaIndex: Encodable {
+  let version = 1
+  let members: [Member]
+}

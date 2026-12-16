@@ -25,6 +25,9 @@
     private var renderFrame: ARFrame?
     private var orientation = UIInterfaceOrientation.portrait
     private var cells: ScanCellBuffer?
+    private var moving = false
+    private var creditTime: Double?
+    private var pulseStart: Double?
     private var cellPoses: [UUID: MeshPose] = [:]
     private var diagnostics = ModelDiagnostics()
     private var renderState = MeshRenderState<ScanMeshRenderer, Draw, simd_float4x4>(
@@ -32,6 +35,10 @@
     private var summary: ScanGuidanceSample?
     private var stopped = false
     private var accepted = 0
+    private var fraction = 0.0
+    private var soft = false
+    var credit: Double { lock.withLock { fraction } }
+    var blurred: Bool { lock.withLock { soft } }
     var stillCount: Int { lock.withLock { accepted } }
     var ready: Bool { lock.withLock { renderState.ready } }
     var guidance: ScanGuidanceSample? { lock.withLock { summary } }
@@ -107,7 +114,7 @@
 
     func render(_ context: ARView.PostProcessContext) {
       let (snapshot, reduced, frame, orientation, cells, cellPoses) = lock.withLock {
-        (renderState.snapshot(), reduceMotion, renderFrame, self.orientation, self.cells, self.cellPoses)
+        (renderState.snapshot(), reduceMotion || (session == nil && !moving), renderFrame, self.orientation, self.cells, self.cellPoses)
       }
       guard let (renderer, batches, matrix) = snapshot else { return }
       // RealityKit's source texture does not identify its ARFrame. Use one
@@ -247,6 +254,7 @@
         focal: SIMD2(k[0][0], k[1][1]), principal: SIMD2(k[2][0], k[2][1]),
         imageSize: SIMD2(Float(image.width), Float(image.height)),
         depthSize: SIMD2(Float(width), Float(height)), shutter: frame.camera.exposureDuration)
+      lock.withLock { moving = observation.motionVisible }
       func depth(_ x: Int, _ y: Int) -> Float {
         pixels.load(fromByteOffset: y * stride + x * MemoryLayout<Float>.stride, as: Float.self)
       }
@@ -393,7 +401,11 @@
       }
       local = local.filter { live.contains($0.key) }
       lock.withLock { renderState.buffers = draw }
-      if nominate { requestStill(input, visible) }
+      if nominate {
+        let credit = survey.visibleCredit(visible)
+        lock.withLock { fraction = credit }
+        requestStill(input, visible)
+      }
     }
 
     private func gyroRate() -> Double? {
@@ -441,7 +453,7 @@
       session.captureHighResolutionFrame { [weak self] frame, error in
         guard let self else { return }
         let code = (error as NSError?)?.code
-        let sample = frame.map { ScanSample($0, exposure: self.ingress.camera.exposure($0, still: true)) }
+        let sample = frame.map { ScanSample($0, exposure: self.ingress.camera.exposure($0, still: true), still: true) }
         self.queue.async { [self] in resolve(sample, code: code) }
       }
       journal.request(request, cells: count, surfaces: visible)
@@ -483,8 +495,13 @@
       writing = false
       diagnostics.record(result.outcome)
       journal.record(.result(result))
+      lock.withLock { soft = result.outcome == .blur }
       if result.outcome == .accepted {
-        if result.gained > 0 { publishCells() }
+        if result.gained > 0 {
+          creditTime = frame?.timestamp
+          pulseStart = ProcessInfo.processInfo.systemUptime
+          publishCells()
+        }
         lock.withLock { accepted += 1 }
       }
       if survey.canSeal {
@@ -494,7 +511,7 @@
     }
 
     private func publishCells() {
-      let next = ScanCellBuffer(survey.coverage, device: device)
+      let next = ScanCellBuffer(survey.coverage, device: device, creditedAt: creditTime, published: pulseStart)
       if next == nil { journal.record(.error(stage: "cells", code: "allocation")) }
       lock.withLock {
         cells = next

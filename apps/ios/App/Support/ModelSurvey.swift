@@ -71,6 +71,17 @@ struct ModelSurvey {
     return (pose.position(hit.point), pose.rotate(hit.normal))
   }
 
+  // Count equally sized visible surface voxels once, independent of tessellation density.
+  func visibleCredit(_ hits: [ScanSurface]) -> Double {
+    var seen = Set<SIMD3<Int32>>()
+    var sum = 0.0
+    for hit in hits {
+      guard let (point, _) = world(hit), seen.insert(coverage.rule.key(point)).inserted else { continue }
+      sum += 1 - Double(coverage.opacity(at: point))
+    }
+    return sum / Double(max(1, seen.count))
+  }
+
   mutating func nominate(_ request: StillRequest, surfaces: [ScanSurface]) -> Int? {
     guard !pending, !finishing else { return nil }
     var keys = Set<SIMD3<Int32>>()

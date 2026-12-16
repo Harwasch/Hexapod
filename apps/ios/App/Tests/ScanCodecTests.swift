@@ -9,6 +9,8 @@ import Testing
   @preconcurrency import AVFoundation
   import Capture
   import CoreVideo
+  import CoreImage
+  @preconcurrency import RealityKit
   import Foundation
   import ImageIO
 
@@ -53,14 +55,25 @@ import Testing
     ingress.stop()
     #expect(!ingress.readyForStill)
     try await model.append(ScanSample(image: image, depth: depth, timestamp: 10))
-    var still = ScanSample(image: image, depth: nil, timestamp: 10.25)
+    var still = ScanSample(image: image, depth: depth, timestamp: 10.25)
     still.exposure = CaptureExposure(durationS: 0.002, iso: 100)
-    try await model.appendStill(still, blur: 0.4)
+    try await model.store(still, acceptedBlur: 0.4)
+    let shutter = CaptureFrame(
+      index: 0, timestamp: still.timestamp, transform: still.transform, intrinsics: still.intrinsics,
+      imageWidth: 32, imageHeight: 32, trackingState: still.tracking, exposure: still.exposure)
+    model.journal.record(.result(StillResult(frame: shutter, edgePixels: 0.4, outcome: .accepted, gained: 1)))
     try await model.finish(details: nil)
     let rows = try JSONDecoder().decode([CaptureStill].self,
       from: Data(contentsOf: modelRoot.appendingPathComponent("stills.json")))
     let row = try #require(rows.first)
     #expect(row.frame.timestamp == 0.25 && row.frame.iso == 100 && row.blurPixels == 0.4)
+    let sample = try ModelSamples(modelRoot).sample(at: 0, context: CIContext())
+    #expect(sample.id == 0)
+    #expect(sample.gravity?.y == -1)
+    let measured = try #require(sample.depthDataMap)
+    #expect(CVPixelBufferGetPixelFormatType(measured) == kCVPixelFormatType_DepthFloat32)
+    #expect(CVPixelBufferGetWidth(measured) == 32 && CVPixelBufferGetHeight(measured) == 32)
+    #expect(CVPixelBufferGetPixelFormatType(sample.image) == kCVPixelFormatType_32BGRA)
     let jpeg = try Data(contentsOf: modelRoot.appendingPathComponent(row.file))
     #expect(jpeg.starts(with: [0xff, 0xd8]))
     let source = try #require(CGImageSourceCreateWithData(jpeg as CFData, nil))

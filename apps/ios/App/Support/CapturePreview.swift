@@ -1,23 +1,28 @@
 #if canImport(UIKit) && canImport(AVFoundation)
   import AVFoundation
   import Foundation
+  import ImageIO
   import UIKit
 
   @MainActor enum CapturePreview {
     static func image(directory: URL) async -> UIImage? {
-      if let image = UIImage(contentsOfFile: directory.appendingPathComponent("still_00000000.jpg").path),
-        let pixels = image.cgImage {
-        return UIImage(cgImage: pixels, scale: 1, orientation: .right)
-      }
-      let thumbnail = directory.appendingPathComponent("thumbnail.jpg")
-      if let data = try? await Task.detached(
-        priority: .utility,
-        operation: {
-          try Data(contentsOf: thumbnail)
-        }
-      ).value, let image = UIImage(data: data) {
-        return image
-      }
+      let cache = ScanSidecars(capture: directory).directory
+      let thumbnail = cache.appendingPathComponent("poster.jpg")
+      let still = directory.appendingPathComponent("still_00000000.jpg")
+      let data = await Task.detached(priority: .utility) { () -> Data? in
+        if let saved = try? Data(contentsOf: thumbnail) { return saved }
+        try? FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+          kCGImageSourceThumbnailMaxPixelSize: 640, kCGImageSourceShouldCacheImmediately: true]
+        guard FileManager.default.fileExists(atPath: still.path),
+          let source = CGImageSourceCreateWithURL(still as CFURL, nil),
+          let pixels = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+          let bytes = UIImage(cgImage: pixels, scale: 1, orientation: .right).jpegData(compressionQuality: 0.84)
+        else { return nil }
+        try? bytes.write(to: thumbnail, options: .atomic)
+        return bytes
+      }.value
+      if let data { return UIImage(data: data) }
       do {
         let generator = AVAssetImageGenerator(
           asset: AVURLAsset(url: directory.appendingPathComponent("rgb.mov")))
@@ -25,9 +30,9 @@
         generator.maximumSize = CGSize(width: 640, height: 640)
         let result = try await generator.image(at: .zero)
         let image = UIImage(cgImage: result.image)
-        if let data = image.jpegData(compressionQuality: 0.8) {
+        if let bytes = image.jpegData(compressionQuality: 0.84) {
           try? await Task.detached(priority: .utility) {
-            try data.write(to: thumbnail, options: .atomic)
+            try bytes.write(to: thumbnail, options: .atomic)
           }.value
         }
         return image

@@ -261,6 +261,7 @@ import XCTest
     launchFixture()
     tap("home.settings", shot: "Settings")
     visible("settings.server")
+    tap("settings.account", shot: "Account")
     tap("settings.token", shot: "Token field")
     app.secureTextFields["settings.token"].typeText("ui-test-token\n")
     screenshot("Credential entered")
@@ -286,7 +287,7 @@ import XCTest
     // Settings exposes the resolved production selection as an accessibility value.
     tap("home.settings", shot: "Production settings")
     visible("settings.providers")
-    let providers = app.staticTexts["settings.providers"].value as? String ?? ""
+    let providers = app.descendants(matching: .any)["settings.providers"].firstMatch.value as? String ?? ""
     for selection in ["capture:live", "voice:real", "planner:real", "perception:real",
       "liveSplat:real", "globe:real", "overlay:real"] {
       XCTAssertTrue(providers.split(separator: ",").contains(Substring(selection)), providers)

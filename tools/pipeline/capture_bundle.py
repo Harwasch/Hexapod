@@ -398,8 +398,50 @@ def validate_capture_info(path: Path) -> None:
         raise ValueError("capture-info.json must contain a JSON object")
 
 
+def area_originals(directory: Path, inventory: dict[str, int], used: set[str]) -> set[str]:
+    """Opaque Apple originals. Logical paths are metadata, never extraction targets."""
+    if not 0 < inventory.get("area.json", 0) <= MAX_MANIFEST:
+        raise ValueError("missing or oversized area index")
+    index = json.loads((directory / "area.json").read_text())
+    if not isinstance(index, dict) or integer(index.get("version"), "area version") != 1:
+        raise ValueError("unsupported area index")
+    members = index.get("members")
+    if not isinstance(members, list) or len(members) > MAX_FRAMES:
+        raise ValueError("invalid area inventory")
+    used.add("area.json")
+    paths: set[str] = set()
+    originals: set[str] = set()
+    for i, member in enumerate(members):
+        name = f"area_{i:08d}.bin"
+        if (
+            not isinstance(member, dict)
+            or member.get("file") != name
+            or inventory.get(name) != integer(member.get("bytes"), "area bytes")
+        ):
+            raise ValueError("invalid area member")
+        path = member.get("path")
+        if (
+            not isinstance(path, str)
+            or not path.startswith(("images/", "checkpoints/"))
+            or any(part in ("", ".", "..") for part in path.split("/"))
+            or "\\" in path
+            or "\0" in path
+            or path in paths
+        ):
+            raise ValueError("invalid area path")
+        paths.add(path)
+        used.add(name)
+        if path.startswith("images/") and path.lower().endswith(
+            (".heic", ".heif", ".jpg", ".jpeg")
+        ):
+            if not inventory[name]:
+                raise ValueError("empty area image")
+            originals.add(name)
+    return originals
+
+
 def read_stills(
-    directory: Path, inventory: dict[str, int], used: set[str]
+    directory: Path, inventory: dict[str, int], used: set[str], originals: set[str] | None = None
 ) -> tuple[dict[str, Any], ...]:
     if inventory["stills.json"] > MAX_MANIFEST:
         raise ValueError("still log too large")
@@ -414,13 +456,22 @@ def read_stills(
             raise ValueError("invalid still reference")
         used.add(name)
         frame, blur = row.get("frame"), row.get("blurPixels")
-        if (
+        if originals is not None:
+            original = safe_name(row.get("original"))
+            if original not in originals or blur is not None:
+                raise ValueError("invalid area derivative")
+            originals.remove(original)
+        elif (
             not isinstance(frame, dict)
-            or frame.get("trackingState") != "normal"
             or frame.get("exposureDurationS") is None
             or blur is None
             or not finite_number(blur)
             or not 0 <= blur < 2
+        ):
+            raise ValueError("invalid still metadata")
+        if (
+            not isinstance(frame, dict)
+            or frame.get("trackingState") != "normal"
             or frame.get("depth") is not None
             or frame.get("smoothedDepth") is not None
         ):
@@ -532,7 +583,11 @@ def read_bundle(directory: Path) -> Bundle:
         used.update(journal)
         if model and inventory.get("shutters.bin", 2**33) < 2**33:
             used.add("shutters.bin")
-    stills = read_stills(directory, inventory, used) if model else ()
+    area = manifest.get("engine") == "area"
+    if area and (not model or manifest.get("video") or not journal.issubset(inventory)):
+        raise ValueError("invalid area streams")
+    originals = area_originals(directory, inventory, used) if area else None
+    stills = read_stills(directory, inventory, used, originals) if model else ()
     if model and "mesh.ply" in inventory:
         used.add("mesh.ply")  # Optional LiDAR snapshot, never fed to external tools.
     # Known optional app metadata, opaque to reconstruction. Existing inventory
@@ -585,6 +640,8 @@ def read_bundle(directory: Path) -> Bundle:
                         )
                 counts[key] += 1
             frames.append(frame)
+    if area and frames != [row["frame"] for row in stills]:
+        raise ValueError("inconsistent area observations")
     if frames:
         validate_capture_settings(manifest, frames[0])
     unreferenced = set(inventory) - used

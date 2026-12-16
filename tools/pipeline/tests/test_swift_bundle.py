@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 import capture_bundle
 
@@ -31,6 +32,7 @@ def swift_bundles(tmp_path_factory: pytest.TempPathFactory) -> Path:
     )
     output = work / "bundles"
     output.mkdir()
+    Image.new("RGB", (32, 32)).save(output / "sample.jpg")
     environment = {
         **os.environ,
         "HEXAPOD_REPO_ROOT": str(REPO),
@@ -88,3 +90,20 @@ def test_real_swift_bundle(
         expected = {"siteName": "Synthetic Linux test", "duration": seconds}
         assert json.loads((source / "capture-info.json").read_text()) == expected
         assert json.loads((unpacked.directory / "capture-info.json").read_text()) == expected
+
+
+def test_area_writer_archive_normalizes(swift_bundles: Path, tmp_path: Path) -> None:
+    from model_scan import partition
+
+    capture = capture_bundle.unpack(swift_bundles / "area.hexcap", tmp_path / "capture")
+    assert capture.manifest["engine"] == "area"
+    assert capture.manifest["depthFrameCount"] == 0
+    frames, held = tmp_path / "frames", tmp_path / "held"
+    frames.mkdir()
+    held.mkdir()
+    meta = partition(capture, frames, held)
+    assert len(meta["arkit"]) == 10
+    assert (held / "still_00000005.jpg").exists()
+    for i, row in enumerate(capture.stills):
+        assert (capture.directory / row["original"]).read_bytes() == bytes([i])
+        assert "blurPixels" not in row

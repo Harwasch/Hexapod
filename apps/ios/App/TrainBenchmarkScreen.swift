@@ -11,13 +11,13 @@
     @State private var reportURL: URL?
     @State private var work: Task<Void, Never>?
     @State private var polling: Task<Void, Never>?
-    @State private var message = "200k · 400k · 800k / 640 · 960 px / 600 steps"
+    @State private var failed = false
     @State private var running = false
 
     var body: some View {
       ScrollView {
         VStack(alignment: .leading, spacing: 20) {
-          Text(message).font(.footnote).foregroundStyle(HexStyle.muted)
+          if failed { Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange) }
           if running {
             HStack {
               ProgressView()
@@ -39,7 +39,7 @@
           }
         }.padding()
       }
-      .background(HexStyle.background).navigationTitle("Benchmark train")
+      .labelStyle(.iconOnly).background(HexStyle.background).navigationTitle("Benchmark train")
       .keepScreenAwake(running)
       .onChange(of: scenePhase) { _, phase in
         Task { await benchmark.setActive(phase == .active) }
@@ -57,7 +57,7 @@
       running = true
       report = nil
       reportURL = nil
-      message = "Preparing most recent saved scan…"
+      failed = false
       work = Task {
         do {
           let capture = try await Task.detached {
@@ -65,7 +65,7 @@
               for: .applicationSupportDirectory, in: .userDomainMask)[0]
               .appendingPathComponent("Captures")
             // Same local inventory as Captures; manifest date determines recency.
-            let captures = try LocalCapture.list(at: root).filter { !$0.interrupted }
+            let captures = try LocalCapture.list(at: root).filter { $0.canTrainSplat }
             return captures.compactMap { local -> (URL, String)? in
               guard
                 let data = try? Data(
@@ -87,8 +87,8 @@
           let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
           reportURL = try await benchmark.run(capture: capture, documents: documents)
           report = await benchmark.report()
-          message = report?.stopReason ?? "Benchmark complete. PSNR and SSIM are in the report."
-        } catch { message = String(describing: error) }
+          failed = report?.stopReason != nil
+        } catch { failed = true }
         polling?.cancel()
         polling = nil
         running = false
@@ -117,7 +117,7 @@
           .font(.caption.monospacedDigit())
           .foregroundStyle(HexStyle.muted)
           if let error = run.error {
-            Text(error).font(.caption).foregroundStyle(Color.orange)
+            Image(systemName: "exclamationmark.triangle").foregroundStyle(Color.orange).accessibilityLabel(error)
           }
         }
         Spacer(minLength: 0)

@@ -37,7 +37,7 @@ import Foundation
 #if canImport(SwiftUI)
   import SwiftUI
   public struct VoiceDebugScreen: View {
-    @State private var text = "Simulated voice: tap Replay"
+    @State private var text = "Simulated"
     public init() {}
     public var body: some View {
       VStack {

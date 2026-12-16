@@ -162,7 +162,8 @@ public struct BundleFile: Codable, Equatable, Sendable {
 
 public struct CaptureStill: Codable, Sendable {
   public let file: String
-  public let blurPixels: Double
+  public let blurPixels: Double?
+  public var original: String?
   public let frame: CaptureFrame
 }
 
@@ -175,6 +176,7 @@ public struct CaptureManifest: Codable, Equatable, Sendable {
   public var frameCount: Int
   public var depthFrameCount: Int
   public var smoothedDepthFrameCount: Int
+  public var engine: String?
   public var mode: String?
   public var video: String? = "rgb.mov"
   public var stillLog: String?
@@ -302,9 +304,25 @@ public final class CaptureBundleWriter {
       frame.intrinsics.count == 9, frame.imageWidth > 0, frame.imageHeight > 0,
       blurPixels.isFinite, (0..<2).contains(blurPixels), !jpeg.isEmpty
     else { throw CaptureError.invalidFrame }
+    try store(frame, jpeg: jpeg, blur: blurPixels, original: nil)
+  }
+
+  /// Area mode has one calibrated observation per derivative and no continuous video timeline.
+  /// Apple's quality decisions are opaque. Never synthesize a blur score or exposure.
+  public func appendArea(_ frame: CaptureFrame, original: String, jpeg: Data) throws {
+    guard !closed, count == stills.count, frame.index == count, frame.trackingState == "normal",
+      Self.safeName(original), original.hasPrefix("area_"), !jpeg.isEmpty,
+      frame.depth == nil, frame.smoothedDepth == nil,
+      FileManager.default.fileExists(atPath: directory.appendingPathComponent(original).path)
+    else { throw CaptureError.invalidFrame }
+    try append(frame)
+    try store(frame, jpeg: jpeg, blur: nil, original: original)
+  }
+
+  private func store(_ frame: CaptureFrame, jpeg: Data, blur: Double?, original: String?) throws {
     let name = String(format: "still_%08d.jpg", stills.count)
     try jpeg.write(to: directory.appendingPathComponent(name), options: .atomic)
-    stills.append(CaptureStill(file: name, blurPixels: blurPixels, frame: frame))
+    stills.append(CaptureStill(file: name, blurPixels: blur, original: original, frame: frame))
     // Publish only complete JPEGs. An interruption leaves the preceding
     // metadata prefix readable, even during replacement.
     try JSONEncoder().encode(stills).write(
@@ -332,10 +350,14 @@ public final class CaptureBundleWriter {
     guard files.contains(where: { $0.path == "rgb.mov" && $0.bytes > 0 }) == video else {
       throw CaptureError.incomplete
     }
+    let area = stills.first?.original != nil
+    guard stills.allSatisfy({ ($0.original != nil) == area }),
+      !area || (!video && files.contains(where: { $0.path == "area.json" }) && count == stills.count)
+    else { throw CaptureError.incomplete }
     let manifest = CaptureManifest(
       version: model ? 2 : 1, device: device, startedAt: startedAt, frameCount: count,
       depthFrameCount: depthCount, smoothedDepthFrameCount: smoothedCount,
-      mode: model ? "model" : "splat", video: video ? "rgb.mov" : nil,
+      engine: model ? (area ? "area" : "triangles") : nil, mode: model ? "model" : "splat", video: video ? "rgb.mov" : nil,
       stillLog: model ? "stills.json" : nil,
       liveSplat: files.contains(where: { $0.path == "livesplat.ply" }) ? "livesplat.ply" : nil,
       locationLog: locationLog == nil ? nil : "location.jsonl", location: location,

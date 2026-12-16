@@ -10,6 +10,7 @@ import Voice
 @MainActor struct CameraHost: View {
   let registry: PieceRegistry
   @State private var model: CameraModel?
+  @AppStorage("hex.camera.revision") private var providers = ""
   @State private var revision = UUID()
   @State private var showSettings = false
   @State private var showCaptures = false
@@ -31,19 +32,22 @@ import Voice
         CameraScreen(model: model, registry: registry, onCaptures: { showCaptures = true },
           onSettings: { showSettings = true }, onGlobe: { showGlobe = true }).id(revision)
       } else {
-        VStack(spacing: 20) {
-          Label("Camera unavailable", systemImage: "camera.fill")
-          Button("Retry") { apply() }.frame(minHeight: 44)
-          Button("Captures", systemImage: "square.stack") { showCaptures = true }
-            .frame(minHeight: 44).accessibilityIdentifier("home.captures")
-          Button("Globe", systemImage: "globe.americas") { showGlobe = true }
-            .frame(minHeight: 44).accessibilityIdentifier("home.globe")
-          Button("Settings", systemImage: "gearshape") { showSettings = true }
-            .frame(minHeight: 44).accessibilityIdentifier("home.settings")
-        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        ZStack(alignment: .bottom) {
+          HexStyle.background.ignoresSafeArea()
+          HStack {
+            Button("Globe", systemImage: "globe.americas") { showGlobe = true }
+              .instrument().accessibilityIdentifier("home.globe")
+            Button("Captures", systemImage: "square.grid.2x2") { showCaptures = true }
+              .instrument().accessibilityIdentifier("home.captures")
+            Button("Retry", systemImage: "camera") { apply() }.instrument().foregroundStyle(HexStyle.amber)
+            Button("Settings", systemImage: "gearshape") { showSettings = true }
+              .instrument().accessibilityIdentifier("home.settings")
+          }.labelStyle(.iconOnly).padding(16).background(.regularMaterial, in: Capsule()).padding()
+        }
       }
     }
-    .onAppear { apply() }
+    .onAppear { if model == nil { apply() } }
+    .onChange(of: providers) { _, _ in apply() }
     .onChange(of: testFlightDebug) { _, _ in apply() }
     .navigationDestination(isPresented: $showSettings) { SettingsScreen(registry: registry) }
     .navigationDestination(isPresented: $showCaptures) { CapturesScreen(registry: registry) }
@@ -86,7 +90,7 @@ import Voice
         if Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt" {
           Toggle("Enable testing", isOn: $testingEnabled)
         }
-        Section("Independent providers · fake data is Simulated") {
+        Section("Providers") {
           ForEach(PieceRegistry.options, id: \.key) { option in
             Picker(
               option.title,
@@ -100,9 +104,6 @@ import Voice
             ) { ForEach(option.choices, id: \.self) { Text($0).tag($0) } }
           }
           Button("Import selected fixture folder") { importFixture = true }
-          Text(
-            "For replay, select yard-small or yard-limited above, then import that folder (bundle/ and ground_truth.json)."
-          )
           Button("Apply camera providers", action: apply)
           Button("Use real providers") {
             for (key, value) in [

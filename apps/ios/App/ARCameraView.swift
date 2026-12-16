@@ -13,17 +13,14 @@
     var model: CameraModel
 
     static var supportsDevice: Bool {
-      var system = utsname()
-      uname(&system)
-      let identifier = withUnsafeBytes(of: &system.machine) { bytes in
-        String(decoding: bytes.prefix(while: { $0 != 0 }), as: UTF8.self)
-      }
-      guard identifier.hasPrefix("iPhone"),
-        let generation = Int(identifier.dropFirst(6).split(separator: ",")[0]),
-        generation >= 16
+      ARWorldTrackingConfiguration.isSupported &&
+        ARWorldTrackingConfiguration.supportsFrameSemantics([.sceneDepth, .smoothedSceneDepth])
+    }
+    static var supportsTriangles: Bool {
+      guard supportsDevice,
+        ARWorldTrackingConfiguration.supportsSceneReconstruction(.meshWithClassification)
       else { return false }
-      return ARWorldTrackingConfiguration.isSupported
-        && ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth)
+      return ARWorldTrackingConfiguration.recommendedVideoFormatForHighResolutionFrameCapturing != nil
     }
 
     func makeUIView(context: Context) -> ARView {
@@ -122,7 +119,7 @@
         starting = Task { @MainActor [weak self] in
           guard let self else { return }
           defer { if self.startGeneration == id { self.starting = nil } }
-          let allowed = await AVCaptureDevice.requestAccess(for: .video)
+          let allowed = AVCaptureDevice.authorizationStatus(for: .video) == .authorized
           guard self.startGeneration == id, !Task.isCancelled else { return }
           guard allowed else {
             self.model.reportUnavailable()
@@ -209,7 +206,7 @@
       configuration.sceneReconstruction = active ? .meshWithClassification : []
       var kind = format.kind
       if modelMode {
-        if active, !UserDefaults.standard.bool(forKey: "model.video"),
+        if active,
           let still = ARWorldTrackingConfiguration.recommendedVideoFormatForHighResolutionFrameCapturing {
           configuration.videoFormat = still
           kind = "default"

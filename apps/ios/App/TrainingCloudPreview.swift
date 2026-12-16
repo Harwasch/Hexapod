@@ -26,6 +26,7 @@
       origin = GlobeOrigin(webBaseURL: configuration.webBaseURL ?? GlobeOrigin.deployed)
       apiRoot = configuration.apiRoot
       let config = WKWebViewConfiguration()
+      GlobePresentation.install(in: config)
       config.websiteDataStore = .nonPersistent()
       webView = WKWebView(frame: .zero, configuration: config)
       super.init()

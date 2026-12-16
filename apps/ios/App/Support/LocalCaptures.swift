@@ -15,7 +15,10 @@ struct LocalCapture: Identifiable, Sendable {
     else { return nil }
     return try? JSONDecoder().decode(CaptureDetails.self, from: data)
   }
-  var isModel: Bool { FileManager.default.fileExists(atPath: directory.appendingPathComponent("stills.json").path) }
+  var frozenArea: Bool {
+    FileManager.default.fileExists(atPath: directory.appendingPathComponent("area.json").path)
+  }
+  var isModel: Bool { frozenArea || FileManager.default.fileExists(atPath: directory.appendingPathComponent("stills.json").path) }
   var interrupted: Bool {
     !FileManager.default.fileExists(atPath: directory.appendingPathComponent("manifest.json").path)
       && FileManager.default.fileExists(atPath: directory.appendingPathComponent("frames.jsonl").path)

@@ -39,6 +39,19 @@ struct MeshObservation {
   let depthSize: SIMD2<Float>
   let shutter: Double
 
+  /// Suppress crawling guidance until motion shifts the projected centre or a corner
+  /// by at least a sensor pixel at one metre.
+  var motionVisible: Bool {
+    guard let previous, previous.time < camera.time else { return false }
+    for offset: SIMD3<Float> in [[0, 0, -1], [0.5, 0.5, -1]] {
+      let before = previous.pose.local(camera.pose.position(offset))
+      guard before.z < 0 else { return true }
+      let delta = project(before) - project(offset)
+      if delta.x * delta.x + delta.y * delta.y >= 1 { return true }
+    }
+    return false
+  }
+
   private func project(_ p: SIMD3<Float>) -> SIMD2<Float> {
     SIMD2(p.x, -p.y) / -p.z * focal + principal
   }

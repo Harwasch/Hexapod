@@ -150,14 +150,8 @@ import Upload
           let directory = capture.uploadDirectory
           let archive = directory.appendingPathComponent("capture.hexcap")
           try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-          if !FileManager.default.fileExists(
-            atPath: directory.appendingPathComponent("upload.json").path)
-          {
-            // Remove only an uncommitted archive left by an interrupted archive write.
-            if FileManager.default.fileExists(atPath: archive.path) {
-              try FileManager.default.removeItem(at: archive)
-            }
-            try CaptureArchive.write(bundle: capture.directory, to: archive)
+          if !FileManager.default.fileExists(atPath: directory.appendingPathComponent("upload.json").path) {
+            try PreparedArchive.ensure(bundle: capture.directory, archive: archive)
           }
           return try BundleUploader(
             directory: directory, archive: archive,
@@ -318,5 +312,41 @@ import Upload
 
   nonisolated static func progress(_ state: UploadState?) -> Double {
     state?.progress ?? 0
+  }
+}
+
+/// The upload state owns an archive once it exists. Before that point a blocked
+/// sign-in or site retry can reuse a complete file without staging another copy.
+enum PreparedArchive {
+  static func ensure(bundle: URL, archive: URL) throws {
+    let metadata = try Data(contentsOf: bundle.appendingPathComponent("manifest.json"))
+    let manifest = try JSONDecoder().decode(CaptureManifest.self, from: metadata)
+    guard manifest.supported else { throw CaptureError.invalidFile }
+    func memberSize(_ bytes: UInt64) -> UInt64 { 512 + (bytes + 511) / 512 * 512 }
+    var expected = memberSize(UInt64(metadata.count)) + 1024
+    for file in manifest.files {
+      guard file.bytes < 8_589_934_592 else { throw CaptureError.invalidFile }
+      expected += memberSize(file.bytes)
+    }
+    let fm = FileManager.default
+    let partial = archive.appendingPathExtension("partial")
+    if fm.fileExists(atPath: partial.path) { try fm.removeItem(at: partial) }
+    if fm.fileExists(atPath: archive.path) {
+      let values = try archive.resourceValues(forKeys: [.fileSizeKey])
+      if values.fileSize == Int(expected), (try? CaptureArchive.readManifest(from: archive)) == manifest {
+        return
+      }
+      try fm.removeItem(at: archive)
+    }
+    #if os(iOS)
+      let volume = try archive.deletingLastPathComponent().resourceValues(
+        forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+      if let free = volume.volumeAvailableCapacityForImportantUsage,
+        free < Int64(expected) + (manifest.mode == "model" ? 512 << 20 : 0) {
+        throw CocoaError(.fileWriteOutOfSpace)
+      }
+    #endif
+    try CaptureArchive.write(bundle: bundle, to: partial)
+    try fm.moveItem(at: partial, to: archive)
   }
 }

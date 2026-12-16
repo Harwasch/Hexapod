@@ -1,0 +1,260 @@
+import Capture
+import Foundation
+
+#if os(iOS)
+  import Observation
+#endif
+
+enum ModelEngine: String, Codable, Sendable, CaseIterable {
+  case triangles, area
+
+  static let key = "model.engine"
+  static func selected(in defaults: UserDefaults = .standard) -> Self {
+    defaults.string(forKey: key).flatMap(Self.init(rawValue:)) ?? .triangles
+  }
+  var symbol: String { self == .triangles ? "triangle" : "viewfinder" }
+}
+
+extension ScanSidecars {
+  var model: URL { directory.appendingPathComponent("model.usdz") }
+  var job: URL { directory.appendingPathComponent("model.json") }
+  var partial: URL { directory.appendingPathComponent("building.usdz") }
+  var checkpoints: URL { directory.appendingPathComponent("checkpoints") }
+}
+
+struct ModelJob: Codable, Sendable, Equatable {
+  enum Phase: String, Codable { case queued, running, paused, cancelled, failed, ready }
+  let id: String
+  let engine: ModelEngine
+  let startedAt: String
+  let output: String
+  var phase = Phase.queued
+  var progress = 0.0
+  var skipped: [Int] = []
+  var error: String?
+}
+
+enum ModelUpdate: Sendable {
+  case progress(Double)
+  case skipped(Int)
+}
+
+protocol ModelRebuilding: Sendable {
+  /// Return only after the renderer has closed the temporary USDZ, including on cancellation.
+  func build(
+    _ directory: URL, engine: ModelEngine,
+    update: @escaping @Sendable (ModelUpdate) async -> Void) async throws
+}
+
+/// Main actor serializes transitions and tiny atomic job records. The renderer owns all image IO.
+/// A cancelled worker retains its slot until it acknowledges cancellation.
+#if os(iOS)
+  @Observable
+#endif
+@MainActor final class ModelQueue {
+  #if os(iOS)
+    static let shared = ModelQueue(renderer: AppleReconstruction())
+  #endif
+  private let renderer: any ModelRebuilding
+  private var directories: [String: URL] = [:]
+  private var pending: [String] = []
+  private(set) var jobs: [String: ModelJob] = [:]
+  private(set) var active: String?
+  private(set) var hot = false
+  private var foreground = false
+  private var camera = false
+  private var task: Task<Void, Never>?
+
+  init(renderer: any ModelRebuilding) { self.renderer = renderer }
+
+  func environment(foreground: Bool? = nil, hot: Bool? = nil, camera: Bool? = nil) {
+    if let foreground { self.foreground = foreground }
+    if let hot { self.hot = hot }
+    if let camera { self.camera = camera }
+    if blocked, let active, jobs[active]?.phase == .running {
+      transition(active, .paused)
+      task?.cancel()
+    }
+    pump()
+  }
+
+  private var blocked: Bool { !foreground || hot || camera }
+
+  func restore(root: URL) async {
+    let inputs = await Task.detached(priority: .utility) {
+      ((try? LocalCapture.list(at: root)) ?? []).compactMap {
+        capture -> (URL, ModelEngine, String)? in
+        guard capture.isModel else { return nil }
+        if let manifest = Self.manifest(capture.directory) {
+          return (
+            capture.directory, manifest.engine == "area" ? .area : .triangles, manifest.startedAt
+          )
+        }
+        // A frozen inventory is written only after Object Capture completes. It can be
+        // reconstructed even if the calibrated derivative export was interrupted.
+        guard capture.interrupted, capture.frozenArea else { return nil }
+        return (capture.directory, .area, capture.id)
+      }.sorted { $0.2 < $1.2 }
+    }.value
+    for (directory, engine, start) in inputs { enqueue(directory, engine: engine, start: start) }
+  }
+
+  nonisolated static func manifest(_ directory: URL) -> CaptureManifest? {
+    guard let data = try? Data(contentsOf: directory.appendingPathComponent("manifest.json")),
+      let manifest = try? JSONDecoder().decode(CaptureManifest.self, from: data),
+      manifest.supported, manifest.mode == "model"
+    else { return nil }
+    return manifest
+  }
+
+  func enqueue(_ directory: URL, manifest: CaptureManifest) {
+    guard manifest.mode == "model" else { return }
+    enqueue(
+      directory, engine: manifest.engine == "area" ? .area : .triangles, start: manifest.startedAt)
+  }
+
+  func enqueueFrozen(_ capture: LocalCapture) {
+    guard capture.interrupted, capture.frozenArea else { return }
+    enqueue(capture.directory, engine: .area, start: capture.id)
+  }
+
+  private func enqueue(_ directory: URL, engine: ModelEngine, start: String) {
+    let id = directory.lastPathComponent
+    guard jobs[id] == nil, FileManager.default.fileExists(atPath: directory.path) else { return }
+    let files = ScanSidecars(capture: directory)
+    directories[id] = directory
+    var job = ModelJob(
+      id: id, engine: engine, startedAt: start, output: files.model.lastPathComponent)
+    if let data = try? Data(contentsOf: files.job),
+      let saved = try? JSONDecoder().decode(ModelJob.self, from: data),
+      saved.id == id, saved.startedAt == job.startedAt, saved.engine == job.engine
+    {
+      job = saved
+    }
+    if Self.validModel(files.model) {
+      job.phase = .ready
+      job.progress = 1
+      job.error = nil
+    } else if job.phase != .cancelled && job.phase != .failed {
+      job.phase = .queued
+      pending.append(id)
+    }
+    jobs[id] = job
+    persist(id)
+    pump()
+  }
+
+  func cancel(_ id: String) {
+    guard let phase = jobs[id]?.phase, phase != .ready else { return }
+    pending.removeAll { $0 == id }
+    transition(id, .cancelled)
+    if active == id { task?.cancel() }
+  }
+
+  func retry(_ id: String) {
+    guard let phase = jobs[id]?.phase, phase == .failed || phase == .cancelled else { return }
+    jobs[id]?.error = nil
+    transition(id, .queued)
+    pending.append(id)
+    pump()
+  }
+
+  func forget(_ id: String) {
+    guard active != id else { return }
+    pending.removeAll { $0 == id }
+    directories[id] = nil
+    jobs[id] = nil
+  }
+
+  private func persist(_ id: String) {
+    guard let job = jobs[id], let directory = directories[id] else { return }
+    let files = ScanSidecars(capture: directory)
+    do {
+      try FileManager.default.createDirectory(
+        at: files.directory, withIntermediateDirectories: true)
+      try JSONEncoder().encode(job).write(to: files.job, options: .atomic)
+    } catch {
+      jobs[id]?.phase = .failed
+      jobs[id]?.error = ModelDiagnostics.reason(error)
+      if active == id { task?.cancel() }
+    }
+  }
+
+  private func transition(_ id: String, _ phase: ModelJob.Phase) {
+    jobs[id]?.phase = phase
+    persist(id)
+  }
+
+  private func receive(_ event: ModelUpdate, for id: String) {
+    guard active == id, jobs[id]?.phase == .running else { return }
+    switch event {
+    case .progress(let value):
+      guard value.isFinite else { return }
+      let previous = jobs[id]?.progress ?? 0
+      jobs[id]?.progress = min(1, max(0, value))
+      if Int(previous * 100) == Int((jobs[id]?.progress ?? 0) * 100) { return }
+    case .skipped(let index): jobs[id]?.skipped.append(index)
+    }
+    persist(id)
+  }
+
+  private func pump() {
+    guard !blocked, active == nil else { return }
+    while !pending.isEmpty {
+      let id = pending.removeFirst()
+      guard let directory = directories[id], let job = jobs[id],
+        job.phase == .queued || job.phase == .paused
+      else { continue }
+      let files = ScanSidecars(capture: directory)
+      jobs[id]?.skipped = []
+      transition(id, .running)
+      guard jobs[id]?.phase == .running else { continue }
+      active = id
+      task = Task { [renderer] in
+        defer {
+          self.active = nil
+          self.task = nil
+          self.pump()
+        }
+        do {
+          try Task.checkCancellation()
+          try? FileManager.default.removeItem(at: files.partial)
+          try await renderer.build(directory, engine: job.engine) { update in
+            await self.receive(update, for: id)
+          }
+          try Task.checkCancellation()
+          guard Self.validModel(files.partial) else { throw CaptureError.invalidFile }
+          if FileManager.default.fileExists(atPath: files.model.path) {
+            try FileManager.default.removeItem(at: files.model)
+          }
+          try FileManager.default.moveItem(at: files.partial, to: files.model)
+          self.jobs[id]?.progress = 1
+          self.transition(id, .ready)
+        } catch {
+          try? FileManager.default.removeItem(at: files.partial)
+          if self.jobs[id]?.phase == .paused {
+            self.pending.insert(id, at: 0)
+          } else if !Task.isCancelled {
+            self.jobs[id]?.error = ModelDiagnostics.reason(error)
+            self.transition(id, .failed)
+          }
+        }
+      }
+      return
+    }
+  }
+
+  // USDZ is a ZIP container. Require a local header and end-of-central-directory record.
+  nonisolated static func validModel(_ url: URL) -> Bool {
+    guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+    defer { try? handle.close() }
+    guard (try? handle.read(upToCount: 4)) == Data([80, 75, 3, 4]),
+      let size = try? handle.seekToEnd(), size >= 52
+    else { return false }
+    do {
+      try handle.seek(toOffset: size - min(size, 65557))
+      let tail = try handle.readToEnd() ?? Data()
+      return tail.dropLast(18).range(of: Data([80, 75, 5, 6])) != nil
+    } catch { return false }
+  }
+}

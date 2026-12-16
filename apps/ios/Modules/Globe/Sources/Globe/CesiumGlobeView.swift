@@ -3,6 +3,42 @@
   import UIKit
   import WebKit
 
+  /// Native screens already show progress and simulation provenance. Retain the
+  /// embed's accessible warnings, data attributes, bridge and credit elements.
+  @MainActor public enum GlobePresentation {
+    public static func install(in configuration: WKWebViewConfiguration) {
+      let source = """
+        (() => {
+          const attach = id => {
+            const status = document.getElementById(id);
+            if (!status || status.dataset.native) return;
+            status.dataset.native = 'true';
+            const icon = document.createElement('span');
+            icon.setAttribute('role', 'status');
+            const edge = id === 'status' ? 'top: 88px' : 'bottom: 100px';
+            icon.style.cssText = 'position:absolute;left:16px;pointer-events:none;background:#142023;color:#ffb547;padding:10px;border-radius:24px;' + edge;
+            document.body.append(icon);
+            const render = () => {
+              const text = status.textContent.trim();
+              const warning = /unverified|unavailable|failed|could not/i.test(text);
+              status.hidden = true;
+              icon.hidden = !text || (!warning && id === 'status' && text !== 'Preview pending');
+              icon.textContent = warning || id === 'map-status' ? '⚠' : '◷';
+              icon.setAttribute('aria-label', text);
+            };
+            new MutationObserver(render).observe(status, {childList:true, characterData:true, subtree:true});
+            render();
+          };
+          const setup = () => { attach('status'); attach('map-status'); };
+          setup();
+          document.addEventListener('DOMContentLoaded', setup, {once:true});
+        })();
+        """
+      configuration.userContentController.addUserScript(
+        WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+    }
+  }
+
   /// Both renderers consume the same native snapshot and return native IDs.
   @MainActor
   public protocol GlobeRenderer: View {
@@ -31,6 +67,7 @@
       self.uiTestMode = uiTestMode
       let configuration = WKWebViewConfiguration()
       configuration.websiteDataStore = .nonPersistent()
+      GlobePresentation.install(in: configuration)
       if uiTestMode {
         configuration.userContentController.addUserScript(
           WKUserScript(
@@ -209,10 +246,9 @@
           session: session, snapshot: snapshot, scanID: scanID, fixture: fixture,
           webBaseURL: webBaseURL, onPin: onPin,
           onScan: onScan)
-        if let error = session.error {
+        if session.error != nil {
           VStack {
-            Text(error)
-            Button("Retry") { session.load() }
+            Button("Retry", systemImage: "arrow.clockwise") { session.load() }.labelStyle(.iconOnly).frame(width: 44, height: 44)
           }.padding().background(.regularMaterial)
         }
       }

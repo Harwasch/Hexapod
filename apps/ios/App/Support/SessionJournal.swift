@@ -8,6 +8,11 @@ struct SessionSpan: Codable, Sendable {
 
 enum SessionEvent: Codable, Sendable {
   case start(device: String, model: Bool, video: Bool, date: Date)
+  case engine(ModelEngine)
+  case area(state: String, shots: Int, feedback: [String])
+  case original(String)
+  case areaSample(index: Int, session: UUID, pass: Int?, gravity: SIMD3<Double>?, date: Date, depth: Bool)
+  case calibration(index: Int, exif: LensMetadata)
   case meshEnabled(Bool)
   case frame(index: Int, time: Double)
   case drops(depth: Int, backpressure: Int)
@@ -54,7 +59,7 @@ final class SessionJournal: @unchecked Sendable {
   private let budget: Int
 
   init(_ directory: URL, device: String, model: Bool, video: Bool,
-    budget: Int = SessionJournal.logLimit) throws
+    engine: ModelEngine = .triangles, budget: Int = SessionJournal.logLimit) throws
   {
     func open(_ name: String) throws -> FileHandle {
       let url = directory.appendingPathComponent(name)
@@ -66,6 +71,7 @@ final class SessionJournal: @unchecked Sendable {
     shutters = model ? try open("shutters.bin") : nil
     self.budget = budget
     record(.start(device: device, model: model, video: video, date: Date()))
+    if model { record(.engine(engine)) }
     try check()
   }
 

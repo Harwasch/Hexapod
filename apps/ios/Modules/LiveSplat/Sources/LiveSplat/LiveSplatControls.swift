@@ -21,10 +21,9 @@
     public init(preference: LiveSplatPreference = .shared) { self.preference = preference }
     public var body: some View {
       Toggle(
-        "Live splat",
         isOn: Binding(
           get: { preference.previewEnabled },
-          set: { preference.previewEnabled = $0 }))
+          set: { preference.previewEnabled = $0 })) { Image(systemName: "circle.hexagongrid.fill").accessibilityLabel("Live splat") }
       .accessibilityIdentifier("settings.liveSplat")
       if preference.previewEnabled {
         Picker(
@@ -33,14 +32,13 @@
             get: { preference.previewStyle }, set: { preference.previewStyle = $0 })
         ) {
           ForEach(ScanPreviewStyle.allCases, id: \.self) { style in
-            Text(style.rawValue).tag(style)
+            Image(systemName: style == .discs ? "circle.dotted" : "sparkles").accessibilityLabel(style.rawValue).tag(style)
           }
-        }
+        }.pickerStyle(.segmented).labelsHidden()
         Toggle(
-          "Coverage colours",
           isOn: Binding(
             get: { preference.coverageColoursEnabled },
-            set: { preference.coverageColoursEnabled = $0 }))
+            set: { preference.coverageColoursEnabled = $0 })) { Image(systemName: "paintpalette").accessibilityLabel("Coverage colours") }
       }
     }
   }

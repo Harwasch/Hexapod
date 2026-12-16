@@ -7,6 +7,8 @@
   /// interruption recovery and final-result latency require Xcode 26 and a physical iPhone.
   @available(iOS 26.0, *)
   @MainActor public final class SpeechVoice: VoiceInput {
+    private let meter = VoiceMeter()
+    public var waveform: [Float] { meter.snapshot() }
     private let locale: Locale
     private var engine: AVAudioEngine?
     private var analyzer: SpeechAnalyzer?
@@ -78,8 +80,13 @@
           }
         }
         // The audio thread invokes this block; it must not inherit MainActor isolation.
+        let meter = self.meter
+        meter.reset()
         engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { @Sendable buffer, _ in
           do {
+            if let channel = buffer.floatChannelData?[0] {
+              meter.receive(channel, frames: Int(buffer.frameLength), stride: buffer.stride)
+            }
             let converted = try bridge.convert(buffer)
             if case .dropped = audio.continuation.yield(AnalyzerInput(buffer: converted)) {
               // Dropped audio invalidates the utterance; never silently answer a truncated question.

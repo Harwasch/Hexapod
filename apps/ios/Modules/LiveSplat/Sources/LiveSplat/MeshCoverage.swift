@@ -167,7 +167,7 @@ public struct MeshCoverage: Sendable {
       binWeights[bin] = 1
     }
     fileprivate var lastVisible = -Double.infinity
-    fileprivate var epoch = -Double.infinity
+    fileprivate(set) var epoch = -Double.infinity
     enum CodingKeys: String, CodingKey { case key, centre, normal, filledBins, binWeights, stillCount, separated }
 
     fileprivate mutating func include(

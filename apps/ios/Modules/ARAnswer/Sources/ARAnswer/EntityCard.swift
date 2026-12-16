@@ -4,6 +4,7 @@
 
   /// Shared card for camera and map answers. Only display attributes present in evidence.
   @MainActor public struct EntityCard: View {
+    @State private var expanded = false
     let entity: Entity
     let compact: Bool
     let close: () -> Void
@@ -26,11 +27,14 @@
         HStack(alignment: .top) {
           VStack(alignment: .leading, spacing: 5) {
             Text(entity.label).font(.system(size: compact ? 18 : 22, weight: .semibold))
-            if let latin = EntityCardFacts(entity).latinName {
+            if expanded, let latin = EntityCardFacts(entity).latinName {
               Text(latin).font(.system(size: 14)).italic().foregroundStyle(.secondary)
             }
           }
           Spacer()
+          Button { expanded.toggle() } label: {
+            Image(systemName: expanded ? "chevron.up" : "info.circle").frame(width: 44, height: 44)
+          }.accessibilityLabel("Details")
           Button(action: close) { Image(systemName: "xmark").frame(width: 44, height: 44) }
             .accessibilityLabel("Close entity")
         }
@@ -40,19 +44,22 @@
               .background(Color(red: 1, green: 107 / 255, blue: 90 / 255), in: Capsule())
               .foregroundStyle(.black)
           }
+          if expanded {
           Text("\(Int(entity.confidence * 100))%")
             .padding(.horizontal, 12).padding(.vertical, 5).background(
               .white.opacity(0.08), in: Capsule())
+          }
           Text("\(entity.extent.y, specifier: "%.1f") m")
             .padding(.horizontal, 12).padding(.vertical, 5).background(
               .white.opacity(0.08), in: Capsule())
         }.font(.system(size: 13, weight: .medium, design: .monospaced))
+        if pin != nil || ask != nil {
         HStack(spacing: 10) {
           Button {
             pin?()
           } label: {
             Label("Pin", systemImage: "mappin.and.ellipse").frame(maxWidth: .infinity).frame(
-              height: compact ? 40 : 52
+              height: compact ? 44 : 52
             )
             .background(amber, in: RoundedRectangle(cornerRadius: 14)).foregroundStyle(.black)
           }.disabled(pin == nil)
@@ -60,11 +67,12 @@
             ask?()
           } label: {
             Label("Ask", systemImage: "mic").frame(maxWidth: .infinity).frame(
-              height: compact ? 40 : 52
+              height: compact ? 44 : 52
             )
             .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
           }.disabled(ask == nil)
-        }.font(.system(size: 16, weight: .semibold))
+        }.labelStyle(.iconOnly).font(.system(size: 16, weight: .semibold))
+        }
       }
       .padding(compact ? 12 : 20).background(panel, in: RoundedRectangle(cornerRadius: 24))
       .foregroundStyle(Color(red: 228 / 255, green: 236 / 255, blue: 233 / 255))

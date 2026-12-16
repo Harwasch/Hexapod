@@ -12,6 +12,7 @@
     let camera: CameraModel?
     let done: () -> Void
     @State private var model: TrainingModel
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var selection = SplatSelection()
     @State private var fixtureCloudReady = false
     @State private var cloudRoute: GlobeRoute?
@@ -63,7 +64,7 @@
               .aspectRatio(previewAspect, contentMode: .fit)
               .ignoresSafeArea().opacity(showCloud ? 0 : 1)
               .scaleEffect(model.experience.stage == .settling ? 1.025 : 1)
-              .animation(LaunchMode.current.isUITest ? nil : .easeOut(duration: 0.6), value: model.experience.stage)
+              .animation(reduced || LaunchMode.current.isUITest ? nil : .easeOut(duration: 0.6), value: model.experience.stage)
               .accessibilityHidden(showCloud)
               .accessibilityIdentifier(TrainingID.orbit)
               .accessibilityLabel(model.previewImage == nil ? "Splat. Drag to orbit, pinch to zoom, double tap to focus." : "Phone preview")
@@ -96,8 +97,8 @@
             else { trainingControls }
           }.padding(24)
         }
-        .animation(LaunchMode.current.isUITest ? nil : .easeInOut(duration: 0.7), value: selection.source)
-        .animation(LaunchMode.current.isUITest ? nil : .easeInOut(duration: 0.4), value: model.inPlace)
+        .animation(reduced || LaunchMode.current.isUITest ? nil : .easeInOut(duration: 0.7), value: selection.source)
+        .animation(reduced || LaunchMode.current.isUITest ? nil : .easeInOut(duration: 0.4), value: model.inPlace)
         .task {
           await model.loadExisting()
           if LaunchMode.current.isUITest { return }
@@ -107,6 +108,7 @@
           }
         }
       }
+      .labelStyle(.iconOnly)
       .preferredColorScheme(.dark).foregroundStyle(HexStyle.text)
       .background(model.inPlace ? Color.clear : HexStyle.background)
       .keepScreenAwake(model.experience.stage.keepsScreenAwake && !closing)
@@ -141,21 +143,15 @@
       .sheet(isPresented: $showSettings) {
         if let registry { NavigationStack { SettingsScreen(registry: registry) } }
       }
-      .alert("Refine in cloud?", isPresented: $refineConfirmation) {
+      .alert("Refine ≈ \(CaptureStatus.cloudRefineEstimatedCost)?", isPresented: $refineConfirmation) {
         Button("Refine in cloud") { Task { await refine() } }
           .accessibilityIdentifier(TrainingID.confirm)
         Button("Cancel", role: .cancel) {}.accessibilityIdentifier(TrainingID.decline)
-      } message: {
-        Text("Estimated \(CaptureStatus.cloudRefineEstimatedCost) per scan. Your phone version stays available.")
       }
     }
     private var header: some View {
       HStack {
-        if isResult {
-          Label("Your scan", systemImage: "sparkles").font(.headline)
-        } else {
-          Label("On your phone", systemImage: "iphone").font(.headline)
-        }
+        Image(systemName: isResult ? "sparkles" : "iphone").font(.headline)
         Spacer()
         if model.simulated || camera?.simulated == true || LaunchMode.current.isUITest {
           Text("Simulated").font(.caption)
@@ -172,9 +168,6 @@
     }
     private var choices: some View {
       VStack(spacing: 22) {
-        Image(systemName: "sparkles.rectangle.stack").font(.system(size: 52, weight: .ultraLight))
-          .foregroundStyle(HexStyle.teal)
-        Text("Bring it to life").font(.system(size: 30, weight: .semibold, design: .rounded))
         HStack(spacing: 12) {
           preset("Quick", symbol: "bolt", best: false, id: TrainingID.quick)
           preset("Best", symbol: "sparkles", best: true, id: TrainingID.best)
@@ -182,7 +175,7 @@
         Button { model.start() } label: {
           Label("Train on phone", systemImage: "iphone.gen3.radiowaves.left.and.right")
             .font(.headline).frame(maxWidth: .infinity).frame(height: 56)
-        }.buttonStyle(.borderedProminent).tint(HexStyle.teal)
+        }.buttonStyle(.borderedProminent).tint(HexStyle.amber).foregroundStyle(.black)
           .accessibilityIdentifier(TrainingID.begin)
       }.padding(24).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28))
     }
@@ -204,12 +197,9 @@
             Image(systemName: model.experience.stage == .settling ? "checkmark" : "sparkles")
           }.frame(width: 52, height: 52).accessibilityIdentifier(TrainingID.progress)
             .accessibilityValue("\(Int(model.progress * 100)) percent")
-          VStack(alignment: .leading, spacing: 4) {
-            Text(trainingTitle).font(.headline)
-            Text(model.eta).font(.caption.monospaced()).foregroundStyle(HexStyle.muted)
-          }
           Spacer()
-          sharpness
+          Image(systemName: model.best ? "sparkles" : "bolt")
+            .accessibilityLabel(model.best ? "Best" : "Quick")
         }
         if model.thermal {
           Label("Taking it gently", systemImage: "thermometer.medium").font(.caption)
@@ -224,31 +214,11 @@
         }
       }.padding(20).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24))
     }
-    private var trainingTitle: String {
-      switch model.experience.stage {
-      case .preparing: "Finding the details"
-      case .paused: "Paused"
-      case .cooling: "Let your phone cool"
-      case .settling: "Looking good"
-      case .cancelled: "Training stopped"
-      default: "Coming to life"
-      }
-    }
-    private var sharpness: some View {
-      VStack(spacing: 3) {
-        Text(sharpnessText).font(.system(size: 22, weight: .light, design: .rounded))
-        Text("Sharpness").font(.caption2).foregroundStyle(HexStyle.muted)
-      }.accessibilityIdentifier(TrainingID.sharpness)
-    }
-    private var sharpnessText: String {
-      if let score = model.sharpness { return String(score) }
-      return "—"
-    }
     private var failure: some View {
       VStack(spacing: 16) {
         Image(systemName: "sparkles").font(.largeTitle).foregroundStyle(HexStyle.teal)
-        Text(model.experience.failureTitle(best: model.best)).font(.title3.weight(.semibold))
-        Text("Your scan is safe.").font(.footnote).foregroundStyle(HexStyle.muted)
+        Image(systemName: "exclamationmark.circle").foregroundStyle(.red)
+          .accessibilityLabel(model.experience.failureTitle(best: model.best))
         if model.best && model.experience.memoryLimited {
           Button("Try Quick", systemImage: "bolt") {
             model.best = false
@@ -322,11 +292,14 @@
           if needsCloudSignIn { showSettings = true }
           else { refineConfirmation = true }
         } label: {
-          Label("Refine in cloud", systemImage: "cloud")
+          HStack {
+            Image(systemName: needsCloudSignIn ? "key" : "cloud")
+            if !needsCloudSignIn { Text("≈ \(CaptureStatus.cloudRefineEstimatedCost)") }
+          }.accessibilityLabel("Refine in cloud, estimated \(CaptureStatus.cloudRefineEstimatedCost)")
             .overlay(alignment: .topLeading) {
               Image(systemName: "sparkles").font(.system(size: 10)).offset(x: 8, y: -4)
             }.frame(maxWidth: .infinity).frame(height: 48)
-        }.buttonStyle(.borderedProminent).tint(HexStyle.teal)
+        }.buttonStyle(.borderedProminent).tint(HexStyle.amber).foregroundStyle(.black)
           .accessibilityIdentifier(TrainingID.refine).disabled(refining || cloudRunning)
       }
       if let paused = PausedUploadLabel(queue.states[model.capture.id] ?? model.capture.upload) {
@@ -346,7 +319,6 @@
         }.frame(minHeight: 48).accessibilityIdentifier(TrainingID.cloudRetry)
       }
       if refineFailed || queue.issues[model.capture.id] == "Retry cloud" {
-        Text("Cloud needs another try. Your phone scan is safe.").font(.caption)
         Button("Try cloud again", systemImage: "arrow.clockwise") {
           if needsCloudSignIn { showSettings = true }
           else { refineConfirmation = true }

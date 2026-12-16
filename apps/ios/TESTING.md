@@ -1,5 +1,7 @@
 # Test each iOS piece independently
 
+For Model, also run the [same-room phone comparison](MILESTONE4.md#same-room-phone-comparison) and interruption checks. The Linux suites exercise the file contract and queue with a test renderer.
+
 Run from the repository root with the installed Swift toolchain (Swift 6.2 on
 Linux; Xcode 26 on macOS). No downloads, services, credentials or phone are needed
 for these Linux package tests. Dependencies are local on Linux; PhoneTrain adds

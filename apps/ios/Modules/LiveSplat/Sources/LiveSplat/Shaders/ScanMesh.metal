@@ -24,7 +24,7 @@ vertex MeshVertex roomMeshVertex(uint id [[vertex_id]], device const float4 *ver
 
 // MeshCellTable uses the same wrapping products, floor for negative
 // coordinates and linear probing. Load is <= 1/2, with zero reserved for empty.
-inline float modelFade(float3 world, uint2 grid, device const int4 *cells) {
+inline float2 modelFade(float3 world, uint2 grid, device const int4 *cells) {
     int3 key = int3(floor(world * as_type<float>(grid.y)));
     uint3 bits = as_type<uint3>(key);
     uint slot = (bits.x * 73856093u ^ bits.y * 19349663u ^ bits.z * 83492791u) & grid.x;
@@ -33,11 +33,11 @@ inline float modelFade(float3 world, uint2 grid, device const int4 *cells) {
         if (entry.w == 0) break;
         if (all(entry.xyz == key)) {
             // count saturated at 3, separated, head-on.
-            return entry.w == 15 ? 0.0f : 0.5f;
+            return float2((entry.w & 15) == 15 ? 0.0f : 0.5f, (entry.w & 16) ? 1.0f : 0.0f);
         }
         slot = (slot + 1) & grid.x;
     }
-    return 1.0f;
+    return float2(1.0f, 0.0f);
 }
 
 vertex MeshVertex scanMeshVertex(uint id [[vertex_id]], device const ScanVertex *vertices [[buffer(0)]],
@@ -51,7 +51,9 @@ vertex MeshVertex scanMeshVertex(uint id [[vertex_id]], device const ScanVertex 
     float3 world = (model * float4(float3(v.world), 1)).xyz;
     if (grid.x != 0 && v.fade >= 0) {
         float3 lookup = (coverageModel * float4(float3(v.world), 1)).xyz;
-        v.fade = modelFade(lookup, grid, cells);
+        float2 state = modelFade(lookup, grid, cells);
+        v.fade = state.x;
+        v.hint.w = char(state.y); // Direction hints are used only outside still mode.
     }
     float4 clip = vp * float4(world, 1);
     float4 delta = vp * float4(float3(v.hint.xyz), 0);
@@ -101,8 +103,13 @@ fragment float4 scanMeshFragment(MeshVertex in [[stage_in]],
         float edge = 1 - smoothstep(.4, 1.4, min(pixels.x, min(pixels.y, pixels.z)));
         float3 color = in.fade < .25 ? float3(.1, 1, .5)
                       : in.fade < .75 ? float3(1, .56, .05) : style.ink.rgb;
-        float alpha = in.fade < .25 ? edge * .65 : .22 + edge * .48;
-        return float4(mix(background.rgb, color, alpha), background.a);
+        float2 cell = fract(in.position.xy / 9.0f) - .5f;
+        float stipple = 1 - smoothstep(.09f, .20f, length(cell));
+        float alpha = in.fade < .25 ? edge * .52
+                    : in.fade < .75 ? max(edge * .68f, .08f + stipple * .72f) : .035f + edge * .74f;
+        float pulse = style.outputFlags.y * saturate(in.closer);
+        color = mix(color, float3(.58f, 1.0f, .92f), pulse);
+        return float4(mix(background.rgb, color, max(alpha, pulse * .32f)), background.a);
     }
     if (in.fade <= 0) return background;
 

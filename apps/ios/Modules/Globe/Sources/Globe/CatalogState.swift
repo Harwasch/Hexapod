@@ -11,6 +11,7 @@ public struct CatalogCaptureState: Decodable, Sendable {
   public let status: String
   public let siteId: UUID?
   public let jobs: [Job]?
+  public var resultVersion: String? { jobs?.compactMap(\.finishedAt).max() }
 
   public struct Job: Decodable, Sendable {
     let status: String

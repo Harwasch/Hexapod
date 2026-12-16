@@ -48,6 +48,8 @@ import simd
   private var recordingStarted: Date?
   var modelMode = false
   private(set) var stillCount = 0
+  private(set) var surfaceCredit = 0.0
+  private(set) var blurred = false
   func shutter() { recorder.mesh?.shutter() }
   var splatEnabled: Bool {
     if modelMode { return false }
@@ -60,6 +62,7 @@ import simd
   var card: EntitySchema.Entity?
   private var presentation = AnswerPresentation()
   private let voice: any VoiceInput
+  var waveform: [Float] { voice.waveform }
   let perception: ScenePerception
   private let router: any AnswerRouting
   private let recorder = SharedSessionRecorder()
@@ -212,6 +215,8 @@ import simd
         perceptionDriver?.setEnabled(false)
         recordingStarted = start
         stillCount = 0
+        surfaceCredit = 0
+        blurred = false
         (overlay as? RealityAnswerOverlay)?.setScanning(true)
         liveSplat?.start()
         showingMesh = false
@@ -237,7 +242,9 @@ import simd
           splatWorld.record(capture: directory, session: ObjectIdentifier(view.session))
         } else { splatWorld.invalidate() }
         latestCapture = directory
+        published(directory)
       case .idle, .failed:
+        ModelQueue.shared.environment(camera: false)
         if let view = arView, frameFeed.camera.usesMesh { setReconstruction(false, in: view) }
         guard case .failed = phase else { return }
         failureText = "Scan failed"
@@ -251,6 +258,49 @@ import simd
     recorder.onChange = { [weak self] active, failure in
       self?.recording = active
       if failure { self?.failed = true }
+    }
+  }
+
+  func yieldCamera() {
+    arView?.session.pause()
+    suspend()
+    invalidateSplatOrigin()
+  }
+
+  func areaFailed(_ error: any Error) {
+    failed = true
+    failureText = "Area capture failed"
+    ModelDiagnostics.failure(error)
+    ModelQueue.shared.environment(camera: false)
+  }
+
+  func areaSaved(_ directory: URL, duration: Double, manifest: CaptureManifest?) {
+    captureDuration = duration
+    capturePhase = .saved(directory)
+    savedCapture = directory
+    latestCapture = directory
+    published(directory, manifest: manifest)
+  }
+
+  private func published(_ directory: URL, manifest: CaptureManifest? = nil) {
+    let capture = LocalCapture(directory: directory, upload: nil)
+    if capture.isModel { arView?.session.pause() }
+    if capture.interrupted {
+      ModelQueue.shared.enqueueFrozen(capture)
+      ModelQueue.shared.environment(camera: false)
+      return
+    }
+    Task { [siteName, siteID] in
+      await CaptureUploadQueue.shared.enqueue(capture, siteName: siteName, siteID: siteID)
+    }
+    Task {
+      if capture.isModel {
+        let input: CaptureManifest?
+        if let manifest { input = manifest }
+        else { input = await Task.detached { ModelQueue.manifest(directory) }.value }
+        if let input { ModelQueue.shared.enqueue(directory, manifest: input) }
+      }
+      ModelQueue.shared.environment(camera: false)
     }
   }
 
@@ -371,7 +421,11 @@ import simd
     if recording {
       if let renderer = liveSplat as? DefaultLiveSplatRenderer, let view = arView {
         let mesh = recorder.mesh
-        if modelMode { stillCount = mesh?.stillCount ?? 0 }
+        if modelMode {
+          stillCount = mesh?.stillCount ?? 0
+          surfaceCredit = mesh?.credit ?? 0
+          blurred = mesh?.blurred ?? false
+        }
         mesh?.resize(view.bounds.size, orientation: view.window?.windowScene?.interfaceOrientation ?? .portrait)
         let useMesh = !splatEnabled && mesh?.ready == true
         if showingMesh != useMesh || (!useMesh && !installedSplat &&
@@ -491,6 +545,7 @@ import simd
     if !recording {
       clearAnswer()
     }
+    ModelQueue.shared.environment(camera: true)
     recorder.model = modelMode
     recorder.toggleRecording()
   }
@@ -514,6 +569,7 @@ import simd
           capturePhase = .saved(directory)
           latestCapture = directory
           savedCapture = directory
+          published(directory)
         } catch {
           capturePhase = .failed
           failed = true
@@ -613,6 +669,7 @@ import simd
         let stream = try await voice.start()
         guard id == voiceGeneration, !Task.isCancelled else { return }
         preparingVoice = false
+        if !isTalking { await voice.stop() }
         for try await result in stream {
           try Task.checkCancellation()
           guard id == voiceGeneration else { return }
@@ -644,14 +701,8 @@ import simd
   func endTalking() {
     guard isTalking else { return }
     isTalking = false
-    if preparingVoice {
-      voiceGeneration = UUID()
-      voiceTask?.cancel()
-      voice.cancel()
-      preparingVoice = false
-      return
-    }
-    question = transcript.isEmpty ? "Listening" : transcript
+    if preparingVoice { return }
+    question = transcript
     answering = true
     let id = voiceGeneration
     Task {

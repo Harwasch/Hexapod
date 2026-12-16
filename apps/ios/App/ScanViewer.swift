@@ -1,7 +1,7 @@
 #if os(iOS)
   import LiveSplat
   @preconcurrency import GLTFKit2
-  import SceneKit
+  @preconcurrency import SceneKit
   @preconcurrency import MetalKit
   import SwiftUI
   import Upload
@@ -25,6 +25,22 @@
   @MainActor struct ScanViewer: View {
     let capture: LocalCapture
     let source: ViewerSource?
+    var embedded = false
+    var poster = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var choice: Layer?
+    @State private var focus = 0
+    @State private var fallback: UIImage?
+    private enum Layer { case mesh, phone, cloud }
+    private var files: ScanSidecars { ScanSidecars(capture: capture.directory) }
+    private var phone: Bool { ModelQueue.shared.jobs[capture.id]?.phase == .ready }
+    private var layer: Layer { choice ?? (source != nil ? .cloud : phone ? .phone : .mesh) }
+    private var cloudFile: URL? { source?.cached(in: files) }
+    private var shareURL: URL? {
+      if layer == .phone { return files.model }
+      if layer == .cloud, !failed, let cloudFile, FileManager.default.fileExists(atPath: cloudFile.path) { return cloudFile }
+      return nil
+    }
     @Environment(\.dismiss) private var dismiss
     @State private var textured: SCNScene?
     @State private var scene: ViewerScene?
@@ -37,8 +53,8 @@
       ZStack {
         Color.black.ignoresSafeArea()
         if let textured {
-          SceneView(scene: textured, options: [.allowsCameraControl, .autoenablesDefaultLighting])
-            .ignoresSafeArea()
+          TexturedView(scene: textured, rotate: poster && !reduceMotion && !LaunchMode.current.isUITest)
+            .id(focus).ignoresSafeArea()
         } else if let scene {
           OrbitView(scene: scene, cutaway: cutaway) {
             guard self.scene?.id == scene.id else { return }
@@ -49,9 +65,12 @@
               if self.scene?.id == scene.id { self.scene = fallback }
             }
           }
-            .id(scene.id).ignoresSafeArea()
+            .id("\(scene.id)-\(focus)").ignoresSafeArea()
+        } else if let fallback {
+          Image(uiImage: fallback).resizable().scaledToFit()
         }
-        if loading && scene == nil { ProgressView() }
+        if loading && scene == nil && !poster { ProgressView() }
+        if !embedded {
         VStack {
           HStack {
             Button {
@@ -62,8 +81,9 @@
             .accessibilityLabel("Close").accessibilityIdentifier("viewer.close")
             Spacer()
             if capture.isSimulated { Text("Simulated").font(.caption.bold()) }
-            if textured != nil {
-              Image(systemName: "cube.fill").accessibilityLabel("Model")
+            if let shareURL {
+              ShareLink(item: shareURL) { Image(systemName: "square.and.arrow.up") }
+                .accessibilityLabel("Share model")
             } else if let scene {
               Image(systemName: scene.isCloud ? "cloud.fill" : "cube")
                 .accessibilityLabel(scene.isCloud ? "Cloud splat" : "LiDAR mesh")
@@ -93,14 +113,26 @@
           .buttonStyle(.bordered).buttonBorderShape(.circle).controlSize(.large)
           .padding()
           Spacer()
+          HStack(spacing: 16) {
+            if FileManager.default.fileExists(atPath: files.meshURL.path) {
+              select(.mesh, "triangle", "LiDAR")
+            }
+            if phone { select(.phone, "iphone", "Phone model") }
+            if source != nil { select(.cloud, "cloud", "Cloud") }
+            Button { focus += 1 } label: { Image(systemName: "scope").instrument() }
+              .accessibilityLabel("Focus")
+          }.padding(10).background(.regularMaterial, in: Capsule()).padding()
+        }
         }
       }
       .foregroundStyle(.white)
       .accessibilityElement(children: .contain).accessibilityIdentifier("viewer.screen")
-      .task(id: ViewerLoadKey(url: source?.download, retry: retry)) {
+      .task(id: ViewerLoadKey(url: cloudFile, layer: layer, retry: retry)) {
         loading = true
         failed = false
         defer { if !Task.isCancelled { loading = false } }
+        textured = nil
+        if scene?.isCloud == true { scene = nil }
         let files = ScanSidecars(capture: capture.directory)
         let url = files.meshURL
         if scene == nil {
@@ -110,42 +142,148 @@
           guard !Task.isCancelled else { return }
           scene = local
         }
-        guard let source else {
-          failed = scene == nil
-          return
-        }
+        if scene == nil { fallback = await CapturePreview.image(directory: capture.directory) }
         do {
+          if layer == .phone {
+            let model = files.model
+            let loaded = try await Task.detached { try SceneAsset(url: model) }.value
+            try Task.checkCancellation()
+            textured = loaded.scene
+            return
+          }
+          guard layer == .cloud, let source else {
+            failed = scene == nil
+            return
+          }
           if source.format == .model {
-            let (file, response) = try await URLSession.shared.download(from: source.download)
-            defer { try? FileManager.default.removeItem(at: file) }
-            guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-            guard http.statusCode == 200 else { throw UploadError.http(http.statusCode, detail: nil) }
-            // URLSession returns a temporary .tmp file. Preserve the GLB extension for the loader.
-            let glb = file.appendingPathExtension("glb")
-            try FileManager.default.moveItem(at: file, to: glb)
-            defer { try? FileManager.default.removeItem(at: glb) }
+            let glb = try await source.asset(in: files, refresh: retry > 0)
             let asset = try await NativeMesh.load(glb)
             try Task.checkCancellation()
             textured = GLTFSCNSceneSource(asset: asset.value).defaultScene
             if textured == nil { throw LiveSplatError.unavailable }
+            try? source.rememberModel(in: files)
             return
           }
-          let cloud = try await ViewerScene.cloud(source, room: scene?.room, cache: files.splatCache)
+          let cloud = try await ViewerScene.cloud(source, room: scene?.room, files: files, refresh: retry > 0)
           try Task.checkCancellation()
           scene = cloud
           if cloud.room.slabs.isEmpty { cutaway = false }
         } catch {
           guard !Task.isCancelled else { return }
           failed = true
-          if source.format == .model {
+          if layer == .cloud, source?.format == .model {
             UploadDiagnostics.record(error, in: capture.uploadDirectory, captureID: capture.id, phase: .refine)
+            if phone {
+              let local = await Task.detached { try? SceneAsset(url: files.model) }.value
+              if !Task.isCancelled { textured = local?.scene }
+            }
           }
         }
       }
     }
+    private func select(_ value: Layer, _ symbol: String, _ title: String) -> some View {
+      Button { choice = value; retry = 0 } label: {
+        Image(systemName: symbol).instrument().foregroundStyle(layer == value ? HexStyle.amber : .white)
+      }.accessibilityLabel(title).accessibilityAddTraits(layer == value ? .isSelected : [])
+    }
     private struct ViewerLoadKey: Equatable {
       let url: URL?
+      let layer: Layer
       let retry: Int
+    }
+  }
+
+  private struct SceneAsset: @unchecked Sendable {
+    let scene: SCNScene
+    init(url: URL) throws { scene = try SCNScene(url: url, options: nil) }
+  }
+
+  /// Both textured formats use the same orbit math and gestures as the Metal viewer.
+  @MainActor private struct TexturedView: UIViewRepresentable {
+    let scene: SCNScene
+    let rotate: Bool
+    func makeCoordinator() -> Controller { Controller() }
+    func makeUIView(context: Context) -> SCNView {
+      let view = SCNView(frame: .zero)
+      view.backgroundColor = .clear
+      view.autoenablesDefaultLighting = true
+      view.isAccessibilityElement = true
+      view.accessibilityLabel = "Textured model"
+      view.accessibilityIdentifier = "viewer.canvas"
+      let owner = context.coordinator
+      let drag = UIPanGestureRecognizer(target: owner, action: #selector(Controller.drag(_:)))
+      let zoom = UIPinchGestureRecognizer(target: owner, action: #selector(Controller.zoom(_:)))
+      let tap = UITapGestureRecognizer(target: owner, action: #selector(Controller.focus(_:)))
+      tap.numberOfTapsRequired = 2
+      for gesture in [drag, zoom, tap] { view.addGestureRecognizer(gesture) }
+      return view
+    }
+    func updateUIView(_ view: SCNView, context: Context) {
+      context.coordinator.configure(view, scene: scene, rotate: rotate)
+    }
+    static func dismantleUIView(_ view: SCNView, coordinator: Controller) {
+      coordinator.stop()
+    }
+
+    @MainActor final class Controller: NSObject {
+      let node = SCNNode()
+      weak var view: SCNView?
+      private var orbit = SplatOrbit()
+      private var timer: CADisplayLink?
+      func configure(_ view: SCNView, scene: SCNScene, rotate: Bool) {
+        self.view = view
+        if view.scene !== scene {
+          node.removeFromParentNode()
+          view.scene = scene
+          let sphere = scene.rootNode.boundingSphere
+          orbit.center = SIMD3(sphere.center.x, sphere.center.y, sphere.center.z)
+          orbit.distance = max(0.1, sphere.radius * 3)
+          orbit.pitch = 0.32
+          let camera = SCNCamera()
+          camera.fieldOfView = 55
+          camera.automaticallyAdjustsZRange = true
+          node.camera = camera
+          scene.rootNode.addChildNode(node)
+          view.pointOfView = node
+          apply()
+        }
+        if !rotate { stop() }
+        else if timer == nil {
+          let link = CADisplayLink(target: self, selector: #selector(tick))
+          link.preferredFramesPerSecond = 20
+          link.add(to: .main, forMode: .common)
+          timer = link
+        }
+      }
+      func stop() { timer?.invalidate(); timer = nil }
+      @objc private func tick() { orbit.yaw += 0.006; apply() }
+      func apply() {
+        let p = orbit.pose
+        node.simdTransform = simd_float4x4(columns: (
+          SIMD4(p[0],p[4],p[8],0), SIMD4(p[1],p[5],p[9],0),
+          SIMD4(p[2],p[6],p[10],0), SIMD4(p[3],p[7],p[11],1)))
+      }
+      @objc func drag(_ gesture: UIPanGestureRecognizer) {
+        guard let view else { return }
+        let delta = gesture.translation(in: view)
+        gesture.setTranslation(.zero, in: view)
+        if gesture.numberOfTouches > 1 {
+          orbit.pan(x: Float(delta.x), y: Float(delta.y), viewportHeight: Float(view.bounds.height), focal: 1.9)
+        } else { orbit.drag(x: Float(delta.x), y: Float(delta.y)) }
+        apply()
+      }
+      @objc func zoom(_ gesture: UIPinchGestureRecognizer) {
+        orbit.zoom(factor: Float(gesture.scale))
+        gesture.scale = 1
+        apply()
+      }
+      @objc func focus(_ gesture: UITapGestureRecognizer) {
+        guard let view, let hit = view.hitTest(gesture.location(in: view), options: nil).first else { return }
+        let p = hit.worldCoordinates
+        orbit.center = SIMD3(p.x, p.y, p.z)
+        orbit.distance = max(0.1, simd_distance(node.simdPosition, orbit.center) * 0.65)
+        apply()
+      }
     }
   }
 
@@ -192,15 +330,12 @@
     }
 
     // Published PLY may be gigabytes. Download to disk and map only for ingestion.
-    static func cloud(_ source: ViewerSource, room: RoomCutaway?, cache: URL) async throws -> ViewerScene {
+    static func cloud(_ source: ViewerSource, room: RoomCutaway?, files: ScanSidecars, refresh: Bool) async throws -> ViewerScene {
       let metadata = try? await URLSession.shared.data(from: source.catalog)
       let frame = CloudSplatFrame(catalog: metadata?.0)
       try Task.checkCancellation()
-      let (file, response) = try await URLSession.shared.download(from: source.download)
-      defer { try? FileManager.default.removeItem(at: file) }
-      guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-        throw LiveSplatError.unavailable
-      }
+      let file = try await source.asset(in: files, refresh: refresh)
+      let cache = files.splatCache
       let data = try Data(contentsOf: file, options: .alwaysMapped)
       let splat = try SplatTree.open(data: data, cloud: frame, cache: cache)
       try Task.checkCancellation()

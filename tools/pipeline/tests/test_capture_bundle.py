@@ -830,7 +830,8 @@ def test_model_bundle(tmp_path: Path, video: bool) -> None:
         bundle.read_bundle(root)
 
 
-def test_model_archive_to_pose_inputs(tmp_path: Path) -> None:
+@pytest.mark.parametrize("area", [False, True])
+def test_model_archive_to_pose_inputs(tmp_path: Path, area: bool) -> None:
     from PIL import Image
 
     from conftest import make_recipe
@@ -840,7 +841,7 @@ def test_model_archive_to_pose_inputs(tmp_path: Path) -> None:
 
     source = tmp_path / "capture"
     payloads = {"mesh.ply": b"opaque lidar snapshot"}
-    rows = []
+    rows: list[dict[str, Any]] = []
     for i in range(11):
         still = frame(i)
         del still["depth"]
@@ -850,13 +851,50 @@ def test_model_archive_to_pose_inputs(tmp_path: Path) -> None:
         photo = io.BytesIO()
         Image.new("RGB", (320, 240), (i * 20, 0, 0)).save(photo, format="JPEG")
         payloads[name] = photo.getvalue()
+    if area:
+        members = []
+        for i, row in enumerate(rows):
+            original = f"area_{i:08d}.bin"
+            payloads[original] = b"heic"
+            members.append({"file": original, "bytes": 4, "path": f"images/{i}.HEIC"})
+            row.pop("blurPixels")
+            row["frame"].pop("exposureDurationS")
+            row["frame"]["timestamp"] = i
+            row["original"] = original
+        payloads["area_00000011.bin"] = b"state"
+        members.append({"file": "area_00000011.bin", "bytes": 5, "path": "checkpoints/run/a"})
+        payloads["area.json"] = json.dumps({"version": 1, "members": members}).encode()
+        payloads["session.jsonl"] = b"{}\n"
+        payloads["session.bin"] = b""
     payloads["stills.json"] = json.dumps(rows).encode()
     manifest = make_bundle(source, payloads=payloads)
     (source / "rgb.mov").unlink()
     del manifest["video"]
     manifest.update(version=2, mode="model", stillLog="stills.json")
+    if area:
+        for name in ("depth_0.f16", "depth_0.u8"):
+            (source / name).unlink()
+        (source / "frames.jsonl").write_text("".join(json.dumps(r["frame"]) + "\n" for r in rows))
+        manifest.update(engine="area", frameCount=len(rows), depthFrameCount=0)
+        manifest["files"] = [
+            {"path": p.name, "bytes": p.stat().st_size}
+            for p in source.iterdir()
+            if p.name != "manifest.json"
+        ]
     manifest["files"] = [f for f in manifest["files"] if f["path"] != "rgb.mov"]
     (source / "manifest.json").write_text(json.dumps(manifest))
+    if area:
+        area_index = source / "area.json"
+        for bad in (b"images/../abc", b"images/0.HEIC"):
+            area_index.write_bytes(payloads["area.json"].replace(b"images/1.HEIC", bad))
+            with pytest.raises(ValueError, match="area path"):
+                bundle.read_bundle(source)
+        area_index.write_bytes(payloads["area.json"])
+        still_log = source / "stills.json"
+        still_log.write_bytes(payloads["stills.json"].replace(b"area_00000001", b"area_00000000"))
+        with pytest.raises(ValueError, match="area derivative"):
+            bundle.read_bundle(source)
+        still_log.write_bytes(payloads["stills.json"])
     work = Workdir.create(tmp_path / "run")
     upload = work.input_path("upload")
     upload.mkdir()

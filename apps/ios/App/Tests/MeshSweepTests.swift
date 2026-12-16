@@ -306,3 +306,14 @@ private func edgeWidth(_ ramp: Int) -> Double? {
     StillGate.edgeWidth(luma: $0, width: 512, height: 512, pitch: 512)
   } == nil)
 }
+
+@Test func motionCueStopsWithCamera() {
+  let before = MeshCameraSample(pose: MeshPose(), time: 0)
+  let stationary = MeshCameraSample(pose: MeshPose(), time: 0.03)
+  #expect(!observation(camera: stationary, previous: nil).motionVisible)
+  #expect(!observation(camera: stationary, previous: before).motionVisible)
+  var moved = MeshPose()
+  moved.origin.x = 0.01
+  let after = MeshCameraSample(pose: moved, time: 0.03)
+  #expect(observation(camera: after, previous: before).motionVisible)
+}

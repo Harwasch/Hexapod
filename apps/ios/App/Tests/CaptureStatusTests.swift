@@ -298,6 +298,17 @@ private struct WaitingUpload: FixtureCaptureServing {
       #expect(source?.format == .model)
       #expect(source?.download.path == "/api/v1/captures/\(id.uuidString)/model.glb")
       #expect(ViewerSource(capture: local, api: base, remote: remote, fixture: true) == nil)
+      let published = try #require(source)
+      let files = ScanSidecars(capture: directory)
+      try FileManager.default.createDirectory(at: files.directory, withIntermediateDirectories: true)
+      let asset = published.cached(in: files)
+      try Data([1]).write(to: asset)
+      #expect(ViewerSource(capture: local, api: base, remote: nil, fixture: false) == nil)
+      try published.rememberModel(in: files)
+      let offline = ViewerSource(capture: local, api: base, remote: nil, fixture: false)
+      #expect(offline?.cached(in: files) == asset)
+      try FileManager.default.removeItem(at: asset)
+      #expect(ViewerSource(capture: local, api: base, remote: nil, fixture: false) == nil)
     }
   }
 }
@@ -342,7 +353,9 @@ private struct WaitingUpload: FixtureCaptureServing {
   #expect(steps.contains("Phase.allCases") && steps.contains(".red"))
   #expect(steps.components(separatedBy: "Text(").count == 2)
   #expect(steps.contains(#"Text("\(progress.percent)%")"#))
-  #expect(home.contains(".onChange(of: capture.modelProgress?.ready)"))
+  #expect(!home.contains("viewerSource != nil { viewing = true }"))
+  #expect(action.contains("CaptureStatus.cloudRefineEstimatedCost"))
+  #expect(home.contains("ModelRing(id: capture.id"))
   let viewer = try String(contentsOf: app.appendingPathComponent("ScanViewer.swift"), encoding: .utf8)
   #expect(viewer.contains("if source.format == .model"))
   #expect(viewer.contains("GLTFSCNSceneSource(asset: asset.value).defaultScene"))

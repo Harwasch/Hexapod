@@ -1,14 +1,15 @@
-# Hex for iPhone — M0
+# Hex for iPhone
 
-Requires Xcode 26.2 and XcodeGen (`brew install xcodegen`). From `apps/ios`, run
-`xcodegen generate`, open `Hex.xcodeproj`, select your team and run Hex on an iPhone
-15 Pro or newer with LiDAR. Capture and Upload must be present from M1 before
-project generation/build. All eight modules are local packages.
+Generate the project with XcodeGen from `apps/ios` using `xcodegen generate`.
+Open `Hex.xcodeproj` in Xcode 26.2 or later in the 26 series, select your team
+and run Hex on a LiDAR iPhone with iOS 26. `HEX_BUNDLE_ID` defaults to
+`com.harwasch.hex`. Override it with your registered identifier.
 
-`HEX_BUNDLE_ID` defaults to `com.harwasch.hex`; override that build setting with
-your registered identifier. The shell opens an AR camera with icon-only record
-and hold-to-talk controls. Both controls call no-op integration hooks in M0.
-Older devices and devices without LiDAR have disabled controls.
+The camera dock switches between Splat and Model. In Settings the triangle
+selects guided stills (default) and the viewfinder selects Apple area capture.
+Availability depends on the device. Both feed a local USDZ queue. Cloud
+refinement needs a separate confirmation. See the [milestone 4 notes](MILESTONE4.md)
+for storage, the worker rollout order, visible text and Apple SDK constraints.
 
 Run [all Linux package suites on HWGeekom](TESTING.md) before any push.
 Dispatch the **iOS** workflow manually for simulator validation. After Linux

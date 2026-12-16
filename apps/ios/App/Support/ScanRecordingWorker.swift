@@ -52,9 +52,18 @@ enum ScanDepthPolicy {
     let timestamp: Double
     let transform: [Double], intrinsics: [Double]
     let tracking: String
+    var lens = LensMetadata()
     var exposure = CaptureExposure()
-    init(_ frame: ARFrame, exposure: CaptureExposure = CaptureExposure()) {
+    init(_ frame: ARFrame, exposure: CaptureExposure = CaptureExposure(), still: Bool = false) {
       self.exposure = exposure
+      let exif = still ? frame.exifData : [:]
+      lens = LensMetadata(
+        focalLength: (exif[kCGImagePropertyExifFocalLength as String] as? NSNumber)?.doubleValue,
+        equivalent35: (exif[kCGImagePropertyExifFocalLenIn35mmFilm as String] as? NSNumber)?.doubleValue,
+        lens: exif[kCGImagePropertyExifLensModel as String] as? String,
+        make: exif[kCGImagePropertyTIFFMake as String] as? String,
+        model: exif[kCGImagePropertyTIFFModel as String] as? String,
+        orientation: (exif[kCGImagePropertyOrientation as String] as? NSNumber)?.intValue)
       image = frame.capturedImage
       raw = frame.sceneDepth.map(ScanDepth.init)
       smooth = frame.smoothedSceneDepth.flatMap { $0.confidenceMap == nil ? nil : ScanDepth($0) }
@@ -182,10 +191,10 @@ enum ScanDepthPolicy {
       do {
         if let acceptedBlur { try appendStill(sample, blur: acceptedBlur) }
         var files: [RecordedFile] = []
-        let raw = try depth(sample.raw?.confidence == nil ? nil : sample.raw, prefix: "shutter", files: &files)
+        let raw = try depth(sample.raw, prefix: "shutter", files: &files)
         try journal.sensor(time: sample.timestamp, rejectedJPEG: acceptedBlur == nil ? jpeg(sample) : nil,
           width: raw?.width ?? 0, height: raw?.height ?? 0,
-          depth: files.first?.data, confidence: files.last?.data)
+          depth: files.first?.data, confidence: files.count == 2 ? files.last?.data : nil)
       } catch {
         stillError = error
         throw error
@@ -200,6 +209,7 @@ enum ScanDepthPolicy {
         imageHeight: CVPixelBufferGetHeight(sample.image),
         trackingState: sample.tracking, exposure: sample.exposure)
       try bundle.appendStill(metadata, blurPixels: blur, jpeg: jpeg(sample))
+      journal.record(.calibration(index: stillIndex, exif: sample.lens))
       stillIndex += 1
     }
     private func jpeg(_ sample: ScanSample) throws -> Data {
@@ -286,27 +296,16 @@ enum ScanDepthPolicy {
     {
       guard let depth else { return nil }
       let map = depth.map
-      guard let confidence = depth.confidence,
-        CVPixelBufferGetPixelFormatType(map) == kCVPixelFormatType_DepthFloat32,
-        CVPixelBufferGetPixelFormatType(confidence) == kCVPixelFormatType_OneComponent8
+      guard CVPixelBufferGetPixelFormatType(map) == kCVPixelFormatType_DepthFloat32
       else {
         throw CaptureError.invalidFrame
       }
       let w = CVPixelBufferGetWidth(map)
       let h = CVPixelBufferGetHeight(map)
-      guard CVPixelBufferGetWidth(confidence) == w, CVPixelBufferGetHeight(confidence) == h,
-        CVPixelBufferLockBaseAddress(map, .readOnly) == kCVReturnSuccess
+      guard CVPixelBufferLockBaseAddress(map, .readOnly) == kCVReturnSuccess
       else { throw CaptureError.invalidFrame }
       defer { CVPixelBufferUnlockBaseAddress(map, .readOnly) }
-      guard CVPixelBufferLockBaseAddress(confidence, .readOnly) == kCVReturnSuccess else {
-        throw CaptureError.invalidFrame
-      }
-      defer { CVPixelBufferUnlockBaseAddress(confidence, .readOnly) }
-      guard let base = CVPixelBufferGetBaseAddress(map),
-        let conf = CVPixelBufferGetBaseAddress(confidence)
-      else {
-        throw CaptureError.invalidFrame
-      }
+      guard let base = CVPixelBufferGetBaseAddress(map) else { throw CaptureError.invalidFrame }
       var values = Data(count: w * h * 2)
       let error = values.withUnsafeMutableBytes { bytes in
         var source = vImage_Buffer(
@@ -318,6 +317,19 @@ enum ScanDepthPolicy {
         return vImageConvert_PlanarFtoPlanar16F(&source, &target, vImage_Flags(kvImageDoNotTile))
       }
       guard error == kvImageNoError else { throw CaptureError.invalidFrame }
+      let name = String(format: "%@_%08d", prefix, index)
+      files.append(.init(name: name + ".f16", data: values))
+      let reference = DepthReference(file: name + ".f16", confidence: name + ".u8", width: w, height: h)
+      guard let confidence = depth.confidence else {
+        guard prefix == "shutter" else { throw CaptureError.invalidFrame }
+        return reference
+      }
+      guard CVPixelBufferGetPixelFormatType(confidence) == kCVPixelFormatType_OneComponent8,
+        CVPixelBufferGetWidth(confidence) == w, CVPixelBufferGetHeight(confidence) == h,
+        CVPixelBufferLockBaseAddress(confidence, .readOnly) == kCVReturnSuccess
+      else { throw CaptureError.invalidFrame }
+      defer { CVPixelBufferUnlockBaseAddress(confidence, .readOnly) }
+      guard let conf = CVPixelBufferGetBaseAddress(confidence) else { throw CaptureError.invalidFrame }
       var confidences = Data(count: w * h)
       confidences.withUnsafeMutableBytes { bytes in
         for row in 0..<h {
@@ -325,10 +337,8 @@ enum ScanDepthPolicy {
             from: conf.advanced(by: row * CVPixelBufferGetBytesPerRow(confidence)), byteCount: w)
         }
       }
-      let name = String(format: "%@_%08d", prefix, index)
-      files.append(.init(name: name + ".f16", data: values))
       files.append(.init(name: name + ".u8", data: confidences))
-      return DepthReference(file: name + ".f16", confidence: name + ".u8", width: w, height: h)
+      return reference
     }
     func finish(
       details: CaptureDetails?,

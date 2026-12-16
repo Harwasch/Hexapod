@@ -25,10 +25,14 @@ struct HexApp: App {
             transaction.disablesAnimations = true
           }
         }
-        // Retain WebKit early on normal launches; fixture launches wait for the globe.
+        .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)) { _ in
+          ModelQueue.shared.environment(hot: ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue)
+        }
         .task {
-          if !LaunchMode.current.isUITest { _ = CesiumGlobeSession.shared }
+          ModelQueue.shared.environment(foreground: scenePhase == .active,
+            hot: ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue)
           let root = LaunchMode.current.captureRoot
+          await ModelQueue.shared.restore(root: root)
           await Task.detached(priority: .utility) {
             guard let captures = try? LocalCapture.list(at: root) else { return }
             for capture in captures where capture.interrupted {
@@ -38,6 +42,7 @@ struct HexApp: App {
           if scenePhase == .active { await CaptureUploadQueue.shared.resumeQueued() }
         }
         .onChange(of: scenePhase) { _, phase in
+          ModelQueue.shared.environment(foreground: phase == .active)
           if phase == .active { Task { await CaptureUploadQueue.shared.resumeQueued() } }
         }
     }

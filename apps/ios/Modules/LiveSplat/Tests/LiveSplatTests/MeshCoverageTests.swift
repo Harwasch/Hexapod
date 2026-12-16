@@ -294,6 +294,9 @@ import Testing
   let table = MeshCellTable(map)
   #expect(table.state(map.rule.key(first)) == 15)
   #expect(table.state(map.rule.key(second)) == 9)
+  let highlighted = MeshCellTable(map, creditedAt: 2)
+  #expect(highlighted.state(map.rule.key(first)) == 31)
+  #expect(highlighted.state(map.rule.key(second)) == 9)
   #expect(table.state(.zero) == 0)
   #expect(MemoryLayout<SIMD4<Int32>>.stride == 16)
 }
