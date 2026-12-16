@@ -1,9 +1,10 @@
 import Capture
 import Foundation
+import Globe
 import Upload
 
-/// Only categories and numbers. Never put paths, sensor content or localized
-/// error descriptions in the share sheet or the uploaded archive.
+/// Capture statistics contain only categories and numbers. Cloud job failures
+/// go to the separate local diagnostics log, outside the uploaded archive.
 struct ModelDiagnostics: Codable, Sendable {
   enum Outcome: String {
     case accepted, captureError, tracking, resolution, exposure, texture, blur, novelty, writer
@@ -16,6 +17,16 @@ struct ModelDiagnostics: Codable, Sendable {
   mutating func record(_ outcome: Outcome) {
     if outcome == .accepted { accepted += 1 }
     else { rejected[outcome.rawValue, default: 0] += 1 }
+  }
+
+  static func recordJob(
+    _ progress: CatalogCaptureState.ModelProgress?, previous: CatalogCaptureState.ModelProgress?,
+    for capture: LocalCapture
+  ) {
+    guard let progress, let error = progress.failure,
+      previous?.failure != error || previous?.finishedAt != progress.finishedAt else { return }
+    UploadDiagnostics.modelFailure(error, in: capture.uploadDirectory, captureID: capture.id,
+      credential: APICredentials.token)
   }
 
   static func failure(_ error: any Error, defaults: UserDefaults = .standard) {

@@ -91,6 +91,7 @@ from errors import (  # noqa: E402
 )
 from executor import RunResult, execute  # noqa: E402
 from harmonics import check_degree as check_sh_degree  # noqa: E402
+from live import MODEL_PHASES  # noqa: E402
 from live import latest as latest_live  # noqa: E402
 from live import records as live_records  # noqa: E402
 from live_payload import LOCAL_NAME as LIVE_PAYLOAD_NAME  # noqa: E402
@@ -111,6 +112,7 @@ __all__ = [
     "CALL_BOOK",
     "DEFAULT_ALIGN_MAX_FRAMES",
     "LIVE_PAYLOAD_NAME",
+    "MODEL_PHASES",
     "PIPELINE_DIR",
     "PLATFORM_WORDS",
     "PROVIDERS",

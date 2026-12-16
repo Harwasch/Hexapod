@@ -114,3 +114,55 @@ struct CatalogStateTests {
     #expect(snapshot.resolvingAssetURLs(relativeTo: nil).bridgeSnapshot().scans[0].tilesetURL == nil)
   }
 }
+
+extension CatalogStateTests {
+  @Test func modelProgressFollowsCommandsAndIgnoresOtherRecipes() throws {
+    let splat: [String: Any] = [
+      "recipe": "photo-reconstruct", "createdAt": "2027", "status": "in-progress",
+      "steps": [["stageId": "train", "ordinal": 1, "status": "in-progress",
+        "metrics": ["progress": ["done": 95, "total": 100]]]]
+    ]
+    #expect(try state(["status": "in-progress", "jobs": [splat]]).modelProgress == nil)
+    let cases: [(String, String?, Int, Int, CatalogCaptureState.ModelProgress.Phase, Int)] = [
+      ("normalize", nil, 1, 2, .align, 5), ("pose", nil, 1, 2, .align, 15),
+      ("mesh", nil, 4, 5, .mesh, 20), ("mesh", "mesh", 3, 5, .mesh, 32),
+      ("mesh", "texture", 0, 1, .texture, 40), ("mesh", "materials", 0, 1, .materials, 60),
+      ("mesh", "export", 4, 5, .export, 96), ("mesh", "export", 1, 1, .export, 99),
+      ("mesh", "export", 1, 0, .export, 80), ("mesh", "unknown", 1, 2, .mesh, 20),
+    ]
+    for (id, phase, done, total, expected, percent) in cases {
+      var metrics: [String: Any] = ["progress": ["done": done, "total": total]]
+      metrics["modelPhase"] = phase
+      let job: [String: Any] = [
+        "recipe": "model-reconstruct", "createdAt": "2026", "status": "in-progress",
+        "steps": [["stageId": id, "ordinal": 0, "status": "in-progress", "metrics": metrics]]
+      ]
+      var old = job
+      old["createdAt"] = "2025"
+      old["status"] = "error"
+      let catalog = try state(["status": "in-progress", "jobs": [job, splat, old]])
+      let model = try #require(catalog.modelProgress)
+      #expect(model.phase == expected && model.percent == percent)
+      #expect(!model.ready && model.failure == nil)
+      #expect(catalog.label == "Training 95%")
+    }
+  }
+
+  @Test func modelRetryIgnoresStaleStepsAndPreparationDownloads() throws {
+    var job: [String: Any] = [
+      "recipe": "model-reconstruct", "createdAt": "2026", "status": "not-started",
+      "steps": [
+        ["stageId": "mesh", "status": "not-started", "ordinal": 2, "metrics": ["modelPhase": "export"]],
+        ["stageId": "normalize", "status": "in-progress", "ordinal": 0,
+          "metrics": ["preparing": true, "progress": ["done": 1, "total": 1]]],
+      ],
+    ]
+    for status in ["not-started", "in-progress", "cancelled"] {
+      job["status"] = status
+      let catalog = try state(["status": "error", "jobs": [job]])
+      let model = try #require(catalog.modelProgress)
+      #expect(model.phase == .align && model.percent == 0)
+      #expect((model.failure != nil) == (status == "cancelled"))
+    }
+  }
+}

@@ -42,6 +42,10 @@ def test_fallback_undistorts_before_dense_mesh(tmp_path: Path) -> None:
 
     class Stub:
         work_dir = tmp_path
+        attempt = 1
+
+        def log(self, message: str) -> None:
+            pass
 
         def input(self, name: str) -> Path:
             return tmp_path / name
@@ -61,3 +65,68 @@ def test_fallback_undistorts_before_dense_mesh(tmp_path: Path) -> None:
     assert commands[0][1] == "image_undistorter"
     assert commands[0][commands[0].index("--output_path") + 1] == str(tmp_path)
     assert "8192" in commands[-1]
+
+
+def test_mesh_reports_real_commands_and_publishes_native_glb(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    import live
+    import live_payload
+    from artifacts import ArtifactDecl
+
+    commands: list[tuple[str, int, int]] = []
+
+    def run(ctx: StageContext, argv: list[str]) -> None:
+        phase = live.latest(ctx.log_path.read_text())["model"]
+        commands.append((phase["phase"], phase["done"], phase["total"]))
+        if argv[0] == "blender":
+            (ctx.output("scene") / "native.glb").write_bytes(b"glTF-native")
+        if argv[0] == "gltfpack":
+            Path(argv[argv.index("-o") + 1]).write_bytes(b"compressed")
+        if "refine.py" in argv[1]:
+            scores = ctx.output("scene") / "scores"
+            scores.mkdir()
+            (scores / "iterations.jsonl").write_text('{"psnr":30,"lpips":0.1}')
+
+    monkeypatch.setattr(StageContext, "run", run)
+    ctx = StageContext(
+        recipe="model-reconstruct",
+        run_id="test",
+        stage_id="mesh",
+        impl="textured_mesh",
+        params={},
+        attempt=2,
+        gpu_tier="l4",
+        out_dir=tmp_path / "out",
+        work_dir=tmp_path,
+        checkpoint_dir=tmp_path / "checkpoint",
+        log_path=tmp_path / "log.txt",
+        checkpoint_key="key",
+        attempts_path=tmp_path / "attempts.json",
+        _inputs={key: tmp_path / key for key in ("frames", "poses", "holdout")},
+        _produces={
+            "scene": ArtifactDecl("scene", kind="dir"),
+            "model.glb": ArtifactDecl("model.glb"),
+        },
+    )
+    model_scan.reconstruct(ctx)
+    assert commands == [
+        *(("mesh", i, 5) for i in range(5)),
+        ("texture", 0, 1),
+        ("materials", 0, 1),
+        *(("export", i, 5) for i in range(5)),
+    ]
+    assert ctx.output("model.glb").read_bytes() == b"glTF-native"
+
+    class Transfer:
+        def get(self, key: str, target: Path) -> int:
+            assert key == "key/live/telemetry.json"
+            target.write_bytes((ctx.checkpoint_dir / "live/telemetry.json").read_bytes())
+            return target.stat().st_size
+
+    request = SimpleNamespace(impl=ctx.impl, params={}, checkpoint_key="key", checkpoint_every_s=60)
+    assert live_payload.Poller().poll(request, Transfer(), tmp_path, 0) == [
+        ("model", {"phase": "export", "done": 4, "total": 5, "attempt": 2})
+    ]

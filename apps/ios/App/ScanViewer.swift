@@ -4,6 +4,7 @@
   import SceneKit
   @preconcurrency import MetalKit
   import SwiftUI
+  import Upload
   import simd
 
   private struct NativeMesh: @unchecked Sendable {
@@ -73,7 +74,9 @@
               Button {
                 retry += 1
               } label: {
-                Image(systemName: "arrow.clockwise")
+                if capture.isModel {
+                  Image(systemName: "arrow.clockwise").foregroundStyle(.red)
+                } else { Image(systemName: "arrow.clockwise") }
               }
               .accessibilityLabel("Retry")
             }
@@ -94,7 +97,7 @@
       }
       .foregroundStyle(.white)
       .accessibilityElement(children: .contain).accessibilityIdentifier("viewer.screen")
-      .task(id: ViewerLoadKey(url: source?.ply, retry: retry)) {
+      .task(id: ViewerLoadKey(url: source?.download, retry: retry)) {
         loading = true
         failed = false
         defer { if !Task.isCancelled { loading = false } }
@@ -112,21 +115,32 @@
           return
         }
         do {
-          if capture.isModel {
-            let (file, response) = try await URLSession.shared.download(from: source.glb)
+          if source.format == .model {
+            let (file, response) = try await URLSession.shared.download(from: source.download)
             defer { try? FileManager.default.removeItem(at: file) }
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw LiveSplatError.unavailable }
-            let asset = try await NativeMesh.load(file)
+            guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+            guard http.statusCode == 200 else { throw UploadError.http(http.statusCode, detail: nil) }
+            // URLSession returns a temporary .tmp file. Preserve the GLB extension for the loader.
+            let glb = file.appendingPathExtension("glb")
+            try FileManager.default.moveItem(at: file, to: glb)
+            defer { try? FileManager.default.removeItem(at: glb) }
+            let asset = try await NativeMesh.load(glb)
             try Task.checkCancellation()
             textured = GLTFSCNSceneSource(asset: asset.value).defaultScene
-            failed = textured == nil
+            if textured == nil { throw LiveSplatError.unavailable }
             return
           }
           let cloud = try await ViewerScene.cloud(source, room: scene?.room, cache: files.splatCache)
           try Task.checkCancellation()
           scene = cloud
           if cloud.room.slabs.isEmpty { cutaway = false }
-        } catch { if !Task.isCancelled { failed = true } }
+        } catch {
+          guard !Task.isCancelled else { return }
+          failed = true
+          if source.format == .model {
+            UploadDiagnostics.record(error, in: capture.uploadDirectory, captureID: capture.id, phase: .refine)
+          }
+        }
       }
     }
     private struct ViewerLoadKey: Equatable {
@@ -182,7 +196,7 @@
       let metadata = try? await URLSession.shared.data(from: source.catalog)
       let frame = CloudSplatFrame(catalog: metadata?.0)
       try Task.checkCancellation()
-      let (file, response) = try await URLSession.shared.download(from: source.ply)
+      let (file, response) = try await URLSession.shared.download(from: source.download)
       defer { try? FileManager.default.removeItem(at: file) }
       guard (response as? HTTPURLResponse)?.statusCode == 200 else {
         throw LiveSplatError.unavailable

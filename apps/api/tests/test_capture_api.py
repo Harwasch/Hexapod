@@ -23,10 +23,11 @@ from sqlalchemy.orm import Session
 from app.api.deps import _db
 from app.main import create_app
 from app.models import Artifact, Job, JobStep
-from app.models.enums import ArtifactKind, CaptureStatus, RunStatus
+from app.models.enums import CaptureStatus, RunStatus
 from app.services import captures as capture_service
 from app.services import recipes as recipe_service
 from app.storage import S3Storage, get_storage
+from app.worker import outputs, steps
 
 BUCKET = "twin-test"
 REGION = "us-east-1"
@@ -544,15 +545,31 @@ def test_bundle_resume_and_queue_use_existing_ledger(
             stage_id="mesh",
             impl="textured_mesh",
             ordinal=2,
-            status=RunStatus.COMPLETE,
+            status=RunStatus.IN_PROGRESS,
         )
+        db.add(step)
+        steps.report_model_progress(db, step, [{"phase": "export", "done": 2, "total": 5}])
+        running = client.get(base).json()["jobs"][0]["steps"][0]
+        assert running["stageId"] == "mesh"
+        assert running["metrics"]["modelPhase"] == "export"
+        assert running["metrics"]["progress"]["done"] == 2
+        assert running["metrics"]["progress"]["total"] == 5
+        step.status = RunStatus.COMPLETE
+        step.metrics = {}
         db.add(
-            Artifact(job_step=step, kind=ArtifactKind.MESH, storage_key="runs/test/mesh/model.glb")
+            Artifact(
+                job_step=step,
+                kind=outputs.kind_for("model.glb"),
+                storage_key="runs/test/mesh/model.glb",
+            )
         )
         db.commit()
         assert client.get(base + "/model.glb").status_code == 404
         finished.status = RunStatus.COMPLETE
         db.commit()
+        artifact = client.get(base).json()["jobs"][0]["steps"][0]["artifacts"][0]
+        assert artifact["kind"] == "mesh"
+        assert artifact["storageKey"] == "runs/test/mesh/model.glb"
         result = client.get(base + "/model.glb", follow_redirects=False)
         assert result.status_code == 307
         assert "/mesh/model.glb?" in result.headers["location"]

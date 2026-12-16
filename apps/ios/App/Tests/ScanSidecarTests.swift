@@ -43,11 +43,10 @@ import Testing
   defer { try? FileManager.default.removeItem(at: root) }
   let capture = LocalCapture(directory: root.appendingPathComponent("Captures/test"), upload: nil)
   let base = URL(string: "https://example.invalid/api/v1")
-  #expect(ViewerSource(capture: capture, api: base, ready: false, fixture: false) == nil)
+  #expect(ViewerSource(capture: capture, api: base, remote: nil, fixture: false) == nil)
   let id = UUID()
   try CloudSplatRecord(siteID: UUID(), scanID: id).save(for: capture)
-  #expect(ViewerSource(capture: capture, api: base, ready: true, fixture: true) == nil)
-  let source = try #require(ViewerSource(capture: capture, api: base, ready: false, fixture: false))
-  #expect(source.glb.path == "/api/v1/captures/\(id.uuidString)/model.glb")
-  #expect(source.ply.path == "/api/v1/captures/\(id.uuidString)/splat.ply")
+  #expect(ViewerSource(capture: capture, api: base, remote: nil, fixture: true) == nil)
+  let source = try #require(ViewerSource(capture: capture, api: base, remote: nil, fixture: false))
+  #expect(source.download.path == "/api/v1/captures/\(id.uuidString)/splat.ply")
 }

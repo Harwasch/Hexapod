@@ -10,6 +10,8 @@ from typing import Any
 
 import arkit_ingest
 import capture_bundle as bundle
+import live
+import live_payload
 from contracts import StageContext, StageOutcome
 
 
@@ -62,11 +64,17 @@ def normalize(ctx: StageContext) -> StageOutcome:
     )
 
 
+def _progress(ctx: StageContext, phase: str, done: int = 0, total: int = 1) -> None:
+    # Count finished commands within this phase. Only the worker can confirm publication.
+    payload = {"phase": phase, "done": done, "total": total, "attempt": ctx.attempt}
+    ctx.log(live.MODEL_TAG + json.dumps(payload))
+
+
 def openmvs(ctx: StageContext) -> Path:
     # InterfaceCOLMAP resolves images/ relative to the process working directory.
     dense = ctx.work_dir
     dense.mkdir(exist_ok=True)
-    ctx.run(
+    mesh = [
         [
             "colmap",
             "image_undistorter",
@@ -78,9 +86,7 @@ def openmvs(ctx: StageContext) -> Path:
             str(dense),
             "--output_type",
             "COLMAP",
-        ]
-    )
-    for command in [
+        ],
         ["InterfaceCOLMAP", "-i", str(dense), "-o", "scene.mvs"],
         [
             "DensifyPointCloud",
@@ -105,6 +111,12 @@ def openmvs(ctx: StageContext) -> Path:
             "--resolution-level",
             "0",
         ],
+    ]
+    for index, command in enumerate(mesh):
+        _progress(ctx, "mesh", index, len(mesh))
+        ctx.run(command if index == 0 else [*command, "--max-threads", "4"])
+    _progress(ctx, "texture")
+    ctx.run(
         [
             "TextureMesh",
             "dense.mvs",
@@ -118,20 +130,23 @@ def openmvs(ctx: StageContext) -> Path:
             "0",
             "--max-texture-size",
             "8192",
-        ],
-    ]:
-        ctx.run([*command, "--max-threads", "4"])
+            "--max-threads",
+            "4",
+        ]
+    )
     return ctx.work_dir / "atlas.obj"
 
 
 def reconstruct(ctx: StageContext) -> StageOutcome:
     if ctx.param("backend", "openmvs") != "openmvs":
         raise ValueError("only OpenMVS is enabled")
+    ctx = live_payload.observe(ctx)
     source = openmvs(ctx)
     tools = Path(__file__).resolve().parent.parent / "scan-to-scene"
     scene = ctx.output("scene")
+    _progress(ctx, "materials")
     ctx.run([sys.executable, str(tools / "materials.py"), str(source)])
-    ctx.run(
+    export = [
         [
             "blender",
             "-b",
@@ -145,9 +160,7 @@ def reconstruct(ctx: StageContext) -> StageOutcome:
             "--",
             str(source),
             str(scene),
-        ]
-    )
-    ctx.run(
+        ],
         [
             sys.executable,
             str(tools / "refine.py"),
@@ -156,10 +169,10 @@ def reconstruct(ctx: StageContext) -> StageOutcome:
             str(scene / "scores"),
             "--iterations",
             "0",
-        ]
-    )
+        ],
+    ]
     for level, ratio in enumerate(("1", "0.5", "0.2")):
-        ctx.run(
+        export.append(
             [
                 "gltfpack",
                 "-i",
@@ -175,6 +188,9 @@ def reconstruct(ctx: StageContext) -> StageOutcome:
                 "4",
             ]
         )
+    for index, command in enumerate(export):
+        _progress(ctx, "export", index, len(export))
+        ctx.run(command)
     (scene / "native.glb").replace(ctx.output("model.glb"))
     scores = json.loads((scene / "scores" / "iterations.jsonl").read_text())
     return StageOutcome(metrics={"psnr": scores["psnr"], "lpips": scores["lpips"]})

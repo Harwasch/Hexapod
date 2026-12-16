@@ -264,3 +264,86 @@ private struct WaitingUpload: FixtureCaptureServing {
     #expect(queue.presentation(for: scan, backgrounded: false).percent == "2%")
   }
 #endif
+
+@Test func onlyPublishedNativeModelOpensEvenWithVideoAndCachedSplat() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let directory = root.appendingPathComponent("Captures/model")
+  try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+  try Data().write(to: directory.appendingPathComponent("rgb.mov"))
+  var upload = try UploadState(name: "Model", totalBytes: 10)
+  let id = UUID()
+  upload.captureID = id.uuidString
+  upload.storedInCloud = true
+  let local = LocalCapture(directory: directory, upload: upload)
+  #expect(local.canTrainSplat)
+  try Data().write(to: directory.appendingPathComponent("stills.json"))
+  #expect(local.hasVideo && !local.canTrainSplat)
+  try CloudSplatRecord(siteID: UUID(), scanID: UUID()).save(for: local)
+  let base = URL(string: "https://example.invalid/api/v1")
+  for (status, kind, key, ready) in [
+    ("in-progress", "mesh", "model.glb", false), ("complete", "mesh", "lod0.glb", false),
+    ("complete", "splat", "model.glb", false), ("complete", "mesh", "model.glb", true),
+  ] {
+    let json = """
+      {"status":"complete","jobs":[{"recipe":"model-reconstruct","status":"\(status)",
+        "createdAt":"2026","steps":[{"stageId":"mesh","status":"complete","ordinal":2,"metrics":{},
+        "artifacts":[{"kind":"\(kind)","storageKey":"runs/job/mesh/\(key)"}]}]}]}
+      """
+    let remote = try JSONDecoder().decode(CatalogCaptureState.self, from: Data(json.utf8))
+    let source = ViewerSource(capture: local, api: base, remote: remote, fixture: false)
+    #expect((source != nil) == ready)
+    #expect((remote.modelProgress?.percent == 100) == ready)
+    if ready {
+      #expect(source?.format == .model)
+      #expect(source?.download.path == "/api/v1/captures/\(id.uuidString)/model.glb")
+      #expect(ViewerSource(capture: local, api: base, remote: remote, fixture: true) == nil)
+    }
+  }
+}
+
+@Test func modelFailureRecordsFullReasonOnceAcrossPollsAndRedactsSignedURLs() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let local = LocalCapture(directory: root.appendingPathComponent("Captures/model"), upload: nil)
+  let trace = String(repeating: "line\n", count: 200) + "last line"
+  let job: [String: Any] = [
+    "recipe": "model-reconstruct", "status": "error", "createdAt": "2026",
+    "error": "https://example.invalid/?signature=private " + trace,
+    "steps": [["stageId": "mesh", "status": "error", "ordinal": 2, "metrics": ["modelPhase": "texture"]]]
+  ]
+  let data = try JSONSerialization.data(withJSONObject: ["status": "error", "jobs": [job]])
+  let remote = try JSONDecoder().decode(CatalogCaptureState.self, from: data)
+  let progress = try #require(remote.modelProgress)
+  #expect(progress.phase == .texture && !progress.ready)
+  ModelDiagnostics.recordJob(progress, previous: nil, for: local)
+  ModelDiagnostics.recordJob(progress, previous: progress, for: local)
+  let lines = try Data(contentsOf: UploadDiagnostics.file(in: local.uploadDirectory)).split(separator: 10)
+  #expect(lines.count == 1)
+  let row = try #require(JSONSerialization.jsonObject(with: lines[0]) as? [String: Any])
+  #expect(row["detail"] as? String == "[redacted] " + trace)
+  #expect(!FileManager.default.fileExists(atPath: local.directory.path))
+}
+
+@Test func modelDetailUsesIconControlsAndRequiresConfirmationBeforeProcessing() throws {
+  // SwiftUI is outside the Linux target. Check the wiring to the tested catalog and viewer policies.
+  let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+  let home = try String(contentsOf: app.appendingPathComponent("HomeScreen.swift"), encoding: .utf8)
+  let button = try #require(home.range(of: "if capture.showRefine {"))
+  let confirm = try #require(home.range(of: "Button(\"Refine in cloud\")"))
+  let action = home[button.upperBound..<confirm.lowerBound]
+  #expect(action.contains("refineConfirmation = true"))
+  #expect(action.contains("Image(systemName: \"cube\")"))
+  #expect(!action.contains("refineInCloud("))
+  #expect(home[confirm.upperBound...].contains("refineInCloud(capture.local)"))
+  let display = try #require(home.range(of: "private struct ModelSteps: View"))
+  let end = try #require(home.range(of: "private struct ReconstructionStatus: View"))
+  let steps = home[display.upperBound..<end.lowerBound]
+  #expect(steps.contains("Phase.allCases") && steps.contains(".red"))
+  #expect(steps.components(separatedBy: "Text(").count == 2)
+  #expect(steps.contains(#"Text("\(progress.percent)%")"#))
+  #expect(home.contains(".onChange(of: capture.modelProgress?.ready)"))
+  let viewer = try String(contentsOf: app.appendingPathComponent("ScanViewer.swift"), encoding: .utf8)
+  #expect(viewer.contains("if source.format == .model"))
+  #expect(viewer.contains("GLTFSCNSceneSource(asset: asset.value).defaultScene"))
+}

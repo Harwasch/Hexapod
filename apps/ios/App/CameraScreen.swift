@@ -508,7 +508,7 @@ private enum CameraStyle {
           }
           Spacer(minLength: 0)
         }
-        if capture.hasVideo {
+        if capture.canTrainSplat {
           Button(action: train) {
             Label("Train on phone", systemImage: "sparkles")
               .font(.headline).frame(maxWidth: .infinity).frame(height: 56)
