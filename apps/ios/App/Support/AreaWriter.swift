@@ -92,10 +92,10 @@
         try autoreleasepool {
           let quality = CIImageRepresentationOption(
             rawValue: kCGImageDestinationLossyCompressionQuality as String)
-          guard
+          guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
             let jpeg = context.jpegRepresentation(
               of: CIImage(cvPixelBuffer: sample.image),
-              colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
+              colorSpace: colorSpace,
               options: [quality: ModelStillEncoding.jpegQuality])
           else { throw CaptureError.recordingFailed }
           try bundle.appendArea(frame, original: member.file, jpeg: jpeg)

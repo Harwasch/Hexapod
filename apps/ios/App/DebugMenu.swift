@@ -171,8 +171,7 @@ import Voice
           throw ProviderError.fixtureNotSelected
         }
         // Copy once; future launches do not rely on a transient security-scoped URL.
-        let destination = FileManager.default.urls(
-          for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let destination = LaunchMode.current.captureRoot.deletingLastPathComponent()
           .appendingPathComponent("DebugFixtures/\(UUID().uuidString)")
         try FileManager.default.createDirectory(
           at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)

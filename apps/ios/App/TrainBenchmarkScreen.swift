@@ -61,9 +61,7 @@
       work = Task {
         do {
           let capture = try await Task.detached {
-            let root = FileManager.default.urls(
-              for: .applicationSupportDirectory, in: .userDomainMask)[0]
-              .appendingPathComponent("Captures")
+            let root = LaunchMode.current.captureRoot
             // Same local inventory as Captures; manifest date determines recency.
             let captures = try LocalCapture.list(at: root).filter { $0.canTrainSplat }
             return captures.compactMap { local -> (URL, String)? in

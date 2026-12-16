@@ -63,8 +63,9 @@ public enum CaptureArchive {
         guard values.isRegularFile == true, values.isSymbolicLink != true else {
           throw CaptureError.invalidFile
         }
-        let size = (try FileManager.default.attributesOfItem(atPath: url.path)[.size] as! NSNumber)
-          .uint64Value
+        guard let number = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber
+        else { throw CaptureError.invalidFile }
+        let size = number.uint64Value
         guard size < 8_589_934_592 else { throw CaptureError.invalidFile }
         if name != "manifest.json" {
           guard manifest.files.first(where: { $0.path == name })?.bytes == size else {

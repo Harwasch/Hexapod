@@ -86,3 +86,16 @@ import Testing
     }
   }
 }
+
+@Test func homeDoesNotOpenDeviceEnginesOrDecodeOldMediaBeforeEntry() throws {
+  let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+  let camera = try String(contentsOf: app.appendingPathComponent("CameraScreen.swift"), encoding: .utf8)
+  #expect(camera.contains("@State private var openedCamera = false"))
+  #expect(camera.contains("if allowed && !needsCameraEntry && !busyArea && !usesArea"))
+  #expect(camera.contains("if let directory = model.latestCapture"))
+  #expect(!camera.contains("LocalCapture.list("))
+  #expect(!camera.contains("var area = AreaCapture()"))
+  let lifecycle = try String(contentsOf: app.appendingPathComponent("HexApp.swift"), encoding: .utf8)
+  #expect(lifecycle.contains(".receive(on: DispatchQueue.main)"))
+  #expect(lifecycle.contains("guard phase == .active"))
+}

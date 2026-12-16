@@ -197,7 +197,7 @@
         mask.shape.count == 2 || (mask.shape.count == 4 && mask.shape[0] == 1 && mask.shape[1] == 1)
       else { throw PerceptionError.unsupportedModel }
       let height = mask.shape[mask.shape.count - 2].intValue
-      let width = mask.shape.last!.intValue
+      let width = mask.shape.last?.intValue ?? 0
       guard width > 0, height > 0 else { throw PerceptionError.invalidGeometry }
       // Multidimensional indexing respects non-contiguous Core ML strides.
       var pixels: [UInt8] = []
@@ -218,7 +218,7 @@
   public actor RuntimeSegmenter: Segmenter {
     private let configuration: ModelConfiguration?
     private let layout: CoreMLPromptLayout?
-    private let directory: URL
+    private let directory: URL?
     private let fallback = VisionSegmenter()
     private var primary: CoreMLSegmenter?
     private var attempted = false
@@ -228,11 +228,7 @@
     ) {
       self.configuration = configuration
       self.layout = layout
-      self.directory =
-        directory
-        ?? FileManager.default.urls(
-          for: .applicationSupportDirectory,
-          in: .userDomainMask)[0].appendingPathComponent("Hex/Segmentation", isDirectory: true)
+      self.directory = directory
     }
     public func segment(_ image: CameraImage, prompt: SubjectPrompt) async throws -> SubjectMask {
       if !attempted {
@@ -247,7 +243,10 @@
     }
     private func load(_ configuration: ModelConfiguration, layout: CoreMLPromptLayout) async {
       do {
-        let url = try await ModelCache(directory: directory).model(configuration)
+        guard let cache = directory ?? FileManager.default.urls(for: .applicationSupportDirectory,
+          in: .userDomainMask).first?.appendingPathComponent("Hex/Segmentation", isDirectory: true)
+        else { return }
+        let url = try await ModelCache(directory: cache).model(configuration)
         primary = try CoreMLSegmenter(modelURL: url, layout: layout)
       } catch { primary = nil }
     }

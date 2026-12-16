@@ -241,7 +241,10 @@
       defer { CVPixelBufferUnlockBaseAddress(confidence, .readOnly) }
       let x = CVPixelBufferGetWidth(map) / 2
       let y = CVPixelBufferGetHeight(map) / 2
-      guard CVPixelBufferGetPixelFormatType(map) == kCVPixelFormatType_DepthFloat32,
+      guard x < CVPixelBufferGetWidth(map), y < CVPixelBufferGetHeight(map),
+        x < CVPixelBufferGetWidth(confidence), y < CVPixelBufferGetHeight(confidence),
+        CVPixelBufferGetPixelFormatType(confidence) == kCVPixelFormatType_OneComponent8,
+        CVPixelBufferGetPixelFormatType(map) == kCVPixelFormatType_DepthFloat32,
         let base = CVPixelBufferGetBaseAddress(map),
         let conf = CVPixelBufferGetBaseAddress(confidence),
         conf.advanced(by: y * CVPixelBufferGetBytesPerRow(confidence) + x)

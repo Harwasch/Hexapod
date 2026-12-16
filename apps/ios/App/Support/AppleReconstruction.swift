@@ -9,6 +9,7 @@
 
   extension ModelSamples {
     func sample(at index: Int, context: CIContext) throws -> PhotogrammetrySample {
+      guard stills.indices.contains(index) else { throw CaptureError.invalidFrame }
       let still = stills[index]
       let frame = still.frame
       guard
@@ -53,9 +54,10 @@
           defer { CVPixelBufferUnlockBaseAddress(map, []) }
           if let base = CVPixelBufferGetBaseAddress(map) {
             depth.values.withUnsafeBytes { bytes in
+              guard let source = bytes.baseAddress else { return }
               for row in 0..<depth.height {
                 base.advanced(by: row * CVPixelBufferGetBytesPerRow(map)).copyMemory(
-                  from: bytes.baseAddress!.advanced(by: row * depth.width * 4),
+                  from: source.advanced(by: row * depth.width * 4),
                   byteCount: depth.width * 4)
               }
             }
@@ -116,7 +118,10 @@
       _ directory: URL, engine: ModelEngine,
       update: @escaping @Sendable (ModelUpdate) async -> Void
     ) async throws {
-      guard PhotogrammetrySession.isSupported else { throw CaptureError.unsupported }
+      #if targetEnvironment(simulator)
+      throw CaptureError.unsupported
+      #else
+      guard #available(iOS 26.0, *), PhotogrammetrySession.isSupported else { throw CaptureError.unsupported }
       let files = ScanSidecars(capture: directory)
       let capacity = try files.directory.resourceValues(forKeys: [
         .volumeAvailableCapacityForImportantUsageKey
@@ -138,6 +143,7 @@
         let inputs = try ModelSamples(directory)
         let context = CIContext(options: [.cacheIntermediates: false])
         let indices = inputs.indices(limit: PhotogrammetrySession.limits.maximumNumberOfInputImages)
+        guard !indices.isEmpty else { throw CaptureError.incomplete }
         let selected = Set(indices)
         for i in inputs.stills.indices where !selected.contains(i) { await update(.skipped(i)) }
         let samples = indices.lazy.compactMap { index -> PhotogrammetrySample? in
@@ -162,6 +168,7 @@
       } onCancel: {
         run.cancel()
       }
+      #endif
     }
   }
 #endif

@@ -145,7 +145,7 @@
           guard !Task.isCancelled else { return }
           scene = local
         }
-        if scene == nil { fallback = await CapturePreview.image(directory: capture.directory) }
+        if scene == nil && !capture.quarantined { fallback = await CapturePreview.image(directory: capture.directory) }
         do {
           if layer == .phone {
             let model = files.model

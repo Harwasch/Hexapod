@@ -8,11 +8,12 @@ import SwiftUI
     if let job = queue.jobs[id] {
       let failed = job.phase == .failed || job.phase == .cancelled
       let ready = job.phase == .ready
+      let resumable = queue.awaitingResume.contains(id)
       let tint = failed ? Color.red : ready ? HexStyle.teal : HexStyle.amber
       let image =
         failed
         ? "arrow.clockwise"
-        : ready
+        : resumable ? "play.fill" : ready
           ? "cube.fill"
           : queue.hot ? "thermometer.high" : job.phase == .running ? "cube" : "pause.fill"
       let glyph = ZStack {
@@ -26,11 +27,13 @@ import SwiftUI
         .accessibilityValue("\(job.phase.rawValue), \(Int(job.progress * 100)) percent")
       if interactive && !ready {
         Button {
-          if failed { queue.retry(id) } else { queue.cancel(id) }
+          if resumable { queue.resume(id) }
+          else if failed { queue.retry(id) }
+          else { queue.cancel(id) }
         } label: {
           glyph
         }
-        .accessibilityLabel(failed ? "Retry phone model" : "Cancel phone model")
+        .accessibilityLabel(resumable ? "Resume phone model" : failed ? "Retry phone model" : "Cancel phone model")
         .accessibilityIdentifier("model.action")
       } else {
         glyph

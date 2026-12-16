@@ -139,7 +139,7 @@ public struct UploadState: Codable, Equatable, Sendable {
   }
 
   public var progress: Double {
-    max(serverProgress ?? 0, acknowledgedFraction)
+    min(1, max(serverProgress ?? 0, acknowledgedFraction))
   }
 
   private var acknowledgedFraction: Double {
@@ -174,6 +174,30 @@ public struct UploadState: Codable, Equatable, Sendable {
     self.totalBytes = totalBytes
   }
 
+  public init(from decoder: Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    version = try values.decode(Int.self, forKey: .version)
+    bundleID = try values.decode(UUID.self, forKey: .bundleID)
+    name = try values.decode(String.self, forKey: .name)
+    totalBytes = try values.decode(UInt64.self, forKey: .totalBytes)
+    placement = try values.decodeIfPresent(BundlePlacement.self, forKey: .placement)
+    siteID = try values.decodeIfPresent(UUID.self, forKey: .siteID)
+    apiBase = try values.decodeIfPresent(String.self, forKey: .apiBase)
+    captureID = try values.decodeIfPresent(String.self, forKey: .captureID)
+    fileID = try values.decodeIfPresent(String.self, forKey: .fileID)
+    partSize = try values.decodeIfPresent(UInt64.self, forKey: .partSize)
+    completed = try values.decodeIfPresent([CompletedPart].self, forKey: .completed) ?? []
+    serverProgress = try values.decodeIfPresent(Double.self, forKey: .serverProgress)
+    jobID = try values.decodeIfPresent(String.self, forKey: .jobID)
+    storedInCloud = try values.decodeIfPresent(Bool.self, forKey: .storedInCloud)
+    lastError = try values.decodeIfPresent(String.self, forKey: .lastError)
+    paused = try values.decodeIfPresent(Bool.self, forKey: .paused)
+    enum Counts: CodingKey { case partsCompleted, partsTotal }
+    let counts = try decoder.container(keyedBy: Counts.self)
+    observe(completed: try counts.decodeIfPresent(Int.self, forKey: .partsCompleted),
+      total: try counts.decodeIfPresent(Int.self, forKey: .partsTotal))
+  }
+
   public mutating func acknowledge(part: Int, etag: String) throws {
     guard let partSize, !etag.isEmpty, etag.count <= 128 else { throw UploadError.invalidState }
     _ = try ChunkPlan(totalBytes: totalBytes, partSize: partSize).chunk(part)
@@ -206,8 +230,12 @@ public struct UploadState: Codable, Equatable, Sendable {
   }
 
   public static func load(from url: URL) throws -> UploadState {
+    let info = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
+    guard info.isRegularFile == true, info.isSymbolicLink != true,
+      let bytes = info.fileSize, bytes <= 8 << 20 else { throw UploadError.invalidState }
     var state = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
-    guard state.version == 1, state.totalBytes > 0 else { throw UploadError.invalidState }
+    guard state.version == 1, state.totalBytes > 0, !state.name.isEmpty,
+      (0...1).contains(state.serverProgress ?? 0) else { throw UploadError.invalidState }
     if state.partSize != nil { _ = try state.nextPart() }
     else if !state.completed.isEmpty { throw UploadError.invalidState }
     // The previous build used this single category for every interruption.

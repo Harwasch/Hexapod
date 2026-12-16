@@ -28,8 +28,11 @@
       self.device = device
       let library = try device.makeDefaultLibrary(bundle: .module)
       let descriptor = MTLRenderPipelineDescriptor()
-      descriptor.vertexFunction = library.makeFunction(name: "worldSurfaceVertex")
-      descriptor.fragmentFunction = library.makeFunction(name: "worldSurfaceMask")
+      guard let vertex = library.makeFunction(name: "worldSurfaceVertex"),
+        let fragment = library.makeFunction(name: "worldSurfaceMask")
+      else { throw CocoaError(.fileReadCorruptFile) }
+      descriptor.vertexFunction = vertex
+      descriptor.fragmentFunction = fragment
       descriptor.colorAttachments[0].pixelFormat = .r8Unorm
       pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
     }

@@ -6,6 +6,8 @@ import LiveSplat
 /// preserving paired frame/depth records and a real fixture video, without camera permission.
 enum FixtureCaptureRecording {
   static func save(source: URL, destination: URL, details: CaptureDetails) async throws -> URL {
+    RecordingDirectories.shared.begin(destination)
+    defer { RecordingDirectories.shared.end(destination) }
     let disk = try await RecordingDiskWriter.create(
       directory: destination, device: "Simulated fixture")
     let journal = try SessionJournal(destination, device: "Simulated fixture", model: false, video: true)

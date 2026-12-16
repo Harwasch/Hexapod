@@ -53,10 +53,10 @@ struct MeshBudget {
   private var order: [MeshBatch.ID] = []
 
   mutating func take(_ batches: [MeshBatch]) -> [MeshBatch] {
-    let live = Dictionary(uniqueKeysWithValues: batches.map { ($0.id, $0) })
+    let live = Dictionary(batches.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
     order.removeAll { live[$0] == nil }
-    let queued = Set(order)
-    order.append(contentsOf: batches.map(\.id).filter { !queued.contains($0) })
+    var queued = Set(order)
+    order.append(contentsOf: batches.map(\.id).filter { queued.insert($0).inserted })
     var remaining = Self.limit
     var selected: [MeshBatch] = []
     for id in order {

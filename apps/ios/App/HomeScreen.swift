@@ -111,7 +111,9 @@ enum HexStyle {
     } label: {
       Rectangle().fill(HexStyle.panel).aspectRatio(0.79, contentMode: .fit)
         .overlay {
-          if live && !LaunchMode.current.isUITest {
+          if capture.local.quarantined {
+            Image(systemName: "folder.badge.questionmark").font(.largeTitle)
+          } else if live && !LaunchMode.current.isUITest {
             ScanViewer(capture: capture.local, source: nil, embedded: true, poster: true)
               .allowsHitTesting(false).accessibilityHidden(true)
           } else { CaptureThumbnail(video: capture.video) }
@@ -241,7 +243,9 @@ private struct CaptureQualityBadge: View {
   var body: some View {
     ScrollView {
       VStack(spacing: 20) {
-        if capture.isModel {
+        if capture.local.quarantined {
+          interruptedIcon.font(.largeTitle).frame(height: 180)
+        } else if capture.isModel {
           ScanViewer(capture: capture.local, source: nil, embedded: true)
             .frame(height: 330).clipShape(RoundedRectangle(cornerRadius: 26))
         } else if let player {
@@ -249,7 +253,13 @@ private struct CaptureQualityBadge: View {
             .accessibilityLabel("Scan replay")
         } else { CaptureThumbnail(video: capture.video).frame(height: 300).clipped() }
         HStack(spacing: 18) {
-          ModelRing(id: capture.id)
+          if !capture.local.quarantined, capture.isModel, ModelQueue.shared.jobs[capture.id] == nil,
+            let manifest = capture.manifest {
+            Button {
+              ModelQueue.shared.enqueue(capture.local.directory, manifest: manifest)
+            } label: { Image(systemName: "cube").instrument() }
+              .accessibilityLabel("Build phone model")
+          } else if !capture.local.quarantined { ModelRing(id: capture.id) }
           if viewerSource != nil || hasPhone || FileManager.default.fileExists(
             atPath: ScanSidecars(capture: capture.local.directory).meshURL.path) {
             Button { viewing = true } label: {
@@ -407,6 +417,7 @@ private struct CaptureQualityBadge: View {
       }
     }
     .task {
+      guard !capture.local.quarantined else { return }
       selected = capture.id
       if capture.isModel {
         let current = capture
@@ -421,6 +432,7 @@ private struct CaptureQualityBadge: View {
       if !LaunchMode.current.isUITest && !capture.local.interrupted && capture.local.hasVideo { player = AVPlayer(url: capture.video) }
     }
     .task(id: [connectionRetry, queue.uploadRevision]) {
+      guard !capture.local.interrupted else { return }
       capture.serverUnavailable = false
       while !Task.isCancelled {
         var updated = capture
@@ -643,85 +655,6 @@ private struct ReconstructionStatus: View {
   }
 }
 
-private struct CaptureRow: Identifiable, Sendable {
-  var local: LocalCapture
-  let isModel: Bool
-  let manifest: CaptureManifest?
-  let details: CaptureDetails?
-  let date: Date
-  var remote: CatalogCaptureState?
-  var serverUnavailable = false
-  var id: String { local.id }
-  static var root: URL {
-    LaunchMode.current.captureRoot
-  }
-  init(_ local: LocalCapture) {
-    self.local = local
-    isModel = local.isModel || local.interrupted
-    details = local.details
-    manifest = try? JSONDecoder().decode(
-      CaptureManifest.self,
-      from: Data(contentsOf: local.directory.appendingPathComponent("manifest.json")))
-    let formatter = ISO8601DateFormatter()
-    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    date =
-      manifest.flatMap {
-        formatter.date(from: $0.startedAt) ?? ISO8601DateFormatter().date(from: $0.startedAt)
-      }
-      ?? (try? local.directory.resourceValues(forKeys: [.creationDateKey]).creationDate)
-      ?? .distantPast
-  }
-  var name: String {
-    if let site = details?.siteName, !site.isEmpty { return site }
-    if let name = local.upload?.name, name != "Capture", !name.isEmpty { return name }
-    return date.formatted(date: .abbreviated, time: .omitted)
-  }
-  var group: String {
-    let dateLabel = date.formatted(date: .abbreviated, time: .omitted)
-    return name == dateLabel ? dateLabel : "\(name)  ·  \(dateLabel)"
-  }
-  var symbol: String {
-    guard isModel else { return "circle.hexagongrid.fill" }
-    return local.frozenArea || manifest?.engine == "area" ? ModelEngine.area.symbol : ModelEngine.triangles.symbol
-  }
-  var video: URL { local.directory.appendingPathComponent(manifest?.video ?? "still_00000000.jpg") }
-  var modelProgress: CatalogCaptureState.ModelProgress? {
-    isModel ? remote?.modelProgress : nil
-  }
-  var cloudReady: Bool {
-    if isModel { return modelProgress?.ready == true }
-    return remote?.status == "complete" || local.cloudSplat != nil
-  }
-  var showRefine: Bool {
-    if let modelProgress, modelProgress.failure == nil { return false }
-    return CaptureStatus.refineVisible(upload: local.upload, remote: remote)
-  }
-  var route: GlobeRoute? {
-    if let route = CaptureStatus.trainedRoute(upload: local.upload, remote: remote) { return route }
-    if let site = details?.siteID { return GlobeRoute(siteID: site) }
-    return nil
-  }
-  mutating func refresh(configuration: ServiceConfiguration) async {
-    guard !local.interrupted else { return }
-    if let upload = try? UploadState.load(
-      from: local.uploadDirectory.appendingPathComponent("upload.json"))
-    {
-      local = LocalCapture(directory: local.directory, upload: upload)
-    }
-    do {
-      guard let fetched = try await CaptureStatus.fetch(local, configuration: configuration) else { return }
-      if isModel {
-        ModelDiagnostics.recordJob(fetched.modelProgress, previous: remote?.modelProgress, for: local)
-      }
-      remote = fetched
-      if !isModel, let route, let scanID = route.scanID {
-        _ = try? CloudSplatRecord(siteID: route.siteID, scanID: scanID).saveIfChanged(for: local)
-      }
-      serverUnavailable = false
-    } catch { if !Task.isCancelled { serverUnavailable = true } }
-  }
-}
-
 @MainActor struct GlobeScreen: View {
   @Environment(\.dismiss) private var dismiss
   let registry: PieceRegistry
@@ -800,7 +733,8 @@ private struct CaptureRow: Identifiable, Sendable {
   let registry: PieceRegistry
   @AppStorage("model.video") private var modelVideo = false
   @State private var token = ""
-  @AppStorage(ModelEngine.key) private var engine = ModelEngine.triangles
+  @AppStorage(ModelEngine.key) private var engineName = ModelEngine.triangles.rawValue
+  private var engine: ModelEngine { ModelEngine.resolve(engineName) }
   @State private var account = false
   @State private var saved = false
   @State private var saveFailed = false
@@ -822,7 +756,7 @@ private struct CaptureRow: Identifiable, Sendable {
           ForEach(ModelEngine.allCases, id: \.self) { item in
             let available = ModelCapabilities.available(item)
             Button {
-              engine = item
+              engineName = item.rawValue
             } label: {
               ZStack(alignment: .bottomTrailing) {
                 RoundedRectangle(cornerRadius: 20).fill(.thinMaterial)
@@ -869,7 +803,7 @@ private struct CaptureRow: Identifiable, Sendable {
               try APICredentials.setWriteToken(token)
               saved = true
               saveFailed = false
-              Task { await CaptureUploadQueue.shared.resumeQueued() }
+              Task { await CaptureUploadQueue.shared.resumeQueued(models: .shared) }
             } catch { saveFailed = true }
           } label: {
             Image(systemName: saved ? "checkmark.circle.fill" : saveFailed ? "key.slash" : "arrow.right.circle")

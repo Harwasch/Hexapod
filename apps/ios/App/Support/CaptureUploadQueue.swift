@@ -35,6 +35,7 @@ import Upload
     private let network = NWPathMonitor()
   #endif
   private var offline = false
+  private var resuming = false
   private var preparationFailures: Set<String> = []
   private let fixtureAPI: (any FixtureCaptureServing)?
   init(fixtureAPI: (any FixtureCaptureServing)? = LaunchMode.current.captureAPI) {
@@ -77,7 +78,7 @@ import Upload
   }
 
   func canDelete(_ capture: LocalCapture) -> Bool {
-    guard !starting.contains(capture.id) else { return false }
+    guard !capture.quarantined, !starting.contains(capture.id) else { return false }
     if capture.interrupted { return !RecordingDirectories.shared.contains(capture.directory) }
     guard let state = states[capture.id] ?? capture.upload else { return issues[capture.id] != nil }
     return state.uploadComplete || state.lastError != nil || state.paused == true
@@ -208,9 +209,11 @@ import Upload
     }
   }
 
-  func resumeQueued() async {
-    let root = LaunchMode.current.captureRoot
-    let captures = (try? await Task.detached { try LocalCapture.list(at: root) }.value) ?? []
+  func resumeQueued(root: URL = LaunchMode.current.captureRoot, models: ModelQueue) async {
+    guard !resuming else { return }
+    resuming = true
+    defer { resuming = false }
+    let captures = await models.restore(root: root)
     for capture in captures where !capture.interrupted {
       await start(capture, siteName: nil, siteID: nil)
       if CloudRefineIntent.pending(for: capture) { monitorRefinement(capture) }
@@ -280,12 +283,11 @@ import Upload
       return
     }
     let root = LaunchMode.current.captureRoot
-    let captures = (try? await Task.detached { try LocalCapture.list(at: root) }.value) ?? []
-    for capture in captures {
-      guard let state = capture.upload,
-        identifier == "hex.bundle." + state.bundleID.uuidString.lowercased(),
-        let base = state.apiBase.flatMap(URL.init(string:))
-      else { continue }
+    let capture = await Task.detached(priority: .utility) {
+      try? CaptureInventory.backgroundCapture(at: root, identifier: identifier)
+    }.value
+    if let capture, let state = capture.upload, let base = ServiceConfiguration(defaults: .standard).apiRoot,
+      state.apiBase == base.absoluteString {
       do {
         let uploader: BundleUploader
         if let existing = uploaders[capture.id] {
@@ -304,7 +306,6 @@ import Upload
       } catch {
         UploadDiagnostics.record(error, in: capture.uploadDirectory,
           captureID: state.captureID ?? capture.id, phase: .parts)
-        break
       }
     }
     completion()
@@ -319,7 +320,7 @@ import Upload
 /// sign-in or site retry can reuse a complete file without staging another copy.
 enum PreparedArchive {
   static func ensure(bundle: URL, archive: URL) throws {
-    let metadata = try Data(contentsOf: bundle.appendingPathComponent("manifest.json"))
+    let metadata = try ScanMetadata.read(bundle.appendingPathComponent("manifest.json"))
     let manifest = try JSONDecoder().decode(CaptureManifest.self, from: metadata)
     guard manifest.supported else { throw CaptureError.invalidFile }
     func memberSize(_ bytes: UInt64) -> UInt64 { 512 + (bytes + 511) / 512 * 512 }

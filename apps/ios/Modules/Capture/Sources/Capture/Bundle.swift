@@ -252,7 +252,8 @@ public final class CaptureBundleWriter {
     }
     var data = try JSONEncoder().encode(fix)
     data.append(10)
-    try locationLog!.write(contentsOf: data)
+    guard let locationLog else { throw CaptureError.invalidFile }
+    try locationLog.write(contentsOf: data)
     if fix.improves(location) { location = fix }
   }
 
@@ -344,7 +345,8 @@ public final class CaptureBundleWriter {
       guard Self.safeName(url.lastPathComponent), values.isRegularFile == true,
         values.isSymbolicLink != true
       else { throw CaptureError.invalidFile }
-      let size = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as! NSNumber
+      guard let size = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber
+      else { throw CaptureError.invalidFile }
       return BundleFile(path: url.lastPathComponent, bytes: size.uint64Value)
     }.sorted { $0.path < $1.path }
     guard files.contains(where: { $0.path == "rgb.mov" && $0.bytes > 0 }) == video else {

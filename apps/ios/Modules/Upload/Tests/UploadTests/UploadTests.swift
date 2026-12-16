@@ -42,9 +42,14 @@ func backgroundSessionCompletionRunsOnMainActorOnce(corrupt: Bool) async throws 
     MainActor.preconditionIsolated()
     completions += 1
   }
+  var second = 0
+  await uploader.onBackgroundEventsFinished { @MainActor in
+    MainActor.preconditionIsolated()
+    second += 1
+  }
   await uploader.drained()
   await uploader.drained()
-  #expect(completions == 1)
+  #expect(completions == 1 && second == 1)
   let state = await uploader.snapshot
   #expect(state.transferLabel == (corrupt ? "Failed · Upload failed" : "Paused · 0%"))
 }

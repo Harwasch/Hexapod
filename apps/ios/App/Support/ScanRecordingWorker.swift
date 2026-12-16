@@ -217,10 +217,10 @@ enum ScanDepthPolicy {
     private func jpeg(_ sample: ScanSample) throws -> Data {
       let quality = CIImageRepresentationOption(
         rawValue: kCGImageDestinationLossyCompressionQuality as String)
-      guard
+      guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
         let jpeg = context.jpegRepresentation(
           of: CIImage(cvPixelBuffer: sample.image),
-          colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
+          colorSpace: colorSpace,
           options: [quality: ModelStillEncoding.jpegQuality])
       else { throw CaptureError.recordingFailed }
       return jpeg
@@ -309,12 +309,13 @@ enum ScanDepthPolicy {
       defer { CVPixelBufferUnlockBaseAddress(map, .readOnly) }
       guard let base = CVPixelBufferGetBaseAddress(map) else { throw CaptureError.invalidFrame }
       var values = Data(count: w * h * 2)
-      let error = values.withUnsafeMutableBytes { bytes in
+      let error = try values.withUnsafeMutableBytes { bytes in
+        guard let destination = bytes.baseAddress else { throw CaptureError.invalidFrame }
         var source = vImage_Buffer(
           data: base, height: vImagePixelCount(h), width: vImagePixelCount(w),
           rowBytes: CVPixelBufferGetBytesPerRow(map))
         var target = vImage_Buffer(
-          data: bytes.baseAddress!, height: vImagePixelCount(h), width: vImagePixelCount(w),
+          data: destination, height: vImagePixelCount(h), width: vImagePixelCount(w),
           rowBytes: w * 2)
         return vImageConvert_PlanarFtoPlanar16F(&source, &target, vImage_Flags(kvImageDoNotTile))
       }
@@ -333,9 +334,10 @@ enum ScanDepthPolicy {
       defer { CVPixelBufferUnlockBaseAddress(confidence, .readOnly) }
       guard let conf = CVPixelBufferGetBaseAddress(confidence) else { throw CaptureError.invalidFrame }
       var confidences = Data(count: w * h)
-      confidences.withUnsafeMutableBytes { bytes in
+      try confidences.withUnsafeMutableBytes { bytes in
+        guard let destination = bytes.baseAddress else { throw CaptureError.invalidFrame }
         for row in 0..<h {
-          bytes.baseAddress!.advanced(by: row * w).copyMemory(
+          destination.advanced(by: row * w).copyMemory(
             from: conf.advanced(by: row * CVPixelBufferGetBytesPerRow(confidence)), byteCount: w)
         }
       }

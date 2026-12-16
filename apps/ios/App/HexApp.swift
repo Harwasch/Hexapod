@@ -26,25 +26,15 @@ struct HexApp: App {
             transaction.disablesAnimations = true
           }
         }
-        .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)
+          .receive(on: DispatchQueue.main)) { _ in
           ModelQueue.shared.environment(hot: ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue)
         }
-        .task {
-          ModelQueue.shared.environment(foreground: scenePhase == .active,
+        .onChange(of: scenePhase, initial: true) { _, phase in
+          ModelQueue.shared.environment(foreground: phase == .active,
             hot: ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue)
-          let root = LaunchMode.current.captureRoot
-          await ModelQueue.shared.restore(root: root)
-          await Task.detached(priority: .utility) {
-            guard let captures = try? LocalCapture.list(at: root) else { return }
-            for capture in captures where capture.interrupted {
-              try? SessionJournal.recoverMesh(in: capture.directory)
-            }
-          }.value
-          if scenePhase == .active { await CaptureUploadQueue.shared.resumeQueued() }
-        }
-        .onChange(of: scenePhase) { _, phase in
-          ModelQueue.shared.environment(foreground: phase == .active)
-          if phase == .active { Task { await CaptureUploadQueue.shared.resumeQueued() } }
+          guard phase == .active else { return }
+          Task { await CaptureUploadQueue.shared.resumeQueued(models: .shared) }
         }
     }
   }

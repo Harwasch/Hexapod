@@ -24,7 +24,7 @@
     private var finishing = false
     private var starting: Task<Void, Never>?
     private var generation = UUID()
-    private let location = CLLocationManager()
+    private lazy var location = CLLocationManager()
 
     func toggleRecording() {
       if isRecording {
@@ -39,9 +39,7 @@
       starting = Task {
         defer { if generation == id { starting = nil } }
         do {
-          let root = FileManager.default.urls(
-            for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Captures")
+          let root = LaunchMode.current.captureRoot
           var system = utsname()
           uname(&system)
           let device = withUnsafeBytes(of: &system.machine) {

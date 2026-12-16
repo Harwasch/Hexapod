@@ -32,3 +32,9 @@ import Testing
   #expect(batch.faces.map(\.indices) == [SIMD3(0, 1, 2), SIMD3(2, 1, 3)])
   #expect(batch.faces.allSatisfy { $0.classification == 2 })
 }
+
+@Test func duplicateMeshBatchHasOnlyOneTurn() {
+  var budget = MeshBudget()
+  let batches = MeshBatch.batches(anchor: UUID(), vertices: 3, faces: 1)
+  #expect(budget.take(batches + batches).count == 1)
+}

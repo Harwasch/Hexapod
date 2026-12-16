@@ -10,7 +10,10 @@ enum ModelEngine: String, Codable, Sendable, CaseIterable {
 
   static let key = "model.engine"
   static func selected(in defaults: UserDefaults = .standard) -> Self {
-    defaults.string(forKey: key).flatMap(Self.init(rawValue:)) ?? .triangles
+    resolve(defaults.string(forKey: key))
+  }
+  static func resolve(_ value: String?) -> Self {
+    value.flatMap(Self.init(rawValue:)) ?? .triangles
   }
   var symbol: String { self == .triangles ? "triangle" : "viewfinder" }
 }
@@ -32,6 +35,31 @@ struct ModelJob: Codable, Sendable, Equatable {
   var progress = 0.0
   var skipped: [Int] = []
   var error: String?
+  // 53a854104 also manufactured records for pre-engine scans during discovery.
+  var requested: Bool?
+
+  static func load(for capture: LocalCapture, manifest: CaptureManifest?) throws -> Self? {
+    let files = ScanSidecars(capture: capture.directory)
+    let fm = FileManager.default
+    guard fm.fileExists(atPath: files.job.path) else { return nil }
+    let job = try JSONDecoder().decode(Self.self, from: ScanMetadata.read(files.job, limit: 1 << 20))
+    let engine: ModelEngine = capture.frozenArea ? .area : .triangles
+    guard capture.isModel, job.id == capture.id, job.engine == engine,
+      job.startedAt == (manifest?.startedAt ?? capture.id), job.output == files.model.lastPathComponent,
+      (0...1).contains(job.progress) else { throw CaptureError.invalidFile }
+    let checkpoint = engine == .area
+      ? files.directory.appendingPathComponent("area/checkpoints") : files.checkpoints
+    if fm.fileExists(atPath: checkpoint.path) {
+      let info = try checkpoint.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+      guard info.isDirectory == true, info.isSymbolicLink != true else { throw CaptureError.invalidFile }
+    }
+    if job.phase == .ready {
+      guard ModelQueue.validModel(files.model) else { throw CaptureError.invalidFile }
+    } else if job.requested != true && manifest?.engine == nil && !capture.frozenArea {
+      return nil
+    }
+    return job
+  }
 }
 
 enum ModelUpdate: Sendable {
@@ -80,29 +108,44 @@ protocol ModelRebuilding: Sendable {
 
   private var blocked: Bool { !foreground || hot || camera }
 
-  func restore(root: URL) async {
-    let inputs = await Task.detached(priority: .utility) {
-      ((try? LocalCapture.list(at: root)) ?? []).compactMap {
-        capture -> (URL, ModelEngine, String)? in
-        guard capture.isModel else { return nil }
-        if let manifest = Self.manifest(capture.directory) {
-          return (
-            capture.directory, manifest.engine == "area" ? .area : .triangles, manifest.startedAt
-          )
-        }
-        // A frozen inventory is written only after Object Capture completes. It can be
-        // reconstructed even if the calibrated derivative export was interrupted.
-        guard capture.interrupted, capture.frozenArea else { return nil }
-        return (capture.directory, .area, capture.id)
-      }.sorted { $0.2 < $1.2 }
-    }.value
-    for (directory, engine, start) in inputs { enqueue(directory, engine: engine, start: start) }
+  @discardableResult func restore(root: URL) async -> [LocalCapture] {
+    do {
+      let captures = try await Task.detached(priority: .utility) {
+        try LocalCapture.recover(at: root)
+      }.value
+      restore(captures)
+      return captures
+    } catch {
+      NSLog("Scan inventory unavailable: %@", ModelDiagnostics.reason(error))
+      return []
+    }
+  }
+
+  // Discovery never writes a job or starts a renderer. Wait for the user to
+  // reopen the job before handing a persisted checkpoint to RealityKit.
+  func restore(_ captures: [LocalCapture]) {
+    for capture in captures {
+      guard !capture.quarantined, var job = capture.savedJob, jobs[job.id] == nil else { continue }
+      if [.queued, .running, .paused].contains(job.phase) {
+        job.phase = .paused
+        awaitingResume.insert(job.id)
+      }
+      directories[job.id] = capture.directory
+      jobs[job.id] = job
+    }
+  }
+
+  private(set) var awaitingResume = Set<String>()
+
+  func resume(_ id: String) {
+    guard awaitingResume.remove(id) != nil else { return }
+    transition(id, .queued)
+    pending.append(id)
+    pump()
   }
 
   nonisolated static func manifest(_ directory: URL) -> CaptureManifest? {
-    guard let data = try? Data(contentsOf: directory.appendingPathComponent("manifest.json")),
-      let manifest = try? JSONDecoder().decode(CaptureManifest.self, from: data),
-      manifest.supported, manifest.mode == "model"
+    guard let manifest = try? ScanMetadata.manifest(directory), manifest.mode == "model"
     else { return nil }
     return manifest
   }
@@ -114,7 +157,7 @@ protocol ModelRebuilding: Sendable {
   }
 
   func enqueueFrozen(_ capture: LocalCapture) {
-    guard capture.interrupted, capture.frozenArea else { return }
+    guard !capture.quarantined, capture.interrupted, capture.frozenArea else { return }
     enqueue(capture.directory, engine: .area, start: capture.id)
   }
 
@@ -125,17 +168,12 @@ protocol ModelRebuilding: Sendable {
     directories[id] = directory
     var job = ModelJob(
       id: id, engine: engine, startedAt: start, output: files.model.lastPathComponent)
-    if let data = try? Data(contentsOf: files.job),
-      let saved = try? JSONDecoder().decode(ModelJob.self, from: data),
-      saved.id == id, saved.startedAt == job.startedAt, saved.engine == job.engine
-    {
-      job = saved
-    }
+    job.requested = true
     if Self.validModel(files.model) {
       job.phase = .ready
       job.progress = 1
       job.error = nil
-    } else if job.phase != .cancelled && job.phase != .failed {
+    } else {
       job.phase = .queued
       pending.append(id)
     }
@@ -146,6 +184,7 @@ protocol ModelRebuilding: Sendable {
 
   func cancel(_ id: String) {
     guard let phase = jobs[id]?.phase, phase != .ready else { return }
+    awaitingResume.remove(id)
     pending.removeAll { $0 == id }
     transition(id, .cancelled)
     if active == id { task?.cancel() }
@@ -161,6 +200,7 @@ protocol ModelRebuilding: Sendable {
 
   func forget(_ id: String) {
     guard active != id else { return }
+    awaitingResume.remove(id)
     pending.removeAll { $0 == id }
     directories[id] = nil
     jobs[id] = nil

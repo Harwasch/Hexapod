@@ -81,7 +81,7 @@
       self.worker = worker
       rule = session == nil ? MeshCoverageRule() : .model()
       survey.coverage = MeshCoverage(rule: rule)
-      if session != nil {
+      if session != nil, motion.isGyroAvailable {
         motion.gyroUpdateInterval = 1.0 / 100
         motion.startGyroUpdates()
       }
@@ -266,7 +266,7 @@
         }.prefix(Self.anchorLimit))
       // Keep the evidence frame stable during the asynchronous JPEG write.
       guard !writing else { return }
-      let anchors = Dictionary(uniqueKeysWithValues: latest.map { ($0.identifier, $0) })
+      let anchors = Dictionary(latest.map { ($0.identifier, $0) }, uniquingKeysWith: { _, next in next })
       let changed = anchors.mapValues { MeshPose($0.transform) }.filter { survey.poses[$0.key] != $0.value }
       let removed = survey.poses.keys.filter { anchors[$0] == nil }
       if !changed.isEmpty || !removed.isEmpty {

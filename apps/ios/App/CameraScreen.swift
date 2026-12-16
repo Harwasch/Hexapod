@@ -17,31 +17,53 @@ private typealias CameraStyle = HexStyle
   @Environment(\.scenePhase) private var scenePhase
   @State private var model: CameraModel
   @State private var flash = false
-  @State private var area = AreaCapture()
+  @State private var area: AreaCapture?
   @State private var permission = AVCaptureDevice.authorizationStatus(for: .video)
   @State private var visible = true
   @State private var cameraAttempt = 0
+  @State private var openedCamera = false
+  private var needsCameraEntry: Bool {
+    !LaunchMode.current.isUITest && !openedCamera && !usesArea
+  }
   @Environment(\.accessibilityReduceMotion) private var reduced
-  @AppStorage(ModelEngine.key) private var engine = ModelEngine.triangles
+  @AppStorage(ModelEngine.key) private var engineName = ModelEngine.triangles.rawValue
+  private var engine: ModelEngine { ModelEngine.resolve(engineName) }
   private var allowed: Bool { !model.usesLiveCapture || LaunchMode.current.isUITest || permission == .authorized }
   private var building: Bool { ModelQueue.shared.active != nil }
-  private var busyArea: Bool { area.session != nil || area.saving }
+  private var busyArea: Bool { area?.session != nil || area?.saving == true }
   private var usesArea: Bool { model.usesLiveCapture && model.modelMode && engine == .area }
+  private func openCamera() {
+    guard !model.usesLiveCapture || ARCameraView.supportsDevice else {
+      model.reportUnavailable()
+      return
+    }
+    openedCamera = true
+  }
+
   private func record() {
-    if building { ModelQueue.shared.environment(camera: true); return }
+    if building {
+      ModelQueue.shared.environment(camera: true)
+      if allowed && !usesArea { openCamera() }
+      return
+    }
     if !allowed {
       if permission == .notDetermined {
         Task {
-          _ = await AVCaptureDevice.requestAccess(for: .video)
+          let granted = await AVCaptureDevice.requestAccess(for: .video)
           permission = AVCaptureDevice.authorizationStatus(for: .video)
+          if granted && needsCameraEntry { openCamera() }
         }
       } else { openSettings() }
       return
     }
+    if needsCameraEntry { openCamera(); return }
     if model.failed && !model.cameraReady && !usesArea { cameraAttempt += 1; return }
     if usesArea {
+      guard ModelCapabilities.available(.area) else { return }
       ModelQueue.shared.environment(camera: true)
-      area.start(model: model)
+      let owner = area ?? AreaCapture()
+      area = owner
+      owner.start(model: model)
     } else { model.toggleRecording() }
   }
 
@@ -180,9 +202,9 @@ private typealias CameraStyle = HexStyle
       .opacity(trainCapture == nil && !busyArea ? 1 : 0)
       .allowsHitTesting(trainCapture == nil && !busyArea && model.savedCapture == nil)
       .accessibilityHidden(busyArea || model.savedCapture != nil || trainCapture != nil)
-      if let session = area.session {
+      if let area, let session = area.session {
         AreaSurface(owner: area, session: session)
-      } else if area.saving {
+      } else if area?.saving == true {
         CameraStyle.background.ignoresSafeArea().overlay { ProgressView() }
       }
       if let directory = model.savedCapture, trainCapture == nil {
@@ -208,7 +230,11 @@ private typealias CameraStyle = HexStyle
       && model.savedCapture == nil && trainCapture == nil && !showSites)
     .toolbar(.hidden, for: .navigationBar)
     .sheet(isPresented: $showSites) { CameraSitePicker(siteID: model.siteID) { model.chooseSite(id: $0, name: $1) } }
-    .task(id: model.latestCapture) { await loadLatestThumbnail() }
+    .task(id: model.latestCapture) {
+      if let directory = model.latestCapture {
+        latestThumbnail = await CapturePreview.image(directory: directory)
+      }
+    }
     .onAppear {
       visible = true
       permission = AVCaptureDevice.authorizationStatus(for: .video)
@@ -258,7 +284,8 @@ private typealias CameraStyle = HexStyle
           .allowsHitTesting(false).ignoresSafeArea()
       }
     } else {
-      if allowed && !busyArea {
+      if allowed && !needsCameraEntry && !busyArea && !usesArea &&
+        (!model.usesLiveCapture || ARCameraView.supportsDevice) {
         ARCameraView(isActive: visible && scenePhase == .active && !building &&
           !(model.modelMode && model.savedCapture != nil), model: model).id(cameraAttempt).ignoresSafeArea()
       }
@@ -341,12 +368,12 @@ private typealias CameraStyle = HexStyle
               CameraActivityIndicator(tint: CameraStyle.red)
             } else {
               Circle().fill(HexStyle.amber).frame(width: 62, height: 62)
-              Image(systemName: building ? "camera" : (model.modelMode ? engine.symbol : "circle.hexagongrid.fill"))
+              Image(systemName: building || needsCameraEntry ? "camera" : (model.modelMode ? engine.symbol : "circle.hexagongrid.fill"))
                 .font(.system(size: 25, weight: .semibold)).foregroundStyle(HexStyle.background)
             }
           }.frame(width: 84, height: 84)
         }
-        .accessibilityLabel(building ? "Pause model and open camera" : model.recording ? "Stop scan" : "Start scan")
+        .accessibilityLabel(building ? "Pause model and open camera" : needsCameraEntry ? "Open camera" : model.recording ? "Stop scan" : "Start scan")
         .accessibilityValue(
           model.recording
             ? model.modelMode ? "\(model.stillCount) stills" : "Viewpoints \(Int(model.scanGuidance.fraction * 100)) percent, \(model.scanGuidance.tip?.rawValue ?? "Scanning")"
@@ -354,7 +381,7 @@ private typealias CameraStyle = HexStyle
         )
         .accessibilityIdentifier(model.recording ? "scan.stop" : "home.record")
         .disabled(
-          !building && allowed && !model.recording && (model.capturePhase.isBusy || !model.canRecord ||
+          !building && allowed && !needsCameraEntry && !model.recording && (model.capturePhase.isBusy || !model.canRecord ||
             (!usesArea && !model.cameraReady) || (model.modelMode && !ModelCapabilities.available(engine)))
         )
         .opacity(model.isTalking || !model.question.isEmpty ? 0 : 1)
@@ -459,22 +486,6 @@ private typealias CameraStyle = HexStyle
     if value && (!model.cameraReady || scenePhase != .active) { return }
     isPressing = value
     if value { model.beginTalking() } else { model.endTalking() }
-  }
-
-  private func loadLatestThumbnail() async {
-    var directory = model.latestCapture
-    if directory == nil {
-      let root = LaunchMode.current.captureRoot
-      directory = try? await Task.detached {
-        try LocalCapture.list(at: root).max { left, right in
-          let a = try? left.directory.resourceValues(forKeys: [.creationDateKey]).creationDate
-          let b = try? right.directory.resourceValues(forKeys: [.creationDateKey]).creationDate
-          return (a ?? .distantPast) < (b ?? .distantPast)
-        }?.directory
-      }.value
-    }
-    guard let directory else { return }
-    latestThumbnail = await CapturePreview.image(directory: directory)
   }
 }
 

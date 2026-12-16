@@ -130,7 +130,8 @@ public actor BundleUploader {
         }
         try FileManager.default.copyItem(at: archive, to: owned)
       }
-      let size = try FileManager.default.attributesOfItem(atPath: owned.path)[.size] as! NSNumber
+      guard let size = try FileManager.default.attributesOfItem(atPath: owned.path)[.size] as? NSNumber
+      else { throw UploadError.changedArchive }
       state = try UploadState(name: name, totalBytes: size.uint64Value)
       state.apiBase = apiBase.absoluteString
       state.placement = try placement.resolve(archive: owned, siteID: siteID)
@@ -172,7 +173,8 @@ public actor BundleUploader {
   /// Reattach first. Wait for iOS to deliver outstanding ETags before planning a new window.
   /// Retain this uploader until events have drained. No App or UI dependency is needed.
   public func onBackgroundEventsFinished(_ completion: @escaping @MainActor @Sendable () -> Void) {
-    eventsFinished = completion
+    let previous = eventsFinished
+    eventsFinished = { previous?(); completion() }
     _ = session()
   }
 
@@ -317,7 +319,8 @@ public actor BundleUploader {
 
   private func pump(_ session: any PartSession) async throws {
     let archive = directory.appendingPathComponent("capture.hexcap")
-    let size = try FileManager.default.attributesOfItem(atPath: archive.path)[.size] as! NSNumber
+    guard let size = try FileManager.default.attributesOfItem(atPath: archive.path)[.size] as? NSNumber
+    else { throw UploadError.changedArchive }
     guard size.uint64Value == state.totalBytes else { throw UploadError.changedArchive }
     if state.captureID == nil {
       let begin = Begin(
@@ -333,7 +336,8 @@ public actor BundleUploader {
       try save()
     }
     phase = .parts
-    let capturePath = "captures/" + state.captureID!
+    guard let captureID = state.captureID else { throw UploadError.invalidState }
+    let capturePath = "captures/" + captureID
     let file = try await request(
       capturePath + "/bundle-upload", method: "PUT",
       body: Register(bytes: state.totalBytes), as: RemoteFile.self)
@@ -484,7 +488,8 @@ private final class TransferDelegate: NSObject, URLSessionDataDelegate, @uncheck
     totalBytesSent: Int64, totalBytesExpectedToSend: Int64)
   {
     let interval: Int64 = 256 * 1024
-    guard let part = task.taskDescription.flatMap(Int.init),
+    guard bytesSent >= 0, totalBytesSent >= bytesSent,
+      let part = task.taskDescription.flatMap(Int.init),
       totalBytesSent == totalBytesExpectedToSend ||
         totalBytesSent / interval != (totalBytesSent - bytesSent) / interval else { return }
     let previous = pending

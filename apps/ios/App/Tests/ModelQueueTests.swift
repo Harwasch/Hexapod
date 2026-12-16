@@ -69,6 +69,8 @@ private actor Builder: ModelRebuilding {
   await restored.restore(root: first.deletingLastPathComponent())
   #expect(restored.jobs["second"]?.phase == .cancelled)
   restored.environment(foreground: true)
+  #expect(restored.active == nil && restored.awaitingResume == ["first"])
+  restored.resume("first")
   try await waitForJob { restored.active == nil }
   #expect(restored.jobs["first"]?.phase == .failed)
   restored.retry("first")
@@ -145,6 +147,9 @@ private actor Builder: ModelRebuilding {
     frame: photo(), width: 4, height: 2, values: Array(repeating: 2, count: 8), confidence: nil)
   #expect(mesh.mesh.faces.count == 6)
   #expect(mesh.mesh.vertices[0].z == -2)
+  try FileManager.default.removeItem(at: local.appendingPathComponent("images/photo.HEIC"))
+  #expect(throws: (any Error).self) { try AreaInventory.materialize(url) }
+  #expect(try Data(contentsOf: url.appendingPathComponent(image.file)) == Data(image.path.utf8))
 }
 
 @Test func engineMigrationAndPersistence() {
@@ -193,7 +198,7 @@ private actor Builder: ModelRebuilding {
   #expect(queue.jobs[capture.id]?.engine == .area)
   let restored = ModelQueue(renderer: Builder())
   await restored.restore(root: directory.deletingLastPathComponent())
-  #expect(restored.jobs[capture.id]?.phase == .queued)
+  #expect(restored.jobs[capture.id]?.phase == .paused)
 }
 
 @Test func preparingArchiveReusesPublishedBytesAndRecoversTruncation() throws {

@@ -18,12 +18,15 @@ struct ModelSamples: Sendable {
 
     func metres(in directory: URL, frame: CaptureFrame) throws -> [Float]? {
       guard (1...4096).contains(width), (1...4096).contains(height),
+        (1...16384).contains(frame.imageWidth), (1...16384).contains(frame.imageHeight),
         frame.imageWidth * height == frame.imageHeight * width,
         values.bytes == width * height * 2, values.offset >= 0
       else { return nil }
       let handle = try FileHandle(forReadingFrom: directory.appendingPathComponent("shutters.bin"))
       defer { try? handle.close() }
       func read(_ span: SessionSpan) throws -> Data {
+        guard span.offset >= 0, UInt64(span.offset) + UInt64(span.bytes) <= (try handle.seekToEnd())
+        else { throw CaptureError.incomplete }
         try handle.seek(toOffset: UInt64(span.offset))
         guard let data = try handle.read(upToCount: span.bytes), data.count == span.bytes
         else { throw CaptureError.incomplete }
@@ -48,24 +51,33 @@ struct ModelSamples: Sendable {
   var adjacent: [Int: CaptureFrame] = [:]
   var lenses: [Int: LensMetadata] = [:]
 
+  static func readStills(_ directory: URL) throws -> [CaptureStill] {
+    let stills = try JSONDecoder().decode([CaptureStill].self,
+      from: ScanMetadata.read(directory.appendingPathComponent("stills.json")))
+    guard !stills.isEmpty else { throw CaptureError.incomplete }
+    for (i, still) in stills.enumerated() {
+      let frame = still.frame
+      guard still.file == String(format: "still_%08d.jpg", i), frame.index == i,
+        frame.transform.count == 16, frame.intrinsics.count == 9,
+        frame.transform.allSatisfy({ Float($0).isFinite }), frame.intrinsics.allSatisfy({ Float($0).isFinite }),
+        (1...16384).contains(frame.imageWidth), (1...16384).contains(frame.imageHeight)
+      else { throw CaptureError.invalidFrame }
+    }
+    return stills
+  }
+
   init(_ directory: URL) throws {
     self.directory = directory
     let decoder = JSONDecoder()
-    stills = try decoder.decode(
-      [CaptureStill].self,
-      from: Data(contentsOf: directory.appendingPathComponent("stills.json")))
-    for (i, still) in stills.enumerated() {
-      guard still.file == String(format: "still_%08d.jpg", i), still.frame.index == i,
-        still.frame.transform.count == 16, (1...16384).contains(still.frame.imageWidth),
-        (1...16384).contains(still.frame.imageHeight)
-      else { throw CaptureError.invalidFrame }
-    }
+    stills = try Self.readStills(directory)
     // Stream the ordered timeline once, retaining only the closest frame per still.
-    if let timeline = try? Data(
-      contentsOf: directory.appendingPathComponent("frames.jsonl"), options: .alwaysMapped)
-    {
+    if let timeline = try? ScanMetadata.read(directory.appendingPathComponent("frames.jsonl")) {
       var start = 0
-      for line in timeline.split(separator: 10) {
+      var cursor = timeline.startIndex
+      while cursor < timeline.endIndex {
+        let end = timeline[cursor...].firstIndex(of: 10) ?? timeline.endIndex
+        let line = timeline[cursor..<end]
+        cursor = end + 1
         guard let preview = try? decoder.decode(CaptureFrame.self, from: line),
           preview.depth != nil, preview.trackingState == "normal"
         else { continue }
@@ -81,19 +93,11 @@ struct ModelSamples: Sendable {
         }
       }
     }
-    guard
-      let log = try? Data(
-        contentsOf: directory.appendingPathComponent("session.jsonl"),
-        options: .mappedIfSafe)
+    guard FileManager.default.fileExists(atPath: directory.appendingPathComponent("session.jsonl").path)
     else { return }
-    // The journal uses uptime, stills.json uses seconds from timeline start.
     // Match the exact shutter timestamp to its decision, never the nearest preview.
     var pending: (Double, Depth)?
-    for line in log.split(separator: 10) {
-      guard let record = try? decoder.decode(SessionRecord.self, from: line) else {
-        pending = nil
-        continue
-      }
+    try SessionJournal.read(in: directory) { record in
       switch record.event {
       case .sensor(let time, let jpeg, let w, let h, let span, let mask):
         pending =
@@ -136,6 +140,7 @@ extension ModelSamples {
   /// A shutter may lack sceneDepth. Only borrow tracked, calibrated raw samples within
   /// one frame of the 5 Hz depth stream. Unobserved pixels and low confidence stay holes.
   func depthMap(at index: Int) -> Map? {
+    guard stills.indices.contains(index) else { return nil }
     let frame = stills[index].frame
     if let raw = depth[index], let values = try? raw.metres(in: directory, frame: frame),
       values.contains(where: \.isFinite)
@@ -145,10 +150,10 @@ extension ModelSamples {
     guard let preview = adjacent[index], let ref = preview.depth,
       CaptureBundleWriter.safeName(ref.file), CaptureBundleWriter.safeName(ref.confidence),
       (1...4096).contains(ref.width), (1...4096).contains(ref.height),
-      let data = try? Data(
-        contentsOf: directory.appendingPathComponent(ref.file), options: .mappedIfSafe),
-      let mask = try? Data(
-        contentsOf: directory.appendingPathComponent(ref.confidence), options: .mappedIfSafe),
+      let data = try? ScanMetadata.read(directory.appendingPathComponent(ref.file),
+        limit: ref.width * ref.height * 2),
+      let mask = try? ScanMetadata.read(directory.appendingPathComponent(ref.confidence),
+        limit: ref.width * ref.height),
       mask.count == ref.width * ref.height, data.count == mask.count * 2
     else { return nil }
     let values = data.withUnsafeBytes { bytes in
@@ -167,7 +172,9 @@ extension ModelSamples {
   }
 
   static func project(_ map: Map, from source: CaptureFrame, to still: CaptureFrame) -> Map? {
-    guard source.trackingState == "normal", abs(source.timestamp - still.timestamp) <= 0.2,
+    guard (1...4096).contains(map.width), (1...4096).contains(map.height),
+      (1...16384).contains(still.imageWidth), (1...16384).contains(still.imageHeight),
+      source.trackingState == "normal", abs(source.timestamp - still.timestamp) <= 0.2,
       let a = MeshPose(frame: source), let b = MeshPose(frame: still),
       (1...16384).contains(source.imageWidth), (1...16384).contains(source.imageHeight),
       source.imageWidth * map.height == source.imageHeight * map.width,

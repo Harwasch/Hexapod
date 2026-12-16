@@ -59,23 +59,49 @@ struct AreaInventory: Codable, Sendable {
     return inventory
   }
 
+  static func load(_ directory: URL) throws -> Self {
+    let index = try JSONDecoder().decode(Self.self,
+      from: ScanMetadata.read(directory.appendingPathComponent("area.json")))
+    guard index.version == 1, index.members.contains(where: \.image) else { throw CaptureError.invalidFile }
+    var paths = Set<String>()
+    for (i, member) in index.members.enumerated() {
+      guard member.file == String(format: "area_%08d.bin", i), safe(member.path),
+        paths.insert(member.path).inserted else { throw CaptureError.invalidFile }
+      let info = try directory.appendingPathComponent(member.file)
+        .resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
+      guard info.isRegularFile == true, info.isSymbolicLink != true,
+        info.fileSize == member.bytes else { throw CaptureError.invalidFile }
+    }
+    // An interrupted export may have left only part of the working tree.
+    // RealityKit owns the checkpoint contents, but the input images must still match.
+    let area = ScanSidecars(capture: directory).directory.appendingPathComponent("area")
+    if FileManager.default.fileExists(atPath: area.path) {
+      for folder in [area, area.appendingPathComponent("images"), area.appendingPathComponent("checkpoints")] {
+        let info = try folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard info.isDirectory == true, info.isSymbolicLink != true else { throw CaptureError.invalidFile }
+      }
+      for member in index.members where member.image {
+        let info = try area.appendingPathComponent(member.path)
+          .resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
+        guard info.isRegularFile == true, info.isSymbolicLink != true,
+          info.fileSize == member.bytes else { throw CaptureError.incomplete }
+      }
+    }
+    return index
+  }
+
   /// RealityKit can modify checkpoints. Always give it a private copy, never the archived inode.
   static func materialize(_ directory: URL) throws -> URL {
     let files = ScanSidecars(capture: directory)
     let target = files.directory.appendingPathComponent("area")
     let fm = FileManager.default
+    let index = try load(directory)
     if fm.fileExists(atPath: target.path) { return target }
     let staging = files.directory.appendingPathComponent("area.pending")
     if fm.fileExists(atPath: staging.path) { try fm.removeItem(at: staging) }
     try fm.createDirectory(
       at: staging.appendingPathComponent("checkpoints"), withIntermediateDirectories: true)
-    let index = try JSONDecoder().decode(
-      Self.self,
-      from: Data(contentsOf: directory.appendingPathComponent("area.json")))
-    guard index.version == 1 else { throw CaptureError.invalidFile }
-    for (i, member) in index.members.enumerated() {
-      guard member.file == String(format: "area_%08d.bin", i), safe(member.path)
-      else { throw CaptureError.invalidFile }
+    for member in index.members {
       let original = directory.appendingPathComponent(member.file)
       let output = staging.appendingPathComponent(member.path)
       try fm.createDirectory(

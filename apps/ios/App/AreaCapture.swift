@@ -8,11 +8,15 @@
 
   @MainActor enum ModelCapabilities {
     static func available(_ engine: ModelEngine) -> Bool {
-      guard PhotogrammetrySession.isSupported else { return false }
+      #if targetEnvironment(simulator)
+      return false
+      #else
+      guard #available(iOS 26.0, *), PhotogrammetrySession.isSupported else { return false }
       switch engine {
       case .triangles: return ARCameraView.supportsTriangles
       case .area: return ObjectCaptureSession.isSupported
       }
+      #endif
     }
   }
 

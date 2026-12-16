@@ -13,8 +13,12 @@
     var model: CameraModel
 
     static var supportsDevice: Bool {
-      ARWorldTrackingConfiguration.isSupported &&
-        ARWorldTrackingConfiguration.supportsFrameSemantics([.sceneDepth, .smoothedSceneDepth])
+      #if targetEnvironment(simulator)
+      return false
+      #else
+      guard #available(iOS 26.0, *), ARWorldTrackingConfiguration.isSupported else { return false }
+      return ARWorldTrackingConfiguration.supportsFrameSemantics([.sceneDepth, .smoothedSceneDepth])
+      #endif
     }
     static var supportsTriangles: Bool {
       guard supportsDevice,
@@ -198,7 +202,7 @@
     /// Keep one tracking origin. Discard home and previous-scan geometry before
     /// admission, while exposure is still automatic and the writer is idle.
     func setReconstruction(_ active: Bool, in view: ARView) {
-      guard !meshUnavailable,
+      guard !meshUnavailable, ARCameraView.supportsDevice,
         let configuration = view.session.configuration as? ARWorldTrackingConfiguration,
         ARWorldTrackingConfiguration.supportsSceneReconstruction(.meshWithClassification),
         ARWorldTrackingConfiguration.supportsFrameSemantics(configuration.frameSemantics),

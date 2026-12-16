@@ -80,9 +80,12 @@
       let library = try device.makeDefaultLibrary(bundle: .module)
       func pipeline(_ format: MTLPixelFormat) throws -> any MTLRenderPipelineState {
         let descriptor = MTLRenderPipelineDescriptor()
-        descriptor.vertexFunction = library.makeFunction(name: "savedSplatVertex")
-        descriptor.fragmentFunction = library.makeFunction(name: "savedSplatFragment")
-        let attachment = descriptor.colorAttachments[0]!
+        guard let vertex = library.makeFunction(name: "savedSplatVertex"),
+          let fragment = library.makeFunction(name: "savedSplatFragment"),
+          let attachment = descriptor.colorAttachments[0]
+        else { throw LiveSplatError.unavailable }
+        descriptor.vertexFunction = vertex
+        descriptor.fragmentFunction = fragment
         attachment.pixelFormat = format
         attachment.isBlendingEnabled = true
         attachment.sourceRGBBlendFactor = .one

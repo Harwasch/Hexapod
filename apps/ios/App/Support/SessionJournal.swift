@@ -223,31 +223,55 @@ final class RecordingDirectories: @unchecked Sendable {
 }
 
 extension SessionJournal {
+  /// Consume one committed row at a time. An interrupted writer may leave a
+  /// partial last line. Only mesh salvage may use the prefix before an error.
+  static func read(in directory: URL, visit: (SessionRecord) -> Void) throws {
+    let data = try ScanMetadata.read(directory.appendingPathComponent("session.jsonl"), limit: logLimit)
+    let decoder = JSONDecoder()
+    var start = data.startIndex
+    while start < data.endIndex {
+      guard let end = data[start...].firstIndex(of: 10), end > start else { throw CaptureError.incomplete }
+      let record = try decoder.decode(SessionRecord.self, from: data[start..<end])
+      guard record.version == 1 else { throw CaptureError.unsupported }
+      if case .mesh(_, _, let span) = record.event {
+        // ScanMesh accepts a 512-byte header, 2M vertices and 4M faces.
+        let maxPLY = 512 + 2_000_000 * 12 + 4_000_000 * 14
+        guard (1...maxPLY).contains(span.bytes),
+          (0...(meshLimit + surfaceLimit - span.bytes)).contains(span.offset)
+        else { throw CaptureError.invalidFile }
+      }
+      visit(record)
+      start = end + 1
+    }
+  }
+
   /// Recover a useful viewer sidecar from the last complete snapshot for
   /// each surviving anchor. Never "repair" or overwrite the raw evidence.
   static func recoverMesh(in directory: URL) throws {
     let sidecars = ScanSidecars(capture: directory)
     guard !FileManager.default.fileExists(atPath: sidecars.meshURL.path) else { return }
-    let log = try Data(contentsOf: directory.appendingPathComponent("session.jsonl"), options: .mappedIfSafe)
-    guard log.count <= logLimit, let end = log.lastIndex(of: 10) else { return }
     var poses: [UUID: MeshPose] = [:], spans: [UUID: SessionSpan] = [:]
-    let decoder = JSONDecoder()
-    for line in log[..<end].split(separator: 10) {
-      guard let record = try? decoder.decode(SessionRecord.self, from: line),
-        record.version == 1 else { break }
-      switch record.event {
-      case .anchors(_, let changed, let removed):
-        poses.merge(changed) { _, new in new }
-        for id in removed { poses[id] = nil; spans[id] = nil }
-      case .mesh(_, let id, let span): spans[id] = span
-      default: break
+    do {
+      try read(in: directory) { record in
+        switch record.event {
+        case .anchors(_, let changed, let removed):
+          poses.merge(changed) { _, new in new }
+          for id in removed { poses[id] = nil; spans[id] = nil }
+        case .mesh(_, let id, let span): spans[id] = span
+        default: break
+        }
       }
-    }
+    } catch { NSLog("Stopped journal recovery at invalid record: %@", ModelDiagnostics.reason(error)) }
+    guard !spans.isEmpty else { return }
     let binary = try FileHandle(forReadingFrom: directory.appendingPathComponent("session.bin"))
     defer { try? binary.close() }
+    let length = try binary.seekToEnd()
+    var remaining = meshLimit
     var combined = ScanMesh()
     for (id, span) in spans {
-      guard let pose = poses[id], span.offset >= 0, (1...meshLimit).contains(span.bytes) else { continue }
+      guard let pose = poses[id], span.bytes <= remaining,
+        UInt64(span.offset + span.bytes) <= length else { continue }
+      remaining -= span.bytes
       try binary.seek(toOffset: UInt64(span.offset))
       guard let data = try binary.read(upToCount: span.bytes), data.count == span.bytes,
         var mesh = try? ScanMesh(data: data), combined.vertices.count + mesh.vertices.count <= 2_000_000,

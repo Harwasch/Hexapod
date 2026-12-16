@@ -39,10 +39,12 @@ import Upload
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   defer { try? FileManager.default.removeItem(at: root) }
   let complete = root.appendingPathComponent("Captures/complete")
-  try FileManager.default.createDirectory(at: complete, withIntermediateDirectories: true)
+  let ios = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .deletingLastPathComponent().deletingLastPathComponent()
+
   try FileManager.default.createDirectory(
     at: root.appendingPathComponent("Captures/incomplete"), withIntermediateDirectories: true)
-  try Data("{}".utf8).write(to: complete.appendingPathComponent("manifest.json"))
+  try FileManager.default.copyItem(at: ios.appendingPathComponent("Fixtures/bundles/yard-small/bundle"), to: complete)
   var state = try UploadState(name: "Yard", totalBytes: 1)
   state.jobID = "fixture-job"
   let upload = root.appendingPathComponent("Uploads/complete")
