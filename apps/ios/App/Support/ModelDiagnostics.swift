@@ -6,7 +6,7 @@ import Upload
 /// Capture statistics contain only categories and numbers. Cloud job failures
 /// go to the separate local diagnostics log, outside the uploaded archive.
 struct ModelDiagnostics: Codable, Sendable {
-  enum Outcome: String {
+  enum Outcome: String, Codable, Sendable {
     case accepted, captureError, tracking, resolution, exposure, texture, blur, novelty, writer
   }
   private(set) var accepted = 0
@@ -29,11 +29,16 @@ struct ModelDiagnostics: Codable, Sendable {
       credential: APICredentials.token)
   }
 
-  static func failure(_ error: any Error, defaults: UserDefaults = .standard) {
+  static func reason(_ error: any Error) -> String {
     let reason: String
     if let stage = error as? ScanReadiness { reason = stage.rawValue }
     else if let capture = error as? CaptureError { reason = String(describing: capture) }
     else { reason = "\(type(of: error)) (\((error as NSError).code))" }
+    return reason
+  }
+
+  static func failure(_ error: any Error, defaults: UserDefaults = .standard) {
+    let reason = reason(error)
     NSLog("Scan failure %@", reason)
     defaults.set(reason, forKey: key)
   }

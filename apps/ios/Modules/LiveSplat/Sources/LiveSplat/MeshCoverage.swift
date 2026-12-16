@@ -139,8 +139,10 @@ public enum MeshHint: Equatable, Sendable {
 
 public struct MeshCoverage: Sendable {
   public struct Cell: Encodable, Sendable {
-    public let key: SIMD3<Int32>
-    public let centre: SIMD3<Float>
+    public fileprivate(set) var key: SIMD3<Int32>
+    public fileprivate(set) var centre: SIMD3<Float>
+    fileprivate var owner: UUID?
+    fileprivate var point = SIMD3<Float>.zero
     public fileprivate(set) var normal: SIMD3<Float>
     public fileprivate(set) var filledBins: UInt8 = 0
     public fileprivate(set) var binWeights = [Float](repeating: 0, count: 1 + MeshCoverageRule.ringSectors)
@@ -201,7 +203,7 @@ public struct MeshCoverage: Sendable {
   /// A dry run powers shutter admission. Only an accepted JPEG commits evidence.
   @discardableResult public mutating func still(
     point: SIMD3<Float>, normal: SIMD3<Float>, camera: SIMD3<Float>, time: Double,
-    focalPixels: Float, blurPixels: Float, commit: Bool
+    focalPixels: Float, blurPixels: Float, commit: Bool, anchor: UUID? = nil
   ) -> Bool {
     guard let detail = rule.stillDetail, time.isFinite, focalPixels > 0, focalPixels.isFinite,
       blurPixels >= 0, blurPixels < rule.blurLimitPixels,
@@ -227,7 +229,7 @@ public struct MeshCoverage: Sendable {
     guard commit else { return true }
     if cells[key] == nil {
       guard reserve(key, time: time) else { return false }
-      cells[key] = Cell(key: key, centre: (SIMD3<Float>(key) + 0.5) * rule.voxel, normal: axis)
+      cells[key] = Cell(key: key, centre: (SIMD3<Float>(key) + 0.5) * rule.voxel, owner: anchor, point: point, normal: axis)
     }
     cells[key]!.addStill(ray: ray, bin: bin, time: time)
     fadeRevision += 1
@@ -291,7 +293,7 @@ public struct MeshCoverage: Sendable {
   /// Zero-credit cells are useful negative evidence in the holdout log.
   @discardableResult public mutating func observe(
     point: SIMD3<Float>, normal: SIMD3<Float>, camera: SIMD3<Float>, time: Double,
-    blurPixels: Float
+    blurPixels: Float, anchor: UUID? = nil
   ) -> Float {
     let offset = camera - point
     let distance = sqrt(meshDot(offset, offset))
@@ -302,7 +304,7 @@ public struct MeshCoverage: Sendable {
     let unit = normal / sqrt(meshDot(normal, normal))
     if cells[key] == nil {
       guard reserve(key, time: time) else { return 1 }
-      cells[key] = Cell(key: key, centre: (SIMD3<Float>(key) + 0.5) * rule.voxel, normal: unit)
+      cells[key] = Cell(key: key, centre: (SIMD3<Float>(key) + 0.5) * rule.voxel, owner: anchor, point: point, normal: unit)
     }
     cells[key]!.lastVisible = time
     if blurPixels >= 0, blurPixels < rule.blurLimitPixels, time > cells[key]!.epoch {
@@ -314,12 +316,56 @@ public struct MeshCoverage: Sendable {
     return rule.opacity(filledBins: cells[key]!.filledBins)
   }
 
+  /// Follow the first contributing anchor across rigid corrections. Re-key
+  /// from the observed point, never the quantized centre. At seams keep one
+  /// history, so a correction cannot fabricate a second viewpoint.
+  @discardableResult public mutating func realign(
+    changed: Set<UUID>, removed: Set<UUID>,
+    transform: (UUID, SIMD3<Float>, Bool) -> SIMD3<Float>
+  ) -> Bool {
+    guard !cells.isEmpty, !changed.isEmpty || !removed.isEmpty else { return false }
+    var next: [SIMD3<Int32>: Cell] = [:]
+    var order: [SIMD3<Int32>] = []
+    var touched = false
+    for key in slots {
+      guard var cell = cells[key] else { continue }
+      if let id = cell.owner {
+        if removed.contains(id) { touched = true; continue }
+        if changed.contains(id) {
+          touched = true
+          cell.point = transform(id, cell.point, true)
+          guard meshDot(cell.point, cell.point) < 1e12 else { continue }
+          cell.key = rule.key(cell.point)
+          cell.centre = (SIMD3<Float>(cell.key) + 0.5) * rule.voxel
+          cell.normal = transform(id, cell.normal, false)
+          cell.rays = cell.rays.map { transform(id, $0, false) }
+        }
+      }
+      if let other = next[cell.key] {
+        if other.stillCount > cell.stillCount ||
+          (other.stillCount == cell.stillCount && other.epoch >= cell.epoch) { continue }
+      } else { order.append(cell.key) }
+      next[cell.key] = cell
+    }
+    if touched {
+      slots = order
+      cells = next
+      candidate = 0
+      fadeRevision += 1
+    }
+    return touched
+  }
+
   /// Other batches can change a shared voxel after its vertices were packed.
   /// Copy only on a changed fade, leaving previous draw submissions immutable.
   func refreshedVertices(_ points: UnsafeBufferPointer<ScanVertex>) -> [ScanVertex]? {
+    refreshedVertices(points, world: { $0 })
+  }
+
+  func refreshedVertices(_ points: UnsafeBufferPointer<ScanVertex>, world: (SIMD3<Float>) -> SIMD3<Float>) -> [ScanVertex]? {
     var updated: [ScanVertex]?
     for (i, point) in points.enumerated() {
-      let fade = opacity(at: point.position)
+      let fade = opacity(at: world(point.position))
       if fade != point.fade {
         if updated == nil { updated = Array(points) }
         // Another batch earned this bin. Don't keep directing the phone

@@ -305,14 +305,15 @@ public final class CaptureBundleWriter {
     let name = String(format: "still_%08d.jpg", stills.count)
     try jpeg.write(to: directory.appendingPathComponent(name), options: .atomic)
     stills.append(CaptureStill(file: name, blurPixels: blurPixels, frame: frame))
+    // Publish only complete JPEGs. An interruption leaves the preceding
+    // metadata prefix readable, even during replacement.
+    try JSONEncoder().encode(stills).write(
+      to: directory.appendingPathComponent("stills.json"), options: .atomic)
   }
 
   public func finish(model: Bool = false, video: Bool = true) throws -> CaptureManifest {
     guard !closed, count > 0 else { throw CaptureError.incomplete }
     guard model == !stills.isEmpty, model || video else { throw CaptureError.incomplete }
-    if model {
-      try JSONEncoder().encode(stills).write(to: directory.appendingPathComponent("stills.json"), options: .atomic)
-    }
     try locationLog?.synchronize()
     try locationLog?.close()
     try log.synchronize()

@@ -24,21 +24,23 @@ struct StillGate {
   }
 
   // Downsample spatially by taking a grid of small native-resolution tiles.
-  // Within each tile pool three parallel scan lines to suppress ISO noise.
+  // Pool contrast across three parallel lines, but measure the peak on
+  // each line independently. A sloped edge crosses them at different pixels.
   // For a linear edge ramp, contrast / peak gradient is its width in sensor
   // pixels. Use the strongest edge per tile and a median across textured tiles.
   static func edgeWidth(luma: UnsafeBufferPointer<UInt8>, width: Int, height: Int,
-    pitch: Int) -> Double?
+    pitch: Int, pixelStride: Int = 1) -> Double?
   {
-    guard width >= 64, height >= 64, pitch >= width, height <= luma.count / pitch else { return nil }
+    guard width >= 64, height >= 64, (1...2).contains(pixelStride),
+      pitch / pixelStride >= width, height <= luma.count / pitch else { return nil }
     var widths: [Double] = []
     for row in 0..<8 {
       for col in 0..<12 {
         let x = (width - 32) * (2 * col + 1) / 24
         let y = (height - 32) * (2 * row + 1) / 16
-        let base = y * pitch + x
+        let base = y * pitch + x * pixelStride + pixelStride - 1
         var best = 0, gradient = 0
-        for (step, across) in [(1, pitch), (pitch, 1)] {
+        for (step, across) in [(pixelStride, pitch), (pitch, pixelStride)] {
           for line in stride(from: 1, through: 30, by: 3) {
             func pooled(_ j: Int) -> Int {
               let i = base + line * across + j * step
@@ -47,10 +49,18 @@ struct StillGate {
             for j in 0..<27 {
               let contrast = abs(pooled(j + 5) - pooled(j))
               guard contrast >= 3 * 32, contrast > best else { continue }
-              var peak = 0
-              for k in j..<(j + 5) { peak = max(peak, abs(pooled(k + 1) - pooled(k))) }
+              var peaks = 0
+              for neighbour in -1...1 {
+                let start = base + (line + neighbour) * across
+                var peak = 0
+                for k in j..<(j + 5) {
+                  let i = start + k * step
+                  peak = max(peak, abs(Int(luma[i + step]) - Int(luma[i])))
+                }
+                peaks += peak
+              }
               best = contrast
-              gradient = peak
+              gradient = peaks
             }
           }
         }

@@ -4,6 +4,7 @@
   import Capture
   import Foundation
   import OSLog
+  import ImageIO
 
   /// The camera side of a scan: which video format the session runs, the exposure lock held
   /// while recording, each frame's exposure, and the motion-blur cue.
@@ -147,13 +148,17 @@
     }
 
     /// One frame's exposure for the frame log. ISO and gains are the device's current values.
-    func exposure(_ frame: ARFrame) -> CaptureExposure {
+    func exposure(_ frame: ARFrame, still: Bool = false) -> CaptureExposure {
       let device = mutex.withLock { self.device }
       let gains = device?.deviceWhiteBalanceGains
+      let metadata = still ? frame.exifData : [:]
+      let shutter = (metadata[kCGImagePropertyExifExposureTime as String] as? NSNumber)?.doubleValue
+      let iso = (metadata[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber])?.first?.doubleValue
+      let duration = shutter.flatMap { $0 > 0 ? $0 : nil } ?? frame.camera.exposureDuration
       return CaptureExposure(
-        durationS: frame.camera.exposureDuration > 0 ? frame.camera.exposureDuration : nil,
+        durationS: duration > 0 ? duration : nil,
         offsetEV: Double(frame.camera.exposureOffset),
-        iso: device.map { Double($0.iso) },
+        iso: iso.flatMap { $0 > 0 ? $0 : nil } ?? device.flatMap { $0.iso > 0 ? Double($0.iso) : nil },
         whiteBalanceGains: gains.map {
           [Double($0.redGain), Double($0.greenGain), Double($0.blueGain)]
         })

@@ -16,7 +16,11 @@ struct LocalCapture: Identifiable, Sendable {
     return try? JSONDecoder().decode(CaptureDetails.self, from: data)
   }
   var isModel: Bool { FileManager.default.fileExists(atPath: directory.appendingPathComponent("stills.json").path) }
-  var canTrainSplat: Bool { hasVideo && !isModel }
+  var interrupted: Bool {
+    !FileManager.default.fileExists(atPath: directory.appendingPathComponent("manifest.json").path)
+      && FileManager.default.fileExists(atPath: directory.appendingPathComponent("frames.jsonl").path)
+  }
+  var canTrainSplat: Bool { hasVideo && !isModel && !interrupted }
   var hasVideo: Bool { FileManager.default.fileExists(atPath: directory.appendingPathComponent("rgb.mov").path) }
   var isSimulated: Bool {
     struct Identity: Decodable { let device: String }
@@ -45,7 +49,11 @@ struct LocalCapture: Identifiable, Sendable {
     return try FileManager.default.contentsOfDirectory(
       at: root, includingPropertiesForKeys: nil
     ).filter {
-      FileManager.default.fileExists(atPath: $0.appendingPathComponent("manifest.json").path)
+      if FileManager.default.fileExists(atPath: $0.appendingPathComponent("manifest.json").path) { return true }
+      guard !RecordingDirectories.shared.contains($0),
+        FileManager.default.fileExists(atPath: $0.appendingPathComponent("frames.jsonl").path)
+      else { return false }
+      return true
     }.map {
       LocalCapture(
         directory: $0,

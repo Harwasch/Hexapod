@@ -216,14 +216,13 @@ import simd
         liveSplat?.start()
         showingMesh = false
         installedSplat = false
-        if frameFeed.camera.usesMesh, let view = arView {
+        if frameFeed.camera.usesMesh, let view = arView, let worker = recorder.worker {
           recorder.mesh = MeshScan(size: view.bounds.size, session: modelMode ? view.session : nil,
-            ingress: modelMode ? recorder.ingress : nil)
+            ingress: recorder.ingress, worker: worker)
           frameFeed.setMesh(recorder.mesh)
         }
         if !modelMode && (splatEnabled || recorder.mesh == nil) { installPreview() }
       case .stopping:
-        if let view = arView, frameFeed.camera.usesMesh { setReconstruction(false, in: view) }
         captureDuration = LaunchMode.current.date().timeIntervalSince(
           recordingStarted ?? LaunchMode.current.date())
         frameFeed.setMesh(nil)
@@ -232,6 +231,7 @@ import simd
         arView?.renderCallbacks.postProcess = nil
         (overlay as? RealityAnswerOverlay)?.setScanning(false)
       case .saved(let directory):
+        if let view = arView, frameFeed.camera.usesMesh { setReconstruction(false, in: view) }
         savedCapture = directory
         if usesLiveCapture, cameraReady, let view = arView {
           splatWorld.record(capture: directory, session: ObjectIdentifier(view.session))

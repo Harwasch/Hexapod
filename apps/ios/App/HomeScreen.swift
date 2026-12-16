@@ -31,6 +31,11 @@ enum HexStyle {
   static let amber = Color(red: 1, green: 181 / 255, blue: 71 / 255)
 }
 
+@MainActor private var interruptedIcon: some View {
+  Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.red)
+    .accessibilityLabel("Incomplete local scan").accessibilityIdentifier("capture.interrupted")
+}
+
 @MainActor struct CapturesScreen: View {
   let registry: PieceRegistry
   @State private var captures: [CaptureRow] = []
@@ -59,11 +64,15 @@ enum HexStyle {
                 Text(capture.name).font(.system(size: 16, weight: .semibold)).lineLimit(1)
               }.frame(maxWidth: .infinity, alignment: .leading)
               VStack(spacing: 8) {
-                CaptureQualityBadge(quality: CaptureQuality(phone: capture.local.phoneSplat != nil,
-                  cloud: capture.cloudReady),
-                  model: capture.isModel)
-                UploadIndicator(upload: queue.presentation(for: capture.local, backgrounded: phase == .background))
-                ReconstructionStatus(capture: capture, compact: true)
+                if capture.local.interrupted {
+                  interruptedIcon
+                } else {
+                  CaptureQualityBadge(quality: CaptureQuality(phone: capture.local.phoneSplat != nil,
+                    cloud: capture.cloudReady),
+                    model: capture.isModel)
+                  UploadIndicator(upload: queue.presentation(for: capture.local, backgrounded: phase == .background))
+                  ReconstructionStatus(capture: capture, compact: true)
+                }
               }
             }
             .padding(12).background(HexStyle.panel, in: RoundedRectangle(cornerRadius: 18))
@@ -309,8 +318,9 @@ private struct CaptureQualityBadge: View {
     .toolbar {
       ToolbarItem(placement: .topBarTrailing) {
         HStack(spacing: 4) {
-          UploadIndicator(upload: upload).accessibilityIdentifier("capture.status")
-          if upload.canRetry {
+          if capture.local.interrupted { interruptedIcon }
+          else { UploadIndicator(upload: upload).accessibilityIdentifier("capture.status") }
+          if upload.canRetry && !capture.local.interrupted {
             if APICredentials.token.isEmpty {
               NavigationLink { SettingsScreen(registry: registry) } label: {
                 Image(systemName: "person.crop.circle").frame(width: 44, height: 44)
@@ -379,10 +389,10 @@ private struct CaptureQualityBadge: View {
       .accessibilityIdentifier("capture.confirmDelete")
       Button("Cancel", role: .cancel) {}
     } message: {
-      if !capture.isModel { Text("The uploaded copy stays on the server.") }
+      if !capture.isModel && !capture.local.interrupted { Text("The uploaded copy stays on the server.") }
     }
     .task {
-      if !LaunchMode.current.isUITest && capture.local.hasVideo { player = AVPlayer(url: capture.video) }
+      if !LaunchMode.current.isUITest && !capture.local.interrupted && capture.local.hasVideo { player = AVPlayer(url: capture.video) }
     }
     .task(id: [connectionRetry, queue.uploadRevision]) {
       capture.serverUnavailable = false
@@ -406,7 +416,11 @@ private struct CaptureQualityBadge: View {
   private var share: some View {
     let log = UploadDiagnostics.file(in: capture.local.uploadDirectory)
     return Group {
-      if FileManager.default.fileExists(atPath: log.path) {
+      if capture.local.interrupted {
+        ShareLink(item: capture.local.directory) {
+          Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44)
+        }.accessibilityLabel("Share local scan")
+      } else if FileManager.default.fileExists(atPath: log.path) {
         Button { shareOptions = true } label: {
           Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44)
         }.accessibilityLabel("Share")
@@ -585,7 +599,7 @@ private struct CaptureRow: Identifiable, Sendable {
   }
   init(_ local: LocalCapture) {
     self.local = local
-    isModel = local.isModel
+    isModel = local.isModel || local.interrupted
     details = local.details
     manifest = try? JSONDecoder().decode(
       CaptureManifest.self,
@@ -620,6 +634,7 @@ private struct CaptureRow: Identifiable, Sendable {
     isModel ? nil : CaptureStatus.trainedRoute(upload: local.upload, remote: remote)
   }
   mutating func refresh(configuration: ServiceConfiguration) async {
+    guard !local.interrupted else { return }
     if let upload = try? UploadState.load(
       from: local.uploadDirectory.appendingPathComponent("upload.json"))
     {

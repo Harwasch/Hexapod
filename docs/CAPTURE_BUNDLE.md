@@ -1,5 +1,95 @@
 # Hex capture bundles
 
+## iPhone session journal v1
+
+This journal is additive to both bundle versions. Each new scan includes
+`session.jsonl` and `session.bin` as flat inventory members. Model also writes
+`shutters.bin`. The normalizer accepts the journal pair together and treats
+the sensor payload as opaque. None of these files becomes a reconstruction
+input implicitly. Ship the reader before shipping new archives.
+
+Each newline commits one UTF-8 object with `version: 1`, `uptime` in seconds
+when written and an `event` object with one tag. Associated values use Swift
+Codable keys, including `_0` for an unlabeled first argument. For example,
+
+```json
+{"version":1,"uptime":901.3,"event":{"frame":{"index":0,"time":901.2}}}
+{"version":1,"uptime":906.4,"event":{"finish":{}}}
+```
+
+Read in file order. Sensor `time` is monotonic ARFrame seconds. Use the first
+committed frame's `time` as the origin for the relative timestamps in
+`frames.jsonl` and `stills.json`. Session result frames use absolute ARFrame
+time. The fixture uses its replay clock. A span is a byte `offset` and
+`bytes` length. Writers append the payload before its referencing line.
+
+| Event                       | Contents                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `start`, `meshEnabled`      | Device identifier, Model and video Booleans, date in seconds since 2001-01-01 UTC, then whether mesh reconstruction was enabled at admission.                                                                                                                                                                                                                                                                                                                                                                                              |
+| `frame`                     | Index into `frames.jsonl` and sensor time. The indexed row is the pose, intrinsics, image dimensions, tracking state, shutter in seconds, bias in EV, ISO, gains and references to raw and smoothed depth and confidence as available.                                                                                                                                                                                                                                                                                                     |
+| `drops`, `skipped`          | Totals for missing depth and full ingress at stop. Timed reasons include pre-origin tracking, codec backpressure and insufficient novelty before requesting a still.                                                                                                                                                                                                                                                                                                                                                                       |
+| `anchors`                   | Time, `changed` as alternating UUID and pose entries, and an array of removed IDs. Each pose has three basis columns `x,y,z` and `origin`, each a three-number array. Transform anchor-local metres into ARKit world metres. Apply deltas in order.                                                                                                                                                                                                                                                                                        |
+| `mesh`                      | Time, anchor UUID and `ply` span in `session.bin`. Binary little-endian PLY in local coordinates with Float32 XYZ vertices, triangle lists of three UInt32 indices and one UInt8 classification per face. Reuse geometry until replaced or removed.                                                                                                                                                                                                                                                                                        |
+| `request`                   | `_0` holds time, manual flag, camera origin, estimated still focal length in pixels, gyro magnitude in rad/s, translation speed in m/s, centre distance in metres and preview shutter seconds when available. `prediction` is estimated smear in pixels. `cells` counts distinct novel cells up to the admission threshold. `surfaces` spans the depth-confirmed candidates in `session.bin`. Each 40-byte record packs 16 UUID bytes in network order, then local position XYZ and facing normal XYZ as six little-endian Float32 values. |
+| `sensor`                    | Sensor time and spans in `shutters.bin`. `rejectedJPEG` preserves a returned but rejected image. An accepted image lives only in its numbered JPEG. Optional shutter `depth` is tightly packed Float16 metres and `confidence` is UInt8 at the given width and height. Both dimensions are zero if unavailable. World gravity is negative Y. Apply the inverse camera rotation for a camera-space direction.                                                                                                                               |
+| `result`                    | `_0` holds the shutter frame and pixel format when returned, measured `edgePixels`, optional numeric error code, actual `gained` cells and outcome. Outcomes are `accepted`, `captureError`, `tracking`, `resolution`, `exposure`, `texture`, `blur`, `novelty` or `writer`. Missing measurements stay absent. The index is the next accepted JPEG index and can repeat after rejection.                                                                                                                                                   |
+| `finish`, `saving`, `saved` | Stop nominations, drain a pending shutter and writes, seal the log, then publish the manifest. Only the atomic manifest proves publication.                                                                                                                                                                                                                                                                                                                                                                                                |
+| `error`, `upload`, `limit`  | Stage and categorical or numeric code, transfer state or bounded stream name. No credentials, URLs or server response bodies.                                                                                                                                                                                                                                                                                                                                                                                                              |
+
+Preview admission targets 15 Hz with video and 5 Hz without, with no
+catch-up. V1 pairs every recorded frame with both depths. Model retains depth
+at 5 Hz and requires raw confidence. Smoothed confidence is optional there.
+During tracking loss, recorded rows after the origin retain the actual state.
+Mesh work admits one frame at a time at up to 12 Hz, limited to 512 nearby
+anchors. Geometry samples changed sources at up to 1 Hz. A still is nominated
+at most once per second. The high-resolution callback has a separate slot.
+Its actual pose, calibration and exposure determine credit. Shutter EXIF takes
+precedence when present. Exposure is never synthesized from the requested plan.
+
+The journal budgets are 32 MiB JSONL (the last quarter reserved for decisions
+and transitions), 256 MiB each for mesh and candidate binary records, and
+1 MiB for the local `lifecycle.jsonl` continuation. A `limit` row identifies
+sample truncation. Replay refuses to assert a full history across that boundary.
+Frame files, JPEGs, video and shutter media have separate storage costs.
+A single file must fit the USTAR limit of less than 8 GiB. A full disk can
+still prevent new writes. Model shutter rejects consume real space.
+Treat raw archives as sensitive, including rejected images and location.
+
+After inventory publication, save and upload changes append inside the local
+directory to `lifecycle.jsonl`, outside the immutable archive. Read this file
+after the session log when available. Upload transport state remains in
+`Uploads/<id>/upload.json`. A process kill can leave a final partial line or
+an unreferenced payload. Recovery reads complete lines, preserves the original
+files, rebuilds the local viewer mesh from the last surviving anchor snapshots
+and lists directories containing `frames.jsonl` without a manifest. These get
+a red icon and remain local. This also exposes older stranded recordings.
+Unfinished video fragments may be unplayable. Missing samples cannot be restored.
+An empty Model still set cannot produce a valid v2 archive. The same red icon
+and raw retention apply. A valid short capture with 1–10 stills can upload but
+cannot request refinement.
+
+### Linux replay
+
+From the repo root on HWGeekom, run the synthetic room walk, correction,
+blur burst, pending shutter and failed write with the disk journal and the
+same admission, projection, coverage, table and publication code used by Hex.
+
+```bash
+source ~/hw-tools/swift/env.sh
+export TMPDIR="$HOME/.cache/tmp-ios-mesh" HEAVY_CPUS=4
+mkdir -p "$TMPDIR"
+heavy swift test --package-path apps/ios/App --jobs 2 --disable-sandbox --no-parallel \
+  --scratch-path "$TMPDIR/Replay" --filter 'replayWalk|replaySessionDirectory'
+```
+
+Set `HEX_REPLAY_DIRECTORY` to an unpacked synthetic session to check its
+recorded decisions. The harness checks frame/depth pairing and replays from
+the actual nominated surfaces and measured edge width. It does not decode
+HEVC, estimate edges from lossy JPEGs or execute Metal. Separate luma tests
+use native steps, ramps and diagonal edges. On phone verify actual shutter
+formats, edge distributions, table uploads, correction timing, codec recovery,
+thermal load and sustained storage rates.
+
 ## Model captures (v2)
 
 The existing flat USTAR upload carries `mode=model`, `version=2`,

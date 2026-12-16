@@ -117,20 +117,12 @@ private enum CameraStyle {
             if model.simulated || LaunchMode.current.isUITest {
               Text("Simulated").font(.caption).padding(8).background(.black, in: Capsule())
             }
-            if !model.cameraReady {
-              Label(
-                ARCameraView.supportsDevice ? "Camera unavailable" : "LiDAR required",
-                systemImage: "camera.fill"
-              )
-              .font(.callout).padding(12).background(CameraStyle.panel, in: Capsule())
-            } else if model.failed {
-              if model.modelMode {
-                Image(systemName: "exclamationmark.circle").accessibilityLabel(model.failureText)
-                  .font(.title2).padding(12).background(CameraStyle.panel, in: Circle())
-              } else {
-                Label(model.failureText, systemImage: "exclamationmark.circle")
-                  .font(.callout).padding(12).background(CameraStyle.panel, in: Capsule())
-              }
+            if model.failed || !model.cameraReady {
+              Image(systemName: model.cameraReady ? "exclamationmark.circle.fill" : "camera.fill")
+                .foregroundStyle(.red)
+                .accessibilityLabel(model.cameraReady ? model.failureText :
+                  (ARCameraView.supportsDevice ? "Camera unavailable" : "LiDAR required"))
+                .font(.title2).padding(12).background(CameraStyle.panel, in: Circle())
             }
             if let entity = model.card {
               EntityCard(

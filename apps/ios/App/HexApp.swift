@@ -28,6 +28,13 @@ struct HexApp: App {
         // Retain WebKit early on normal launches; fixture launches wait for the globe.
         .task {
           if !LaunchMode.current.isUITest { _ = CesiumGlobeSession.shared }
+          let root = LaunchMode.current.captureRoot
+          await Task.detached(priority: .utility) {
+            guard let captures = try? LocalCapture.list(at: root) else { return }
+            for capture in captures where capture.interrupted {
+              try? SessionJournal.recoverMesh(in: capture.directory)
+            }
+          }.value
           if scenePhase == .active { await CaptureUploadQueue.shared.resumeQueued() }
         }
         .onChange(of: scenePhase) { _, phase in

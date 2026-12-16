@@ -520,6 +520,18 @@ def read_bundle(directory: Path) -> Bundle:
         raise ValueError(f"required bundle files empty={diagnostic_names(empty_required)}")
     frames: list[dict[str, Any]] = []
     used = required.copy()
+    # Optional raw replay data. Never send it to a decoder or reconstruction tool.
+    journal = {"session.jsonl", "session.bin"}
+    if journal.intersection(inventory):
+        if (
+            not journal.issubset(inventory)
+            or not 0 < inventory["session.jsonl"] <= 32 * 1024**2
+            or inventory["session.bin"] > 512 * 1024**2
+        ):
+            raise ValueError("invalid session journal pair or size")
+        used.update(journal)
+        if model and inventory.get("shutters.bin", 2**33) < 2**33:
+            used.add("shutters.bin")
     stills = read_stills(directory, inventory, used) if model else ()
     if model and "mesh.ply" in inventory:
         used.add("mesh.ply")  # Optional LiDAR snapshot, never fed to external tools.

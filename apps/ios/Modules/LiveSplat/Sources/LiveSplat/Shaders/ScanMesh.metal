@@ -45,10 +45,14 @@ vertex MeshVertex scanMeshVertex(uint id [[vertex_id]], device const ScanVertex 
                                  constant float2 &targetSize [[buffer(2)]],
                                  constant float4x4 &model [[buffer(3)]],
                                  constant uint2 &grid [[buffer(4)]],
-                                 device const int4 *cells [[buffer(5)]]) {
+                                 device const int4 *cells [[buffer(5)]],
+                                 constant float4x4 &coverageModel [[buffer(6)]]) {
     ScanVertex v = vertices[id];
     float3 world = (model * float4(float3(v.world), 1)).xyz;
-    if (grid.x != 0 && v.fade >= 0) v.fade = modelFade(world, grid, cells);
+    if (grid.x != 0 && v.fade >= 0) {
+        float3 lookup = (coverageModel * float4(float3(v.world), 1)).xyz;
+        v.fade = modelFade(lookup, grid, cells);
+    }
     float4 clip = vp * float4(world, 1);
     float4 delta = vp * float4(float3(v.hint.xyz), 0);
     // Derivative of clip.xy / clip.w, up to a positive scale. Account for

@@ -146,7 +146,10 @@ import Testing
   #expect(shader.contains("floor(world * as_type<float>(grid.y))"))
   #expect(shader.contains("slot = (slot + 1) & grid.x"))
   #expect(shader.contains("model * float4(float3(v.world), 1)"))
-  #expect(shader.contains("modelFade(world, grid, cells)"))
+  #expect(shader.contains("coverageModel * float4(float3(v.world), 1)"))
+  #expect(shader.contains("modelFade(lookup, grid, cells)"))
+  #expect(renderer.contains("setVertexBuffer(cells.buffer, offset: 0, index: 5)"))
+  #expect(renderer.contains("setVertexBytes(&lookup, length: MemoryLayout<simd_float4x4>.stride, index: 6)"))
   #expect(shader.contains("in.position.xy / targetSize"))
   #expect(shader.contains("fwidth(in.fade)"))
   #expect(shader.contains("normalize(in.direction)"))
@@ -293,4 +296,32 @@ import Testing
   #expect(table.state(map.rule.key(second)) == 9)
   #expect(table.state(.zero) == 0)
   #expect(MemoryLayout<SIMD4<Int32>>.stride == 16)
+}
+
+@Test func unsignedShaderProbeFollowsCommittedWorldCellsAndCollisions() {
+  var coverage = MeshCoverage(rule: .model())
+  for x: Int32 in [.min, -50000, -1, 0, 1, 50000, .max] {
+    let key = SIMD3(x, x &* 37, 42 &- x)
+    #expect(MeshCellTable.hash(key) == MeshCellTable.shaderHash(key))
+  }
+  let point = SIMD3<Float>(-0.024, 0.324, -1.124)
+  let other = point + SIMD3<Float>(0.8, 0, 0)
+  #expect(coverage.modelFade(at: point) == 1)
+  for candidate in [point, other] {
+    let committed = coverage.still(point: candidate, normal: [0,0,1], camera: candidate + [0,0,1],
+      time: 1, focalPixels: 2830, blurPixels: 1, commit: true)
+    #expect(committed)
+    #expect(coverage.modelFade(at: candidate) == 0.5)
+  }
+  for i in 2...3 {
+    let committed = coverage.still(point: point, normal: [0,0,1], camera: point + [0.4,0,1],
+      time: Double(i), focalPixels: 2830, blurPixels: 1, commit: true)
+    #expect(committed)
+  }
+  #expect(coverage.modelFade(at: point) == 0)
+  #expect(coverage.modelFade(at: other) == 0.5)
+  for i in -40...40 {
+    let p = point + SIMD3<Float>(Float(i) * 0.05, 0, 0)
+    #expect(coverage.modelFade(at: p) == coverage.opacity(at: p))
+  }
 }

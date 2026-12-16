@@ -3,7 +3,7 @@ import Foundation
 import LiveSplat
 
 /// Columns of an ARKit rigid transform. Translation applies only to positions.
-struct MeshPose: Sendable {
+struct MeshPose: Sendable, Codable, Equatable {
   var x = SIMD3<Float>(1, 0, 0)
   var y = SIMD3<Float>(0, 1, 0)
   var z = SIMD3<Float>(0, 0, 1)
@@ -68,7 +68,7 @@ struct MeshObservation {
   }
 
   func observe(
-    point: SIMD3<Float>, normal: SIMD3<Float>, coverage: inout MeshCoverage,
+    point: SIMD3<Float>, normal: SIMD3<Float>, coverage: inout MeshCoverage, anchor: UUID? = nil,
     depth: (Int, Int) -> Float
   ) -> (visible: Bool, opacity: Float, hint: MeshHint) {
     let uv = visiblePixel(point, voxel: coverage.rule.voxel, depth: depth)
@@ -87,7 +87,7 @@ struct MeshObservation {
     let opacity = coverage.observe(
       point: point, normal: axis,
       camera: camera.pose.origin, time: camera.time,
-      blurPixels: blur)
+      blurPixels: blur, anchor: anchor)
     let hint = coverage.hint(at: point, camera: camera.pose.origin, visibleNormal: axis, blurPixels: blur)
     return (true, opacity, hint)
   }

@@ -8,6 +8,8 @@ enum FixtureCaptureRecording {
   static func save(source: URL, destination: URL, details: CaptureDetails) async throws -> URL {
     let disk = try await RecordingDiskWriter.create(
       directory: destination, device: "Simulated fixture")
+    let journal = try SessionJournal(destination, device: "Simulated fixture", model: false, video: true)
+    journal.record(.meshEnabled(false))
     let records = try await Task.detached {
       try Data(contentsOf: source.appendingPathComponent("frames.jsonl")).split(separator: 10)
         .map { try JSONDecoder().decode(CaptureFrame.self, from: Data($0)) }
@@ -26,6 +28,7 @@ enum FixtureCaptureRecording {
         return RecordingPacket.frame(frame, files)
       }.value
       try await disk.write(packet)
+      journal.record(.frame(index: frame.index, time: frame.timestamp))
     }
     try await Task.detached {
       try FileManager.default.copyItem(
@@ -33,7 +36,10 @@ enum FixtureCaptureRecording {
         to: destination.appendingPathComponent("rgb.mov"))
     }.value
     try await disk.writeDetails(details)
+    journal.record(.finish)
+    try journal.seal()
     try await disk.finish()
+    SessionJournal.note(.saved, in: destination)
     #if DEBUG
       if LaunchMode.current.isUITest {
         try ScanSidecars(capture: destination).save(simulatedRoom(), coverage: MeshCoverage())

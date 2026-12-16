@@ -280,13 +280,13 @@
       consumers.3?.offer(frame)
     }
     func sessionWasInterrupted(_ session: ARSession) {
-      ingress.stop()
+      ingress.stop(error: "interrupted")
       onEvent?(.interrupted)
     }
     func sessionInterruptionEnded(_ session: ARSession) { onEvent?(.resumed) }
     func session(_ session: ARSession, didFailWithError error: Error) {
       ModelDiagnostics.failure(error)
-      ingress.stop()
+      ingress.stop(error: ModelDiagnostics.reason(error))
       onEvent?(.failed)
     }
   }

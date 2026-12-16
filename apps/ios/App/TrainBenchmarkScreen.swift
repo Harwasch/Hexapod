@@ -65,7 +65,7 @@
               for: .applicationSupportDirectory, in: .userDomainMask)[0]
               .appendingPathComponent("Captures")
             // Same local inventory as Captures; manifest date determines recency.
-            let captures = try LocalCapture.list(at: root)
+            let captures = try LocalCapture.list(at: root).filter { !$0.interrupted }
             return captures.compactMap { local -> (URL, String)? in
               guard
                 let data = try? Data(

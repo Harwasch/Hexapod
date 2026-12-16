@@ -2,6 +2,14 @@ enum ModelStillEncoding {
   static let jpegQuality = 0.95
 }
 
+enum ScanDepthPolicy {
+  // Model has its own raw-depth timeline. Smoothed confidence may be
+  // absent even after the camera passed the format/depth probe.
+  static func admit(model: Bool, raw: Bool, smooth: Bool) -> Bool {
+    raw && (model || smooth)
+  }
+}
+
 #if canImport(ARKit) && os(iOS)
   @preconcurrency import ARKit
   @preconcurrency import AVFoundation
@@ -22,7 +30,6 @@ enum ModelStillEncoding {
   }
   enum ScanPacket: Sendable {
     case frame(ScanFrame)
-    case still(ScanFrame, Double)
     case location(CaptureLocation)
   }
 
@@ -50,7 +57,7 @@ enum ModelStillEncoding {
       self.exposure = exposure
       image = frame.capturedImage
       raw = frame.sceneDepth.map(ScanDepth.init)
-      smooth = frame.smoothedSceneDepth.map(ScanDepth.init)
+      smooth = frame.smoothedSceneDepth.flatMap { $0.confidenceMap == nil ? nil : ScanDepth($0) }
       timestamp = frame.timestamp
       transform = (0..<4).flatMap { row in (0..<4).map { Double(frame.camera.transform[$0][row]) } }
       intrinsics = (0..<3).flatMap { row in (0..<3).map { Double(frame.camera.intrinsics[$0][row]) }
@@ -80,29 +87,42 @@ enum ModelStillEncoding {
     private var writer: BackgroundWriter<ScanPacket>?
     private var cadence = CaptureCadence()
     private var timelineStarted = false
+    private var model = false
+    private var missingDepth = 0, backpressure = 0
+    private var journal: SessionJournal?
     var readyForStill: Bool { lock.withLock { writer != nil && timelineStarted } }
     func beganTimeline() { lock.withLock { timelineStarted = true } }
-    func start(_ writer: BackgroundWriter<ScanPacket>, video: Bool = true) {
+    func start(_ writer: BackgroundWriter<ScanPacket>, video: Bool = true, model: Bool = false,
+      journal: SessionJournal? = nil) {
       lock.withLock {
         self.writer = writer
+        self.model = model
+        self.journal = journal
+        missingDepth = 0
+        backpressure = 0
         timelineStarted = false
         cadence = CaptureCadence(framesPerSecond: video ? 15 : 5)
       }
     }
-    func stop() { lock.withLock { writer = nil } }
+    func stop(error: String? = nil) {
+      let snapshot = lock.withLock {
+        let result = (journal, missingDepth, backpressure)
+        writer = nil
+        journal = nil
+        return result
+      }
+      if let error { snapshot.0?.record(.error(stage: "session", code: error)) }
+      snapshot.0?.record(.drops(depth: snapshot.1, backpressure: snapshot.2))
+    }
     func offer(_ frame: ARFrame) {
       lock.withLock {
-        guard let writer, frame.sceneDepth?.confidenceMap != nil,
-          frame.smoothedSceneDepth?.confidenceMap != nil, cadence.admit(frame.timestamp)
-        else { return }
+        guard let writer, cadence.admit(frame.timestamp) else { return }
+        guard ScanDepthPolicy.admit(model: model, raw: frame.sceneDepth?.confidenceMap != nil,
+          smooth: frame.smoothedSceneDepth?.confidenceMap != nil) else { missingDepth += 1; return }
         let exposure = camera.exposure(frame)
-        writer.submit { .frame(ScanFrame(frame, exposure: exposure)) }
-      }
-    }
-    func still(_ frame: ARFrame, blur: Double) -> Bool {
-      lock.withLock {
-        guard timelineStarted, let writer else { return false }
-        return writer.submit { .still(ScanFrame(frame, exposure: camera.exposure(frame)), blur) }
+        if !writer.submit(makeJob: { .frame(ScanFrame(frame, exposure: exposure)) }) {
+          backpressure += 1
+        }
       }
     }
     func location(_ fix: CaptureLocation) {
@@ -113,7 +133,9 @@ enum ModelStillEncoding {
   /// All codec, conversion and disk work is serialized here, away from MainActor.
   /// Any partial I/O/codec failure prevents manifest publication. Backpressure drops before work.
   actor ScanRecordingWorker {
+    nonisolated let journal: SessionJournal
     private let bundle: CaptureBundleWriter
+    private var stillError: (any Error)?
     private let directory: URL
     private var video: AVAssetWriter?
     private var input: AVAssetWriterInput?
@@ -130,6 +152,7 @@ enum ModelStillEncoding {
       self.recordVideo = recordVideo
       self.directory = directory
       bundle = try CaptureBundleWriter(directory: directory, device: device)
+      journal = try SessionJournal(directory, device: device, model: model, video: recordVideo)
     }
     static func create(
       directory: URL, device: String, model: Bool = false, recordVideo: Bool = true
@@ -145,12 +168,28 @@ enum ModelStillEncoding {
     func write(_ packet: ScanPacket) throws -> Bool {
       let starting = origin == nil
       switch packet {
-      case .still(let transfer, let blur):
-        try appendStill(ScanSample(transfer.frame, exposure: transfer.exposure), blur: blur)
-      case .location(let fix): try bundle.appendLocation(fix)
+      case .location(let fix):
+        if fix.isValid { try bundle.appendLocation(fix) }
+        else { journal.record(.error(stage: "location", code: "invalid")) }
       case .frame(let transfer): try append(ScanSample(transfer.frame, exposure: transfer.exposure))
       }
       return starting && origin != nil
+    }
+    // One reserved shutter slot independent of video backpressure. The
+    // mesh queue waits for this acknowledgement before publishing colour.
+    func store(_ sample: ScanSample, acceptedBlur: Double?) throws {
+      if let stillError { throw stillError }
+      do {
+        if let acceptedBlur { try appendStill(sample, blur: acceptedBlur) }
+        var files: [RecordedFile] = []
+        let raw = try depth(sample.raw?.confidence == nil ? nil : sample.raw, prefix: "shutter", files: &files)
+        try journal.sensor(time: sample.timestamp, rejectedJPEG: acceptedBlur == nil ? jpeg(sample) : nil,
+          width: raw?.width ?? 0, height: raw?.height ?? 0,
+          depth: files.first?.data, confidence: files.last?.data)
+      } catch {
+        stillError = error
+        throw error
+      }
     }
     func appendStill(_ sample: ScanSample, blur: Double) throws {
       guard model, let origin, sample.timestamp >= origin else { throw CaptureError.invalidFrame }
@@ -160,6 +199,10 @@ enum ModelStillEncoding {
         imageWidth: CVPixelBufferGetWidth(sample.image),
         imageHeight: CVPixelBufferGetHeight(sample.image),
         trackingState: sample.tracking, exposure: sample.exposure)
+      try bundle.appendStill(metadata, blurPixels: blur, jpeg: jpeg(sample))
+      stillIndex += 1
+    }
+    private func jpeg(_ sample: ScanSample) throws -> Data {
       let quality = CIImageRepresentationOption(
         rawValue: kCGImageDestinationLossyCompressionQuality as String)
       guard
@@ -168,13 +211,15 @@ enum ModelStillEncoding {
           colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
           options: [quality: ModelStillEncoding.jpegQuality])
       else { throw CaptureError.recordingFailed }
-      try bundle.appendStill(metadata, blurPixels: blur, jpeg: jpeg)
-      stillIndex += 1
+      return jpeg
     }
 
     func append(_ frame: ScanSample) throws {
       if width == 0 {
-        guard frame.tracking == "normal" else { return }
+        guard frame.tracking == "normal" else {
+          journal.record(.skipped(time: frame.timestamp, reason: frame.tracking))
+          return
+        }
         width = CVPixelBufferGetWidth(frame.image)
         height = CVPixelBufferGetHeight(frame.image)
         if recordVideo {
@@ -188,6 +233,7 @@ enum ModelStillEncoding {
           input.mediaTimeScale = 1_000_000_000
           guard writer.canAdd(input) else { throw CaptureError.recordingFailed }
           writer.add(input)
+          writer.movieFragmentInterval = CMTime(seconds: 1, preferredTimescale: 600)
           pixels = AVAssetWriterInputPixelBufferAdaptor(
             assetWriterInput: input, sourcePixelBufferAttributes: nil)
           guard writer.startWriting() else { throw CaptureError.recordingFailed }
@@ -201,7 +247,10 @@ enum ModelStillEncoding {
           throw CaptureError.recordingFailed
         }
         // Drop the WHOLE packet before converting or appending either stream.
-        guard input.isReadyForMoreMediaData else { return }
+        guard input.isReadyForMoreMediaData else {
+          journal.record(.skipped(time: frame.timestamp, reason: "codec"))
+          return
+        }
       }
       guard CVPixelBufferGetWidth(frame.image) == width,
         CVPixelBufferGetHeight(frame.image) == height
@@ -227,6 +276,8 @@ enum ModelStillEncoding {
       }
       for file in files { try file.data.write(to: directory.appendingPathComponent(file.name)) }
       try bundle.append(metadata)
+      journal.record(.frame(index: index, time: frame.timestamp))
+      try journal.check()
       origin = origin ?? frame.timestamp
       index += 1
     }
@@ -295,7 +346,7 @@ enum ModelStillEncoding {
         }
         bundle.exposureControl = control
       }
-      _ = try bundle.finish(model: model, video: recordVideo)
+      try journal.publish(bundle, model: model, video: recordVideo, failure: stillError)
     }
     private func finishVideo() async throws {
       guard let video, index > 0 else { throw CaptureError.incomplete }
@@ -324,6 +375,9 @@ enum ModelStillEncoding {
         throw CaptureError.recordingFailed
       }
     }
-    func cancel() { video?.cancelWriting() }
+    func preservePartialVideo() async {
+      // cancelWriting can remove the output file. Keep any finalized fragments.
+      if video?.status == .writing { try? await finishVideo() }
+    }
   }
 #endif

@@ -809,7 +809,13 @@ def test_model_bundle(tmp_path: Path, video: bool) -> None:
     row = {"file": "still_00000000.jpg", "frame": still, "blurPixels": 1.9}
     manifest = make_bundle(
         root,
-        payloads={str(row["file"]): data.getvalue(), "stills.json": json.dumps([row]).encode()},
+        payloads={
+            str(row["file"]): data.getvalue(),
+            "stills.json": json.dumps([row]).encode(),
+            "session.jsonl": b'{"version":1}\n',
+            "session.bin": b"",
+            "shutters.bin": b"rejected still",
+        },
     )
     manifest.update(version=2, mode="model", stillLog="stills.json")
     if not video:
@@ -866,3 +872,13 @@ def test_model_archive_to_pose_inputs(tmp_path: Path) -> None:
     previous = -1.0
     for index, record in enumerate(meta["arkit"]):
         previous = bundle.validate_frame(record, index, previous)
+
+
+def test_session_journal_is_a_bounded_pair(tmp_path: Path) -> None:
+    root = tmp_path / "journal"
+    make_bundle(root, payloads={"session.jsonl": b'{"version":1}\n', "session.bin": b""})
+    assert bundle.read_bundle(root).frames
+    half = tmp_path / "half"
+    make_bundle(half, payloads={"session.bin": b"x"})
+    with pytest.raises(ValueError, match="session journal"):
+        bundle.read_bundle(half)

@@ -58,6 +58,7 @@
   public struct ScanMeshBuffers: @unchecked Sendable {
     public let vertexCount: Int
     public var modelMatrix = matrix_identity_float4x4
+    public var coverageMatrix: simd_float4x4?
     private let hintTime: Double
     private var scanVertices: UnsafeBufferPointer<ScanVertex> {
       UnsafeBufferPointer(start: vertices.contents().assumingMemoryBound(to: ScanVertex.self),
@@ -69,9 +70,9 @@
     fileprivate private(set) var vertices: any MTLBuffer
     fileprivate let indices: any MTLBuffer
     fileprivate let classes: (any MTLBuffer)?
-    public mutating func refreshFade(from coverage: MeshCoverage) {
+    public mutating func refreshFade(from coverage: MeshCoverage, world: (SIMD3<Float>) -> SIMD3<Float> = { $0 }) {
       guard classes == nil, fadeRevision != coverage.fadeRevision else { return }
-      if let updated = coverage.refreshedVertices(scanVertices) {
+      if let updated = coverage.refreshedVertices(scanVertices, world: world) {
         let replacement = updated.withUnsafeBytes {
           vertices.device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
         }
@@ -324,6 +325,7 @@
         var identity = matrix_identity_float4x4
         encoder.setVertexBytes(&identity, length: MemoryLayout<simd_float4x4>.stride, index: 1)
         encoder.setVertexBytes(&identity, length: MemoryLayout<simd_float4x4>.stride, index: 3)
+        encoder.setVertexBytes(&identity, length: MemoryLayout<simd_float4x4>.stride, index: 6)
         var grid = cells?.grid ?? SIMD2<UInt32>.zero
         encoder.setVertexBytes(&grid, length: MemoryLayout<SIMD2<UInt32>>.stride, index: 4)
         if let cells {
@@ -344,6 +346,8 @@
       for buffer in buffers where (buffer.classes != nil) == viewer {
         if !viewer {
           var model = buffer.modelMatrix
+          var lookup = buffer.coverageMatrix ?? model
+          encoder.setVertexBytes(&lookup, length: MemoryLayout<simd_float4x4>.stride, index: 6)
           encoder.setVertexBytes(&model, length: MemoryLayout<simd_float4x4>.stride, index: 3)
         }
         if let classes = buffer.classes { encoder.setFragmentBuffer(classes, offset: 0, index: 2) }

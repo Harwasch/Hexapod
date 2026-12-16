@@ -6,6 +6,7 @@
   import CoreVideo
   @preconcurrency import CoreMotion
   import LiveSplat
+  import Capture
   import UIKit
   import simd
 
@@ -24,6 +25,7 @@
     private var renderFrame: ARFrame?
     private var orientation = UIInterfaceOrientation.portrait
     private var cells: ScanCellBuffer?
+    private var cellPoses: [UUID: MeshPose] = [:]
     private var diagnostics = ModelDiagnostics()
     private var renderState = MeshRenderState<ScanMeshRenderer, Draw, simd_float4x4>(
       matrix: matrix_identity_float4x4)
@@ -45,7 +47,7 @@
     }
 
     // Worker only. Video observations rotate through a bounded slice.
-    private var coverage = MeshCoverage()
+    private var survey = ModelSurvey()
     private var cache: [MeshBatch.ID: ScanMeshBuffers] = [:]
     private var latest: [ARMeshAnchor] = []
     private var budget = MeshBudget()
@@ -54,21 +56,24 @@
 
     private let rule: MeshCoverageRule
     private let session: ARSession?
-    private let ingress: ScanIngress?
+    private let ingress: ScanIngress
+    private let worker: ScanRecordingWorker
+    private var journal: SessionJournal { worker.journal }
     private let motion = CMMotionManager()
-    private var gate = StillGate()
-    private var pending = false
+    private var writing = false
+    private var waiting: CheckedContinuation<Void, Never>?
     private var manual = false
     private var lastNomination = -Double.infinity
     func shutter() { queue.async { [self] in manual = true } }
 
-    init?(size: CGSize, session: ARSession? = nil, ingress: ScanIngress? = nil) {
+    init?(size: CGSize, session: ARSession? = nil, ingress: ScanIngress, worker: ScanRecordingWorker) {
       guard let device = MTLCreateSystemDefaultDevice() else { return nil }
       self.device = device
       self.session = session
       self.ingress = ingress
+      self.worker = worker
       rule = session == nil ? MeshCoverageRule() : .model()
-      coverage = MeshCoverage(rule: rule)
+      survey.coverage = MeshCoverage(rule: rule)
       if session != nil {
         motion.gyroUpdateInterval = 1.0 / 100
         motion.startGyroUpdates()
@@ -85,16 +90,9 @@
       let previous: MeshCameraSample?
     }
     func offer(_ frame: ARFrame) {
-      let (size, orientation) = lock.withLock { (viewport, self.orientation) }
-      guard size.width > 0, size.height > 0 else { return }
-      let vp = session != nil ? matrix_identity_float4x4 :
-        frame.camera.projectionMatrix(
-          for: orientation, viewportSize: size,
-          zNear: 0.02, zFar: 100) * frame.camera.viewMatrix(for: orientation)
       lock.withLock {
-        guard !stopped else { return }
-        renderState.matrix = vp
-        if session != nil { renderFrame = frame }
+        guard !stopped, viewport.width > 0, viewport.height > 0 else { return }
+        renderFrame = frame
         let camera = MeshCameraSample(pose: MeshPose(frame.camera.transform), time: frame.timestamp)
         let previous = previousCamera
         previousCamera = camera
@@ -108,16 +106,10 @@
     }
 
     func render(_ context: ARView.PostProcessContext) {
-      let (snapshot, reduced, frame, orientation, cells) = lock.withLock {
-        (renderState.snapshot(), reduceMotion, renderFrame, self.orientation, self.cells)
+      let (snapshot, reduced, frame, orientation, cells, cellPoses) = lock.withLock {
+        (renderState.snapshot(), reduceMotion, renderFrame, self.orientation, self.cells, self.cellPoses)
       }
       guard let (renderer, batches, matrix) = snapshot else { return }
-      guard session != nil else {
-        renderer.composite(context, buffers: batches.map(\.buffer), projectionView: matrix,
-          rule: rule, reduceMotion: reduced)
-        return
-      }
-
       // RealityKit's source texture does not identify its ARFrame. Use one
       // retained frame for image, intrinsics, pose AND anchor corrections.
       let target = context.targetColorTexture
@@ -137,6 +129,12 @@
         guard let model = transforms[batch.anchor] else { return nil }
         var buffer = batch.buffer
         buffer.modelMatrix = model
+        // The camera may already have corrected the anchor between table
+        // publications. Address the table in its own world coordinates.
+        if let pose = cellPoses[batch.anchor] {
+          buffer.coverageMatrix = simd_float4x4(columns: (
+            SIMD4(pose.x, 0), SIMD4(pose.y, 0), SIMD4(pose.z, 0), SIMD4(pose.origin, 1)))
+        }
         return buffer
       }
       renderer.composite(context, buffers: buffers, projectionView: vp, rule: rule,
@@ -185,6 +183,24 @@
       lock.withLock { stopped = true }
       motion.stopGyroUpdates()
     }
+    func drainShutter() async {
+      await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        queue.async { [self] in
+          journal.record(.finish)
+          survey.finish()
+          if survey.canSeal { continuation.resume(); return }
+          waiting = continuation
+          // A paused ARSession may never deliver its callback. A disk
+          // write already in progress must always drain, even after timeout.
+          queue.asyncAfter(deadline: .now() + 5) { [weak self] in
+            guard let self, self.waiting != nil, !self.writing else { return }
+            self.journal.record(.error(stage: "shutter", code: "timeout"))
+            self.resolve(nil, code: nil)
+          }
+        }
+      }
+    }
+
     func save(for directory: URL) async {
       await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
         queue.async { [self] in
@@ -202,10 +218,10 @@
             do {
               try combined.encoded().write(
                 to: directory.appendingPathComponent("mesh.ply"), options: .atomic)
-            } catch { NSLog("Could not retain scan mesh") }
+            } catch { journal.record(.error(stage: "mesh", code: ModelDiagnostics.reason(error))) }
           }
-          do { try ScanSidecars(capture: directory).save(combined, coverage: coverage) } catch {
-            NSLog("Local scan geometry could not be saved")
+          do { try ScanSidecars(capture: directory).save(combined, coverage: survey.coverage) } catch {
+            journal.record(.error(stage: "sidecar", code: ModelDiagnostics.reason(error)))
           }
         }
       }
@@ -240,7 +256,16 @@
           simd_distance_squared(camera, $0.transform.columns.3.xyz)
             < simd_distance_squared(camera, $1.transform.columns.3.xyz)
         }.prefix(Self.anchorLimit))
+      // Keep the evidence frame stable during the asynchronous JPEG write.
+      guard !writing else { return }
       let anchors = Dictionary(uniqueKeysWithValues: latest.map { ($0.identifier, $0) })
+      let changed = anchors.mapValues { MeshPose($0.transform) }.filter { survey.poses[$0.key] != $0.value }
+      let removed = survey.poses.keys.filter { anchors[$0] == nil }
+      if !changed.isEmpty || !removed.isEmpty {
+        journal.record(.anchors(time: frame.timestamp, changed: changed, removed: removed))
+        if survey.update(changed, removed: removed), session != nil { publishCells() }
+      }
+      snapshotGeometry(time: frame.timestamp, anchors: anchors)
       let batches = latest.flatMap {
         MeshBatch.batches(
           anchor: $0.identifier, vertices: $0.geometry.vertices.count,
@@ -257,7 +282,7 @@
       var incomplete = 0
       for batch in budget.take(batches) {
         guard let anchor = anchors[batch.id.anchor],
-          let (mesh, indices) = Self.geometry(anchor, faces: batch.faces)
+          let (mesh, indices) = Self.geometry(anchor, faces: batch.faces, local: true)
         else { continue }
         let normals = anchor.geometry.normals
         var fade: [Float] = []
@@ -268,25 +293,26 @@
         for (i, p) in mesh.vertices.enumerated() {
           let normal = pose.rotate(Self.read(normals, indices?[i] ?? i))
           let (hit, opacity, hint) = observation.observe(
-            point: p, normal: normal, coverage: &coverage, depth: depth)
+            point: pose.position(p), normal: normal, coverage: &survey.coverage, anchor: anchor.identifier, depth: depth)
           fade.append(opacity)
           hints.append(hint)
           if hit {
-            sum += p
+            sum += pose.position(p)
             seen += 1
             if opacity > 0 { incomplete += 1 }
           }
         }
         cache[batch.id] = ScanMeshBuffers(
           mesh, opacity: fade, device: device, hints: hints,
-          previous: cache[batch.id], time: frame.timestamp, rule: coverage.rule)
+          previous: cache[batch.id], time: frame.timestamp, rule: rule)
       }
       // Limit GPU submissions independently of the archive size.
       var remaining = 200_000
       var draw: [Draw] = []
       for batch in batches {
         guard var buffer = cache[batch.id], buffer.vertexCount <= remaining else { continue }
-        buffer.refreshFade(from: coverage)
+        guard let pose = survey.poses[batch.id.anchor] else { continue }
+        buffer.refreshFade(from: survey.coverage, world: pose.position)
         cache[batch.id] = buffer
         remaining -= buffer.vertexCount
         draw.append(Draw(anchor: batch.id.anchor, buffer: buffer))
@@ -299,6 +325,20 @@
             observedCells: seen, shortSpreadFraction: Float(incomplete) / Float(seen),
             timestamp: frame.timestamp)
         }
+      }
+    }
+
+    private var lastSnapshot = -Double.infinity
+    private var snapshots: [UUID: ARMeshGeometry] = [:]
+    private func snapshotGeometry(time: Double, anchors: [UUID: ARMeshAnchor]) {
+      guard time - lastSnapshot >= 1, journal.canSnapshot else { return }
+      lastSnapshot = time
+      snapshots = snapshots.filter { anchors[$0.key] != nil }
+      for anchor in latest where snapshots[anchor.identifier] !== anchor.geometry {
+        guard journal.canSnapshot else { break }
+        guard let mesh = Self.geometry(anchor, local: true)?.mesh, !mesh.faces.isEmpty else { continue }
+        journal.snapshot(time: time, anchor: anchor.identifier, mesh: mesh)
+        snapshots[anchor.identifier] = anchor.geometry
       }
     }
 
@@ -317,9 +357,9 @@
     {
       var remaining = 200_000
       var draw: [Draw] = []
-      var visible: [Surface] = []
+      var visible: [ScanSurface] = []
       let time = input.camera.time
-      let nominate = !pending && ingress?.readyForStill == true && time - gate.last >= 1 &&
+      let nominate = !survey.pending && ingress.readyForStill && time - survey.gate.last >= 1 &&
         (manual || time - lastNomination >= 0.25)
       if nominate { lastNomination = time }
       var live = Set<MeshBatch.ID>()
@@ -345,18 +385,15 @@
         for (i, vertex) in entry.mesh.vertices.enumerated() {
           let p = pose.position(vertex)
           guard observation.visiblePixel(p, voxel: rule.voxel, depth: depth) != nil else { continue }
-          let normal = pose.rotate(Self.read(source.normals, entry.indices?[i] ?? i))
-          let facing = simd_dot(normal, input.camera.pose.origin - p) < 0 ? -normal : normal
-          visible.append(Surface(point: p, normal: facing))
+          let normal = Self.read(source.normals, entry.indices?[i] ?? i)
+          let back = simd_dot(pose.rotate(normal), input.camera.pose.origin - p) < 0
+          visible.append(ScanSurface(anchor: anchor.identifier, point: vertex,
+            normal: back ? -normal : normal))
         }
       }
       local = local.filter { live.contains($0.key) }
       lock.withLock { renderState.buffers = draw }
       if nominate { requestStill(input, visible) }
-    }
-
-    private struct Surface: Sendable {
-      let point, normal: SIMD3<Float>
     }
 
     private func gyroRate() -> Double? {
@@ -369,7 +406,9 @@
 
     private static func sharpness(_ image: CVPixelBuffer) -> Double? {
       let format = CVPixelBufferGetPixelFormatType(image)
-      guard format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
+      let tenBit = format == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange ||
+        format == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+      guard tenBit || format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
         format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
         CVPixelBufferLockBaseAddress(image, .readOnly) == kCVReturnSuccess else { return nil }
       defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
@@ -378,95 +417,89 @@
       let height = CVPixelBufferGetHeightOfPlane(image, 0)
       let bytes = UnsafeBufferPointer(start: ptr.assumingMemoryBound(to: UInt8.self), count: height * pitch)
       return StillGate.edgeWidth(luma: bytes, width: CVPixelBufferGetWidthOfPlane(image, 0),
-        height: height, pitch: pitch)
+        height: height, pitch: pitch, pixelStride: tenBit ? 2 : 1)
     }
 
-    private func predictedBlur(_ input: Input, focal: Float) -> Double? {
-      guard let previous = input.previous, input.camera.time > previous.time,
-        let gyro = gyroRate(), let distance = CaptureCamera.centreDepth(input.frame) else { return nil }
-      let delta = simd_distance(input.camera.pose.origin, previous.pose.origin)
-      return StillGate.prediction(gyro: gyro, speed: Double(delta) / (input.camera.time - previous.time),
-        distance: distance, focal: Double(focal), shutter: input.frame.camera.exposureDuration)
-    }
-
-    // Preview frames only nominate visible surfaces. Reproject against the actual
-    // shutter pose and calibration before making any permanent contribution.
-    private func requestStill(_ input: Input, _ visible: [Surface]) {
+    private func requestStill(_ input: Input, _ visible: [ScanSurface]) {
+      guard let session, !lock.withLock({ stopped }) else { return }
       let frame = input.frame
-      guard let session, !pending, !lock.withLock({ stopped }) else { return }
       let origin = input.camera.pose.origin
       let k = frame.camera.intrinsics
       let scale = Float(4032 / frame.camera.imageResolution.width)
-      let focal = min(k[0][0], k[1][1]) * scale
-      var keys = Set<SIMD3<Int32>>()
-      for hit in visible
-      where coverage.still(
-        point: hit.point, normal: hit.normal,
-        camera: origin, time: frame.timestamp, focalPixels: focal, blurPixels: 0, commit: false)
-      {
-        keys.insert(rule.key(hit.point))
-        if keys.count >= gate.minimumCells { break }
+      var speed: Double?
+      if let previous = input.previous, input.camera.time > previous.time {
+        speed = Double(simd_distance(origin, previous.pose.origin)) / (input.camera.time - previous.time)
       }
-      let forced = manual
-      guard gate.admit(time: frame.timestamp, manual: forced, cells: keys.count) else { return }
-      pending = true
+      let request = StillRequest(time: frame.timestamp, manual: manual, origin: origin,
+        focal: min(k[0][0], k[1][1]) * scale, gyro: gyroRate(), speed: speed,
+        distance: CaptureCamera.centreDepth(frame), shutter: frame.camera.exposureDuration)
+      guard let count = survey.nominate(request, surfaces: visible) else {
+        journal.record(.skipped(time: frame.timestamp, reason: "novelty"))
+        return
+      }
       manual = false
-      let prediction = predictedBlur(input, focal: focal)
-      session.captureHighResolutionFrame { [weak self] still, error in
+      session.captureHighResolutionFrame { [weak self] frame, error in
         guard let self else { return }
         let code = (error as NSError?)?.code
-        let snapshot = still.map { ScanFrame($0) }
-        self.queue.async { [self] in
-          defer { pending = false }
-          guard !lock.withLock({ stopped }) else { return }
-          let measured = snapshot.flatMap { Self.sharpness($0.frame.capturedImage) }
-          let outcome = accept(snapshot?.frame, measured: measured, visible: visible, forced: forced)
-          diagnostics.record(outcome)
-          NSLog("Model still %@ predictedPx=%.2f edgePx=%.2f error=%ld", outcome.rawValue,
-            prediction ?? -1, measured ?? -1, code ?? 0)
+        let sample = frame.map { ScanSample($0, exposure: self.ingress.camera.exposure($0, still: true)) }
+        self.queue.async { [self] in resolve(sample, code: code) }
+      }
+      journal.request(request, cells: count, surfaces: visible)
+    }
+
+    private func resolve(_ sample: ScanSample?, code: Int?) {
+      guard survey.pending, !writing else { return }
+      let edge = sample.flatMap { Self.sharpness($0.image) }
+      let frame = sample.map {
+        CaptureFrame(index: stillCount, timestamp: $0.timestamp,
+          transform: $0.transform, intrinsics: $0.intrinsics,
+          imageWidth: CVPixelBufferGetWidth($0.image), imageHeight: CVPixelBufferGetHeight($0.image),
+          trackingState: $0.tracking, exposure: $0.exposure)
+      }
+      let decision = survey.evaluate(frame, edge: edge)
+      guard let sample else {
+        complete(decision, frame: frame, edge: edge, written: false, code: code)
+        return
+      }
+      writing = true
+      let format = CVPixelBufferGetPixelFormatType(sample.image)
+      Task { [self] in
+        do {
+          try await worker.store(sample, acceptedBlur: decision.outcome == .accepted ? edge : nil)
+          queue.async { [self] in complete(decision, frame: frame, edge: edge, written: true, code: code, format: format) }
+        } catch {
+          journal.record(.error(stage: "shutterWrite", code: ModelDiagnostics.reason(error)))
+          let number = (error as NSError).code
+          queue.async { [self] in complete(decision, frame: frame, edge: edge, written: false, code: number, format: format) }
         }
       }
     }
 
-    private func accept(_ still: ARFrame?, measured: Double?, visible: [Surface],
-      forced: Bool) -> ModelDiagnostics.Outcome
+    private func complete(_ decision: ModelSurvey.Decision, frame: CaptureFrame?,
+      edge: Double?, written: Bool, code: Int?, format: UInt32? = nil)
     {
-      guard let still else { return .captureError }
-      guard case .normal = still.camera.trackingState else { return .tracking }
-      let width = CVPixelBufferGetWidth(still.capturedImage)
-      let height = CVPixelBufferGetHeight(still.capturedImage)
-      guard width >= 4000 else { return .resolution }
-      guard still.camera.exposureDuration > 0 else { return .exposure }
-      guard let measured else { return .texture }
-      guard Float(measured) < rule.blurLimitPixels else { return .blur }
-      let pose = MeshPose(still.camera.transform)
-      let lens = still.camera.intrinsics
-      let f = min(lens[0][0], lens[1][1])
-      var hits: [SIMD3<Int32>: Surface] = [:]
-      for hit in visible {
-        let p = pose.local(hit.point)
-        guard p.z < 0 else { continue }
-        let u = lens[2][0] - lens[0][0] * p.x / p.z
-        let v = lens[2][1] + lens[1][1] * p.y / p.z
-        guard u >= 0, v >= 0, u < Float(width), v < Float(height),
-          coverage.still(point: hit.point, normal: hit.normal, camera: pose.origin,
-            time: still.timestamp, focalPixels: f, blurPixels: Float(measured), commit: false)
-        else { continue }
-        hits[rule.key(hit.point)] = hit
+      var result = survey.complete(decision, frame: frame, edge: edge, written: written, errorCode: code)
+      result.pixelFormat = format
+      writing = false
+      diagnostics.record(result.outcome)
+      journal.record(.result(result))
+      if result.outcome == .accepted {
+        if result.gained > 0 { publishCells() }
+        lock.withLock { accepted += 1 }
       }
-      guard forced || hits.count >= gate.minimumCells else { return .novelty }
-      guard ingress?.still(still, blur: measured) == true else { return .writer }
-      for hit in hits.values {
-        coverage.still(point: hit.point, normal: hit.normal, camera: pose.origin,
-          time: still.timestamp, focalPixels: f, blurPixels: Float(measured), commit: true)
+      if survey.canSeal {
+        waiting?.resume()
+        waiting = nil
       }
-      // Publish with the count, without waiting for another admitted mesh pass.
-      let next = hits.isEmpty ? nil : ScanCellBuffer(coverage, device: device)
+    }
+
+    private func publishCells() {
+      let next = ScanCellBuffer(survey.coverage, device: device)
+      if next == nil { journal.record(.error(stage: "cells", code: "allocation")) }
       lock.withLock {
-        if let next { cells = next }
-        accepted += 1
+        cells = next
+        cellPoses = survey.poses
       }
-      return .accepted
     }
 
     private static func read(_ source: ARGeometrySource, _ i: Int) -> SIMD3<Float> {

@@ -112,6 +112,13 @@
       } else {
         #expect(image[512].y > image[512].x)
         #expect(image[528] == .zero)
+        // A render frame corrects depth by two cells before the worker
+        // publishes the re-keyed table. Screen XY and the credit are stable.
+        batch.coverageMatrix = batch.modelMatrix
+        batch.modelMatrix.columns.3.z += 0.1
+        let corrected = try await draw(batch, coverage)
+        #expect(corrected[512].y > corrected[512].x)
+        #expect(corrected[528] == .zero)
       }
     }
   }

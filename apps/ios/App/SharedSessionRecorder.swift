@@ -19,7 +19,7 @@
     var recordVideo: Bool { !model || UserDefaults.standard.bool(forKey: "model.video") }
     var mesh: MeshScan?
     private var writer: BackgroundWriter<ScanPacket>?
-    private var worker: ScanRecordingWorker?
+    private(set) var worker: ScanRecordingWorker?
     private var directory: URL?
     private var finishing = false
     private var starting: Task<Void, Never>?
@@ -59,8 +59,11 @@
             if status == .waitingForMesh { enableMesh?() }
             try await Task.sleep(for: .milliseconds(50))
           }
+          RecordingDirectories.shared.begin(directory)
+          defer { if self.directory != directory { RecordingDirectories.shared.end(directory) } }
           let worker = try await ScanRecordingWorker.create(directory: directory, device: device,
             model: model, recordVideo: video)
+          worker.journal.record(.meshEnabled(ingress.camera.usesMesh))
           await ingress.camera.holdExposure(model: model)
           guard generation == id, !Task.isCancelled else {
             ingress.camera.releaseExposure()
@@ -74,7 +77,7 @@
           self.worker = worker
           self.writer = writer
           self.directory = directory
-          ingress.start(writer, video: video)
+          ingress.start(writer, video: video, model: model, journal: worker.journal)
           finishing = false
           isRecording = true
           location.delegate = self
@@ -99,7 +102,6 @@
       isRecording = false
       location.stopUpdatingLocation()
       let settings = ingress.camera.settings
-      ingress.camera.releaseExposure()
       mesh?.stop()
       let scan = mesh
       mesh = nil
@@ -111,17 +113,21 @@
       finishing = true
       onPhase?(.stopping)
       let details = captureDetails?()
-      Task { [weak self] in
+      Task {
+        // Do not reconfigure the camera under an outstanding shutter.
+        if let scan { await scan.drainShutter() }
+        else { worker.journal.record(.finish) }
+        ingress.camera.releaseExposure()
+        await scan?.save(for: directory)
         do {
-          // Drain retained frames BEFORE closing the codec and publishing the inventory.
           try await writer.close()
-          await scan?.save(for: directory)
           try await worker.finish(details: details, settings: settings)
-          self?.reset()
-          self?.onPhase?(.saved(directory))
+          reset()
+          onPhase?(.saved(directory))
         } catch {
-          await worker.cancel()
-          self?.fail(error)
+          await worker.preservePartialVideo()
+          SessionJournal.note(.error(stage: "finish", code: ModelDiagnostics.reason(error)), in: directory)
+          fail(error)
         }
       }
     }
@@ -142,6 +148,7 @@
       finishing = false
       writer = nil
       worker = nil
+      if let directory { RecordingDirectories.shared.end(directory) }
       directory = nil
     }
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
@@ -155,6 +162,8 @@
             horizontalAccuracyM: fix.horizontalAccuracy, verticalAccuracyM: fix.verticalAccuracy))
       }
     }
-    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {}
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+      worker?.journal.record(.error(stage: "location", code: ModelDiagnostics.reason(error)))
+    }
   }
 #endif

@@ -1,3 +1,5 @@
+import Foundation
+
 /// Immutable snapshot shared by every Model draw. Metal reads int4 with
 /// the signed key in xyz and one state byte in w (zero means empty).
 struct MeshCellTable {
@@ -6,6 +8,11 @@ struct MeshCellTable {
   // Keep in sync with modelFade in ScanMesh.metal. Wrap modulo 2^32.
   static func hash(_ key: SIMD3<Int32>) -> UInt32 {
     UInt32(bitPattern: (key.x &* 73856093) ^ (key.y &* 19349663) ^ (key.z &* 83492791))
+  }
+
+  static func shaderHash(_ key: SIMD3<Int32>) -> UInt32 {
+    let x = UInt32(bitPattern: key.x), y = UInt32(bitPattern: key.y), z = UInt32(bitPattern: key.z)
+    return x &* 73856093 ^ y &* 19349663 ^ z &* 83492791
   }
 
   init(_ coverage: MeshCoverage) {
@@ -30,5 +37,24 @@ struct MeshCellTable {
       i = (i + 1) & (slots.count - 1)
     }
     return 0
+  }
+}
+
+extension MeshCoverage {
+  /// CPU reference for the actual uploaded int4 slots and Metal's unsigned
+  /// arithmetic. Keep independent of Swift's signed insertion hash.
+  public func modelFade(at world: SIMD3<Float>) -> Float {
+    let slots = MeshCellTable(self).slots
+    let mask = UInt32(slots.count - 1)
+    let scaled = world * (1 / rule.voxel)
+    let key = SIMD3(Int32(floor(scaled.x)), Int32(floor(scaled.y)), Int32(floor(scaled.z)))
+    var slot = MeshCellTable.shaderHash(key) & mask
+    for _ in slots.indices {
+      let value = slots[Int(slot)]
+      if value.w == 0 { break }
+      if SIMD3(value.x, value.y, value.z) == key { return value.w == 15 ? 0 : 0.5 }
+      slot = (slot + 1) & mask
+    }
+    return 1
   }
 }

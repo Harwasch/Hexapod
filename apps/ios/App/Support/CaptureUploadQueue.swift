@@ -78,6 +78,7 @@ import Upload
 
   func canDelete(_ capture: LocalCapture) -> Bool {
     guard !starting.contains(capture.id) else { return false }
+    if capture.interrupted { return !RecordingDirectories.shared.contains(capture.directory) }
     guard let state = states[capture.id] ?? capture.upload else { return issues[capture.id] != nil }
     return state.uploadComplete || state.lastError != nil || state.paused == true
   }
@@ -111,7 +112,12 @@ import Upload
 
   private func start(_ capture: LocalCapture, siteName: String?, siteID: UUID?) async {
     let id = capture.id
-    guard starting.insert(id).inserted else { return }
+    guard !capture.interrupted, starting.insert(id).inserted else { return }
+    SessionJournal.note(.upload("queued"), in: capture.directory)
+    defer {
+      let status = states[id]?.uploadComplete == true ? "stored" : issues[id] ?? "started"
+      SessionJournal.note(.upload(status), in: capture.directory)
+    }
     defer { starting.remove(id) }
     if states[id] == nil { states[id] = capture.upload }
     issues[id] = nil
@@ -191,6 +197,11 @@ import Upload
     guard states[capture.id] == previous else { return }
     let next = current(live, disk: disk)
     if previous != next {
+      if let next {
+        let status = next.uploadComplete ? "stored" : next.lastError != nil ? "failed" :
+          next.paused == true ? "paused" : "uploading"
+        SessionJournal.note(.upload(status), in: capture.directory)
+      }
       states[capture.id] = next
       if next?.uploadComplete == true && previous?.uploadComplete != true { uploadRevision += 1 }
     }
@@ -206,7 +217,7 @@ import Upload
   func resumeQueued() async {
     let root = LaunchMode.current.captureRoot
     let captures = (try? await Task.detached { try LocalCapture.list(at: root) }.value) ?? []
-    for capture in captures {
+    for capture in captures where !capture.interrupted {
       await start(capture, siteName: nil, siteID: nil)
       if CloudRefineIntent.pending(for: capture) { monitorRefinement(capture) }
     }
