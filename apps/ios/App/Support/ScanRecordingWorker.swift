@@ -15,6 +15,8 @@ enum ScanDepthPolicy {
   @preconcurrency import AVFoundation
   import Accelerate
   import CoreImage
+  import CoreMedia
+  import CoreVideo
   import ImageIO
   import Capture
   import Foundation

@@ -1,9 +1,12 @@
 #if os(iOS)
   import Capture
   import CoreImage
+  import CoreMotion
   import CoreVideo
   import Foundation
   import ImageIO
+  import LiveSplat
+  import simd
   @preconcurrency import RealityKit
 
   /// A single serial exporter takes ownership of the writer after Object Capture completes.

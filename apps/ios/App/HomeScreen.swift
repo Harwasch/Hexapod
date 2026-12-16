@@ -145,11 +145,13 @@ enum HexStyle {
     .accessibilityIdentifier("capture.row.\(capture.id)")
     .contextMenu {
       if let record = capture.local.phoneSplat {
-        ShareLink(item: record.url(for: capture.local)) { Label("Phone PLY", systemImage: "iphone") }
+        ShareLink(item: record.url(for: capture.local)) { Image(systemName: "iphone") }
+          .accessibilityLabel("Phone PLY")
           .accessibilityIdentifier(TrainingID.share)
       }
       if let url = capture.local.cloudSplat?.shareURL(webBaseURL: registry.configuration.webBaseURL) {
-        ShareLink(item: url) { Label("Cloud scan", systemImage: "cloud") }
+        ShareLink(item: url) { Image(systemName: "cloud") }
+          .accessibilityLabel("Cloud scan")
           .accessibilityIdentifier(TrainingID.shareCloud)
       }
     }
@@ -212,6 +214,7 @@ private struct CaptureQualityBadge: View {
   @State var capture: CaptureRow
   @State private var player: AVPlayer?
   @State private var deleteConfirmation = false
+  @State private var deleted = false
   @State private var refineConfirmation = false
   @State private var training = false
   @State private var viewing = false
@@ -298,7 +301,8 @@ private struct CaptureQualityBadge: View {
           }.accessibilityLabel("Retry connection")
         }
         if !capture.isModel, let url = capture.local.cloudSplat?.shareURL(webBaseURL: registry.configuration.webBaseURL) {
-          ShareLink(item: url) { Label("Share cloud scan", systemImage: "cloud") }
+          ShareLink(item: url) { Image(systemName: "cloud") }
+            .accessibilityLabel("Share cloud scan")
             .frame(minHeight: 48).accessibilityIdentifier(TrainingID.shareCloud)
         }
         HStack(spacing: 32) {
@@ -364,10 +368,8 @@ private struct CaptureQualityBadge: View {
     .fullScreenCover(isPresented: $training) {
       TrainingScreen(capture: capture.local, registry: registry) { training = false }
     }
-    .alert(
-      "Refine ≈ \(CaptureStatus.cloudRefineEstimatedCost)?", isPresented: $refineConfirmation
-    ) {
-      Button("Refine in cloud") {
+    .sheet(isPresented: $refineConfirmation) {
+      ScanConfirmation(action: .refine) {
         refining = true
         refineFailed = false
         Task {
@@ -385,13 +387,10 @@ private struct CaptureQualityBadge: View {
           }
           refining = false
         }
-      }.accessibilityIdentifier(TrainingID.confirm)
-      Button("Cancel", role: .cancel) {}.accessibilityIdentifier(TrainingID.decline)
+      }
     }
-    .confirmationDialog(
-      "Delete local scan?", isPresented: $deleteConfirmation, titleVisibility: .visible
-    ) {
-      Button("Delete local scan", role: .destructive) {
+    .sheet(isPresented: $deleteConfirmation, onDismiss: { if deleted { dismiss() } }) {
+      ScanConfirmation(action: .delete) {
         // An active uploader owns these files. Deletion is available once it stops.
         do {
           guard ModelQueue.shared.active != capture.id, queue.canDelete(capture.local) else { return }
@@ -403,11 +402,9 @@ private struct CaptureQualityBadge: View {
           let results = PhoneSplatRecord.directory(for: capture.local)
           if FileManager.default.fileExists(atPath: results.path) { try FileManager.default.removeItem(at: results) }
           try FileManager.default.removeItem(at: capture.local.directory)
-          dismiss()
+          deleted = true
         } catch { deleteFailed = true }
       }
-      .accessibilityIdentifier("capture.confirmDelete")
-      Button("Cancel", role: .cancel) {}
     }
     .task {
       selected = capture.id
@@ -718,7 +715,7 @@ private struct CaptureRow: Identifiable, Sendable {
       }
       remote = fetched
       if !isModel, let route, let scanID = route.scanID {
-        try? CloudSplatRecord(siteID: route.siteID, scanID: scanID).saveIfChanged(for: local)
+        _ = try? CloudSplatRecord(siteID: route.siteID, scanID: scanID).saveIfChanged(for: local)
       }
       serverUnavailable = false
     } catch { if !Task.isCancelled { serverUnavailable = true } }
@@ -857,41 +854,39 @@ private struct CaptureRow: Identifiable, Sendable {
       Section { LiveSplatSettingsRow(preference: registry.liveSplatPreference) }
       Section {
         Button { account.toggle() } label: {
-          HStack {
-            Image(systemName: "key")
-            Spacer()
-            Image(systemName: account ? "chevron.up" : "chevron.down")
-          }.frame(minHeight: 44)
+          Image(systemName: account ? "person.crop.circle.fill" : "person.crop.circle")
+            .font(.title2).frame(minHeight: 44)
         }.accessibilityLabel("Account").accessibilityIdentifier("settings.account")
+          .accessibilityValue(account ? "Expanded" : "Collapsed")
         if account {
-        SecureField("Token", text: $token)
-          .focused($editingToken).submitLabel(.done).onSubmit { editingToken = false }
-          .textContentType(.password).textInputAutocapitalization(.never).autocorrectionDisabled()
-          .accessibilityIdentifier("settings.token")
-        Button {
-          editingToken = false
-          do {
-            try APICredentials.setWriteToken(token)
-            saved = true
-            saveFailed = false
-            Task { await CaptureUploadQueue.shared.resumeQueued() }
-          } catch { saveFailed = true }
-        } label: {
-          Image(systemName: saved ? "checkmark.circle.fill" : saveFailed ? "key.slash" : "arrow.right.circle")
-            .foregroundStyle(saveFailed ? Color.red : saved ? HexStyle.teal : HexStyle.amber)
-            .frame(maxWidth: .infinity, minHeight: 44)
-        }.accessibilityLabel(saved ? "Saved" : "Sign in").accessibilityIdentifier("settings.signIn")
-          .disabled(token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        if !token.isEmpty {
-          Button("Sign out") {
+          SecureField("Token", text: $token)
+            .focused($editingToken).submitLabel(.done).onSubmit { editingToken = false }
+            .textContentType(.password).textInputAutocapitalization(.never).autocorrectionDisabled()
+            .accessibilityIdentifier("settings.token")
+          Button {
+            editingToken = false
             do {
-              try APICredentials.setWriteToken("")
-              token = ""
-              saved = false
+              try APICredentials.setWriteToken(token)
+              saved = true
               saveFailed = false
+              Task { await CaptureUploadQueue.shared.resumeQueued() }
             } catch { saveFailed = true }
-          }.frame(minHeight: 44).accessibilityIdentifier("settings.signOut")
-        }
+          } label: {
+            Image(systemName: saved ? "checkmark.circle.fill" : saveFailed ? "key.slash" : "arrow.right.circle")
+              .foregroundStyle(saveFailed ? Color.red : saved ? HexStyle.teal : HexStyle.amber)
+              .frame(maxWidth: .infinity, minHeight: 44)
+          }.accessibilityLabel(saved ? "Saved" : "Sign in").accessibilityIdentifier("settings.signIn")
+            .disabled(token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          if !token.isEmpty {
+            Button("Sign out") {
+              do {
+                try APICredentials.setWriteToken("")
+                token = ""
+                saved = false
+                saveFailed = false
+              } catch { saveFailed = true }
+            }.frame(minHeight: 44).accessibilityIdentifier("settings.signOut")
+          }
         }
       }
       #if DEBUG

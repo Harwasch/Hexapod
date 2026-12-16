@@ -43,19 +43,6 @@ import XCTest
     element.tap()
     screenshot(shot)
   }
-  /// SwiftUI may not pass `.accessibilityIdentifier` through to `.alert` buttons, so
-  /// find the button inside the presented alert by identifier, falling back to its title.
-  private func tapAlertButton(_ id: String, label: String, shot: String,
-    file: StaticString = #filePath, line: UInt = #line) {
-    let alert = app.alerts.firstMatch
-    XCTAssertTrue(alert.waitForExistence(timeout: 30), "Missing alert for \(id)",
-      file: file, line: line)
-    let byID = alert.buttons[id].firstMatch
-    let button = byID.exists ? byID : alert.buttons[label].firstMatch
-    waitUntilReady(button, file: file, line: line)
-    button.tap()
-    screenshot(shot)
-  }
   private func waitFor(_ predicate: NSPredicate, on element: XCUIElement,
     timeout: TimeInterval = 30, file: StaticString = #filePath, line: UInt = #line) {
     let expectation = XCTNSPredicateExpectation(predicate: predicate, object: element)
@@ -126,6 +113,8 @@ import XCTest
     scrollTo("capture.delete")
     XCTAssertTrue(app.buttons["capture.share"].isHittable)
     tap("capture.delete", shot: "Delete confirmation")
+    tap("capture.cancelDelete", shot: "Keep local scan")
+    tap("capture.delete", shot: "Delete again")
     tap("capture.confirmDelete", shot: "Local scan deleted")
     visible("captures.back")
     screenshot("Local fixture removed")
@@ -149,11 +138,12 @@ import XCTest
     XCTAssertTrue(status.label.contains("Stored in cloud"))
     screenshot("Phone result")
     tap("refine.start", shot: "Refine cost confirmation")
-    tapAlertButton("refine.cancel", label: "Cancel", shot: "Refinement declined")
+    XCTAssertTrue(app.staticTexts["≈ $1–3"].firstMatch.waitForExistence(timeout: 10))
+    tap("refine.cancel", shot: "Refinement declined")
     waitUntilReady(app.buttons["refine.start"])
     XCTAssertTrue(status.label.contains("Stored in cloud"))
     tap("refine.start", shot: "Refine confirmed cost")
-    tapAlertButton("refine.confirm", label: "Refine in cloud", shot: "Refinement requested")
+    tap("refine.confirm", shot: "Refinement requested")
     let ready = NSPredicate(format: "label CONTAINS %@", "Ready")
     waitFor(ready, on: status, timeout: 60)
     waitFor(NSPredicate(format: "selected == true"), on: app.buttons["result.cloud"])
@@ -261,6 +251,7 @@ import XCTest
     launchFixture()
     tap("home.settings", shot: "Settings")
     visible("settings.server")
+    XCTAssertFalse(app.secureTextFields["settings.token"].exists)
     tap("settings.account", shot: "Account")
     tap("settings.token", shot: "Token field")
     app.secureTextFields["settings.token"].typeText("ui-test-token\n")
@@ -268,6 +259,10 @@ import XCTest
     tap("settings.signIn", shot: "Signed in")
     waitFor(NSPredicate(format: "label == %@", "Saved"), on: app.buttons["settings.signIn"])
     XCTAssertEqual(app.buttons["settings.signIn"].label, "Saved")
+    tap("settings.account", shot: "Hide account")
+    waitFor(NSPredicate(format: "exists == false"), on: app.buttons["settings.signOut"])
+    XCTAssertFalse(app.secureTextFields["settings.token"].exists)
+    tap("settings.account", shot: "Reopen account")
     tap("settings.signOut", shot: "Credential removed")
     waitFor(NSPredicate(format: "label == %@ AND enabled == false", "Sign in"),
       on: app.buttons["settings.signIn"])

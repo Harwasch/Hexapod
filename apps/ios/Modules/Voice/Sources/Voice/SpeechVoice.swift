@@ -163,9 +163,13 @@
 
   /// AVAudioEngine invokes its tap serially. Converter and its buffers never leave that
   /// callback; only the newly allocated, converted buffer is transferred to AnalyzerInput.
-  private final class AudioBridge: @unchecked Sendable {
+  final class AudioBridge: @unchecked Sendable {
     private let converter: AVAudioConverter
     private let target: AVAudioFormat
+    // convert is synchronous. Keep the borrowed input on this serial tap's bridge
+    // so the sendable input block captures neither a mutable local nor a PCM buffer.
+    private var pending: AVAudioPCMBuffer?
+
     init(source: AVAudioFormat, target: AVAudioFormat) throws {
       guard let converter = AVAudioConverter(from: source, to: target) else {
         throw VoiceError.unavailable
@@ -179,16 +183,17 @@
       guard let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else {
         throw VoiceError.unavailable
       }
-      var sent = false
+      pending = source
+      defer { pending = nil }
       var error: NSError?
-      let status = converter.convert(to: output, error: &error) { _, state in
-        if sent {
+      let status = converter.convert(to: output, error: &error) { @Sendable [self] _, state in
+        guard let input = pending else {
           state.pointee = .noDataNow
           return nil
         }
-        sent = true
+        pending = nil
         state.pointee = .haveData
-        return source
+        return input
       }
       if let error { throw error }
       guard status != .error else { throw VoiceError.unavailable }

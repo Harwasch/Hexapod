@@ -2,6 +2,8 @@
   @preconcurrency import ARKit
   @preconcurrency import AVFoundation
   import Capture
+  import CoreMedia
+  import CoreVideo
   import Foundation
   import OSLog
   import ImageIO

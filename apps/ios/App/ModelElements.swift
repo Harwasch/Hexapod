@@ -47,3 +47,41 @@ extension View {
       .overlay(Circle().stroke(.white.opacity(0.14), lineWidth: 0.7))
   }
 }
+
+/// System alerts can discard custom button images. A sheet keeps both choices visible.
+@MainActor struct ScanConfirmation: View {
+  enum Action { case refine, delete }
+  let action: Action
+  let confirm: @MainActor () -> Void
+  @Environment(\.dismiss) private var dismiss
+
+  var body: some View {
+    VStack(spacing: 22) {
+      HStack {
+        Image(systemName: action == .delete ? "trash" : "cloud")
+          .foregroundStyle(action == .delete ? HexStyle.red : HexStyle.amber)
+          .accessibilityLabel(action == .delete ? "Delete local scan" : "Refine in cloud")
+        if action == .refine {
+          Text("≈ \(CaptureStatus.cloudRefineEstimatedCost)").monospacedDigit()
+        }
+      }.font(.title2.bold())
+      HStack(spacing: 40) {
+        Button(role: .cancel) { dismiss() } label: {
+          Image(systemName: "xmark").instrument()
+        }.accessibilityLabel("Cancel")
+          .accessibilityIdentifier(action == .delete ? "capture.cancelDelete" : TrainingID.decline)
+        Button(role: action == .delete ? .destructive : nil) {
+          confirm()
+          dismiss()
+        } label: {
+          Image(systemName: "checkmark").bold().frame(width: 48, height: 48)
+            .foregroundStyle(.black)
+            .background(action == .delete ? HexStyle.red : HexStyle.amber, in: Circle())
+        }.accessibilityLabel(action == .delete ? "Delete local scan" : "Refine in cloud")
+          .accessibilityIdentifier(action == .delete ? "capture.confirmDelete" : TrainingID.confirm)
+      }.buttonStyle(.plain)
+    }
+    .presentationDetents([.height(170)])
+    .presentationDragIndicator(.hidden)
+  }
+}

@@ -1,5 +1,8 @@
 #if os(iOS)
+  import Foundation
   import LiveSplat
+  import QuartzCore
+  import UIKit
   @preconcurrency import GLTFKit2
   @preconcurrency import SceneKit
   @preconcurrency import MetalKit

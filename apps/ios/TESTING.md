@@ -302,17 +302,18 @@ libraries as dependencies. For example, AppSupport needs PhoneTrain.
 | Shard | Package    | Simulator tests | Coverage                                                       |
 | ----- | ---------- | --------------- | -------------------------------------------------------------- |
 | 1     | ARAnswer   | 3               | RealityKit highlight lifecycle and Metal library               |
-| 1     | LiveSplat  | 16              | Metal shaders, fusion, sorting, mesh, cutaway, RGB and Combine |
+| 1     | LiveSplat  | 18              | Metal shaders, fusion, sorting, mesh, cutaway, RGB and Combine |
 | 1     | Perception | 2               | Camera buffer ownership and Vision input validation            |
-| 2     | AppSupport | 1               | Recorded HEVC, timestamps and depth packets                    |
+| 2     | AppSupport | 2               | Codec, depth, photogrammetry samples and upload observation    |
 | 2     | Capture    | 1               | AVFoundation compression settings                              |
 | 2     | Networking | 1               | Darwin connectivity waiting                                    |
+| 2     | Voice      | 1               | Single delivery of each microphone buffer to the converter     |
 
 Counts are test functions. Two parameterized functions each cover two cases.
 Metal availability checks still apply. Two additional LiveSplat performance
 tests require hardware and explicit opt-in. Globe's single WebKit test is
-disabled without an app host. Cloud, EntitySchema, Globe, PhoneTrain, Router,
-Upload and Voice have no runnable Apple-only simulator tests.
+disabled without an app host. Cloud, EntitySchema, Globe, PhoneTrain, Router
+and Upload have no runnable Apple-only simulator tests.
 
 For all 13 package schemes, select `full_package_tests=true` (default false)
 or append `--full` locally. This removes the tag and XCTest filters, including
@@ -430,9 +431,10 @@ The existing UI tests use `home.record`, `scan.stop`, `scan.tip`, `fixture.still
 `scan.mesh`, `upload.done`, `upload.complete`, `home.captures`, `home.globe`,
 `home.settings`, `ask.microphone`, `answer.pin.1` and `entity.card`. Capture screens
 provide `capture.row.<local-id>`, `capture.detail`, `capture.status`, `capture.refine`,
-`capture.share`, `capture.delete`, `capture.confirmDelete` and `capture.openGlobe`.
+`capture.share`, `capture.delete`, `capture.cancelDelete`, `capture.confirmDelete` and `capture.openGlobe`.
 The globe provides `globe.scanPicker`, `globe.scan.<capture-id>`, `globe.empty` and
-`globe.back`; Settings provides `settings.token`, `settings.signIn`, `settings.signOut`,
+`globe.back`. In Settings, `settings.account` reveals `settings.token`, `settings.signIn` and
+`settings.signOut`. Other controls include
 `settings.liveSplat`, `settings.server`, `settings.providers` and the test-mode `settings.back`.
 `ci_scripts/test_ui_tests.py` checks the identifiers used by XCUITest against app/module
 accessibility declarations, including generated identifiers.

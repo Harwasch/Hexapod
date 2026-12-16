@@ -341,7 +341,8 @@ private struct WaitingUpload: FixtureCaptureServing {
   let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
   let home = try String(contentsOf: app.appendingPathComponent("HomeScreen.swift"), encoding: .utf8)
   let button = try #require(home.range(of: "if capture.showRefine {"))
-  let confirm = try #require(home.range(of: "Button(\"Refine in cloud\")"))
+  #expect(CaptureStatus.cloudRefineEstimatedCost == "$1–3")
+  let confirm = try #require(home.range(of: "ScanConfirmation(action: .refine)"))
   let action = home[button.upperBound..<confirm.lowerBound]
   #expect(action.contains("refineConfirmation = true"))
   #expect(action.contains("Image(systemName: \"cube\")"))

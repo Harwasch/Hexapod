@@ -8,8 +8,10 @@ import Testing
 #if canImport(ARKit) && os(iOS)
   @preconcurrency import AVFoundation
   import Capture
-  import CoreVideo
   import CoreImage
+  import CoreMedia
+  import CoreMotion
+  import CoreVideo
   @preconcurrency import RealityKit
   import Foundation
   import ImageIO
@@ -94,7 +96,8 @@ import Testing
     #expect(!frames.isEmpty && frames.count <= 75)
     #expect(frames.map(\.index) == Array(0..<frames.count))
     let asset = AVURLAsset(url: root.appendingPathComponent("rgb.mov"))
-    let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+    let tracks = try await asset.loadTracks(withMediaType: .video)
+    let track = try #require(tracks.first)
     let reader = try AVAssetReader(asset: asset)
     let output = AVAssetReaderTrackOutput(
       track: track,

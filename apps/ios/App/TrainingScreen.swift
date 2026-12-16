@@ -143,10 +143,8 @@
       .sheet(isPresented: $showSettings) {
         if let registry { NavigationStack { SettingsScreen(registry: registry) } }
       }
-      .alert("Refine ≈ \(CaptureStatus.cloudRefineEstimatedCost)?", isPresented: $refineConfirmation) {
-        Button("Refine in cloud") { Task { await refine() } }
-          .accessibilityIdentifier(TrainingID.confirm)
-        Button("Cancel", role: .cancel) {}.accessibilityIdentifier(TrainingID.decline)
+      .sheet(isPresented: $refineConfirmation) {
+        ScanConfirmation(action: .refine) { Task { await refine() } }
       }
     }
     private var header: some View {
@@ -404,7 +402,7 @@
         guard let route = CaptureStatus.trainedRoute(upload: upload, remote: fetched) else { return }
         cloudRoute = route
         if let scanID = route.scanID {
-          try? CloudSplatRecord(siteID: route.siteID, scanID: scanID).saveIfChanged(for: model.capture)
+          _ = try? CloudSplatRecord(siteID: route.siteID, scanID: scanID).saveIfChanged(for: model.capture)
         }
         await openCloudIfReady()
       } catch { cloudLabel = "Connection paused" }

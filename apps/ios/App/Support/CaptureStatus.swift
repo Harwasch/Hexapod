@@ -15,7 +15,7 @@ enum CaptureStatus {
   }
 
   /// Display estimate per scan, not a quote; keep confirmation copy sourced here.
-  static let cloudRefineEstimatedCost = "$1-3"
+  static let cloudRefineEstimatedCost = "$1–3"
 
   private static func jobRunning(_ remote: CatalogCaptureState?) -> Bool {
     // Globe's catalog label already follows the latest job and active training step.

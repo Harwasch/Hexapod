@@ -462,15 +462,40 @@ esac
         self.assertEqual(confirmation_cancel_identifiers(source, {'decline': 'refine.cancel'}),
                          {'refine.cancel', 'choice.cancel'})
 
-    def test_both_refine_cost_confirmations_use_alerts_with_cancel(self):
+    def test_scan_confirmations_use_icons_and_only_show_the_price_for_cloud(self):
+        app = ROOT / 'apps/ios/App'
         for filename in ('TrainingScreen.swift', 'HomeScreen.swift'):
-            source = (ROOT / 'apps/ios/App' / filename).read_text()
-            alert = re.search(r'\.alert\(\s*"Refine ≈ \\\(CaptureStatus\.cloudRefineEstimatedCost\)\?",\s*isPresented: \$refineConfirmation\s*\)\s*\{', source)
-            self.assertIsNotNone(alert, filename)
-            actions = source[alert.end() - 1:swift_group_end(source, alert.end() - 1)]
-            self.assertIn('.accessibilityIdentifier(TrainingID.confirm)', actions)
-            self.assertIn('Button("Cancel", role: .cancel)', actions)
-            self.assertIn('.accessibilityIdentifier(TrainingID.decline)', actions)
+            source = (app / filename).read_text()
+            self.assertRegex(source, r'\.sheet\(isPresented: \$refineConfirmation\) \{\s*ScanConfirmation\(action: \.refine\)')
+            self.assertNotIn('Refine ≈', source)
+        home = (app / 'HomeScreen.swift').read_text()
+        self.assertRegex(home, r'\.sheet\(isPresented: \$deleteConfirmation, onDismiss: [^\n]+\) \{\s*ScanConfirmation\(action: \.delete\)')
+        self.assertNotIn('Delete local scan?', home)
+        elements = (app / 'ModelElements.swift').read_text()
+        start = elements.index('{', elements.index('struct ScanConfirmation:'))
+        dialog = elements[start:swift_group_end(elements, start)]
+        self.assertEqual(dialog.count('Text('), 1)
+        self.assertIn(r'Text("≈ \(CaptureStatus.cloudRefineEstimatedCost)")', dialog)
+        self.assertIn('if action == .refine', dialog)
+        self.assertIn('Button(role: .cancel) { dismiss() }', dialog)
+        self.assertIn('Button(role: action == .delete ? .destructive : nil)', dialog)
+        self.assertEqual(dialog.count('confirm()'), 1)
+        for symbol in ('trash', 'checkmark', 'xmark'):
+            self.assertIn(f'"{symbol}"', dialog)
+        for name in ('TrainingID.confirm', 'TrainingID.decline', '"capture.confirmDelete"', '"capture.cancelDelete"'):
+            self.assertIn(name, dialog)
+
+    def test_gallery_shares_and_collapsed_account_have_only_icons(self):
+        home = (ROOT / 'apps/ios/App/HomeScreen.swift').read_text()
+        for label, icon in [('Phone PLY', 'iphone'), ('Cloud scan', 'cloud'), ('Share cloud scan', 'cloud')]:
+            self.assertNotIn(f'Label("{label}", systemImage:', home)
+            self.assertRegex(home, rf'ShareLink\(item: [^\n]+\) \{{ Image\(systemName: "{icon}"\) \}}\s*\.accessibilityLabel\("{label}"\)')
+        toggle, expanded = home.split('Button { account.toggle() } label: {', 1)[1].split('if account {', 1)
+        self.assertEqual(toggle.count('Image('), 1)
+        self.assertIn('person.crop.circle', toggle)
+        controls = expanded[:swift_group_end('{' + expanded, 0) - 1]
+        self.assertIn('SecureField("Token"', controls)
+        self.assertIn('Button("Sign out")', controls)
 
     def test_ui_actions_wait_for_state_and_scroll_to_capture_actions(self):
         source = (ROOT / 'apps/ios/UITests/HexUITests.swift').read_text()
@@ -523,8 +548,6 @@ esac
             (camera, r'Button\(action: train\)[\s\S]*?\.accessibilityIdentifier\(TrainingID.start\)'),
             (camera, r'Button\(action: done\)[\s\S]*?\.accessibilityIdentifier\("upload.done"\)'),
             (camera, r'\.accessibilityLabel\("Subject \\\(pin.id \+ 1\)"\)\s*\.accessibilityIdentifier\("answer.pin.'),
-            (training, r'Button\("Refine in cloud"\)[\s\S]*?\.accessibilityIdentifier\(TrainingID.confirm\)'),
-            (training, r'Button\("Cancel", role: \.cancel\)[^\n]*\.accessibilityIdentifier\(TrainingID.decline\)'),
             (training, r'ShareLink\(item: url\)[^\n]*\n\s*\.accessibilityLabel\("Share splat"\)\.accessibilityIdentifier\(TrainingID.share\)'),
         ]
         for source, pattern in cases:
