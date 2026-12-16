@@ -60,6 +60,7 @@ from app.worker import events
 from app.worker.cloud import build_runners
 from app.worker.events import Event
 from app.worker.pipeline_bridge import (
+    LIVE_PAYLOAD_NAME,
     CancelRequested,
     CloudRunner,
     DetachRequested,
@@ -300,6 +301,10 @@ class _Reporter:
 
     def stage_started(self, stage: PlannedStage, attempt: int) -> None:
         log = self._workdir.log_path(stage.id) if self._workdir is not None else None
+        if self._workdir is not None and stage.impl.name == "textured_mesh":
+            # Manual retries reuse attempt 1. Never seed the next call with old observations.
+            (self._workdir.work_dir(stage.id) / LIVE_PAYLOAD_NAME).unlink(missing_ok=True)
+            (self._workdir.checkpoint_dir(stage.id) / "live/telemetry.json").unlink(missing_ok=True)
         self.emit(
             Event(
                 kind=events.STAGE_STARTED,

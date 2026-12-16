@@ -9,7 +9,7 @@
   /// Disabled in package tests: they run with no host app, where WebKit cannot start its web
   /// content process, so the page never loads (CI run 44584652376 timed out here while every
   /// pure bridge test passed). Re-enable in an app-hosted test target or verify on a device.
-  @Test(.disabled("WKWebView needs an app host; package tests have none"))
+  @Test(.tags(.appleOnly), .disabled("WKWebView needs an app host; package tests have none"))
   @MainActor func localPageReceivesQueuedSnapshotAndFocus() async throws {
     let snapshot = try await FakeGlobeDataSource().snapshot(siteID: FakeGlobeDataSource.siteID)
     let session = CesiumGlobeSession()

@@ -46,8 +46,12 @@ import simd
   var siteName: String?
   var siteID: UUID?
   private var recordingStarted: Date?
+  var modelMode = false
+  private(set) var stillCount = 0
+  func shutter() { recorder.mesh?.shutter() }
   var splatEnabled: Bool {
-    (liveSplat as? DefaultLiveSplatRenderer)?.preference.previewEnabled ?? (liveSplat != nil)
+    if modelMode { return false }
+    return (liveSplat as? DefaultLiveSplatRenderer)?.preference.previewEnabled ?? (liveSplat != nil)
   }
   var coverage: Double { usesLiveCapture ? scanCoverage : (liveSplat?.coverageFraction ?? 0) }
   var answerEntities: [EntitySchema.Entity] { presentation.entities }
@@ -195,19 +199,35 @@ import simd
       CaptureDetails(
         siteName: self?.siteName, siteID: self?.siteID, duration: self?.captureDuration ?? 0)
     }
+    recorder.enableMesh = { [weak self] in
+      if let self, let view = self.arView { self.setReconstruction(true, in: view) }
+    }
     recorder.onPhase = { [weak self] phase in
       guard let self else { return }
       capturePhase = phase
       switch phase {
+      case .starting:
+        if let view = arView { setReconstruction(true, in: view) }
       case .recording(let start):
         perceptionDriver?.setEnabled(false)
         recordingStarted = start
+        stillCount = 0
         (overlay as? RealityAnswerOverlay)?.setScanning(true)
         liveSplat?.start()
-        installPreview()
+        showingMesh = false
+        installedSplat = false
+        if frameFeed.camera.usesMesh, let view = arView {
+          recorder.mesh = MeshScan(size: view.bounds.size, session: modelMode ? view.session : nil,
+            ingress: modelMode ? recorder.ingress : nil)
+          frameFeed.setMesh(recorder.mesh)
+        }
+        if !modelMode && (splatEnabled || recorder.mesh == nil) { installPreview() }
       case .stopping:
+        if let view = arView, frameFeed.camera.usesMesh { setReconstruction(false, in: view) }
         captureDuration = LaunchMode.current.date().timeIntervalSince(
           recordingStarted ?? LaunchMode.current.date())
+        frameFeed.setMesh(nil)
+        frameFeed.setPreview(nil)
         liveSplat?.stop()
         arView?.renderCallbacks.postProcess = nil
         (overlay as? RealityAnswerOverlay)?.setScanning(false)
@@ -217,12 +237,15 @@ import simd
           splatWorld.record(capture: directory, session: ObjectIdentifier(view.session))
         } else { splatWorld.invalidate() }
         latestCapture = directory
-      case .failed:
+      case .idle, .failed:
+        if let view = arView, frameFeed.camera.usesMesh { setReconstruction(false, in: view) }
+        guard case .failed = phase else { return }
         failureText = "Scan failed"
+        frameFeed.setMesh(nil)
+        frameFeed.setPreview(nil)
         liveSplat?.stop()
         arView?.renderCallbacks.postProcess = nil
         (overlay as? RealityAnswerOverlay)?.setScanning(false)
-      default: break
       }
     }
     recorder.onChange = { [weak self] active, failure in
@@ -297,11 +320,18 @@ import simd
     }
   }
 
+  var meshUnavailable = false
+  private var showingMesh = false
+  private var installedSplat = false
   private func installPreview() {
     guard let renderer = liveSplat as? DefaultLiveSplatRenderer, let view = arView else { return }
+    installedSplat = true
     do {
       let processor = try renderer.preparePreview()
-      processor.setActive(true, enabled: splatEnabled)
+      // Coverage-only mode computes guidance but the old draw pass is gated
+      // by enabled. Show coloured depth discs if reconstruction is unavailable.
+      if !splatEnabled { processor.setStyle(splat: false, coverage: true) }
+      processor.setActive(true, enabled: true)
       processor.setViewport(
         view.bounds.size, orientation: view.window?.windowScene?.interfaceOrientation ?? .portrait)
       frameFeed.setPreview(processor)
@@ -340,6 +370,21 @@ import simd
     updatePins()
     if recording {
       if let renderer = liveSplat as? DefaultLiveSplatRenderer, let view = arView {
+        let mesh = recorder.mesh
+        if modelMode { stillCount = mesh?.stillCount ?? 0 }
+        mesh?.resize(view.bounds.size, orientation: view.window?.windowScene?.interfaceOrientation ?? .portrait)
+        let useMesh = !splatEnabled && mesh?.ready == true
+        if showingMesh != useMesh || (!useMesh && !installedSplat &&
+          (splatEnabled || capturePhase.elapsed(at: Date()) > 2)) {
+          showingMesh = useMesh
+          if useMesh, let mesh {
+            frameFeed.setPreview(nil)
+            renderer.processor?.setActive(false, enabled: false)
+            view.renderCallbacks.postProcess = { @Sendable context in mesh.render(context) }
+          } else if !modelMode {
+            installPreview()
+          }
+        }
         renderer.processor?.setViewport(
           view.bounds.size, orientation: view.window?.windowScene?.interfaceOrientation ?? .portrait
         )
@@ -347,7 +392,7 @@ import simd
         scanCoverage = renderer.coverageFraction
         let blur: Double = motionLevel == .steady ? 0 : motionLevel == .slowDown ? 1 : 2
         let completed = scanGuidance.update(
-          renderer.processor?.guidanceSample, blur: blur,
+          showingMesh ? mesh?.guidance : renderer.processor?.guidanceSample, blur: blur,
           now: ProcessInfo.processInfo.systemUptime)
         if completed != 0 {
           UIImpactFeedbackGenerator(style: .soft).impactOccurred(intensity: 0.45)
@@ -446,6 +491,7 @@ import simd
     if !recording {
       clearAnswer()
     }
+    recorder.model = modelMode
     recorder.toggleRecording()
   }
 

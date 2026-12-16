@@ -571,7 +571,7 @@ class JobSupervisor:
                         self._report_calls(db, current, workdir_root)
                     return state, current, False
                 if current is not None:
-                    self._report_progress(db, current, workdir_root)
+                    self._report_running(db, current, workdir_root, state)
                     self._report_calls(db, current, workdir_root)
                 next_beat = now + self._config.poll_s
             try:
@@ -666,7 +666,7 @@ class JobSupervisor:
                 # The failed attempt's calls are struck from the book by now (cancelled,
                 # or ended); a copy left on the row would be cancelled again by id.
                 self._report_calls(db, current, workdir_root)
-                self._report_progress(db, current, workdir_root)
+                self._report_running(db, current, workdir_root, state)
                 steps.fail_step(
                     db,
                     current,
@@ -716,7 +716,8 @@ class JobSupervisor:
         ]
         # Final cameras, evaluation and stop lines land as the stage ends; read them now,
         # before a heartbeat could, so the finished step keeps it for the viewer.
-        self._report_progress(db, step, workdir_root)
+        if step.impl != "textured_mesh":
+            self._report_progress(db, step, workdir_root)
         steps.finish_step(
             db,
             step,
@@ -1149,6 +1150,27 @@ class JobSupervisor:
         env["PYTHONPATH"] = f"{_API_ROOT}:{existing}" if existing else str(_API_ROOT)
         env["PIPELINE_DIR"] = str(PIPELINE_DIR)
         return env
+
+    @staticmethod
+    def _report_running(db: Session, step: JobStep, workdir_root: Path, state: _RunState) -> None:
+        if step.impl != "textured_mesh":
+            JobSupervisor._report_progress(db, step, workdir_root)
+            return
+
+        # Only command boundaries count. A tool's own tqdm may describe a single tile.
+        # The log spans retries (including a manual reset to attempt 1) and checkpoint
+        # sync may lag the log, so use the furthest observation on this invocation.
+        work = Workdir(workdir_root)
+        offset = state.log_from.get(step.stage_id, 0)
+        text = _read_from(work.log_path(step.stage_id), offset, LIVE_TAIL_BYTES)
+        records = read_live_payload(work.work_dir(step.stage_id) / LIVE_PAYLOAD_NAME)
+        records += read_live_payload(work.checkpoint_dir(step.stage_id) / "live/telemetry.json")
+        records += live_records(text)
+        observations = [
+            data for kind, data in records if kind == "model" and data["attempt"] == step.attempt
+        ]
+        if observations:
+            steps.report_model_progress(db, step, observations)
 
     @staticmethod
     def _report_progress(db: Session, step: JobStep, workdir_root: Path) -> None:

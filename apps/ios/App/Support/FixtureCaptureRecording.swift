@@ -1,5 +1,6 @@
 import Capture
 import Foundation
+import LiveSplat
 
 /// Explicit debug replay only. Exercise the same disk finalizer as the AR recorder,
 /// preserving paired frame/depth records and a real fixture video, without camera permission.
@@ -33,6 +34,40 @@ enum FixtureCaptureRecording {
     }.value
     try await disk.writeDetails(details)
     try await disk.finish()
+    #if DEBUG
+      if LaunchMode.current.isUITest {
+        try ScanSidecars(capture: destination).save(simulatedRoom(), coverage: MeshCoverage())
+      }
+    #endif
     return destination
   }
+
+  #if DEBUG
+    /// The yard replay predates classified anchors. A closed, labelled room
+    /// makes a missing ceiling cut easy to spot in the simulator screenshots.
+    static func simulatedRoom() -> ScanMesh {
+      var mesh = ScanMesh()
+      func quad(_ a: SIMD3<Float>, _ u: SIMD3<Float>, _ v: SIMD3<Float>, _ kind: UInt8) {
+        mesh.append(
+          ScanMesh(
+            vertices: [a, a + u, a + u + v, a + v],
+            faces: [
+              .init(SIMD3(0, 1, 2), classification: kind),
+              .init(SIMD3(0, 2, 3), classification: kind),
+            ]))
+      }
+      func box(_ a: SIMD3<Float>, _ size: SIMD3<Float>, room: Bool) {
+        let x = SIMD3(size.x, 0, 0)
+        let y = SIMD3(0, size.y, 0)
+        let z = SIMD3(0, 0, size.z)
+        quad(a, x, z, room ? 2 : 4)
+        quad(a + y, x, z, room ? 3 : 4)
+        for p in [a, a + x] { quad(p, y, z, room ? 1 : 4) }
+        for p in [a, a + z] { quad(p, x, y, room ? 1 : 4) }
+      }
+      box(SIMD3(-2, -1, -1.5), SIMD3(4, 2.5, 3), room: true)
+      box(SIMD3(-1, -1, -0.5), SIMD3(1.8, 0.8, 1), room: false)
+      return mesh
+    }
+  #endif
 }

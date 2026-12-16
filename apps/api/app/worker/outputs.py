@@ -50,6 +50,7 @@ ARTIFACT_KINDS: dict[str, ArtifactKind] = {
     # The packaged tileset the console renders.
     "splat": ArtifactKind.TILES_3D,
     "mesh": ArtifactKind.MESH,
+    "model.glb": ArtifactKind.MESH,
     "pointcloud": ArtifactKind.POINT_CLOUD,
     "thumbnail.jpg": ArtifactKind.THUMBNAIL,
     "ground_samples.json": ArtifactKind.GROUND_SAMPLES,

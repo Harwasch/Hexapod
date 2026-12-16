@@ -21,6 +21,7 @@
           "Upload", "EntitySchema", "PhoneTrain",
         ],
         path: "Support"),
-      .testTarget(name: "AppSupportTests", dependencies: ["AppSupport"], path: "Tests"),
+      .testTarget(
+        name: "AppSupportTests", dependencies: ["AppSupport", "Capture", "LiveSplat"], path: "Tests"),
     ])
 #endif

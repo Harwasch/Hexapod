@@ -14,6 +14,10 @@
     var captureDetails: (() -> CaptureDetails)?
     var onPhase: ((CapturePhase) -> Void)?
     var onChange: ((Bool, Bool) -> Void)?
+    var enableMesh: (() -> Void)?
+    var model = false
+    var recordVideo: Bool { !model || UserDefaults.standard.bool(forKey: "model.video") }
+    var mesh: MeshScan?
     private var writer: BackgroundWriter<ScanPacket>?
     private var worker: ScanRecordingWorker?
     private var directory: URL?
@@ -44,19 +48,33 @@
             String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self)
           }
           let directory = root.appendingPathComponent(UUID().uuidString)
-          let worker = try await ScanRecordingWorker.create(directory: directory, device: device)
-          // Hold exposure and white balance for the whole scan, before the first frame is
-          // admitted, so no frame of it is auto-exposed (CaptureCamera.holdExposure).
-          await ingress.camera.holdExposure()
+          let video = recordVideo
+          // The initial phase callback may precede session.configuration.
+          // Retry that missed request and wait for depth on the new stream.
+          let deadline = ContinuousClock.now + .seconds(12)
+          while true {
+            let status = ingress.camera.readiness(model: model)
+            if status == .ready { break }
+            guard ContinuousClock.now < deadline else { throw status }
+            if status == .waitingForMesh { enableMesh?() }
+            try await Task.sleep(for: .milliseconds(50))
+          }
+          let worker = try await ScanRecordingWorker.create(directory: directory, device: device,
+            model: model, recordVideo: video)
+          await ingress.camera.holdExposure(model: model)
           guard generation == id, !Task.isCancelled else {
             ingress.camera.releaseExposure()
             return
           }
-          let writer = BackgroundWriter<ScanPacket>(capacity: 4) { try await worker.write($0) }
+          let status = ingress.camera.readiness(model: model)
+          guard status == .ready else { throw status }
+          let writer = BackgroundWriter<ScanPacket>(capacity: 4) { [ingress] packet in
+            if try await worker.write(packet) { ingress.beganTimeline() }
+          }
           self.worker = worker
           self.writer = writer
           self.directory = directory
-          ingress.start(writer)
+          ingress.start(writer, video: video)
           finishing = false
           isRecording = true
           location.delegate = self
@@ -64,7 +82,7 @@
           location.startUpdatingLocation()
           onChange?(true, false)
           onPhase?(.recording(Date()))
-        } catch { if generation == id { fail() } }
+        } catch { if generation == id { fail(error) } }
       }
     }
     func pollFailure() { if writer?.hasFailed == true { stop() } }
@@ -82,9 +100,12 @@
       location.stopUpdatingLocation()
       let settings = ingress.camera.settings
       ingress.camera.releaseExposure()
+      mesh?.stop()
+      let scan = mesh
+      mesh = nil
       onChange?(false, false)
       guard let worker, let writer, let directory else {
-        fail()
+        fail(CaptureError.recordingFailed)
         return
       }
       finishing = true
@@ -94,16 +115,18 @@
         do {
           // Drain retained frames BEFORE closing the codec and publishing the inventory.
           try await writer.close()
+          await scan?.save(for: directory)
           try await worker.finish(details: details, settings: settings)
           self?.reset()
           self?.onPhase?(.saved(directory))
         } catch {
           await worker.cancel()
-          self?.fail()
+          self?.fail(error)
         }
       }
     }
-    private func fail() {
+    private func fail(_ error: any Error) {
+      ModelDiagnostics.failure(error)
       ingress.stop()
       ingress.camera.releaseExposure()
       location.stopUpdatingLocation()

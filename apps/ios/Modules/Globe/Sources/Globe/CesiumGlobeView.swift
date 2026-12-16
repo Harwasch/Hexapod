@@ -43,6 +43,9 @@
       webView.navigationDelegate = self
       webView.isOpaque = false
       webView.scrollView.isScrollEnabled = false
+      // XCUITest drives native overlays. Keep snapshots out of the web process
+      // while Cesium boots, leaving the map itself rendering and interactive.
+      webView.accessibilityElementsHidden = uiTestMode
       #if canImport(UIKit)
         NotificationCenter.default.addObserver(
           self, selector: #selector(memoryWarning),

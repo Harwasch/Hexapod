@@ -1,4 +1,87 @@
-# Hex capture bundle v1
+# Hex capture bundles
+
+## Model captures (v2)
+
+The existing flat USTAR upload carries `mode=model`, `version=2`,
+`stillLog=stills.json` and an optional `video=rgb.mov`. The client announces
+`metadata.bundleVersion=2` when starting the multipart upload. The API accepts
+both `2` and `2.0` in this numeric metadata field and checks
+the immutable version on resume and schedules `model-reconstruct` on the existing
+processing route. The upload queue and explicit cloud processing controls are
+shared with v1. On dual captures the phone can train a splat from the video.
+
+`frames.jsonl` retains the tracking and depth timeline. With video it follows
+the HEVC samples. Without video it follows the depth samples. Both store raw
+and smoothed depth with confidence at about 5 Hz. The optional `mesh.ply`
+contains the latest classified LiDAR triangles in world coordinates.
+`stills.json` is an ordered array of `{file, blurPixels, frame}` records. Each
+`frame` uses the v1 row-major ARKit pose, pinhole intrinsics and exposure
+fields, with an independent zero-based index and seconds since the start of
+the depth timeline. The phone encodes each full-resolution frame as an sRGB
+JPEG at quality 0.95. Size varies with detail and sensor noise. The files use
+unrotated sensor coordinates and names such as
+`still_00000000.jpg`. The first still may be later than zero.
+
+The automatic shutter requires eight distinct incomplete 5 cm cells per
+exposure. The manual shutter bypasses this count. Both require normal tracking,
+a recorded depth origin and a measured edge width under two sensor pixels.
+Model locks the shortest metered exposure down to 1/250 s using the format's
+ISO range. Gyro and camera speed inform diagnostics. New captures store the
+median width of strong luma edges across sampled tiles in `blurPixels`.
+Older captures used a motion estimate under 1.5 pixels. The measurement
+still needs validation on phone imagery.
+
+Coverage independently requires at most 1 mm per sensor pixel at the surface.
+At a focal length of 2830 pixels and 2.5 m head-on this is 0.88 mm/px. An
+edge two pixels wide there spans 1.77 mm, so the sampling target alone
+does not guarantee resolving a 1 mm feature. Three qualifying exposures,
+one within 25° of the first surface normal and a pair separated by at least
+15°, turn the edge green. Incidence is limited to 60°.
+
+Use at least eleven stills. Normalize reserves the midpoint of each of
+approximately ten equal groups per hundred images, retaining at least ten
+training images. The CPU pose step reuses the fixed ARKit baseline and the
+gated 4.2 bundle adjustment with a shared OPENCV lens. Inspect
+`poses/poses.json` for the actual acceptance decision. Only the training images
+are undistorted and passed to OpenMVS. The mesh stays in the capture frame.
+
+Deploy the pipeline with its dedicated `run_stage_mesh_l4` function before
+enabling the recipe in a worker. Test the isolated build with
+`modal run --detach infra/modal/mesh_image.py::check`. This builds the image
+and checks the executables without a GPU. The six-hour stage limit allows
+twice a provisional three-hour budget per stage for a small scan. Actual
+throughput and memory limits are unmeasured. Check the forecast and spend
+before running a capture. The full stage timeout can exceed $5.
+
+For a separate test, `heavy modal run --detach infra/modal/mesh_smoke.py::smoke`
+generates a 30-view synthetic orbit on one L4 with no object storage credentials.
+It runs the recipe and up to two rounds of edits, with a 40-minute limit for a
+20-minute forecast, no retries and a single container. Check current rates and
+`modal billing report --for today` before starting. Monitor the detached run to
+completion. The synthetic test exercises the file formats and scoring path.
+It cannot measure iPhone reconstruction quality.
+
+For local tests, put Blender 4.2 and gltfpack 1.3 on PATH. Run
+`heavy tools/pipeline/.venv/bin/python -m pytest -q tools/scan-to-scene/test_scene.py`
+after syncing the pipeline project. This needs no GPU or model downloads.
+
+[RealityScan terms](https://www.realityscan.com/eula) make the download a
+licence decision. This implementation uses [OpenMVS](https://github.com/cdcseacave/openMVS/tree/v2.3.0)
+instead. The material estimator is
+[Marigold IID Appearance](https://huggingface.co/prs-eth/marigold-iid-appearance-v1-1)
+under OpenRAIL++, as [CHORD](https://github.com/ubisoft/ComfyUI-Chord) is
+research-only. Check applicable terms before distribution or service deployment.
+Atlas tiles are processed at native resolution with overlap. The high-to-low
+tangent normal bake uses the measured geometry.
+
+The native viewer fetches `GET /api/v1/captures/{capture_id}/model.glb`.
+The mesh step also stores a packed `scene/scene.blend`, `scene/lod{0,1,2}.glb`
+for Three.js with MeshoptDecoder and KTX2Loader, and the evaluation log under
+`scene/scores/`. For iterative edits use the [Blender skill](../tools/scan-to-scene/SKILL.md)
+with the native GLB and private normalize holdout. The API does not register a
+mesh-only capture as a globe splat.
+
+## Splat captures (v1)
 
 M1 owns `apps/ios/Modules/Capture` and `apps/ios/Modules/Upload`. Both are local
 Swift packages. They use Swift tools 6.0 and `.iOS("26.0")`: PackageDescription
@@ -258,8 +341,8 @@ are saved in `upload.json`.
    A changed size, type, or conflicting upload is rejected.
 4. Existing `POST /captures/{id}/files/{fileId}/parts` returns fresh presigned
    URLs and the server's part size. Each part is materialized as an on-disk file
-   using bounded reads, then submitted through background URLSession. Only one
-   part is outstanding. No API Authorization header accompanies the storage PUT.
+   using bounded reads, then submitted through background URLSession in windows
+   of up to 32 parts. No API Authorization header accompanies the storage PUT.
 5. Each successful PUT's ETag is atomically persisted before continuing. On
    relaunch, reconnect the same background session identifier before querying
    outstanding tasks. Missing acknowledgments are safely retried at the same
@@ -271,8 +354,19 @@ are saved in `upload.json`.
    job, including after it finishes. Explicit reruns use the existing job retry
    tools. Worker wakeup follows the existing committed-job behavior.
 
-All three new endpoints require the existing write token, not the narrower
-phone-handoff upload token. OpenAPI and TypeScript contracts include the routes.
+The app displays the greater of locally acknowledged bytes and the server's
+reported part fraction. The API learns about progress when the client asks
+for the next window. Only saved ETags let the client skip individual parts.
+The cloud check appears after the API confirms storage.
+
+Each failed upload attempt appends a local record to `upload-diagnostics.jsonl`
+in the capture's upload directory. It includes the time, capture ID (local ID
+before Begin succeeds), phase, part number when applicable, available HTTP
+status or URL error code, and a filtered server message. Under Share, the
+document icon exports this file separately from the capture media.
+
+The bundle endpoints accept the write token or the scoped phone key.
+OpenAPI and TypeScript contracts include the routes.
 Archive validation runs in normalize before Modal pose/training dispatch, so
 acceptance of a job means queued, not validated or reconstructed.
 

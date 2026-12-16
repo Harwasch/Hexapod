@@ -308,6 +308,22 @@ cpu_image = (
 
 app = modal.App("twin-pipeline")
 
+# Keep CUDA photogrammetry out of the trainer image. Only the deploy host needs
+# to import the build definition, including when the worker loads this module.
+if modal.is_local():
+    from mesh_image import base as mesh_base
+
+    mesh_image = (
+        mesh_base.pip_install(*IMAGE_PACKAGES)
+        .env({"QT_QPA_PLATFORM": "offscreen", "PYTHONUNBUFFERED": "1", "HF_HUB_DISABLE_XET": "1"})
+        .add_local_file(HERE / "gsplat_build.py", "/root/gsplat_build.py", copy=True)
+        .add_local_dir(LOCAL_CAPTURES, CAPTURES_DIR, ignore=_IGNORE, copy=True)
+        .add_local_dir(LOCAL_PIPELINE, PIPELINE_DIR, ignore=_IGNORE, copy=True)
+        .add_local_dir(REPO_ROOT / "tools/scan-to-scene", "/opt/scan-to-scene", ignore=_IGNORE, copy=True)
+    )
+else:
+    mesh_image = image
+
 #: When this module was imported (epoch seconds): in a container, when the container had
 #: its image and its Python up -- the end of its cold start. With `remoteStartedAt` and the
 #: runner's own submit time it splits a call's billed seconds into waiting for a GPU,
@@ -648,3 +664,15 @@ def _register() -> dict[str, Any]:
 #: The tiers this file deploys, and the tiers `ModalAdapter` may therefore ask for.
 TIERS = _tiers()
 FUNCTIONS = _register()
+
+# A stage-specific toolchain, independent of the generic compute tiers.
+run_stage_mesh_l4 = app.function(
+    image=mesh_image,
+    gpu="L4",
+    cpu=(GPU_CPU_CORES, 4),
+    memory=GPU_MEMORY_MIB,
+    timeout=TIMEOUT_S,
+    retries=RETRIES,
+    name="run_stage_mesh_l4",
+    secrets=[modal.Secret.from_name("twin-object-storage")],
+)(_run)

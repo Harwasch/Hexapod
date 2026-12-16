@@ -186,7 +186,11 @@ class Poller:
     def poll(
         self, request: Any, transfer: Any, work: Path, now: float, *, final: bool = False
     ) -> list[Record]:
-        if request is None or request.impl != "gsplat" or request.params.get("live") is False:
+        if (
+            request is None
+            or request.impl not in ("gsplat", "textured_mesh")
+            or request.params.get("live") is False
+        ):
             return []
         if not final and now - self.last < max(0.05, request.checkpoint_every_s):
             return []

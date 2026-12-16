@@ -8,7 +8,25 @@
     let renderer: DefaultLiveSplatRenderer
     var body: some View {
       let dots = snapshot()
+      let mesh = !renderer.preference.previewEnabled
       Canvas { context, size in
+        if mesh {
+          var surface = Path()
+          for dot in dots {
+            let point = CGPoint(x: dot.x * size.width, y: dot.y * size.height)
+            surface.addRect(CGRect(x: point.x-6, y: point.y-6, width: 12, height: 12))
+          }
+          context.clip(to: surface)
+          context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.gray.opacity(0.13)))
+          for x in stride(from: -size.height, through: size.width, by: 10) {
+            var line = Path()
+            line.move(to: CGPoint(x: x, y: size.height))
+            line.addLine(to: CGPoint(x: x+size.height, y: 0))
+            context.stroke(line, with: .color(Color(red: 0.91, green: 0.145, blue: 0.102).opacity(0.85)),
+              lineWidth: 3.5)
+          }
+          return
+        }
         for dot in dots {
           let x: CGFloat = dot.x * size.width
           let y: CGFloat = dot.y * size.height

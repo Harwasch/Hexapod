@@ -31,7 +31,7 @@ public enum CaptureArchive {
         let data = try input.read(upToCount: Int(size)) ?? Data()
         guard data.count == Int(size) else { throw CaptureError.incomplete }
         let manifest = try JSONDecoder().decode(CaptureManifest.self, from: data)
-        guard manifest.version == 1, manifest.format == "hex-capture" else {
+        guard manifest.supported else {
           throw CaptureError.invalidFile
         }
         return manifest
@@ -45,7 +45,7 @@ public enum CaptureArchive {
     let manifestURL = bundle.appendingPathComponent("manifest.json")
     let manifest = try JSONDecoder().decode(
       CaptureManifest.self, from: Data(contentsOf: manifestURL))
-    guard manifest.version == 1, manifest.format == "hex-capture",
+    guard manifest.supported,
       !FileManager.default.fileExists(atPath: destination.path),
       !destination.standardizedFileURL.path.hasPrefix(bundle.standardizedFileURL.path + "/")
     else { throw CaptureError.invalidFile }

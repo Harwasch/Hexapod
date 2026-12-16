@@ -22,6 +22,7 @@ from app.models import Artifact, JobStep
 from app.models.enums import RunStatus
 from app.services.live_train import merge_live
 from app.worker.outputs import UploadedArtifact
+from app.worker.pipeline_bridge import MODEL_PHASES
 
 logger = logging.getLogger(__name__)
 
@@ -154,6 +155,28 @@ def finish_step(
                 content_type=uploaded.content_type,
             )
         )
+    db.commit()
+
+
+def report_model_progress(db: Session, step: JobStep, observations: list[dict[str, Any]]) -> None:
+    """Publish at most one update per heartbeat, even when many commands just finished."""
+    if step.status != RunStatus.IN_PROGRESS:
+        return
+    metrics = step.metrics or {}
+    latest = max(observations, key=lambda row: (MODEL_PHASES.index(row["phase"]), row["done"]))
+    phase = latest["phase"]
+    previous = metrics.get("modelPhase")
+    if previous in MODEL_PHASES:
+        current = (MODEL_PHASES.index(previous), metrics["progress"]["done"])
+        if (MODEL_PHASES.index(phase), latest["done"]) <= current:
+            return
+    progress = {
+        "done": latest["done"],
+        "total": latest["total"],
+        "elapsedS": None,
+        "remainingS": None,
+    }
+    step.metrics = {**metrics, "modelPhase": phase, "progress": progress}
     db.commit()
 
 

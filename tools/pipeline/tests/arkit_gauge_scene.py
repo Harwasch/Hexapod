@@ -50,19 +50,19 @@ def run(root: Path, *, lens: bool, seed: int) -> None:
     prior_passes = []
 
     def checked_factory(
-        options: Any, prior_options: Any, config: Any, priors: Any, reconstruction: Any
+        options: Any, prior_options: Any, config: Any, pose_priors: Any, reconstruction: Any
     ) -> Any:
         # Exercise the real 4.2 API, including image/sensor IDs after the shared
         # camera rebuild. The second pass must still target the immutable input.
         assert config.fixed_gauge == pycolmap.BundleAdjustmentGauge.UNSPECIFIED
-        assert len(priors) == len(initial.images)
-        for prior in priors:
+        assert len(pose_priors) == len(initial.images)
+        for prior in pose_priors:
             image = reconstruction.images[prior.corr_data_id.id]
             assert prior.corr_data_id == image.data_id
             np.testing.assert_allclose(prior.position, initial.by_name()[image.name].centre)
             np.testing.assert_allclose(prior.position_covariance, np.eye(3) * 0.03**2)
-        prior_passes.append(len(priors))
-        return factory(options, prior_options, config, priors, reconstruction)
+        prior_passes.append(len(pose_priors))
+        return factory(options, prior_options, config, pose_priors, reconstruction)
 
     reports = {}
     pycolmap.create_pose_prior_bundle_adjuster = checked_factory

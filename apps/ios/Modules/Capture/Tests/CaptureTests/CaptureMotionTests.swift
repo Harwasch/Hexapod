@@ -113,3 +113,35 @@ private func plan(_ duration: Double, _ iso: Double, maxISO: Double = 2304) -> E
       time: 13, imageWidth: 3840, imageHeight: 2160, depthWidth: nil, depthHeight: nil)
       == .rejected(reason: "noDepth", persist: false))
 }
+
+@Test func instantaneousTurnCanFailBeforeSmoothedCue() {
+  var meter = MotionBlurMeter()
+  meter.update(time: 0, transform: pose(yaw: 0), focalPx: 2830, shutterS: nil, depthM: nil)
+  #expect(!meter.angularOK)
+  meter.update(time: 0.03, transform: pose(yaw: 0.006), focalPx: 2830, shutterS: nil, depthM: nil)
+  #expect(meter.level == .steady && !meter.angularOK)
+  meter.update(time: 0.06, transform: pose(yaw: 0.012), focalPx: 2830, shutterS: 0.001, depthM: nil)
+  #expect(meter.angularOK)
+}
+
+@Test func identicalFloatCameraRotationsCannotCreateBlur() {
+  // ARCamera supplies Float columns. At 45 degrees their squared length rounds below one.
+  let fixed = pose(yaw: .pi / 4).map { Double(Float($0)) }
+  var meter = MotionBlurMeter()
+  for i in 0...60 {
+    meter.update(time: Double(i) / 60, transform: fixed, focalPx: 3000,
+      shutterS: 1.0 / 60, depthM: 1.2)
+  }
+  #expect(meter.blurPixels == 0)
+  #expect(meter.level == .steady && meter.angularOK)
+}
+
+@Test func modelTradesNoiseForShorterExposureWithoutUnderexposing() {
+  for maximum in [3200.0, 6400.0] {
+    let plan = ExposurePlan.plan(meteredDurationS: 1.0 / 60, meteredISO: 1200,
+      minDurationS: 0.0001, maxDurationS: 0.1, minISO: 20, maxISO: maximum, model: true)
+    #expect(plan.iso == min(5000, maximum))
+    #expect(plan.durationS == max(1.0 / 250, 20 / maximum))
+    #expect(plan.shortfallEV == 0)
+  }
+}

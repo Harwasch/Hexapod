@@ -21,11 +21,11 @@ private enum CameraStyle {
 @MainActor struct CameraScreen: View {
   @Environment(\.scenePhase) private var scenePhase
   @State private var model: CameraModel
+  @State private var flash = false
   @State private var isPressing = false
   @State private var showSites = false
   @State private var trainCapture: LocalCapture?
   private let registry: PieceRegistry?
-  @AppStorage("hex.testflight.debugEnabled") private var testFlightDebug = false
   @State private var latestThumbnail: UIImage?
   @State private var fixtureBackground: UIImage?
   private let onCaptures: (() -> Void)?
@@ -41,17 +41,6 @@ private enum CameraStyle {
     self.onCaptures = onCaptures
     self.onSettings = onSettings
     self.onGlobe = onGlobe
-  }
-
-  private var showPerceptionPerformance: Bool {
-    #if DEBUG
-      let debug = true
-    #else
-      let debug = false
-    #endif
-    return PieceRegistry.menuAvailable(
-      debug: debug,
-      receipt: Bundle.main.appStoreReceiptURL?.lastPathComponent, enabled: testFlightDebug)
   }
 
   var body: some View {
@@ -78,12 +67,25 @@ private enum CameraStyle {
             .position(x: pin.x, y: pin.y)
         }
       }.ignoresSafeArea().opacity(trainCapture == nil ? 1 : 0).allowsHitTesting(trainCapture == nil)
+      RoundedRectangle(cornerRadius: 44)
+        .strokeBorder(.white, lineWidth: 5)
+        .opacity(flash ? 0.9 : 0)
+        .ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+        .onChange(of: model.stillCount) { old, count in
+          guard model.recording, model.modelMode, count > old else { return }
+          UIImpactFeedbackGenerator(style: .light).impactOccurred()
+          flash = true
+          Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(45))
+            withAnimation(.easeOut(duration: 0.12)) { flash = false }
+          }
+        }
       CameraTimeline { date in
         GeometryReader { geometry in
           VStack {
             header(at: date)
-            if model.recording, let tip = model.scanGuidance.tip {
-              Label(tip.rawValue, systemImage: tip.symbol)
+            if model.recording, !model.modelMode, let tip = model.scanGuidance.tip {
+              Image(systemName: tip.symbol).accessibilityLabel(tip.rawValue)
                 .font(.system(size: 15, weight: .semibold))
                 .padding(.horizontal, 15).padding(.vertical, 10)
                 .background(.ultraThinMaterial, in: Capsule())
@@ -91,15 +93,17 @@ private enum CameraStyle {
                 .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 .accessibilityIdentifier("scan.tip")
             }
-            if showPerceptionPerformance {
-              Text(
-                model.perceptionPerformance + "\n" + model.selectionDiagnostics + "\n"
-                  + model.pipelineDiagnostics
-              ).font(.caption2.monospaced())
-                .padding(.horizontal, 8).padding(.vertical, 4)
-                .background(.black.opacity(0.65), in: Capsule())
-                .allowsHitTesting(false).accessibilityIdentifier("camera.perceptionPerformance")
-            }
+            #if DEBUG
+              if !model.modelMode {
+                Text(
+                  model.perceptionPerformance + "\n" + model.selectionDiagnostics + "\n"
+                    + model.pipelineDiagnostics
+                ).font(.caption2.monospaced())
+                  .padding(.horizontal, 8).padding(.vertical, 4)
+                  .background(.black.opacity(0.65), in: Capsule())
+                  .allowsHitTesting(false).accessibilityIdentifier("camera.perceptionPerformance")
+              }
+            #endif
             if !model.answerEntities.isEmpty {
               HStack {
                 Spacer()
@@ -120,8 +124,13 @@ private enum CameraStyle {
               )
               .font(.callout).padding(12).background(CameraStyle.panel, in: Capsule())
             } else if model.failed {
-              Label(model.failureText, systemImage: "exclamationmark.circle")
-                .font(.callout).padding(12).background(CameraStyle.panel, in: Capsule())
+              if model.modelMode {
+                Image(systemName: "exclamationmark.circle").accessibilityLabel(model.failureText)
+                  .font(.title2).padding(12).background(CameraStyle.panel, in: Circle())
+              } else {
+                Label(model.failureText, systemImage: "exclamationmark.circle")
+                  .font(.callout).padding(12).background(CameraStyle.panel, in: Capsule())
+              }
             }
             if let entity = model.card {
               EntityCard(
@@ -133,6 +142,15 @@ private enum CameraStyle {
               ) { model.card = nil }.padding(.horizontal, 20)
             } else if model.isTalking {
               listening
+            }
+            if model.usesLiveCapture && !model.capturePhase.isBusy && !model.isTalking
+              && model.question.isEmpty && model.card == nil {
+              Picker("Scan", selection: $model.modelMode) {
+                Image(systemName: "circle.hexagongrid.fill").accessibilityLabel("Splat").tag(false)
+                Image(systemName: "cube").accessibilityLabel("Model").tag(true)
+              }
+              .pickerStyle(.segmented).labelsHidden().frame(width: 132)
+              .background(.ultraThinMaterial, in: Capsule()).accessibilityIdentifier("scan.mode")
             }
             if model.card == nil { controls }
           }
@@ -163,6 +181,8 @@ private enum CameraStyle {
     // Give the screen its own AX container instead of overriding every control's ID.
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("camera.screen")
+    .keepScreenAwake(model.cameraReady && model.canRecord && model.capturePhase.keepsScreenAwake
+      && model.savedCapture == nil && trainCapture == nil && !showSites)
     .toolbar(.hidden, for: .navigationBar)
     .sheet(isPresented: $showSites) { CameraSitePicker(model: model) }
     .task(id: model.latestCapture) { await loadLatestThumbnail() }
@@ -199,12 +219,12 @@ private enum CameraStyle {
       }.ignoresSafeArea()
         .accessibilityElement(children: .ignore).accessibilityLabel("Fixture camera still")
         .accessibilityIdentifier("fixture.still")
-      if model.recording, model.splatEnabled, model.previewGeneration > 0,
+      if model.recording, model.previewGeneration > 0,
         let renderer = model.liveSplat as? DefaultLiveSplatRenderer
       {
         FixtureSplatOverlay(renderer: renderer)
           .accessibilityElement(children: .ignore).accessibilityLabel("Static scan preview")
-          .accessibilityIdentifier("splat.staticPreview")
+          .accessibilityIdentifier(model.splatEnabled ? "splat.staticPreview" : "scan.mesh")
           .allowsHitTesting(false).ignoresSafeArea()
       }
     } else {
@@ -224,12 +244,8 @@ private enum CameraStyle {
           if model.recording {
             Circle().fill(CameraStyle.red).frame(width: 9, height: 9)
             Text(CapturePhase.time(model.capturePhase.elapsed(at: date))).monospacedDigit()
-          } else if case .stopping = model.capturePhase {
+          } else if model.capturePhase.isBusy {
             CameraActivityIndicator(tint: CameraStyle.teal)
-            Text("Saving")
-          } else if case .starting = model.capturePhase {
-            CameraActivityIndicator(tint: CameraStyle.teal)
-            Text("Starting")
           } else {
             Image(systemName: "mappin.and.ellipse").foregroundStyle(CameraStyle.teal)
             if let name = model.siteName { Text(name).lineLimit(1) }
@@ -272,9 +288,16 @@ private enum CameraStyle {
         .position(x: 34, y: 42)
         Button(action: model.toggleRecording) {
           ZStack {
-            ScanCoverageRing(
-              sectors: model.recording ? model.scanGuidance.completedSectors : 0,
-              recording: model.recording)
+            if model.recording && model.modelMode {
+              Circle().stroke(.white.opacity(0.2), lineWidth: 4)
+              Circle().trim(from: 0, to: min(1, CGFloat(model.stillCount) / CGFloat(CaptureManifest.minimumModelStills)))
+                .stroke(CameraStyle.teal, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            } else {
+              ScanCoverageRing(
+                sectors: model.recording ? model.scanGuidance.completedSectors : 0,
+                recording: model.recording)
+            }
             if model.recording {
               RoundedRectangle(cornerRadius: 8).fill(CameraStyle.red).frame(width: 32, height: 32)
             } else if model.capturePhase.isBusy {
@@ -287,7 +310,7 @@ private enum CameraStyle {
         .accessibilityLabel(model.recording ? "Stop scan" : "Start scan")
         .accessibilityValue(
           model.recording
-            ? "Viewpoints \(Int(model.scanGuidance.fraction * 100)) percent, \(model.scanGuidance.tip?.rawValue ?? "Scanning")"
+            ? model.modelMode ? "\(model.stillCount) stills" : "Viewpoints \(Int(model.scanGuidance.fraction * 100)) percent, \(model.scanGuidance.tip?.rawValue ?? "Scanning")"
             : ""
         )
         .accessibilityIdentifier(model.recording ? "scan.stop" : "home.record")
@@ -301,6 +324,11 @@ private enum CameraStyle {
         if !model.question.isEmpty && !model.isTalking {
           answer.frame(width: max(44, geometry.size.width - 88))
             .position(x: (geometry.size.width - 88) / 2, y: 42)
+        }
+        if model.modelMode && model.recording {
+          icon("camera.shutter.button.fill", label: "Shutter", action: model.shutter)
+            .symbolEffect(.bounce, value: model.stillCount)
+            .position(x: geometry.size.width - 36, y: 42)
         }
         // Keep the same gesture host alive when Listening moves the microphone.
         microphone(size: 56).scaleEffect(model.isTalking ? 80.0 / 56 : 1)
@@ -416,18 +444,6 @@ private enum CameraStyle {
   }
 }
 
-private struct ProgressRing: View {
-  let progress: Double
-  var body: some View {
-    ZStack {
-      Circle().stroke(CameraStyle.muted.opacity(0.25), lineWidth: 4)
-      Circle().trim(from: 0, to: min(1, max(0, progress)))
-        .stroke(CameraStyle.teal, style: StrokeStyle(lineWidth: 4, lineCap: .round))
-        .rotationEffect(.degrees(-90))
-    }.padding(6)
-  }
-}
-
 @MainActor private struct CaptureUploadScreen: View {
   let capture: LocalCapture
   let siteName: String?
@@ -443,7 +459,9 @@ private struct ProgressRing: View {
   @Environment(\.scenePhase) private var scenePhase
   private var state: UploadState? { queue.states[capture.id] }
   private var issue: String? { queue.issues[capture.id] }
-  private var progress: Double { CaptureUploadQueue.progress(state) }
+  private var transfer: UploadPresentation {
+    queue.presentation(for: capture, backgrounded: scenePhase == .background)
+  }
 
   var body: some View {
     ZStack {
@@ -465,47 +483,39 @@ private struct ProgressRing: View {
           }.clipShape(RoundedRectangle(cornerRadius: 18))
         }.accessibilityLabel("Replay capture")
         HStack(spacing: 16) {
-          if issue == "Sign in" {
-            Button("Sign in") { onSettings?() }.foregroundStyle(CameraStyle.amber)
-              .frame(minWidth: 56, minHeight: 56).disabled(onSettings == nil)
-          } else if let issue {
+          UploadIndicator(upload: transfer)
+            .accessibilityIdentifier(transfer.phase == .stored ? "upload.complete" : "upload.progress")
+          if transfer.canRetry, let issue {
             Button {
-              if issue == "Location needed" { onSite() } else { Task { await upload() } }
+              if issue == "Sign in" { onSettings?() }
+              else if issue == "Location needed" { onSite() }
+              else { Task { await upload() } }
             } label: {
-              Label(
-                issue,
-                systemImage: issue == "Location needed" ? "location.slash" : "arrow.clockwise"
-              )
-              .font(.caption).frame(minHeight: 56)
-            }.accessibilityLabel(issue)
-          } else {
-            ZStack {
-              ProgressRing(progress: progress)
-              Text("\(Int(progress * 100))%").font(
-                .system(size: 13, weight: .medium, design: .monospaced))
-            }.frame(width: 56, height: 56).accessibilityLabel(
-              "Uploaded \(Int(progress * 100)) percent")
-              .accessibilityIdentifier(progress == 1 ? "upload.complete" : "upload.progress")
+              Image(systemName: issue == "Sign in" ? "person.crop.circle" :
+                (issue == "Location needed" ? "location.slash" : "arrow.clockwise"))
+                .frame(width: 44, height: 44)
+            }.accessibilityLabel(issue).disabled(issue == "Sign in" && onSettings == nil)
           }
           VStack(alignment: .leading, spacing: 3) {
             Text(siteName ?? "Capture").font(.system(size: 17, weight: .semibold)).lineLimit(1)
-            Text(CapturePhase.time(duration)).font(.system(size: 13, design: .monospaced))
-              .foregroundStyle(CameraStyle.muted)
+            if !capture.isModel {
+              Text(CapturePhase.time(duration)).font(.system(size: 13, design: .monospaced))
+                .foregroundStyle(CameraStyle.muted)
+            }
             if state?.jobID != nil {
-              Text("Refining").font(.caption).foregroundStyle(CameraStyle.teal)
-            } else if state?.uploadComplete == true {
-              Label("Stored in cloud", systemImage: "checkmark.icloud")
-                .font(.caption).foregroundStyle(CameraStyle.teal)
+              ProgressView()
             }
           }
           Spacer(minLength: 0)
         }
-        Button(action: train) {
-          Label("Train on phone", systemImage: "sparkles")
-            .font(.headline).frame(maxWidth: .infinity).frame(height: 56)
-            .background(CameraStyle.teal, in: RoundedRectangle(cornerRadius: 14))
-            .foregroundStyle(CameraStyle.background)
-        }.accessibilityIdentifier(TrainingID.start)
+        if capture.canTrainSplat {
+          Button(action: train) {
+            Label("Train on phone", systemImage: "sparkles")
+              .font(.headline).frame(maxWidth: .infinity).frame(height: 56)
+              .background(CameraStyle.teal, in: RoundedRectangle(cornerRadius: 14))
+              .foregroundStyle(CameraStyle.background)
+          }.accessibilityIdentifier(TrainingID.start)
+        }
         Button(action: done) {
           Text("Done").font(.system(size: 16, weight: .semibold)).foregroundStyle(
             CameraStyle.background
@@ -521,10 +531,15 @@ private struct ProgressRing: View {
     .task {
       preview = await CapturePreview.image(directory: capture.directory)
       await upload()
-      while !Task.isCancelled {
-        await queue.refresh(capture)
-        if LaunchMode.current.isUITest { return }
-        try? await Task.sleep(for: .seconds(1))
+    }
+    .task(id: scenePhase) {
+      // Background PUT notifications can be coalesced. Reconcile the durable
+      // state while the post-scan sheet is visible, including after a wake.
+      if LaunchMode.current.isUITest { return }
+      guard scenePhase == .active else { return }
+      while !Task.isCancelled && state?.uploadComplete != true {
+        do { try await Task.sleep(for: .seconds(1)) } catch { return }
+        await queue.refresh(capture, reconcile: true)
       }
     }
     .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await upload() } } }
@@ -541,7 +556,7 @@ private struct ProgressRing: View {
   @State private var still: UIImage?
   var body: some View {
     Group {
-      if LaunchMode.current.isUITest {
+      if LaunchMode.current.isUITest || !LocalCapture(directory: directory, upload: nil).hasVideo {
         if let still { Image(uiImage: still).resizable().scaledToFit() }
       } else {
         VideoPlayer(player: player)
@@ -556,7 +571,7 @@ private struct ProgressRing: View {
         .accessibilityLabel("Close replay").padding()
       }
       .task {
-        if LaunchMode.current.isUITest {
+        if LaunchMode.current.isUITest || !LocalCapture(directory: directory, upload: nil).hasVideo {
           still = await CapturePreview.image(directory: directory)
         } else {
           player = AVPlayer(url: directory.appendingPathComponent("rgb.mov"))

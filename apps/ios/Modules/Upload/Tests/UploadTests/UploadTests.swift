@@ -4,16 +4,39 @@ import Testing
 
 @testable import Upload
 
-@Test @MainActor func backgroundSessionCompletionRunsOnMainActorOnce() async throws {
+func makeUploadArchive(root: URL, model: Bool, payloadBytes: Int) throws -> URL {
+  let bundle = root.appendingPathComponent("bundle")
+  let writer = try CaptureBundleWriter(directory: bundle, device: "fixture")
+  let frame = CaptureFrame(
+    index: 0, timestamp: 0, transform: Array(repeating: 0, count: 16),
+    intrinsics: Array(repeating: 0, count: 9), imageWidth: 4032, imageHeight: 3024,
+    trackingState: "normal", exposure: .init(durationS: 0.002))
+  try writer.append(frame)
+  let payload = Data(count: payloadBytes)
+  if model {
+    try writer.appendStill(frame, blurPixels: 0.5, jpeg: payload)
+  } else {
+    try payload.write(to: bundle.appendingPathComponent("rgb.mov"))
+  }
+  _ = try writer.finish(model: model, video: !model)
+  let directory = root.appendingPathComponent("transfer")
+  try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+  let archive = directory.appendingPathComponent("capture.hexcap")
+  try CaptureArchive.write(bundle: bundle, to: archive)
+  return archive
+}
+
+@Test(arguments: [false, true]) @MainActor
+func backgroundSessionCompletionRunsOnMainActorOnce(corrupt: Bool) async throws {
   let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
   defer { try? FileManager.default.removeItem(at: folder) }
-  let archive = folder.appendingPathComponent("source.hexcap")
-  try Data([1]).write(to: archive)
+  let archive = try makeUploadArchive(root: folder, model: true, payloadBytes: 1)
+  if corrupt { try Data([1]).write(to: archive) }
   let uploader = try BundleUploader(
     directory: folder.appendingPathComponent("transfer"), archive: archive,
     placement: .explicit(try BundlePlacement(latitude: 37, longitude: -122, uncertaintyM: 12)),
-    apiBase: URL(string: "https://api.example.test/api/v1")!, token: { "unused" })
+    apiBase: URL(string: "https://api.example.test/api/v1")!, token: { "" })
   var completions = 0
   await uploader.onBackgroundEventsFinished { @MainActor in
     MainActor.preconditionIsolated()
@@ -22,6 +45,8 @@ import Testing
   await uploader.drained()
   await uploader.drained()
   #expect(completions == 1)
+  let state = await uploader.snapshot
+  #expect(state.transferLabel == (corrupt ? "Failed · Upload failed" : "Paused · 0%"))
 }
 
 @Test func chunkBoundaries() throws {
@@ -189,4 +214,98 @@ import Testing
         Begin(name: state.name, siteId: site, placement: state.placement))) as! [String: Any]
   #expect((payload["metadata"] as? [String: Double]) == [:])
   #expect((payload["siteId"] as? String) == site.uuidString)
+}
+
+@Test func modelStartAnnouncesAnIntegerVersionWithoutReplacingPlacement() throws {
+  let begin = Begin(name: "scan", siteId: nil,
+    placement: try BundlePlacement(latitude: 37, longitude: -122, uncertaintyM: 12), version: 2)
+  let data = try JSONEncoder().encode(begin)
+  let body = String(decoding: data, as: UTF8.self)
+  #expect(body.contains(#""bundleVersion":2"#))
+  #expect(!body.contains(#""bundleVersion":2."#))
+  #expect(begin.metadata["lat"] == 37)
+}
+
+@Test func windowStartsAtFirstHoleAndSkipsAcknowledgedPartsWithinTheRange() throws {
+  let size: UInt64 = 8 * 1024 * 1024
+  var state = try UploadState(name: "Field", totalBytes: 69 * size + 1)
+  state.partSize = size
+  #expect(try state.nextWindow() == Array(1...32))
+  for number in 1...32 where number != 7 {
+    try state.acknowledge(part: number, etag: "ok")
+  }
+  #expect(try state.nextWindow() == [7] + Array(33...38))
+  try state.acknowledge(part: 7, etag: "retried")
+  #expect(try state.nextWindow() == Array(33...64))
+  for number in 33...69 { try state.acknowledge(part: number, etag: "ok") }
+  #expect(try state.nextWindow() == [70])
+  try state.acknowledge(part: 70, etag: "last")
+  #expect(try state.nextWindow().isEmpty)
+}
+
+@Test func legacyRetryRestoresAsPausedWithTheOriginalAcknowledgements() throws {
+  let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: url) }
+  let json = """
+    {"version":1,"bundleID":"E54ED032-BE71-4975-B46C-8B03962CBC5A","name":"Field",
+     "totalBytes":16777216,"partSize":8388608,"captureID":"capture","fileID":"file",
+     "completed":[{"partNumber":1,"etag":"one"}],"lastError":"Upload needs retry"}
+    """
+  try Data(json.utf8).write(to: url)
+  let state = try UploadState.load(from: url)
+  #expect(state.paused == true)
+  #expect(state.lastError == nil)
+  #expect(state.transferLabel == "Paused · 50%")
+  #expect(state.progressLabel == "50%")
+  #expect(try state.nextWindow() == [2])
+}
+
+@Test func pausesAndFailuresUseAcknowledgedBytesAndClearOnProgress() throws {
+  var state = try UploadState(name: "Field", totalBytes: 10 * 1024 * 1024)
+  state.partSize = 8 * 1024 * 1024
+  try state.acknowledge(part: 2, etag: "short")
+  let transient: [any Error] = [
+    URLError(.timedOut), URLError(.cancelled), URLError(.networkConnectionLost),
+    CancellationError(), UploadError.missingCredentials, UploadError.http(0),
+    UploadError.http(408), UploadError.http(429), UploadError.http(500), UploadError.http(503),
+  ]
+  for error in transient {
+    state.record(error)
+    #expect(state.lastError == nil)
+    #expect(state.transferLabel == "Paused · 20%")
+  }
+  for error in [UploadError.changedArchive, .invalidPlan, .invalidState, .http(400), .http(403), .http(409)] {
+    state.record(error)
+    #expect(state.paused != true)
+    #expect(state.transferLabel == "Failed · Upload failed")
+  }
+  try state.acknowledge(part: 1, etag: "first")
+  #expect(state.transferLabel == "Uploading 100%")
+}
+
+@Test func modelProgressRoundsAcknowledgementsAcrossRelaunch() throws {
+  let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: url) }
+  var state = try UploadState(name: "Model", totalBytes: 1_045_093_376)
+  state.partSize = 8 * 1024 * 1024
+  for part in 1...17 { try state.acknowledge(part: part, etag: "etag") }
+  state.record(URLError(.networkConnectionLost))
+  try state.save(to: url)
+  let restored = try UploadState.load(from: url)
+  #expect(restored.transferLabel == "Paused · 14%")
+  #expect(try restored.nextPart() == 18)
+}
+
+@Test func serverProgressSurvivesRetryButNeverSubstitutesForMissingETags() throws {
+  var state = try UploadState(name: "Model", totalBytes: 1_045_093_376)
+  state.partSize = 8 * 1024 * 1024
+  state.observe(completed: 17, total: 125)
+  state.observe(completed: 0, total: 125)
+  state.observe(completed: 130, total: 125)
+  let restored = try JSONDecoder().decode(UploadState.self, from: JSONEncoder().encode(state))
+  #expect(restored.progressLabel == "14%")
+  #expect(try restored.nextPart() == 1)
+  state.observe(completed: 999, total: 1000)
+  #expect(state.progressLabel == "99%")
+  #expect(!state.uploadComplete)
 }

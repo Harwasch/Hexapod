@@ -160,6 +160,12 @@ public struct BundleFile: Codable, Equatable, Sendable {
   public var bytes: UInt64
 }
 
+public struct CaptureStill: Codable, Sendable {
+  public let file: String
+  public let blurPixels: Double
+  public let frame: CaptureFrame
+}
+
 public struct CaptureManifest: Codable, Equatable, Sendable {
   public var version: Int = 1
   public var format: String = "hex-capture"
@@ -169,7 +175,21 @@ public struct CaptureManifest: Codable, Equatable, Sendable {
   public var frameCount: Int
   public var depthFrameCount: Int
   public var smoothedDepthFrameCount: Int
-  public var video: String = "rgb.mov"
+  public var mode: String?
+  public var video: String? = "rgb.mov"
+  public var stillLog: String?
+  // Ten training views plus one reserved for scoring.
+  public static let minimumModelStills = 11
+  public var enoughViews: Bool {
+    mode != "model" || files.lazy.filter {
+      $0.path.hasPrefix("still_") && $0.path.hasSuffix(".jpg")
+    }.count >= Self.minimumModelStills
+  }
+  public var supported: Bool {
+    format == "hex-capture" && ((version == 1 && video == "rgb.mov" && (mode ?? "splat") == "splat")
+      || (version == 2 && mode == "model" && stillLog == "stills.json"
+        && (video == nil || video == "rgb.mov")))
+  }
   public var frameLog: String = "frames.jsonl"
   public var liveSplat: String?
   public var locationLog: String?
@@ -188,6 +208,7 @@ public final class CaptureBundleWriter {
   private let log: FileHandle
   private var locationLog: FileHandle?
   private var location: CaptureLocation?
+  private var stills: [CaptureStill] = []
   private var count = 0
   private var depthCount = 0
   private var smoothedCount = 0
@@ -274,8 +295,24 @@ public final class CaptureBundleWriter {
       }
   }
 
-  public func finish() throws -> CaptureManifest {
+  public func appendStill(_ frame: CaptureFrame, blurPixels: Double, jpeg: Data) throws {
+    guard !closed, frame.index == stills.count, frame.trackingState == "normal",
+      frame.timestamp.isFinite, frame.timestamp >= 0, frame.timestamp > (stills.last?.frame.timestamp ?? -1),
+      frame.exposureIsValid, frame.exposureDurationS != nil, frame.transform.count == 16,
+      frame.intrinsics.count == 9, frame.imageWidth > 0, frame.imageHeight > 0,
+      blurPixels.isFinite, (0..<2).contains(blurPixels), !jpeg.isEmpty
+    else { throw CaptureError.invalidFrame }
+    let name = String(format: "still_%08d.jpg", stills.count)
+    try jpeg.write(to: directory.appendingPathComponent(name), options: .atomic)
+    stills.append(CaptureStill(file: name, blurPixels: blurPixels, frame: frame))
+  }
+
+  public func finish(model: Bool = false, video: Bool = true) throws -> CaptureManifest {
     guard !closed, count > 0 else { throw CaptureError.incomplete }
+    guard model == !stills.isEmpty, model || video else { throw CaptureError.incomplete }
+    if model {
+      try JSONEncoder().encode(stills).write(to: directory.appendingPathComponent("stills.json"), options: .atomic)
+    }
     try locationLog?.synchronize()
     try locationLog?.close()
     try log.synchronize()
@@ -291,12 +328,14 @@ public final class CaptureBundleWriter {
       let size = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as! NSNumber
       return BundleFile(path: url.lastPathComponent, bytes: size.uint64Value)
     }.sorted { $0.path < $1.path }
-    guard files.contains(where: { $0.path == "rgb.mov" && $0.bytes > 0 }) else {
+    guard files.contains(where: { $0.path == "rgb.mov" && $0.bytes > 0 }) == video else {
       throw CaptureError.incomplete
     }
     let manifest = CaptureManifest(
-      device: device, startedAt: startedAt, frameCount: count,
+      version: model ? 2 : 1, device: device, startedAt: startedAt, frameCount: count,
       depthFrameCount: depthCount, smoothedDepthFrameCount: smoothedCount,
+      mode: model ? "model" : "splat", video: video ? "rgb.mov" : nil,
+      stillLog: model ? "stills.json" : nil,
       liveSplat: files.contains(where: { $0.path == "livesplat.ply" }) ? "livesplat.ply" : nil,
       locationLog: locationLog == nil ? nil : "location.jsonl", location: location,
       videoFormat: videoFormat, exposureControl: exposureControl, files: files)

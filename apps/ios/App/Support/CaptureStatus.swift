@@ -33,9 +33,6 @@ enum CaptureStatus {
       && (remote?.label.hasPrefix("Failed") == true
         || (remote?.status == "not-started" && upload?.jobID == nil))
   }
-  static func symbol(label: String) -> String {
-    label == "Stored in cloud" ? "checkmark.icloud" : "icloud"
-  }
   static func trainedRoute(upload: UploadState?, remote: CatalogCaptureState?) -> GlobeRoute? {
     guard remote?.status == "complete", let siteID = remote?.siteId,
       let scanID = upload?.captureID.flatMap(UUID.init(uuidString:))
@@ -52,12 +49,24 @@ enum CaptureStatus {
       }
       return remote?.label ?? "Connecting…"
     }
-    if upload.lastError != nil { return "Failed · Upload failed" }
-    guard let size = upload.partSize, upload.totalBytes > 0 else { return "Uploading 0%" }
-    let bytes = upload.completed.reduce(UInt64(0)) { result, part in
-      let offset = UInt64(max(0, part.partNumber - 1)) * size
-      return result + min(size, upload.totalBytes - min(offset, upload.totalBytes))
-    }
-    return "Uploading \(Int(min(1, Double(bytes) / Double(upload.totalBytes)) * 100))%"
+    return upload.transferLabel
+  }
+}
+
+/// Keep transfer status independent of catalog availability and reconstruction.
+struct UploadPresentation {
+  enum Phase { case uploading, paused, failed, stored }
+  let phase: Phase
+  let progress: Double
+  let percent: String
+  var canRetry: Bool { phase == .paused || phase == .failed }
+
+  init(_ upload: UploadState?, starting: Bool, waiting: Bool, failed: Bool = false) {
+    progress = CaptureUploadQueue.progress(upload)
+    percent = upload?.progressLabel ?? "0%"
+    if upload?.uploadComplete == true { phase = .stored }
+    else if !starting && (failed || upload?.lastError != nil) { phase = .failed }
+    else if waiting || (!starting && (upload == nil || upload?.paused == true)) { phase = .paused }
+    else { phase = .uploading }
   }
 }

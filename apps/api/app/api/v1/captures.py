@@ -129,7 +129,7 @@ def complete_file(
     if (
         settings.phone_upload_auto_process
         and capture.metadata_.get("origin") == phone_access.ORIGIN
-        and capture.metadata_.get("bundleFormat") == capture_bundles.FORMAT
+        and capture.metadata_.get("bundleFormat") in capture_bundles.FORMATS
     ):
         phone_access.check_run(db, capture)
         capture_bundles.process(db, capture_id, phone=True)
@@ -187,6 +187,18 @@ def process_capture(
 )
 def create_handoff(capture_id: uuid.UUID, db: DbSession, settings: SettingsDep) -> CaptureHandoff:
     return capture_service.create_handoff(db, settings, capture_id)
+
+
+@router.get(
+    "/{capture_id}/model.glb",
+    status_code=status.HTTP_307_TEMPORARY_REDIRECT,
+    response_class=RedirectResponse,
+    summary="Download the finished textured mesh",
+    responses={404: {"model": Problem}},
+)
+def download_model(capture_id: uuid.UUID, db: DbSession, storage: Storage) -> RedirectResponse:
+    key = capture_service.latest_model_key(db, capture_id)
+    return RedirectResponse(storage.presign_get(key, expires_in=15 * 60))
 
 
 @router.get(

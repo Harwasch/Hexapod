@@ -77,6 +77,7 @@
       var active = false
       var running = false
       var interrupted = false
+      private var meshRejected = false
       private var startGeneration = UUID()
       var starting: Task<Void, Never>?
       private var summaryTimer: Timer?
@@ -84,6 +85,9 @@
       init(model: CameraModel) {
         self.model = model
         super.init()
+        model.frameFeed.camera.onMeshRejected = { [weak self] in
+          Task { @MainActor [weak self] in self?.retryWithoutMesh() }
+        }
         model.frameFeed.camera.onFourKRejected = { [weak self] in
           Task { @MainActor [weak self] in self?.restartWithoutFourK() }
         }
@@ -99,6 +103,10 @@
               self.interrupted = false
               self.startIfNeeded()
             case .failed:
+              if self.model.frameFeed.camera.usesMesh && !self.model.recording {
+                self.retryWithoutMesh()
+                return
+              }
               self.model.invalidateSplatOrigin()
               self.active = false
               self.stop()
@@ -121,6 +129,7 @@
             return
           }
           guard self.active, !self.interrupted else { return }
+          self.model.meshUnavailable = self.meshRejected
           let configuration = self.configuration(fourK: true)
           self.model.attach(view)
           view.session.run(configuration)
@@ -141,11 +150,7 @@
       /// The scan session: gravity-aligned world tracking with raw and smoothed LiDAR depth,
       /// in ARKit's 4K format unless `fourK` is false or this device ruled it out.
       private func configuration(fourK: Bool) -> ARWorldTrackingConfiguration {
-        Self.configuration(fourK: fourK, camera: model.frameFeed.camera)
-      }
-      private static func configuration(fourK: Bool, camera: CaptureCamera)
-        -> ARWorldTrackingConfiguration
-      {
+        let camera = model.frameFeed.camera
         let configuration = ARWorldTrackingConfiguration()
         configuration.frameSemantics = [.sceneDepth, .smoothedSceneDepth]
         configuration.worldAlignment = .gravity
@@ -158,10 +163,18 @@
         camera.configure(configuration, kind: kind)
         return configuration
       }
+      private func retryWithoutMesh() {
+        guard running, !meshRejected, !model.recording, let view else { return }
+        meshRejected = true
+        model.meshUnavailable = true
+        model.invalidateSplatOrigin()
+        view.session.run(configuration(fourK: true), options: [.resetTracking])
+      }
       /// The first frames showed 4K without matching depth: run the default format instead.
       func restartWithoutFourK() {
+        // A queued home-format rejection may arrive after Model switched streams.
+        guard running, !model.recording, !model.frameFeed.camera.usesMesh, let view else { return }
         model.invalidateSplatOrigin()
-        guard running, let view else { return }
         view.session.run(configuration(fourK: false), options: [.resetTracking])
       }
       @objc private func displayFrame() { model.displayTick() }
@@ -177,9 +190,40 @@
         startGeneration = UUID()
         starting?.cancel()
         starting = nil
-        view?.session.pause()
         if running { model.suspend() }
+        view?.session.pause()
         running = false
+      }
+    }
+  }
+
+  extension CameraModel {
+    /// Keep one tracking origin. Discard home and previous-scan geometry before
+    /// admission, while exposure is still automatic and the writer is idle.
+    func setReconstruction(_ active: Bool, in view: ARView) {
+      guard !meshUnavailable,
+        let configuration = view.session.configuration as? ARWorldTrackingConfiguration,
+        ARWorldTrackingConfiguration.supportsSceneReconstruction(.meshWithClassification),
+        ARWorldTrackingConfiguration.supportsFrameSemantics(configuration.frameSemantics),
+        let format = frameFeed.camera.settings.0 else { return }
+      configuration.sceneReconstruction = active ? .meshWithClassification : []
+      var kind = format.kind
+      if modelMode {
+        if active, !UserDefaults.standard.bool(forKey: "model.video"),
+          let still = ARWorldTrackingConfiguration.recommendedVideoFormatForHighResolutionFrameCapturing {
+          configuration.videoFormat = still
+          kind = "default"
+        } else if !active {
+          let (video, choice) = CaptureCamera.videoFormat()
+          configuration.videoFormat = video ?? ARWorldTrackingConfiguration().videoFormat
+          kind = choice
+        }
+      }
+      frameFeed.camera.configure(configuration, kind: kind)
+      if active {
+        view.session.run(configuration, options: [.resetSceneReconstruction])
+      } else {
+        view.session.run(configuration)
       }
     }
   }
@@ -190,6 +234,8 @@
     let queue = DispatchQueue(label: "hex.scan.admission", qos: .userInitiated)
     private let ingress: ScanIngress
     private let lock = NSLock()
+    private var mesh: MeshScan?
+    func setMesh(_ value: MeshScan?) { lock.withLock { mesh = value } }
     private var preview: ScanPreviewProcessor?
     private var trainedPreview: SavedSplatRenderer?
     private var perceptionDriver: CameraPerceptionDriver?
@@ -227,10 +273,11 @@
       guard !lock.withLock({ trainingBusy }) else { return }
       ingress.camera.observe(frame)
       ingress.offer(frame)
-      let consumers = lock.withLock { (preview, perceptionDriver, trainedPreview) }
+      let consumers = lock.withLock { (preview, perceptionDriver, trainedPreview, mesh) }
       consumers.0?.offer(frame)
       consumers.1?.offer(frame)
       consumers.2?.offer(frame)
+      consumers.3?.offer(frame)
     }
     func sessionWasInterrupted(_ session: ARSession) {
       ingress.stop()
@@ -238,6 +285,7 @@
     }
     func sessionInterruptionEnded(_ session: ARSession) { onEvent?(.resumed) }
     func session(_ session: ARSession, didFailWithError error: Error) {
+      ModelDiagnostics.failure(error)
       ingress.stop()
       onEvent?(.failed)
     }

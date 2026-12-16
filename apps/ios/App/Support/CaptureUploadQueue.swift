@@ -3,7 +3,25 @@ import Foundation
 import Upload
 
 #if os(iOS)
+  import Network
   import Observation
+  import UIKit
+
+  @MainActor private final class UploadBackgroundTask {
+    private var identifier = UIBackgroundTaskIdentifier.invalid
+
+    init() {
+      identifier = UIApplication.shared.beginBackgroundTask(withName: "Capture upload") { [weak self] in
+        self?.end()
+      }
+    }
+
+    func end() {
+      guard identifier != .invalid else { return }
+      UIApplication.shared.endBackgroundTask(identifier)
+      identifier = .invalid
+    }
+  }
 #endif
 
 /// Retained independently of the camera screen. Archives, upload state and part PUTs
@@ -13,9 +31,23 @@ import Upload
 #endif
 @MainActor final class CaptureUploadQueue {
   static let shared = CaptureUploadQueue()
+  #if os(iOS)
+    private let network = NWPathMonitor()
+  #endif
+  private var offline = false
+  private var preparationFailures: Set<String> = []
   private let fixtureAPI: (any FixtureCaptureServing)?
   init(fixtureAPI: (any FixtureCaptureServing)? = LaunchMode.current.captureAPI) {
     self.fixtureAPI = fixtureAPI
+    #if os(iOS)
+      if fixtureAPI == nil {
+        network.pathUpdateHandler = { [weak self] path in
+          let offline = path.status != .satisfied
+          Task { @MainActor [weak self] in self?.offline = offline }
+        }
+        network.start(queue: .main)
+      }
+    #endif
   }
   private var uploaders: [String: BundleUploader] = [:]
   private var refinementTasks: [String: Task<Void, Never>] = [:]
@@ -23,10 +55,67 @@ import Upload
   private var starting: Set<String> = []
   private(set) var states: [String: UploadState] = [:]
   private(set) var issues: [String: String] = [:]
+  private(set) var uploadRevision = 0
+
+  // A disk reload or a background wake can beat the observation task to
+  // MainActor. Never cover a newer acknowledgement with an older snapshot.
+  private func current(_ live: UploadState?, disk: UploadState?) -> UploadState? {
+    guard let live else { return disk }
+    guard let disk, disk.bundleID == live.bundleID else { return live }
+    if (disk.uploadComplete && !live.uploadComplete) || disk.progress > live.progress {
+      return disk
+    }
+    return live
+  }
+
+  func presentation(for capture: LocalCapture, backgrounded: Bool) -> UploadPresentation {
+    let id = capture.id
+    let waiting = backgrounded || offline || (!starting.contains(id) &&
+      (issues[id] != nil || uploaders[id] == nil))
+    return UploadPresentation(current(states[id], disk: capture.upload), starting: starting.contains(id),
+      waiting: waiting, failed: preparationFailures.contains(id))
+  }
+
+  func canDelete(_ capture: LocalCapture) -> Bool {
+    guard !starting.contains(capture.id) else { return false }
+    guard let state = states[capture.id] ?? capture.upload else { return issues[capture.id] != nil }
+    return state.uploadComplete || state.lastError != nil || state.paused == true
+  }
+
+  func attach(_ uploader: BundleUploader, to capture: LocalCapture) {
+    guard uploaders[capture.id] == nil else { return }
+    uploaders[capture.id] = uploader
+    let updates = uploader.updates
+    Task { [weak self] in
+      for await _ in updates {
+        guard let self else { return }
+        await self.refresh(capture)
+      }
+    }
+  }
+
+  // Each window can start from a delegate callback long after enqueue returned.
+  private static func beginBackgroundTask() -> BundleUploader.FinishBackgroundTask {
+    #if os(iOS)
+      let task = UploadBackgroundTask()
+      return { task.end() }
+    #else
+      return {}
+    #endif
+  }
 
   func enqueue(_ capture: LocalCapture, siteName: String? = nil, siteID: UUID? = nil) async {
+    await start(capture, siteName: siteName, siteID: siteID)
+    uploadRevision += 1
+  }
+
+  private func start(_ capture: LocalCapture, siteName: String?, siteID: UUID?) async {
     let id = capture.id
-    guard !starting.contains(id) else { return }
+    guard starting.insert(id).inserted else { return }
+    defer { starting.remove(id) }
+    if states[id] == nil { states[id] = capture.upload }
+    issues[id] = nil
+    preparationFailures.remove(id)
     if let fixtureAPI {
       do {
         states[id] = try await fixtureAPI.store(capture, siteName: siteName, siteID: siteID)
@@ -35,7 +124,7 @@ import Upload
       return
     }
     let config = ServiceConfiguration(defaults: .standard)
-    guard !config.writeToken.isEmpty else {
+    guard !config.writeToken.isEmpty || capture.upload != nil || uploaders[id] != nil else {
       issues[id] = "Sign in"
       return
     }
@@ -43,8 +132,6 @@ import Upload
       issues[id] = "API unavailable"
       return
     }
-    starting.insert(id)
-    defer { starting.remove(id) }
     do {
       let details = await Task.detached { capture.details }.value
       let chosenName = siteName ?? details?.siteName
@@ -53,7 +140,7 @@ import Upload
       if let existing = uploaders[id] {
         uploader = existing
       } else {
-        uploader = try await Task.detached(priority: .utility) {
+        let prepared = try await Task.detached(priority: .utility) {
           let directory = capture.uploadDirectory
           let archive = directory.appendingPathComponent("capture.hexcap")
           try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -69,39 +156,61 @@ import Upload
           return try BundleUploader(
             directory: directory, archive: archive,
             name: chosenName ?? "Capture", siteID: chosenSiteID, apiBase: api,
-            token: {
-              let token = APICredentials.token
-              guard !token.isEmpty else { throw APICredentials.CredentialError.unavailable }
-              return token
-            })
+            token: { APICredentials.token }, beginBackgroundTask: Self.beginBackgroundTask)
         }.value
-        uploaders[id] = uploader
+        // A background wake may have reattached while the archive was being prepared.
+        uploader = uploaders[id] ?? prepared
+        attach(uploader, to: capture)
       }
       issues[id] = nil
-      try await uploader.resume()
+      do {
+        try await uploader.resume()
+      } catch UploadError.missingCredentials {
+        issues[id] = "Sign in"
+      } catch {
+        issues[id] = "Retry upload"
+      }
       states[id] = await uploader.snapshot
-    } catch UploadError.missingLocation { issues[id] = "Location needed" } catch {
-      issues[id] = "Retry upload"
+    } catch {
+      UploadDiagnostics.record(error, in: capture.uploadDirectory,
+        captureID: capture.upload?.captureID ?? id, phase: .begin)
+      if UploadError.isPermanent(error) { preparationFailures.insert(id) }
+      if case UploadError.missingLocation = error { issues[id] = "Location needed" }
+      else { issues[id] = "Retry upload" }
     }
   }
 
-  func refresh(_ capture: LocalCapture) async {
-    if let uploader = uploaders[capture.id] {
-      states[capture.id] = await uploader.snapshot
-    } else {
-      states[capture.id] = try? UploadState.load(
-        from: capture.uploadDirectory.appendingPathComponent("upload.json"))
+  func refresh(_ capture: LocalCapture, reconcile: Bool = false) async {
+    let previous = states[capture.id]
+    let live = await uploaders[capture.id]?.snapshot
+    var disk: UploadState?
+    if live == nil || (reconcile && live?.uploadComplete != true) {
+      let file = capture.uploadDirectory.appendingPathComponent("upload.json")
+      disk = await Task.detached(priority: .utility) { try? UploadState.load(from: file) }.value
     }
-    if states[capture.id]?.lastError != nil { issues[capture.id] = "Retry upload" }
+    guard states[capture.id] == previous else { return }
+    let next = current(live, disk: disk)
+    if previous != next {
+      states[capture.id] = next
+      if next?.uploadComplete == true && previous?.uploadComplete != true { uploadRevision += 1 }
+    }
+    if !starting.contains(capture.id), let state = states[capture.id] {
+      if state.lastError != nil || state.paused == true {
+        if issues[capture.id] == nil { issues[capture.id] = "Retry upload" }
+      } else if issues[capture.id] == "Retry upload" {
+        issues[capture.id] = nil
+      }
+    }
   }
 
   func resumeQueued() async {
     let root = LaunchMode.current.captureRoot
     let captures = (try? await Task.detached { try LocalCapture.list(at: root) }.value) ?? []
     for capture in captures {
-      await enqueue(capture)
+      await start(capture, siteName: nil, siteID: nil)
       if CloudRefineIntent.pending(for: capture) { monitorRefinement(capture) }
     }
+    uploadRevision += 1
   }
 
   /// Called only after the product's cost confirmation. Upload completion may be
@@ -153,12 +262,8 @@ import Upload
     } else {
       uploader = try BundleUploader(
         directory: capture.uploadDirectory, apiBase: base,
-        token: {
-          let token = APICredentials.token
-          guard !token.isEmpty else { throw APICredentials.CredentialError.unavailable }
-          return token
-        })
-      uploaders[capture.id] = uploader
+        token: { APICredentials.token }, beginBackgroundTask: Self.beginBackgroundTask)
+      attach(uploader, to: capture)
     }
     try await uploader.refineInCloud()
     states[capture.id] = await uploader.snapshot
@@ -181,29 +286,26 @@ import Upload
         if let existing = uploaders[capture.id] {
           uploader = existing
         } else {
-          uploader = try await Task.detached {
-            try BundleUploader(
-              directory: capture.uploadDirectory, apiBase: base,
-              token: { APICredentials.token })
-          }.value
+          uploader = try BundleUploader(
+            directory: capture.uploadDirectory, apiBase: base,
+            token: { APICredentials.token }, beginBackgroundTask: Self.beginBackgroundTask)
+          attach(uploader, to: capture)
         }
-        uploaders[capture.id] = uploader
-        await uploader.onBackgroundEventsFinished(completion)
-        try await uploader.resume()
+        await uploader.onBackgroundEventsFinished { [weak self] in
+          self?.uploadRevision += 1
+          completion()
+        }
         return
-      } catch { break }
+      } catch {
+        UploadDiagnostics.record(error, in: capture.uploadDirectory,
+          captureID: state.captureID ?? capture.id, phase: .parts)
+        break
+      }
     }
     completion()
   }
 
-  static func progress(_ state: UploadState?) -> Double {
-    guard let state else { return 0 }
-    if state.uploadComplete { return 1 }
-    guard let size = state.partSize, state.totalBytes > 0 else { return 0 }
-    let bytes = state.completed.reduce(UInt64(0)) { sum, part in
-      let offset = UInt64(max(0, part.partNumber - 1)) * size
-      return sum + min(size, state.totalBytes - min(offset, state.totalBytes))
-    }
-    return min(1, Double(bytes) / Double(state.totalBytes))
+  nonisolated static func progress(_ state: UploadState?) -> Double {
+    state?.progress ?? 0
   }
 }

@@ -34,6 +34,8 @@ def normalize(ctx: StageContext) -> StageOutcome:
     if directory.exists():
         shutil.rmtree(directory)
     capture = bundle.unpack(archives[0], directory)
+    if not capture.manifest.get("video"):
+        raise ValueError("this capture has no video stream")
     frames = ctx.output("frames")
     first = capture.frames[0]
     suffix = bundle.frame_suffix(first["imageWidth"], first["imageHeight"])
@@ -144,7 +146,7 @@ def seed_model(
 
 def pose(ctx: StageContext) -> StageOutcome:
     metadata = json.loads(ctx.input("frames_meta.json").read_text())
-    if metadata.get("format") != "hex-capture-v1":
+    if metadata.get("format") not in ("hex-capture-v1", "hex-capture-v2"):
         raise ValueError("ARKit pose input is not a capture bundle")
     records = metadata["arkit"]
     previous = -1.0
@@ -249,7 +251,7 @@ def pose(ctx: StageContext) -> StageOutcome:
     (out / "poses.json").write_text(
         json.dumps(
             {
-                "source": "hex-capture-v1",
+                "source": metadata["format"],
                 "registered": model.registered,
                 "tracking": tracking,
                 "refinement": refinement,

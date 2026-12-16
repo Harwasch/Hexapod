@@ -7,6 +7,18 @@ on:
         description: Archive, sign and upload to TestFlight
         type: boolean
         default: false
+      clean_build:
+        description: Skip Xcode and SwiftPM cache restores and save fresh caches
+        type: boolean
+        default: false
+      full_package_tests:
+        description: Run all package tests on Mac (default runs Apple-only tests)
+        type: boolean
+        default: false
+      full_ui_tests:
+        description: Run all UI tests for release validation (default runs smoke tests)
+        type: boolean
+        default: false
       bundle_id:
         description: Registered App Store Connect bundle identifier
         type: string
@@ -24,24 +36,13 @@ env:
   HEX_WEB_BASE_URL: https://twin-web-f57.pages.dev
 
 jobs:
-  packages:
-    runs-on: macos-26
-    timeout-minutes: 20
+  globe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: Select Xcode 26 explicitly
-        run: |
-          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
-          sudo xcode-select --switch "$xcode/Contents/Developer"
-          xcodebuild -version
-      - name: Cache SwiftPM
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/Library/Caches/org.swift.swiftpm
-            apps/ios/Modules/*/.build
-            apps/ios/App/.build
-          key: ${{ runner.os }}-xcode26-spm-${{ hashFiles('apps/ios/**/Package.swift', 'apps/ios/**/Package.resolved') }}
+      - name: Check Apple-only test markers before starting Macs
+        run: python3 apps/ios/ci_scripts/packages.py check
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -53,56 +54,75 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           bash apps/ios/ci_scripts/build_globe.sh
-      - name: Build every package for iOS Simulator
-        run: python3 apps/ios/ci_scripts/packages.py build
-      - name: Upload ios-package-logs
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: ios-package-logs
-          path: apps/ios/build/package-logs
-          if-no-files-found: warn
-
-  app:
-    runs-on: macos-26
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - name: Select Xcode 26 explicitly
-        run: |
-          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
-          sudo xcode-select --switch "$xcode/Contents/Developer"
-          xcodebuild -version
-      - name: Cache SwiftPM
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/Library/Caches/org.swift.swiftpm
-            apps/ios/Modules/*/.build
-            apps/ios/App/.build
-          key: ${{ runner.os }}-xcode26-spm-${{ hashFiles('apps/ios/**/Package.swift', 'apps/ios/**/Package.resolved') }}
-      - name: Cache DerivedData
-        uses: actions/cache@v4
-        with:
-          path: apps/ios/build/DerivedData
-          key: ${{ runner.os }}-xcode26-app-${{ hashFiles('apps/ios/project.yml', 'apps/ios/**/Package.swift', 'apps/ios/**/Package.resolved') }}
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: pnpm
-      - name: Bundle local globe
-        env:
-          VITE_CESIUM_ION_ACCESS_TOKEN: ${{ secrets.VITE_CESIUM_ION_ACCESS_TOKEN }}
-        run: |
-          pnpm install --frozen-lockfile
-          bash apps/ios/ci_scripts/build_globe.sh
-      - name: Share globe resources with simulator tests
+      - name: Share globe resources with Xcode jobs
         uses: actions/upload-artifact@v4
         with:
           name: ios-globe-resources
           path: apps/ios/Modules/Globe/Sources/Globe/Resources/GlobeWeb
           if-no-files-found: error
+
+  app:
+    needs: globe
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      CACHE_SCOPE: app
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode 26 explicitly
+        id: xcode
+        env: &dependencies
+          MANIFESTS: ${{ hashFiles('apps/ios/project.yml', 'apps/ios/**/Package.swift', 'apps/ios/**/Package.resolved') }}
+        shell: bash
+        run: &select_xcode |
+          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          sudo xcode-select --switch "$xcode/Contents/Developer"
+          xcodebuild -version | tee "$RUNNER_TEMP/xcode-version"
+          version=$(tr '\n ' '--' < "$RUNNER_TEMP/xcode-version")
+          echo "toolchain=${RUNNER_OS}-${RUNNER_ARCH}-$version${MANIFESTS}" >> "$GITHUB_OUTPUT"
+      - name: Restore SwiftPM downloads
+        id: swiftpm
+        if: ${{ !inputs.clean_build }}
+        uses: actions/cache/restore@v4
+        with: &swiftpm
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: ios-spm-${{ steps.xcode.outputs.toolchain }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ios-spm-${{ steps.xcode.outputs.toolchain }}-
+      - uses: actions/download-artifact@v4
+        with:
+          name: ios-globe-resources
+          path: apps/ios/Modules/Globe/Sources/Globe/Resources/GlobeWeb
+      - &keys
+        name: Identify compiled inputs
+        id: keys
+        run: |
+          prefix="ios-v1-${{ steps.xcode.outputs.toolchain }}-$CACHE_SCOPE-"
+          source=$(python3 apps/ios/ci_scripts/build_cache.py hash)
+          echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
+          echo "exact=$prefix$source-" >> "$GITHUB_OUTPUT"
+      # The run suffix lets a clean build supersede an immutable entry.
+      # Only cache compiler output. Never restore Products, test runs, logs or indexes.
+      - &restore
+        name: Restore compiled modules
+        id: compiled
+        if: ${{ !inputs.clean_build }}
+        uses: actions/cache/restore@v4
+        with:
+          path: &compiled_paths |
+            apps/ios/build/input-times.json
+            apps/ios/build/DerivedData/Build/Intermediates.noindex
+            apps/ios/build/DerivedData/ModuleCache.noindex
+            apps/ios/Modules/*/.build/DerivedData/Build/Intermediates.noindex
+            apps/ios/Modules/*/.build/DerivedData/ModuleCache.noindex
+            apps/ios/App/.build/DerivedData/Build/Intermediates.noindex
+            apps/ios/App/.build/DerivedData/ModuleCache.noindex
+          key: &compiled_key ${{ steps.keys.outputs.exact }}${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ steps.keys.outputs.exact }}
+            ${{ steps.keys.outputs.prefix }}
+      - &timestamps
+        name: Recover modification times for byte-identical inputs
+        run: python3 apps/ios/ci_scripts/build_cache.py timestamps
       - name: Generate project
         run: |
           brew install xcodegen xcbeautify
@@ -116,9 +136,10 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p build
-          xcodebuild build -project Hex.xcodeproj -scheme Hex -configuration Debug \
+          rm -rf build/DerivedData/Build/Products
+          xcodebuild build-for-testing -project Hex.xcodeproj -scheme HexUITests -configuration Debug \
             -destination 'generic/platform=iOS Simulator' -jobs 4 -skipMacroValidation \
-            -derivedDataPath build/DerivedData \
+            -derivedDataPath build/DerivedData -showBuildTimingSummary \
             HEX_BUNDLE_ID="$HEX_BUNDLE_ID" HEX_API_BASE_URL="$HEX_API_BASE_URL" \
             HEX_WEB_BASE_URL="$HEX_WEB_BASE_URL" CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/app.log | xcbeautify
       - name: Show every build error
@@ -140,39 +161,80 @@ jobs:
           name: ios-app-log
           path: apps/ios/build/app.log
           if-no-files-found: warn
+      - name: Pack UI test products
+        working-directory: apps/ios
+        env:
+          FULL_UI_TESTS: ${{ inputs.full_ui_tests }}
+        run: |
+          # Smoke opens only native screens. Leave the app build and its cache intact.
+          exclude=()
+          if [[ "$FULL_UI_TESTS" != true ]]; then
+            exclude=(--exclude=GlobeWeb)
+          fi
+          # Keep the .xctestrun next to its __TESTROOT__ products, including modes and symlinks.
+          tar -cf "$RUNNER_TEMP/HexUITests.tar" "${exclude[@]}" build/DerivedData/Build/Products
+      - name: Share UI test products
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-ui-products
+          path: ${{ runner.temp }}/HexUITests.tar
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+          if-no-files-found: error
+      - &save
+        name: Save compiled modules
+        if: ${{ inputs.clean_build || !startsWith(steps.compiled.outputs.cache-matched-key, steps.keys.outputs.exact) }}
+        uses: actions/cache/save@v4
+        with:
+          path: *compiled_paths
+          key: *compiled_key
+      - name: Save SwiftPM downloads once for all jobs
+        if: ${{ inputs.clean_build || !steps.swiftpm.outputs.cache-matched-key }}
+        uses: actions/cache/save@v4
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: ios-spm-${{ steps.xcode.outputs.toolchain }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   tests:
-    needs: app
+    needs: globe
     runs-on: macos-26
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    env:
+      CACHE_SCOPE: tests-${{ matrix.shard }}-${{ inputs.full_package_tests }}
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode 26 explicitly
-        run: |
-          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
-          sudo xcode-select --switch "$xcode/Contents/Developer"
-          xcodebuild -version
-      - name: Cache SwiftPM
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/Library/Caches/org.swift.swiftpm
-            apps/ios/Modules/*/.build
-            apps/ios/App/.build
-          key: ${{ runner.os }}-xcode26-spm-${{ hashFiles('apps/ios/**/Package.swift', 'apps/ios/**/Package.resolved') }}
+        id: xcode
+        env: *dependencies
+        shell: bash
+        run: *select_xcode
+      - name: Restore SwiftPM downloads
+        id: swiftpm
+        if: ${{ !inputs.clean_build }}
+        uses: actions/cache/restore@v4
+        with: *swiftpm
       - uses: actions/download-artifact@v4
         with:
           name: ios-globe-resources
           path: apps/ios/Modules/Globe/Sources/Globe/Resources/GlobeWeb
+      - *keys
+      - *restore
+      - *timestamps
       - name: Test packages on an available iPhone simulator
-        run: python3 apps/ios/ci_scripts/packages.py test
+        run: python3 apps/ios/ci_scripts/packages.py test --shard ${{ matrix.shard }} ${{ inputs.full_package_tests && '--full' || '' }}
       - name: Upload ios-test-logs
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: ios-test-logs
+          name: ios-test-logs-${{ matrix.shard }}
           path: apps/ios/build/test-logs
           if-no-files-found: warn
+      - *save
 
   ui-tests:
     needs: app
@@ -185,27 +247,42 @@ jobs:
           xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
           sudo xcode-select --switch "$xcode/Contents/Developer"
           xcodebuild -version
-      - name: Cache SwiftPM
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/Library/Caches/org.swift.swiftpm
-            apps/ios/Modules/*/.build
-            apps/ios/App/.build
-          key: ${{ runner.os }}-xcode26-spm-${{ hashFiles('apps/ios/**/Package.swift', 'apps/ios/**/Package.resolved') }}
+      - name: Start simulator boot
+        working-directory: apps/ios
+        run: |
+          mkdir -p build
+          # A later Actions shell cannot wait on this shell's child PID.
+          (
+            status=0
+            python3 ci_scripts/ui_tests.py --boot-only build/ui-destination || status=$?
+            echo "$status" > build/ui-boot.status
+          ) </dev/null >build/ui-boot.log 2>&1 &
+          echo "$!" > build/ui-boot.pid
       - uses: actions/download-artifact@v4
         with:
-          name: ios-globe-resources
-          path: apps/ios/Modules/Globe/Sources/Globe/Resources/GlobeWeb
-      - name: Generate UI test project
-        if: ${{ !cancelled() }}
+          name: ios-ui-products
+          path: ${{ runner.temp }}
+      - name: Restore UI test products
+        working-directory: apps/ios
+        run: tar -xf "$RUNNER_TEMP/HexUITests.tar"
+      - name: Wait for simulator
+        working-directory: apps/ios
         run: |
-          brew install xcodegen
-          cd apps/ios
-          xcodegen generate
-      - name: Boot simulator and run UI tests with screenshots
-        if: ${{ !cancelled() }}
-        run: python3 apps/ios/ci_scripts/ui_tests.py
+          pid=$(cat build/ui-boot.pid)
+          while [[ ! -s build/ui-boot.status ]] && kill -0 "$pid" 2>/dev/null; do sleep 1; done
+          cat build/ui-boot.log
+          if [[ ! -s build/ui-boot.status ]]; then
+            echo "::error::Simulator boot process exited without reporting a result"
+            exit 1
+          fi
+          exit "$(cat build/ui-boot.status)"
+      - name: Run prebuilt UI tests with screenshots
+        working-directory: apps/ios
+        env:
+          FULL_UI_TESTS: ${{ inputs.full_ui_tests }}
+        run: |
+          python3 ci_scripts/ui_tests.py --booted "$(cat build/ui-destination)" \
+            --products build/DerivedData/Build/Products
       - name: Export UI screenshots
         if: ${{ always() }}
         run: |
@@ -228,25 +305,28 @@ jobs:
           path: |
             apps/ios/build/HexUITests.xcresult
             apps/ios/build/ui-tests.log
+            apps/ios/build/ui-boot.log
           if-no-files-found: warn
 
-  testflight:
+  archive:
     if: ${{ inputs.testflight }}
-    needs: [packages, app, tests, ui-tests]
+    needs: app
+    outputs:
+      ready: ${{ steps.signing.outputs.ready }}
     runs-on: macos-26
     timeout-minutes: 45
     steps:
       - name: Check signing secrets
         id: signing
         env:
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID != '' }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID != '' }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 != '' }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID != '' }}
         run: |
           ready=true
           for name in ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8 APPLE_TEAM_ID; do
-            if [[ -z "${!name}" ]]; then
+            if [[ "${!name}" != true ]]; then
               echo "::notice::TestFlight skipped: missing $name"
               ready=false
             fi
@@ -259,47 +339,105 @@ jobs:
         if: steps.signing.outputs.ready == 'true'
       - name: Select Xcode 26 explicitly
         if: steps.signing.outputs.ready == 'true'
-        run: |
-          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
-          sudo xcode-select --switch "$xcode/Contents/Developer"
-          xcodebuild -version
-      - name: Cache SwiftPM
-        if: steps.signing.outputs.ready == 'true'
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/Library/Caches/org.swift.swiftpm
-            apps/ios/Modules/*/.build
-            apps/ios/App/.build
-          key: ${{ runner.os }}-xcode26-spm-${{ hashFiles('apps/ios/**/Package.swift', 'apps/ios/**/Package.resolved') }}
-      - name: Cache DerivedData
-        if: steps.signing.outputs.ready == 'true'
-        uses: actions/cache@v4
-        with:
-          path: apps/ios/build/DerivedData
-          key: ${{ runner.os }}-xcode26-app-${{ hashFiles('apps/ios/project.yml', 'apps/ios/**/Package.swift', 'apps/ios/**/Package.resolved') }}
-      - uses: pnpm/action-setup@v4
-        if: steps.signing.outputs.ready == 'true'
-      - uses: actions/setup-node@v4
+        id: xcode
+        env: *dependencies
+        shell: bash
+        run: *select_xcode
+      - name: Restore SwiftPM downloads
+        id: swiftpm
+        if: ${{ steps.signing.outputs.ready == 'true' && !inputs.clean_build }}
+        uses: actions/cache/restore@v4
+        with: *swiftpm
+      - uses: actions/download-artifact@v4
         if: steps.signing.outputs.ready == 'true'
         with:
-          node-version: "22"
-          cache: pnpm
-      - name: Bundle local globe
-        env:
-          VITE_CESIUM_ION_ACCESS_TOKEN: ${{ secrets.VITE_CESIUM_ION_ACCESS_TOKEN }}
-        if: steps.signing.outputs.ready == 'true'
-        run: |
-          pnpm install --frozen-lockfile
-          bash apps/ios/ci_scripts/build_globe.sh
+          name: ios-globe-resources
+          path: apps/ios/Modules/Globe/Sources/Globe/Resources/GlobeWeb
       - name: Generate project
         if: steps.signing.outputs.ready == 'true'
         run: |
           brew install xcodegen
           cd apps/ios
           xcodegen generate
-      - name: Prepare API key and export options
+      - name: Archive with an ad hoc signature
         if: steps.signing.outputs.ready == 'true'
+        working-directory: apps/ios
+        env:
+          HEX_API_PHONE_TOKEN: ${{ secrets.PHONE_API_TOKEN }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          HEX_BUNDLE_ID: ${{ inputs.bundle_id }}
+        run: |
+          set -o pipefail
+          signing_dir="$RUNNER_TEMP/hex-signing-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -m 700 -p "$signing_dir"
+          # Automatic signing here would need a registered device for a development profile.
+          xcodebuild archive -quiet -project Hex.xcodeproj -scheme Hex -configuration Release \
+            -destination 'generic/platform=iOS' -jobs 4 \
+            -archivePath "$signing_dir/Hex.xcarchive" \
+            -derivedDataPath build/DerivedData \
+            HEX_BUNDLE_ID="$HEX_BUNDLE_ID" HEX_API_BASE_URL="$HEX_API_BASE_URL" \
+            HEX_WEB_BASE_URL="$HEX_WEB_BASE_URL" HEX_API_PHONE_TOKEN="$HEX_API_PHONE_TOKEN" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            CODE_SIGN_STYLE=Automatic CODE_SIGN_IDENTITY=- AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" 2>&1 | python3 -u -c '
+          import os, sys
+          token = os.environ.get("HEX_API_PHONE_TOKEN", "")
+          for line in sys.stdin:
+              sys.stdout.write(line.replace(token, "<phone credential>") if token else line)
+          '
+      - name: Protect signed archive
+        if: steps.signing.outputs.ready == 'true'
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/hex-signing-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          # Preserve modes, symlinks and dSYMs. Info.plist may contain the phone key.
+          # Hash the whole multiline PEM with the run ID before GPG reads one line.
+          tar -cf Hex.tar Hex.xcarchive
+          printf 'hex-archive-%s\n%s' "$GITHUB_RUN_ID" "$ASC_KEY_P8" | shasum -a 256 |
+            gpg --batch --pinentry-mode loopback --passphrase-fd 0 --no-symkey-cache \
+              --s2k-count 65011712 --symmetric --output Hex.tar.gpg Hex.tar
+      - name: Share signed archive
+        if: steps.signing.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-archive
+          path: ${{ runner.temp }}/hex-signing-${{ github.run_id }}-${{ github.run_attempt }}/Hex.tar.gpg
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+          if-no-files-found: error
+      - name: Remove signing material
+        if: ${{ always() && steps.signing.outputs.ready == 'true' }}
+        run: rm -rf -- "$RUNNER_TEMP/hex-signing-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+
+  testflight:
+    if: ${{ inputs.testflight && needs.archive.outputs.ready == 'true' }}
+    needs: [archive, tests, ui-tests]
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - name: Select Xcode 26 explicitly
+        run: |
+          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          sudo xcode-select --switch "$xcode/Contents/Developer"
+          xcodebuild -version
+      - uses: actions/download-artifact@v4
+        with:
+          name: ios-archive
+          path: ${{ runner.temp }}/hex-signing-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Restore signed archive
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/hex-signing-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          chmod 700 .
+          printf 'hex-archive-%s\n%s' "$GITHUB_RUN_ID" "$ASC_KEY_P8" | shasum -a 256 |
+            gpg --batch --pinentry-mode loopback --passphrase-fd 0 --no-symkey-cache \
+              --decrypt --output Hex.tar Hex.tar.gpg
+          tar -xf Hex.tar
+      - name: Prepare API key and export options
         env:
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -326,39 +464,17 @@ jobs:
           }
           (directory / "ExportOptions.plist").write_bytes(plistlib.dumps(options))
           PY
-      - name: Archive and upload
-        if: steps.signing.outputs.ready == 'true'
-        working-directory: apps/ios
+      - name: Export and upload to TestFlight
         env:
-          HEX_API_PHONE_TOKEN: ${{ secrets.PHONE_API_TOKEN }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          HEX_BUNDLE_ID: ${{ inputs.bundle_id }}
         run: |
-          set -o pipefail
           signing_dir="$RUNNER_TEMP/hex-signing-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           auth=(-allowProvisioningUpdates -authenticationKeyPath "$signing_dir/AuthKey.p8"
             -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
-          # Archive with an ad hoc code signature: an automatically signed archive asks for a
-          # development profile, which needs a registered device. The export below re-signs
-          # for the App Store with a cloud-managed distribution certificate (Admin-role key).
-          xcodebuild archive -quiet -project Hex.xcodeproj -scheme Hex -configuration Release \
-            -destination 'generic/platform=iOS' -jobs 4 \
-            -archivePath "$signing_dir/Hex.xcarchive" \
-            -derivedDataPath build/DerivedData \
-            HEX_BUNDLE_ID="$HEX_BUNDLE_ID" HEX_API_BASE_URL="$HEX_API_BASE_URL" \
-            HEX_WEB_BASE_URL="$HEX_WEB_BASE_URL" HEX_API_PHONE_TOKEN="$HEX_API_PHONE_TOKEN" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
-            CODE_SIGN_STYLE=Automatic CODE_SIGN_IDENTITY=- AD_HOC_CODE_SIGNING_ALLOWED=YES \
-            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" 2>&1 | python3 -u -c '
-          import os, sys
-          token = os.environ.get("HEX_API_PHONE_TOKEN", "")
-          for line in sys.stdin:
-              sys.stdout.write(line.replace(token, "<phone credential>") if token else line)
-          '
           xcodebuild -exportArchive -archivePath "$signing_dir/Hex.xcarchive" \
             -exportOptionsPlist "$signing_dir/ExportOptions.plist" \
             -exportPath "$signing_dir/export" "${auth[@]}"
       - name: Remove signing material
-        if: ${{ always() && steps.signing.outputs.ready == 'true' }}
+        if: ${{ always() }}
         run: rm -rf -- "$RUNNER_TEMP/hex-signing-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"

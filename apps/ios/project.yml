@@ -17,6 +17,9 @@ settings:
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
 packages:
+  GLTFKit2:
+    url: https://github.com/warrenm/GLTFKit2.git
+    exactVersion: 0.5.9
   Cloud:
     path: Modules/Cloud
   Globe:
@@ -69,6 +72,7 @@ targets:
             cp -R "$SRCROOT/Fixtures/bundles/yard-small" "$fixture_dir/yard-small"
           fi
     dependencies:
+      - package: GLTFKit2
       - package: Cloud
       - package: Globe
       - package: Capture
@@ -98,6 +102,7 @@ targets:
         HEX_API_PHONE_TOKEN: $(HEX_API_PHONE_TOKEN)
         HEX_API_BASE_URL: $(HEX_API_BASE_URL)
         HEX_WEB_BASE_URL: $(HEX_WEB_BASE_URL)
+        NSMotionUsageDescription: Hex checks camera steadiness during scans.
         NSCameraUsageDescription: Hex uses the camera to scan your surroundings.
         NSMicrophoneUsageDescription: Hex uses the microphone while you hold the talk button.
         NSSpeechRecognitionUsageDescription: Hex transcribes your spoken requests.

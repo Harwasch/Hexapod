@@ -1,4 +1,5 @@
 import Foundation
+import PhoneTrain
 
 /// The complete public UI contract, shared with portable tests and UI automation.
 enum TrainingID {
@@ -49,7 +50,12 @@ enum TrainingStage: Equatable, Sendable {
 
 struct TrainingExperience: Sendable {
   private(set) var stage = TrainingStage.choosing
-  mutating func begin() { if !stage.busy { stage = .preparing } }
+  private(set) var memoryLimited = false
+  mutating func begin() {
+    guard !stage.busy else { return }
+    memoryLimited = false
+    stage = .preparing
+  }
   mutating func prepared() { if stage == .preparing { stage = .training } }
   mutating func pause() { if stage == .training { stage = .paused } }
   mutating func cool() { if stage.busy { stage = .cooling } }
@@ -58,7 +64,14 @@ struct TrainingExperience: Sendable {
   }
   mutating func finish() { if stage == .training { stage = .settling } }
   mutating func showResult() { stage = .result }
-  mutating func fail() { stage = .failed }
+  mutating func fail(_ error: (any Error)? = nil) {
+    memoryLimited = error is TrainingMemoryLimit
+    stage = .failed
+  }
+  func failureTitle(best: Bool) -> String {
+    guard memoryLimited else { return "Let’s try that again" }
+    return best ? "Not enough memory for Best" : "Not enough memory for Quick"
+  }
   mutating func cancel() { stage = .cancelled }
 }
 

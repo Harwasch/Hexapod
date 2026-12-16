@@ -23,26 +23,11 @@ import XCTest
     app.launch()
   }
 
-  private func launchFixture(signIn: Bool = true, emptyGlobe: Bool = false) {
+  private func launchFixture(emptyGlobe: Bool = false) {
     launch("yard-small", emptyGlobe: emptyGlobe)
     visible("home.record")
     visible("fixture.still")
     screenshot("Home")
-    if signIn {
-      tap("home.settings", shot: "Fixture sign-in")
-      if app.buttons["settings.signOut"].exists {
-        tap("settings.signOut", shot: "Previous credential removed")
-      }
-      tap("settings.token", shot: "Fixture token field")
-      app.secureTextFields["settings.token"].typeText("ui-test-token\n")
-      screenshot("Credential entered")
-      tap("settings.signIn", shot: "Fixture signed in")
-      waitFor(NSPredicate(format: "label == %@", "Saved"), on: app.buttons["settings.signIn"])
-      XCTAssertEqual(app.buttons["settings.signIn"].label, "Saved")
-      tap("settings.back", shot: "Back to camera")
-      visible("home.record")
-      screenshot("Fixture home")
-    }
   }
   private func visible(_ id: String, timeout: TimeInterval = 30,
     file: StaticString = #filePath, line: UInt = #line) {
@@ -104,9 +89,9 @@ import XCTest
     launchFixture()
     tap("home.record", shot: "Recording")
     visible("scan.stop")
-    visible("splat.staticPreview")
+    visible("scan.mesh")
     visible("scan.tip")
-    screenshot("Scanning")
+    screenshot("Mesh coverage")
     tap("scan.stop", shot: "Saving")
     visible("upload.done")
     visible("upload.complete")
@@ -120,6 +105,22 @@ import XCTest
     row.tap()
     visible("capture.detail")
     screenshot("Capture detail")
+    tap("capture.viewer", shot: "Opening native viewer")
+    visible("viewer.screen")
+    visible("viewer.canvas")
+    let canvas = app.descendants(matching: .any)["viewer.canvas"].firstMatch
+    waitFor(NSPredicate(format: "value == %@", "Full"), on: canvas)
+    XCTAssertTrue(app.staticTexts["Simulated"].exists)
+    screenshot("LiDAR mesh")
+    tap("viewer.cutaway", shot: "Toggle cutaway")
+    waitFor(NSPredicate(format: "value == %@", "Cutaway"), on: canvas)
+    screenshot("Dollhouse")
+    canvas.doubleTap()
+    screenshot("Focus")
+    canvas.swipeLeft()
+    screenshot("Orbit")
+    tap("viewer.close", shot: "Return to capture")
+    visible("capture.detail")
     visible("capture.share")
     visible("capture.delete")
     scrollTo("capture.delete")
@@ -208,9 +209,13 @@ import XCTest
     visible("globe.empty")
     visible("globe.scanPicker")
     XCTAssertEqual(app.navigationBars.count, 0)
-    XCTAssertEqual(app.buttons.matching(identifier: "globe.back").count, 1)
-    tap("globe.back", shot: "Home after empty globe")
+    let back = app.buttons.matching(identifier: "globe.back")
+    XCTAssertEqual(back.count, 1)
+    waitUntilReady(back.element)
+    screenshot("Empty globe controls ready")
+    back.element.tap()
     visible("home.globe")
+    screenshot("Home after empty globe")
   }
 
   func testAskAnswerAndEntityCard() {
@@ -227,8 +232,33 @@ import XCTest
     screenshot("Entity card")
   }
 
+  func testSettingsLiveSplatToggle() throws {
+    launchFixture()
+    tap("home.settings", shot: "Settings before toggle")
+    let row = app.switches["settings.liveSplat"].firstMatch
+    XCTAssertTrue(row.waitForExistence(timeout: 30))
+    // A SwiftUI Form can expose the row and the nested UISwitch as switches.
+    let toggle = row.switches.firstMatch.exists ? row.switches.firstMatch : row
+    waitUntilReady(toggle)
+    let original = try XCTUnwrap(toggle.value as? String)
+    XCTAssertTrue(["0", "1"].contains(original))
+    let changed = NSPredicate(format: "value == %@", original == "0" ? "1" : "0")
+    toggle.tap()
+    waitFor(changed, on: toggle)
+    screenshot("Live splat toggled")
+    tap("settings.back", shot: "Back to camera")
+    tap("home.settings", shot: "Reopen Settings")
+    waitUntilReady(toggle)
+    waitFor(changed, on: toggle)
+    toggle.tap()
+    waitFor(NSPredicate(format: "value == %@", original), on: toggle)
+    screenshot("Live splat restored")
+  }
+
+  // Full suite only. On Simulator the sign-in label has intermittently stayed
+  // at "Sign in". The in-process fixture API needs no credential for other flows.
   func testSettingsAndKeychainSignIn() {
-    launchFixture(signIn: false)
+    launchFixture()
     tap("home.settings", shot: "Settings")
     visible("settings.server")
     tap("settings.token", shot: "Token field")
