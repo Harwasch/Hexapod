@@ -70,6 +70,75 @@
     #expect(colours[2] == .zero)
   }
 
+  @Test(.tags(.appleOnly), .enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
+  func modelColoursUseTheCurrentAnchorAndCommittedTableOnTheNextDraw() async throws {
+    let device = try #require(MTLCreateSystemDefaultDevice())
+    let queue = try #require(device.makeCommandQueue())
+    let renderer = try ScanMeshRenderer(device: device)
+    let camera = try texture(device, .bgra8Unorm)
+    let target = try texture(device, .bgra8Unorm)
+    let black = [UInt32](repeating: 0, count: 32 * 32)
+    black.withUnsafeBytes {
+      camera.replace(region: MTLRegionMake2D(0, 0, 32, 32), mipmapLevel: 0,
+        withBytes: $0.baseAddress!, bytesPerRow: 128)
+    }
+    // Local vertices all land inside one negative world cell after correction.
+    let mesh = ScanMesh(vertices: [.zero, SIMD3(0.04, 0, 0), SIMD3(0, 0.04, 0)],
+      faces: [.init(SIMD3(0, 1, 2), classification: 0)])
+    var batch = try #require(ScanMeshBuffers(local: mesh, device: device))
+    let point = SIMD3<Float>(-0.045, -0.045, -0.025)
+    let vp = simd_float4x4(columns: (
+      SIMD4(100, 0, 0, 0), SIMD4(0, 100, 0, 0), SIMD4(0, 0, 1, 0), SIMD4(3.5, 3.5, 0.525, 1)))
+    var coverage = MeshCoverage(rule: .model())
+    func draw(_ batch: ScanMeshBuffers, _ map: MeshCoverage) async throws -> [SIMD4<UInt16>] {
+      let cells = try #require(ScanCellBuffer(map, device: device))
+      let command = try #require(queue.makeCommandBuffer())
+      renderer.render(to: target, command: command, buffers: [batch], projectionView: vp,
+        camera: camera, rule: .model(), cells: cells)
+      await finish(command)
+      return pixels(target)
+    }
+    let before = try await draw(batch, coverage)
+    #expect(before[512] == .zero)
+    batch.modelMatrix.columns.3 = SIMD4(point, 1)
+    let red = try await draw(batch, coverage)
+    #expect(red[512].x > red[512].y)
+    for (i, x) in [Float(0), 0.01, 0.4].enumerated() {
+      coverage.still(point: point, normal: SIMD3(0, 0, 1), camera: point + SIMD3(x, 0, 1),
+        time: Double(i), focalPixels: 2830, blurPixels: 1, commit: true)
+      let image = try await draw(batch, coverage)
+      if i < 2 {
+        #expect(image[512].x > image[512].y && image[512].y > red[512].y)
+      } else {
+        #expect(image[512].y > image[512].x)
+        #expect(image[528] == .zero)
+      }
+    }
+  }
+
+  @Test(.tags(.appleOnly), .enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
+  func modelCameraUsesInverseSensorMappingInsteadOfUnrelatedSource() async throws {
+    let device = try #require(MTLCreateSystemDefaultDevice())
+    let queue = try #require(device.makeCommandQueue())
+    let renderer = try ScanMeshRenderer(device: device)
+    let source = try texture(device, .bgra8Unorm)
+    let target = try texture(device, .bgra8Unorm)
+    let luma = try texture(device, .r8Unorm, size: 2, usage: .shaderRead)
+    let chroma = try texture(device, .rg8Unorm, size: 1, usage: .shaderRead)
+    var y = SIMD4<UInt8>(0, 255, 0, 255)
+    var uv = SIMD2<UInt8>(128, 128)
+    luma.replace(region: MTLRegionMake2D(0, 0, 2, 2), mipmapLevel: 0, withBytes: &y, bytesPerRow: 2)
+    chroma.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &uv, bytesPerRow: 2)
+    let planes = ScanCameraPlanes(luma: luma, chroma: chroma, x: SIMD3(0, 1, 0),
+      y: SIMD3(-1, 0, 1), videoRange: false, rec709: false)
+    let command = try #require(queue.makeCommandBuffer())
+    renderer.render(to: target, command: command, buffers: [], projectionView: matrix_identity_float4x4,
+      camera: source, rule: .model(), planes: planes)
+    await finish(command)
+    let image = pixels(target)
+    #expect(image[16].x == 0 && image[31 * 32 + 16].x == 255)
+  }
+
   private func finish(_ command: any MTLCommandBuffer) async {
     await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
       command.addCompletedHandler { _ in continuation.resume() }

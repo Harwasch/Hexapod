@@ -32,8 +32,8 @@ struct ScanVertex: Equatable {
 
 /// Local binary PLY, ARKit world metres. Preserve the per-face ARMeshClassification
 /// byte even for classes that are not room boundaries.
-public struct ScanMesh: Sendable {
-  public struct Face: Sendable {
+public struct ScanMesh: Equatable, Sendable {
+  public struct Face: Equatable, Sendable {
     public let indices: SIMD3<UInt32>
     public let classification: UInt8
     public init(_ indices: SIMD3<UInt32>, classification: UInt8) {

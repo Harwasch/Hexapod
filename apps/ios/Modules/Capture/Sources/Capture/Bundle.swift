@@ -300,7 +300,7 @@ public final class CaptureBundleWriter {
       frame.timestamp.isFinite, frame.timestamp >= 0, frame.timestamp > (stills.last?.frame.timestamp ?? -1),
       frame.exposureIsValid, frame.exposureDurationS != nil, frame.transform.count == 16,
       frame.intrinsics.count == 9, frame.imageWidth > 0, frame.imageHeight > 0,
-      blurPixels.isFinite, (0..<1.5).contains(blurPixels), !jpeg.isEmpty
+      blurPixels.isFinite, (0..<2).contains(blurPixels), !jpeg.isEmpty
     else { throw CaptureError.invalidFrame }
     let name = String(format: "still_%08d.jpg", stills.count)
     try jpeg.write(to: directory.appendingPathComponent(name), options: .atomic)

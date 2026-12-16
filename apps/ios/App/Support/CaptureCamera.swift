@@ -32,9 +32,11 @@
     private var meshEnabled = false
     private var rejectedMeshFormat = false
     var usesMesh: Bool { mutex.withLock { meshEnabled } }
-    var readyToRecord: Bool {
+    func readiness(model: Bool) -> ScanReadiness {
       mutex.withLock {
-        !rejectedMeshFormat && ((!meshEnabled && format?.kind == "default") || probe.verdict == .accepted)
+        let ready = !rejectedMeshFormat &&
+          ((!meshEnabled && format?.kind == "default") || probe.verdict == .accepted)
+        return ScanReadiness(model: model, mesh: meshEnabled, ready: ready)
       }
     }
     var onMeshRejected: (@Sendable () -> Void)?
@@ -88,7 +90,7 @@
 
     /// Hold what auto-exposure metered on the shortest shutter the noise ceiling allows
     /// (ExposurePlan), and lock white balance. Waits out the first second of a fresh session so it has metered.
-    @MainActor func holdExposure() async {
+    @MainActor func holdExposure(model: Bool = false) async {
       let age = mutex.withLock { Date().timeIntervalSince(sessionStarted) }
       if age < ExposurePlan.meteringS {
         try? await Task.sleep(for: .seconds(ExposurePlan.meteringS - age))
@@ -102,7 +104,7 @@
           meteredDurationS: device.exposureDuration.seconds, meteredISO: Double(device.iso),
           minDurationS: format.minExposureDuration.seconds,
           maxDurationS: format.maxExposureDuration.seconds,
-          minISO: Double(format.minISO), maxISO: Double(format.maxISO))
+          minISO: Double(format.minISO), maxISO: Double(format.maxISO), model: model)
         var mode = "auto"
         if plan.mode == "custom", device.isExposureModeSupported(.custom) {
           device.setExposureModeCustom(
@@ -120,8 +122,10 @@
         }
         let held = mode != "auto"
         let applied = CaptureExposureControl(
-          mode: mode, whiteBalance: whiteBalance, durationS: held ? plan.durationS : nil,
-          iso: held ? plan.iso : nil, shortfallEV: held ? plan.shortfallEV : nil)
+          mode: mode, whiteBalance: whiteBalance,
+          durationS: mode == "locked" ? device.exposureDuration.seconds : held ? plan.durationS : nil,
+          iso: mode == "locked" ? Double(device.iso) : held ? plan.iso : nil,
+          shortfallEV: mode == "custom" ? plan.shortfallEV : nil)
         mutex.withLock { control = applied }
       } catch {
         mutex.withLock { control = CaptureExposureControl(mode: "auto", whiteBalance: "auto") }

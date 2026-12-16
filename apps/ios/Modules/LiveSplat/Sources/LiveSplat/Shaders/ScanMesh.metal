@@ -1,5 +1,6 @@
 #include <metal_stdlib>
 using namespace metal;
+#include "ScanRGB.h"
 
 struct ScanVertex {
     packed_float3 world;
@@ -21,11 +22,33 @@ vertex MeshVertex roomMeshVertex(uint id [[vertex_id]], device const float4 *ver
     return {vp * float4(v.xyz, 1), v.xyz, 0, float2(0), 0};
 }
 
+// MeshCellTable uses the same wrapping products, floor for negative
+// coordinates and linear probing. Load is <= 1/2, with zero reserved for empty.
+inline float modelFade(float3 world, uint2 grid, device const int4 *cells) {
+    int3 key = int3(floor(world * as_type<float>(grid.y)));
+    uint3 bits = as_type<uint3>(key);
+    uint slot = (bits.x * 73856093u ^ bits.y * 19349663u ^ bits.z * 83492791u) & grid.x;
+    for (uint n = 0; n <= grid.x; ++n) {
+        int4 entry = cells[slot];
+        if (entry.w == 0) break;
+        if (all(entry.xyz == key)) {
+            // count saturated at 3, separated, head-on.
+            return entry.w == 15 ? 0.0f : 0.5f;
+        }
+        slot = (slot + 1) & grid.x;
+    }
+    return 1.0f;
+}
+
 vertex MeshVertex scanMeshVertex(uint id [[vertex_id]], device const ScanVertex *vertices [[buffer(0)]],
                                  constant float4x4 &vp [[buffer(1)]],
-                                 constant float2 &targetSize [[buffer(2)]]) {
+                                 constant float2 &targetSize [[buffer(2)]],
+                                 constant float4x4 &model [[buffer(3)]],
+                                 constant uint2 &grid [[buffer(4)]],
+                                 device const int4 *cells [[buffer(5)]]) {
     ScanVertex v = vertices[id];
-    float3 world = float3(v.world);
+    float3 world = (model * float4(float3(v.world), 1)).xyz;
+    if (grid.x != 0 && v.fade >= 0) v.fade = modelFade(world, grid, cells);
     float4 clip = vp * float4(world, 1);
     float4 delta = vp * float4(float3(v.hint.xyz), 0);
     // Derivative of clip.xy / clip.w, up to a positive scale. Account for
@@ -40,24 +63,41 @@ struct ScanStyle {
     float4 edge;    // white width and opacity, red contour width and threshold
     float4 ink;     // red RGB, dot radius
     float4 screen;  // drawable width, height, crawl offset, still mode
+    float4 sensorX, sensorY, outputFlags;
 };
 
 fragment float4 scanMeshFragment(MeshVertex in [[stage_in]],
                                  float3 bary [[barycentric_coord]],
                                  texture2d<float> camera [[texture(0)]],
+                                 texture2d<float> chroma [[texture(1)]],
                                  constant ScanStyle &style [[buffer(0)]]) {
     // Derivatives must run before any lanes return the unmodified camera.
     float gradient = fwidth(in.fade);
     float2 targetSize = style.screen.xy;
     constexpr sampler pixel(coord::normalized, address::clamp_to_edge, filter::nearest);
-    float4 background = camera.sample(pixel, in.position.xy / targetSize);
+    float2 uv = in.position.xy / targetSize;
+    float4 background;
+    if (style.sensorX.w > 0) {
+        constexpr sampler sensor(coord::normalized, address::clamp_to_edge, filter::linear);
+        float3 view = float3(uv, 1);
+        float2 xy = float2(dot(style.sensorX.xyz, view), dot(style.sensorY.xyz, view));
+        float3 color = scanRGB(camera.sample(sensor, xy).r, chroma.sample(sensor, xy).rg,
+                               style.sensorX.w == 2, style.sensorY.w == 1);
+        if (style.outputFlags.x > 0) {
+            color = select(color / 12.92f, pow((color + .055f) / 1.055f, float3(2.4f)),
+                           color > .04045f);
+        }
+        background = float4(color, 1);
+    } else {
+        background = camera.sample(pixel, uv);
+    }
     if (style.screen.w > 0) {
         float3 pixels = bary / max(fwidth(bary), float3(1e-6));
         if (in.fade < 0) return background;
         float edge = 1 - smoothstep(.4, 1.4, min(pixels.x, min(pixels.y, pixels.z)));
         float3 color = in.fade < .25 ? float3(.1, 1, .5)
                       : in.fade < .75 ? float3(1, .56, .05) : style.ink.rgb;
-        float alpha = in.fade < .25 ? edge * .28 : .22 + edge * .48;
+        float alpha = in.fade < .25 ? edge * .65 : .22 + edge * .48;
         return float4(mix(background.rgb, color, alpha), background.a);
     }
     if (in.fade <= 0) return background;

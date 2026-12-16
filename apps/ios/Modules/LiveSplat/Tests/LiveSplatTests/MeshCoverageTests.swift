@@ -142,6 +142,11 @@ import Testing
   #expect(MemoryLayout<ScanVertex>.stride == 20)
   #expect(shader.contains("device const ScanVertex *vertices"))
   #expect(shader.contains("char4 hint;"))
+  #expect(shader.contains("bits.x * 73856093u ^ bits.y * 19349663u ^ bits.z * 83492791u"))
+  #expect(shader.contains("floor(world * as_type<float>(grid.y))"))
+  #expect(shader.contains("slot = (slot + 1) & grid.x"))
+  #expect(shader.contains("model * float4(float3(v.world), 1)"))
+  #expect(shader.contains("modelFade(world, grid, cells)"))
   #expect(shader.contains("in.position.xy / targetSize"))
   #expect(shader.contains("fwidth(in.fade)"))
   #expect(shader.contains("normalize(in.direction)"))
@@ -245,7 +250,8 @@ import Testing
       time: time, focalPixels: focal, blurPixels: blur, commit: commit)
   }
   #expect(!add(61, 1))
-  #expect(!add(0, 1, blur: 1.5))
+  #expect(!add(0, 1, blur: 2))
+  #expect(add(0, 1, blur: 1.9, commit: false))
   #expect(!add(0, 1, focal: 999))
   #expect(!add(45, 1, focal: 1100))
   #expect(add(0, 1, commit: false))
@@ -267,4 +273,24 @@ import Testing
   #expect(coverage.opacity(at: .zero) > 0)
   #expect(add(0, 4, focal: 500))
   #expect(coverage.opacity(at: .zero) == 0)
+}
+
+@Test func modelCellHashUsesSignedKeysLinearProbesAndOneStateByte() {
+  #expect(MeshCellTable.hash(SIMD3(-1, 2, -3)) == 147163718)
+  var map = MeshCoverage(rule: .model())
+  #expect(map.rule.key(SIMD3(-0.05, 0.05, -0.001)) == SIMD3(-1, 1, -1))
+  let first = SIMD3<Float>(-0.02, 0.02, -0.02)
+  let second = first + SIMD3<Float>(0.8, 0, 0)
+  let normal = SIMD3<Float>(0, 0, 1)
+  for (i, x) in [Float(0), 0.01, 0.4].enumerated() {
+    for point in i == 0 ? [first, second] : [first] {
+      map.still(point: point, normal: normal, camera: point + SIMD3(x, 0, 1),
+        time: Double(i), focalPixels: 2830, blurPixels: 1, commit: true)
+    }
+  }
+  let table = MeshCellTable(map)
+  #expect(table.state(map.rule.key(first)) == 15)
+  #expect(table.state(map.rule.key(second)) == 9)
+  #expect(table.state(.zero) == 0)
+  #expect(MemoryLayout<SIMD4<Int32>>.stride == 16)
 }

@@ -57,11 +57,22 @@ import Upload
   private(set) var issues: [String: String] = [:]
   private(set) var uploadRevision = 0
 
+  // A disk reload or a background wake can beat the observation task to
+  // MainActor. Never cover a newer acknowledgement with an older snapshot.
+  private func current(_ live: UploadState?, disk: UploadState?) -> UploadState? {
+    guard let live else { return disk }
+    guard let disk, disk.bundleID == live.bundleID else { return live }
+    if (disk.uploadComplete && !live.uploadComplete) || disk.progress > live.progress {
+      return disk
+    }
+    return live
+  }
+
   func presentation(for capture: LocalCapture, backgrounded: Bool) -> UploadPresentation {
     let id = capture.id
     let waiting = backgrounded || offline || (!starting.contains(id) &&
       (issues[id] != nil || uploaders[id] == nil))
-    return UploadPresentation(states[id] ?? capture.upload, starting: starting.contains(id),
+    return UploadPresentation(current(states[id], disk: capture.upload), starting: starting.contains(id),
       waiting: waiting, failed: preparationFailures.contains(id))
   }
 
@@ -71,7 +82,7 @@ import Upload
     return state.uploadComplete || state.lastError != nil || state.paused == true
   }
 
-  private func attach(_ uploader: BundleUploader, to capture: LocalCapture) {
+  func attach(_ uploader: BundleUploader, to capture: LocalCapture) {
     guard uploaders[capture.id] == nil else { return }
     uploaders[capture.id] = uploader
     let updates = uploader.updates
@@ -169,12 +180,19 @@ import Upload
     }
   }
 
-  func refresh(_ capture: LocalCapture) async {
-    if let uploader = uploaders[capture.id] {
-      states[capture.id] = await uploader.snapshot
-    } else {
-      states[capture.id] = try? UploadState.load(
-        from: capture.uploadDirectory.appendingPathComponent("upload.json"))
+  func refresh(_ capture: LocalCapture, reconcile: Bool = false) async {
+    let previous = states[capture.id]
+    let live = await uploaders[capture.id]?.snapshot
+    var disk: UploadState?
+    if live == nil || (reconcile && live?.uploadComplete != true) {
+      let file = capture.uploadDirectory.appendingPathComponent("upload.json")
+      disk = await Task.detached(priority: .utility) { try? UploadState.load(from: file) }.value
+    }
+    guard states[capture.id] == previous else { return }
+    let next = current(live, disk: disk)
+    if previous != next {
+      states[capture.id] = next
+      if next?.uploadComplete == true && previous?.uploadComplete != true { uploadRevision += 1 }
     }
     if !starting.contains(capture.id), let state = states[capture.id] {
       if state.lastError != nil || state.paused == true {

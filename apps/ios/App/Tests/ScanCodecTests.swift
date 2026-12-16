@@ -45,6 +45,13 @@ import Testing
     defer { try? FileManager.default.removeItem(at: modelRoot) }
     let model = try await ScanRecordingWorker.create(
       directory: modelRoot, device: "synthetic-still-test", model: true, recordVideo: false)
+    let ingress = ScanIngress()
+    ingress.start(BackgroundWriter<ScanPacket>(capacity: 1) { _ in }, video: false)
+    #expect(!ingress.readyForStill)
+    ingress.beganTimeline()
+    #expect(ingress.readyForStill)
+    ingress.stop()
+    #expect(!ingress.readyForStill)
     try await model.append(ScanSample(image: image, depth: depth, timestamp: 10))
     var still = ScanSample(image: image, depth: nil, timestamp: 10.25)
     still.exposure = CaptureExposure(durationS: 0.002, iso: 100)

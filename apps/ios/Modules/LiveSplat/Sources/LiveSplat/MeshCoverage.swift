@@ -7,7 +7,7 @@ public struct MeshCoverageRule: Sendable {
   public static func model(detail: Float = 0.001) -> Self {
     var rule = Self()
     rule.stillDetail = detail
-    rule.blurLimitPixels = 1.5
+    rule.blurLimitPixels = 2
     return rule
   }
   public var voxel: Float = 0.05
@@ -52,7 +52,10 @@ public struct MeshCoverageRule: Sendable {
   }
 
   public func key(_ p: SIMD3<Float>) -> SIMD3<Int32> {
-    SIMD3(Int32(floor(p.x / voxel)), Int32(floor(p.y / voxel)), Int32(floor(p.z / voxel)))
+    // Share the exact Float reciprocal with Metal. A fast GPU division at
+    // a cell boundary could otherwise round to the neighbouring key.
+    let scaled = stillDetail == nil ? p / voxel : p * (1 / voxel)
+    return SIMD3(Int32(floor(scaled.x)), Int32(floor(scaled.y)), Int32(floor(scaled.z)))
   }
 
   public func weight(distance: Float, cosine: Float) -> Float {

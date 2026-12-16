@@ -21,6 +21,7 @@ private enum CameraStyle {
 @MainActor struct CameraScreen: View {
   @Environment(\.scenePhase) private var scenePhase
   @State private var model: CameraModel
+  @State private var flash = false
   @State private var isPressing = false
   @State private var showSites = false
   @State private var trainCapture: LocalCapture?
@@ -66,6 +67,19 @@ private enum CameraStyle {
             .position(x: pin.x, y: pin.y)
         }
       }.ignoresSafeArea().opacity(trainCapture == nil ? 1 : 0).allowsHitTesting(trainCapture == nil)
+      RoundedRectangle(cornerRadius: 44)
+        .strokeBorder(.white, lineWidth: 5)
+        .opacity(flash ? 0.9 : 0)
+        .ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+        .onChange(of: model.stillCount) { old, count in
+          guard model.recording, model.modelMode, count > old else { return }
+          UIImpactFeedbackGenerator(style: .light).impactOccurred()
+          flash = true
+          Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(45))
+            withAnimation(.easeOut(duration: 0.12)) { flash = false }
+          }
+        }
       CameraTimeline { date in
         GeometryReader { geometry in
           VStack {
@@ -110,8 +124,13 @@ private enum CameraStyle {
               )
               .font(.callout).padding(12).background(CameraStyle.panel, in: Capsule())
             } else if model.failed {
-              Label(model.failureText, systemImage: "exclamationmark.circle")
-                .font(.callout).padding(12).background(CameraStyle.panel, in: Capsule())
+              if model.modelMode {
+                Image(systemName: "exclamationmark.circle").accessibilityLabel(model.failureText)
+                  .font(.title2).padding(12).background(CameraStyle.panel, in: Circle())
+              } else {
+                Label(model.failureText, systemImage: "exclamationmark.circle")
+                  .font(.callout).padding(12).background(CameraStyle.panel, in: Capsule())
+              }
             }
             if let entity = model.card {
               EntityCard(
@@ -512,10 +531,16 @@ private enum CameraStyle {
     .task {
       preview = await CapturePreview.image(directory: capture.directory)
       await upload()
+    }
+    .task(id: scenePhase) {
+      // Background PUT notifications can be coalesced. Reconcile the durable
+      // state while the post-scan sheet is visible, including after a wake.
       if LaunchMode.current.isUITest { return }
-      // Reconcile any delegate events delivered during startup. The queue
-      // observes subsequent acknowledgements even after this screen closes.
-      await queue.refresh(capture)
+      guard scenePhase == .active else { return }
+      while !Task.isCancelled && state?.uploadComplete != true {
+        do { try await Task.sleep(for: .seconds(1)) } catch { return }
+        await queue.refresh(capture, reconcile: true)
+      }
     }
     .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await upload() } } }
     .onChange(of: siteID) { _, _ in Task { await upload() } }

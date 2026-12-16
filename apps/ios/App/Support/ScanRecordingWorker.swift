@@ -79,9 +79,13 @@ enum ModelStillEncoding {
     private let lock = NSLock()
     private var writer: BackgroundWriter<ScanPacket>?
     private var cadence = CaptureCadence()
+    private var timelineStarted = false
+    var readyForStill: Bool { lock.withLock { writer != nil && timelineStarted } }
+    func beganTimeline() { lock.withLock { timelineStarted = true } }
     func start(_ writer: BackgroundWriter<ScanPacket>, video: Bool = true) {
       lock.withLock {
         self.writer = writer
+        timelineStarted = false
         cadence = CaptureCadence(framesPerSecond: video ? 15 : 5)
       }
     }
@@ -97,7 +101,8 @@ enum ModelStillEncoding {
     }
     func still(_ frame: ARFrame, blur: Double) -> Bool {
       lock.withLock {
-        writer?.submit { .still(ScanFrame(frame, exposure: camera.exposure(frame)), blur) } ?? false
+        guard timelineStarted, let writer else { return false }
+        return writer.submit { .still(ScanFrame(frame, exposure: camera.exposure(frame)), blur) }
       }
     }
     func location(_ fix: CaptureLocation) {
@@ -135,13 +140,17 @@ enum ModelStillEncoding {
       }
       .value
     }
-    func write(_ packet: ScanPacket) throws {
+    // A submitted preview can still be dropped by tracking or codec backpressure.
+    // Signal only the append that actually establishes the still timestamp origin.
+    func write(_ packet: ScanPacket) throws -> Bool {
+      let starting = origin == nil
       switch packet {
       case .still(let transfer, let blur):
         try appendStill(ScanSample(transfer.frame, exposure: transfer.exposure), blur: blur)
       case .location(let fix): try bundle.appendLocation(fix)
       case .frame(let transfer): try append(ScanSample(transfer.frame, exposure: transfer.exposure))
       }
+      return starting && origin != nil
     }
     func appendStill(_ sample: ScanSample, blur: Double) throws {
       guard model, let origin, sample.timestamp >= origin else { throw CaptureError.invalidFrame }

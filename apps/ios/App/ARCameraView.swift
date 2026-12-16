@@ -172,8 +172,9 @@
       }
       /// The first frames showed 4K without matching depth: run the default format instead.
       func restartWithoutFourK() {
+        // A queued home-format rejection may arrive after Model switched streams.
+        guard running, !model.recording, !model.frameFeed.camera.usesMesh, let view else { return }
         model.invalidateSplatOrigin()
-        guard running, let view else { return }
         view.session.run(configuration(fourK: false), options: [.resetTracking])
       }
       @objc private func displayFrame() { model.displayTick() }
@@ -284,6 +285,7 @@
     }
     func sessionInterruptionEnded(_ session: ARSession) { onEvent?(.resumed) }
     func session(_ session: ARSession, didFailWithError error: Error) {
+      ModelDiagnostics.failure(error)
       ingress.stop()
       onEvent?(.failed)
     }

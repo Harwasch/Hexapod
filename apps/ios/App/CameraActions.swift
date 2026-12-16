@@ -199,6 +199,9 @@ import simd
       CaptureDetails(
         siteName: self?.siteName, siteID: self?.siteID, duration: self?.captureDuration ?? 0)
     }
+    recorder.enableMesh = { [weak self] in
+      if let self, let view = self.arView { self.setReconstruction(true, in: view) }
+    }
     recorder.onPhase = { [weak self] phase in
       guard let self else { return }
       capturePhase = phase
@@ -369,7 +372,7 @@ import simd
       if let renderer = liveSplat as? DefaultLiveSplatRenderer, let view = arView {
         let mesh = recorder.mesh
         if modelMode { stillCount = mesh?.stillCount ?? 0 }
-        mesh?.resize(view.bounds.size)
+        mesh?.resize(view.bounds.size, orientation: view.window?.windowScene?.interfaceOrientation ?? .portrait)
         let useMesh = !splatEnabled && mesh?.ready == true
         if showingMesh != useMesh || (!useMesh && !installedSplat &&
           (splatEnabled || capturePhase.elapsed(at: Date()) > 2)) {

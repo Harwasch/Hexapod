@@ -420,7 +420,7 @@ def read_stills(
             or frame.get("exposureDurationS") is None
             or blur is None
             or not finite_number(blur)
-            or not 0 <= blur < 1.5
+            or not 0 <= blur < 2
             or frame.get("depth") is not None
             or frame.get("smoothedDepth") is not None
         ):

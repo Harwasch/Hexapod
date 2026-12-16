@@ -127,6 +127,17 @@ public struct UploadState: Codable, Equatable, Sendable {
     serverProgress = max(serverProgress ?? 0, Double(completed) / Double(total))
   }
 
+  // Apply only to a presentation copy. In-flight bytes are neither ETags nor
+  // durable resume points. Keep the last percent for the final acknowledgement.
+  func displaying(sent: [Int: UInt64]) -> Self {
+    guard !sent.isEmpty, !uploadComplete else { return self }
+    var copy = self
+    let extra = sent.values.reduce(UInt64(0), +)
+    let fraction = acknowledgedFraction + Double(extra) / Double(totalBytes)
+    copy.serverProgress = max(progress, min(0.99, fraction))
+    return copy
+  }
+
   public var progress: Double {
     max(serverProgress ?? 0, acknowledgedFraction)
   }

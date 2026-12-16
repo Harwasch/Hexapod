@@ -178,3 +178,89 @@ private struct WaitingUpload: FixtureCaptureServing {
   await attempt.value
   #expect(queue.presentation(for: capture, backgrounded: false).canRetry)
 }
+
+@Test @MainActor func restoredProgressCannotBeMaskedByAnOlderQueueSnapshot() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  var state = try UploadState(name: "Model", totalBytes: 519_284_736)
+  state.partSize = 8 * 1024 * 1024
+  let api = URL(string: "https://api.example.test/api/v1")!
+  state.apiBase = api.absoluteString
+  let directory = root.appendingPathComponent("Captures/scan")
+  let original = LocalCapture(directory: directory, upload: state)
+  try FileManager.default.createDirectory(at: original.uploadDirectory, withIntermediateDirectories: true)
+  let file = original.uploadDirectory.appendingPathComponent("upload.json")
+  try state.save(to: file)
+  let queue = CaptureUploadQueue(fixtureAPI: nil)
+  let uploader = try BundleUploader(directory: original.uploadDirectory, apiBase: api, token: { "" })
+  queue.attach(uploader, to: original)
+  await queue.refresh(original)
+  #expect(queue.presentation(for: original, backgrounded: false).percent == "0%")
+  for part in 1...62 {
+    try state.acknowledge(part: part, etag: "part-\(part)")
+    let fresh = LocalCapture(directory: directory, upload: state)
+    #expect(queue.presentation(for: fresh, backgrounded: false).progress == state.progress)
+    if part == 1 || part == 32 || part == 62 {
+      try state.save(to: file)
+      await queue.refresh(original, reconcile: true)
+      #expect(queue.presentation(for: original, backgrounded: false).progress == state.progress)
+    }
+  }
+  state.storedInCloud = true
+  let stored = LocalCapture(directory: directory, upload: state)
+  #expect(queue.presentation(for: stored, backgrounded: false).phase == .stored)
+  try state.save(to: file)
+  await queue.refresh(original, reconcile: true)
+  #expect(queue.presentation(for: original, backgrounded: false).phase == .stored)
+}
+
+@Test func exportedScanDiagnosticsCarryFailedStartAndStayOutsideTheBundle() throws {
+  let name = UUID().uuidString
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+  let defaults = try #require(UserDefaults(suiteName: name))
+  defer {
+    defaults.removePersistentDomain(forName: name)
+    try? FileManager.default.removeItem(at: root)
+  }
+  let scan = LocalCapture(directory: root.appendingPathComponent("Captures/model"), upload: nil)
+  ModelDiagnostics.failure(ScanReadiness.waitingForMesh, defaults: defaults)
+  var report = ModelDiagnostics()
+  report.record(.accepted)
+  report.record(.blur)
+  report.record(.blur)
+  try report.export(for: scan.directory, defaults: defaults)
+  UploadDiagnostics.record(UploadError.missingETag, in: scan.uploadDirectory, captureID: scan.id,
+    phase: .parts)
+  let lines = try Data(contentsOf: UploadDiagnostics.file(in: scan.uploadDirectory)).split(separator: 10)
+  #expect(lines.count == 2)
+  let saved = try JSONDecoder().decode(ModelDiagnostics.self, from: lines[0])
+  #expect(saved.accepted == 1 && saved.rejected == ["blur": 2])
+  #expect(saved.previousFailure == "waitingForMesh")
+  #expect(!FileManager.default.fileExists(atPath: scan.directory.path))
+}
+
+#if os(iOS)
+  import Observation
+
+  @Test(.tags(.appleOnly)) @MainActor func uploadRingObservesReconciledProgress() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let scan = LocalCapture(directory: root.appendingPathComponent("Captures/model"), upload: nil)
+    try FileManager.default.createDirectory(at: scan.uploadDirectory, withIntermediateDirectories: true)
+    let queue = CaptureUploadQueue(fixtureAPI: nil)
+    let changes = AsyncStream<Void>.makeStream()
+    let initial = withObservationTracking {
+      queue.presentation(for: scan, backgrounded: false)
+    } onChange: { changes.continuation.yield() }
+    #expect(initial.percent == "0%")
+    var state = try UploadState(name: "Model", totalBytes: 519_284_736)
+    state.partSize = 8 * 1024 * 1024
+    try state.acknowledge(part: 1, etag: "one")
+    try state.save(to: scan.uploadDirectory.appendingPathComponent("upload.json"))
+    await queue.refresh(scan, reconcile: true)
+    changes.continuation.finish()
+    var events = changes.stream.makeAsyncIterator()
+    #expect(await events.next() != nil)
+    #expect(queue.presentation(for: scan, backgrounded: false).percent == "2%")
+  }
+#endif

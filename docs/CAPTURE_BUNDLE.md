@@ -24,9 +24,19 @@ unrotated sensor coordinates and names such as
 
 The automatic shutter requires eight distinct incomplete 5 cm cells per
 exposure. The manual shutter bypasses this count. Both require normal tracking,
-steady motion and under 1.5 pixels of estimated smear. The defaults in
-`StillGate` are design choices awaiting device measurements. Change the
-surface detail threshold in `MeshCoverageRule.model(detail:)` in metres per pixel.
+a recorded depth origin and a measured edge width under two sensor pixels.
+Model locks the shortest metered exposure down to 1/250 s using the format's
+ISO range. Gyro and camera speed inform diagnostics. New captures store the
+median width of strong luma edges across sampled tiles in `blurPixels`.
+Older captures used a motion estimate under 1.5 pixels. The measurement
+still needs validation on phone imagery.
+
+Coverage independently requires at most 1 mm per sensor pixel at the surface.
+At a focal length of 2830 pixels and 2.5 m head-on this is 0.88 mm/px. An
+edge two pixels wide there spans 1.77 mm, so the sampling target alone
+does not guarantee resolving a 1 mm feature. Three qualifying exposures,
+one within 25° of the first surface normal and a pair separated by at least
+15°, turn the edge green. Incidence is limited to 60°.
 
 Use at least eleven stills. Normalize reserves the midpoint of each of
 approximately ten equal groups per hundred images, retaining at least ten

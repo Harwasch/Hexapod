@@ -154,7 +154,19 @@ public actor BundleUploader {
   public nonisolated var updates: AsyncStream<Void> { changes.stream }
   deinit { changes.continuation.finish() }
 
-  public var snapshot: UploadState { state }
+  private var inFlight: [Int: UInt64] = [:]
+  public var snapshot: UploadState { state.displaying(sent: inFlight) }
+
+  func sent(part: Int, bytes: Int64) {
+    guard bytes > 0, outstanding.contains(part), !state.completed.contains(where: { $0.partNumber == part }),
+      let size = state.partSize,
+      let chunk = try? ChunkPlan(totalBytes: state.totalBytes, partSize: size).chunk(part)
+    else { return }
+    let value = min(chunk.bytes, UInt64(bytes))
+    guard value > inFlight[part, default: 0] else { return }
+    inFlight[part] = value
+    changes.continuation.yield()
+  }
   public var sessionIdentifier: String { "hex.bundle." + state.bundleID.uuidString.lowercased() }
 
   /// Reattach first. Wait for iOS to deliver outstanding ETags before planning a new window.
@@ -182,6 +194,7 @@ public actor BundleUploader {
     #endif
     config.httpMaximumConnectionsPerHost = 1
     let delegate = TransferDelegate(
+      sent: { [weak self] part, bytes in await self?.sent(part: part, bytes: bytes) },
       completed: { [weak self] part, status, etag, error, response in
         await self?.completed(part: part, status: status, etag: etag, error: error, response: response)
       }, drained: { [weak self] in await self?.drained() })
@@ -416,6 +429,7 @@ public actor BundleUploader {
       return
     }
     outstanding.remove(part)
+    if inFlight.removeValue(forKey: part) != nil { changes.continuation.yield() }
     try? FileManager.default.removeItem(at: partFile(part))
     if error == nil, (200..<300).contains(status), let etag, !etag.isEmpty {
       do {
@@ -452,16 +466,32 @@ public actor BundleUploader {
 /// URLSession calls delegates on one serial queue; chained tasks preserve event order
 /// while persisting each ETag before allowing the OS completion handler to run.
 private final class TransferDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+  let sent: @Sendable (Int, Int64) async -> Void
   let completed: @Sendable (Int?, Int, String?, (any Error)?, Data?) async -> Void
   let drained: @Sendable () async -> Void
   private var pending: Task<Void, Never>?
   private var responses: [Int: Data] = [:]
   init(
+    sent: @escaping @Sendable (Int, Int64) async -> Void,
     completed: @escaping @Sendable (Int?, Int, String?, (any Error)?, Data?) async -> Void,
     drained: @escaping @Sendable () async -> Void
   ) {
+    self.sent = sent
     self.completed = completed
     self.drained = drained
+  }
+  func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+    totalBytesSent: Int64, totalBytesExpectedToSend: Int64)
+  {
+    let interval: Int64 = 256 * 1024
+    guard let part = task.taskDescription.flatMap(Int.init),
+      totalBytesSent == totalBytesExpectedToSend ||
+        totalBytesSent / interval != (totalBytesSent - bytesSent) / interval else { return }
+    let previous = pending
+    pending = Task {
+      await previous?.value
+      await sent(part, totalBytesSent)
+    }
   }
   func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
     guard let status = (dataTask.response as? HTTPURLResponse)?.statusCode,

@@ -334,3 +334,19 @@ private func diagnostics(in directory: URL) throws -> [UploadDiagnostics.Entry] 
   let exported = try String(contentsOf: UploadDiagnostics.file(in: directory), encoding: .utf8)
   #expect(!exported.contains("test-key") && !exported.contains("private"))
 }
+
+@Test func backgroundByteReportsAreTransientAndNeverDoubleCountETags() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let uploader = try await startBatch(root: root, model: true, site: UUID(),
+    transport: StoredTransport(multipart: true), parts: RecordedParts())
+  let bytes: Int64 = 2_621_440
+  await uploader.sent(part: 1, bytes: bytes)
+  let snapshot = await uploader.snapshot
+  #expect(snapshot.progress == Double(bytes) / Double(snapshot.totalBytes))
+  #expect(snapshot.completed.isEmpty)
+  await uploader.completed(part: 1, status: 200, etag: "one")
+  await uploader.sent(part: 1, bytes: bytes)
+  let ack = await uploader.snapshot
+  #expect(ack.progress == Double(bytes * 2) / Double(ack.totalBytes))
+}

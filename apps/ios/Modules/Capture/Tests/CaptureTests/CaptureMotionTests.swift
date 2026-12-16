@@ -135,3 +135,13 @@ private func plan(_ duration: Double, _ iso: Double, maxISO: Double = 2304) -> E
   #expect(meter.blurPixels == 0)
   #expect(meter.level == .steady && meter.angularOK)
 }
+
+@Test func modelTradesNoiseForShorterExposureWithoutUnderexposing() {
+  for maximum in [3200.0, 6400.0] {
+    let plan = ExposurePlan.plan(meteredDurationS: 1.0 / 60, meteredISO: 1200,
+      minDurationS: 0.0001, maxDurationS: 0.1, minISO: 20, maxISO: maximum, model: true)
+    #expect(plan.iso == min(5000, maximum))
+    #expect(plan.durationS == max(1.0 / 250, 20 / maximum))
+    #expect(plan.shortfallEV == 0)
+  }
+}

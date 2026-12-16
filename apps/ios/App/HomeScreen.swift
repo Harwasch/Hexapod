@@ -245,7 +245,7 @@ private struct CaptureQualityBadge: View {
             connectionRetry += 1
           }.frame(minHeight: 44)
         }
-        if let error = capture.remote?.fullError {
+        if !capture.local.isModel, let error = capture.remote?.fullError {
           Text(error).font(.footnote).textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -348,7 +348,7 @@ private struct CaptureQualityBadge: View {
       .accessibilityIdentifier("capture.confirmDelete")
       Button("Cancel", role: .cancel) {}
     } message: {
-      Text("The uploaded copy stays on the server.")
+      if !capture.local.isModel { Text("The uploaded copy stays on the server.") }
     }
     .task {
       if !LaunchMode.current.isUITest && capture.local.hasVideo { player = AVPlayer(url: capture.video) }
@@ -449,7 +449,11 @@ struct UploadIndicator: View {
           Circle().trim(from: 0, to: upload.progress)
             .stroke(HexStyle.teal, style: StrokeStyle(lineWidth: 3, lineCap: .round))
             .rotationEffect(.degrees(-90))
-          Text(upload.percent).font(.system(size: 11, weight: .semibold, design: .monospaced))
+          if upload.progress == 0 {
+            ProgressView().controlSize(.small)
+          } else {
+            Text(upload.percent).font(.system(size: 11, weight: .semibold, design: .monospaced))
+          }
         }.frame(width: 38, height: 38).padding(3)
           .accessibilityElement(children: .ignore).accessibilityLabel("Uploading \(upload.percent)")
       case .paused:

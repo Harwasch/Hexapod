@@ -79,8 +79,8 @@ public struct MotionBlurMeter: Sendable {
 /// splat then learns as view-dependent colour. But a short shutter is paid for in ISO, and
 /// the splat learns sensor noise just as readily as blur. So after about a second of
 /// metering the app holds the same exposure (shutter x ISO) with the shortest shutter, no
-/// shorter than `minimumShutterS`, that keeps ISO at or under `noiseCeilingISO`, and never a
-/// longer shutter than the camera metered. A metered shutter already at or under 1/250 s is
+/// shorter than `minimumShutterS`, using `noiseCeilingISO` for splats and the format's
+/// maximum ISO for Model. A metered shutter already at or under 1/250 s is
 /// simply locked. Only when the sensor's own ISO range cannot make up the difference do the
 /// frames come out darker, by `shortfallEV`.
 public struct ExposurePlan: Equatable, Sendable {
@@ -97,7 +97,7 @@ public struct ExposurePlan: Equatable, Sendable {
 
   public static func plan(
     meteredDurationS: Double, meteredISO: Double,
-    minDurationS: Double, maxDurationS: Double, minISO: Double, maxISO: Double
+    minDurationS: Double, maxDurationS: Double, minISO: Double, maxISO: Double, model: Bool = false
   ) -> ExposurePlan {
     let floor = min(max(Self.minimumShutterS, minDurationS), maxDurationS)
     guard meteredDurationS > floor else {
@@ -105,7 +105,7 @@ public struct ExposurePlan: Equatable, Sendable {
         mode: "locked", durationS: meteredDurationS, iso: meteredISO, shortfallEV: 0)
     }
     let exposure = meteredDurationS * meteredISO
-    let ceiling = max(min(Self.noiseCeilingISO, maxISO), meteredISO)
+    let ceiling = model ? maxISO : max(min(Self.noiseCeilingISO, maxISO), meteredISO)
     let shutter = min(max(floor, exposure / ceiling), meteredDurationS)
     guard shutter < meteredDurationS else {
       return ExposurePlan(

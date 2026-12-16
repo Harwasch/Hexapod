@@ -55,22 +55,27 @@ struct MeshObservation {
       * Float(exposure / (camera.time - previous.time))
   }
 
+  func visiblePixel(_ point: SIMD3<Float>, voxel: Float,
+    depth: (Int, Int) -> Float) -> SIMD2<Float>?
+  {
+    let p = camera.pose.local(point)
+    guard p.z < 0 else { return nil }
+    let uv = project(p)
+    let pixel = uv * depthSize / imageSize
+    guard pixel.x >= 0, pixel.y >= 0, pixel.x < depthSize.x, pixel.y < depthSize.y else { return nil }
+    let measured = depth(Int(pixel.x), Int(pixel.y))
+    return measured > 0 && abs(measured + p.z) <= voxel * 2 ? uv : nil
+  }
+
   func observe(
     point: SIMD3<Float>, normal: SIMD3<Float>, coverage: inout MeshCoverage,
     depth: (Int, Int) -> Float
   ) -> (visible: Bool, opacity: Float, hint: MeshHint) {
-    let p = camera.pose.local(point)
-    let uv = project(p)
-    let pixel = uv * depthSize / imageSize
-    var visible = false
-    if p.z < 0, pixel.x >= 0, pixel.y >= 0, pixel.x < depthSize.x, pixel.y < depthSize.y {
-      let measured = depth(Int(pixel.x), Int(pixel.y))
-      visible = measured > 0 && abs(measured + p.z) <= coverage.rule.voxel * 2
-    }
+    let uv = visiblePixel(point, voxel: coverage.rule.voxel, depth: depth)
     if coverage.rule.stillDetail != nil {
-      return (visible, coverage.opacity(at: point), .none)
+      return (uv != nil, coverage.opacity(at: point), .none)
     }
-    guard visible else {
+    guard let uv else {
       return (false, coverage.opacity(at: point), coverage.hint(at: point, camera: camera.pose.origin))
     }
     // Depth establishes which side is visible. Winding must not turn a
@@ -84,6 +89,6 @@ struct MeshObservation {
       camera: camera.pose.origin, time: camera.time,
       blurPixels: blur)
     let hint = coverage.hint(at: point, camera: camera.pose.origin, visibleNormal: axis, blurPixels: blur)
-    return (visible, opacity, hint)
+    return (true, opacity, hint)
   }
 }

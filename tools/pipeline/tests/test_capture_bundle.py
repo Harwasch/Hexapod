@@ -806,7 +806,7 @@ def test_model_bundle(tmp_path: Path, video: bool) -> None:
     still = frame()
     del still["depth"]
     still.update(timestamp=0.3, exposureDurationS=0.001)
-    row = {"file": "still_00000000.jpg", "frame": still, "blurPixels": 1.4}
+    row = {"file": "still_00000000.jpg", "frame": still, "blurPixels": 1.9}
     manifest = make_bundle(
         root,
         payloads={str(row["file"]): data.getvalue(), "stills.json": json.dumps([row]).encode()},
@@ -818,7 +818,7 @@ def test_model_bundle(tmp_path: Path, video: bool) -> None:
         manifest["files"] = [e for e in manifest["files"] if e["path"] != "rgb.mov"]
     (root / "manifest.json").write_text(json.dumps(manifest))
     assert bundle.read_bundle(root).stills == (row,)
-    row["blurPixels"] = 1.5
+    row["blurPixels"] = 2.0
     (root / "stills.json").write_text(json.dumps([row]))
     with pytest.raises(ValueError, match="still metadata"):
         bundle.read_bundle(root)

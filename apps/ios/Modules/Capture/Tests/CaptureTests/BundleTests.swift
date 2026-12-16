@@ -223,11 +223,11 @@ import Testing
       trackingState: "normal", exposure: .init(durationS: 0.002))
     try writer.append(frame)
     frame.timestamp = 0.4
-    #expect(throws: CaptureError.self) { try writer.appendStill(frame, blurPixels: 1.5, jpeg: Data([1])) }
+    #expect(throws: CaptureError.self) { try writer.appendStill(frame, blurPixels: 2, jpeg: Data([1])) }
     for i in 0..<count {
       frame.index = i
       frame.timestamp = Double(i) + 0.4
-      try writer.appendStill(frame, blurPixels: 1, jpeg: Data([1]))
+      try writer.appendStill(frame, blurPixels: 1.9, jpeg: Data([1]))
     }
     _ = try writer.finish(model: true, video: video)
     let archive = root.appendingPathComponent("capture.hexcap")

@@ -24,9 +24,40 @@
     }
   }
 
+  public struct ScanCameraPlanes {
+    fileprivate let luma, chroma: any MTLTexture
+    fileprivate let x, y: SIMD4<Float>
+
+    public init(luma: any MTLTexture, chroma: any MTLTexture, x: SIMD3<Float>, y: SIMD3<Float>,
+      videoRange: Bool, rec709: Bool)
+    {
+      self.luma = luma
+      self.chroma = chroma
+      self.x = SIMD4(x, videoRange ? 2 : 1)
+      self.y = SIMD4(y, rec709 ? 1 : 0)
+    }
+  }
+
+  /// Publish a fresh immutable table on the mesh worker. In-flight commands
+  /// retain the preceding allocation until they finish reading it.
+  public struct ScanCellBuffer: @unchecked Sendable {
+    fileprivate let buffer: any MTLBuffer
+    fileprivate let grid: SIMD2<UInt32>
+
+    public init?(_ coverage: MeshCoverage, device: any MTLDevice) {
+      let table = MeshCellTable(coverage)
+      grid = SIMD2(UInt32(table.slots.count - 1), (1 / coverage.rule.voxel).bitPattern)
+      guard let buffer = table.slots.withUnsafeBytes({
+        device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
+      }) else { return nil }
+      self.buffer = buffer
+    }
+  }
+
   /// Immutable buffers. Metal retains submitted resources until command completion.
   public struct ScanMeshBuffers: @unchecked Sendable {
     public let vertexCount: Int
+    public var modelMatrix = matrix_identity_float4x4
     private let hintTime: Double
     private var scanVertices: UnsafeBufferPointer<ScanVertex> {
       UnsafeBufferPointer(start: vertices.contents().assumingMemoryBound(to: ScanVertex.self),
@@ -49,6 +80,10 @@
         fadedCount = updated.count { $0.fade < 1 }
       }
       fadeRevision = coverage.fadeRevision
+    }
+
+    public init?(local mesh: ScanMesh, device: any MTLDevice) {
+      self.init(mesh, opacity: Array(repeating: 1, count: mesh.vertices.count), device: device)
     }
 
     public init?(_ mesh: ScanMesh, opacity: [Float], device: any MTLDevice,
@@ -201,10 +236,12 @@
     #if canImport(RealityKit) && os(iOS)
       public func composite(
         _ context: ARView.PostProcessContext, buffers: [ScanMeshBuffers],
-        projectionView: simd_float4x4, rule: MeshCoverageRule, reduceMotion: Bool
+        projectionView: simd_float4x4, rule: MeshCoverageRule, reduceMotion: Bool,
+        planes: ScanCameraPlanes? = nil, cells: ScanCellBuffer? = nil
       ) {
         render(to: context.targetColorTexture, command: context.commandBuffer, buffers: buffers,
           projectionView: projectionView, camera: context.sourceColorTexture, rule: rule,
+          planes: planes, cells: cells,
           time: ProcessInfo.processInfo.systemUptime, reduceMotion: reduceMotion)
       }
     #endif
@@ -212,7 +249,8 @@
     public func render(
       to target: any MTLTexture, command: any MTLCommandBuffer, buffers: [ScanMeshBuffers],
       projectionView: simd_float4x4, camera: (any MTLTexture)? = nil,
-      rule: MeshCoverageRule = .init(), cuts: [RoomSlab] = [],
+      rule: MeshCoverageRule = .init(), planes: ScanCameraPlanes? = nil, cells: ScanCellBuffer? = nil,
+      cuts: [RoomSlab] = [],
       time: Double = 0, reduceMotion: Bool = false
     ) {
       if let camera {
@@ -261,12 +299,20 @@
       if let camera {
         var size = SIMD2(Float(target.width), Float(target.height))
         encoder.setVertexBytes(&size, length: MemoryLayout<SIMD2<Float>>.stride, index: 2)
+        let linear: Float
+        switch target.pixelFormat {
+        case .bgra8Unorm_srgb, .rgba8Unorm_srgb, .rgba16Float, .bgr10_xr_srgb, .bgra10_xr_srgb:
+          linear = 1
+        default: linear = 0
+        }
         var style = (rule.stripeStyle, rule.edgeStyle, SIMD4(rule.red, rule.dotRadius),
-          SIMD4(size.x, size.y, rule.crawlOffset(time: time, reduceMotion: reduceMotion), rule.stillDetail == nil ? 0 : 1))
+          SIMD4(size.x, size.y, rule.crawlOffset(time: time, reduceMotion: reduceMotion), rule.stillDetail == nil ? 0 : 1),
+          planes?.x ?? .zero, planes?.y ?? .zero, SIMD4<Float>(linear, 0, 0, 0))
         withUnsafeBytes(of: &style) {
           encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 0)
         }
-        encoder.setFragmentTexture(camera, index: 0)
+        encoder.setFragmentTexture(planes?.luma ?? camera, index: 0)
+        encoder.setFragmentTexture(planes?.chroma ?? camera, index: 1)
 
         // A zero-fade full-screen triangle supplies the camera everywhere, including
         // when source and output sizes or formats differ. Default depth writes are off.
@@ -277,6 +323,15 @@
         }
         var identity = matrix_identity_float4x4
         encoder.setVertexBytes(&identity, length: MemoryLayout<simd_float4x4>.stride, index: 1)
+        encoder.setVertexBytes(&identity, length: MemoryLayout<simd_float4x4>.stride, index: 3)
+        var grid = cells?.grid ?? SIMD2<UInt32>.zero
+        encoder.setVertexBytes(&grid, length: MemoryLayout<SIMD2<UInt32>>.stride, index: 4)
+        if let cells {
+          encoder.setVertexBuffer(cells.buffer, offset: 0, index: 5)
+        } else {
+          var empty = SIMD4<Int32>.zero
+          encoder.setVertexBytes(&empty, length: MemoryLayout<SIMD4<Int32>>.stride, index: 5)
+        }
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
       } else {
         var count = UInt32(cuts.count)
@@ -287,6 +342,10 @@
       var matrix = projectionView
       encoder.setVertexBytes(&matrix, length: MemoryLayout<simd_float4x4>.stride, index: 1)
       for buffer in buffers where (buffer.classes != nil) == viewer {
+        if !viewer {
+          var model = buffer.modelMatrix
+          encoder.setVertexBytes(&model, length: MemoryLayout<simd_float4x4>.stride, index: 3)
+        }
         if let classes = buffer.classes { encoder.setFragmentBuffer(classes, offset: 0, index: 2) }
         encoder.setVertexBuffer(buffer.vertices, offset: 0, index: 0)
         encoder.drawIndexedPrimitives(
@@ -295,7 +354,7 @@
       }
       encoder.endEncoding()
       if color !== target { Self.copy(color, to: target, command: command) }
-      if camera != nil, !buffers.isEmpty {
+      if camera != nil, rule.stillDetail == nil, !buffers.isEmpty {
         let now = ProcessInfo.processInfo.systemUptime
         if now - lastFadeLog >= 1 {
           lastFadeLog = now
