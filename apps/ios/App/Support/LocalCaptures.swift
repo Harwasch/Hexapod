@@ -13,6 +13,7 @@ struct LocalCapture: Identifiable, Sendable {
   let upload: UploadState?
   private(set) var quarantined = false
   private(set) var savedJob: ModelJob?
+  private(set) var summary: CaptureSummary?
   var manifest: CaptureManifest? {
     quarantined ? nil : try? ScanMetadata.manifest(directory)
   }
@@ -32,6 +33,7 @@ struct LocalCapture: Identifiable, Sendable {
   var canTrainSplat: Bool { hasVideo && !isModel && !interrupted }
   var hasVideo: Bool { FileManager.default.fileExists(atPath: directory.appendingPathComponent("rgb.mov").path) }
   var isSimulated: Bool {
+    if let summary { return summary.simulated }
     struct Identity: Decodable { let device: String }
     guard let data = try? ScanMetadata.read(directory.appendingPathComponent("manifest.json")),
       let identity = try? JSONDecoder().decode(Identity.self, from: data) else { return false }

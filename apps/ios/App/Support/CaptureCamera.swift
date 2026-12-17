@@ -86,6 +86,11 @@
       }
     }
 
+    @MainActor func detach() {
+      releaseExposure()
+      mutex.withLock { device = nil }
+    }
+
     /// What finish() writes into the manifest.
     var settings: (CaptureVideoFormat?, CaptureExposureControl) {
       mutex.withLock { (format, control) }

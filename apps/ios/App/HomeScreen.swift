@@ -92,6 +92,7 @@ enum HexStyle {
         try LocalCapture.list(at: root).map(CaptureRow.init).sorted { $0.date > $1.date }
       }.value
       guard !Task.isCancelled else { return }
+      ModelQueue.shared.restore(next.map(\.local))
       captures = next
       unavailable = false
     } catch { unavailable = true }
@@ -113,7 +114,7 @@ enum HexStyle {
         .overlay {
           if capture.local.quarantined {
             Image(systemName: "folder.badge.questionmark").font(.largeTitle)
-          } else if live && !LaunchMode.current.isUITest {
+          } else if live && !capture.isModel && ModelQueue.shared.active == nil && !LaunchMode.current.isUITest {
             ScanViewer(capture: capture.local, source: nil, embedded: true, poster: true)
               .allowsHitTesting(false).accessibilityHidden(true)
           } else { CaptureThumbnail(video: capture.video) }
@@ -126,7 +127,7 @@ enum HexStyle {
           HStack {
             Image(systemName: capture.symbol)
             Spacer()
-            if capture.local.isSimulated { Text("Simulated").font(.caption2.bold()) }
+            if capture.manifest?.simulated == true { Text("Simulated").font(.caption2.bold()) }
             if capture.local.interrupted { interruptedIcon }
             else { UploadIndicator(upload: upload) }
           }.padding(12)
@@ -246,17 +247,19 @@ private struct CaptureQualityBadge: View {
         if capture.local.quarantined {
           interruptedIcon.font(.largeTitle).frame(height: 180)
         } else if capture.isModel {
-          ScanViewer(capture: capture.local, source: nil, embedded: true)
+          CaptureThumbnail(video: capture.video)
             .frame(height: 330).clipShape(RoundedRectangle(cornerRadius: 26))
         } else if let player {
           VideoPlayer(player: player).frame(height: 300).clipShape(RoundedRectangle(cornerRadius: 26))
             .accessibilityLabel("Scan replay")
         } else { CaptureThumbnail(video: capture.video).frame(height: 300).clipped() }
         HStack(spacing: 18) {
-          if !capture.local.quarantined, capture.isModel, ModelQueue.shared.jobs[capture.id] == nil,
-            let manifest = capture.manifest {
+          if !capture.local.quarantined, capture.isModel, ModelQueue.shared.enabled,
+            ModelQueue.shared.jobs[capture.id] == nil, capture.manifest != nil || capture.local.frozenArea {
             Button {
-              ModelQueue.shared.enqueue(capture.local.directory, manifest: manifest)
+              if let manifest = capture.manifest {
+                ModelQueue.shared.enqueue(capture.local.directory, summary: manifest)
+              } else { ModelQueue.shared.enqueueFrozen(capture.local) }
             } label: { Image(systemName: "cube").instrument() }
               .accessibilityLabel("Build phone model")
           } else if !capture.local.quarantined { ModelRing(id: capture.id) }
@@ -265,10 +268,11 @@ private struct CaptureQualityBadge: View {
             Button { viewing = true } label: {
               Image(systemName: viewerSource == nil ? "cube" : "cube.fill").instrument()
             }.accessibilityLabel("View 3D").accessibilityIdentifier("capture.viewer")
+              .disabled(ModelQueue.shared.active != nil)
           }
           if !comparisons.isEmpty && hasPhone {
             Button { comparing = true } label: { Image(systemName: "rectangle.split.2x1").instrument() }
-              .accessibilityLabel("Compare engines")
+              .accessibilityLabel("Compare engines").disabled(ModelQueue.shared.active != nil)
           }
           if let route = capture.route {
             NavigationLink { GlobeScreen(registry: registry, route: route) } label: {
@@ -429,7 +433,7 @@ private struct CaptureQualityBadge: View {
           }.sorted { abs($0.date.timeIntervalSince(current.date)) < abs($1.date.timeIntervalSince(current.date)) }
         }.value
       }
-      if !LaunchMode.current.isUITest && !capture.local.interrupted && capture.local.hasVideo { player = AVPlayer(url: capture.video) }
+      if !capture.isModel && !LaunchMode.current.isUITest && !capture.local.interrupted && capture.local.hasVideo { player = AVPlayer(url: capture.video) }
     }
     .task(id: [connectionRetry, queue.uploadRevision]) {
       guard !capture.local.interrupted else { return }
@@ -485,7 +489,7 @@ private struct CaptureQualityBadge: View {
   }
 }
 
-@MainActor private struct CaptureThumbnail: View {
+@MainActor struct CaptureThumbnail: View {
   let video: URL
   @State private var thumbnail: UIImage?
   var body: some View {
@@ -780,6 +784,9 @@ private struct ReconstructionStatus: View {
               .accessibilityIdentifier("engine.\(item.rawValue)")
           }
         }.sensoryFeedback(.selection, trigger: engine)
+        Toggle(isOn: Binding(get: { ModelQueue.shared.enabled }, set: { ModelQueue.shared.setEnabled($0) })) {
+          Image(systemName: "iphone.gen3").accessibilityLabel("On-phone model")
+        }.accessibilityLabel("On-phone model").accessibilityIdentifier("model.onPhone")
         if engine == .triangles {
           Toggle(isOn: $modelVideo) { Image(systemName: "video").accessibilityLabel("Record model video") }
             .accessibilityIdentifier("model.video")

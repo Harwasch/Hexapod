@@ -31,6 +31,8 @@
       let view = ARView(
         frame: .zero, cameraMode: model.usesLiveCapture ? .ar : .nonAR,
         automaticallyConfigureSession: false)
+      ModelQueue.shared.trackCamera(view)
+      ModelQueue.shared.trackCamera(view.session)
       view.debugOptions = []
       let coordinator = context.coordinator
       coordinator.view = view
@@ -70,6 +72,8 @@
       coordinator.model.invalidateSplatOrigin()
       coordinator.stop()
       view.session.delegate = nil
+      view.renderCallbacks.postProcess = nil
+      coordinator.model.frameFeed.camera.detach()
     }
 
     @MainActor final class Coordinator: NSObject {

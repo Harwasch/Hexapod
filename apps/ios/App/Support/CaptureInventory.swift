@@ -105,7 +105,8 @@ enum CaptureInventory {
     let job = try ModelJob.load(for: capture, manifest: manifest)
     let file = capture.uploadDirectory.appendingPathComponent("upload.json")
     let upload = fm.fileExists(atPath: file.path) ? try UploadState.load(from: file) : nil
-    return LocalCapture(directory: directory, upload: upload, savedJob: job)
+    return LocalCapture(directory: directory, upload: upload, savedJob: job,
+      summary: manifest.map(CaptureSummary.init))
   }
 
   private static func isolate(_ capture: LocalCapture, in quarantine: URL, error: any Error) -> LocalCapture {

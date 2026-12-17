@@ -1,6 +1,11 @@
 import Foundation
 import LiveSplat
 
+extension ScanMesh {
+  // The PLY reader accepts a 512-byte header, 2M vertices and 4M faces.
+  static let maximumEncodedBytes = 512 + 2_000_000 * 12 + 4_000_000 * 14
+}
+
 struct ScanSidecars: Sendable {
   let directory: URL
   init(capture: URL) {
@@ -10,10 +15,15 @@ struct ScanSidecars: Sendable {
   var splatCache: URL { directory.appendingPathComponent("splat.lod") }
   var meshURL: URL { directory.appendingPathComponent("mesh.ply") }
   var logURL: URL { directory.appendingPathComponent("coverage.jsonl") }
-  func save(_ mesh: ScanMesh, coverage: MeshCoverage) throws {
+  func save(_ mesh: ScanMesh, coverage: MeshCoverage, original: URL? = nil) throws {
     guard !mesh.faces.isEmpty else { return }
+    if let original { try mesh.encoded().write(to: original, options: .atomic) }
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    try mesh.encoded().write(to: meshURL, options: .atomic)
+    if let original {
+      try FileManager.default.linkItem(at: original, to: meshURL)
+    } else {
+      try mesh.encoded().write(to: meshURL, options: .atomic)
+    }
     try coverage.write(to: logURL)
   }
   func remove() throws {

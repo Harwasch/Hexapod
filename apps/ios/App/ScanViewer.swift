@@ -2,6 +2,7 @@
   import Foundation
   import LiveSplat
   import QuartzCore
+  import os
   import UIKit
   @preconcurrency import GLTFKit2
   @preconcurrency import SceneKit
@@ -135,10 +136,11 @@
         failed = false
         defer { if !Task.isCancelled { loading = false } }
         textured = nil
-        if scene?.isCloud == true { scene = nil }
+        let needsMesh = layer == .mesh || (layer == .cloud && source?.format == .splat)
+        if !needsMesh || scene?.isCloud == true { scene = nil }
         let files = ScanSidecars(capture: capture.directory)
         let url = files.meshURL
-        if scene == nil {
+        if needsMesh && scene == nil {
           let local = await Task.detached(priority: .userInitiated) {
             try? ViewerScene(meshURL: url)
           }.value
@@ -146,6 +148,7 @@
           scene = local
         }
         if scene == nil && !capture.quarantined { fallback = await CapturePreview.image(directory: capture.directory) }
+        guard !Task.isCancelled else { return }
         do {
           if layer == .phone {
             let model = files.model
@@ -198,7 +201,13 @@
 
   private struct SceneAsset: @unchecked Sendable {
     let scene: SCNScene
-    init(url: URL) throws { scene = try SCNScene(url: url, options: nil) }
+    init(url: URL) throws {
+      let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+      guard info.isRegularFile == true, info.isSymbolicLink != true, let bytes = info.fileSize,
+        ModelQueue.validModel(url) else { throw LiveSplatError.invalidFrame }
+      try PhoneModel.require(available: Int(os_proc_available_memory()) - bytes, hot: PhoneModel.tooHot)
+      scene = try SCNScene(url: url, options: nil)
+    }
   }
 
   /// Both textured formats use the same orbit math and gestures as the Metal viewer.
@@ -226,6 +235,7 @@
     }
     static func dismantleUIView(_ view: SCNView, coordinator: Controller) {
       coordinator.stop()
+      view.scene = nil
     }
 
     @MainActor final class Controller: NSObject {
@@ -307,7 +317,11 @@
     }
 
     init(meshURL: URL) throws {
-      let mesh = try ScanMesh(data: Data(contentsOf: meshURL, options: .mappedIfSafe))
+      let info = try meshURL.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
+      guard info.isRegularFile == true, info.isSymbolicLink != true,
+        let bytes = info.fileSize, (1...ScanMesh.maximumEncodedBytes).contains(bytes)
+      else { throw LiveSplatError.invalidFrame }
+      let mesh = try ScanMesh(data: Data(contentsOf: meshURL, options: .alwaysMapped))
       guard let device = MTLCreateSystemDefaultDevice(),
         let buffers = ScanMeshBuffers(mesh, opacity: [], device: device)
       else {

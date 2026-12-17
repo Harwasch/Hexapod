@@ -202,6 +202,7 @@ import simd
       CaptureDetails(
         siteName: self?.siteName, siteID: self?.siteID, duration: self?.captureDuration ?? 0)
     }
+    recorder.pauseModelCamera = { [weak self] in self?.arView?.session.pause() }
     recorder.enableMesh = { [weak self] in
       if let self, let view = self.arView { self.setReconstruction(true, in: view) }
     }
@@ -224,6 +225,7 @@ import simd
         if frameFeed.camera.usesMesh, let view = arView, let worker = recorder.worker {
           recorder.mesh = MeshScan(size: view.bounds.size, session: modelMode ? view.session : nil,
             ingress: recorder.ingress, worker: worker)
+          if let mesh = recorder.mesh { ModelQueue.shared.trackCamera(mesh) }
           frameFeed.setMesh(recorder.mesh)
         }
         if !modelMode && (splatEnabled || recorder.mesh == nil) { installPreview() }
@@ -236,7 +238,8 @@ import simd
         arView?.renderCallbacks.postProcess = nil
         (overlay as? RealityAnswerOverlay)?.setScanning(false)
       case .saved(let directory):
-        if let view = arView, frameFeed.camera.usesMesh { setReconstruction(false, in: view) }
+        // Do not restart world tracking just to switch formats before teardown.
+        if !modelMode, let view = arView, frameFeed.camera.usesMesh { setReconstruction(false, in: view) }
         savedCapture = directory
         if usesLiveCapture, cameraReady, let view = arView {
           splatWorld.record(capture: directory, session: ObjectIdentifier(view.session))
@@ -794,6 +797,7 @@ import simd
     previewTask = nil
     frameFeed.setTrainedPreview(nil)
     perceptionDriver?.resetSelection(enabled: false)
+    perceptionDriver?.setRenderer(nil)
     frameFeed.setPerceptionDriver(nil)
     let stoppedDriver = perceptionDriver
     replayTask?.cancel()

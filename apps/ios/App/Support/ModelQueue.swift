@@ -3,7 +3,35 @@ import Foundation
 
 #if os(iOS)
   import Observation
+  import os
 #endif
+
+enum PhoneModel {
+  static let key = "model.onPhone"
+  static func enabled(in defaults: UserDefaults) -> Bool {
+    defaults.object(forKey: key) == nil || defaults.bool(forKey: key)
+  }
+
+  static let minimumHeadroom = 1536 << 20
+  struct Pause: Error {}
+
+  static func require(available: Int, hot: Bool) throws {
+    guard !hot, available > minimumHeadroom else { throw Pause() }
+  }
+
+  #if os(iOS)
+    static var tooHot: Bool {
+      switch ProcessInfo.processInfo.thermalState {
+      case .nominal, .fair: return false
+      default: return true
+      }
+    }
+
+    static func checkResources() throws {
+      try require(available: Int(os_proc_available_memory()), hot: tooHot)
+    }
+  #endif
+}
 
 enum ModelEngine: String, Codable, Sendable, CaseIterable {
   case triangles, area
@@ -41,9 +69,19 @@ struct ModelJob: Codable, Sendable, Equatable {
   static func load(for capture: LocalCapture, manifest: CaptureManifest?) throws -> Self? {
     let files = ScanSidecars(capture: capture.directory)
     let fm = FileManager.default
+    let engine: ModelEngine = capture.frozenArea ? .area : .triangles
+    if capture.isModel, SessionJournal.reconstructionInterrupted(in: capture.directory) {
+      // The journal survives even if the last job write was lost. Only the
+      // queue's initial restore adopts this record, never a live progress poll.
+      var failed = Self(id: capture.id, engine: engine, startedAt: manifest?.startedAt ?? capture.id,
+        output: files.model.lastPathComponent)
+      failed.requested = true
+      failed.phase = .failed
+      failed.error = "rebuild crashed"
+      return failed
+    }
     guard fm.fileExists(atPath: files.job.path) else { return nil }
     let job = try JSONDecoder().decode(Self.self, from: ScanMetadata.read(files.job, limit: 1 << 20))
-    let engine: ModelEngine = capture.frozenArea ? .area : .triangles
     guard capture.isModel, job.id == capture.id, job.engine == engine,
       job.startedAt == (manifest?.startedAt ?? capture.id), job.output == files.model.lastPathComponent,
       (0...1).contains(job.progress) else { throw CaptureError.invalidFile }
@@ -81,7 +119,8 @@ protocol ModelRebuilding: Sendable {
 #endif
 @MainActor final class ModelQueue {
   #if os(iOS)
-    static let shared = ModelQueue(renderer: AppleReconstruction())
+    static let shared = ModelQueue(renderer: AppleReconstruction(), defaults: .standard,
+      resources: PhoneModel.checkResources)
   #endif
   private let renderer: any ModelRebuilding
   private var directories: [String: URL] = [:]
@@ -93,7 +132,53 @@ protocol ModelRebuilding: Sendable {
   private var camera = false
   private var task: Task<Void, Never>?
 
-  init(renderer: any ModelRebuilding) { self.renderer = renderer }
+  private let defaults: UserDefaults?
+  private let resources: () throws -> Void
+  private(set) var enabled: Bool
+
+  init(renderer: any ModelRebuilding, defaults: UserDefaults? = nil,
+    resources: @escaping () throws -> Void = {})
+  {
+    self.renderer = renderer
+    self.defaults = defaults
+    self.resources = resources
+    enabled = defaults.map { PhoneModel.enabled(in: $0) } ?? true
+  }
+
+  func setEnabled(_ value: Bool) {
+    defaults?.set(value, forKey: PhoneModel.key)
+    enabled = value
+    if !value { pauseAll() }
+    pump()
+  }
+
+  // A system memory warning or disabling the setting requires explicit Play.
+  // Don't immediately start the next scan while a cancelled session drains.
+  func pauseAll() {
+    for id in pending { pauseForPlay(id) }
+    pending.removeAll()
+    if let active, jobs[active]?.phase == .running || jobs[active]?.phase == .paused {
+      pauseForPlay(active)
+      task?.cancel()
+    }
+  }
+
+  private func pauseForPlay(_ id: String) {
+    transition(id, .paused)
+    if jobs[id]?.phase == .paused { awaitingResume.insert(id) }
+  }
+
+  // Session.pause() and SwiftUI disappearance aren't destruction barriers. Track
+  // actual lifetimes, including the last Metal command retaining a mesh owner.
+  private struct Resource { weak var owner: AnyObject? }
+  private var cameraResources: [Resource] = []
+  private var checkingRelease = false
+
+  func trackCamera(_ owner: AnyObject) {
+    cameraResources.removeAll { $0.owner == nil }
+    cameraResources.append(Resource(owner: owner))
+    if active != nil { environment() }
+  }
 
   func environment(foreground: Bool? = nil, hot: Bool? = nil, camera: Bool? = nil) {
     if let foreground { self.foreground = foreground }
@@ -106,7 +191,9 @@ protocol ModelRebuilding: Sendable {
     pump()
   }
 
-  private var blocked: Bool { !foreground || hot || camera }
+  private var blocked: Bool {
+    !enabled || !foreground || hot || camera || cameraResources.contains { $0.owner != nil }
+  }
 
   @discardableResult func restore(root: URL) async -> [LocalCapture] {
     do {
@@ -138,7 +225,7 @@ protocol ModelRebuilding: Sendable {
   private(set) var awaitingResume = Set<String>()
 
   func resume(_ id: String) {
-    guard awaitingResume.remove(id) != nil else { return }
+    guard enabled, active != id, awaitingResume.remove(id) != nil else { return }
     transition(id, .queued)
     pending.append(id)
     pump()
@@ -151,6 +238,10 @@ protocol ModelRebuilding: Sendable {
   }
 
   func enqueue(_ directory: URL, manifest: CaptureManifest) {
+    enqueue(directory, summary: CaptureSummary(manifest))
+  }
+
+  func enqueue(_ directory: URL, summary manifest: CaptureSummary) {
     guard manifest.mode == "model" else { return }
     enqueue(
       directory, engine: manifest.engine == "area" ? .area : .triangles, start: manifest.startedAt)
@@ -163,7 +254,7 @@ protocol ModelRebuilding: Sendable {
 
   private func enqueue(_ directory: URL, engine: ModelEngine, start: String) {
     let id = directory.lastPathComponent
-    guard jobs[id] == nil, FileManager.default.fileExists(atPath: directory.path) else { return }
+    guard enabled, jobs[id] == nil, FileManager.default.fileExists(atPath: directory.path) else { return }
     let files = ScanSidecars(capture: directory)
     directories[id] = directory
     var job = ModelJob(
@@ -191,7 +282,7 @@ protocol ModelRebuilding: Sendable {
   }
 
   func retry(_ id: String) {
-    guard let phase = jobs[id]?.phase, phase == .failed || phase == .cancelled else { return }
+    guard enabled, active != id, let phase = jobs[id]?.phase, phase == .failed || phase == .cancelled else { return }
     jobs[id]?.error = nil
     transition(id, .queued)
     pending.append(id)
@@ -239,12 +330,30 @@ protocol ModelRebuilding: Sendable {
   }
 
   private func pump() {
-    guard !blocked, active == nil else { return }
+    guard active == nil, !pending.isEmpty, enabled, foreground, !camera else { return }
+    if hot {
+      for id in pending where jobs[id]?.phase == .queued { transition(id, .paused) }
+      return
+    }
+    if cameraResources.contains(where: { $0.owner != nil }) {
+      guard !checkingRelease else { return }
+      checkingRelease = true
+      Task { [weak self] in
+        try? await Task.sleep(for: .milliseconds(100))
+        self?.checkingRelease = false
+        self?.pump()
+      }
+      return
+    }
     while !pending.isEmpty {
       let id = pending.removeFirst()
       guard let directory = directories[id], let job = jobs[id],
         job.phase == .queued || job.phase == .paused
       else { continue }
+      do { try resources() } catch {
+        pauseForPlay(id)
+        continue
+      }
       let files = ScanSidecars(capture: directory)
       jobs[id]?.skipped = []
       transition(id, .running)
@@ -256,9 +365,17 @@ protocol ModelRebuilding: Sendable {
           self.task = nil
           self.pump()
         }
+        var started = false
         do {
           try Task.checkCancellation()
-          try? FileManager.default.removeItem(at: files.partial)
+          try await Task.detached(priority: .utility) {
+            try SessionJournal.reconstruction(in: directory)
+          }.value
+          started = true
+          try Task.checkCancellation()
+          if FileManager.default.fileExists(atPath: files.partial.path) {
+            try FileManager.default.removeItem(at: files.partial)
+          }
           try await renderer.build(directory, engine: job.engine) { update in
             await self.receive(update, for: id)
           }
@@ -273,9 +390,23 @@ protocol ModelRebuilding: Sendable {
         } catch {
           try? FileManager.default.removeItem(at: files.partial)
           if self.jobs[id]?.phase == .paused {
-            self.pending.insert(id, at: 0)
+            if self.enabled && !self.awaitingResume.contains(id) { self.pending.insert(id, at: 0) }
+          } else if !Task.isCancelled && error is PhoneModel.Pause {
+            self.pauseForPlay(id)
           } else if !Task.isCancelled {
             self.jobs[id]?.error = ModelDiagnostics.reason(error)
+            self.transition(id, .failed)
+          }
+        }
+        if started, let outcome = self.jobs[id]?.phase.rawValue {
+          do {
+            try await Task.detached(priority: .utility) {
+              try SessionJournal.reconstruction(in: directory, outcome: outcome)
+            }.value
+          } catch {
+            self.jobs[id]?.error = ModelDiagnostics.reason(error)
+            self.pending.removeAll { $0 == id }
+            self.awaitingResume.remove(id)
             self.transition(id, .failed)
           }
         }

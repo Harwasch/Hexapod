@@ -206,3 +206,37 @@ extension ModelSamples {
       ? Map(width: map.width, height: height, values: result) : nil
   }
 }
+
+/// The capture is immutable. Publish one complete file at a time, outside the
+/// input directory until finalized. A pause or retry reuses committed images.
+extension ModelSamples {
+  func writeFolder(indices: [Int], encode: (Int, URL) throws -> Void) throws -> URL {
+    guard !indices.isEmpty else { throw CaptureError.incomplete }
+    let fm = FileManager.default
+    let root = ScanSidecars(capture: directory).directory
+      .appendingPathComponent("heic-v1-\(stills.count)-\(indices.count)")
+    let folder = root.appendingPathComponent("images")
+    for dir in [root, folder] {
+      try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+      let info = try dir.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+      guard info.isDirectory == true, info.isSymbolicLink != true else { throw CaptureError.invalidFile }
+    }
+    let pending = root.appendingPathComponent("encoding.heic")
+    if fm.fileExists(atPath: pending.path) { try fm.removeItem(at: pending) }
+    defer { try? fm.removeItem(at: pending) }
+    for index in indices {
+      try Task.checkCancellation()
+      guard stills.indices.contains(index) else { throw CaptureError.invalidFrame }
+      let target = folder.appendingPathComponent(String(format: "%08d.heic", index))
+      let cached = fm.fileExists(atPath: target.path)
+      if !cached { try encode(index, pending) }
+      let info = try (cached ? target : pending).resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+      guard info.isRegularFile == true, info.isSymbolicLink != true, (info.fileSize ?? 0) > 0
+      else { throw CaptureError.invalidFile }
+      if !cached { try fm.moveItem(at: pending, to: target) }
+    }
+    guard try fm.contentsOfDirectory(atPath: folder.path).count == indices.count
+    else { throw CaptureError.invalidFile }
+    return folder
+  }
+}

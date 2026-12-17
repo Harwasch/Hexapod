@@ -1,98 +1,104 @@
 #if os(iOS)
+  import AVFoundation
   import Capture
-  import CoreImage
-  import CoreMotion
   import CoreVideo
   import Foundation
   import ImageIO
+  import UniformTypeIdentifiers
   @preconcurrency import RealityKit
 
   extension ModelSamples {
-    func sample(at index: Int, context: CIContext) throws -> PhotogrammetrySample {
-      guard stills.indices.contains(index) else { throw CaptureError.invalidFrame }
-      let still = stills[index]
-      let frame = still.frame
-      guard
-        let image = CIImage(
-          contentsOf: directory.appendingPathComponent(still.file),
-          options: [.applyOrientationProperty: false]),
-        image.extent.width == CGFloat(frame.imageWidth),
-        image.extent.height == CGFloat(frame.imageHeight)
-      else { throw CaptureError.invalidFile }
-      var buffer: CVPixelBuffer?
-      guard
-        CVPixelBufferCreate(
-          nil, frame.imageWidth, frame.imageHeight,
-          kCVPixelFormatType_32BGRA, nil, &buffer) == kCVReturnSuccess, let buffer
-      else { throw CaptureError.recordingFailed }
-      context.render(image, to: buffer)
-      var result = PhotogrammetrySample(id: index, image: buffer)
-      let down = Self.gravity(frame)
-      result.gravity = CMAcceleration(x: down.x, y: down.y, z: down.z)
-      if let lens = lenses[index] {
-        var exif: [String: Any] = [:]
-        var tiff: [String: Any] = [:]
-        exif[kCGImagePropertyExifFocalLength as String] = lens.focalLength
-        exif[kCGImagePropertyExifFocalLenIn35mmFilm as String] = lens.equivalent35
-        exif[kCGImagePropertyExifLensModel as String] = lens.lens
-        tiff[kCGImagePropertyTIFFMake as String] = lens.make
-        tiff[kCGImagePropertyTIFFModel as String] = lens.model
-        tiff[kCGImagePropertyTIFFOrientation as String] = lens.orientation
-        result.metadata = [
-          kCGImagePropertyExifDictionary as String: exif,
-          kCGImagePropertyTIFFDictionary as String: tiff,
-        ]
-      }
-      // Camera is get-only. Keep poses and intrinsics indexed by this sample ID in stills.json.
-      if let depth = depthMap(at: index) {
-        var map: CVPixelBuffer?
-        if CVPixelBufferCreate(
-          nil, depth.width, depth.height, kCVPixelFormatType_DepthFloat32,
-          nil, &map) == kCVReturnSuccess, let map,
-          CVPixelBufferLockBaseAddress(map, []) == kCVReturnSuccess
-        {
-          defer { CVPixelBufferUnlockBaseAddress(map, []) }
-          if let base = CVPixelBufferGetBaseAddress(map) {
-            depth.values.withUnsafeBytes { bytes in
-              guard let source = bytes.baseAddress else { return }
-              for row in 0..<depth.height {
-                base.advanced(by: row * CVPixelBufferGetBytesPerRow(map)).copyMemory(
-                  from: source.advanced(by: row * depth.width * 4),
-                  byteCount: depth.width * 4)
-              }
-            }
-            result.depthDataMap = map
-          }
+    func encodeHEIC(_ index: Int, to url: URL) throws {
+      try autoreleasepool {
+        guard stills.indices.contains(index) else { throw CaptureError.invalidFrame }
+        let still = stills[index]
+        let frame = still.frame
+        let jpeg = directory.appendingPathComponent(still.file)
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        // Bound even a malformed, internally consistent manifest to 64 MiB of RGBA.
+        guard frame.imageWidth * frame.imageHeight <= 16_777_216,
+          let source = CGImageSourceCreateWithURL(jpeg as CFURL, options),
+          CGImageSourceGetCount(source) == 1, CGImageSourceGetStatus(source) == .statusComplete,
+          let info = CGImageSourceCopyPropertiesAtIndex(source, 0, options) as? [CFString: Any],
+          info[kCGImagePropertyPixelWidth] as? Int == frame.imageWidth,
+          info[kCGImagePropertyPixelHeight] as? Int == frame.imageHeight,
+          let image = CGImageSourceCreateImageAtIndex(source, 0, options),
+          let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.heic.identifier as CFString, 1, nil)
+        else { throw CaptureError.invalidFile }
+
+        var exif = info[kCGImagePropertyExifDictionary] as? [CFString: Any] ?? [:]
+        var tiff = info[kCGImagePropertyTIFFDictionary] as? [CFString: Any] ?? [:]
+        if let seconds = frame.exposureDurationS, seconds > 0, seconds <= 1 {
+          exif[kCGImagePropertyExifExposureTime] = seconds
         }
+        if let iso = frame.iso, (1...65535).contains(iso) {
+          exif[kCGImagePropertyExifISOSpeedRatings] = [Int(iso.rounded())]
+        }
+        let lens = lenses[index]
+        if let value = lens?.focalLength, value > 0 { exif[kCGImagePropertyExifFocalLength] = value }
+        if let value = lens?.equivalent35, (1...65535).contains(value) {
+          exif[kCGImagePropertyExifFocalLenIn35mmFilm] = Int(value.rounded())
+        }
+        if let name = lens?.lens { exif[kCGImagePropertyExifLensModel] = name }
+        if let make = lens?.make { tiff[kCGImagePropertyTIFFMake] = make }
+        if let model = lens?.model { tiff[kCGImagePropertyTIFFModel] = model }
+        var properties: [CFString: Any] = [
+          kCGImagePropertyExifDictionary: exif, kCGImagePropertyTIFFDictionary: tiff,
+          kCGImageDestinationLossyCompressionQuality: ModelStillEncoding.jpegQuality,
+        ]
+        if let orientation = lens?.orientation ?? (info[kCGImagePropertyOrientation] as? Int),
+          (1...8).contains(orientation) { properties[kCGImagePropertyOrientation] = orientation }
+        CGImageDestinationAddImage(destination, image, properties as CFDictionary)
+
+        // Image I/O has a public auxiliary depth representation. There is no
+        // documented Object Capture gravity writer. Preserve the original poses.
+        if let map = depthMap(at: index) {
+          let description: [CFString: Any] = [
+            kCGImagePropertyPixelFormat: kCVPixelFormatType_DepthFloat32,
+            kCGImagePropertyWidth: map.width, kCGImagePropertyHeight: map.height,
+            kCGImagePropertyBytesPerRow: map.width * MemoryLayout<Float>.stride,
+          ]
+          let input: [AnyHashable: Any] = [
+            kCGImageAuxiliaryDataInfoData as String: map.values.withUnsafeBytes { Data($0) },
+            kCGImageAuxiliaryDataInfoDataDescription as String: description,
+          ]
+          let depth = try AVDepthData(fromDictionaryRepresentation: input)
+          var type: NSString?
+          guard let data = depth.dictionaryRepresentation(forAuxiliaryDataType: &type), let type
+          else { throw CaptureError.invalidFrame }
+          CGImageDestinationAddAuxiliaryDataInfo(destination, type as CFString, data as CFDictionary)
+        }
+        guard CGImageDestinationFinalize(destination) else { throw CaptureError.recordingFailed }
       }
-      return result
     }
   }
 
-  /// The only cross-task operation on the session is cancellation.
-  private final class ReconstructionRun: @unchecked Sendable {
-    private let session: PhotogrammetrySession
-    private let lock = NSLock()
+  /// Own creation, request submission, iteration and cancellation on one actor.
+  private actor ReconstructionRun {
+    private var session: PhotogrammetrySession?
     private var cancelled = false
-    init(_ session: PhotogrammetrySession) { self.session = session }
 
     func cancel() {
-      lock.withLock { cancelled = true }
-      session.cancel()
+      cancelled = true
+      session?.cancel()
     }
 
     func process(
-      directory: URL, output: URL,
+      directory: URL, input: URL, checkpoint: URL, output: URL,
       update: @escaping @Sendable (ModelUpdate) async -> Void
     ) async throws {
+      guard !cancelled else { throw CancellationError() }
+      try PhoneModel.checkResources()
+      var config = PhotogrammetrySession.Configuration(checkpointDirectory: checkpoint)
+      config.isObjectMaskingEnabled = false
+      let session = try PhotogrammetrySession(input: input, configuration: config)
+      self.session = session
+      defer { self.session = nil }
       var iterator = session.outputs.makeAsyncIterator()
-      try lock.withLock {
-        guard !cancelled else { throw CancellationError() }
-        try session.process(requests: [.modelFile(url: output, detail: .reduced)])
-      }
+      try session.process(requests: [.modelFile(url: output, detail: .reduced)])
       var failure: (any Error)?
       var complete = false
-      while let event = try await iterator.next() {
+      while let event = try await iterator.next(isolation: self) {
         switch event {
         case .requestProgress(_, let value): await update(.progress(value))
         case .invalidSample(let index, let reason):
@@ -113,7 +119,7 @@
     }
   }
 
-  struct AppleReconstruction: ModelRebuilding {
+  actor AppleReconstruction: ModelRebuilding {
     func build(
       _ directory: URL, engine: ModelEngine,
       update: @escaping @Sendable (ModelUpdate) async -> Void
@@ -129,44 +135,38 @@
       if let bytes = capacity.volumeAvailableCapacityForImportantUsage, bytes < 512 * 1024 * 1024 {
         throw CocoaError(.fileWriteOutOfSpace)
       }
-      let area = try engine == .area ? AreaInventory.materialize(directory) : nil
-      let checkpoint = area?.appendingPathComponent("checkpoints") ?? files.checkpoints
-      try FileManager.default.createDirectory(at: checkpoint, withIntermediateDirectories: true)
-      var config = PhotogrammetrySession.Configuration(checkpointDirectory: checkpoint)
-      config.isObjectMaskingEnabled = false
-      let run: ReconstructionRun
-      if let area {
-        run = try ReconstructionRun(
-          PhotogrammetrySession(
-            input: area.appendingPathComponent("images"), configuration: config))
+      let input: URL
+      if engine == .area {
+        input = try AreaInventory.materialize(directory).appendingPathComponent("images")
       } else {
         let inputs = try ModelSamples(directory)
-        let context = CIContext(options: [.cacheIntermediates: false])
         let indices = inputs.indices(limit: PhotogrammetrySession.limits.maximumNumberOfInputImages)
-        guard !indices.isEmpty else { throw CaptureError.incomplete }
         let selected = Set(indices)
-        for i in inputs.stills.indices where !selected.contains(i) { await update(.skipped(i)) }
-        let samples = indices.lazy.compactMap { index -> PhotogrammetrySample? in
-          autoreleasepool {
-            do { return try inputs.sample(at: index, context: context) } catch {
-              SessionJournal.note(
-                .error(stage: "sample-\(index)", code: ModelDiagnostics.reason(error)),
-                in: directory)
-              return nil
-            }
-          }
+        for i in inputs.stills.indices where !selected.contains(i) {
+          try Task.checkCancellation()
+          await update(.skipped(i))
         }
-        run = try ReconstructionRun(PhotogrammetrySession(input: samples, configuration: config))
+        input = try inputs.writeFolder(indices: indices) { index, url in
+          try PhoneModel.checkResources()
+          try inputs.encodeHEIC(index, to: url)
+        }
       }
+      // Never resume the old sequence session with a different input format.
+      let checkpoint = input.deletingLastPathComponent().appendingPathComponent("checkpoints")
+      try FileManager.default.createDirectory(at: checkpoint, withIntermediateDirectories: true)
+      let info = try checkpoint.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+      guard info.isDirectory == true, info.isSymbolicLink != true else { throw CaptureError.invalidFile }
       try Task.checkCancellation()
-      // Keep the outputs reader alive through asynchronous cancellation. A cancelled
-      // iterator can end before the framework has released its camera/GPU resources.
+      let run = ReconstructionRun()
+      // The independent output reader must drain even if the caller is cancelled.
       try await withTaskCancellationHandler {
-        try await Task.detached(priority: .utility) {
-          try await run.process(directory: directory, output: files.partial, update: update)
+        try Task.checkCancellation()
+        try await Task(priority: .utility) {
+          try await run.process(directory: directory, input: input, checkpoint: checkpoint,
+            output: files.partial, update: update)
         }.value
       } onCancel: {
-        run.cancel()
+        Task { await run.cancel() }
       }
       #endif
     }

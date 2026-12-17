@@ -27,6 +27,7 @@ enum SessionEvent: Codable, Sendable {
   case saving
   case saved
   case error(stage: String, code: String)
+  case reconstruction(stage: String, outcome: String?)
   case upload(String)
   case limit(String)
 }
@@ -194,20 +195,70 @@ final class SessionJournal: @unchecked Sendable {
   // must never invalidate manifest sizes or alter a resumable archive.
   private static let tailLock = NSLock()
   static func note(_ event: SessionEvent, in directory: URL) {
-    tailLock.withLock {
+    guard FileManager.default.fileExists(atPath: directory.appendingPathComponent("session.jsonl").path)
+    else { return }
+    do { try appendTail(event, in: directory, durable: false) }
+    catch { NSLog("Could not append scan lifecycle") }
+  }
+
+  // Old scans may predate session.jsonl. Always create its local continuation.
+  static func reconstruction(in directory: URL, outcome: String? = nil) throws {
+    let stage = outcome == nil ? "reconstruction-started" : "reconstruction-ended"
+    try appendTail(.reconstruction(stage: stage, outcome: outcome), in: directory, durable: true)
+  }
+
+  private static let tailLimit = 1 << 20
+
+  private static func appendTail(_ event: SessionEvent, in directory: URL, durable: Bool) throws {
+    try tailLock.withLock {
       let url = directory.appendingPathComponent("lifecycle.jsonl")
-      guard FileManager.default.fileExists(atPath: directory.appendingPathComponent("session.jsonl").path)
-      else { return }
-      do {
-        if !FileManager.default.fileExists(atPath: url.path) {
-          try Data().write(to: url, options: .withoutOverwriting)
+      if !FileManager.default.fileExists(atPath: url.path) {
+        try Data().write(to: url, options: .withoutOverwriting)
+      }
+      let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+      guard info.isRegularFile == true, info.isSymbolicLink != true else { throw CaptureError.invalidFile }
+      let file = try FileHandle(forUpdating: url)
+      defer { try? file.close() }
+      var end = try file.seekToEnd()
+      guard end <= tailLimit else { throw CaptureError.invalidFile }
+      if end > 0 {
+        try file.seek(toOffset: end - 1)
+        if try file.read(upToCount: 1)?.first != 10 {
+          // Discard only an uncommitted fragment left by a killed writer.
+          try file.seek(toOffset: 0)
+          let data = try file.read(upToCount: tailLimit) ?? Data()
+          end = UInt64((data.lastIndex(of: 10) ?? -1) + 1)
+          try file.truncate(atOffset: end)
         }
-        let file = try FileHandle(forWritingTo: url)
-        defer { try? file.close() }
-        let line = try SessionRecord.line(event)
-        if try file.seekToEnd() + UInt64(line.count) <= 1 << 20 { try file.write(contentsOf: line) }
-      } catch { NSLog("Could not append scan lifecycle") }
+      }
+      let line = try SessionRecord.line(event)
+      // Don't let upload chatter displace the outcome of a running build.
+      let reserve: Int
+      if case .reconstruction(_, .some) = event { reserve = 0 } else { reserve = 512 }
+      guard Int(end) + line.count + reserve <= tailLimit else {
+        if durable { throw CaptureError.incomplete }
+        return
+      }
+      try file.seek(toOffset: end)
+      try file.write(contentsOf: line)
+      if durable { try file.synchronize() }
     }
+  }
+
+  static func reconstructionInterrupted(in directory: URL) -> Bool {
+    let url = directory.appendingPathComponent("lifecycle.jsonl")
+    guard let data = tailLock.withLock({ try? ScanMetadata.read(url, limit: tailLimit) }),
+      var end = data.lastIndex(of: 10) else { return false }
+    let decoder = JSONDecoder()
+    while end > data.startIndex {
+      let start = (data[..<end].lastIndex(of: 10) ?? -1) + 1
+      defer { end = start - 1 }
+      guard let row = try? decoder.decode(SessionRecord.self, from: data[start..<end]),
+        row.version == 1, case .reconstruction(let stage, let outcome) = row.event else { continue }
+      if stage == "reconstruction-started" { return true }
+      if stage == "reconstruction-ended", outcome != nil { return false }
+    }
+    return false
   }
 }
 
@@ -234,9 +285,7 @@ extension SessionJournal {
       let record = try decoder.decode(SessionRecord.self, from: data[start..<end])
       guard record.version == 1 else { throw CaptureError.unsupported }
       if case .mesh(_, _, let span) = record.event {
-        // ScanMesh accepts a 512-byte header, 2M vertices and 4M faces.
-        let maxPLY = 512 + 2_000_000 * 12 + 4_000_000 * 14
-        guard (1...maxPLY).contains(span.bytes),
+        guard (1...ScanMesh.maximumEncodedBytes).contains(span.bytes),
           (0...(meshLimit + surfaceLimit - span.bytes)).contains(span.offset)
         else { throw CaptureError.invalidFile }
       }

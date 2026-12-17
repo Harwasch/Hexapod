@@ -15,6 +15,7 @@
     var onPhase: ((CapturePhase) -> Void)?
     var onChange: ((Bool, Bool) -> Void)?
     var enableMesh: (() -> Void)?
+    var pauseModelCamera: (() -> Void)?
     var model = false
     var recordVideo: Bool { !model || UserDefaults.standard.bool(forKey: "model.video") }
     var mesh: MeshScan?
@@ -117,6 +118,7 @@
         if let scan { await scan.drainShutter() }
         else { worker.journal.record(.finish) }
         ingress.camera.releaseExposure()
+        if model { pauseModelCamera?() }
         await scan?.save(for: directory)
         do {
           try await writer.close()

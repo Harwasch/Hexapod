@@ -11,7 +11,7 @@
       #if targetEnvironment(simulator)
       return false
       #else
-      guard #available(iOS 26.0, *), PhotogrammetrySession.isSupported else { return false }
+      guard #available(iOS 26.0, *) else { return false }
       switch engine {
       case .triangles: return ARCameraView.supportsTriangles
       case .area: return ObjectCaptureSession.isSupported
@@ -40,6 +40,7 @@
         let writer = try AreaWriter(directory: directory, device: UIDevice.current.model)
         self.writer = writer
         let capture = ObjectCaptureSession()
+        ModelQueue.shared.trackCamera(capture)
         session = capture
         seen = []
         fixes = []

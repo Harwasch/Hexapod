@@ -99,3 +99,22 @@ import Testing
   #expect(lifecycle.contains(".receive(on: DispatchQueue.main)"))
   #expect(lifecycle.contains("guard phase == .active"))
 }
+
+@Test func modelStopAndGalleryUsePostersAndFolderReconstruction() throws {
+  let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+  func read(_ name: String) throws -> String {
+    try String(contentsOf: app.appendingPathComponent(name + ".swift"), encoding: .utf8)
+  }
+  let rebuild = try read("Support/AppleReconstruction")
+  #expect(rebuild.contains("PhotogrammetrySession(input: input, configuration: config)"))
+  #expect(rebuild.contains("try autoreleasepool"))
+  #expect(!rebuild.contains("CVPixelBufferCreate") && !rebuild.contains("PhotogrammetrySample("))
+  let camera = try read("ARCameraView")
+  #expect(camera.contains("trackCamera(view.session)") && camera.contains("view.session.delegate = nil"))
+  let screen = try read("CameraScreen")
+  #expect(screen.contains("visible && !building") && screen.contains("CaptureThumbnail("))
+  let gallery = try read("HomeScreen")
+  #expect(gallery.contains("live && !capture.isModel"))
+  #expect(gallery.contains(#".accessibilityLabel("On-phone model")"#))
+  #expect(try read("Support/CapturePreview").contains("CGImageSourceCreateThumbnailAtIndex"))
+}

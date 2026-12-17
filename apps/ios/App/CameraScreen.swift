@@ -285,9 +285,9 @@ private typealias CameraStyle = HexStyle
       }
     } else {
       if allowed && !needsCameraEntry && !busyArea && !usesArea &&
+        visible && !building && !(model.modelMode && model.savedCapture != nil) &&
         (!model.usesLiveCapture || ARCameraView.supportsDevice) {
-        ARCameraView(isActive: visible && scenePhase == .active && !building &&
-          !(model.modelMode && model.savedCapture != nil), model: model).id(cameraAttempt).ignoresSafeArea()
+        ARCameraView(isActive: scenePhase == .active, model: model).id(cameraAttempt).ignoresSafeArea()
       }
       if (!allowed || building || !model.cameraReady), let latestThumbnail {
         Image(uiImage: latestThumbnail).resizable().scaledToFill().blur(radius: 28)
@@ -509,7 +509,12 @@ private typealias CameraStyle = HexStyle
 
   var body: some View {
     ZStack {
-      ScanViewer(capture: capture, source: nil, embedded: true)
+      if capture.isModel {
+        CaptureThumbnail(video: capture.directory.appendingPathComponent("still_00000000.jpg"))
+          .ignoresSafeArea()
+      } else {
+        ScanViewer(capture: capture, source: nil, embedded: true)
+      }
       VStack {
         HStack {
           Button(action: done) { Image(systemName: "xmark").instrument() }

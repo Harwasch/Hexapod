@@ -26,13 +26,17 @@ struct HexApp: App {
             transaction.disablesAnimations = true
           }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)
+          .receive(on: DispatchQueue.main)) { _ in
+          ModelQueue.shared.pauseAll()
+        }
         .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)
           .receive(on: DispatchQueue.main)) { _ in
-          ModelQueue.shared.environment(hot: ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue)
+          ModelQueue.shared.environment(hot: PhoneModel.tooHot)
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
           ModelQueue.shared.environment(foreground: phase == .active,
-            hot: ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue)
+            hot: PhoneModel.tooHot)
           guard phase == .active else { return }
           Task { await CaptureUploadQueue.shared.resumeQueued(models: .shared) }
         }

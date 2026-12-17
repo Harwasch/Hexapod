@@ -50,3 +50,18 @@ import Testing
   let source = try #require(ViewerSource(capture: capture, api: base, remote: nil, fixture: false))
   #expect(source.download.path == "/api/v1/captures/\(id.uuidString)/splat.ply")
 }
+
+@Test func removingLinkedPreviewLeavesPublishedModelMeshIntact() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let bundle = root.appendingPathComponent("Captures/test")
+  try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+  let original = bundle.appendingPathComponent("mesh.ply")
+  let files = ScanSidecars(capture: bundle)
+  let mesh = ScanMesh(vertices: [.zero, SIMD3(1,0,0), SIMD3(0,1,0)],
+    faces: [.init(SIMD3(0,1,2), classification: 1)])
+  try files.save(mesh, coverage: MeshCoverage(), original: original)
+  #expect(try Data(contentsOf: files.meshURL) == mesh.encoded())
+  try files.remove()
+  #expect(try Data(contentsOf: original) == mesh.encoded())
+}

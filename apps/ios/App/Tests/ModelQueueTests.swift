@@ -219,3 +219,220 @@ private actor Builder: ModelRebuilding {
   #expect(try Data(contentsOf: archive) == expected)
   #expect(try CaptureArchive.readManifest(from: archive) == manifest)
 }
+
+@Test @MainActor func danglingReconstructionIsRedEvenWithoutCaptureJournal() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let directory = root.appendingPathComponent("Captures/old")
+  let builder = Builder()
+  let original = ModelQueue(renderer: builder)
+  original.enqueue(directory, manifest: try fixture(directory))
+  let log = directory.appendingPathComponent("lifecycle.jsonl")
+  let started = #"{"version":1,"uptime":1,"event":{"reconstruction":{"stage":"reconstruction-started"}}}"#
+  try Data((started + "\n" + #"{"version":"#).utf8).write(to: log)
+  let restored = ModelQueue(renderer: builder)
+  await restored.restore(root: directory.deletingLastPathComponent())
+  restored.environment(foreground: true)
+  #expect(restored.jobs["old"]?.phase == .failed)
+  #expect(restored.jobs["old"]?.error == "rebuild crashed")
+  #expect(restored.awaitingResume.isEmpty)
+  #expect(restored.active == nil)
+  #expect(await builder.attempts == 0)
+}
+
+@Test func heicFolderPublishesSeriallyAndReusesOnlyFinishedImages() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let directory = root.appendingPathComponent("Captures/scan")
+  let original = try fixture(directory)
+  let samples = try ModelSamples(directory)
+  let indices = samples.indices(limit: 3)
+  var order: [Int] = []
+  weak var previous: NSObject?
+  func encode(_ index: Int, _ target: URL) throws {
+    #expect(previous == nil)
+    let image = NSObject()
+    previous = image
+    defer { withExtendedLifetime(image) {} }
+    #expect(!FileManager.default.fileExists(atPath: target.path))
+    order.append(index)
+    try Data([UInt8(index)]).write(to: target)
+    if order.count == 2 { throw CaptureError.recordingFailed }
+  }
+  #expect(throws: CaptureError.recordingFailed) {
+    try samples.writeFolder(indices: indices, encode: encode)
+  }
+  let folder = try samples.writeFolder(indices: indices, encode: encode)
+  #expect(try samples.writeFolder(indices: indices, encode: encode) == folder)
+  #expect(order == [0, 2, 2, 4])
+  #expect(previous == nil)
+  #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() ==
+    ["00000000.heic", "00000002.heic", "00000004.heic"])
+  #expect(try ScanMetadata.manifest(directory) == original)
+  for still in samples.stills {
+    #expect(try Data(contentsOf: directory.appendingPathComponent(still.file)) == Data([1]))
+  }
+}
+
+private struct FailingBuild: ModelRebuilding {
+  func build(_ directory: URL, engine: ModelEngine,
+    update: @escaping @Sendable (ModelUpdate) async -> Void) async throws {
+    #expect(SessionJournal.reconstructionInterrupted(in: directory))
+    throw CaptureError.invalidFrame
+  }
+}
+
+@Test @MainActor func cameraReleaseAndResourcesGateEveryAttempt() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let directory = root.appendingPathComponent("Captures/gated")
+  var memory = PhoneModel.minimumHeadroom
+  let queue = ModelQueue(renderer: FailingBuild()) {
+    try PhoneModel.require(available: memory, hot: false)
+  }
+  #expect(throws: PhoneModel.Pause.self) {
+    try PhoneModel.require(available: Int.max, hot: true)
+  }
+  var camera: NSObject? = NSObject()
+  var mesh: NSObject? = NSObject()
+  queue.trackCamera(try #require(camera))
+  queue.trackCamera(try #require(mesh))
+  queue.environment(foreground: true, hot: true)
+  queue.enqueue(directory, manifest: try fixture(directory))
+  #expect(queue.jobs["gated"]?.phase == .paused)
+  camera = nil
+  queue.environment(hot: false, camera: false)
+  #expect(queue.active == nil && queue.awaitingResume.isEmpty)
+  mesh = nil
+  try await waitForJob { queue.awaitingResume.contains("gated") }
+  #expect(queue.jobs["gated"]?.phase == .paused)
+  #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("lifecycle.jsonl").path))
+  memory += 1
+  queue.resume("gated")
+  try await waitForJob { queue.active == nil }
+  #expect(queue.jobs["gated"]?.error == "invalidFrame")
+  #expect(!SessionJournal.reconstructionInterrupted(in: directory))
+  let log = try String(contentsOf: directory.appendingPathComponent("lifecycle.jsonl"), encoding: .utf8)
+  #expect(log.contains("reconstruction-ended") && log.contains("failed"))
+  let restored = ModelQueue(renderer: FailingBuild())
+  await restored.restore(root: directory.deletingLastPathComponent())
+  #expect(restored.jobs["gated"]?.error == "invalidFrame")
+}
+
+@Test @MainActor func phoneModelPreferenceStopsRunningAndBlocksNewAndRestoredWork() async throws {
+  let name = UUID().uuidString
+  let defaults = try #require(UserDefaults(suiteName: name))
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+  defer {
+    defaults.removePersistentDomain(forName: name)
+    try? FileManager.default.removeItem(at: root)
+  }
+  let directory = root.appendingPathComponent("Captures/first")
+  let other = root.appendingPathComponent("Captures/second")
+  let builder = Builder()
+  let queue = ModelQueue(renderer: builder, defaults: defaults)
+  #expect(queue.enabled)
+  queue.environment(foreground: true)
+  queue.enqueue(directory, manifest: try fixture(directory))
+  try await waitForJob { queue.jobs["first"]?.progress == 0.4 }
+  queue.setEnabled(false)
+  try await waitForJob { queue.active == nil }
+  #expect(queue.jobs["first"]?.phase == .paused)
+  #expect(!SessionJournal.reconstructionInterrupted(in: directory))
+  let restored = ModelQueue(renderer: builder, defaults: defaults)
+  #expect(!restored.enabled)
+  let manifest = try fixture(other)
+  await restored.restore(root: directory.deletingLastPathComponent())
+  restored.environment(foreground: true)
+  restored.resume("first")
+  restored.enqueue(other, manifest: manifest)
+  #expect(restored.jobs["second"] == nil)
+  #expect(restored.awaitingResume == ["first"])
+  #expect(restored.active == nil)
+  #expect(await builder.attempts == 1)
+  restored.setEnabled(true)
+  #expect(PhoneModel.enabled(in: defaults))
+  #expect(restored.active == nil)
+}
+
+@Test @MainActor func unavailableBreadcrumbPreventsRendererStart() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let directory = root.appendingPathComponent("Captures/scan")
+  let manifest = try fixture(directory)
+  try FileManager.default.createDirectory(at: directory.appendingPathComponent("lifecycle.jsonl"),
+    withIntermediateDirectories: false)
+  let builder = Builder()
+  let queue = ModelQueue(renderer: builder)
+  queue.environment(foreground: true)
+  queue.enqueue(directory, manifest: manifest)
+  try await waitForJob { queue.active == nil }
+  #expect(queue.jobs["scan"]?.phase == .failed)
+  #expect(queue.jobs["scan"]?.error != nil)
+  #expect(await builder.attempts == 0)
+}
+
+@Test func journalOutcomeSurvivesUploadsAndOnlyCommittedLinesCount() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let directory = root.appendingPathComponent("Captures/old")
+  _ = try fixture(directory)
+  let journal = try SessionJournal(directory, device: "Simulated", model: true, video: false)
+  try journal.seal()
+  let sealed = directory.appendingPathComponent("session.jsonl")
+  let bytes = try Data(contentsOf: sealed)
+  try SessionJournal.reconstruction(in: directory)
+  SessionJournal.note(.upload("started"), in: directory)
+  let tail = directory.appendingPathComponent("lifecycle.jsonl")
+  var data = try Data(contentsOf: tail)
+  data.append(try SessionRecord.line(.reconstruction(stage: "reconstruction-ended", outcome: "ready")).dropLast())
+  try data.write(to: tail)
+  #expect(SessionJournal.reconstructionInterrupted(in: directory))
+  // A second attempt repairs the torn suffix and supersedes the crashed attempt.
+  try SessionJournal.reconstruction(in: directory)
+  try SessionJournal.reconstruction(in: directory, outcome: "cancelled")
+  SessionJournal.note(.upload("done"), in: directory)
+  #expect(!SessionJournal.reconstructionInterrupted(in: directory))
+  #expect(try Data(contentsOf: sealed) == bytes)
+  let rows = try Data(contentsOf: tail).split(separator: 10)
+  #expect(rows.count == 5)
+  for line in rows { _ = try JSONDecoder().decode(SessionRecord.self, from: line) }
+}
+
+@Test func depthAspectAndCameraGravityUseNativeSensorAxes() throws {
+  let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: directory) }
+  try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+  let bytes = Data(Array(repeating: [UInt8(0), 60], count: 256 * 192).flatMap { $0 })
+  try bytes.write(to: directory.appendingPathComponent("shutters.bin"))
+  let depth = ModelSamples.Depth(width: 256, height: 192,
+    values: SessionSpan(offset: 0, bytes: bytes.count), confidence: nil)
+  var frame = photo()
+  frame.imageWidth = 4032
+  frame.imageHeight = 3024
+  frame.transform = [0,-1,0,0, 1,0,0,0, 0,0,1,0, 0,0,0,1]
+  #expect(ModelSamples.gravity(frame) == [-1,0,0])
+  #expect(try depth.metres(in: directory, frame: frame)?.count == 256 * 192)
+  frame.imageHeight = 2268
+  #expect(try depth.metres(in: directory, frame: frame) == nil)
+}
+
+@Test @MainActor func memoryWarningDrainsActiveWithoutAdvancingPendingWork() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let first = root.appendingPathComponent("Captures/first")
+  let next = root.appendingPathComponent("Captures/next")
+  let builder = Builder()
+  let queue = ModelQueue(renderer: builder)
+  queue.environment(foreground: true)
+  queue.enqueue(first, manifest: try fixture(first))
+  queue.enqueue(next, manifest: try fixture(next))
+  try await waitForJob { queue.jobs["first"]?.progress == 0.4 }
+  queue.pauseAll()
+  try await waitForJob { queue.active == nil }
+  queue.environment(foreground: true, hot: false)
+  #expect(queue.enabled && queue.awaitingResume == ["first", "next"])
+  #expect(queue.jobs.values.allSatisfy { $0.phase == .paused })
+  #expect(await builder.attempts == 1)
+  #expect(!SessionJournal.reconstructionInterrupted(in: first))
+}

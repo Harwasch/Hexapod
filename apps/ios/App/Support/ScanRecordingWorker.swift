@@ -157,7 +157,7 @@ enum ScanDepthPolicy {
     private let model, recordVideo: Bool
     private var stillIndex = 0
     private var depthCadence = CaptureCadence(framesPerSecond: 5)
-    private lazy var context = CIContext()
+    private lazy var context = CIContext(options: [.cacheIntermediates: false])
     init(directory: URL, device: String, model: Bool = false, recordVideo: Bool = true) throws {
       self.model = model
       self.recordVideo = recordVideo
@@ -382,8 +382,10 @@ enum ScanDepthPolicy {
       reader.add(output)
       guard reader.startReading() else { throw CaptureError.recordingFailed }
       var samples = 0
-      while let sample = output.copyNextSampleBuffer() {
-        samples += CMSampleBufferGetNumSamples(sample)
+      while let count = autoreleasepool(invoking: {
+        output.copyNextSampleBuffer().map { CMSampleBufferGetNumSamples($0) }
+      }) {
+        samples += count
       }
       guard reader.status == .completed, samples == index else {
         throw CaptureError.recordingFailed

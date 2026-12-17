@@ -117,6 +117,8 @@
         (renderState.snapshot(), reduceMotion || (session == nil && !moving), renderFrame, self.orientation, self.cells, self.cellPoses)
       }
       guard let (renderer, batches, matrix) = snapshot else { return }
+      // Hold the tracked owner through the last submitted draw, including fallback draws.
+      context.commandBuffer.addCompletedHandler { [self] _ in withExtendedLifetime(self) {} }
       // RealityKit's source texture does not identify its ARFrame. Use one
       // retained frame for image, intrinsics, pose AND anchor corrections.
       let target = context.targetColorTexture
@@ -187,7 +189,10 @@
     }
 
     func stop() {
-      lock.withLock { stopped = true }
+      lock.withLock {
+        stopped = true
+        renderFrame = nil
+      }
       motion.stopGyroUpdates()
     }
     func drainShutter() async {
@@ -212,22 +217,29 @@
       await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
         queue.async { [self] in
           defer { continuation.resume() }
+          // The shutter and mesh queue have drained. Free GPU buffers before flattening.
+          cache.removeAll()
+          local.removeAll()
+          snapshots.removeAll()
+          lock.withLock {
+            renderState.renderer = nil
+            renderState.buffers = []
+            cells = nil
+          }
           if session != nil { try? diagnostics.export(for: directory) }
           var combined = ScanMesh()
           for anchor in latest {
-            guard let mesh = Self.geometry(anchor)?.mesh,
-              combined.vertices.count + mesh.vertices.count <= 2_000_000,
-              combined.faces.count + mesh.faces.count <= 4_000_000
+            guard anchor.geometry.vertices.count <= 2_000_000 - combined.vertices.count,
+              anchor.geometry.faces.count <= 4_000_000 - combined.faces.count,
+              let mesh = Self.geometry(anchor)?.mesh
             else { continue }
             combined.append(mesh)
           }
-          if session != nil, !combined.faces.isEmpty {
-            do {
-              try combined.encoded().write(
-                to: directory.appendingPathComponent("mesh.ply"), options: .atomic)
-            } catch { journal.record(.error(stage: "mesh", code: ModelDiagnostics.reason(error))) }
-          }
-          do { try ScanSidecars(capture: directory).save(combined, coverage: survey.coverage) } catch {
+          latest.removeAll()
+          do {
+            try ScanSidecars(capture: directory).save(combined, coverage: survey.coverage,
+              original: session == nil ? nil : directory.appendingPathComponent("mesh.ply"))
+          } catch {
             journal.record(.error(stage: "sidecar", code: ModelDiagnostics.reason(error)))
           }
         }

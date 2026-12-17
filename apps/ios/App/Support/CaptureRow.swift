@@ -3,10 +3,29 @@ import Foundation
 import Globe
 import Upload
 
+// Keep one small summary per tile instead of retaining every frame filename
+// and decoding the manifest again during each upload progress update.
+struct CaptureSummary: Sendable {
+  let version: Int
+  let startedAt: String
+  let engine, mode, video: String?
+  let enoughViews, simulated: Bool
+
+  init(_ manifest: CaptureManifest) {
+    version = manifest.version
+    startedAt = manifest.startedAt
+    engine = manifest.engine
+    mode = manifest.mode
+    video = manifest.video
+    enoughViews = manifest.enoughViews
+    simulated = manifest.device.hasPrefix("Simulated")
+  }
+}
+
 struct CaptureRow: Identifiable, Sendable {
   var local: LocalCapture
   let isModel: Bool
-  let manifest: CaptureManifest?
+  let manifest: CaptureSummary?
   let details: CaptureDetails?
   let date: Date
   var remote: CatalogCaptureState?
@@ -23,7 +42,7 @@ struct CaptureRow: Identifiable, Sendable {
     self.local = local
     isModel = local.isModel || local.interrupted
     details = local.details
-    manifest = local.manifest
+    manifest = local.summary ?? local.manifest.map(CaptureSummary.init)
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
     date =
