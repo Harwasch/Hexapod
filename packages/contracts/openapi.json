@@ -22744,6 +22744,18 @@
               }
             ],
             "title": "Scanid"
+          },
+          "sensorId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sensorid"
           }
         },
         "required": [

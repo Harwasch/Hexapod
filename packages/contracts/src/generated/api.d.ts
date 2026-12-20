@@ -12125,6 +12125,8 @@ export interface components {
             quality: "fast" | "high" | "max";
             /** Scanid */
             scanId?: string | null;
+            /** Sensorid */
+            sensorId?: string | null;
         };
         /** ScanRead */
         ScanRead: {

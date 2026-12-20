@@ -84,6 +84,59 @@ def test_matching(rooms: TestClient) -> None:
     assert start(rooms, [observation()], {"latitude": 0, "longitude": 0.001})[1] == place
 
 
+def test_build_41_requires_a_single_scan(rooms: TestClient) -> None:
+    build = {"quality": "fast", "keepImproving": True}
+    empty = rooms.post(ROOT, json={"name": "Empty"}).json()["id"]
+    assert rooms.post(f"{ROOT}/{empty}/build", json=build).status_code == 409
+
+    scan = str(uuid4())
+    grant = rooms.post(ROOT + "/phone", json={"name": "Old phone", "scanId": scan}).json()
+    stopped = rooms.post(f"{ROOT}/phone/{scan}/stop").json()
+    assert stopped["id"] == grant["sceneId"]
+    result = rooms.post(f"{ROOT}/{stopped['id']}/build", json=build)
+    assert result.status_code == 200
+    assert result.json()["scanId"] == scan and result.json()["quality"] == "fast"
+
+
+@pytest.mark.parametrize("second_stopped", [False, True])
+def test_build_41_cannot_choose_another_phones_scan(
+    rooms: TestClient, second_stopped: bool
+) -> None:
+    # Stand in for a worker keyframe on the first phone's place.
+    first, place = start(rooms, [observation()])
+    second, _ = start(rooms)
+    matched = rooms.post(
+        f"{ROOT}/phone/{second}/match", json={"keyframes": [observation(offset=1)]}
+    ).json()
+    assert matched["sceneId"] == place
+    assert rooms.post(f"{ROOT}/phone/{first}/stop").json()["scanId"] == first
+    if second_stopped:
+        assert rooms.post(f"{ROOT}/phone/{second}/stop").status_code == 200
+    path = f"{ROOT}/{place}"
+    before = rooms.get(path + "/snapshot").json()
+    response = rooms.post(path + "/build", json={"quality": "fast", "keepImproving": True})
+    assert response.status_code == 409
+    assert "scanId" in response.json()["detail"]
+    assert rooms.get(path + "/snapshot").json() == before
+
+
+def test_build_by_sensor_must_match_the_place_and_scan(rooms: TestClient) -> None:
+    first, place = start(rooms, [observation()])
+    path = f"{ROOT}/{place}"
+    (device,) = rooms.get(path + "/sensors").json()
+    assert rooms.post(f"{ROOT}/phone/{first}/stop").status_code == 200
+    build = {"quality": "fast", "keepImproving": False, "sensorId": device["id"]}
+    other, foreign = start(rooms, [observation(2)])
+    assert rooms.post(f"{ROOT}/phone/{other}/stop").status_code == 200
+    assert rooms.post(f"{ROOT}/{foreign}/build", json=build).status_code == 404
+    second, target = start(rooms, [observation(offset=1)])
+    assert target == place
+    assert rooms.post(path + "/build", json={**build, "scanId": second}).status_code == 404
+    result = rooms.post(path + "/build", json=build)
+    assert result.status_code == 200 and result.json()["scanId"] == first
+    assert rooms.get(path).json()["quality"] is None
+
+
 def test_ambiguous_and_manual_choice(rooms: TestClient) -> None:
     frame = observation()
     _, a = start(rooms, [frame])

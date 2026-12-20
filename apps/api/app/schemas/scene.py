@@ -34,6 +34,7 @@ class ScanRead(CamelModel):
 
 class ScanBuild(CamelModel):
     scan_id: UUID | None = None
+    sensor_id: UUID | None = None
     quality: Quality
     keep_improving: bool
 

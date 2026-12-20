@@ -96,10 +96,8 @@ def save(db: DbSession) -> None:
         raise ConflictError("Scan already registered") from exc
 
 
-def latest(db: Session, scene_id: UUID, scan_id: UUID | None = None) -> SceneScan | None:
+def latest(db: Session, scene_id: UUID) -> SceneScan | None:
     stmt = select(SceneScan).where(SceneScan.scene_id == scene_id)
-    if scan_id:
-        stmt = stmt.where(SceneScan.id == scan_id)
     return db.scalar(stmt.order_by(SceneScan.started_at.desc(), SceneScan.id.desc()).limit(1))
 
 
@@ -633,10 +631,19 @@ def build_scan(
 ) -> s.SceneRead:
     head = scene(db, scene_id, lock=True)
     scan_build.authorize(head, phone=request.state.api_credential == "phone")
-    scan = latest(db, scene_id, value.scan_id)
-    if not scan:
-        raise NotFoundError("scan", value.scan_id)
-    db.refresh(scan, with_for_update=True)
+    # Build 41 sends only the shared credential. Even a single stopped scan
+    # is ambiguous if another phone is still recording in the same place.
+    stmt = select(SceneScan).where(SceneScan.scene_id == scene_id)
+    if value.scan_id:
+        stmt = stmt.where(SceneScan.id == value.scan_id)
+    if value.sensor_id:
+        stmt = stmt.where(SceneScan.sensor_id == value.sensor_id)
+    matches = db.scalars(stmt.limit(2).with_for_update()).all()
+    if not matches and (value.scan_id or value.sensor_id):
+        raise NotFoundError("scan", value.scan_id or value.sensor_id)
+    if len(matches) != 1:
+        raise ConflictError("Build requires scanId or sensorId unless the place has one scan")
+    (scan,) = matches
     if not scan.stopped_at:
         raise ConflictError("Scan still recording")
     if scan.quality and scan.quality != value.quality:
