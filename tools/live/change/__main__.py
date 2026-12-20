@@ -2,10 +2,12 @@
 
 import asyncio
 import json
+import logging
 import struct
 import sys
 from typing import Any
 
+import aiohttp
 import cv2
 import numpy as np
 from livekit import rtc
@@ -122,28 +124,45 @@ async def run(scene: str) -> None:
     writer.room.on("track_subscribed", subscribe)
     writer.room.on("data_received", receiver.data)
     try:
-        reality = await writer.load()
-        await writer.connect(subscribe=True)
+        connected = False
+        reality = None
+        delay = 0.5
         refresh = 0
         while True:
-            if ms() >= refresh:
-                receiver.calibrate(await writer.request("/sensors", method="GET"))
-                await writer.room.local_participant.publish_data(
-                    json.dumps({"sent": ms()}), topic="ping", reliable=False
-                )
-                refresh = ms() + 3000
-            await asyncio.sleep(0.09)
-            # Hold a partial cohort briefly for the slower decoder.
-            if (
-                0 < len(receiver.pending) < len(receiver.cameras)
-                and ms() - min(f.ms for f in receiver.pending.values()) < 140
-            ):
-                continue
-            frames = list(receiver.pending.values())
-            receiver.pending.clear()
-            # Leave a decoder jitter window before declaring a missed observation.
-            stamp = max((f.ms for f in frames), default=ms() - 200)
-            await writer.publish(reality.step(stamp, frames))
+            try:
+                if not connected:
+                    await writer.connect(subscribe=True)
+                    connected = True
+                if reality is None:
+                    reality = await writer.load()
+                if ms() >= refresh:
+                    receiver.calibrate(await writer.request("/sensors", method="GET"))
+                    await writer.room.local_participant.publish_data(
+                        json.dumps({"sent": ms()}), topic="ping", reliable=False
+                    )
+                    refresh = ms() + 3000
+                await asyncio.sleep(0.09)
+                # Hold a partial cohort briefly for the slower decoder.
+                if (
+                    0 < len(receiver.pending) < len(receiver.cameras)
+                    and ms() - min(f.ms for f in receiver.pending.values()) < 140
+                ):
+                    continue
+                frames = list(receiver.pending.values())
+                receiver.pending.clear()
+                # Leave a decoder jitter window before declaring a missed observation.
+                stamp = max((f.ms for f in frames), default=ms() - 200)
+                await writer.publish(reality.step(stamp, frames))
+                delay = 0.5
+            except (aiohttp.ClientError, TimeoutError) as exc:
+                # A failed response can follow a committed batch. Recover the
+                # durable head before analysing new frames instead of reposting.
+                logging.getLogger(__name__).warning("Observation paused (%s)", type(exc).__name__)
+                reality = None
+                refresh = 0
+                await asyncio.sleep(delay)
+                receiver.pending.clear()
+                delay = min(delay * 2, 8.0)
     finally:
         for task in tasks:
             task.cancel()

@@ -12,8 +12,10 @@ would require a separate migration plan.
 Stop leaves the raw archive alone. A build choice and Keep improving have separate
 meanings. A simulated High choice stores the decision without a paid job. During
 observation, movers, checked agent instances, the room geometry and photo previews
-share scene elements, clock and provenance. The observer writes the moved compound,
-event and any unambiguous corresponding agent element together. The first library
+share scene elements, clock and provenance. The observer commits the moved compound, event and live tracks together.
+An unambiguous matching agent element gets its own conditional write.
+Conflicts retry against the latest library evidence. A superseded move
+cannot roll back the observations. The first library
 reference continues to identify the original checked instance. Its visual parts
 translate with the revised scene pose. A static upright fragment alone cannot
 establish a person in an uncoloured scan.

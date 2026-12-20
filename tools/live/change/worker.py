@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import os
 import tempfile
 from collections.abc import Callable
@@ -218,17 +219,29 @@ class Writer:
             finally:
                 queue.finish(lease, committed=ok)
 
+    async def move_agent(self, row: Message) -> None:
+        before, after = displacement(row)
+        for _ in range(3):
+            rows = await self.request("/elements", method="GET")
+            item = move_instance(rows, before, after, row["payload"]["evidenceRefs"])
+            if not item:
+                return
+            try:
+                await self.commit([conditional(item)])
+                return
+            except aiohttp.ClientResponseError as exc:
+                if exc.status != 409:
+                    raise
+                # Recompute from fresh evidence. An independent observer may
+                # already have moved this instance out of the old volume.
+        logging.getLogger(__name__).warning("Agent move superseded by concurrent updates")
+
     async def publish(self, ops: list[Message]) -> None:
         moves = [o["event"] for o in ops if o.get("event", {}).get("kind") == "moved"]
-        if moves:
-            rows = await self.request("/elements", method="GET")
-            for row in moves:
-                before, after = displacement(row)
-                item = move_instance(rows, before, after, row["payload"]["evidenceRefs"])
-                if item:
-                    ops.append(conditional(item))
         if ops:
             await self.commit(ops)
+        for row in moves:
+            await self.move_agent(row)
         if moves or (self.retry_at and asyncio.get_running_loop().time() >= self.retry_at):
             self.retry_at = 0.0
             await self.refine()
