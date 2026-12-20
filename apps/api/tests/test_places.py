@@ -157,6 +157,39 @@ def test_ambiguous_and_manual_choice(rooms: TestClient) -> None:
     )
 
 
+def test_index_hides_empty_provisional_places_until_accepted(rooms: TestClient) -> None:
+    scan, place = start(rooms, provisional=True)
+    capture = rooms.put(
+        f"/api/v1/captures/bundles/{scan}", json={"name": "Visit", "kind": "video"}
+    ).json()
+    params = {"captureId": capture["id"]}
+    assert rooms.get(f"{ROOT}/{place}").json()["scanId"] == scan
+    assert rooms.get(ROOT).json() == []
+    assert rooms.get(ROOT, params=params).json() == []
+    accepted = rooms.post(f"{ROOT}/phone/{scan}/match", json={"choice": "new"})
+    assert accepted.json()["result"] == "new"
+    assert [row["id"] for row in rooms.get(ROOT).json()] == [place]
+    assert [row["id"] for row in rooms.get(ROOT, params=params).json()] == [place]
+
+
+def test_pending_place_is_visible_with_published_elements(rooms: TestClient) -> None:
+    _, place = start(rooms, provisional=True)
+    path = f"{ROOT}/{place}/versions"
+    element = {
+        "id": "panel",
+        "class": "wall",
+        "layer": "tiles",
+        "pose": IDENTITY,
+        "bounds": [0, 0, 0, 1, 1, 1],
+        "provenance": "observed",
+        "evidenceRefs": ["frame"],
+    }
+    assert rooms.post(path, json={"op": "upsert", "element": element}).status_code == 200
+    assert [row["id"] for row in rooms.get(ROOT).json()] == [place]
+    assert rooms.post(path, json={"op": "remove", "id": "panel"}).status_code == 200
+    assert rooms.get(ROOT).json() == []
+
+
 def test_invalid_frame_rolls_back(rooms: TestClient) -> None:
     value = {
         "name": "Test",

@@ -143,10 +143,10 @@ def scenes(
     stmt = select(Scene).order_by(Scene.created_at.desc())
     if capture_id:
         stmt = stmt.join(SceneScan).where(SceneScan.capture_id == capture_id)
-    # Resolve tombstones before choosing a cover. Do not load preview blobs here.
-    current = (
-        select(Revision.scene_id, Revision.version)
-        .where(Revision.element_id.like("kf:%"))
+    # Resolve tombstones before checking for elements or choosing a cover.
+    # Do not load preview blobs here.
+    heads = (
+        select(Revision.scene_id, Revision.version, Revision.op)
         .distinct(Revision.scene_id, Revision.element_id)
         .order_by(
             Revision.scene_id,
@@ -154,8 +154,26 @@ def scenes(
             Revision.effective_at.desc(),
             Revision.version.desc(),
         )
+    )
+    # A phone may disappear before matching. Keep its room resumable by ID
+    # and leave operator-created rooms with no scans visible.
+    provisional = (
+        select(SceneScan.scene_id)
+        .group_by(SceneScan.scene_id)
+        .having(func.bool_and(SceneScan.result == "pending"))
+    )
+    elements = (
+        heads.where(
+            Revision.scene_id == Scene.id,
+            Revision.element_id.is_not(None),
+            Revision.effective_at <= utcnow(),
+        )
+        .correlate(Scene)
         .subquery()
     )
+    has_elements = select(1).where(elements.c.op == "upsert").exists()
+    stmt = stmt.where(Scene.id.not_in(provisional) | has_elements)
+    current = heads.where(Revision.element_id.like("kf:%")).subquery()
     covers = dict(
         db.execute(
             select(Element.scene_id, func.max(Element.version))
