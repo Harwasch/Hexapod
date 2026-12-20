@@ -1,0 +1,34 @@
+import Foundation
+import XCTest
+@testable import LiveLink
+
+final class PlaceTests: XCTestCase {
+  func testT2KeyframeAndAdmission() throws {
+    let timing = PreviewTiming(ms: 20, fx: 2, fy: 1, cx: 1, cy: 0.5, width: 2, height: 1)
+    var packet = Packet(.depth, ms: 20)
+    packet.width = 2
+    packet.height = 1
+    packet.indices = [1000, 0]
+    let pose: [Float] = [0, 0, 0, 0, 0, 0, 1]
+    let jpeg = Data([255, 216])
+    let frame = try XCTUnwrap(PlaceFrame(pose: pose, timing: timing, depth: packet, jpeg: jpeg))
+    XCTAssertEqual(Array(frame.patch), [
+      84, 50, 75, 70, 2, 0, 1, 0, 0, 0, 128, 63, 0, 0, 128, 63, 0, 0, 0, 63,
+      0, 0, 0, 63, 232, 3, 0, 0, 255, 216,
+    ])
+    packet.indices = [0, 0]
+    XCTAssertNil(PlaceFrame(pose: pose, timing: timing, depth: packet, jpeg: jpeg))
+    var request = PlaceRequest(location: nil)
+    request.keyframes = [frame, frame]
+    let id = UUID()
+    let initial = try XCTUnwrap(JSONSerialization.jsonObject(with: request.start(id)) as? [String: Any])
+    XCTAssertEqual(initial["scanId"] as? String, id.uuidString)
+    XCTAssertEqual((initial["keyframes"] as? [Any])?.count, 1)
+    XCTAssertNil(initial["location"])
+    XCTAssertEqual(PlaceLocation(latitude: 0.00012, longitude: 0).latitude, 0.0001)
+    request.choice = "new"
+    let match = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any])
+    XCTAssertEqual(match["choice"] as? String, "new")
+    XCTAssertNil(match["scanId"])
+  }
+}

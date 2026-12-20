@@ -5,6 +5,7 @@
   import ImageIO
   import LiveKit
   import LiveLink
+  import Observation
   import simd
 
   private func nowMS() -> UInt64 { UInt64(Date().timeIntervalSince1970 * 1000) }
@@ -44,11 +45,95 @@
     }
   }
 
+  @MainActor @Observable final class PlacePrompt {
+    static let shared = PlacePrompt()
+    private(set) var thumbnail: Data?
+    private var response: AsyncStream<Bool>.Continuation?
+
+    func choose(_ existing: Bool) {
+      response?.yield(existing)
+      response?.finish()
+      response = nil
+      thumbnail = nil
+    }
+
+    func ask(_ data: Data) async -> Bool {
+      choose(false)
+      let (stream, reply) = AsyncStream<Bool>.makeStream()
+      response = reply
+      thumbnail = data
+      for await answer in stream { return answer }
+      if thumbnail == data { choose(false) }
+      return false
+    }
+  }
+
   // One consumer per scan. Dropping a preview never backpressures the archive writer.
   enum RoomPublisher {
-    private struct Grant: Decodable { let url, token, identity: String }
+    private struct Suggestion: Decodable { let sceneId: UUID, thumbnail: Data }
+    private struct Grant: Decodable {
+      let url, token, identity: String
+      let pose: [Float]?
+      let result: String?
+      let suggestion: Suggestion?
 
-    @MainActor static func start(scanID: UUID, ingress: ScanIngress) -> Task<Void, Never>? {
+      var alignment: simd_float4x4 {
+        guard let p = pose, p.count == 7 else { return matrix_identity_float4x4 }
+        var m = simd_float4x4(simd_quatf(ix: p[3], iy: p[4], iz: p[5], r: p[6]).normalized)
+        m.columns.3 = SIMD4(p[0], p[1], p[2], 1)
+        return m
+      }
+    }
+
+    private static func sample(_ frame: ARFrame, context: CIContext) -> PlaceFrame? {
+      let ms = nowMS()
+      let k = frame.camera.intrinsics
+      let size = frame.camera.imageResolution
+      let timing = PreviewTiming(
+        ms: ms, fx: k.columns.0.x, fy: k.columns.1.y, cx: k.columns.2.x, cy: k.columns.2.y,
+        width: Float(size.width), height: Float(size.height))
+      let source = CIImage(cvPixelBuffer: frame.capturedImage)
+      let scale: CGFloat = 640 / source.extent.width
+      let quality = CIImageRepresentationOption(
+        rawValue: kCGImageDestinationLossyCompressionQuality as String)
+      guard case .normal = frame.camera.trackingState,
+        let map = frame.sceneDepth?.depthMap, let packet = depth(map, ms: ms),
+        let space = CGColorSpace(name: CGColorSpace.sRGB),
+        let jpeg = context.jpegRepresentation(
+          of: source.transformed(by: CGAffineTransform(scaleX: scale, y: scale)),
+          colorSpace: space, options: [quality: 0.88])
+      else { return nil }
+      let p = frame.camera.transform.columns.3
+      let q = simd_quatf(frame.camera.transform).vector
+      return PlaceFrame(pose: [p.x, p.y, p.z, q.x, q.y, q.z, q.w], timing: timing,
+                        depth: packet, jpeg: jpeg)
+    }
+
+    private static func match(
+      _ initial: URLRequest, scanID: UUID, burst: PlaceRequest
+    ) async throws -> Grant {
+      var request = initial
+      request.url = initial.url?.appendingPathComponent(scanID.uuidString + "/match")
+      var evidence = burst
+      for _ in 0..<2 {
+        request.httpBody = try JSONEncoder().encode(evidence)
+        let (body, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+          throw URLError(.badServerResponse)
+        }
+        let grant = try JSONDecoder().decode(Grant.self, from: body)
+        guard let choice = grant.suggestion else { return grant }
+        try Task.checkCancellation()
+        let join = await PlacePrompt.shared.ask(choice.thumbnail)
+        evidence.choice = join ? choice.sceneId.uuidString : "new"
+      }
+      throw URLError(.cannotParseResponse)
+    }
+
+    @MainActor static func start(
+      scanID: UUID, ingress: ScanIngress,
+      location: @escaping @MainActor @Sendable () -> PlaceLocation?
+    ) -> Task<Void, Never>? {
       let config = ServiceConfiguration(defaults: .standard)
       guard let root = config.sceneRoot else { return nil }
       let token = config.writeToken
@@ -64,9 +149,15 @@
         if !token.isEmpty {
           request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         }
-        request.httpBody = try? JSONEncoder().encode([
-          "scanId": scanID.uuidString, "name": "iPhone scan",
-        ])
+        let context = CIContext()
+        var burst = PlaceRequest(location: await location())
+        var began = 0.0
+        for await first in stream {
+          began = first.frame.timestamp
+          if let view = sample(first.frame, context: context) { burst.keyframes.append(view) }
+          break
+        }
+        request.httpBody = try? burst.start(scanID)
         var retry = RoomStartRetry()
         while !Task.isCancelled {
           var status: Int?
@@ -78,7 +169,27 @@
               if let grant = try? JSONDecoder().decode(Grant.self, from: body),
                 config.acceptsRoom(grant.url), !Task.isCancelled
               {
-                if await join(grant, stream: stream) { return }
+                var final = grant
+                if grant.result == "pending" {
+                  // Only JPEG and axial depth survive each iteration. Never retain ARFrames
+                  // while waiting for the network or the one-tap decision.
+                  var next = began + 1.3
+                  for await item in stream {
+                    let t = item.frame.timestamp
+                    if !item.recording || burst.keyframes.count >= 3 { break }
+                    if t >= next, let view = sample(item.frame, context: context) {
+                      burst.keyframes.append(view)
+                      next = t + 1.3
+                    }
+                    if t >= began + 2.6 { break }
+                  }
+                  burst.location = await location() ?? burst.location
+                  if let resolved = try? await match(request, scanID: scanID, burst: burst) {
+                    final = resolved
+                  }
+                }
+                if final.result != "pending", config.acceptsRoom(final.url), !Task.isCancelled,
+                  await join(final, stream: stream) { return }
               }
             }
           }
@@ -102,12 +213,14 @@
         await room.disconnect()
         return false
       }
-      try? await publish(stream, room: room, controls: controls)
+      try? await publish(stream, room: room, controls: controls, alignment: grant.alignment)
       await room.disconnect()
       return true
     }
 
-    private static func publish(_ stream: AsyncStream<ScanFrame>, room: Room, controls: Controls)
+    private static func publish(
+      _ stream: AsyncStream<ScanFrame>, room: Room, controls: Controls, alignment: simd_float4x4
+    )
       async throws
     {
       var dial = ObserveDial()
@@ -138,7 +251,7 @@
         let t = frame.timestamp
         let ms = nowMS()
         let difference = check.difference(luma(frame.capturedImage))
-        let transform = frame.camera.transform
+        let transform = alignment * frame.camera.transform
         let v = transform.columns.3
         let z = transform.columns.2
         let position = SIMD3<Float>(v.x, v.y, v.z)
@@ -215,7 +328,7 @@
             if level == .scan, stills < 2, t >= nextStill {
               stills += 1
               nextStill = t + 0.4
-              if let data = still(frame, timing: timing, context: context) {
+              if let data = still(frame, timing: timing, context: context, transform: transform) {
                 try await local.publish(
                   data: data, options: DataPublishOptions(topic: "still", reliable: true))
               }
@@ -224,18 +337,19 @@
         }
         if p.mesh && t - lastMesh >= 0.1 {
           lastMesh = t
-          for packet in mesh.next(frame) { try await send(packet) }
+          for packet in mesh.next(frame, alignment: alignment) { try await send(packet) }
         }
       }
     }
 
-    private static func still(_ frame: ARFrame, timing: PreviewTiming, context: CIContext) -> Data? {
+    private static func still(
+      _ frame: ARFrame, timing: PreviewTiming, context: CIContext, transform: simd_float4x4
+    ) -> Data? {
       let source = CIImage(cvPixelBuffer: frame.capturedImage)
       let scale: CGFloat = 320 / source.extent.width
       let image = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
       let quality = CIImageRepresentationOption(
         rawValue: kCGImageDestinationLossyCompressionQuality as String)
-      let transform = frame.camera.transform
       let p = transform.columns.3
       let q = simd_quatf(transform).vector
       let pose: [Float] = [p.x, p.y, p.z, q.x, q.y, q.z, q.w]
@@ -287,7 +401,7 @@
   // Refresh one bounded section each tick, including unchanged geometry for late subscribers.
   private struct AnchorPreview {
     private var schedule = MeshSchedule()
-    mutating func next(_ frame: ARFrame) -> [Packet] {
+    mutating func next(_ frame: ARFrame, alignment: simd_float4x4) -> [Packet] {
       let anchors = frame.anchors.compactMap { $0 as? ARMeshAnchor }
       let counts = Dictionary(
         anchors.map { ($0.identifier, $0.geometry.faces.count) },
@@ -325,7 +439,7 @@
         let point = vertices.buffer.contents().advanced(
           by: vertices.offset + index * vertices.stride)
         let f = point.assumingMemoryBound(to: Float.self)
-        let v = anchor.transform * SIMD4<Float>(f[0], f[1], f[2], 1)
+        let v = alignment * anchor.transform * SIMD4<Float>(f[0], f[1], f[2], 1)
         let next = UInt16(packet.values.count / 3)
         local[index] = next
         packet.indices.append(next)

@@ -136,6 +136,20 @@ private typealias CameraStyle = HexStyle
         GeometryReader { geometry in
           VStack {
             header(at: date)
+            #if canImport(LiveKit)
+              if model.recording, let data = PlacePrompt.shared.thumbnail,
+                let image = UIImage(data: data)
+              {
+                HStack(spacing: 12) {
+                  Button { PlacePrompt.shared.choose(true) } label: {
+                    Image(uiImage: image).resizable().scaledToFill().frame(width: 116, height: 70)
+                      .clipShape(RoundedRectangle(cornerRadius: 12))
+                  }.accessibilityLabel("Use this place")
+                  Button("New") { PlacePrompt.shared.choose(false) }
+                    .font(.headline).frame(width: 80, height: 70)
+                }.padding(8).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
+              }
+            #endif
             if model.recording, !model.modelMode, let tip = model.scanGuidance.tip {
               Image(systemName: tip.symbol).accessibilityLabel(tip.rawValue)
                 .font(.title3).shadow(radius: 3).accessibilityIdentifier("scan.tip")

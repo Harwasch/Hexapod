@@ -309,3 +309,18 @@ On device, confirm that a grant names `wss://hex-scene-room.fly.dev` without
 logging the token. Check for video, pose, mesh and a growing preview on Wi-Fi
 and cellular. Repeat with outbound UDP blocked and confirm ICE TCP 7881 in
 connection statistics. Check Stop and Build against the original scan UUID.
+
+## Place registration
+
+- Build RoomPublisher, SharedSessionRecorder, CameraScreen and ScanQualitySheet
+  together with LiveLink. The existing When In Use string covers the optional
+  coarse fix. Test denied, approximate, stale and newly granted location with
+  no additional prompt. Check that diagnostics contain no coordinates or images.
+- Revisit a surveyed room from another doorway. Verify the first three normal
+  tracking frames sampled about 1.3 seconds apart, RGB/depth orientation, and
+  the final grant before video. Check poses, stills and refreshed mesh against
+  the existing room during Scan and Observe. Verify Stop during a pending choice,
+  offline retries, and concurrent builds using each recording's UUID.
+- Test the thumbnail and New buttons with VoiceOver, then interrupt a match
+  response after commit. Confirm one sensor, no duplicate preview and no pause
+  or changes to the local archive.

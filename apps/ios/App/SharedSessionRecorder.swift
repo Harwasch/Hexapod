@@ -1,6 +1,9 @@
 #if canImport(ARKit) && os(iOS)
   import Capture
   import CoreLocation
+  #if canImport(LiveKit)
+    import LiveLink
+  #endif
   import Darwin
   import Foundation
 
@@ -81,7 +84,13 @@
           ingress.start(writer, video: video, model: model, journal: worker.journal)
           #if canImport(LiveKit)
             if let scanID = UUID(uuidString: directory.lastPathComponent) {
-              previewTask = RoomPublisher.start(scanID: scanID, ingress: ingress)
+              previewTask = RoomPublisher.start(scanID: scanID, ingress: ingress) { [weak self] in
+                guard let manager = self?.location,
+                  [.authorizedAlways, .authorizedWhenInUse].contains(manager.authorizationStatus),
+                  let fix = manager.location, (0...150).contains(fix.horizontalAccuracy),
+                  abs(fix.timestamp.timeIntervalSinceNow) < 30 else { return nil }
+                return PlaceLocation(latitude: fix.coordinate.latitude, longitude: fix.coordinate.longitude)
+              }
             }
           #endif
           finishing = false
@@ -102,6 +111,9 @@
       ingress.stop()
     }
     func stop(observe: Bool = false) {
+      #if canImport(LiveKit)
+        PlacePrompt.shared.choose(false)
+      #endif
       if observe { ingress.stop(keepPreview: true) }
       else { endPreview() }
       if starting != nil {

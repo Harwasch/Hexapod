@@ -36,7 +36,9 @@
         request.setValue("Bearer " + config.writeToken, forHTTPHeaderField: "Authorization")
       }
       if let build {
-        request.httpBody = try JSONEncoder().encode(build)
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+          "scanId": capture.id, "quality": build.quality.rawValue, "keepImproving": build.keepImproving,
+        ])
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
       }
       let (data, response) = try await URLSession.shared.data(for: request)
