@@ -30,7 +30,9 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
   const stage = page.locator(".stage");
   const layer = (name: string) => page.locator("nav").getByRole("button", { name, exact: true });
   const shot = async (name: string) => {
-    if (shots || movie) await page.waitForTimeout(650);
+    if (movie && ["quality", "reality-live", "reality", "history-scan", "objects"].includes(name))
+      await page.waitForTimeout(1900);
+    else if (shots || movie) await page.waitForTimeout(650);
     if (shots)
       await page.screenshot({
         path: resolve(live, "../../docs/images/live-reality/" + name + ".jpg"),
@@ -94,6 +96,19 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
     });
     await shot("buildup");
     const scanTime = Date.now();
+    if (movie) {
+      await page.mouse.move(485, 420);
+      await page.mouse.down();
+      await page.mouse.move(548, 448, { steps: 18 });
+      await page.mouse.up();
+      await page.getByRole("button", { name: "Reset camera" }).click();
+    }
+    await expect
+      .poll(async () => (await snapshot()).elements.some((e) => e.layer === "agent/shell"), {
+        intervals: [250],
+        timeout: 35000,
+      })
+      .toBe(true);
     await layer("Agent model").click();
     await expect(stage).toHaveAttribute("data-agent-shell", /^[1-9]/, { timeout: 35000 });
     await shot("shell");
@@ -127,6 +142,7 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
       fail();
       await expect(quality.getByRole("alert")).toHaveText("Retry");
       await expect(quality.getByRole("radio", { name: /High/ })).toBeChecked();
+      await expect(quality.getByRole("switch")).toHaveAttribute("aria-checked", "true");
       await shot("retry");
     }
     const before = await snapshot();
