@@ -578,3 +578,43 @@ def test_bundle_resume_and_queue_use_existing_ledger(
 def test_bundle_endpoint_rejects_ordinary_video(client: TestClient) -> None:
     capture = make_capture(client)
     assert client.post(f"/api/v1/captures/{capture['id']}/process-bundle").status_code == 422
+
+
+@pytest.mark.parametrize("failure", ["conflict", "denied", "invalid"])
+def test_completed_bundle_survives_dispatch_failure(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failure: str,
+) -> None:
+    from uuid import uuid4
+
+    from app.api.v1.captures import logger
+    from app.services import scan_build
+    from app.services.errors import ConflictError, InvalidInputError, UnauthorizedError
+
+    error = {"conflict": ConflictError, "denied": UnauthorizedError, "invalid": InvalidInputError}[
+        failure
+    ]
+
+    def reject(*args: Any) -> None:
+        raise error("private dispatch detail")
+
+    # Alembic fileConfig disables existing module loggers during fixture setup.
+    monkeypatch.setattr(logger, "disabled", False)
+    monkeypatch.setattr(scan_build, "archive_ready", reject)
+    root = "/api/v1/captures"
+    capture = client.put(f"{root}/bundles/{uuid4()}", json={"name": "Room", "kind": "video"}).json()
+    base = f"{root}/{capture['id']}"
+    file = client.put(
+        base + "/bundle-upload",
+        json={"filename": "capture.hexcap", "contentType": "application/x-hex-capture", "bytes": 1},
+    ).json()
+    path = base + "/files/" + file["id"]
+    window = client.post(path + "/parts", json={"firstPartNumber": 1}).json()
+    result = client.post(path + "/complete", json={"parts": [put_part(window["parts"][0], b"x")]})
+    assert result.status_code == 200
+    assert result.json()["status"] == "complete"
+    assert client.get(base).json()["files"][0] == result.json()
+    assert "Scan build dispatch failed" in caplog.text
+    assert "private dispatch detail" not in caplog.text

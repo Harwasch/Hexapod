@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import uuid
 from typing import Annotated, Any
 
@@ -34,6 +35,8 @@ from app.schemas.job import JobCreate, JobRead
 from app.services import capture_bundles, phone_access, scan_build, worker_wake
 from app.services import captures as capture_service
 from app.services import jobs as job_service
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/captures", tags=["captures"])
 
@@ -125,10 +128,16 @@ def complete_file(
     background: BackgroundTasks,
 ) -> CaptureFileRead:
     file = capture_service.complete_file(db, storage, capture_id, file_id, payload)
-    capture = file.capture
-    if capture.metadata_.get("bundleFormat") in capture_bundles.FORMATS:
-        scan_build.archive_ready(db, capture_id, background)
-    return capture_service.file_to_read(file)
+    # Multipart completion has committed. A failed build may roll back its
+    # own transaction and expire ORM objects, so freeze the upload reply first.
+    result = capture_service.file_to_read(file)
+    if file.capture.metadata_.get("bundleFormat") in capture_bundles.FORMATS:
+        try:
+            scan_build.archive_ready(db, capture_id, background)
+        except Exception as exc:
+            db.rollback()
+            logger.warning("Scan build dispatch failed for %s (%s)", capture_id, type(exc).__name__)
+    return result
 
 
 @router.post(
