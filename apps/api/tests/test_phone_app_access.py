@@ -17,6 +17,7 @@ from app.api.v1.ask import reasoner
 from app.config import Settings
 from app.main import create_app
 from app.models import Capture, Scene
+from app.models.scene import SceneScan
 from app.schemas.ask import SpeechEvent
 from app.services import phone_key
 from app.storage import S3Storage, get_storage
@@ -141,7 +142,10 @@ def test_every_allowed_route_accepts_phone_key(app_client: TestClient, db: Sessi
     for route in ("/api/v1/scenes/phone", "/v1/scenes/phone"):
         call("POST", route, 503, {"scanId": str(uuid.uuid4()), "name": "Phone"})
     scan_id = uuid.uuid4()
-    db.add(Scene(scan_id=scan_id, name="Room", phone_owned=True))
+    place = Scene(name="Room", phone_owned=True)
+    db.add(place)
+    db.flush()
+    db.add(SceneScan(id=scan_id, scene_id=place.id))
     db.commit()
     stopped = call("POST", "/api/v1/scenes/phone/{scan_id}/stop", 200, scan_id=str(scan_id))
     call(

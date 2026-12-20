@@ -1,4 +1,4 @@
-"""One room per scan. Serialize changes against the scene head."""
+"""One room per place. Serialize changes against the scene head."""
 
 import asyncio
 import base64
@@ -27,7 +27,16 @@ from sqlalchemy.orm import Session
 from app.api.deps import DbSession, RequireWriteOrPhoneKey, RequireWriteToken, SettingsDep
 from app.models import Capture
 from app.models.base import utcnow
-from app.models.scene import Calibration, Element, Revision, Scene, SceneEvent, ScenePreview, Sensor
+from app.models.scene import (
+    Calibration,
+    Element,
+    Revision,
+    Scene,
+    SceneEvent,
+    ScenePreview,
+    SceneScan,
+    Sensor,
+)
 from app.schemas import scene as s
 from app.services import phone_access, scan_build
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
@@ -87,14 +96,41 @@ def save(db: DbSession) -> None:
         raise ConflictError("Scan already registered") from exc
 
 
+def latest(db: Session, scene_id: UUID, scan_id: UUID | None = None) -> SceneScan | None:
+    stmt = select(SceneScan).where(SceneScan.scene_id == scene_id)
+    if scan_id:
+        stmt = stmt.where(SceneScan.id == scan_id)
+    return db.scalar(stmt.order_by(SceneScan.started_at.desc(), SceneScan.id.desc()).limit(1))
+
+
+def describe(db: Session, row: Scene, scan: SceneScan | None = None) -> s.SceneRead:
+    result = s.SceneRead.model_validate(row)
+    if scan := scan or latest(db, row.id):
+        result.scan_id = None if scan.anonymous else scan.id
+        result.capture_id = scan.capture_id
+        result.stopped_at = scan.stopped_at
+        result.quality = scan.quality
+        result.build_job_id = scan.build_job_id
+    return result
+
+
 @router.post("", dependencies=operator, status_code=201)
 def create_scene(value: s.SceneCreate, db: DbSession) -> s.SceneRead:
     if value.capture_id and not db.get(Capture, value.capture_id):
         raise NotFoundError("capture", value.capture_id)
-    row = Scene(**value.model_dump())
+    row = Scene(name=value.name, id=uuid4())
+    if value.scan_id or value.capture_id:
+        db.add(
+            SceneScan(
+                id=value.scan_id or uuid4(),
+                anonymous=value.scan_id is None,
+                scene_id=row.id,
+                capture_id=value.capture_id,
+            )
+        )
     db.add(row)
     save(db)
-    return s.SceneRead.model_validate(row)
+    return describe(db, row)
 
 
 @router.get("", dependencies=operator)
@@ -103,8 +139,8 @@ def scenes(
 ) -> list[s.SceneRead]:
     stmt = select(Scene).order_by(Scene.created_at.desc())
     if capture_id:
-        stmt = stmt.where(Scene.capture_id == capture_id)
-    return [s.SceneRead.model_validate(row) for row in db.scalars(stmt)]
+        stmt = stmt.join(SceneScan).where(SceneScan.capture_id == capture_id)
+    return [describe(db, row) for row in db.scalars(stmt)]
 
 
 async def room_sensors(settings: SettingsDep) -> list[tuple[UUID, UUID]]:
@@ -167,14 +203,17 @@ def delete_scene(scene_id: UUID, db: DbSession) -> None:
 
 @router.get("/{scene_id}", dependencies=operator)
 def get_scene(scene_id: UUID, db: DbSession) -> s.SceneRead:
-    return s.SceneRead.model_validate(scene(db, scene_id))
+    return describe(db, scene(db, scene_id))
 
 
 @router.post("/{scene_id}/sensors", dependencies=operator, status_code=201)
 def create_sensor(scene_id: UUID, value: s.SensorCreate, db: DbSession) -> s.SensorRead:
-    scene(db, scene_id)
+    scene(db, scene_id, lock=True)
     row = Sensor(scene_id=scene_id, **value.model_dump())
     db.add(row)
+    db.flush()
+    if value.kind == "phone" and (scan := latest(db, scene_id)) and scan.sensor_id is None:
+        scan.sensor_id = row.id
     db.commit()
     return read(db, row)
 
@@ -362,7 +401,7 @@ def snapshot(
     as_believed_at: AwareDatetime | None = None,
 ) -> s.Snapshot:
     head = scene(db, scene_id)
-    result = s.SceneRead.model_validate(head)
+    result = describe(db, head)
     known = as_believed_at or utcnow()
     instant = at or utcnow()
     if as_believed_at:
@@ -400,7 +439,13 @@ def snapshot(
                 calibration=calibration_read(cal) if cal else None,
             )
         )
+    scans = db.scalars(
+        select(SceneScan)
+        .where(SceneScan.scene_id == scene_id, SceneScan.started_at <= cutoff)
+        .order_by(SceneScan.started_at)
+    )
     return s.Snapshot(
+        scans=[s.ScanRead.model_validate(scan) for scan in scans],
         scene=result,
         sensors=roster,
         elements=visible_elements(db, scene_id, instant, known),
@@ -452,31 +497,27 @@ def start_phone(
     key = int.from_bytes(value.scan_id.bytes[:8], "big", signed=True)
     db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
     phone = request.state.api_credential == "phone"
-    existing = db.scalar(select(Scene).where(Scene.scan_id == value.scan_id))
+    existing = db.get(SceneScan, value.scan_id)
     if existing is not None:
-        scan_build.authorize(existing, phone=phone)
-        original = db.scalar(
-            select(Sensor)
-            .where(Sensor.scene_id == existing.id, Sensor.kind == "phone")
-            .order_by(Sensor.registered_at, Sensor.id)
-            .limit(1)
-        )
-        if original is None or original.retired:
+        head = scene(db, existing.scene_id)
+        scan_build.authorize(head, phone=phone)
+        original = db.get(Sensor, existing.sensor_id) if existing.sensor_id else None
+        if (
+            not original
+            or original.retired
+            or original.kind != "phone"
+            or original.scene_id != head.id
+        ):
             raise ConflictError("Phone sensor unavailable")
-        return mint(settings, existing.id, "sensor", original.id)
+        return mint(settings, head.id, "sensor", original.id)
     if phone:
         phone_access.creation_budget(db, settings, starting_scene=True)
     scene_id, participant = uuid4(), uuid4()
     grant = mint(settings, scene_id, "sensor", participant)
-    db.add(
-        Scene(
-            id=scene_id,
-            name=value.name,
-            scan_id=value.scan_id,
-            phone_owned=phone,
-        )
-    )
+    db.add(Scene(id=scene_id, name=value.name, phone_owned=phone))
     db.add(Sensor(id=participant, scene_id=scene_id, name="iPhone", kind="phone", simulated=False))
+    db.flush()
+    db.add(SceneScan(id=value.scan_id, scene_id=scene_id, sensor_id=participant))
     save(db)
     return grant
 
@@ -503,14 +544,15 @@ def preview(scene_id: UUID, version: int, db: DbSession) -> Response:
 
 @router.post("/phone/{scan_id}/stop", dependencies=[RequireWriteOrPhoneKey])
 def stop_scan(scan_id: UUID, request: Request, db: DbSession) -> s.SceneRead:
-    head = db.scalar(select(Scene).where(Scene.scan_id == scan_id).with_for_update())
-    if head is None:
+    scan = db.get(SceneScan, scan_id, with_for_update=True)
+    if scan is None:
         raise NotFoundError("scan", scan_id)
+    head = scene(db, scan.scene_id)
     scan_build.authorize(head, phone=request.state.api_credential == "phone")
-    if not head.stopped_at:
-        head.stopped_at = utcnow()
+    if not scan.stopped_at:
+        scan.stopped_at = utcnow()
         db.commit()
-    return s.SceneRead.model_validate(head)
+    return describe(db, head, scan)
 
 
 @router.post("/{scene_id}/build", dependencies=[RequireWriteOrPhoneKey])
@@ -519,12 +561,16 @@ def build_scan(
 ) -> s.SceneRead:
     head = scene(db, scene_id, lock=True)
     scan_build.authorize(head, phone=request.state.api_credential == "phone")
-    if not head.stopped_at:
+    scan = latest(db, scene_id, value.scan_id)
+    if not scan:
+        raise NotFoundError("scan", value.scan_id)
+    db.refresh(scan, with_for_update=True)
+    if not scan.stopped_at:
         raise ConflictError("Scan still recording")
-    if head.quality and head.quality != value.quality:
+    if scan.quality and scan.quality != value.quality:
         raise ConflictError("Quality already selected")
-    head.quality = value.quality
+    scan.quality = value.quality
     head.keep_improving = value.keep_improving
-    scan_build.dispatch(db, head, background)
+    scan_build.dispatch(db, scan, background)
     db.commit()
-    return s.SceneRead.model_validate(head)
+    return describe(db, head, scan)

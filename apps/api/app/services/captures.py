@@ -20,8 +20,9 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session, selectinload
 
 from app.config import Settings
-from app.models import Artifact, Capture, CaptureFile, Job, JobStep, Scene, Site
+from app.models import Artifact, Capture, CaptureFile, Job, JobStep, Site
 from app.models.enums import ArtifactKind, CaptureStatus, RunStatus, UploadStatus
+from app.models.scene import SceneScan
 from app.schemas.capture import (
     CaptureCreate,
     CaptureDetail,
@@ -153,8 +154,8 @@ def create_capture(
         # Link the preview and archive in the same transaction, including lost-response retries.
         db.flush()
         db.execute(
-            update(Scene)
-            .where(Scene.scan_id == scan_id, Scene.capture_id.is_(None))
+            update(SceneScan)
+            .where(SceneScan.id == scan_id, SceneScan.capture_id.is_(None))
             .values(capture_id=capture.id)
         )
     db.commit()

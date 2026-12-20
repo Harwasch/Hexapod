@@ -18,12 +18,29 @@ class SceneCreate(CamelModel):
 Quality = Literal["fast", "high", "max"]
 
 
+class ScanRead(CamelModel):
+    id: UUID
+    sensor_id: UUID | None
+    started_at: AwareDatetime
+    stopped_at: AwareDatetime | None
+    capture_id: UUID | None
+    quality: Quality | None
+    build_job_id: UUID | None
+    pose: Pose
+    result: str
+    method: str
+    residuals: dict[str, FiniteFloat]
+
+
 class ScanBuild(CamelModel):
+    scan_id: UUID | None = None
     quality: Quality
     keep_improving: bool
 
 
 class SceneRead(SceneCreate):
+    updated_at: AwareDatetime | None = None
+    thumbnail_version: int | None = None
     stopped_at: AwareDatetime | None = None
     quality: Quality | None = None
     keep_improving: bool = False
@@ -118,6 +135,7 @@ class RevisionRead(CamelModel):
 
 
 class Snapshot(CamelModel):
+    scans: list[ScanRead] = Field(default_factory=list)
     scene: SceneRead
     sensors: list[SensorRead]
     elements: list[ElementRead]

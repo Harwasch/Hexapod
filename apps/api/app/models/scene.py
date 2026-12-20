@@ -2,6 +2,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
+from geoalchemy2 import Geography
 from sqlalchemy import DateTime, ForeignKey, Index, String
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -12,19 +13,34 @@ from app.models.base import Base, UUIDPrimaryKeyMixin, utcnow
 class Scene(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "scenes"
     name: Mapped[str] = mapped_column(String(160))
+    phone_owned: Mapped[bool] = mapped_column(default=False)
+    keep_improving: Mapped[bool] = mapped_column(default=False)
+    centre: Mapped[Any | None] = mapped_column(Geography("POINT", srid=4326))
+    version: Mapped[int] = mapped_column(default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class SceneScan(UUIDPrimaryKeyMixin, Base):
+    __tablename__ = "scene_scans"
+    __table_args__ = (Index("place_timeline", "scene_id", "started_at"),)
+    scene_id: Mapped[UUID] = mapped_column(ForeignKey("scenes.id", ondelete="CASCADE"))
+    sensor_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("scene_sensors.id", ondelete="SET NULL"), unique=True
+    )
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    anonymous: Mapped[bool] = mapped_column(default=False)
+    pose: Mapped[list[float]] = mapped_column(JSONB, default=lambda: [0, 0, 0, 0, 0, 0, 1])
+    result: Mapped[str] = mapped_column(default="new")
+    method: Mapped[str] = mapped_column(default="origin")
+    residuals: Mapped[dict[str, float]] = mapped_column(JSONB, default=dict)
+    quality: Mapped[str | None]
     capture_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("captures.id", ondelete="SET NULL"), unique=True
     )
-    scan_id: Mapped[UUID | None] = mapped_column(unique=True)
-    stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    phone_owned: Mapped[bool] = mapped_column(default=False)
-    quality: Mapped[str | None]
-    keep_improving: Mapped[bool] = mapped_column(default=False)
     build_job_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("jobs.id", ondelete="SET NULL", deferrable=True, initially="DEFERRED")
     )
-    version: Mapped[int] = mapped_column(default=0)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class Sensor(UUIDPrimaryKeyMixin, Base):

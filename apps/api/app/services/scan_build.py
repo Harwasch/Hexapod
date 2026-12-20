@@ -6,8 +6,9 @@ from fastapi import BackgroundTasks
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Job, Scene
+from app.models import Job
 from app.models.enums import UploadStatus
+from app.models.scene import Scene, SceneScan
 from app.schemas.job import JobCreate
 from app.services import capture_bundles, jobs, phone_access, recipes, worker_wake
 from app.services.errors import ConflictError, UnauthorizedError
@@ -19,17 +20,18 @@ def authorize(head: Scene, *, phone: bool) -> None:
 
 
 def archive_ready(db: Session, capture_id: UUID, background: BackgroundTasks) -> None:
-    head = db.scalar(select(Scene).where(Scene.capture_id == capture_id).with_for_update())
+    head = db.scalar(select(SceneScan).where(SceneScan.capture_id == capture_id).with_for_update())
     if head is not None and head.quality in ("high", "max"):
         dispatch(db, head, background)
 
 
-def dispatch(db: Session, head: Scene, background: BackgroundTasks) -> None:
+def dispatch(db: Session, head: SceneScan, background: BackgroundTasks) -> None:
     if not head.capture_id or head.quality not in ("high", "max") or head.build_job_id:
         return
     cid = head.capture_id
     capture = capture_bundles.locked_capture(db, cid)
-    if head.phone_owned:
+    place = db.get(Scene, head.scene_id)
+    if place and place.phone_owned:
         phone_access.check_run(db, phone_access.capture(db, cid))
     if not any(file.status == UploadStatus.COMPLETE for file in capture.files):
         return

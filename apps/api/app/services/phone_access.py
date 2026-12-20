@@ -8,7 +8,8 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.models import Capture, Scene, Site
+from app.models import Capture, Site
+from app.models.scene import Scene, SceneScan
 from app.services import epochs
 from app.services.errors import ConflictError, NotFoundError, UnauthorizedError
 
@@ -57,8 +58,10 @@ def creation_budget(db: Session, settings: Settings, *, starting_scene: bool = F
         # a linked archive counts once through the capture query above.
         used += (
             db.scalar(
-                select(func.count(Scene.id)).where(
-                    Scene.phone_owned, Scene.capture_id.is_(None), Scene.created_at >= since
+                select(func.count(SceneScan.id))
+                .join(Scene)
+                .where(
+                    Scene.phone_owned, SceneScan.capture_id.is_(None), SceneScan.started_at >= since
                 )
             )
             or 0
