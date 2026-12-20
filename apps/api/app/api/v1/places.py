@@ -1,0 +1,286 @@
+"""A phone grant is bound to a recording. Only the place frame goes on the wire."""
+
+import base64
+import io
+from datetime import datetime
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, Request, Response
+from PIL import Image
+from sqlalchemy import func, select, text
+from sqlalchemy.orm import Session
+
+from app.api.deps import DbSession, RequireWriteOrPhoneKey, SettingsDep
+from app.api.v1.scenes import append, mint, operator, save, scene
+from app.models.base import utcnow
+from app.models.scene import Element, Revision, Scene, ScenePreview, SceneScan, Sensor
+from app.schemas import scene as s
+from app.services import phone_access, scan_build
+from app.services.errors import ConflictError, InvalidInputError, NotFoundError
+from app.services.relocalize import Fit, View, apply, matrix, pose_of, solve
+
+router = APIRouter(prefix="/scenes", tags=["scenes"])
+phone_auth = [RequireWriteOrPhoneKey]
+
+
+def lock_scan(db: Session, key: UUID) -> None:
+    # Same order as bundle admission. Serialize retries before the rolling budget lock.
+    db.execute(
+        text("SELECT pg_advisory_xact_lock(:key)"),
+        {"key": int.from_bytes(key.bytes[:8], "big", signed=True)},
+    )
+
+
+def point(location: s.CoarseLocation) -> str:
+    return f"SRID=4326;POINT({location.longitude:.4f} {location.latitude:.4f})"
+
+
+def thumbnail(view: View) -> bytes:
+    with Image.open(io.BytesIO(view.jpeg), formats=["JPEG"]) as image:
+        image.thumbnail((480, 320))
+        buffer = io.BytesIO()
+        image.convert("RGB").save(buffer, "JPEG", quality=84)
+        return buffer.getvalue()
+
+
+def read_view(pose: list[float], patch: bytes) -> View:
+    try:
+        return View.read(pose, patch)
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        raise InvalidInputError("Invalid RGB-D keyframe") from exc
+
+
+def observations(value: s.MatchScan) -> list[View]:
+    try:
+        return [
+            read_view(f.pose, base64.b64decode(f.patch, validate=True)) for f in value.keyframes
+        ]
+    except ValueError as exc:
+        raise InvalidInputError("Invalid RGB-D keyframe") from exc
+
+
+def baseline(db: Session, place: UUID, sid: UUID | None = None) -> list[View]:
+    # Read current revisions only. A moved keyframe's old bytes are still
+    # addressable for replay but must never seed another match here.
+    latest = (
+        select(Revision.version)
+        .where(Revision.scene_id == place, Revision.element_id.like("kf:%"))
+        .distinct(Revision.element_id)
+        .order_by(Revision.element_id, Revision.effective_at.desc(), Revision.version.desc())
+    )
+    stmt = (
+        select(Element, ScenePreview.content)
+        .join(
+            ScenePreview,
+            (ScenePreview.scene_id == Element.scene_id) & (ScenePreview.version == Element.version),
+        )
+        .where(
+            Element.scene_id == place,
+            Element.version.in_(latest),
+            Element.data["class_name"].as_string() == "keyframe",
+        )
+    )
+    if sid:
+        stmt = stmt.where(Element.id.startswith(f"kf:{sid}:"))
+    views = []
+    for row, blob in db.execute(stmt.order_by(Element.version.desc()).limit(12)):
+        try:
+            views.append(read_view(row.data["pose"], blob))
+        except InvalidInputError:
+            continue
+    return views
+
+
+def nearby(
+    db: Session, source: Scene, simulated: bool, frames: list[View]
+) -> list[tuple[Scene, Fit, View]]:
+    if source.centre is None:
+        return []
+    # A shared phone key must never become a path into operator rooms.
+    eligible = select(Sensor.id).where(
+        Sensor.scene_id == Scene.id, Sensor.simulated == simulated, Sensor.kind == "phone"
+    )
+    stmt = (
+        select(Scene)
+        .where(
+            Scene.id != source.id,
+            Scene.phone_owned == source.phone_owned,
+            func.ST_DWithin(Scene.centre, source.centre, 150),
+            eligible.exists(),
+        )
+        .order_by(Scene.id)
+    )
+    candidates = []
+    for target in db.scalars(stmt):
+        if frames:
+            refs = baseline(db, target.id)
+            fit = solve(frames, refs)
+            if (
+                fit
+                and fit.stats["spreadM"] >= 0.5
+                and (fit.stats["fraction"] >= 0.46 or fit.stats["inliers"] >= 210)
+            ):
+                candidates.append((target, fit, refs[0]))
+    return sorted(candidates, key=lambda c: (c[1].automatic, c[1].stats["inliers"]), reverse=True)
+
+
+def publish_views(
+    db: Session, place: Scene, scan: SceneScan, views: list[View], now: datetime
+) -> None:
+    transform = matrix(scan.pose)
+    for index, frame in enumerate(views):
+        xyz = apply(transform, frame.surface)
+        element = s.ElementCreate(
+            id=f"kf:{scan.sensor_id}:start{index}",
+            class_name="keyframe",
+            layer="photo",
+            pose=pose_of(transform @ matrix(frame.pose)),
+            bounds=[*xyz.min(0), *xyz.max(0)],
+            provenance="observed",
+            evidence_refs=[str(scan.sensor_id), str(scan.id)],
+        )
+        append(
+            db,
+            place,
+            s.RevisionCreate(
+                op="upsert",
+                element=element,
+                expected_version=0,
+                preview_base64=base64.b64encode(frame.patch).decode(),
+            ),
+            now,
+        )
+
+
+def grant_for(settings: SettingsDep, scan: SceneScan, device: Sensor) -> s.Grant:
+    if device.retired or device.kind != "phone" or device.scene_id != scan.scene_id:
+        raise ConflictError("Phone sensor unavailable")
+    grant = mint(settings, scan.scene_id, "sensor", device.id)
+    grant.pose, grant.result = scan.pose, scan.result
+    return grant
+
+
+def decide(
+    db: Session,
+    settings: SettingsDep,
+    source: Scene,
+    scan: SceneScan,
+    device: Sensor,
+    value: s.MatchScan,
+    *,
+    defer: bool = False,
+) -> s.Grant:
+    views = observations(value)
+    if value.location:
+        source.centre = point(value.location)
+        db.flush()
+        db.refresh(source)
+    candidates = nearby(db, source, device.simulated, views) if value.choice != "new" else []
+    if defer:
+        # New clients collect a short burst before publishing any coordinates.
+        grant = grant_for(settings, scan, device)
+        return grant
+    if isinstance(value.choice, UUID) and (not candidates or value.choice != candidates[0][0].id):
+        raise ConflictError("Candidate changed")
+    now = utcnow()
+    place = source
+    if candidates:
+        target, fit, cover = candidates[0]
+        if value.choice is None and sum(match.automatic for _, match, _ in candidates) != 1:
+            grant = grant_for(settings, scan, device)
+            grant.suggestion = s.Suggestion(
+                scene_id=target.id, thumbnail=base64.b64encode(thumbnail(cover)).decode()
+            )
+            return grant
+        # Only empty, private provisional rooms may disappear. No published
+        # geometry or other participant may be stranded by a late retry.
+        if source.version or db.scalar(
+            select(Sensor.id).where(Sensor.scene_id == source.id, Sensor.id != device.id)
+        ):
+            raise ConflictError("Place already in use")
+        place = scene(db, target.id, lock=True)
+        scan.result = "confirmed" if value.choice else "matched"
+        scan.pose = pose_of(fit.transform)
+        scan.method = "sift-rgbd-icp"
+        scan.residuals = fit.stats
+        device.scene_id = scan.scene_id = place.id
+        db.flush()
+        db.delete(source)
+    else:
+        scan.result = "new"
+    publish_views(db, place, scan, views, now)
+    grant = grant_for(settings, scan, device)
+    return grant
+
+
+@router.post("/phone", dependencies=phone_auth, status_code=201)
+def start_phone(
+    value: s.PhoneScan, request: Request, db: DbSession, settings: SettingsDep
+) -> s.Grant:
+    lock_scan(db, value.scan_id)
+    phone = request.state.api_credential == "phone"
+    if existing := db.get(SceneScan, value.scan_id):
+        scan_build.authorize(scene(db, existing.scene_id), phone=phone)
+        original = db.get(Sensor, existing.sensor_id) if existing.sensor_id else None
+        if not original:
+            raise ConflictError("Phone sensor unavailable")
+        return grant_for(settings, existing, original)
+    if phone:
+        phone_access.creation_budget(db, settings, starting_scene=True)
+    with db.begin_nested():
+        source = Scene(id=uuid4(), name=value.name, phone_owned=phone)
+        device = Sensor(
+            id=uuid4(), scene_id=source.id, name="iPhone", kind="phone", simulated=value.simulated
+        )
+        db.add_all([source, device])
+        db.flush()
+        scan = SceneScan(
+            id=value.scan_id, scene_id=source.id, sensor_id=device.id, result="pending"
+        )
+        db.add(scan)
+        db.flush()
+        grant = decide(
+            db,
+            settings,
+            source,
+            scan,
+            device,
+            value,
+            defer=value.provisional or bool(value.location and not value.keyframes),
+        )
+
+    save(db)
+    return grant
+
+
+@router.post("/phone/{scan_id}/match", dependencies=phone_auth)
+def match_scan(
+    scan_id: UUID, value: s.MatchScan, request: Request, db: DbSession, settings: SettingsDep
+) -> s.Grant:
+    lock_scan(db, scan_id)
+    scan = db.get(SceneScan, scan_id)
+    if not scan:
+        raise NotFoundError("scan", scan_id)
+    head = scene(db, scan.scene_id, lock=True)
+    scan_build.authorize(head, phone=request.state.api_credential == "phone")
+    db.refresh(scan, with_for_update=True)
+    device = db.get(Sensor, scan.sensor_id) if scan.sensor_id else None
+    if not device or device.retired or device.scene_id != head.id or device.kind != "phone":
+        raise ConflictError("Phone sensor unavailable")
+    if scan.result != "pending" or scan.stopped_at:
+        return grant_for(settings, scan, device)
+    with db.begin_nested():
+        grant = decide(db, settings, head, scan, device, value)
+    save(db)
+    return grant
+
+
+@router.get("/{scene_id}/thumbnail/{version}", dependencies=operator, response_class=Response)
+def cover(scene_id: UUID, version: int, db: DbSession) -> Response:
+    preview = db.get(ScenePreview, (scene_id, version))
+    if not preview:
+        raise NotFoundError("thumbnail", version)
+    data = thumbnail(read_view([0, 0, 0, 0, 0, 0, 1], preview.content))
+    return Response(
+        data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"}
+    )

@@ -38,7 +38,7 @@ from app.models.scene import (
     Sensor,
 )
 from app.schemas import scene as s
-from app.services import phone_access, scan_build
+from app.services import scan_build
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.scene_history import visible_elements, visible_events
 
@@ -105,7 +105,12 @@ def latest(db: Session, scene_id: UUID, scan_id: UUID | None = None) -> SceneSca
 
 def describe(db: Session, row: Scene, scan: SceneScan | None = None) -> s.SceneRead:
     result = s.SceneRead.model_validate(row)
+    revision = db.get(Revision, (row.id, row.version)) if row.version else None
+    result.updated_at = revision.created_at if revision else row.created_at
     if scan := scan or latest(db, row.id):
+        result.updated_at = max(
+            result.updated_at, scan.started_at, scan.stopped_at or scan.started_at
+        )
         result.scan_id = None if scan.anonymous else scan.id
         result.capture_id = scan.capture_id
         result.stopped_at = scan.stopped_at
@@ -140,7 +145,43 @@ def scenes(
     stmt = select(Scene).order_by(Scene.created_at.desc())
     if capture_id:
         stmt = stmt.join(SceneScan).where(SceneScan.capture_id == capture_id)
-    return [describe(db, row) for row in db.scalars(stmt)]
+    # Resolve tombstones before choosing a cover. Do not load preview blobs here.
+    current = (
+        select(Revision.scene_id, Revision.version)
+        .where(Revision.element_id.like("kf:%"))
+        .distinct(Revision.scene_id, Revision.element_id)
+        .order_by(
+            Revision.scene_id,
+            Revision.element_id,
+            Revision.effective_at.desc(),
+            Revision.version.desc(),
+        )
+        .subquery()
+    )
+    covers = dict(
+        db.execute(
+            select(Element.scene_id, func.max(Element.version))
+            .join(
+                current,
+                (Element.scene_id == current.c.scene_id) & (Element.version == current.c.version),
+            )
+            .where(Element.data["class_name"].as_string() == "keyframe")
+            .group_by(Element.scene_id)
+        )
+        .tuples()
+        .all()
+    )
+    rows = []
+    for row in db.scalars(stmt):
+        selected = (
+            db.scalar(select(SceneScan).where(SceneScan.capture_id == capture_id))
+            if capture_id
+            else None
+        )
+        item = describe(db, row, selected)
+        item.thumbnail_version = covers.get(row.id)
+        rows.append(item)
+    return rows
 
 
 async def room_sensors(settings: SettingsDep) -> list[tuple[UUID, UUID]]:
@@ -488,40 +529,6 @@ def room_grant(
     return mint(settings, scene_id, value.role, participant)
 
 
-@router.post("/phone", dependencies=[RequireWriteOrPhoneKey], status_code=201)
-def start_phone(
-    value: s.PhoneScan, request: Request, db: DbSession, settings: SettingsDep
-) -> s.Grant:
-    # Use the bundle lock order (scan, then daily budget). A lost response
-    # must not create another sensor or consume another admission.
-    key = int.from_bytes(value.scan_id.bytes[:8], "big", signed=True)
-    db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
-    phone = request.state.api_credential == "phone"
-    existing = db.get(SceneScan, value.scan_id)
-    if existing is not None:
-        head = scene(db, existing.scene_id)
-        scan_build.authorize(head, phone=phone)
-        original = db.get(Sensor, existing.sensor_id) if existing.sensor_id else None
-        if (
-            not original
-            or original.retired
-            or original.kind != "phone"
-            or original.scene_id != head.id
-        ):
-            raise ConflictError("Phone sensor unavailable")
-        return mint(settings, head.id, "sensor", original.id)
-    if phone:
-        phone_access.creation_budget(db, settings, starting_scene=True)
-    scene_id, participant = uuid4(), uuid4()
-    grant = mint(settings, scene_id, "sensor", participant)
-    db.add(Scene(id=scene_id, name=value.name, phone_owned=phone))
-    db.add(Sensor(id=participant, scene_id=scene_id, name="iPhone", kind="phone", simulated=False))
-    db.flush()
-    db.add(SceneScan(id=value.scan_id, scene_id=scene_id, sensor_id=participant))
-    save(db)
-    return grant
-
-
 @router.get(
     "/{scene_id}/previews/{version}",
     dependencies=operator,
@@ -551,6 +558,8 @@ def stop_scan(scan_id: UUID, request: Request, db: DbSession) -> s.SceneRead:
     scan_build.authorize(head, phone=request.state.api_credential == "phone")
     if not scan.stopped_at:
         scan.stopped_at = utcnow()
+        if scan.result == "pending":
+            scan.result = "new"
         db.commit()
     return describe(db, head, scan)
 

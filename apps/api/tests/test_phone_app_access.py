@@ -38,6 +38,7 @@ QUESTION = {"id": "q", "question": "What is here?", "keyframes": [], "deviceEnti
 ALLOW = {
     ("POST", "/api/v1/scenes/phone"),
     ("POST", "/api/v1/scenes/phone/{scan_id}/stop"),
+    ("POST", "/api/v1/scenes/phone/{scan_id}/match"),
     ("POST", "/api/v1/scenes/{scene_id}/build"),
     ("POST", "/v1/scenes/phone"),
     ("POST", "/api/v1/phone/check"),
@@ -147,6 +148,7 @@ def test_every_allowed_route_accepts_phone_key(app_client: TestClient, db: Sessi
     db.flush()
     db.add(SceneScan(id=scan_id, scene_id=place.id))
     db.commit()
+    call("POST", "/api/v1/scenes/phone/{scan_id}/match", 409, {}, scan_id=str(scan_id))
     stopped = call("POST", "/api/v1/scenes/phone/{scan_id}/stop", 200, scan_id=str(scan_id))
     call(
         "POST",

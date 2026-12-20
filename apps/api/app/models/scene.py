@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from geoalchemy2 import Geography
@@ -34,7 +34,7 @@ class SceneScan(UUIDPrimaryKeyMixin, Base):
     result: Mapped[str] = mapped_column(default="new")
     method: Mapped[str] = mapped_column(default="origin")
     residuals: Mapped[dict[str, float]] = mapped_column(JSONB, default=dict)
-    quality: Mapped[str | None]
+    quality: Mapped[Literal["fast", "high", "max"] | None]
     capture_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("captures.id", ondelete="SET NULL"), unique=True
     )

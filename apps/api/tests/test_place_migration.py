@@ -5,11 +5,12 @@ from uuid import uuid4
 
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import text
+from sqlalchemy import Engine, text
 
 
-def test_place_round_trip(engine):
+def test_place_round_trip(engine: Engine) -> None:
     spec = spec_from_file_location("places", "alembic/versions/0043_places.py")
+    assert spec and spec.loader
     migration = module_from_spec(spec)
     spec.loader.exec_module(migration)
     with engine.connect() as db, Operations.context(MigrationContext.configure(db)):

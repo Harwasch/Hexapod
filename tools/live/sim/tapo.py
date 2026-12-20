@@ -22,9 +22,9 @@ K = np.array([[FX, 0, 319.5], [0, FY, 179.5], [0, 0, 1]])
 DIST = np.array([-0.08, 0.02, 0.0, 0.0, 0.0])
 
 
-def baseline() -> Mesh:
+def baseline(seed: int = 347) -> Mesh:
     """Attach a deterministic multiscale surface pattern to each room object."""
-    rng = np.random.default_rng(347)
+    rng = np.random.default_rng(seed)
     tris, uv, textures = [], [], []
     corners = np.array([[0, 0], [255, 0], [255, 255], [0, 255]])
     for i, box in enumerate(BASE):

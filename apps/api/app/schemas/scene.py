@@ -147,13 +147,43 @@ class GrantRequest(CamelModel):
     sensor_id: UUID | None = None
 
 
+class Suggestion(CamelModel):
+    scene_id: UUID
+    thumbnail: str
+
+
 class Grant(CamelModel):
+    pose: Pose | None = None
+    result: str | None = None
+    suggestion: Suggestion | None = None
     url: str
     token: str
     scene_id: UUID
     identity: str
 
 
-class PhoneScan(CamelModel):
+class CoarseLocation(CamelModel):
+    latitude: FiniteFloat = Field(ge=-90, le=90)
+    longitude: FiniteFloat = Field(ge=-180, le=180)
+
+
+class Keyframe(CamelModel):
+    pose: Pose
+    patch: str = Field(min_length=32, max_length=400000)
+
+
+class MatchScan(CamelModel):
+    location: CoarseLocation | None = None
+    keyframes: list[Keyframe] = Field(default_factory=list, max_length=7)
+    choice: UUID | Literal["new"] | None = None
+
+
+class MoveScan(CamelModel):
+    scene_id: UUID
+
+
+class PhoneScan(MatchScan):
+    provisional: bool = False
+    simulated: bool = False
     scan_id: UUID
     name: Name

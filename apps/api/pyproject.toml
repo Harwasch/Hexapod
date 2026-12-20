@@ -25,6 +25,8 @@ dependencies = [
   # splats with numpy and draw thumbnails with Pillow. Kept in step with
   # tools/pipeline/pyproject.toml; nothing under app/api or app/services imports either.
   "numpy>=1.26",
+  "opencv-python-headless>=4.10",
+  "scipy>=1.11",
   "pillow>=10",
   # Not the API's either: the recipe loader's. `recipe.load_recipe` is `yaml.safe_load`,
   # and both `app/services/recipes.py` and the worker call it. It was reaching the venv
@@ -141,6 +143,7 @@ module = [
   "adapters",
   "artifacts",
   "captures_bridge",
+  "check_targets",
   "cloud",
   "contracts",
   "errors",
