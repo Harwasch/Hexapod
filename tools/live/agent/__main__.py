@@ -1,0 +1,64 @@
+"""Run with python -m agent <api>/scenes/<id> [--once] [--local]."""
+
+import argparse
+import asyncio
+import json
+import logging
+from uuid import uuid4
+
+from agent.build import build
+from agent.refine import Observation
+from agent.room import Room
+from agent.spot import Library
+from agent.vision import backend
+from link import ms
+
+
+async def run() -> None:
+    # Native RTC warnings can contain ephemeral ICE credentials.
+    logging.getLogger("livekit").disabled = True
+    parser = argparse.ArgumentParser()
+    parser.add_argument("scene")
+    parser.add_argument("--once", action="store_true")
+    parser.add_argument("--local", action="store_true")
+    parser.add_argument("--outdoors", action="store_true")
+    parser.add_argument("--window", type=float, default=8)
+    args = parser.parse_args()
+    visit = str(uuid4())
+    async with Room(args.scene) as room:
+        while True:
+            room.roster = {s["id"]: s for s in await room.api("/sensors")}
+            await asyncio.sleep(args.window)
+            streams = [list(series) for series in room.frames.values() if len(series) >= 3]
+            if not streams or not room.mesh:
+                if args.once:
+                    raise RuntimeError("Need calibrated video and mesh")
+                continue
+            train = [s[0] for s in streams] + [s[len(s) // 2] for s in streams]
+            held = [s[-1] for s in streams] + [s[-2] for s in streams if len(s) >= 5]
+            room.frames.clear()
+            library = Library.load(await room.api("/library"))
+            shell = {e["id"] for e in await room.api("/elements") if e["layer"] == "agent/shell"}
+            results = await build(
+                list(room.mesh.values()),
+                train,
+                held,
+                library,
+                backend(args.local),
+                room.write,
+                Observation(ms(), visit),
+                outdoors=args.outdoors,
+                previous_shell=shell,
+            )
+            print(
+                json.dumps(
+                    {"checked": len(results), "committed": sum(r.accepted for r in results)}
+                ),
+                flush=True,
+            )
+            if args.once:
+                break
+
+
+if __name__ == "__main__":
+    asyncio.run(run())

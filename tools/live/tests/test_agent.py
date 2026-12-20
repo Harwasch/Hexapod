@@ -1,0 +1,179 @@
+import json
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from agent.build import build
+from agent.check import check, render
+from agent.geometry import Frame, fit
+from agent.refine import Observation, Track, learn
+from agent.shell import extract
+from agent.spot import Library, Spot
+from agent.vision import Anthropic, Local, backend
+from sim.room import BASE, FIXED, Box, path
+from sim.room import render as photo
+
+
+def view(boxes, pose, stamp="0"):
+    return Frame(stamp, pose, (460.8, 460.8, 320.0, 180.0), *photo(boxes, pose, 360), True)
+
+
+def packets(boxes):
+    return [b.mesh(i, 0, "add") for i, b in enumerate(boxes)]
+
+
+def test_shell_void_and_slope():
+    room = [BASE[0], replace(BASE[0], center=(0, 3, 0))]
+    for x in (-2, 2):
+        room.append(Box("wall", (x, 1.5, -2), (3, 3, 0.04), 0))
+    room.append(Box("lintel", (0, 2.65, -2), (1, 0.7, 0.04), 0))
+    shell = extract(packets(room), [])
+    assert {s.name for s in shell} == {"floor", "ceiling", "opening", "wall"}
+    gap = next(s for s in shell if s.name == "opening")
+    assert abs(gap.part.center[0]) < 0.25
+    assert not any(
+        s.name == "wall" and abs(s.part.center[0]) < s.part.size[0] / 2 and s.part.center[1] < 2
+        for s in shell
+    )
+    field = packets([BASE[0], Box("strip", (0, 0.01, 0), (5, 0.02, 1), 0)])
+    assert {p.name for p in extract(field, [], True)} == {"ground", "path"}
+    vertices = np.reshape(field[0].values, (-1, 3)).copy()
+    vertices[:, 1] += 0.25 * vertices[:, 0]
+    field[0].values = tuple(vertices.flat)
+    assert extract(field[:1], [], True)[0].name == "slope"
+
+
+def test_depth_only_and_missing_depth():
+    f = Frame(
+        "id",
+        (0, 2, 0, -(2**-0.5), 0, 0, 2**-0.5),
+        (50, 50, 40, 30),
+        np.zeros((60, 80, 3), np.uint8),
+        np.full((60, 80), 3000),
+    )
+    f.depth[:4] = 0
+    surface = extract([], [f])[0]
+    assert surface.name == "floor"
+    assert np.isclose(surface.part.center[1], -1)
+    assert extract([], []) == []
+
+
+def test_identity_and_ambiguous_twins():
+    body = fit(BASE[10].vertices(), 0xFF1133)
+    s = Spot("chair", body, [body], [0.8, 0.2, 0.1])
+    lib = Library()
+    assert lib.match(s, set()).status == "new class"
+    lib.classes[s.name] = learn(s)
+    assert lib.match(s, set()).status == "new instance"
+    row = {**body.data(), "className": "chair", "id": "west", "appearance": s.appearance}
+    lib.instances["west"] = row
+    assert lib.match(s, set()).status == "known"
+    body.center[0] += 2
+    moved = lib.match(s, set())
+    assert moved.status == "changed" and moved.prior["id"] == "west"
+    assert lib.match(s, {"west"}).status == "new instance"
+    assert lib.match(replace(s, appearance=[0, 1, 0]), set()).status == "new instance"
+    lib.instances["east"] = {**row, "id": "east"}
+    assert lib.match(s, set()).status == "unsure"
+
+
+def test_independent_property_updates():
+    b = fit(BASE[10].vertices(), 0)
+    person = Spot("person", b, [b], [0, 0, 0])
+    track = Track()
+    ticks = [track.update(person, Observation(t, "v1"), []) for t in range(1000)]
+    assert sum("joints" in step for step in ticks) == 30
+    assert sum("pose" in step for step in ticks) == 10
+    assert sum("clothing" in step for step in ticks) == 1
+    step = track.update(
+        person, Observation(1000, "v1", "walk", event="push", mass_kg=72, friction=0.4), []
+    )
+    assert {"clothing", "physics"} <= step and "shape" not in step
+    assert track.properties["physics"]["massKg"] == 72
+    step = track.update(person, Observation(1100, "v2", "walk", close=True, event="push"), [])
+    assert {"detail", "shape"} <= step and "clothing" not in step and "physics" not in step
+    chair = replace(person, name="chair")
+    assert "shape" not in track.update(chair, Observation(1200, "v3"), [])
+    assert "shape" in track.update(chair, Observation(1300, "v3", changed=True), [])
+
+
+async def test_vision_boundary(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    assert isinstance(backend(), Local)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fixture")
+    assert isinstance(backend(local=True), Local)
+
+    async def recorded(self, body):
+        assert body["model"] == "claude-opus-5-5"
+        assert body["messages"][0]["content"][1]["source"]["media_type"] == "image/jpeg"
+        return json.loads(Path("tests/fixtures/agent-vision.json").read_text())
+
+    monkeypatch.setattr(Anthropic, "request", recorded)
+    hints = await backend().spot(
+        [view(BASE, FIXED[0])], [{"id": "west", "color": 1, "className": "chair"}]
+    )
+    assert hints[0][0].xy == (320.0, 90.0) and hints[0][0].instance == "west"
+
+
+def test_holdout_is_read_only_and_rejects_regression():
+    f = view(BASE, path(0))
+    source = f.image.copy()
+    obj = fit(BASE[5].vertices(), BASE[5].color)
+    for primitive in ("box", "capsule", "cylinder"):
+        assert render([replace(obj, primitive=primitive)], f)[1].any()
+    verdict = check([obj], [replace(obj, color=0xFF00FF)], [f])
+    assert verdict.after < verdict.before and not verdict.accepted
+    assert verdict.kept == verdict.before and np.array_equal(source, f.image)
+    assert not check([obj], [obj], []).accepted
+
+
+async def test_build_and_resume_after_move():
+    library = Library()
+    writes = []
+
+    async def save(path, data):
+        writes.append((path, data))
+
+    for turn in range(2):
+        boxes = [
+            replace(b, center=tuple(np.add(b.center, [0.5, 0, 0])))
+            if b.name == "chair" and turn
+            else b
+            for b in BASE
+        ]
+        train = [view(boxes, p, str(i)) for i, p in enumerate(FIXED)]
+        held = [view(boxes, path(t), f"phone:{t}") for t in (0, 4)]
+        if turn == 0:
+            with pytest.raises(ValueError):
+                await build([], train, train, library, Local(), save, Observation(0, "v0"))
+        results = await build(
+            packets(boxes),
+            train,
+            held,
+            library,
+            Local(),
+            save,
+            Observation(turn * 1000, "v" + str(turn)),
+        )
+        assert all(r.kept >= r.before for r in results)
+        (chair,) = [i for i in library.instances.values() if i["className"] == "chair"]
+        assert chair["version"] == turn + 1
+        if turn == 0:
+            first = chair["id"]
+            stages = [data["element"]["layer"] for _, data in writes if "element" in data]
+            assert stages == sorted(stages, key=["agent/shell", "agent/big", "agent/small"].index)
+            assert len(set(stages)) == 3
+        else:
+            assert chair["id"] == first and chair["match"] == "changed"
+        library = Library.load(
+            json.loads(
+                json.dumps(
+                    {
+                        "classes": list(library.classes.values()),
+                        "instances": list(library.instances.values()),
+                    }
+                )
+            )
+        )
