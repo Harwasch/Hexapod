@@ -85,3 +85,40 @@ def test_api_origin():
     assert smoke.api_root("http://127.0.0.1:1234") == "http://127.0.0.1:1234/api/v1"
     with pytest.raises(ValueError):
         smoke.api_root("http://example.org")
+
+
+async def test_lost_create_response_recovers_only_own_scan(monkeypatch):
+    http = MagicMock()
+    factory = MagicMock()
+    factory.return_value.__aenter__.return_value = http
+    monkeypatch.setattr(smoke.aiohttp, "ClientSession", factory)
+    scan, sid = str(uuid4()), str(uuid4())
+    monkeypatch.setattr(smoke, "uuid4", lambda: scan)
+    http.post.return_value.__aenter__.side_effect = TimeoutError()
+    r = http.get.return_value.__aenter__.return_value
+    r.raise_for_status = MagicMock()
+    r.json = AsyncMock(
+        return_value=[{"id": str(uuid4()), "scanId": str(uuid4())}, {"id": sid, "scanId": scan}]
+    )
+    delete = AsyncMock()
+    monkeypatch.setattr(smoke, "cleanup", delete)
+    report = {}
+    with pytest.raises(TimeoutError):
+        await smoke.run("https://api", 10, True, report)
+    delete.assert_awaited_once_with(http, "https://api/api/v1/scenes/" + sid)
+    assert report["deleted"]
+
+
+async def test_unexpected_signaling_endpoint_fails_before_join(monkeypatch):
+    http = MagicMock()
+    factory = MagicMock()
+    factory.return_value.__aenter__.return_value = http
+    monkeypatch.setattr(smoke.aiohttp, "ClientSession", factory)
+    r = http.post.return_value.__aenter__.return_value
+    r.raise_for_status = MagicMock()
+    r.json = AsyncMock(side_effect=[{"id": str(uuid4())}, {"url": "wss://wrong.invalid"}])
+    delete = AsyncMock()
+    monkeypatch.setattr(smoke, "cleanup", delete)
+    with pytest.raises(ValueError, match="Wrong room"):
+        await smoke.run("https://api", 5, True, {}, "wss://room.invalid")
+    delete.assert_awaited_once()

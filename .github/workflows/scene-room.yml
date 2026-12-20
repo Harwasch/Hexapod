@@ -75,4 +75,4 @@ jobs:
           API_WRITE_TOKEN: ${{ secrets.API_WRITE_TOKEN }}
         run: |
           uv sync --frozen --no-dev --python 3.12
-          .venv/bin/python -m scripts.prod_smoke https://twin-api.fly.dev --join-only
+          .venv/bin/python -m scripts.prod_smoke https://twin-api.fly.dev --join-only --expected-room wss://hex-scene-room.fly.dev

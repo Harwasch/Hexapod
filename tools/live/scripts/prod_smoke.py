@@ -195,17 +195,40 @@ async def cleanup(http: aiohttp.ClientSession, scene: str) -> None:
     raise RuntimeError("Scene still present")
 
 
-async def run(base: str, seconds: int, join_only: bool, report: Report) -> None:
+async def create(http: aiohttp.ClientSession, root: str, scan_id: str, report: Report) -> str:
+    try:
+        async with http.post(
+            root, json={"name": "Simulated production smoke", "scanId": scan_id}
+        ) as r:
+            r.raise_for_status()
+            return str(UUID((await r.json())["id"]))
+    except (TimeoutError, aiohttp.ClientError, ValueError, KeyError, asyncio.CancelledError) as exc:
+        if isinstance(exc, aiohttp.ClientResponseError) and 400 <= exc.status < 500:
+            raise
+        # The transaction may have committed even if the connection dropped.
+        async with http.get(root) as r:
+            r.raise_for_status()
+            rows = await r.json()
+        for row in rows:
+            if row.get("scanId") == scan_id:
+                sid = str(UUID(row["id"]))
+                report.update(scene=sid, deleted=False)
+                await cleanup(http, root + "/" + sid)
+                report["deleted"] = True
+                break
+        raise
+
+
+async def run(
+    base: str, seconds: int, join_only: bool, report: Report, expected_room: str | None = None
+) -> None:
     root = api_root(base) + "/scenes"
     scan_id = str(uuid4())
     async with aiohttp.ClientSession(
         headers=scene_headers(), timeout=aiohttp.ClientTimeout(total=15)
     ) as http:
-        async with http.post(
-            root, json={"name": "Simulated production smoke", "scanId": scan_id}
-        ) as r:
-            r.raise_for_status()
-            scene_id = str(UUID((await r.json())["id"]))
+        report["scanId"] = scan_id
+        scene_id = await create(http, root, scan_id, report)
         scene = root + "/" + scene_id
         report.update(scene=scene_id, deleted=False)
         try:
@@ -213,6 +236,8 @@ async def run(base: str, seconds: int, join_only: bool, report: Report) -> None:
                 async with http.post(scene + "/token", json={"role": "viewer"}) as r:
                     r.raise_for_status()
                     grant = await r.json()
+                if expected_room and grant["url"].rstrip("/") != expected_room.rstrip("/"):
+                    raise ValueError("Wrong room endpoint")
                 viewer = rtc.Room()
                 stack.push_async_callback(viewer.disconnect)
                 await viewer.connect(
@@ -238,6 +263,7 @@ async def main() -> int:
     parser.add_argument("base")
     parser.add_argument("--seconds", type=int, default=25)
     parser.add_argument("--join-only", action="store_true")
+    parser.add_argument("--expected-room", help="Require this signaling URL in the API grant")
     args = parser.parse_args()
     if not os.getenv("API_WRITE_TOKEN") or args.seconds <= 0:
         parser.error("API_WRITE_TOKEN and positive duration required")
@@ -246,7 +272,7 @@ async def main() -> int:
         asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
     report: Report = {"label": "Simulated", "ok": False}
     try:
-        await run(args.base, args.seconds, args.join_only, report)
+        await run(args.base, args.seconds, args.join_only, report, args.expected_room)
         report["ok"] = True
     except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 - redact all SDK errors at CLI boundary
         # Never print JWTs, bearer headers, ICE credentials or exception bodies.

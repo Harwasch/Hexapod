@@ -119,11 +119,7 @@ def run() -> None:
                 time.sleep(0.1)
         if not args.no_workers:
             os.environ.pop("API_WRITE_TOKEN", None)
-        body = {
-            "name": "Simulated living room"
-            if args.sim or args.demo or args.reality
-            else "Living room"
-        }
+        body = {"name": "Simulated living room" if args.no_workers and args.sim else "Living room"}
         if args.sim or args.demo:
             body["scanId"] = str(uuid4())
         scene = asyncio.run(post(url + "/scenes", body))["id"]

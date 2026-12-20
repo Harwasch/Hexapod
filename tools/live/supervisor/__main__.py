@@ -24,7 +24,7 @@ def log(event: str, **fields: object) -> None:
 
 def discover(base: str) -> list[str]:
     request = Request(base + "/scenes/active")
-    request.add_header("Authorization", "Bearer " + os.environ["API_WRITE_TOKEN"])
+    request.add_unredirected_header("Authorization", "Bearer " + os.environ["API_WRITE_TOKEN"])
     with urlopen(request, timeout=9) as response:
         ids = json.load(response)
     if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
