@@ -12,10 +12,11 @@ from app.models.base import Base, UUIDPrimaryKeyMixin, utcnow
 
 class Scene(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "scenes"
+    __table_args__ = (Index("places_nearby", "centre", postgresql_using="gist"),)
     name: Mapped[str] = mapped_column(String(160))
     phone_owned: Mapped[bool] = mapped_column(default=False)
     keep_improving: Mapped[bool] = mapped_column(default=False)
-    centre: Mapped[Any | None] = mapped_column(Geography("POINT", srid=4326))
+    centre: Mapped[Any | None] = mapped_column(Geography("POINT", srid=4326, spatial_index=False))
     version: Mapped[int] = mapped_column(default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 

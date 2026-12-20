@@ -5,7 +5,9 @@ from uuid import uuid4
 
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import Engine, text
+from sqlalchemy import Engine, insert, text
+
+from app.models import Capture, CaptureKind, Job
 
 
 def test_place_round_trip(engine: Engine) -> None:
@@ -15,7 +17,25 @@ def test_place_round_trip(engine: Engine) -> None:
     spec.loader.exec_module(migration)
     with engine.connect() as db, Operations.context(MigrationContext.configure(db)):
         migration.downgrade()
-        keys = dict(place=uuid4(), scan=uuid4(), sensor=uuid4(), other=uuid4())
+        keys = dict(
+            place=uuid4(), scan=uuid4(), sensor=uuid4(), other=uuid4(), capture=uuid4(), job=uuid4()
+        )
+        db.execute(
+            insert(Capture).values(
+                id=keys["capture"],
+                slug=str(keys["capture"]),
+                name="Archive",
+                kind=CaptureKind.VIDEO,
+            )
+        )
+        db.execute(
+            insert(Job).values(
+                id=keys["job"],
+                capture_id=keys["capture"],
+                recipe="photo-reconstruct",
+                recipe_version="1",
+            )
+        )
         db.execute(
             text("""
         INSERT INTO scenes (id,name,scan_id,created_at,version,quality,phone_owned,keep_improving,stopped_at)
@@ -28,6 +48,12 @@ def test_place_round_trip(engine: Engine) -> None:
         INSERT INTO scene_sensors (id,scene_id,name,kind,simulated,retired,registered_at,calibration_version)
         VALUES (:sensor,:place,'iPhone','phone',false,false,now(),0)
         """),
+            keys,
+        )
+        db.execute(
+            text(
+                "UPDATE scenes SET capture_id=:capture,build_job_id=:job,quality='max' WHERE id=:place"
+            ),
             keys,
         )
         before = text("SELECT * FROM scenes WHERE id in (:place,:other) ORDER BY id")
@@ -45,6 +71,7 @@ def test_place_round_trip(engine: Engine) -> None:
         )
         assert len(rows) == 2 and rows[1]["anonymous"]
         assert rows[0]["id"] == keys["scan"] and rows[0]["sensor_id"] == keys["sensor"]
+        assert rows[0]["capture_id"] == keys["capture"] and rows[0]["build_job_id"] == keys["job"]
         assert rows[0]["pose"] == [0, 0, 0, 0, 0, 0, 1]
         migration.downgrade()
         assert db.execute(before, keys).mappings().all() == old
