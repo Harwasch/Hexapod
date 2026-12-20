@@ -143,3 +143,32 @@ def test_corrections_do_not_rewrite_earlier_beliefs(client: TestClient) -> None:
     )
     assert client.post(batch, json=[{"op": "remove", "id": "seat"}, correction]).status_code == 409
     assert client.get(path).json()["version"] == 5
+
+
+def test_every_scene_read_requires_operator(client: TestClient, monkeypatch: MonkeyPatch) -> None:
+    root = "/api/v1/scenes"
+    scene_id = client.post(root, json={"name": "Private"}).json()["id"]
+    path = root + "/" + scene_id
+    sid = client.post(path + "/sensors", json={"kind": "camera", "name": "East"}).json()["id"]
+    token = secrets.token_hex()
+    monkeypatch.setattr(get_settings(), "api_write_token", token)
+    resources = {
+        root: 200,
+        "/v1/scenes": 200,
+        path: 200,
+        path + "/sensors": 200,
+        path + "/sensors/" + sid: 200,
+        path + "/sensors/" + sid + "/calibration": 200,
+        path + "/elements": 200,
+        path + "/events": 200,
+        path + "/versions": 200,
+        path + "/snapshot": 200,
+        path + "/previews/1": 404,
+        path + "/library": 200,
+        path + "/library/classes/1/chair": 404,
+        path + "/library/instances/1/" + str(uuid4()): 404,
+    }
+    for url, status in resources.items():
+        assert client.get(url).status_code == 401
+        assert client.get(url, headers={"Authorization": "Bearer invalid"}).status_code == 401
+        assert client.get(url, headers={"Authorization": "Bearer " + token}).status_code == status

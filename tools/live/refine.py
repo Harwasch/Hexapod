@@ -16,7 +16,7 @@ import aiohttp
 from livekit import rtc
 from livekit.rtc.participant import PublishDataError
 
-from link import post
+from link import post, scene_headers
 
 
 @dataclass(frozen=True)
@@ -178,7 +178,9 @@ async def listen(scene_url: str, path: Path) -> None:
 
     try:
         grant = await post(scene_url + "/token", {"role": "worker"})
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as client:
+        async with aiohttp.ClientSession(
+            headers=scene_headers(), timeout=aiohttp.ClientTimeout(total=5)
+        ) as client:
             await queue.refresh(client, scene_url)
             room.on("data_received", receive)
             await room.connect(

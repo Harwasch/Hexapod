@@ -73,7 +73,7 @@ def create_scene(value: s.SceneCreate, db: DbSession) -> s.SceneRead:
     return s.SceneRead.model_validate(row)
 
 
-@router.get("")
+@router.get("", dependencies=operator)
 def scenes(
     db: DbSession, capture_id: Annotated[UUID | None, Query(alias="captureId")] = None
 ) -> list[s.SceneRead]:
@@ -83,7 +83,7 @@ def scenes(
     return [s.SceneRead.model_validate(row) for row in db.scalars(stmt)]
 
 
-@router.get("/{scene_id}")
+@router.get("/{scene_id}", dependencies=operator)
 def get_scene(scene_id: UUID, db: DbSession) -> s.SceneRead:
     return s.SceneRead.model_validate(scene(db, scene_id))
 
@@ -97,14 +97,14 @@ def create_sensor(scene_id: UUID, value: s.SensorCreate, db: DbSession) -> s.Sen
     return read(db, row)
 
 
-@router.get("/{scene_id}/sensors")
+@router.get("/{scene_id}/sensors", dependencies=operator)
 def sensors(scene_id: UUID, db: DbSession) -> list[s.SensorRead]:
     scene(db, scene_id)
     stmt = select(Sensor).where(Sensor.scene_id == scene_id, ~Sensor.retired).order_by(Sensor.name)
     return [read(db, row) for row in db.scalars(stmt)]
 
 
-@router.get("/{scene_id}/sensors/{sensor_id}")
+@router.get("/{scene_id}/sensors/{sensor_id}", dependencies=operator)
 def get_sensor(scene_id: UUID, sensor_id: UUID, db: DbSession) -> s.SensorRead:
     return read(db, sensor(db, scene_id, sensor_id))
 
@@ -139,7 +139,7 @@ def calibrate(
     return calibration_read(cal)
 
 
-@router.get("/{scene_id}/sensors/{sensor_id}/calibration")
+@router.get("/{scene_id}/sensors/{sensor_id}/calibration", dependencies=operator)
 def calibrations(scene_id: UUID, sensor_id: UUID, db: DbSession) -> list[s.CalibrationRead]:
     sensor(db, scene_id, sensor_id)
     stmt = (
@@ -148,7 +148,7 @@ def calibrations(scene_id: UUID, sensor_id: UUID, db: DbSession) -> list[s.Calib
     return [calibration_read(c) for c in db.scalars(stmt)]
 
 
-@router.get("/{scene_id}/elements")
+@router.get("/{scene_id}/elements", dependencies=operator)
 def elements(
     scene_id: UUID,
     db: DbSession,
@@ -159,7 +159,7 @@ def elements(
     return visible_elements(db, scene_id, at or utcnow(), as_believed_at or utcnow())
 
 
-@router.get("/{scene_id}/events")
+@router.get("/{scene_id}/events", dependencies=operator)
 def events(
     scene_id: UUID,
     db: DbSession,
@@ -170,7 +170,7 @@ def events(
     return visible_events(db, scene_id, at, as_believed_at or utcnow())
 
 
-@router.get("/{scene_id}/versions")
+@router.get("/{scene_id}/versions", dependencies=operator)
 def versions(
     scene_id: UUID, db: DbSession, as_believed_at: AwareDatetime | None = None
 ) -> list[s.RevisionRead]:
@@ -272,7 +272,7 @@ def revise(scene_id: UUID, value: s.RevisionCreate, db: DbSession) -> s.Revision
     return batch(scene_id, [value], db)[0]
 
 
-@router.get("/{scene_id}/snapshot")
+@router.get("/{scene_id}/snapshot", dependencies=operator)
 def snapshot(
     scene_id: UUID,
     db: DbSession,

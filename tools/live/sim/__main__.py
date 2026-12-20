@@ -9,14 +9,14 @@ import aiohttp
 import numpy as np
 
 from buildup.geometry import Frame
-from link import Publisher, ms
+from link import Publisher, ms, scene_headers
 from protocol import PRESETS, Packet
 from sim.lidar import LENS, Chunks, reported, returns
 from sim.room import export, path, render, scan_still, world
 
 
 async def watch_stop(link: Publisher) -> None:
-    async with aiohttp.ClientSession() as session:
+    async with aiohttp.ClientSession(headers=scene_headers()) as session:
         while True:
             await asyncio.sleep(1)
             try:

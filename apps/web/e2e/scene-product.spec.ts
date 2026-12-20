@@ -232,7 +232,17 @@ test("scenes index opens a room and keeps its history available when the live li
       await route.fulfill({ json: url.pathname.endsWith("/scenes") ? [scene] : [] });
     }
   });
+  const token = randomUUID();
+  await page.route("**/api/v1/scenes", async (route) => {
+    const valid = (await route.request().headerValue("authorization")) === "Bearer " + token;
+    await route.fulfill(valid ? { json: [scene] } : { status: 401, json: {} });
+  });
   await page.goto("/view.html");
+  await expect(page.locator("#scene-list")).toBeHidden();
+  await page.evaluate((writeToken) => {
+    localStorage.setItem("twin.settings.v1", JSON.stringify({ state: { writeToken }, version: 3 }));
+  }, token);
+  await page.reload();
   const link = page.locator("#scene-list a");
   await expect(link).toHaveAttribute("href", "scene.html#" + scene.id);
   await link.click();

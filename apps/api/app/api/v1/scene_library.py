@@ -26,7 +26,7 @@ def entries(db: DbSession, scene_id: UUID, kind: str) -> list[LibraryEntry]:
     return list(db.scalars(stmt))
 
 
-@router.get("")
+@router.get("", dependencies=operator)
 def library(scene_id: UUID, db: DbSession) -> ObjectLibrary:
     scene(db, scene_id, lock=True)
     return ObjectLibrary(
@@ -37,7 +37,7 @@ def library(scene_id: UUID, db: DbSession) -> ObjectLibrary:
     )
 
 
-@router.get("/{kind}/{version}/{key}")
+@router.get("/{kind}/{version}/{key}", dependencies=operator)
 def historical(
     scene_id: UUID, kind: Literal["classes", "instances"], version: int, key: str, db: DbSession
 ) -> ObjectClass | ObjectInstance:

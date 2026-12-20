@@ -1,5 +1,12 @@
 # Scene room v1
 
+All scene and library HTTP reads use the same operator bearer credential as
+writes, including the index, previews and historical evidence. Room grants
+are for LiveKit. In the installed SDK, data publication is a single permission
+for all topics. Check the authenticated sender on **every** packet. Accept
+only `pin` and `ping` from viewers. In particular, ignore viewer state,
+sensor reports, changes and scheduler messages.
+
 A scene UUID selects LiveKit room `scene-<sceneId>`. Obtain a short-lived grant from
 `POST /api/v1/scenes/{sceneId}/token` with role and, for a sensor, sensorId. The
 server assigns identity `sensor:<sensorId>`, `worker:<uuid>` or `viewer:<uuid>`.

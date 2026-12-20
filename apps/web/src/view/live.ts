@@ -17,6 +17,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 
 import type { LiveCameras, LiveState, LiveTrainSeeds } from "@twin/contracts";
 
+import { listScenes } from "./scenes";
 import { fetchApi } from "@/api/coldStart";
 import { deviceSplatBudget } from "@/lib/detail";
 
@@ -296,8 +297,7 @@ export function showLive(captureId: string): { stop: () => void } {
   sceneLinks.forEach((link) => {
     link.hidden = true;
   });
-  void fetch(API_BASE + "/api/v1/scenes?captureId=" + encodeURIComponent(captureId))
-    .then(async (response) => (response.ok ? ((await response.json()) as { id: string }[]) : []))
+  void listScenes(captureId)
     .then((rows) => {
       const id = rows[0]?.id;
       if (!stopped && id)

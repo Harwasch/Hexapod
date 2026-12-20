@@ -47023,6 +47023,11 @@
             "description": "Validation error"
           }
         },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
         "summary": "Scenes",
         "tags": [
           "scenes"
@@ -47324,6 +47329,11 @@
             "description": "Validation error"
           }
         },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
         "summary": "Get Scene",
         "tags": [
           "scenes"
@@ -47523,6 +47533,11 @@
             "description": "Validation error"
           }
         },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
         "summary": "Elements",
         "tags": [
           "scenes"
@@ -47634,6 +47649,11 @@
             "description": "Validation error"
           }
         },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
         "summary": "Events",
         "tags": [
           "scenes"
@@ -47707,6 +47727,11 @@
             "description": "Validation error"
           }
         },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
         "summary": "Library",
         "tags": [
           "scenes"
@@ -47995,6 +48020,11 @@
             "description": "Validation error"
           }
         },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
         "summary": "Historical",
         "tags": [
           "scenes"
@@ -48155,6 +48185,11 @@
             "description": "Validation error"
           }
         },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
         "summary": "Sensors",
         "tags": [
           "scenes"
@@ -48403,6 +48438,11 @@
             "description": "Validation error"
           }
         },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
         "summary": "Get Sensor",
         "tags": [
           "scenes"
@@ -48586,6 +48626,11 @@
             "description": "Validation error"
           }
         },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
         "summary": "Calibrations",
         "tags": [
           "scenes"
@@ -48789,6 +48834,11 @@
             "description": "Validation error"
           }
         },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
         "summary": "Snapshot",
         "tags": [
           "scenes"
@@ -48971,6 +49021,11 @@
             "description": "Validation error"
           }
         },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
         "summary": "Versions",
         "tags": [
           "scenes"

@@ -20,9 +20,13 @@ def ms() -> int:
     return time.time_ns() // 1_000_000
 
 
-async def post(url: str, data: dict[str, Any]) -> dict[str, Any]:
+def scene_headers() -> dict[str, str]:
     token = os.getenv("API_WRITE_TOKEN")
-    headers = {"Authorization": "Bearer " + token} if token else {}
+    return {"Authorization": "Bearer " + token} if token else {}
+
+
+async def post(url: str, data: dict[str, Any]) -> dict[str, Any]:
+    headers = scene_headers()
     async with (
         aiohttp.ClientSession(headers=headers) as session,
         session.post(url, json=data) as response,
