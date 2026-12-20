@@ -6,6 +6,7 @@ import { mesh } from "./layers/mesh";
 import { agent } from "./layers/agent";
 import { live } from "./layers/live";
 import { photo } from "./layers/photo";
+import type { Context } from "./layers/layer";
 import type { memory } from "./store";
 
 const factories = { Photo: photo, Mesh: mesh, "Agent model": agent, Cameras: cameras, Live: live };
@@ -16,7 +17,11 @@ export interface Sample {
   received: number;
   drawn: number;
 }
-export function stage(host: HTMLDivElement, state: ReturnType<typeof memory>) {
+export function stage(
+  host: HTMLDivElement,
+  state: ReturnType<typeof memory>,
+  read: Context["read"],
+) {
   const scene = new T.Scene();
   const renderer = new T.WebGLRenderer({ alpha: true, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -54,7 +59,7 @@ export function stage(host: HTMLDivElement, state: ReturnType<typeof memory>) {
       host.dataset.mesh = String(layersByName.Mesh.group.children.length);
     });
   }
-  const context = { renderer, camera, state, invalidate };
+  const context = { renderer, camera, state, invalidate, read };
   const layersByName = Object.fromEntries(
     Object.entries(factories).map(([name, factory]) => [name, factory(context)]),
   ) as Record<LayerName, ReturnType<typeof mesh>>;

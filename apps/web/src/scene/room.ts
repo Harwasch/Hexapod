@@ -37,7 +37,7 @@ export function join(
   const base =
     (import.meta.env.VITE_API_BASE_URL ?? "") + "/api/v1/scenes/" + encodeURIComponent(sceneId);
   const state = memory();
-  const view = stage(host, state);
+  const view = stage(host, state, api);
   const room = new Room();
   let name = "Scene",
     status = "Connecting",
@@ -112,11 +112,18 @@ export function join(
     notify();
   }
   function signal(topic: string, payload: object, destination?: string) {
-    return room.localParticipant.publishData(encoder.encode(JSON.stringify(payload)), {
-      topic,
-      reliable: topic !== "ping",
-      destinationIdentities: destination ? [destination] : undefined,
-    });
+    return room.localParticipant
+      .publishData(encoder.encode(JSON.stringify(payload)), {
+        topic,
+        reliable: topic !== "ping",
+        destinationIdentities: destination ? [destination] : undefined,
+      })
+      .catch((error: unknown) => {
+        // Reload can close the data channel between the Online check and
+        // publish. Pings repeat and pins stay pending for the next tick.
+        if (error instanceof Error && error.name === "UnexpectedConnectionState") return;
+        throw error;
+      });
   }
   // The first packets can precede participant discovery at a publisher.
   // Retry until the publisher echoes the requested state or a newer pin replaces it.

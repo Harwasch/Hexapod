@@ -133,8 +133,19 @@ export function App() {
                 key={n}
                 aria-pressed={active}
                 onClick={() => {
-                  session?.view.visible(n, !active);
-                  setOn(active ? on.filter((x) => x !== n) : [...on, n]);
+                  // Keep colour-bearing reconstructions separate from the photo.
+                  const next = active
+                    ? on.filter((x) => x !== n)
+                    : [
+                        ...on.filter((x) => {
+                          if (n === "Agent model") return x !== "Photo" && x !== "Mesh";
+                          if (n === "Photo" || n === "Mesh") return x !== "Agent model";
+                          return true;
+                        }),
+                        n,
+                      ];
+                  names.forEach((layer) => session?.view.visible(layer, next.includes(layer)));
+                  setOn(next);
                 }}
               >
                 <Icon />

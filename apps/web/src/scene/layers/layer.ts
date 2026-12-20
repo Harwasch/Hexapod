@@ -6,6 +6,7 @@ export interface Context {
   renderer: WebGLRenderer;
   state: ReturnType<typeof memory>;
   invalidate: () => void;
+  read: <T>(path: string) => Promise<T>;
 }
 export interface Layer {
   group: Group;
