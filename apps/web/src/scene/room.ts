@@ -6,6 +6,7 @@ import { memory, type Delta, type Snapshot } from "./store";
 import { stage } from "./stage";
 
 export interface Sensor {
+  calibration?: components["schemas"]["CalibrationRead"] | null;
   id: string;
   name: string;
   simulated: boolean;
@@ -32,10 +33,11 @@ const encoder = new TextEncoder(),
 export function join(
   host: HTMLDivElement,
   sceneId: string,
-  update: (name: string, sensors: Sensor[], status: string) => void,
+  update: (name: string, sensors: Sensor[], status: string, scene?: Snapshot["scene"]) => void,
 ) {
   const base =
     (import.meta.env.VITE_API_BASE_URL ?? "") + "/api/v1/scenes/" + encodeURIComponent(sceneId);
+  let scene: Snapshot["scene"] | undefined;
   const state = memory();
   const view = stage(host, state);
   const room = new Room();
@@ -67,6 +69,7 @@ export function join(
           a.name.localeCompare(b.name),
         ),
         status,
+        scene,
       );
   }
   function sensor(id: string) {
@@ -90,14 +93,25 @@ export function join(
   }
   async function snapshot() {
     const data = await api<Snapshot>("/snapshot");
+    scene = data.scene;
     name = data.scene.name;
     state.load(data);
-    for (const info of data.sensors) {
+    updateSensors(data.sensors);
+  }
+  function updateSensors(list: Snapshot["sensors"]) {
+    for (const info of list) {
       const item = sensor(info.id);
       item.name = info.name;
       item.simulated = info.simulated ?? false;
       item.color = info.kind === "phone" ? 0xffb400 : 0x4389ff;
+      const changed = item.calibration?.version !== info.calibration?.version;
+      item.calibration = info.calibration;
+      if (info.calibration?.registration === "drift" || info.calibration?.registration === "lost") {
+        if (changed) view.leave(item.id);
+        continue;
+      }
       if (
+        changed &&
         info.calibration &&
         (info.kind === "tapo" || !room.remoteParticipants.has("sensor:" + info.id))
       ) {
@@ -170,6 +184,11 @@ export function join(
       const s = sensor(person.identity.slice(7));
       s.dataBytes += bytes.length;
       if (topic === "pose" || topic === "mesh" || topic === "depth") {
+        if (
+          topic === "pose" &&
+          (s.calibration?.registration === "drift" || s.calibration?.registration === "lost")
+        )
+          return;
         const p = decode(bytes);
         if ("values" in p && !p.values.every(Number.isFinite)) return;
         if (p.kind === "depth") s.depth++;
@@ -229,6 +248,28 @@ export function join(
       depth: s.depth,
     }));
   }
+  // Stop, Build and sensor calibration can commit without a room packet.
+  let polling = false;
+  let generation = 0;
+  const refresh = setInterval(async () => {
+    if (polling || closed) return;
+    polling = true;
+    const before = generation;
+    try {
+      const [head, list] = await Promise.all([
+        api<Snapshot["scene"]>(""),
+        api<Snapshot["sensors"]>("/sensors"),
+      ]);
+      if (!closed && generation === before) {
+        scene = head;
+        updateSensors(list);
+      }
+    } catch {
+      /* Retry on the next tick. */
+    } finally {
+      polling = false;
+    }
+  }, 2000);
   const timer = setInterval(() => {
     if (status === "Online") {
       for (const [id, request] of pending) {
@@ -270,7 +311,13 @@ export function join(
     state,
     stats,
     pin,
+    async build(choice: components["schemas"]["ScanBuild"]) {
+      scene = await api<Snapshot["scene"]>("/build", choice);
+      generation++;
+      notify();
+    },
     dispose() {
+      clearInterval(refresh);
       closed = true;
       abort.abort();
       clearInterval(timer);

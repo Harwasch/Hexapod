@@ -20,6 +20,8 @@ import {
 import { presets, type Level } from "@twin/live";
 import { join, type Sensor } from "./room";
 import type { LayerName } from "./stage";
+import { Quality, Registration } from "./Observe";
+import type { Snapshot } from "./store";
 import "./scene.css";
 
 type Session = ReturnType<typeof join>;
@@ -72,6 +74,7 @@ function Tile({ sensor: s, session }: { sensor: Sensor; session: Session }) {
           </button>
         ))}
       </div>
+      {!phone && <Registration sensor={s} />}
     </article>
   );
 }
@@ -80,6 +83,7 @@ export function App() {
   const host = useRef<HTMLDivElement>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [model, setModel] = useState({
+    scene: undefined as Snapshot["scene"] | undefined,
     name: "Scene",
     sensors: [] as Sensor[],
     status: "Connecting",
@@ -90,8 +94,8 @@ export function App() {
   const [now, setNow] = useState(start);
   useEffect(() => {
     if (!host.current) return;
-    const session = join(host.current, location.hash.slice(1), (name, sensors, status) =>
-      setModel({ name, sensors, status }),
+    const session = join(host.current, location.hash.slice(1), (name, sensors, status, scene) =>
+      setModel({ name, sensors, status, scene }),
     );
     setSession(session);
     names.forEach((n) => session.view.visible(n, n === "Mesh" || n === "Cameras"));
@@ -109,7 +113,7 @@ export function App() {
     setCursor(t);
     session?.view.seek(t);
   }
-  const scan = model.sensors.some((s) => s.level === "Scan");
+  const scan = !model.scene?.stoppedAt && model.sensors.some((s) => s.level === "Scan");
   return (
     <>
       <header>
@@ -122,7 +126,11 @@ export function App() {
         <h1>{model.name}</h1>
         <strong>
           <i className={scan ? "red" : model.status === "Online" ? "green" : ""} />
-          {scan ? "Scan" : model.status}
+          {scan
+            ? "Scan"
+            : model.scene?.quality && model.status === "Online"
+              ? "Observe"
+              : model.status}
         </strong>
         <nav>
           {names.map((n) => {
@@ -152,6 +160,7 @@ export function App() {
         <div className="scale">
           <Layers3 /> 0.5 m
         </div>
+        {session && model.scene && <Quality scene={model.scene} session={session} />}
       </main>
       <aside>
         <h2>

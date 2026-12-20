@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 from typing import Any
 from urllib.request import urlopen
+from uuid import uuid4
 
 from hub.config import generate
 from link import post
@@ -43,7 +44,7 @@ def run() -> None:
     parser.add_argument("--timeline", type=Path)
     args = parser.parse_args()
     state = args.state
-    name = "twin_live_dev"
+    name = os.getenv("LIVE_DEV_DB", "twin_live_dev")
     children: list[subprocess.Popen] = []
 
     def start(command: list, **options: Any) -> None:
@@ -100,7 +101,10 @@ def run() -> None:
             except OSError:
                 time.sleep(0.1)
         os.environ.pop("API_WRITE_TOKEN", None)
-        scene = asyncio.run(post(url + "/scenes", {"name": "Living room"}))["id"]
+        body = {"name": "Living room"}
+        if args.sim:
+            body["scanId"] = str(uuid4())
+        scene = asyncio.run(post(url + "/scenes", body))["id"]
         path = url + "/scenes/" + scene
         start([sys.executable, "-m", "hub", path, state / "cameras.json"])
         if args.sim:

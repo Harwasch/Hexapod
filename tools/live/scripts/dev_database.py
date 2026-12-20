@@ -1,23 +1,28 @@
 """Invoked with the API interpreter, which owns the Postgres dependency."""
 
+import os
+import re
 import sys
 from uuid import UUID
 
 import psycopg
 
+NAME = os.getenv("LIVE_DEV_DB", "twin_live_dev")
+if not re.fullmatch(r"twin_live_dev(?:_[a-z0-9]+)?", NAME):
+    raise ValueError("Expected a dedicated live development database")
 BASE = "postgresql://postgres@127.0.0.1:55441/"
 
 
 def prepare() -> None:
     with psycopg.connect(BASE + "postgres", autocommit=True) as db:
         try:
-            db.execute("CREATE DATABASE twin_live_dev")
+            db.execute("CREATE DATABASE " + NAME)
         except psycopg.errors.DuplicateDatabase:
             pass
 
 
 def cleanup(scene: UUID) -> None:
-    with psycopg.connect(BASE + "twin_live_dev") as db:
+    with psycopg.connect(BASE + NAME) as db:
         db.execute("DELETE FROM scenes WHERE id = %s", (scene,))
 
 
