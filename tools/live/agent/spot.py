@@ -1,6 +1,6 @@
 """Segment mesh components, group contacting parts and associate image evidence."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
@@ -27,10 +27,28 @@ class Spot:
         return "big" if self.body.size.max() >= 0.75 else "small"
 
 
+def foreground(packet: Packet, shell: list[Surface]) -> list[np.ndarray]:
+    # ARKit can return a single connected component containing both a wall
+    # and furniture. Remove supporting triangles before finding connectivity.
+    indices = np.array(packet.indices, dtype=int).reshape(-1, 3)
+    if not len(indices):
+        return []
+    vertices = np.array(packet.values).reshape(-1, 3)
+    keep = np.ones(len(indices), dtype=bool)
+    for surface in shell:
+        if surface.name == "opening":
+            continue
+        axis = 2 if surface.name == "wall" else 1
+        distance = np.abs((vertices - surface.part.center) @ surface.part.rotation[:, axis])
+        if distance.max() > 0.16 or distance.max() < 0.035:
+            keep &= ~(distance[indices] < 0.035).all(1)
+    return components(replace(packet, indices=tuple(indices[keep].ravel().tolist())))
+
+
 def segments(mesh: list[Packet], shell: list[Surface]) -> list[list[Part]]:
     parts = []
     for packet in mesh:
-        for index, pts in enumerate(components(packet)):
+        for index, pts in enumerate(foreground(packet, shell)):
             p = fit(pts, packet.color)
             # A small wall-mounted panel or a book is not part of the support.
             if any(

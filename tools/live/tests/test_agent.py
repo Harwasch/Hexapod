@@ -214,3 +214,22 @@ def test_sensor_cadence_does_not_mutate_the_accepted_version():
     obs = Observation(1000, "visit")
     assert physics(events, "chair", obs).mass_kg == 7
     assert physics(events, "person", obs).event == ""
+
+
+def test_connected_floor_is_removed_before_grouping():
+    from agent.geometry import Part
+    from agent.shell import Surface
+    from agent.spot import segments
+    from protocol import Packet
+
+    floor = Part(np.zeros(3), np.array([4, 0.025, 4]), np.eye(3), 0)
+    # One LiDAR anchor spans the floor and a vertical panel sharing an edge.
+    packet = Packet(
+        "add",
+        0,
+        (-2, 0, -2, 2, 0, -2, 2, 0, 2, -2, 0, 2, 0, 0, 0, 0, 0, 0.4, 0, 0.6, 0, 0, 0.6, 0.4),
+        indices=(0, 1, 4, 1, 2, 4, 2, 5, 4, 2, 3, 5, 3, 0, 4, 3, 4, 5, 4, 5, 6, 5, 6, 7),
+    )
+    groups = segments([packet], [Surface("floor", floor, 100)])
+    assert len(groups) == 1 and len(groups[0]) == 1
+    assert np.allclose(groups[0][0].center, [0, 0.3, 0.2])

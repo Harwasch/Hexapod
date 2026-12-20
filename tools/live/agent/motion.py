@@ -6,9 +6,10 @@ from typing import Any
 
 import numpy as np
 
-from agent.geometry import Part, components, fit
+from agent.geometry import Part, fit
 from agent.refine import Observation, Track
-from agent.spot import Spot
+from agent.shell import Surface
+from agent.spot import Spot, foreground
 from protocol import Packet
 
 Anchor = tuple[str, int]
@@ -26,6 +27,7 @@ class Active:
 
 @dataclass
 class Motion:
+    shell: list[Surface] = field(default_factory=list)
     targets: dict[Anchor, list[tuple[str, int, int]]] = field(
         default_factory=lambda: defaultdict(list)
     )
@@ -47,7 +49,7 @@ class Motion:
     def observe(self, anchor: Anchor, packet: Packet, now: int) -> None:
         if anchor not in self.targets:
             return
-        groups = components(packet)
+        groups = foreground(packet, self.shell)
         dirty = set()
         for key, index, component in self.targets[anchor]:
             if component >= len(groups):

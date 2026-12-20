@@ -91,6 +91,8 @@ async def build(
     shell = await asyncio.to_thread(extract, mesh, train, outdoors)
     if not shell:
         return []
+    if tracking:
+        tracking.shell = shell
     refs = [v.ref for v in train[:6]]
     current = set()
     for i, surface in enumerate(shell):
