@@ -161,7 +161,7 @@ export function Timeline({
   const events = useStore(store, (s) => s.events);
   const review = useStore(store, (s) => s.review);
   const [then, setThen] = useState(false);
-  const scans = (then && review?.scans) || currentScans;
+  const scans = then ? (review?.scans ?? currentScans) : currentScans;
   const [cursor, setCursor] = useState<number | null>(null);
   const [now, setNow] = useState(Date.now);
   const [until, setUntil] = useState<number | null>(null);
