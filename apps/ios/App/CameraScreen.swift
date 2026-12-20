@@ -6,6 +6,7 @@ import MapKit
 import Capture
 import Globe
 import LiveSplat
+import LiveLink
 import SwiftUI
 import UIKit
 import Upload
@@ -208,16 +209,26 @@ private typealias CameraStyle = HexStyle
         CameraStyle.background.ignoresSafeArea().overlay { ProgressView() }
       }
       if let directory = model.savedCapture, trainCapture == nil {
-        CaptureUploadScreen(
-          capture: LocalCapture(directory: directory, upload: nil),
-          siteName: model.siteName, siteID: model.siteID, duration: model.captureDuration,
-          train: { trainCapture = LocalCapture(directory: directory, upload: nil) },
-          onSettings: onSettings, onSite: { showSites = true }, done: model.dismissCapture)
+        let capture = LocalCapture(directory: directory, upload: nil)
+        if capture.canTrainSplat {
+          ScanQualitySheet(capture: capture, siteName: model.siteName, siteID: model.siteID,
+            onSettings: onSettings, onSite: { showSites = true }) { build in
+            model.observing = model.usesLiveCapture
+            model.dismissCapture()
+            if build.quality == .fast { trainCapture = capture }
+          }.id(directory)
+        } else {
+          CaptureUploadScreen(
+            capture: capture,
+            siteName: model.siteName, siteID: model.siteID, duration: model.captureDuration,
+            train: { trainCapture = capture },
+            onSettings: onSettings, onSite: { showSites = true }, done: model.dismissCapture)
+        }
       }
     }
     .overlay {
       if let trainCapture {
-        TrainingScreen(capture: trainCapture, registry: registry, camera: model) {
+        TrainingScreen(capture: trainCapture, registry: registry, camera: model, quickBuild: model.savedCapture == nil) {
           self.trainCapture = nil
         }
       }
@@ -226,7 +237,7 @@ private typealias CameraStyle = HexStyle
     // Give the screen its own AX container instead of overriding every control's ID.
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("camera.screen")
-    .keepScreenAwake(model.cameraReady && model.canRecord && model.capturePhase.keepsScreenAwake
+    .keepScreenAwake(model.cameraReady && model.canRecord && (model.capturePhase.keepsScreenAwake || model.observing)
       && model.savedCapture == nil && trainCapture == nil && !showSites)
     .toolbar(.hidden, for: .navigationBar)
     .sheet(isPresented: $showSites) { CameraSitePicker(siteID: model.siteID) { model.chooseSite(id: $0, name: $1) } }
@@ -308,6 +319,9 @@ private typealias CameraStyle = HexStyle
           if model.recording {
             Circle().fill(CameraStyle.red).frame(width: 9, height: 9)
             Text(CapturePhase.time(model.capturePhase.elapsed(at: date))).monospacedDigit()
+          } else if model.observing {
+            Image(systemName: "eye").foregroundStyle(CameraStyle.teal)
+            Text("Observe")
           } else if model.capturePhase.isBusy {
             CameraActivityIndicator(tint: CameraStyle.teal)
           } else {

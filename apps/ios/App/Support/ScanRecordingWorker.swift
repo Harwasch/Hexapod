@@ -24,8 +24,10 @@ enum ScanDepthPolicy {
   /// ARFrame and pixel buffers are immutable snapshots. Only a reserved queue slot retains one.
   final class ScanFrame: @unchecked Sendable {
     let frame: ARFrame
+    let recording: Bool
     let exposure: CaptureExposure
-    init(_ frame: ARFrame, exposure: CaptureExposure = CaptureExposure()) {
+    init(_ frame: ARFrame, recording: Bool = true, exposure: CaptureExposure = CaptureExposure()) {
+      self.recording = recording
       self.frame = frame
       self.exposure = exposure
     }
@@ -121,11 +123,10 @@ enum ScanDepthPolicy {
         cadence = CaptureCadence(framesPerSecond: video ? 15 : 5)
       }
     }
-    func stop(error: String? = nil) {
+    func stop(error: String? = nil, keepPreview: Bool = false) {
       let snapshot = lock.withLock {
         let result = (journal, missingDepth, backpressure)
-        preview?.finish()
-        preview = nil
+        if !keepPreview { preview?.finish(); preview = nil }
         writer = nil
         journal = nil
         return result
@@ -135,7 +136,7 @@ enum ScanDepthPolicy {
     }
     func offer(_ frame: ARFrame) {
       lock.withLock {
-        preview?.yield(ScanFrame(frame))
+        preview?.yield(ScanFrame(frame, recording: writer != nil))
         guard let writer, cadence.admit(frame.timestamp) else { return }
         guard ScanDepthPolicy.admit(model: model, raw: frame.sceneDepth?.confidenceMap != nil,
           smooth: frame.smoothedSceneDepth?.confidenceMap != nil) else { missingDepth += 1; return }

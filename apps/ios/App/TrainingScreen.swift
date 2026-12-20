@@ -11,6 +11,7 @@
     let registry: PieceRegistry?
     let camera: CameraModel?
     let done: () -> Void
+    let quickBuild: Bool
     @State private var model: TrainingModel
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var selection = SplatSelection()
@@ -30,7 +31,8 @@
     @Environment(\.scenePhase) private var phase
 
     init(capture: LocalCapture, registry: PieceRegistry? = nil, camera: CameraModel? = nil,
-      done: @escaping () -> Void) {
+      quickBuild: Bool = false, done: @escaping () -> Void) {
+      self.quickBuild = quickBuild
       self.registry = registry; self.camera = camera; self.done = done
       _model = State(initialValue: TrainingModel(capture: capture))
     }
@@ -100,6 +102,7 @@
         .animation(reduced || LaunchMode.current.isUITest ? nil : .easeInOut(duration: 0.7), value: selection.source)
         .animation(reduced || LaunchMode.current.isUITest ? nil : .easeInOut(duration: 0.4), value: model.inPlace)
         .task {
+          if quickBuild && model.experience.stage == .choosing { model.start() }
           await model.loadExisting()
           if LaunchMode.current.isUITest { return }
           while !Task.isCancelled {
