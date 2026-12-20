@@ -112,3 +112,92 @@ def test_invalid_frame_rolls_back(rooms: TestClient) -> None:
     }
     assert rooms.post(ROOT + "/phone", json=value).status_code == 422
     assert not rooms.get(ROOT).json()
+
+
+def test_move_is_atomic_and_knowledge_time_preserves_both_sides(rooms: TestClient) -> None:
+    first, source = start(rooms, [observation()])
+    second, _ = start(rooms, [observation(offset=1)])
+    _, other = start(rooms, [observation(2)])
+    _, target = start(rooms, [observation(offset=2)], choice="new")
+    url = f"{ROOT}/{source}/scans/{second}/move"
+    assert rooms.post(url, json={"sceneId": target}).status_code == 409
+    stopped = rooms.post(f"{ROOT}/phone/{second}/stop").json()
+    path = f"{ROOT}/{source}"
+    dest = f"{ROOT}/{target}"
+    before = rooms.get(path + "/snapshot").json()
+    assert rooms.post(url, json={"sceneId": other}).status_code == 409
+    assert rooms.get(path + "/snapshot").json() == before
+    moved = rooms.post(url, json={"sceneId": target})
+    assert moved.status_code == 200
+    assert moved.json()["pose"] == pytest.approx([1, *IDENTITY[1:]], abs=1e-6)
+    after = rooms.get(path + "/snapshot").json()
+    assert [s["id"] for s in after["scans"]] == [first]
+    assert (
+        len(after["elements"]) == 1 and len(rooms.get(dest + "/snapshot").json()["elements"]) == 2
+    )
+    assert rooms.get(path + "/previews/2").status_code == 200
+    params = {"as_believed_at": stopped["stoppedAt"]}
+    previous = rooms.get(path + "/snapshot", params=params).json()
+    assert previous["scans"] == before["scans"] and previous["elements"] == before["elements"]
+    assert len(rooms.get(dest + "/snapshot", params=params).json()["scans"]) == 1
+    assert rooms.delete(path).status_code == 204
+    assert rooms.delete(dest).status_code == 204
+
+
+def test_rebase_metric_splat() -> None:
+    import gzip
+
+    from app.services.place_transfer import rebase_tile
+    from app.services.relocalize import matrix
+
+    header = struct.pack("<4sIIBBBB", b"NGSP", 2, 1, 0, 12, 0, 0)
+    raw = header + bytes(9) + bytes(range(7)) + bytes([128] * 3)
+    blob = rebase_tile(gzip.compress(raw), matrix([1, 0, -1, *IDENTITY[3:]]))
+    result = gzip.decompress(blob)
+    assert result[16:25] == bytes.fromhex("001000 000000 00f0ff")
+    assert result[25:32] == raw[25:32]
+
+
+def test_checked_object_follows_its_only_scan(rooms: TestClient) -> None:
+    scan, source = start(rooms, [observation()])
+    _, target = start(rooms, [observation(offset=1)], choice="new")
+    url = ROOT + "/" + source
+    (device,) = rooms.get(url + "/sensors").json()
+    key = str(uuid4())
+    chair = dict(
+        name="chair",
+        primitive="box",
+        version=1,
+        minSize=[0.1] * 3,
+        maxSize=[2] * 3,
+        articulation=[],
+        physics={},
+    )
+    instance = dict(
+        id=key,
+        version=1,
+        className="chair",
+        classVersion=1,
+        stage="big",
+        pose=IDENTITY,
+        size=[1] * 3,
+        bounds=[-0.5] * 3 + [0.5] * 3,
+        parts=[],
+        color=123,
+        appearance=[0.1, 0.3, 0.8],
+        match="new class",
+        confidence=0.9,
+        before=0.5,
+        score=0.6,
+        properties={},
+        simulated=True,
+        evidence=[dict(frame=device["id"] + ":15", score=0.6, jpeg="/9j/AA==")],
+    )
+    assert rooms.post(url + "/library/classes", json=chair).status_code == 201
+    assert rooms.post(url + "/library/instances", json=instance).status_code == 201
+    rooms.post(f"{ROOT}/phone/{scan}/stop")
+    assert rooms.post(f"{url}/scans/{scan}/move", json={"sceneId": target}).status_code == 200
+    (checked,) = rooms.get(ROOT + "/" + target + "/library").json()["instances"]
+    assert checked["id"] == key and checked["pose"] == pytest.approx([1, *IDENTITY[1:]], abs=1e-6)
+    assert rooms.get(url + "/elements").json() == []
+    assert rooms.get(url + "/library/instances/1/" + key).json() == instance

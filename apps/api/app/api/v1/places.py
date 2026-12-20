@@ -17,7 +17,9 @@ from app.models.scene import Element, Revision, Scene, ScenePreview, SceneScan, 
 from app.schemas import scene as s
 from app.services import phone_access, scan_build
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
+from app.services.place_transfer import belongs, rebase
 from app.services.relocalize import Fit, View, apply, matrix, pose_of, solve
+from app.services.scene_history import visible_elements
 
 router = APIRouter(prefix="/scenes", tags=["scenes"])
 phone_auth = [RequireWriteOrPhoneKey]
@@ -284,3 +286,72 @@ def cover(scene_id: UUID, version: int, db: DbSession) -> Response:
     return Response(
         data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"}
     )
+
+
+@router.post("/{scene_id}/scans/{scan_id}/move", dependencies=operator)
+def move_scan(scene_id: UUID, scan_id: UUID, value: s.MoveScan, db: DbSession) -> s.ScanRead:
+    """Serialize both heads in UUID order and commit both sides or neither."""
+    if value.scene_id == scene_id:
+        raise ConflictError("Same place")
+    lock_scan(db, scan_id)
+    with db.begin_nested():
+        places = {key: scene(db, key, lock=True) for key in sorted([scene_id, value.scene_id])}
+        source, dest = places[scene_id], places[value.scene_id]
+        scan = db.get(SceneScan, scan_id, with_for_update=True)
+        if not scan or scan.scene_id != scene_id:
+            raise NotFoundError("scan", scan_id)
+        if dest.phone_owned != source.phone_owned or not scan.stopped_at or not scan.sensor_id:
+            raise ConflictError("Incompatible place or unfinished scan")
+        device = db.get(Sensor, scan.sensor_id, with_for_update=True)
+        if not device or device.scene_id != source.id or device.retired:
+            raise ConflictError("Phone sensor unavailable")
+        views = baseline(db, source.id, device.id)
+        fit = solve(views, baseline(db, dest.id))
+        if not fit or not fit.automatic:
+            raise ConflictError("Cannot register scan")
+        now = utcnow()
+        old = s.ScanRead.model_validate(scan)
+        device.retired = True
+        device.retired_at = now
+        new = Sensor(
+            id=uuid4(),
+            scene_id=dest.id,
+            name=device.name,
+            kind=device.kind,
+            simulated=device.simulated,
+        )
+        db.add(new)
+        db.flush()
+        scan.sensor_id = new.id
+        scan.scene_id = dest.id
+        scan.pose = pose_of(fit.transform @ matrix(scan.pose))
+        scan.result = "moved"
+        scan.method = "sift-rgbd-icp"
+        scan.residuals = fit.stats
+        existing = visible_elements(db, dest.id, now, now)
+        for row in visible_elements(db, source.id, now, now):
+            if not belongs(row, device.id):
+                continue
+            write = rebase(db, source.id, dest.id, device.id, new.id, fit.transform, row, existing)
+            append(db, dest, write, now)
+            append(
+                db,
+                source,
+                s.RevisionCreate(op="remove", id=row.id, effective_at=row.created_at),
+                now,
+            )
+        result = s.ScanRead.model_validate(scan)
+        for place, kind, record in ((source, "departed", old), (dest, "arrived", result)):
+            event = s.EventCreate(
+                time=now,
+                kind=kind,
+                element_refs=[],
+                payload={
+                    "label": "Scan",
+                    "provenance": "observed",
+                    "scan": record.model_dump(mode="json", by_alias=True),
+                },
+            )
+            append(db, place, s.RevisionCreate(op="event", event=event), now)
+    save(db)
+    return result

@@ -485,8 +485,31 @@ def snapshot(
         .where(SceneScan.scene_id == scene_id, SceneScan.started_at <= cutoff)
         .order_by(SceneScan.started_at)
     )
+    records = {scan.id: s.ScanRead.model_validate(scan) for scan in scans}
+    if as_believed_at:
+        # Undo later ownership decisions, newest first. The operator's
+        # paired revisions contain the immutable pre/post-registration poses.
+        corrections = (
+            select(SceneEvent)
+            .where(
+                SceneEvent.scene_id == scene_id,
+                SceneEvent.time > known,
+                SceneEvent.kind.in_(["arrived", "departed"]),
+                SceneEvent.payload.has_key("scan"),
+            )
+            .order_by(SceneEvent.version.desc())
+        )
+        for event in db.scalars(corrections):
+            prior = s.ScanRead.model_validate(event.payload["scan"])
+            if event.kind == "arrived":
+                records.pop(prior.id, None)
+            elif prior.started_at <= cutoff:
+                records[prior.id] = prior
+    for record in records.values():
+        if record.stopped_at and record.stopped_at > cutoff:
+            record.stopped_at = record.quality = record.build_job_id = None
     return s.Snapshot(
-        scans=[s.ScanRead.model_validate(scan) for scan in scans],
+        scans=sorted(records.values(), key=lambda r: r.started_at),
         scene=result,
         sensors=roster,
         elements=visible_elements(db, scene_id, instant, known),
