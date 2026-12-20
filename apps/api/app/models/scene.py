@@ -72,3 +72,12 @@ class SceneEvent(UUIDPrimaryKeyMixin, Base):
     element_refs: Mapped[list[str]] = mapped_column(JSONB)
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB)
     version: Mapped[int]
+
+
+class ScenePreview(Base):
+    __tablename__ = "scene_previews"
+    scene_id: Mapped[UUID] = mapped_column(
+        ForeignKey("scenes.id", ondelete="CASCADE"), primary_key=True
+    )
+    version: Mapped[int] = mapped_column(primary_key=True)
+    content: Mapped[bytes]

@@ -78,6 +78,8 @@ class RevisionCreate(CamelModel):
     element: ElementCreate | None = None
     id: Name | None = None
     event: EventCreate | None = None
+    preview_base64: str | None = Field(default=None, min_length=4, max_length=4_194_304)
+    expected_version: int | None = Field(default=None, ge=0)
 
 
 class RevisionRead(CamelModel):
