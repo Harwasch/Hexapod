@@ -516,6 +516,115 @@ The 10-second per-attempt timeout cuts and retries an attempt that is still wait
 a boot; the server's boot carries on. The site-detail deadline allows this whole budget
 plus one second for the final response or error to settle.
 
+## Live Reality
+
+### First production release
+
+Use one reviewed revision for all four dispatches. The new dispatch workflow must
+be present on the default branch for GitHub to offer it. Wait for each run to
+finish before starting the next. Check that `FLY_API_TOKEN` can create apps and
+allocate a paid IP in `FLY_ORG` (default `personal`), deploy both apps and stage
+secrets on `twin-api`. An app-only token lacks those permissions. The existing
+`API_WRITE_TOKEN` must match the operator credential on `twin-api`.
+
+| Order | Workflow         | Inputs                                                | Check before continuing                                                                                                                           |
+| ----- | ---------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1     | `scene-room.yml` | `target=both`, `skip_smoke=true`                      | Record the dedicated IPv4. Expect one running machine per app and HTTP 200 at `https://hex-scene-room.fly.dev/`. Discovery can fail until step 2. |
+| 2     | `deploy.yml`     | `target=api`, `api_base_url=https://twin-api.fly.dev` | The release command upgrades Neon and the API loads staged credentials. Check API health, then run the Simulated smoke below.                     |
+| 3     | `deploy.yml`     | `target=web`, `api_base_url=https://twin-api.fly.dev` | Open the Pages gallery with an operator session. Confirm the scene list and a live viewer join. Preserve the site's existing Land setting.        |
+| 4     | `modal.yml`      | `smoke=true`, `iterations=500`, `tier=l4`             | Check the existing pipeline deployment and paid synthetic training smoke. Set `smoke=false` for deployment alone.                                 |
+
+[The bootstrap](../.github/scripts/scene_room.py) creates missing Fly apps.
+When the room lacks `LIVEKIT_KEYS`, it generates and masks a random pair,
+stages `LIVEKIT_URL=wss://hex-scene-room.fly.dev`, `LIVEKIT_API_KEY` and
+`LIVEKIT_API_SECRET` on the API, then stages the matching key map on the room.
+Only the public IPv4 crosses steps. Keep the signing credentials exclusively in
+Fly. The supervisor receives the API root and operator token. For later
+releases choose `target=room`, `services` or `both` and leave `skip_smoke=false`
+to join the intended room with an API grant. The public health check always runs.
+Room deploys can interrupt sessions. Wait for scans to finish first.
+
+### Simulated smoke
+
+With the operator token in the environment, run from a machine with the Live
+Reality dependencies and a free scene slot. Keep credentials out of shell
+arguments and logs.
+
+```bash
+cd tools/live
+uv sync --frozen
+HEAVY_CPUS=8 heavy uv run python -m scripts.prod_smoke https://twin-api.fly.dev \
+  --seconds 25 --expected-room wss://hex-scene-room.fly.dev
+```
+
+Expect exit zero and one JSON report with `ok`, `joined` and `deleted` true.
+The Simulated phone and subscriber share a monotonic clock. Pose and mesh
+p50/p95 measure send → room → receive in milliseconds. The first SPZ preview
+and shell times include worker startup and API polling. After Stop, the
+fixture solves both mounts against a noisy simulated phone sweep, saves
+calibrations and publishes the two Tapos. Check both registration results.
+Use `--join-only` for the workflow's short check. Neither mode creates a capture
+or requests GPU training.
+
+The command disconnects clients, deletes only its own scene and checks for 404.
+If interrupted, locate the exact `scanId` or scene UUID reported, confirm it is
+the Simulated smoke, then use the operator-only `DELETE /api/v1/scenes/{scene_id}`.
+The scene owns its sensors, calibration histories, events, versions, elements,
+library objects and binary preview tiles in Postgres. They cascade together.
+Independent archived captures and their R2 objects survive scene deletion.
+
+### Network and worker checks
+
+- `hex-scene-room` runs LiveKit 1.14.1 in `sjc` to keep the interactive phone
+  and viewer path near West Coast users. Fly terminates HTTPS/WSS on 443 and
+  forwards HTTP to 7880. ICE uses raw TCP 7881 and UDP 7882 on a dedicated
+  IPv4. At boot `infra/livekit/start.py` resolves `fly-global-services` inside
+  the machine and checks the UDP bind. `rtc.ips.includes` selects that exact
+  local /32 for the UDP mux. `rtc.node_ip` advertises the allocated public IPv4
+  with `use_external_ip=false` so STUN cannot substitute an egress address.
+- Verify the selected candidate pair and actual media on a phone over Wi-Fi
+  and cellular. Repeat with UDP blocked and check ICE TCP 7881. A successful
+  HTTPS probe covers only signaling. There is no TURN relay for networks
+  blocking both media ports.
+- `hex-scene-services` runs in `iad` beside `twin-api` for the frequent preview
+  and revision writes. It has no public listener. Keep one machine per app.
+  The supervisor polls `GET /api/v1/scenes/active` every two seconds. Only
+  connected, non-retired sensors count. Stop ends recording while observation
+  may continue. Empty scenes retain a slot for 30 seconds. `MAX_SCENES` defaults
+  to 2. Check JSON `scene_start`, `worker_start`, `worker_exit`, `scene_stop`
+  and `discovery_failed` lines. Worker retries back off to 60 seconds.
+- The change process tracks movers, checks registration and consumes the
+  refinement listener's per-scene queue. It waits for a measured floor.
+  The home hub still owns RTSP, private baseline files and image-based mount
+  solves. Cloud subscribers reject lost or drifting mounts. The scene image
+  uses the CPU SPZ path. The separate Modal release handles pipeline jobs.
+  See [device preflight](../apps/ios/SDK_PREFLIGHT.md#production-scene-preflight--2026-12-20).
+
+### Cost and rollback
+
+For planning, allow approximately $2/month for one dedicated IPv4, $10–15/month
+for the always-on `shared-cpu-2x` room with 2 GB and $20–30/month for the
+always-on `shared-cpu-4x` supervisor with 4 GB. These are budget assumptions.
+Confirm current regional prices before dispatch. Add inter-region media
+traffic, public egress, Neon compute and preview storage, and any Modal runs.
+The address incurs charges while allocated, even when machines are stopped.
+
+For a worker regression, stop the services machine and redeploy the last
+known-good revision with `target=services`. For a room regression, drain sessions,
+retain the IP and key map and redeploy the last good room revision. Revert the
+Pages deployment and API image as needed, keeping the database compatible
+with both versions. Preserve the pre-release backup and avoid downgrading a
+live database. Roll Modal back by dispatching its previous revision with
+`smoke=false`. Repeat the join and full smoke after recovery.
+
+A rerun preserves existing room keys. If Fly has the room key map but has lost
+the API pair, first drain sessions. Recover the pair from an authorized backup
+or intentionally unset `LIVEKIT_KEYS` on the room with `--stage` and repeat
+steps 1 and 2 to rotate both sides. Old grants will expire or fail to reconnect.
+To retire the feature, stop the services and room machines, remove the LiveKit
+settings on the API and redeploy it. Release the dedicated address only after
+confirming it is no longer needed for rollback.
+
 ## GPU training — Modal
 
 Lane 2 (`photo-reconstruct`: a phone or desktop video in, a placed splat out) splits
