@@ -1,10 +1,12 @@
 """The generated config contains credentials. Write only to a private runtime directory."""
 
 import json
+import os
 import re
 import shlex
 import subprocess
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from urllib.parse import quote
 
 import numpy as np
@@ -25,6 +27,8 @@ def credentials(file: Path) -> dict[str, str]:
 
 
 def generate(sensors: Path, root: Path, port: int, synthetic: bool = False) -> list[dict]:
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    root.chmod(0o700, follow_symlinks=False)
     auth = {} if synthetic else credentials(Path.home() / ".config/hexapod/tapo.env")
     streams = {}
     cameras = json.loads(sensors.read_text())
@@ -100,6 +104,15 @@ def generate(sensors: Path, root: Path, port: int, synthetic: bool = False) -> l
         "rtsp": {"listen": f"127.0.0.1:{port}"},
         "streams": streams,
     }
-    (root / "go2rtc.json").write_text(json.dumps(config))
+    # Never truncate an old, possibly shared file or follow a stale link.
+    with NamedTemporaryFile(dir=root, mode="w", delete=False) as output:
+        temporary = Path(output.name)
+        try:
+            os.fchmod(output.fileno(), 0o600)
+            json.dump(config, output)
+            output.flush()
+            temporary.replace(root / "go2rtc.json")
+        finally:
+            temporary.unlink(missing_ok=True)
     (root / "cameras.json").write_text(json.dumps(cameras))
     return cameras

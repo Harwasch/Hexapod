@@ -65,3 +65,29 @@ def test_mesh_packet_shares_vertices_without_welding_nearby_returns():
     np.testing.assert_allclose(
         np.array(packet.values).reshape(-1, 3)[list(packet.indices)], faces.reshape(-1, 3)
     )
+
+
+def test_hub_protects_config_even_on_replacement(tmp_path: Path) -> None:
+    import os
+    from stat import S_IMODE
+
+    sensors = tmp_path / "sensors.json"
+    sensors.write_text("[]")
+    root = tmp_path / "runtime"
+    root.mkdir()
+    root.chmod(0o755)
+    config = root / "go2rtc.json"
+    original = tmp_path / "old-config"
+    original.write_text("unrelated")
+    config.symlink_to(original)
+    previous = os.umask(0)
+    try:
+        generate(sensors, root, 8900, True)
+        assert S_IMODE(root.stat().st_mode) == 0o700
+        assert S_IMODE(config.stat().st_mode) == 0o600
+        assert original.read_text() == "unrelated"
+        config.chmod(0o644)
+        generate(sensors, root, 8900, True)
+        assert S_IMODE(config.stat().st_mode) == 0o600
+    finally:
+        os.umask(previous)
