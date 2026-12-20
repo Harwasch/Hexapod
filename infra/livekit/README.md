@@ -51,12 +51,8 @@ fx/width, fy/height, cx/width, cy/height. The default RTSP stand-in loops
 one fixed view. For dynamic fixed-camera scenarios render each timeline
 sample with a pose in FIXED.
 
-## Fly preparation only
+## Fly
 
-The single-node fly.toml pins LiveKit 1.14.1. It reserves TLS signaling on
-443, ICE TCP 7881 and UDP 7882. Before deployment, verify a dedicated public
-IPv4, UDP binding and ICE candidate reachability on the target network.
-Configure LIVEKIT_KEYS as a server secret in LiveKit's key mapping format.
-Configure LIVEKIT_URL (wss), LIVEKIT_API_KEY and LIVEKIT_API_SECRET on the API.
-Only the scoped join grant and URL reach a client. No TURN or multi-node Redis
-configuration has been provisioned or verified.
+Follow [Live Reality deployment](../../docs/DEPLOYMENT.md#live-reality) for the
+single-node room, private services machine, first dispatch, checks and rollback.
+The room uses a dedicated public IPv4 and renders its local UDP address on boot.

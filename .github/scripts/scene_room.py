@@ -1,0 +1,111 @@
+"""Idempotent Fly bootstrap for scene-room.yml. No credential leaves this step."""
+
+import json
+import os
+import secrets
+import subprocess
+from ipaddress import IPv4Address
+
+ROOM = "hex-scene-room"
+SERVICES = "hex-scene-services"
+API = "twin-api"
+BASE = "https://twin-api.fly.dev/api/v1"
+
+
+def fly(*args):
+    # No CLI output on failure either. Fly errors may contain the submitted data.
+    result = subprocess.run(["flyctl", *args], capture_output=True, text=True)
+    if result.returncode:
+        raise SystemExit(
+            f"flyctl {args[0]} {args[1]} failed (exit {result.returncode})"
+        )
+    return result.stdout
+
+
+def rows(*args):
+    data = json.loads(fly(*args, "--json"))
+    if data is None:
+        return []
+    if not isinstance(data, list):
+        raise SystemExit("Unexpected Fly list response")
+    return [{k.lower(): v for k, v in item.items()} for item in data]
+
+
+def dedicated():
+    for entry in rows("ips", "list", "--app", ROOM):
+        if (
+            entry["type"].lower() == "v4"
+            and not entry.get("shared")
+            and not entry.get("is_shared")
+            and not entry.get("isshared")
+        ):
+            return str(IPv4Address(entry["address"]))
+    return None
+
+
+def stage(app, **values):
+    # Pass the values to flyctl directly, never through a shell or a step output.
+    fly(
+        "secrets",
+        "set",
+        "--stage",
+        "--app",
+        app,
+        *(f"{k}={v}" for k, v in values.items()),
+    )
+
+
+def provision(target):
+    apps = {row["name"] for row in rows("apps", "list")}
+    if API not in apps:
+        raise SystemExit(
+            "Need organization access to twin-api and permission to create Fly apps"
+        )
+    for name in (ROOM, SERVICES):
+        if name not in apps:
+            fly("apps", "create", name, "--org", os.getenv("FLY_ORG") or "personal")
+    bootstrap = False
+    if target != "services":
+        address = dedicated()
+        if not address:
+            fly("ips", "allocate-v4", "--app", ROOM, "--yes")
+            address = dedicated()
+        if not address:
+            raise SystemExit("No dedicated room IPv4")
+        print(f"Dedicated room IPv4 {address}")
+        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+            print(f"ipv4={address}", file=output)
+        names = {row["name"] for row in rows("secrets", "list", "--app", ROOM)}
+        if "LIVEKIT_KEYS" not in names:
+            bootstrap = True
+            key, secret = secrets.token_hex(16), secrets.token_hex(32)
+            print(f"::add-mask::{key}", flush=True)
+            print(f"::add-mask::{secret}", flush=True)
+            # Write the room last. An interrupted first bootstrap can safely start over.
+            stage(
+                API,
+                LIVEKIT_URL=f"wss://{ROOM}.fly.dev",
+                LIVEKIT_API_KEY=key,
+                LIVEKIT_API_SECRET=secret,
+            )
+            stage(ROOM, LIVEKIT_KEYS=f"{key}: {secret}")
+            print(
+                "Room credentials staged. Deploy twin-api to activate the grant signer."
+            )
+        else:
+            api_names = {row["name"] for row in rows("secrets", "list", "--app", API)}
+            if (
+                not {"LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET"}
+                <= api_names
+            ):
+                raise SystemExit(
+                    "Room already keyed but API credentials missing. See rollback."
+                )
+    if target != "room" or bootstrap:
+        stage(
+            SERVICES, API_WRITE_TOKEN=os.environ["API_WRITE_TOKEN"], API_BASE_URL=BASE
+        )
+
+
+if __name__ == "__main__":
+    provision(os.environ["TARGET"])

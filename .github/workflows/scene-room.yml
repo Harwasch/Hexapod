@@ -1,0 +1,78 @@
+name: Scene room and services
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Which Fly apps to release
+        type: choice
+        options: [room, services, both]
+        default: both
+      skip_smoke:
+        description: Skip the authenticated room join until the API has been deployed
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check Fly and operator credentials
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          API_WRITE_TOKEN: ${{ secrets.API_WRITE_TOKEN }}
+        run: |
+          for name in FLY_API_TOKEN API_WRITE_TOKEN; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::$name is required"
+              exit 1
+            fi
+          done
+      - uses: actions/checkout@v4
+      - name: Install flyctl
+        run: |
+          curl -fsSL https://fly.io/install.sh | sh
+          echo "$HOME/.fly/bin" >> "$GITHUB_PATH"
+      - name: Provision apps, dedicated IPv4 and staged Fly secrets
+        id: setup
+        env:
+          TARGET: ${{ inputs.target }}
+          FLY_ORG: ${{ vars.FLY_ORG }}
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          API_WRITE_TOKEN: ${{ secrets.API_WRITE_TOKEN }}
+        run: python3 .github/scripts/scene_room.py
+      - name: Deploy single-node LiveKit
+        if: inputs.target != 'services'
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          ROOM_PUBLIC_IP: ${{ steps.setup.outputs.ipv4 }}
+        run: |
+          flyctl deploy . --remote-only --ha=false --config infra/livekit/fly.toml \
+            --dockerfile infra/livekit/Dockerfile --env "ROOM_PUBLIC_IP=$ROOM_PUBLIC_IP"
+      - name: Check public signaling
+        run: curl --fail --silent --show-error --max-time 10 --retry 8 --retry-all-errors https://hex-scene-room.fly.dev/
+      - name: Deploy single supervisor
+        if: inputs.target != 'room'
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          flyctl deploy . --remote-only --ha=false --config infra/scene-services/fly.toml \
+            --dockerfile infra/scene.Dockerfile
+      - uses: astral-sh/setup-uv@v6
+        if: ${{ !inputs.skip_smoke }}
+      - name: Join with an API-issued grant and delete the Simulated scene
+        if: ${{ !inputs.skip_smoke }}
+        working-directory: tools/live
+        env:
+          API_WRITE_TOKEN: ${{ secrets.API_WRITE_TOKEN }}
+        run: |
+          uv sync --frozen --no-dev --python 3.12
+          .venv/bin/python -m scripts.prod_smoke https://twin-api.fly.dev --join-only

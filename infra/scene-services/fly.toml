@@ -1,0 +1,22 @@
+app = "hex-scene-services"
+primary_region = "iad"
+kill_signal = "SIGTERM"
+kill_timeout = "30s"
+
+[build]
+  dockerfile = "infra/scene.Dockerfile"
+
+# One supervisor owns all scene assignments. No inbound service or auto-stop.
+[deploy]
+  strategy = "immediate"
+
+[env]
+  API_BASE_URL = "https://twin-api.fly.dev/api/v1"
+  MAX_SCENES = "2"
+
+[[vm]]
+  size = "shared-cpu-4x"
+  memory = "4gb"
+
+[[restart]]
+  policy = "always"
