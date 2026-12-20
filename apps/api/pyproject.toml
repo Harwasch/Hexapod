@@ -53,6 +53,7 @@ dependencies = [
   "pypdf>=5",
   "pvlib>=0.16.1,<0.17",
   "pandas>=3,<4",
+  "livekit-api>=1.0",
 ]
 
 [project.optional-dependencies]
