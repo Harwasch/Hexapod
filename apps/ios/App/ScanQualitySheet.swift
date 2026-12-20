@@ -65,7 +65,8 @@
         if sceneID == nil && !capture.isSimulated && !LaunchMode.current.isUITest {
           receive(try await post("phone/" + capture.id + "/stop"))
         }
-        guard case .submitting = flow.phase, let sceneID else {
+        guard case .submitting = flow.phase else { return }
+        guard let sceneID else {
           throw URLError(.notConnectedToInternet)
         }
         receive(try await post(sceneID.uuidString + "/build", build: build))

@@ -260,3 +260,26 @@ capture and device throughput still need an iOS build.
   device. Confirm the original archive, resumable parts and relaunch identity when
   LiveKit is unreachable. New uploads reuse the capture directory UUID. Existing
   upload state always wins on resume.
+
+## Live Reality · 2026-12-19
+
+Source review from `03def5e94` through the integrated tracks. Linux exercises
+LiveLink, Upload and AppSupport. The following Apple paths still need Xcode,
+the pinned LiveKit dependency and a LiDAR device.
+
+| File in apps/ios | API and check |
+| --- | --- |
+| App/RoomPublisher.swift | ARFrame timestamps, capturedImage, ARCamera transform, intrinsics and imageResolution, sceneDepth.depthMap, ARMeshAnchor transform, geometry faces and vertices, Metal buffer contents, offsets, formats, strides and 16/32-bit indices. Check simd_quatf and SIMD matrix orientation. Verify CoreVideo planar luma and DepthFloat32 locks, base addresses and row bytes. Check CIImage, CGAffineTransform, CIContext.jpegRepresentation, sRGB CGColorSpace and ImageIO lossy quality bridging. Compile RoomDelegate data callback with EncryptionType, RemoteParticipant identity, Room connect/disconnect, ConnectOptions, LocalParticipant publish/unpublish, DataPublishOptions destinations, Dimensions, BufferCaptureOptions, LocalVideoTrack.createBufferTrack/start, BufferCapturer.capture, VideoEncoding, VideoPublishOptions and LocalTrackPublication. Check permission failure, task cancellation, rotation and timing with two peers. |
+| App/ARCameraView.swift | ARSessionDelegate frame delivery to the bounded preview mailbox during Quick training. |
+| App/SharedSessionRecorder.swift | MainActor preview task, AR session continuity, directory UUID and cancellation on replacement, failure and teardown. |
+| App/Support/ScanRecordingWorker.swift | ARFrame transfer, NSLock and AsyncStream continuation yield/finish. Verify preview survives Stop and no further frames reach the archive. |
+| App/CameraActions.swift | MainActor observation state and training camera policy on interruption, background and a subsequent scan. |
+| App/CameraScreen.swift | SwiftUI conditional views, id, sheet transitions, eye symbol, screen-awake policy and Fast training presentation. |
+| App/ScanQualitySheet.swift | SwiftUI State, scenePhase, ForEach, Toggle, accessibility traits, Material, task and onChange. Check URLSession async stop/build responses, retry, site selection, remote decisions and cancellation. |
+| App/TrainingScreen.swift | SwiftUI task and Quick start only while choosing. Check repeated appearance and cancellation. |
+| App/Support/CaptureUploadQueue.swift and Modules/Upload/Sources/Upload/BundleUploader.swift | UUID forwarding to the upload request. Verify URLSession background restoration and scan association without changing archive contents. |
+| UITests/HexUITests.swift | XCUIApplication switches, descendants, accessibility identifiers, quality selection and result waits. Run fixture and device flows separately. |
+
+The camera and mesh publisher is guarded by iOS, ARKit and LiveKit imports.
+Validate package linkage, Swift concurrency diagnostics and the delegate
+witness against the Apple build. Linux cannot exercise these checks.

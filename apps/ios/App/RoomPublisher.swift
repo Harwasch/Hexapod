@@ -127,7 +127,8 @@
           lastPosition = position
           lastDirection = direction
         }
-        let level = dial.step(ms: ms, recording: sample.recording, moving: moving,
+        let level = dial.step(
+          ms: ms, recording: sample.recording, moving: moving,
           difference: difference, pin: controls.pin)
         let p = level.preset
         if difference >= 12 && ms >= changed {
@@ -286,7 +287,7 @@
       else { return packets }
       var packet = Packet(batch.kind, ms: nowMS())
       packet.anchor = batch.id
-      packet.color = 0xa5b8cd
+      packet.color = 0  // Uncoloured spatial geometry.
       let indices = faces.buffer.contents()
       for i in (range.lowerBound * 3)..<(range.upperBound * 3) {
         let index =
