@@ -109,9 +109,9 @@ def segments(mesh: list[Packet], shell: list[Surface]) -> list[list[Part]]:
     return groups
 
 
-def label(body: Part, parts: list[Part]) -> str:
+def label(body: Part, parts: list[Part], *, spatial_scan: bool = False) -> str:
     w, h, d = body.size
-    if h > 1.3 and w < 0.95 and d < 0.65:
+    if not spatial_scan and h > 1.3 and w < 0.95 and d < 0.65:
         return "person"
     if h > 1.8 and w > 1.5:
         return "shelf"
@@ -192,15 +192,14 @@ def spot(
     mesh: list[Packet], shell: list[Surface], views: list[Frame], detections: list[list[Detection]]
 ) -> list[Spot]:
     objects = []
-    groups = (
-        spatial(mesh, shell, views)
-        if mesh and all(p.color in (0, 0xA5B8CD) for p in mesh)
-        else segments(mesh, shell)
-    )
+    # A static slice through a shelf or a panel also has human dimensions.
+    # Spatial chunks need visual votes below or a separate motion track.
+    spatial_scan = bool(mesh) and all(p.color in (0, 0xA5B8CD) for p in mesh)
+    groups = spatial(mesh, shell, views) if spatial_scan else segments(mesh, shell)
     for parts in groups:
         primary = max(parts, key=lambda p: p.size.prod())
         body = fit(np.concatenate([p.vertices for p in parts]), primary.color)
-        name = label(body, parts)
+        name = label(body, parts, spatial_scan=spatial_scan)
         colors = [rgb(primary.color)]
         votes = []
         for f, found in zip(views, detections, strict=True):

@@ -52,6 +52,8 @@ class Local:
                 target = rgb(item["color"])
                 distance = np.linalg.norm(chroma - target / max(1, target.sum()), axis=2)
                 mask = (distance < 0.035).astype(np.uint8)
+                # Reconnect a swatch split by missing chroma samples at codec block edges.
+                mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
                 _, _, stats, centers = cv2.connectedComponentsWithStats(mask)
                 for (_, _, w, h, count), center in zip(stats[1:], centers[1:]):
                     if count >= 25:

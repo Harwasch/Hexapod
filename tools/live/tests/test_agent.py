@@ -313,8 +313,8 @@ async def test_rejected_update_leaves_durable_instance_and_scene_untouched():
 
 
 def test_seat_and_back_across_a_scan_gap():
-    from agent.spatial import assemble
     from agent.geometry import Part
+    from agent.spatial import assemble
     from agent.spot import label
 
     seat = Part(np.array([0.0, 0.48, 0.0]), np.array([0.88, 0.14, 0.66]), np.eye(3), 0)
@@ -322,3 +322,27 @@ def test_seat_and_back_across_a_scan_gap():
     (parts,) = assemble([[seat], [back]])
     body = fit(np.concatenate([p.vertices for p in parts]), 0)
     assert label(body, parts) == "chair"
+
+
+def test_static_silhouette_is_not_a_person_without_a_detection(monkeypatch):
+    from agent import spot
+    from agent.geometry import Part
+
+    upright = Part(np.zeros(3), np.array([0.46, 1.7, 0.22]), np.eye(3), 0)
+    monkeypatch.setattr(spot, "spatial", lambda *_: [[upright]])
+    mesh = packets([Box("panel", (0, 1, 0), (0.46, 1.7, 0.22), 0)])
+    (candidate,) = spot.spot(mesh, [], [], [])
+    assert candidate.stage != "movers"
+
+
+def test_local_votes_bridge_codec_seams():
+    from agent.vision import locate
+
+    obj = Box("panel", (0.0, 1.0, 0.0), (0.4, 0.4, 0.4), 0xEF6048)
+    views = [view([obj], pose) for pose in FIXED]
+    for f in views:
+        x = round(f.project(np.asarray(obj.center))[0][0])
+        f.image[:, x - 1 : x + 1] = 0
+    votes = Local().regions(views, [{"className": obj.name, "color": obj.color}])
+    assert all(len(v) == 1 for v in votes)
+    assert "panel" in locate(views, votes)
