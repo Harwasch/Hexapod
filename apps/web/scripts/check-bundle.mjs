@@ -51,6 +51,7 @@ export const CESIUM_FREE_PAGES = [
   "admin.html",
   "upload.html",
   "view.html",
+  "scene.html",
   "worlds.html",
   "landing.html",
 ];

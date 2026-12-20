@@ -1,0 +1,281 @@
+import { Room, RoomEvent, Track, type RemoteTrack } from "livekit-client";
+import type { components } from "@twin/contracts";
+import { decode, offset, presets, type Level } from "@twin/live";
+import { useSettings } from "@/state/settings";
+import { memory, type Delta, type Snapshot } from "./store";
+import { stage } from "./stage";
+
+export interface Sensor {
+  id: string;
+  name: string;
+  simulated: boolean;
+  level?: Level;
+  pin?: Level | null;
+  track?: RemoteTrack;
+  videoBytes: number;
+  dataBytes: number;
+  rate: number;
+  color: number;
+  offset: number;
+  rtt: number;
+  depth: number;
+}
+interface Stats {
+  timestamp: number;
+  bytesReceived: number;
+  type: string;
+  kind: string;
+}
+
+const encoder = new TextEncoder(),
+  decoder = new TextDecoder();
+export function join(
+  host: HTMLDivElement,
+  sceneId: string,
+  update: (name: string, sensors: Sensor[], status: string) => void,
+) {
+  const base =
+    (import.meta.env.VITE_API_BASE_URL ?? "") + "/api/v1/scenes/" + encodeURIComponent(sceneId);
+  const state = memory();
+  const view = stage(host, state);
+  const room = new Room();
+  let name = "Scene",
+    status = "Connecting",
+    closed = false;
+  const sensors = new Map<string, Sensor>();
+  const previous = new Map<string, { time: number; bytes: number }>();
+  const abort = new AbortController();
+  const writeToken = useSettings.getState().writeToken;
+  async function api<T>(path: string, body?: object): Promise<T> {
+    const result = await fetch(base + path, {
+      signal: abort.signal,
+      method: body ? "POST" : "GET",
+      body: body ? JSON.stringify(body) : undefined,
+      headers: {
+        ...(body ? { "Content-Type": "application/json" } : {}),
+        ...(writeToken ? { Authorization: "Bearer " + writeToken } : {}),
+      },
+    });
+    if (!result.ok) throw Error("Scene unavailable");
+    return (await result.json()) as T;
+  }
+  function notify() {
+    if (!closed)
+      update(
+        name,
+        Array.from(sensors.values(), (s) => ({ ...s })).sort((a, b) =>
+          a.name.localeCompare(b.name),
+        ),
+        status,
+      );
+  }
+  function sensor(id: string) {
+    let s = sensors.get(id);
+    if (!s) {
+      s = {
+        id,
+        name: "Camera",
+        simulated: false,
+        videoBytes: 0,
+        dataBytes: 0,
+        rate: 0,
+        color: 0xffb400,
+        offset: 0,
+        rtt: Infinity,
+        depth: 0,
+      };
+      sensors.set(id, s);
+    }
+    return s;
+  }
+  async function snapshot() {
+    const data = await api<Snapshot>("/snapshot");
+    name = data.scene.name;
+    state.load(data);
+    for (const info of data.sensors) {
+      const item = sensor(info.id);
+      item.name = info.name;
+      item.simulated = info.simulated ?? false;
+      item.color = info.kind === "phone" ? 0xffb400 : 0x4389ff;
+      if (
+        info.calibration &&
+        (info.kind === "tapo" || !room.remoteParticipants.has("sensor:" + info.id))
+      ) {
+        view.packet(
+          info.id,
+          { kind: "pose", ms: Date.now(), values: info.calibration.pose },
+          item.color,
+          Date.now(),
+        );
+      }
+    }
+    notify();
+  }
+  function signal(topic: string, payload: object, destination?: string) {
+    return room.localParticipant.publishData(encoder.encode(JSON.stringify(payload)), {
+      topic,
+      reliable: topic !== "ping",
+      destinationIdentities: destination ? [destination] : undefined,
+    });
+  }
+  // The first packets can precede participant discovery at a publisher.
+  // Retry until the publisher echoes the requested state or a newer pin replaces it.
+  const pending = new Map<string, { level: Level | null; expires: number }>();
+  function pin(id: string, level: Level | null) {
+    pending.set(id, { level, expires: Date.now() + 10000 });
+    return signal("pin", { sensorId: id, level }, "sensor:" + id);
+  }
+  room.on(RoomEvent.TrackSubscribed, (track, _, person) => {
+    if (person.identity.startsWith("sensor:") && track.kind === Track.Kind.Video) {
+      const s = sensor(person.identity.slice(7));
+      s.track = track;
+      previous.delete(s.id);
+      notify();
+    }
+  });
+  room.on(RoomEvent.TrackUnsubscribed, (track, _, person) => {
+    track.detach();
+    const s = sensors.get(person.identity.slice(7));
+    if (s?.track === track) {
+      s.track = undefined;
+      s.rate = 0;
+      notify();
+    }
+  });
+  room.on(RoomEvent.ParticipantDisconnected, (person) => {
+    if (!person.identity.startsWith("sensor:")) return;
+    const id = person.identity.slice(7);
+    view.leave(id);
+    const s = sensors.get(id);
+    if (s) {
+      s.level = undefined;
+      s.track = undefined;
+      s.rate = 0;
+      notify();
+    }
+  });
+  room.on(RoomEvent.ParticipantConnected, () => {
+    void snapshot().catch(() => undefined);
+  });
+  room.on(RoomEvent.DataReceived, (bytes, person, _, topic) => {
+    const received = Date.now();
+    if (!person || !topic) return;
+    try {
+      if (topic === "state" && person.identity.startsWith("worker:")) {
+        const d = JSON.parse(decoder.decode(bytes)) as Delta;
+        if (!state.apply(d)) void snapshot().catch(() => undefined);
+        return;
+      }
+      if (!person.identity.startsWith("sensor:")) return;
+      const s = sensor(person.identity.slice(7));
+      s.dataBytes += bytes.length;
+      if (topic === "pose" || topic === "mesh" || topic === "depth") {
+        const p = decode(bytes);
+        if ("values" in p && !p.values.every(Number.isFinite)) return;
+        if (p.kind === "depth") s.depth++;
+        view.packet(s.id, p, s.color, received);
+      } else if (topic === "budget") {
+        const b = JSON.parse(decoder.decode(bytes)) as {
+          level: Level;
+          pin: Level | null;
+          simulated: boolean;
+        };
+        if (Object.hasOwn(presets, b.level)) {
+          s.level = b.level;
+          s.pin = b.pin;
+          if (pending.get(s.id)?.level === b.pin) pending.delete(s.id);
+          s.simulated ||= b.simulated;
+          notify();
+        }
+      } else if (topic === "pong") {
+        const { remote, sent } = JSON.parse(decoder.decode(bytes)) as {
+          remote: number;
+          sent: number;
+        };
+        if (received - sent < s.rtt) {
+          s.rtt = received - sent;
+          s.offset = offset(sent, remote, received);
+        }
+      }
+    } catch {
+      /* Discard malformed or newer packets without interrupting media. */
+    }
+  });
+  async function sample(s: Sensor) {
+    const track = s.track;
+    if (!track) return;
+    const stats = await track.getRTCStatsReport();
+    if (!stats || track !== s.track) return;
+    let bytes = 0;
+    stats.forEach((r: Stats) => {
+      if (r.type === "inbound-rtp" && r.kind === "video") bytes += r.bytesReceived;
+    });
+    const time = performance.now(),
+      before = previous.get(s.id);
+    s.videoBytes = bytes;
+    const total = bytes + s.dataBytes;
+    if (before && time > before.time)
+      s.rate = Math.max(0, ((total - before.bytes) * 8) / (time - before.time) / 1000);
+    previous.set(s.id, { time, bytes: total });
+  }
+  async function stats() {
+    await Promise.all(Array.from(sensors.values(), sample));
+    return Array.from(sensors.values(), (s) => ({
+      id: s.id,
+      name: s.name,
+      level: s.level,
+      video: s.videoBytes,
+      data: s.dataBytes,
+      depth: s.depth,
+    }));
+  }
+  const timer = setInterval(() => {
+    if (status === "Online") {
+      for (const [id, request] of pending) {
+        if (Date.now() > request.expires) pending.delete(id);
+        else void signal("pin", { sensorId: id, level: request.level }, "sensor:" + id);
+      }
+      void stats().then(notify);
+      void signal("ping", { sent: Date.now() });
+    }
+  }, 1000);
+  room.on(RoomEvent.Disconnected, () => {
+    status = "Offline";
+    notify();
+  });
+  room.on(RoomEvent.Reconnecting, () => {
+    status = "Connecting";
+    notify();
+  });
+  room.on(RoomEvent.Reconnected, () => {
+    status = "Online";
+    void snapshot();
+  });
+  async function connect() {
+    const grant = await api<components["schemas"]["Grant"]>("/token", { role: "viewer" });
+    await room.connect(grant.url, grant.token);
+    if (closed) {
+      await room.disconnect();
+      return;
+    }
+    status = "Online";
+    await snapshot();
+  }
+  void connect().catch(() => {
+    status = "Offline";
+    notify();
+  });
+  return {
+    view,
+    state,
+    stats,
+    pin,
+    dispose() {
+      closed = true;
+      abort.abort();
+      clearInterval(timer);
+      void room.disconnect();
+      view.dispose();
+    },
+  };
+}

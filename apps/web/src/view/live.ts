@@ -292,6 +292,21 @@ export function showLive(captureId: string): { stop: () => void } {
     section.dataset.seedsVisible = String(seedPoints?.visible ?? false);
   };
   let stopped = false;
+  const sceneLinks = section.querySelectorAll<HTMLAnchorElement>(".scene-link");
+  sceneLinks.forEach((link) => {
+    link.hidden = true;
+  });
+  void fetch(API_BASE + "/api/v1/scenes?captureId=" + encodeURIComponent(captureId))
+    .then(async (response) => (response.ok ? ((await response.json()) as { id: string }[]) : []))
+    .then((rows) => {
+      const id = rows[0]?.id;
+      if (!stopped && id)
+        sceneLinks.forEach((link) => {
+          link.href = "scene.html#" + encodeURIComponent(id);
+          link.hidden = false;
+        });
+    })
+    .catch(() => undefined);
   let timer = 0;
   const fades: { mesh: SplatMesh; from: number; to: number; start: number; done?: () => void }[] =
     [];

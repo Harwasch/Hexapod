@@ -67,6 +67,23 @@ async function showGallery(): Promise<void> {
   // The shared header: the product's name and the way back to the globe and the console.
   if (!gallery.querySelector(".product-bar")) gallery.prepend(productHeader("scans"));
   document.title = "Scans";
+  const scenes = el("scene-list");
+  void json<{ id: string; name: string; createdAt: string }[]>(API_BASE + "/api/v1/scenes")
+    .then((rows) => {
+      scenes.replaceChildren(
+        ...rows.map((row) => {
+          const link = document.createElement("a");
+          link.className = "live-final";
+          link.href = "scene.html#" + encodeURIComponent(row.id);
+          link.textContent = row.name + " · " + date(row.createdAt);
+          return link;
+        }),
+      );
+      scenes.hidden = !rows.length;
+    })
+    .catch(() => {
+      scenes.hidden = true;
+    });
   const status = el("gallery-status");
   const cards = el("cards");
   try {
