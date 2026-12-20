@@ -136,3 +136,38 @@ def fit(samples: list[np.ndarray]) -> Cloud:
     return Cloud(
         estimate[:, :3], estimate[:, 3:6], np.repeat(size, 3, axis=1), 0.22 + 0.7 * estimate[:, 7]
     )
+
+
+def supported_depth(mm: np.ndarray) -> np.ndarray:
+    """Require adjacent rays on the same surface. Never fill across a silhouette."""
+    z = mm.astype(np.float32)
+    valid = (z >= 150) & (z <= 10000)
+    if min(z.shape) >= 3:
+        padded = np.pad(z, 1, mode="edge")
+        neighbours = np.lib.stride_tricks.sliding_window_view(padded, (3, 3))
+        delta = abs(neighbours - z[..., None, None])
+        local = delta < np.maximum(45, z * 0.045)[..., None, None]
+        # Require support on opposing sides to reject mixed foreground/background returns.
+        valid &= (local.sum((2, 3)) >= 5) & (
+            (local[:, :, 0, 1] & local[:, :, 2, 1]) | (local[:, :, 1, 0] & local[:, :, 1, 2])
+        )
+        valid &= ~((neighbours > 0) & (delta > np.maximum(100, 0.09 * z)[..., None, None])).any(
+            (2, 3)
+        )
+    return np.where(valid, mm, 0)
+
+
+def grid(frame: Frame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Shared RGB-D mesh for registration and spatial updates."""
+    h, w = frame.depth.shape
+    y, x = np.indices((h, w))
+    uv = np.column_stack(((x.ravel() + 0.5) / w, (y.ravel() + 0.5) / h))
+    z = frame.depth.ravel() * 0.001
+    rays = (uv - frame.k[2:]) / frame.k[:2]
+    xyz = np.column_stack((rays, np.ones(len(z)))) * z[:, None]
+    view = frame.world_to_camera()
+    xyz = xyz @ view[:3, :3] + frame.pose[:3]
+    a = np.arange(w * h).reshape(h, w)[:-1, :-1].ravel()[:, None]
+    faces = np.vstack([a + [0, w, 1], a + [1, w, w + 1]])
+    depths = z[faces]
+    return xyz, uv, faces[(depths.min(1) > 0.15) & (np.ptp(depths, axis=1) < 0.065 * depths.min(1))]

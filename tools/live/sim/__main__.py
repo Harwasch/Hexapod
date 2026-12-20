@@ -6,6 +6,10 @@ from contextlib import suppress
 from pathlib import Path
 
 import aiohttp
+import numpy as np
+
+from sim.lidar import Chunks, LENS, reported, returns
+from buildup.geometry import Frame
 
 from link import Publisher, ms
 from protocol import PRESETS, Packet
@@ -44,37 +48,43 @@ async def run() -> None:
     stop = asyncio.create_task(watch_stop(link))
     start = time.monotonic()
     pose = video = depth = mesh = 0.0
-    cursor = 0
+    chunks = Chunks()
+    rng = np.random.default_rng(62)
+    integrate = distance = 0.0
+    last = path(0)
     stills = 0
     next_still = 0.0
-    active: set[int] = set()
+
     try:
         while True:
             t = time.monotonic() - start
             p = PRESETS[await link.update()]
-            transform = path(t)
+            true_pose = path(t) if link.dial.base == "Scan" else last
+            distance += float(np.linalg.norm(np.subtract(true_pose[:3], last[:3])))
+            last = true_pose
+            transform = reported(true_pose, distance)
             boxes = world(t, timeline)
             if t >= pose:
                 await link.send(Packet("pose", ms(), transform))
                 pose = max(pose + 1 / p.poses, t)
             if t >= mesh and p.mesh:
-                for key in active - set(range(len(boxes))):
-                    await link.send(Packet("remove", ms(), anchor=key))
-                    active.remove(key)
-                cursor %= len(boxes)
-                box = boxes[cursor]
-                await link.send(box.mesh(cursor, ms(), "update" if cursor in active else "add"))
-                active.add(cursor)
-                cursor += 1
-                mesh = t + 0.04
+                packet = chunks.next(ms())
+                if packet:
+                    await link.send(packet)
+                mesh = t + 0.08
             if t >= video:
                 stamp = ms()
                 if args.first_frame:
                     args.first_frame.write_text(str(stamp))
                     args.first_frame = None
-                rgb, mm = render(boxes, transform, p.height)
+                rgb, mm = render(boxes, true_pose, p.height)
                 await link.frame(rgb, stamp)
                 if p.depth and t >= depth:
+                    mm, conf = returns(mm, rgb, rng)
+                    if p.mesh and t >= integrate:
+                        frame = Frame(link.sid, stamp, np.array(transform), LENS, mm, rgb)
+                        await asyncio.to_thread(chunks.integrate, frame, conf)
+                        integrate = t + 0.5
                     await link.send(
                         Packet("depth", stamp, indices=tuple(mm.flat), width=80, height=60)
                     )

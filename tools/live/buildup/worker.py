@@ -22,7 +22,7 @@ from livekit import rtc
 from livekit.rtc.participant import PublishDataError
 from PIL import Image
 
-from buildup.geometry import Cloud, Frame, Selector, fit
+from buildup.geometry import Cloud, Frame, Selector, fit, supported_depth
 from link import ms, post
 from protocol import Packet
 
@@ -51,6 +51,7 @@ def valid_pose(values: np.ndarray) -> bool:
 
 def valid_depth(packet: Packet) -> np.ndarray | None:
     mm = np.array(packet.indices, dtype=np.uint16).reshape(packet.height, packet.width)
+    mm = supported_depth(mm)
     return mm if np.any((mm >= 150) & (mm <= 10000)) else None
 
 

@@ -24,3 +24,29 @@ def test_room(tmp_path: Path) -> None:
     assert list(FIXED[0]) not in result[0]["registration"]["candidates"]
     config = json.loads((tmp_path / "go2rtc.json").read_text())
     assert all(s.startswith("exec:") for s in config["streams"].values())
+
+
+def test_spatial_scan_updates_and_uncertainty():
+    import numpy as np
+    from buildup.geometry import Frame
+    from sim.lidar import Chunks, LENS, reported, returns
+    from sim.room import path, render
+
+    rng = np.random.default_rng(6)
+    chunks = Chunks()
+    for i in range(3):
+        p = path(i)
+        rgb, ideal = render(BASE, p, 360)
+        mm, conf = returns(ideal, rgb, rng)
+        assert set(np.unique(conf)) == {0, 1, 2}
+        assert np.any((mm > 0) & (conf == 0))
+        assert np.any((mm == 0) & (ideal > 0))
+        chunks.integrate(Frame("phone", i, np.array(reported(p, i)), LENS, mm, rgb), conf)
+    assert len(chunks.cells) > 15
+    for k in chunks.cells:
+        packet = chunks.packet(k, 0)
+        assert packet.color == 0 and len(packet.encode()) < 15 * 1024
+        assert chunks.packet(k, 1).kind == "update"
+        centers = np.array(packet.values).reshape(-1, 3, 3).mean(1)
+        assert len(np.unique(np.floor(centers), axis=0)) == 1
+    assert reported(p, 3.99) != reported(p, 4)

@@ -117,3 +117,15 @@ def test_reliable_startup_still_needs_its_own_depth() -> None:
             assert still and cam.selector.accept(still)
             assert still.id == f.id
             assert cam.still("phone", message) is None
+
+
+def test_reject_mixed_returns_before_projection_and_fit():
+    from buildup.worker import valid_depth
+
+    step = np.full((60, 80), 1200, np.uint16)
+    step[:, 40:] = 3400
+    step[30, 40] = 2200
+    packet = Packet("depth", 0, indices=tuple(step.flat), width=80, height=60)
+    depth = valid_depth(packet)
+    assert depth is not None and not depth[30, 40]
+    assert depth[20, 20] == 1200 and depth[20, 60] == 3400
