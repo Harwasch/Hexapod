@@ -179,7 +179,7 @@ export default function RoomView({
   return (
     <>
       <header>
-        <a aria-label="Scenes" href="scene.html">
+        <a aria-label="Places" href="scene.html">
           <ArrowLeft />
         </a>
         <span className="logo">
@@ -286,7 +286,9 @@ export default function RoomView({
             />
           ))}
       </aside>
-      {session && online && model.scene && <Timeline session={session} onCursor={setCursor} />}
+      {session && online && model.scene && (
+        <Timeline session={session} place={model.scene.id} onCursor={setCursor} />
+      )}
     </>
   );
 }

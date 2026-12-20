@@ -20,6 +20,7 @@ export function memory() {
   const store = createStore(() => ({
     version: 0,
     start: Date.now(),
+    scans: [] as NonNullable<Snapshot["scans"]>,
     review: null as Snapshot | null,
     elements: [] as Element[],
     events: [] as Event[],
@@ -60,7 +61,14 @@ export function memory() {
   function load(s: Snapshot) {
     // A sensor joining triggers a roster refresh at the same revision. Preserve
     // the superseded rows accumulated since our initial snapshot.
-    store.setState({ start: Date.parse(s.scene.createdAt) });
+    const scans = s.scans ?? [];
+    store.setState({
+      scans,
+      start: Math.min(
+        Date.parse(s.scene.createdAt),
+        ...scans.map((scan) => Date.parse(scan.startedAt)),
+      ),
+    });
     if (s.scene.version > store.getState().version)
       store.setState({ version: s.scene.version, elements: s.elements, events: s.events });
   }

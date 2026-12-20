@@ -120,6 +120,12 @@ export function join(
     updateSensors(data.sensors);
   }
   function updateSensors(list: Snapshot["sensors"]) {
+    for (const id of sensors.keys()) {
+      if (!list.some((info) => info.id === id) && !room.remoteParticipants.has("sensor:" + id)) {
+        view.leave(id);
+        sensors.delete(id);
+      }
+    }
     for (const info of list) {
       const item = sensor(info.id);
       item.name = info.name;
@@ -319,9 +325,10 @@ export function join(
         api<Snapshot["sensors"]>("/sensors"),
       ]);
       if (!closed && generation === before) {
+        const changed = head.scanId !== scene.scanId || head.stoppedAt !== scene.stoppedAt;
         scene = head;
         updateSensors(list);
-        if (head.version > state.store.getState().version) await snapshot();
+        if (changed || head.version > state.store.getState().version) await snapshot();
       }
     } catch {
       /* Retry on the next tick. */
@@ -378,8 +385,14 @@ export function join(
     state,
     stats,
     pin,
+    async move(scanId: string, sceneId: string) {
+      await api("/scans/" + encodeURIComponent(scanId) + "/move", { sceneId });
+      generation++;
+      await snapshot();
+      notify();
+    },
     async build(choice: components["schemas"]["ScanBuild"]) {
-      scene = await api<Snapshot["scene"]>("/build", choice);
+      scene = await api<Snapshot["scene"]>("/build", { ...choice, scanId: scene.scanId });
       generation++;
       notify();
     },

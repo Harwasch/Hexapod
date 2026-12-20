@@ -75,11 +75,11 @@ function Route({ id, retry }: { id: string; retry: () => void }) {
         <div className="scene-prompt">
           <h1>
             <ScanLine />
-            Scene not found
+            Place not found
           </h1>
           <a href="scene.html">
             <ArrowLeft />
-            Scenes
+            Places
           </a>
         </div>
       ) : error === "offline" ? (

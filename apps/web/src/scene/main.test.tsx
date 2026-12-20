@@ -96,7 +96,7 @@ test("only visible cards poll for presence and a hidden tab resumes immediately"
 test("an empty index never starts a room", async () => {
   setup();
   render(<App />);
-  expect(await screen.findByText("No scenes")).toBeVisible();
+  expect(await screen.findByText("No places")).toBeVisible();
   expect(join).not.toHaveBeenCalled();
 });
 
@@ -110,7 +110,7 @@ test("production waits for the operator token before discovery", async () => {
   const value = crypto.randomUUID();
   fireEvent.change(field, { target: { value } });
   fireEvent.click(screen.getByRole("button", { name: "Connect" }));
-  expect(await screen.findByText("No scenes")).toBeVisible();
+  expect(await screen.findByText("No places")).toBeVisible();
   expect(useSettings.getState().writeToken === value).toBe(true);
   expect(join).not.toHaveBeenCalled();
 });
@@ -119,8 +119,8 @@ test.each([401, 403, 404])("snapshot %i never starts a stage or a timeline", asy
   setup("#one").mockResolvedValue(new Response(null, { status }));
   render(<App />);
   if (status === 404) {
-    expect(await screen.findByText("Scene not found")).toBeVisible();
-    expect(screen.getByRole("link", { name: "Scenes" })).toHaveAttribute("href", "scene.html");
+    expect(await screen.findByText("Place not found")).toBeVisible();
+    expect(screen.getByRole("link", { name: "Places" })).toHaveAttribute("href", "scene.html");
   } else expect(await screen.findByLabelText("Write token")).toBeVisible();
   expect(document.querySelector(".stage,footer")).toBeNull();
   expect(join).not.toHaveBeenCalled();
@@ -137,13 +137,13 @@ test("a late snapshot cannot reopen a room after navigating back", async () => {
     history.replaceState(null, "", "/scene.html");
     window.dispatchEvent(new HashChangeEvent("hashchange"));
   });
-  expect(await screen.findByText("No scenes")).toBeVisible();
+  expect(await screen.findByText("No places")).toBeVisible();
   await act(async () => {
     resolve(Response.json(snapshot));
     await result;
   });
   expect(join).not.toHaveBeenCalled();
-  expect(screen.getByText("No scenes")).toBeVisible();
+  expect(screen.getByText("No places")).toBeVisible();
 });
 
 test("a connection failure offers a retry without starting the timeline", async () => {
@@ -175,6 +175,6 @@ test("the timeline only mounts online and stops playback on disconnect", async (
     history.replaceState(null, "", "/scene.html");
     window.dispatchEvent(new HashChangeEvent("hashchange"));
   });
-  expect(await screen.findByText("No scenes")).toBeVisible();
+  expect(await screen.findByText("No places")).toBeVisible();
   expect(dispose).toHaveBeenCalledOnce();
 });

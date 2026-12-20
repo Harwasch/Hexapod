@@ -116,7 +116,7 @@ test("an empty catalog shows only the empty state", async ({ page }) => {
   await operator(page);
   await page.route("**/api/v1/scenes", (route) => route.fulfill({ json: [] }));
   await page.goto("/scene.html");
-  await expect(page.getByRole("heading")).toHaveText("No scenes");
+  await expect(page.getByRole("heading")).toHaveText("No places");
   await expect(page.locator(".stage,footer,form,ul")).toHaveCount(0);
   await shot(page, "index-empty");
 });
@@ -134,9 +134,9 @@ test("a rejected token can be replaced in the shared setting", async ({ page }) 
   await shot(page, "index-token");
   await field.fill(token);
   await field.press("Enter");
-  await expect(page.getByText("No scenes")).toBeVisible();
+  await expect(page.getByText("No places")).toBeVisible();
   await page.reload();
-  await expect(page.getByText("No scenes")).toBeVisible();
+  await expect(page.getByText("No places")).toBeVisible();
 });
 
 test("a missing scene links back to the index without requesting a room grant", async ({
@@ -151,10 +151,10 @@ test("a missing scene links back to the index without requesting a room grant", 
     return route.fulfill(path.endsWith("/scenes") ? { json: [] } : { status: 404 });
   });
   await page.goto("/scene.html#" + id);
-  await expect(page.getByText("Scene not found")).toBeVisible();
+  await expect(page.getByText("Place not found")).toBeVisible();
   await expect(page.locator(".stage,footer")).toHaveCount(0);
   expect(paths).toEqual(["/api/v1/scenes/" + id + "/snapshot"]);
   await shot(page, "not-found");
-  await page.getByRole("link", { name: "Scenes" }).click();
-  await expect(page.getByText("No scenes")).toBeVisible();
+  await page.getByRole("link", { name: "Places" }).click();
+  await expect(page.getByText("No places")).toBeVisible();
 });

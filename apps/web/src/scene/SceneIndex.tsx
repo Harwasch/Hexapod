@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ScanLine } from "lucide-react";
 import type { Capture, SiteSummary } from "@twin/contracts";
-import { apiBase, failure, read, sceneBase, type Failure } from "./api";
+import { apiBase, failure, read, sceneHeaders, sceneBase, type Failure } from "./api";
 import type { Snapshot } from "./store";
 
 type Scene = Snapshot["scene"];
@@ -9,10 +9,49 @@ const date = new Intl.DateTimeFormat(undefined, {
   year: "numeric",
   month: "short",
   day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
 });
 
+function Cover({ scene, fallback }: { scene: Scene; fallback?: string | undefined }) {
+  const [url, setUrl] = useState<string>();
+  useEffect(() => {
+    if (!scene.thumbnailVersion) return;
+    let objectURL: string | undefined;
+    const controller = new AbortController();
+    void fetch(sceneBase(scene.id) + "/thumbnail/" + String(scene.thumbnailVersion), {
+      headers: sceneHeaders(),
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        if (!response.ok) return;
+        const blob = await response.blob();
+        if (controller.signal.aborted) return;
+        objectURL = URL.createObjectURL(blob);
+        setUrl(objectURL);
+      })
+      .catch(() => undefined);
+    return () => {
+      controller.abort();
+      if (objectURL) URL.revokeObjectURL(objectURL);
+    };
+  }, [scene.id, scene.thumbnailVersion]);
+  return url || fallback ? (
+    <img
+      src={url ?? fallback}
+      alt=""
+      loading="lazy"
+      onError={(event) => {
+        event.currentTarget.hidden = true;
+      }}
+    />
+  ) : null;
+}
+
 async function thumbnails(scenes: Scene[], signal: AbortSignal) {
-  const wanted = new Set(scenes.flatMap((s) => (s.captureId ? [s.captureId] : [])));
+  const wanted = new Set(
+    scenes.flatMap((s) => (s.captureId && !s.thumbnailVersion ? [s.captureId] : [])),
+  );
   const images = new Map<string, string>();
   if (!wanted.size) return images;
   const sites = await read<SiteSummary[]>(apiBase + "/sites", signal);
@@ -80,7 +119,11 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
     async function load() {
       const rows = await read<Scene[]>(apiBase + "/scenes", signal);
       if (signal.aborted) return;
-      setScenes(rows.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)));
+      setScenes(
+        rows.sort(
+          (a, b) => Date.parse(b.updatedAt ?? b.createdAt) - Date.parse(a.updatedAt ?? a.createdAt),
+        ),
+      );
       void thumbnails(rows, signal)
         .then(setImages)
         .catch(() => {
@@ -105,32 +148,26 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
   }, [onFailure]);
 
   if (!scenes) return <div className="scene-status">Connecting…</div>;
-  if (!scenes.length) return <h1 className="scene-prompt">No scenes</h1>;
+  if (!scenes.length) return <h1 className="scene-prompt">No places</h1>;
   return (
     <>
       <h1>
         <span className="logo">
           <ScanLine />
         </span>
-        Scenes
+        Places
       </h1>
       <ul className="scene-cards">
         {scenes.map((scene) => {
-          const image = scene.captureId && images.get(scene.captureId);
+          const updated = scene.updatedAt ?? scene.createdAt;
           return (
             <li key={scene.id}>
               <a href={"scene.html#" + encodeURIComponent(scene.id)}>
                 <div className="scene-thumbnail">
-                  {image && (
-                    <img
-                      src={image}
-                      alt=""
-                      loading="lazy"
-                      onError={(event) => {
-                        event.currentTarget.hidden = true;
-                      }}
-                    />
-                  )}
+                  <Cover
+                    scene={scene}
+                    fallback={scene.captureId ? images.get(scene.captureId) : undefined}
+                  />
                   {active.includes(scene.id) && (
                     <span className="scene-live">
                       <i />
@@ -141,7 +178,7 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
                 <div className="scene-meta">
                   <h2>{scene.name}</h2>
                   {simulated.has(scene.id) && <small>Simulated</small>}
-                  <time dateTime={scene.createdAt}>{date.format(new Date(scene.createdAt))}</time>
+                  <time dateTime={updated}>{date.format(new Date(updated))}</time>
                 </div>
               </a>
             </li>

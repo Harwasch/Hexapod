@@ -1,7 +1,17 @@
 import { useEffect, useState } from "react";
 import { useStore } from "zustand";
-import { ChevronDown, History, ListFilter, Pause, Play, RotateCcw } from "lucide-react";
-import { provenance, type Event } from "./store";
+import {
+  ScanLine,
+  ArrowRightLeft,
+  ChevronDown,
+  History,
+  ListFilter,
+  Pause,
+  Play,
+  RotateCcw,
+} from "lucide-react";
+import { apiBase, read } from "./api";
+import { provenance, type Event, type Snapshot } from "./store";
 import type { join } from "./room";
 
 type Session = ReturnType<typeof join>;
@@ -13,14 +23,138 @@ function color(event: Event) {
     : provenance.unknown;
 }
 
+type Scan = NonNullable<Snapshot["scans"]>[number];
+const shortDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+
+function Scans({
+  session,
+  scans,
+  place,
+  jump,
+}: {
+  session: Session;
+  scans: Scan[];
+  place: string;
+  jump: (ms: number) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [selected, select] = useState<string>();
+  const [choices, setChoices] = useState<Snapshot["scene"][]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, fail] = useState("");
+  useEffect(() => {
+    if (!selected) return;
+    const request = new AbortController();
+    void read<Snapshot["scene"][]>(apiBase + "/scenes", request.signal)
+      .then((rows) => {
+        if (!request.signal.aborted) setChoices(rows.filter((row) => row.id !== place));
+      })
+      .catch(() => {
+        if (!request.signal.aborted) fail("Offline");
+      });
+    return () => request.abort();
+  }, [selected, place]);
+  async function move(scan: string, destination: string) {
+    setBusy(true);
+    fail("");
+    try {
+      await session.move(scan, destination);
+      select(undefined);
+      setOpen(false);
+    } catch {
+      fail("Move failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="scan-list">
+      <button
+        aria-expanded={open}
+        aria-label="Scans"
+        onClick={() => {
+          setOpen(!open);
+          select(undefined);
+          fail("");
+        }}
+      >
+        <ScanLine />
+        {scans.length}
+        <ChevronDown />
+      </button>
+      {open && (
+        <section aria-label="Scans">
+          <h2>Scans</h2>
+          {scans.map((scan, index) => (
+            <div key={scan.id} className="scan-row">
+              <button
+                aria-label={"Jump to scan " + String(index + 1)}
+                onClick={() => jump(Date.parse(scan.stoppedAt ?? scan.startedAt))}
+              >
+                <b>{String(index + 1).padStart(2, "0")}</b>
+                <span>{shortDate.format(Date.parse(scan.startedAt))}</span>
+                <time>
+                  {format(Date.parse(scan.startedAt))} –{" "}
+                  {scan.stoppedAt ? format(Date.parse(scan.stoppedAt)) : "Now"}
+                </time>
+              </button>
+              {scan.stoppedAt && scan.sensorId && (
+                <button
+                  disabled={busy}
+                  aria-label={"Move scan " + String(index + 1)}
+                  title="Move scan"
+                  onClick={() => {
+                    fail("");
+                    setChoices([]);
+                    select(selected === scan.id ? undefined : scan.id);
+                  }}
+                >
+                  <ArrowRightLeft />
+                </button>
+              )}
+              {selected === scan.id && (
+                <form
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const destination = new FormData(event.currentTarget).get("destination");
+                    if (typeof destination === "string" && destination)
+                      void move(scan.id, destination);
+                  }}
+                >
+                  <select aria-label="Destination" name="destination" required defaultValue="">
+                    <option value="" disabled>
+                      Place
+                    </option>
+                    {choices.map((row) => (
+                      <option value={row.id} key={row.id}>
+                        {row.name} · {shortDate.format(Date.parse(row.createdAt))} ·{" "}
+                        {row.id.slice(0, 4)}
+                      </option>
+                    ))}
+                  </select>
+                  <button disabled={busy}>{busy ? "Moving…" : "Move"}</button>
+                </form>
+              )}
+            </div>
+          ))}
+          {error && <div role="alert">{error}</div>}
+        </section>
+      )}
+    </div>
+  );
+}
+
 export function Timeline({
   session,
+  place,
   onCursor,
 }: {
   session: Session;
+  place: string;
   onCursor: (t: number | null) => void;
 }) {
   const store = session.state.store;
+  const scans = useStore(store, (s) => s.scans);
   const start = useStore(store, (s) => s.start);
   const events = useStore(store, (s) => s.events);
   const review = useStore(store, (s) => s.review);
@@ -103,6 +237,7 @@ export function Timeline({
         ))}
       </section>
       <footer>
+        {scans.length > 0 && <Scans session={session} place={place} scans={scans} jump={jump} />}
         <button
           className="play"
           aria-label={play ? "Pause" : "Play"}
@@ -124,6 +259,22 @@ export function Timeline({
             aria-valuetext={format(cursor ?? end)}
             onChange={(e) => jump(+e.target.value === end ? null : +e.target.value)}
           />
+          {scans.map((scan, i) => {
+            const left = (100 * (Date.parse(scan.startedAt) - start)) / (end - start);
+            const right = scan.stoppedAt
+              ? (100 * (Date.parse(scan.stoppedAt) - start)) / (end - start)
+              : 100;
+            return (
+              <button
+                key={scan.id}
+                className="scan-interval"
+                title={"Scan " + String(i + 1) + " · " + format(Date.parse(scan.startedAt))}
+                aria-label={"Scan " + String(i + 1) + " start"}
+                onClick={() => jump(Date.parse(scan.startedAt))}
+                style={{ left: String(left) + "%", width: String(Math.max(0, right - left)) + "%" }}
+              />
+            );
+          })}
           {events.map((e) => (
             <button
               key={e.id}
