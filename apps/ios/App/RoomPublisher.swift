@@ -50,17 +50,14 @@
 
     @MainActor static func start(scanID: UUID, ingress: ScanIngress) -> Task<Void, Never>? {
       let config = ServiceConfiguration(defaults: .standard)
-      guard let root = config.apiRoot,
-        root.scheme == "https"
-          || (root.scheme == "http" && ["localhost", "127.0.0.1"].contains(root.host ?? ""))
-      else { return nil }
+      guard let root = config.sceneRoot else { return nil }
       let token = config.writeToken
       let (stream, continuation) = AsyncStream<ScanFrame>.makeStream(
         bufferingPolicy: .bufferingNewest(1))
       ingress.attachPreview(continuation)
       return Task.detached(priority: .utility) {
         defer { continuation.finish() }
-        var request = URLRequest(url: root.appendingPathComponent("scenes/phone"))
+        var request = URLRequest(url: root.appendingPathComponent("phone"))
         request.httpMethod = "POST"
         request.timeoutInterval = 10
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -78,7 +75,9 @@
             if status == 201 {
               // A truncated response may follow a successful server commit.
               status = nil
-              if let grant = try? JSONDecoder().decode(Grant.self, from: body), !Task.isCancelled {
+              if let grant = try? JSONDecoder().decode(Grant.self, from: body),
+                config.acceptsRoom(grant.url), !Task.isCancelled
+              {
                 if await join(grant, stream: stream) { return }
               }
             }

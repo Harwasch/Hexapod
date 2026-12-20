@@ -142,6 +142,18 @@ jobs:
             -derivedDataPath build/DerivedData -showBuildTimingSummary \
             HEX_BUNDLE_ID="$HEX_BUNDLE_ID" HEX_API_BASE_URL="$HEX_API_BASE_URL" \
             HEX_WEB_BASE_URL="$HEX_WEB_BASE_URL" CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/app.log | xcbeautify
+      - name: Check the resolved LiveKit pin
+        working-directory: apps/ios
+        run: |
+          python3 - <<'PYTHON'
+          import json
+          from pathlib import Path
+          lock = Path("Hex.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved")
+          pins = json.loads(lock.read_text())["pins"]
+          versions = [p["state"].get("version") for p in pins if p["identity"] == "client-sdk-swift"]
+          if versions != ["2.9.0"]:
+              raise SystemExit("Expected LiveKit client-sdk-swift 2.9.0")
+          PYTHON
       - name: Show every build error
         if: ${{ always() }}
         shell: bash
@@ -363,6 +375,7 @@ jobs:
         if: steps.signing.outputs.ready == 'true'
         working-directory: apps/ios
         env:
+          HEX_API_BASE_URL: https://twin-api.fly.dev
           HEX_API_PHONE_TOKEN: ${{ secrets.PHONE_API_TOKEN }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           HEX_BUNDLE_ID: ${{ inputs.bundle_id }}

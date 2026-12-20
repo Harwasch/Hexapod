@@ -28,11 +28,8 @@
 
     private func post(_ path: String, build: ScanBuild? = nil) async throws -> Decision {
       let config = ServiceConfiguration(defaults: .standard)
-      guard let root = config.apiRoot,
-        root.scheme == "https"
-          || (root.scheme == "http" && ["localhost", "127.0.0.1"].contains(root.host ?? ""))
-      else { throw URLError(.badURL) }
-      var request = URLRequest(url: root.appendingPathComponent("scenes/" + path))
+      guard let root = config.sceneRoot else { throw URLError(.badURL) }
+      var request = URLRequest(url: root.appendingPathComponent(path))
       request.httpMethod = "POST"
       request.timeoutInterval = 8
       if !config.writeToken.isEmpty {

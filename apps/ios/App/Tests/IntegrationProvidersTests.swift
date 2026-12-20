@@ -53,3 +53,19 @@ import Upload
   let captures = try LocalCapture.list(at: root.appendingPathComponent("Captures"))
   #expect(captures.count == 1 && captures[0].status == "Uploaded")
 }
+
+@Test func sceneConfigurationUsesTheUploadRootAndRoomGrant() throws {
+  for suffix in ["", "/api", "/api/v1"] {
+    let config = ServiceConfiguration(baseURL: URL(string: "https://fixture.invalid" + suffix))
+    #expect(config.sceneRoot?.absoluteString == "https://fixture.invalid/api/v1/scenes")
+    #expect(config.acceptsRoom("wss://room.invalid"))
+    #expect(!config.acceptsRoom("ws://localhost:7880"))
+    #expect(!config.acceptsRoom("https://room.invalid"))
+  }
+  #expect(ServiceConfiguration(baseURL: URL(string: "http://fixture.invalid")).sceneRoot == nil)
+  #if DEBUG
+    let local = ServiceConfiguration(baseURL: URL(string: "http://127.0.0.1:8000"))
+    #expect(local.acceptsRoom("ws://127.0.0.1:7880"))
+    #expect(!local.acceptsRoom("ws://room.invalid"))
+  #endif
+}

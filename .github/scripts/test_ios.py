@@ -64,3 +64,16 @@ class IOSWorkflowTests(unittest.TestCase):
         for name in ("tests", "ui-tests", "archive"):
             self.assertFalse(jobs[name].get("continue-on-error", False))
             self.assertFalse(any(step.get("continue-on-error") for step in jobs[name]["steps"]))
+
+    def test_room_package_and_release_origin(self):
+        project = yaml.safe_load((Path(__file__).resolve().parents[2] / "apps/ios/project.yml").read_text())
+        package = project["packages"]["LiveKit"]
+        self.assertEqual(package["url"], "https://github.com/livekit/client-sdk-swift.git")
+        self.assertEqual(package["exactVersion"], "2.9.0")
+        self.assertIn({"package": "LiveKit", "product": "LiveKit"}, project["targets"]["Hex"]["dependencies"])
+        steps = self.workflow["jobs"]["app"]["steps"]
+        verify = next(step for step in steps if "Package.resolved" in step.get("run", ""))
+        self.assertIn(package["exactVersion"], verify["run"])
+        archive = next(s for s in self.workflow["jobs"]["archive"]["steps"] if "xcodebuild archive" in s.get("run", ""))
+        self.assertEqual(archive["env"]["HEX_API_BASE_URL"], "https://twin-api.fly.dev")
+        self.assertEqual(project["settings"]["base"]["HEX_API_BASE_URL"], archive["env"]["HEX_API_BASE_URL"])

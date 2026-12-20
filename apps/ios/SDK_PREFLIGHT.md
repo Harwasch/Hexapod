@@ -289,3 +289,23 @@ without retry. Check the first remote sensor identity across a lost response.
 The camera and mesh publisher is guarded by iOS, ARKit and LiveKit imports.
 Validate package linkage, Swift concurrency diagnostics and the delegate
 witness against the Apple build. Linux cannot exercise these checks.
+
+## Production scene preflight · 2026-12-20
+
+The Hex target in `project.yml` links product `LiveKit` from
+`client-sdk-swift` at exact version 2.9.0. The Mac build in `ios.yml` now checks
+the Xcode-generated SwiftPM lock after building for testing. Linux can check
+the project declaration, Swift syntax and AppSupport tests. Resolving the
+package and compiling the Apple-only publisher still require the Mac job.
+
+Release archives use `HEX_API_BASE_URL=https://twin-api.fly.dev` through the
+generated Info.plist. The upload and scene paths share `ServiceConfiguration`.
+Release ignores stale debug API preferences. The publisher posts to
+`/api/v1/scenes/phone` with the phone credential and uses the returned WSS URL
+and short-lived grant. No room signing key belongs on a phone. Stop and Build
+use the same scene root. Only Debug permits a loopback HTTP/WS pair.
+
+On device, confirm that a grant names `wss://hex-scene-room.fly.dev` without
+logging the token. Check for video, pose, mesh and a growing preview on Wi-Fi
+and cellular. Repeat with outbound UDP blocked and confirm ICE TCP 7881 in
+connection statistics. Check Stop and Build against the original scan UUID.
