@@ -51,6 +51,10 @@ on:
         description: target=scene-room only; skip the room join until the API has the LiveKit secrets
         type: boolean
         default: false
+      scene_full_smoke:
+        description: target=scene-room only; run the whole Simulated scan and observe smoke, then delete it
+        type: boolean
+        default: false
   # provision.yml calls this workflow rather than repeating its steps: there is one
   # deploy, described in one place, whoever starts it. `workflow_call` cannot take a
   # `choice`, so `target` is a string here and the two `if:` comparisons below accept
@@ -103,6 +107,7 @@ jobs:
     with:
       target: both
       skip_smoke: ${{ inputs.scene_skip_smoke || false }}
+      full_smoke: ${{ inputs.scene_full_smoke || false }}
     secrets:
       FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
       API_WRITE_TOKEN: ${{ secrets.API_WRITE_TOKEN }}
