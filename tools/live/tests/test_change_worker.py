@@ -73,3 +73,43 @@ async def test_observer_backs_off_and_resumes_after_http_failure(monkeypatch):
     assert writer.publish.await_count == 2
     assert call(0.5) in sleep.await_args_list
     writer.close.assert_awaited_once()
+
+
+def test_registration_loss_disables_observation():
+    receiver = worker.Receiver()
+    calibration = {"pose": [0, 0, 0, 0, 0, 0, 1], "intrinsics": [1] * 4, "quality": 1}
+    for status in ["registered", "drift", "lost"]:
+        receiver.calibrate([{"id": "tapo", "calibration": dict(calibration, registration=status)}])
+        assert ("tapo" in receiver.cameras) == (status == "registered")
+
+
+async def test_phone_frame_uses_transmitted_intrinsics():
+    from agent.room import Room
+
+    room = Room("local")
+    p = MagicMock(topic="frame", data=b'{"ms":1,"k":[0.8,1.25,0.5,0.5]}')
+    p.participant.identity = "sensor:phone"
+    room.receive(p)
+    assert room.lenses["phone"] == (512, 450, 320, 180)
+
+
+async def test_wait_for_measured_floor_and_stop_before_observing(tmp_path, monkeypatch):
+    from uuid import uuid4
+
+    import pytest
+
+    from change.worker import BaselinePending
+
+    monkeypatch.setenv("LIVE_STATE", str(tmp_path))
+    writer = Writer("http://localhost/scenes/" + str(uuid4()))
+    floor = next(t for t in baseline() if t.name == "floor")
+    snapshot = {"scene": {}, "elements": [dict(floor.element(["frame"]), layer="agent/shell")]}
+    monkeypatch.setattr(writer, "request", AsyncMock(return_value=snapshot))
+    monkeypatch.setattr(writer, "refine", AsyncMock())
+    try:
+        with pytest.raises(BaselinePending):
+            await writer.load()
+        snapshot["scene"]["stoppedAt"] = "2026-12-20T00:00:00Z"
+        assert (await writer.load()).tiles.active[floor.key].name == "floor"
+    finally:
+        await writer.close()

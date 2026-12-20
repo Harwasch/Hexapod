@@ -16,6 +16,7 @@ from livekit import rtc
 from agent.build import Data, element
 from agent.geometry import Frame, Part
 from agent.motion import Motion
+from buildup.worker import intrinsics
 from link import ms
 from protocol import Packet
 
@@ -28,6 +29,7 @@ class Room:
         self.mesh: dict[tuple[str, int], Packet] = {}
         self.poses: dict[str, deque[Packet]] = defaultdict(lambda: deque(maxlen=120))
         self.depth: dict[str, Packet] = {}
+        self.lenses: dict[str, tuple[float, ...]] = {}
         self.stamps: dict[str, int] = {}
         self.roster: dict[str, Data] = {}
         self.frames: dict[str, deque[Frame]] = defaultdict(lambda: deque(maxlen=8))
@@ -72,7 +74,11 @@ class Room:
         sid = p.participant.identity[7:]
         try:
             if p.topic == "frame":
-                self.stamps[sid] = int(json.loads(p.data)["ms"])
+                timing = json.loads(p.data)
+                self.lenses.pop(sid, None)
+                if "k" in timing:
+                    self.lenses[sid] = tuple(intrinsics(timing) * [640, 360, 640, 360])
+                self.stamps[sid] = int(timing["ms"])
                 return
             if p.topic not in {"pose", "depth", "mesh"}:
                 return
@@ -88,7 +94,7 @@ class Room:
             elif p.topic == "mesh":
                 self.mesh[sid, packet.anchor] = packet
                 self.motion.observe((sid, packet.anchor), packet, ms())
-        except (KeyError, ValueError, TypeError, struct.error):
+        except (KeyError, ValueError, TypeError, OverflowError, struct.error):
             return
 
     def subscribe(
@@ -114,11 +120,16 @@ class Room:
                 cal = info.get("calibration")
                 frame = event.frame
                 w, h = frame.width, frame.height
-                if cal:
+                if cal and (cal.get("registration") in ("lost", "drift") or cal["quality"] <= 0):
+                    continue
+                k: tuple[float, ...]
+                if info["kind"] == "phone" and sid in self.lenses:
+                    k = self.lenses[sid]
+                elif cal:
                     fx, fy, cx, cy = cal["intrinsics"]
                     cw, ch = cal.get("resolution") or (w, h)
                     k = (fx * 640 / cw, fy * 360 / ch, cx * 640 / cw, cy * 360 / ch)
-                elif info["simulated"]:
+                elif info["simulated"] and info["kind"] == "phone":
                     k = (640 * 0.72, 640 * 0.72, 320.0, 180.0)
                 else:
                     continue

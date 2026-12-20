@@ -27,7 +27,7 @@ async def run() -> None:
     args = parser.parse_args()
     visit = str(uuid4())
     async with Room(args.scene) as room:
-        while True:
+        while room.rtc.isconnected():
             room.roster = {s["id"]: s for s in await room.api("/sensors")}
             await asyncio.sleep(args.window)
             streams = [list(series) for series in room.frames.values() if len(series) >= 3]

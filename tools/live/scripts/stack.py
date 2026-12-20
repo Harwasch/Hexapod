@@ -12,11 +12,11 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 from uuid import uuid4
 
 from hub.config import generate
-from link import post
+from link import post, scene_headers
 
 ROOT = Path(__file__).resolve().parents[3]
 API = ROOT / "apps/api"
@@ -42,9 +42,14 @@ def run() -> None:
     parser.add_argument("--demo", action="store_true")
     parser.add_argument("--reality", action="store_true")
     parser.add_argument("--sim", action="store_true")
+    parser.add_argument(
+        "--no-workers", action="store_true", help="API, room and optional simulated phone only"
+    )
     parser.add_argument("--sensors", type=Path, default=Path("hub/sensors.json"))
     parser.add_argument("--timeline", type=Path)
     args = parser.parse_args()
+    if args.no_workers and (args.demo or args.reality):
+        parser.error("demo and reality embed their own workers")
     state = args.state
     if args.reality or args.demo:
         args.synthetic = True
@@ -75,7 +80,7 @@ def run() -> None:
             os.environ,
             DATABASE_URL=db,
             ALEMBIC_DATABASE_URL=db,
-            API_WRITE_TOKEN="",
+            API_WRITE_TOKEN=os.getenv("API_WRITE_TOKEN", "") if args.no_workers else "",
             LIVEKIT_API_KEY=key,
             LIVEKIT_API_SECRET=secret,
             LIVEKIT_URL=f"ws://127.0.0.1:{ws}",
@@ -96,9 +101,11 @@ def run() -> None:
             stderr=subprocess.DEVNULL,
         )
         cameras = (
-            [] if args.reality or args.demo else generate(args.sensors, state, rtsp, args.synthetic)
+            []
+            if args.reality or args.demo or args.no_workers
+            else generate(args.sensors, state, rtsp, args.synthetic)
         )
-        if not (args.reality or args.demo):
+        if not (args.reality or args.demo or args.no_workers):
             start(
                 [BIN / "go2rtc", "-c", state / "go2rtc.json"],
                 stdout=subprocess.DEVNULL,
@@ -110,8 +117,13 @@ def run() -> None:
                     break
             except OSError:
                 time.sleep(0.1)
-        os.environ.pop("API_WRITE_TOKEN", None)
-        body = {"name": "Living room"}
+        if not args.no_workers:
+            os.environ.pop("API_WRITE_TOKEN", None)
+        body = {
+            "name": "Simulated living room"
+            if args.sim or args.demo or args.reality
+            else "Living room"
+        }
         if args.sim or args.demo:
             body["scanId"] = str(uuid4())
         scene = asyncio.run(post(url + "/scenes", body))["id"]
@@ -122,7 +134,7 @@ def run() -> None:
             )
         elif args.reality:
             start([sys.executable, "-m", "sim.observe", path, state], stderr=sys.stderr)
-        else:
+        elif not args.no_workers:
             start([sys.executable, "-m", "hub", path, state / "cameras.json"])
             ready = state / "worker-ready"
             start([sys.executable, "-m", "buildup", path, "--ready", ready])
@@ -141,7 +153,9 @@ def run() -> None:
         for _ in range(100):
             if any(child.poll() is not None for child in children):
                 raise RuntimeError("Room process failed during startup")
-            with urlopen(path + "/sensors", timeout=2) as response:
+            with urlopen(
+                Request(path + "/sensors", headers=scene_headers()), timeout=2
+            ) as response:
                 if len(json.load(response)) == (
                     3 if args.reality else len(cameras) + int(args.sim or args.demo)
                 ):

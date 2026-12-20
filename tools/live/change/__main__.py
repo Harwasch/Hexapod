@@ -13,7 +13,7 @@ import numpy as np
 from livekit import rtc
 
 from change.view import Camera, Frame
-from change.worker import Writer
+from change.worker import BaselinePending, Writer
 from link import ms
 from protocol import Packet, offset
 
@@ -34,7 +34,7 @@ class Receiver:
         self.cameras.clear()
         for sensor in roster:
             cal = sensor.get("calibration")
-            if cal and cal["quality"] > 0:
+            if cal and cal["quality"] > 0 and cal.get("registration") not in ("drift", "lost"):
                 # The local box renderer uses a 384x216 analysis image. Intrinsics
                 # for centred, uncropped 16:9 sensors scale with preview resolution.
                 fx, fy, cx, cy = cal["intrinsics"]
@@ -128,7 +128,7 @@ async def run(scene: str) -> None:
         reality = None
         delay = 0.5
         refresh = 0
-        while True:
+        while not connected or writer.room.isconnected():
             try:
                 if not connected:
                     await writer.connect(subscribe=True)
@@ -154,6 +154,8 @@ async def run(scene: str) -> None:
                 stamp = max((f.ms for f in frames), default=ms() - 200)
                 await writer.publish(reality.step(stamp, frames))
                 delay = 0.5
+            except BaselinePending:
+                await asyncio.sleep(3)
             except (aiohttp.ClientError, TimeoutError) as exc:
                 # A failed response can follow a committed batch. Recover the
                 # durable head before analysing new frames instead of reposting.

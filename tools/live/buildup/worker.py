@@ -321,8 +321,17 @@ async def run(scene: str, ready: Path | None = None, refine: Refine | None = Non
     await room.connect(grant["url"], grant["token"], options=rtc.RoomOptions(auto_subscribe=False))
     if ready:
         ready.touch()
+
+    async def watch_room() -> None:
+        while room.isconnected():
+            await asyncio.sleep(2)
+        raise ConnectionError("Room disconnected")
+
     try:
-        await asyncio.gather(builder.publish(), builder.improve())
+        async with asyncio.TaskGroup() as group:
+            group.create_task(builder.publish())
+            group.create_task(builder.improve())
+            group.create_task(watch_room())
     finally:
         for task in tasks:
             task.cancel()

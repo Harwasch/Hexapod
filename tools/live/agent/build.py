@@ -104,6 +104,7 @@ async def build(
             "inferred" if surface.name == "opening" else "observed",
             refs,
         )
+        e["parts"] = [surface.part.data()]
         await write("/versions", {"op": "upsert", "element": e})
         current.add(e["id"])
     for key in sorted((previous_shell or set()) - current):

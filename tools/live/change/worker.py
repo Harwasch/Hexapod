@@ -124,6 +124,10 @@ def delta(op: Message, revision: Message) -> Message:
     return data
 
 
+class BaselinePending(ValueError):
+    """A new scan has no measured floor yet."""
+
+
 class Writer:
     def __init__(self, scene: str):
         self.scene = scene
@@ -152,7 +156,16 @@ class Writer:
             Tile.read(e) for e in snapshot["elements"] if e["layer"] == "tiles" and e.get("parts")
         ]
         if not any(t.name == "floor" for t in tiles):
-            raise ValueError("Observe requires registered box tiles including the floor")
+            if snapshot["scene"].get("stoppedAt"):
+                tiles.extend(
+                    Tile.read(e)
+                    for e in snapshot["elements"]
+                    if e["layer"] == "agent/shell"
+                    and e["class"] in ("floor", "wall", "ceiling")
+                    and e.get("parts")
+                )
+            if not any(t.name == "floor" for t in tiles):
+                raise BaselinePending("Observe requires a measured floor")
         reality = Reality(Tiles(tiles))
         if self.queue is None:
             folder = Path(os.getenv("LIVE_STATE", tempfile.gettempdir()))
