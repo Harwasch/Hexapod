@@ -1,0 +1,260 @@
+"""One subscriber per scene. Only the derived previews go through the scene API."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import logging
+import struct
+from collections import deque
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import aiohttp
+import cv2
+import numpy as np
+from livekit import rtc
+from livekit.rtc.participant import PublishDataError
+
+from buildup.geometry import Cloud, Frame, Selector, fit
+from link import ms, post
+from protocol import Packet
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class Camera:
+    poses: deque[Packet] = field(default_factory=lambda: deque(maxlen=60))
+    depths: deque[Packet] = field(default_factory=lambda: deque(maxlen=24))
+    selector: Selector = field(default_factory=Selector)
+    k: np.ndarray | None = None
+    last_frame: int = 0
+    received: int = 0
+    scanning: bool = False
+
+    def update(self, topic: str, data: bytes) -> None:
+        if topic in ("pose", "depth"):
+            p = Packet.decode(data)
+            if topic == "pose" and p.kind == topic:
+                if (
+                    np.isfinite(p.values).all()
+                    and max(map(abs, p.values)) < 2000
+                    and 0.9 < np.linalg.norm(p.values[3:]) < 1.1
+                ):
+                    self.poses.append(p)
+            elif topic == "depth" and p.kind == topic and p.width and p.height:
+                self.depths.append(p)
+        elif topic == "frame":
+            timing = json.loads(data)
+            k = np.array(timing["k"], dtype=float)
+            if (
+                k.shape == (4,)
+                and np.all((k[:2] >= 0.1) & (k[:2] <= 10))
+                and np.all((k[2:] >= 0) & (k[2:] <= 1))
+            ):
+                self.last_frame = int(timing["ms"])
+                self.received = ms()
+                self.k = k
+        elif topic == "budget":
+            self.scanning = json.loads(data)["level"] == "Scan"
+
+    def match(self, timestamp: int) -> tuple[int, np.ndarray, np.ndarray] | None:
+        if not self.scanning or self.k is None or not self.depths or not self.poses:
+            return None
+        # Video metadata when available. Otherwise use the most recent frame notice
+        # on the same sensor clock. Never project stale depth across track switches.
+        if ms() - self.received > 500:
+            return None
+        stamp = timestamp or self.last_frame
+        depth = min(self.depths, key=lambda p: abs(p.ms - stamp))
+        pose = min(self.poses, key=lambda p: abs(p.ms - depth.ms))
+        if abs(depth.ms - stamp) > 100 or abs(pose.ms - depth.ms) > 60:
+            return None
+        values = np.array(pose.values)
+        values[3:] /= np.linalg.norm(values[3:])
+        if not self.selector.candidate(stamp, values):
+            return None
+        mm = np.array(depth.indices, dtype=np.uint16).reshape(depth.height, depth.width)
+        if not np.any((mm >= 150) & (mm <= 10000)):
+            return None
+        return stamp, values, mm
+
+
+def bounds(points: np.ndarray) -> list[float]:
+    return np.concatenate((points.min(axis=0), points.max(axis=0))).tolist()
+
+
+class Writer:
+    def __init__(self, scene: str, room: rtc.Room):
+        self.scene = scene
+        self.room = room
+        self.lock = asyncio.Lock()
+
+    async def commit(self, element: dict[str, Any], blob: bytes, expected: int = 0) -> int:
+        async with self.lock:
+            payload = {
+                "op": "upsert",
+                "element": element,
+                "previewBase64": base64.b64encode(blob).decode(),
+                "expectedVersion": expected,
+            }
+            result = await post(self.scene + "/versions", payload)
+            version = result["version"]
+            created = result["createdAt"]
+            delta = {
+                "op": "upsert",
+                "version": version,
+                "ms": int(datetime.fromisoformat(created).timestamp() * 1000),
+                "element": dict(element, version=version, createdAt=created, supersededAt=None),
+            }
+            await self.room.local_participant.publish_data(
+                json.dumps(delta), topic="state", reliable=True
+            )
+            return version
+
+
+@dataclass
+class Tile:
+    frames: list[Frame]
+    cloud: Cloud
+
+    def element(self) -> dict[str, Any]:
+        return {
+            "id": "tile:" + self.frames[0].id,
+            "class": "spz",
+            "layer": "photo",
+            "pose": [0, 0, 0, 0, 0, 0, 1],
+            "bounds": bounds(self.cloud.means),
+            "provenance": "inferred",
+            "evidenceRefs": [f.id for f in self.frames],
+        }
+
+
+Refine = Callable[[Tile, int, Writer], Awaitable[None]]
+
+
+class Builder:
+    def __init__(self, writer: Writer, refine: Refine | None):
+        self.writer = writer
+        self.refine = refine
+        self.queue: asyncio.Queue[tuple[Tile, int]] = asyncio.Queue(maxsize=2)
+        self.available = asyncio.Event()
+        self.pending: dict[str, list[tuple[Frame, np.ndarray]]] = {}
+
+    async def add(self, frame: Frame) -> None:
+        samples = frame.samples()
+        element = {
+            "id": frame.id,
+            "class": "keyframe",
+            "layer": "photo",
+            "pose": frame.pose.tolist(),
+            "bounds": bounds(samples[:, :3]),
+            "provenance": "observed",
+            "evidenceRefs": [frame.sensor],
+        }
+        await self.writer.commit(element, frame.patch())
+        batch = self.pending.setdefault(frame.sensor, [])
+        batch.append((frame, samples))
+        self.available.set()
+
+    async def publish(self) -> None:
+        while True:
+            await self.available.wait()
+            await asyncio.sleep(2)
+            self.available.clear()
+            batches, self.pending = self.pending, {}
+            for batch in batches.values():
+                try:
+                    tile = Tile(
+                        [f for f, _ in batch], await asyncio.to_thread(fit, [s for _, s in batch])
+                    )
+                    version = await self.writer.commit(
+                        tile.element(), await asyncio.to_thread(tile.cloud.spz)
+                    )
+                    if self.refine:
+                        if self.queue.full():
+                            self.queue.get_nowait()
+                        self.queue.put_nowait((tile, version))
+                except (aiohttp.ClientError, PublishDataError, TimeoutError):
+                    logger.warning("Tile unavailable, retaining projected photos")
+
+    async def improve(self) -> None:
+        if not self.refine:
+            return
+        while True:
+            tile, version = await self.queue.get()
+            try:
+                await self.refine(tile, version, self.writer)
+            except (aiohttp.ClientError, PublishDataError, OSError, ValueError, RuntimeError):
+                logger.warning("Refinement unavailable or superseded, keeping local preview")
+
+
+async def run(scene: str, ready: Path | None = None, refine: Refine | None = None) -> None:
+    cv2.setNumThreads(1)
+    grant = await post(scene + "/token", {"role": "worker"})
+    room = rtc.Room()
+    builder = Builder(Writer(scene, room), refine)
+    cameras: dict[str, Camera] = {}
+    tasks: set[asyncio.Task[None]] = set()
+
+    def packet(p: rtc.DataPacket) -> None:
+        if not p.participant or not p.participant.identity.startswith("sensor:") or not p.topic:
+            return
+        sid = p.participant.identity[7:]
+        try:
+            cameras.setdefault(sid, Camera()).update(p.topic, p.data)
+        except (KeyError, ValueError, TypeError, OverflowError, struct.error):
+            return
+
+    async def video(track: rtc.Track, sid: str, camera: Camera) -> None:
+        stream = rtc.VideoStream(track, capacity=1)
+        try:
+            async for event in stream:
+                match = camera.match(event.metadata.user_timestamp if event.metadata else 0)
+                if not match or camera.k is None:
+                    continue
+                stamp, pose, depth = match
+                image = event.frame.convert(rtc.VideoBufferType.RGB24)
+                rgb: np.ndarray = np.frombuffer(image.data, np.uint8).reshape(
+                    image.height, image.width, 3
+                )
+                rgb = cv2.resize(
+                    rgb,
+                    (640, round(640 * image.height / image.width)),
+                    interpolation=cv2.INTER_AREA,
+                )
+                frame = Frame(sid, stamp, pose, camera.k, depth, rgb)
+                if camera.selector.accept(frame):
+                    try:
+                        await builder.add(frame)
+                    except (aiohttp.ClientError, PublishDataError, TimeoutError):
+                        logger.warning("Keyframe unavailable")
+        finally:
+            await stream.aclose()
+
+    def subscribed(
+        track: rtc.Track, pub: rtc.RemoteTrackPublication, person: rtc.RemoteParticipant
+    ) -> None:
+        if person.identity.startswith("sensor:") and isinstance(track, rtc.RemoteVideoTrack):
+            sid = person.identity[7:]
+            task = asyncio.create_task(video(track, sid, cameras.setdefault(sid, Camera())))
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+
+    room.on("track_subscribed", subscribed)
+    room.on("data_received", packet)
+    room.on("participant_disconnected", lambda person: cameras.pop(person.identity[7:], None))
+    await room.connect(grant["url"], grant["token"])
+    if ready:
+        ready.touch()
+    try:
+        await asyncio.gather(builder.publish(), builder.improve())
+    finally:
+        for task in tasks:
+            task.cancel()
+        await room.disconnect()

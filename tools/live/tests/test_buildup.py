@@ -1,0 +1,91 @@
+import json
+import struct
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from buildup.geometry import Frame, Selector, fit, splat_tiles
+from buildup.worker import Camera, Tile
+from protocol import Packet
+from sim.room import BASE, path, render
+
+
+def example() -> Frame:
+    pose = path(0)
+    rgb, depth = render(BASE, pose, 360)
+    return Frame("phone", 1000, np.array(pose), np.array([0.72, 1.28, 0.5, 0.5]), depth, rgb)
+
+
+def test_pose_sharpness_and_revisits() -> None:
+    frame = example()
+    selector = Selector()
+    assert selector.candidate(1000, frame.pose)
+    sharp = frame.rgb
+    frame.rgb = cv2.GaussianBlur(sharp, (51, 51), 12)
+    assert not selector.accept(frame)
+    frame.rgb = sharp
+    assert selector.accept(frame)
+    assert not selector.candidate(1200, np.array(path(2)))
+    assert selector.candidate(2000, np.array(path(2)))
+    assert not selector.candidate(2000, frame.pose * [1, 1, 1, -1, -1, -1, -1])
+    turned = frame.pose.copy()
+    turned[3:] = [0, 1, 0, 0]
+    assert selector.candidate(2000, turned)
+
+
+def test_frame_vector_and_clock_gates() -> None:
+    vectors = json.loads((Path(__file__).parents[3] / "packages/live/fixtures/v1.json").read_text())
+    cam = Camera()
+    for item in vectors["controls"]:
+        if item["topic"] == "frame" and '"k"' in item["body"]:
+            cam.update("frame", item["body"].encode())
+    assert cam.k is not None and np.array_equal(cam.k, example().k)
+    stamp = cam.last_frame
+    cam.update("pose", Packet("pose", stamp, path(0)).encode())
+    cam.update("depth", Packet("depth", stamp, width=1, height=1, indices=(1000,)).encode())
+    assert cam.match(stamp) is None
+    cam.update("budget", b'{"level":"Scan"}')
+    assert cam.match(stamp) is not None
+    assert cam.match(stamp + 101) is None
+    cam.update("budget", b'{"level":"Live"}')
+    assert cam.match(stamp) is None
+
+
+def test_ray_centres_and_patch_bytes() -> None:
+    frame = example()
+    frame.pose = np.array([1, 2, 3, 0, 0, 0, 1.0])
+    frame.depth = np.array([[0, 0, 0], [0, 2000, 0], [0, 0, 0]])
+    samples = frame.samples()
+    assert samples.shape == (1, 8)
+    assert samples[0, :3].tolist() == [1, 2, 1]
+    assert np.allclose(frame.world_to_camera() @ [1, 2, 1, 1], [0, 0, 2, 1])
+    patch = frame.patch()
+    assert struct.unpack_from("<4sHH", patch) == (b"T2KF", 3, 3)
+    assert np.frombuffer(patch, "<u2", 9, 24).tolist() == frame.depth.flatten().tolist()
+    image = cv2.imdecode(np.frombuffer(patch[42:], np.uint8), 1)
+    assert image is not None and image.shape == frame.rgb.shape
+
+
+def test_robust_fit_and_spz_roundtrip() -> None:
+    samples = np.array(
+        [
+            [0, 0, 0, 1, 0, 0, 0.05, 1],
+            [0.01, 0, 0, 1, 0, 0, 0.05, 1],
+            [0.03, 0, 0, 0, 0, 1, 0.05, 0.2],
+            [1, 0, 0, 0, 1, 0, 0.1, 0.2],
+        ]
+    )
+    cloud = fit([samples[:2], samples[2:]])
+    assert len(cloud.means) == 2
+    assert cloud.means[0, 0] < samples[:3, 0].mean()
+    assert cloud.rgb[0, 0] > 0.9
+    assert cloud.scales[1, 0] > cloud.scales[0, 0]
+    assert cloud.opacity[0] > cloud.opacity[1]
+    data = splat_tiles.unpack_spz(cloud.spz())
+    assert np.allclose(data["x"], cloud.means[:, 0], atol=0.5 / 4096)
+    assert data["f_dc_0"][0] > 0 > data["f_dc_0"][1]
+    f = example()
+    tile = Tile([f], cloud).element()
+    assert tile["evidenceRefs"] == [f.id]
+    assert tile["provenance"] == "inferred"

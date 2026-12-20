@@ -44,6 +44,9 @@ def run() -> None:
     args = parser.parse_args()
     state = args.state
     name = "twin_live_dev"
+    if args.synthetic and os.getenv("E2E_PORT"):
+        name += f"_{int(os.environ['E2E_PORT'])}"
+    os.environ["LIVE_DEV_DB"] = name
     children: list[subprocess.Popen] = []
 
     def start(command: list, **options: Any) -> None:
@@ -103,6 +106,15 @@ def run() -> None:
         scene = asyncio.run(post(url + "/scenes", {"name": "Living room"}))["id"]
         path = url + "/scenes/" + scene
         start([sys.executable, "-m", "hub", path, state / "cameras.json"])
+        ready = state / "worker-ready"
+        start([sys.executable, "-m", "buildup", path, "--ready", ready])
+        for _ in range(150):
+            if ready.exists():
+                ready.unlink()
+                break
+            time.sleep(0.1)
+        else:
+            raise TimeoutError("Photo worker did not connect")
         if args.sim:
             command = [sys.executable, "-m", "sim", path, "--truth", str(state / "truth.json")]
             if args.timeline:
