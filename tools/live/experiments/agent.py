@@ -10,6 +10,9 @@ from typing import Any
 import cv2
 import numpy as np
 
+from buildup.geometry import Frame as RGBD
+from sim.lidar import Chunks, LENS, returns, reported
+from sim.tapo import burst
 from agent.build import build
 from agent.check import Verdict, check, render
 from agent.geometry import Frame, Part, fit
@@ -57,7 +60,20 @@ def images(boxes: list[Box], poses: list[tuple[float, ...]], prefix: str, seed: 
         if image is None:
             raise ValueError("JPEG decode failed")
         decoded = image[:, :, ::-1].copy()
-        frames.append(Frame(f"{prefix}:{i}", pose, (460.8, 460.8, 320.0, 180.0), decoded, mm, True))
+        noisy, _ = returns(mm, rgb, rng)
+        if pose in FIXED:
+            decoded = burst(rgb, rng, distort=False)[-1]
+            noisy = None
+        frames.append(
+            Frame(
+                f"{prefix}:{i}",
+                reported(pose, 1.5 + i),
+                (460.8, 460.8, 320.0, 180.0),
+                decoded,
+                noisy,
+                True,
+            )
+        )
     return frames
 
 
@@ -91,13 +107,23 @@ async def e1(model: Vision) -> dict[str, Any]:
 def moved(expected: dict[str, Part], views: list[Frame]) -> tuple[str | None, float]:
     """Vote on the old footprints only, with no access to the post-move geometry."""
     scores = {}
+    gains = []
+    for f in views:
+        image, mask = render(list(expected.values()), f)
+        bright = (image > 80) & (cv2.erode(mask, np.ones((3, 3), np.uint8))[:, :, None] > 0)
+        gains.append(
+            np.clip(np.median(f.image[bright] / image[bright]), 0.6, 1.5) if bright.any() else 1.0
+        )
     for key, part in expected.items():
         residuals = []
-        for f in views:
+        for f, gain in zip(views, gains, strict=True):
             image, mask = render([part], f)
             inside = cv2.erode(mask, np.ones((3, 3), np.uint8)).astype(bool)
             if inside.sum() >= 24:
-                residuals.append(float(cv2.absdiff(image, f.image)[inside].mean() / 255))
+                # Fit exposure on reliable channels before testing the colour mismatch.
+                expected_rgb = image[inside].astype(float)
+                measured = f.image[inside].astype(float)
+                residuals.append(float(np.abs(measured - expected_rgb * gain).mean() / 255))
         if len(residuals) >= 2:
             scores[key] = float(np.median(residuals))
     if not scores:
@@ -151,7 +177,14 @@ def summary(results: list[Verdict]) -> dict[str, Any]:
 
 
 async def e3() -> dict[str, Any]:
-    mesh = [b.mesh(i, 0, "add") for i, b in enumerate(BASE)]
+    chunks = Chunks()
+    rng = np.random.default_rng(65)
+    for i in range(22):
+        pose = path(i)
+        rgb, depth = camera(BASE, pose, 360)
+        mm, conf = returns(depth, rgb, rng)
+        chunks.integrate(RGBD("phone", i, np.array(reported(pose, i * 0.45)), LENS, mm, rgb), conf)
+    mesh = [chunks.packet(k, 22000) for k in chunks.cells]
     train = images(BASE, RIG, "fit", 5)
     held = images(BASE, [path(t) for t in (1.0, 4.0, 15.0)], "held", 6)
     library = Library()

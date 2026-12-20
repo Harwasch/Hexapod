@@ -8,6 +8,7 @@ async def test_metric_experiments_offline():
     assert positions["p50_p95_cm"][1] > 0
     moves = e2()
     assert moves["hits"] > moves["false_alarms"]
+    assert moves["false_alarms"] == 0
     loop = await e3()
     assert loop["refine"]["count"] >= 10
     assert loop["refine"]["accepted"] > 0

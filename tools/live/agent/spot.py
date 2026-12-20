@@ -8,6 +8,7 @@ import numpy as np
 
 from agent.geometry import Frame, Part, components, fit, packed, rgb
 from agent.shell import Surface, on_plane
+from agent.spatial import spatial
 from agent.vision import Detection, locate
 from protocol import Packet
 
@@ -191,7 +192,12 @@ def spot(
     mesh: list[Packet], shell: list[Surface], views: list[Frame], detections: list[list[Detection]]
 ) -> list[Spot]:
     objects = []
-    for parts in segments(mesh, shell):
+    groups = (
+        spatial(mesh, shell, views)
+        if mesh and all(p.color in (0, 0xA5B8CD) for p in mesh)
+        else segments(mesh, shell)
+    )
+    for parts in groups:
         primary = max(parts, key=lambda p: p.size.prod())
         body = fit(np.concatenate([p.vertices for p in parts]), primary.color)
         name = label(body, parts)

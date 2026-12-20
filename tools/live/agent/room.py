@@ -116,7 +116,8 @@ class Room:
                 w, h = frame.width, frame.height
                 if cal:
                     fx, fy, cx, cy = cal["intrinsics"]
-                    k = (fx * 640 / w, fy * 360 / h, cx * 640 / w, cy * 360 / h)
+                    cw, ch = cal.get("resolution") or (w, h)
+                    k = (fx * 640 / cw, fy * 360 / ch, cx * 640 / cw, cy * 360 / ch)
                 elif info["simulated"]:
                     k = (640 * 0.72, 640 * 0.72, 320.0, 180.0)
                 else:
