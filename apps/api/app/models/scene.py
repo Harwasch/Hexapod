@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import DateTime, ForeignKey, String
+from sqlalchemy import DateTime, ForeignKey, Index, String
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -44,6 +44,7 @@ class Calibration(Base):
 
 class Revision(Base):
     __tablename__ = "scene_versions"
+    __table_args__ = (Index("scene_history", "scene_id", "element_id", "effective_at", "version"),)
     scene_id: Mapped[UUID] = mapped_column(
         ForeignKey("scenes.id", ondelete="CASCADE"), primary_key=True
     )
