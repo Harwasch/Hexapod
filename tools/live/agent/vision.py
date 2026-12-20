@@ -1,5 +1,6 @@
 """The only external vision boundary. No API key or image enters a scene delta."""
 
+import asyncio
 import base64
 import json
 import os
@@ -39,6 +40,9 @@ class Local:
     async def spot(
         self, views: list[Frame], library: list[dict[str, Any]]
     ) -> list[list[Detection]]:
+        return await asyncio.to_thread(self.regions, views, library)
+
+    def regions(self, views: list[Frame], library: list[dict[str, Any]]) -> list[list[Detection]]:
         result = []
         for view in views:
             image = view.image.astype(np.float32)

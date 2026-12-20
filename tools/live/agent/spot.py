@@ -3,11 +3,12 @@
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+import cv2
 import numpy as np
 
 from agent.geometry import Frame, Part, components, fit, packed, rgb
 from agent.shell import Surface, on_plane
-from agent.vision import Detection
+from agent.vision import Detection, locate
 from protocol import Packet
 
 
@@ -128,6 +129,64 @@ def label(body: Part, parts: list[Part]) -> str:
     return "box"
 
 
+def triangulated(
+    views: list[Frame], hints: list[list[Detection]], objects: list[Spot]
+) -> list[Spot]:
+    """Unmeshed sightings need two independent rays and supported colour regions."""
+    matches = []
+    # A single ambiguous association can put a phantom between two objects.
+    # Swatches already tied to an existing ID only help mesh association.
+    unique = []
+    for frame in hints:
+        names = [d.name for d in frame if d.confidence >= 0.6 and not d.instance]
+        unique.append(
+            [
+                d
+                for d in frame
+                if names.count(d.name) == 1 and d.confidence >= 0.6 and not d.instance
+            ]
+        )
+    for name, center in locate(views, unique).items():
+        if any(
+            (abs((center - o.body.center) @ o.body.rotation) <= o.body.size / 2 + 0.12).all()
+            for o in objects
+        ):
+            continue
+        samples = []
+        for f, detections in zip(views, unique, strict=True):
+            uv, z = f.project(center)
+            for d in detections:
+                if d.name != name or z <= 0 or np.linalg.norm(d.xy - uv) > f.k[0] * 0.04:
+                    continue
+                x, y = map(int, d.xy)
+                h, w = f.image.shape[:2]
+                if not (0 <= x < w and 0 <= y < h):
+                    continue
+                mask = np.zeros((h + 2, w + 2), np.uint8)
+                count, _, _, (_, _, width, height) = cv2.floodFill(
+                    f.image.copy(),
+                    mask,
+                    (x, y),
+                    (0, 0, 0),
+                    (35, 35, 35),
+                    (35, 35, 35),
+                    flags=4 | cv2.FLOODFILL_FIXED_RANGE | cv2.FLOODFILL_MASK_ONLY,
+                )
+                if 24 <= count < h * w / 4:
+                    color = np.median(f.image[mask[1:-1, 1:-1] > 0], axis=0)
+                    samples.append((width * z / f.k[0], height * z / f.k[1], color, d.confidence))
+        if len(samples) < 2:
+            continue
+        width, height = np.median([s[:2] for s in samples], axis=0)
+        color = np.median([s[2] for s in samples], axis=0)
+        # Depth is an inferred symmetric footprint until a mesh supplies shape.
+        part = Part(center, np.array([width, height, width]), np.eye(3), packed(color))
+        matches.append(
+            Spot(name, part, [part], (color / 255).tolist(), certainty=min(s[3] for s in samples))
+        )
+    return matches
+
+
 def spot(
     mesh: list[Packet], shell: list[Surface], views: list[Frame], detections: list[list[Detection]]
 ) -> list[Spot]:
@@ -165,6 +224,7 @@ def spot(
                 candidate.suggestion = best.instance
                 candidate.certainty = best.confidence
         objects.append(candidate)
+    objects.extend(triangulated(views, detections, objects))
     order = ["big", "small", "movers"]
     return sorted(objects, key=lambda s: (order.index(s.stage), -s.body.size.prod()))
 

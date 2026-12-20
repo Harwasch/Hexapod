@@ -233,3 +233,17 @@ def test_connected_floor_is_removed_before_grouping():
     groups = segments([packet], [Surface("floor", floor, 100)])
     assert len(groups) == 1 and len(groups[0]) == 1
     assert np.allclose(groups[0][0].center, [0, 0.3, 0.2])
+
+
+def test_cross_camera_new_detection_outside_mesh():
+    from agent.spot import spot
+    from agent.vision import Detection
+
+    target = Box("case", (0, 1, -1), (0.4, 0.4, 0.35), 0xDD3311)
+    train = [view([*BASE[:5], target], pose, str(i)) for i, pose in enumerate(FIXED)]
+    hints = [[Detection("case", tuple(f.project(np.array(target.center))[0]), 0.9)] for f in train]
+    assert not spot([], [], train[:1], hints[:1])
+    (obj,) = spot([], [], train, hints)
+    assert obj.name == "case" and np.allclose(obj.body.center, target.center)
+    assert obj.body.color != 0 and obj.body.size.min() > 0
+    assert len(spot(packets([target]), [], train, hints)) == 1
