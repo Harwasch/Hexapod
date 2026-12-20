@@ -93,3 +93,13 @@ immutable bytes in that scene. Snapshot and time queries carry metadata only.
   with world bounds and keyframe IDs in evidenceRefs. Reuse the same ID and
   evidence when refining a tile. New IDs add coverage. Distinct versions of
   one ID never draw together.
+
+### v1.2 · Scan startup
+
+`still` is optional reliable sensor JSON, sent immediately after the matching
+depth (same ms) on up to two Scan frames about 400 ms apart. Fields are `ms`,
+`k` as above, `pose` as in the pose packet and `jpeg` (base64, sRGB). Skip
+if the message would reach 15 KiB. The worker applies the same sharpness
+and viewpoint filters as for video. This lets the first observation land
+while WebRTC negotiates and decodes. The shared control vector uses three
+opaque bytes for the base64 field. The worker tests JPEG decoding separately.

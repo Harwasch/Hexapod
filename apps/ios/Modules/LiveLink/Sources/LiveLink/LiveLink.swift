@@ -149,3 +149,18 @@ public struct PreviewTiming: Encodable, Sendable {
     k = [fx / width, fy / height, cx / width, cy / height]
   }
 }
+
+
+/// Reliable first views while the video decoder is starting.
+public struct ScanStill: Encodable, Sendable {
+  public let ms: UInt64
+  public let k, pose: [Float]
+  public let jpeg: Data
+
+  public init(timing: PreviewTiming, pose: [Float], jpeg: Data) {
+    self.ms = timing.ms
+    self.k = timing.k
+    self.pose = pose
+    self.jpeg = jpeg
+  }
+}

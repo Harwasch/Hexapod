@@ -8,7 +8,7 @@ import numpy as np
 from buildup.geometry import Frame, Selector, fit, splat_tiles
 from buildup.worker import Camera, Tile
 from protocol import Packet
-from sim.room import BASE, path, render
+from sim.room import BASE, path, render, scan_still
 
 
 def example() -> Frame:
@@ -89,3 +89,31 @@ def test_robust_fit_and_spz_roundtrip() -> None:
     tile = Tile([f], cloud).element()
     assert tile["evidenceRefs"] == [f.id]
     assert tile["provenance"] == "inferred"
+
+
+def test_reliable_startup_still_needs_its_own_depth() -> None:
+    cam = Camera()
+    f = example()
+    jpg = scan_still(f.rgb)
+    assert jpg
+    message = json.dumps(
+        {
+            "ms": 1000,
+            "k": f.k.tolist(),
+            "pose": f.pose.tolist(),
+            "jpeg": jpg,
+        }
+    ).encode()
+    assert len(message) < 15 * 1024
+    assert cam.still("phone", message) is None
+    for ms in [999, 1000]:
+        cam.update(
+            "depth", Packet("depth", ms, width=80, height=60, indices=tuple(f.depth.flat)).encode()
+        )
+        still = cam.still("phone", message)
+        if ms == 999:
+            assert still is None
+        else:
+            assert still and cam.selector.accept(still)
+            assert still.id == f.id
+            assert cam.still("phone", message) is None

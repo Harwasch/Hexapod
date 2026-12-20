@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
 import logging
 import struct
@@ -19,12 +20,38 @@ import cv2
 import numpy as np
 from livekit import rtc
 from livekit.rtc.participant import PublishDataError
+from PIL import Image
 
 from buildup.geometry import Cloud, Frame, Selector, fit
 from link import ms, post
 from protocol import Packet
 
 logger = logging.getLogger(__name__)
+
+
+def intrinsics(timing: dict[str, Any]) -> np.ndarray:
+    k = np.array(timing["k"], dtype=float)
+    if (
+        k.shape != (4,)
+        or not np.all((k[:2] >= 0.1) & (k[:2] <= 10))
+        or not np.all((k[2:] >= 0) & (k[2:] <= 1))
+    ):
+        raise ValueError("Invalid preview intrinsics")
+    return k
+
+
+def valid_pose(values: np.ndarray) -> bool:
+    return bool(
+        values.shape == (7,)
+        and np.isfinite(values).all()
+        and np.abs(values).max() < 2000
+        and 0.9 < np.linalg.norm(values[3:]) < 1.1
+    )
+
+
+def valid_depth(packet: Packet) -> np.ndarray | None:
+    mm = np.array(packet.indices, dtype=np.uint16).reshape(packet.height, packet.width)
+    return mm if np.any((mm >= 150) & (mm <= 10000)) else None
 
 
 @dataclass
@@ -41,25 +68,15 @@ class Camera:
         if topic in ("pose", "depth"):
             p = Packet.decode(data)
             if topic == "pose" and p.kind == topic:
-                if (
-                    np.isfinite(p.values).all()
-                    and max(map(abs, p.values)) < 2000
-                    and 0.9 < np.linalg.norm(p.values[3:]) < 1.1
-                ):
+                if valid_pose(np.array(p.values)):
                     self.poses.append(p)
             elif topic == "depth" and p.kind == topic and p.width and p.height:
                 self.depths.append(p)
         elif topic == "frame":
             timing = json.loads(data)
-            k = np.array(timing["k"], dtype=float)
-            if (
-                k.shape == (4,)
-                and np.all((k[:2] >= 0.1) & (k[:2] <= 10))
-                and np.all((k[2:] >= 0) & (k[2:] <= 1))
-            ):
-                self.last_frame = int(timing["ms"])
-                self.received = ms()
-                self.k = k
+            self.k = intrinsics(timing)
+            self.last_frame = int(timing["ms"])
+            self.received = ms()
         elif topic == "budget":
             self.scanning = json.loads(data)["level"] == "Scan"
 
@@ -79,10 +96,33 @@ class Camera:
         values[3:] /= np.linalg.norm(values[3:])
         if not self.selector.candidate(stamp, values):
             return None
-        mm = np.array(depth.indices, dtype=np.uint16).reshape(depth.height, depth.width)
-        if not np.any((mm >= 150) & (mm <= 10000)):
+        mm = valid_depth(depth)
+        return (stamp, values, mm) if mm is not None else None
+
+    def still(self, sid: str, data: bytes) -> Frame | None:
+        # Scan-only startup JPEG arrives on the same reliable lane as its depth.
+        # The first lossy pose or the video keyframe can still be in transit.
+        if len(data) >= 15 * 1024:
             return None
-        return stamp, values, mm
+        timing = json.loads(data)
+        stamp = int(timing["ms"])
+        depth = next((d for d in self.depths if d.ms == stamp), None)
+        if depth is None:
+            return None
+        mm = valid_depth(depth)
+        pose = np.array(timing["pose"], dtype=float)
+        if mm is None or not valid_pose(pose):
+            return None
+        pose[3:] /= np.linalg.norm(pose[3:])
+        if not self.selector.candidate(stamp, pose):
+            return None
+        with Image.open(
+            io.BytesIO(base64.b64decode(timing["jpeg"], validate=True)), formats=["JPEG"]
+        ) as image:
+            if image.width > 640 or image.height > 640:
+                return None
+            rgb = np.asarray(image.convert("RGB"))
+        return Frame(sid, stamp, pose, intrinsics(timing), mm, rgb)
 
 
 def bounds(points: np.ndarray) -> list[float]:
@@ -200,15 +240,42 @@ async def run(scene: str, ready: Path | None = None, refine: Refine | None = Non
     room = rtc.Room()
     builder = Builder(Writer(scene, room), refine)
     cameras: dict[str, Camera] = {}
-    tasks: set[asyncio.Task[None]] = set()
+    tasks: set[asyncio.Future[None]] = set()
+
+    async def add(frame: Frame) -> None:
+        try:
+            await builder.add(frame)
+        except (aiohttp.ClientError, PublishDataError, TimeoutError):
+            logger.warning("Keyframe unavailable")
+
+    def schedule(job: Awaitable[None]) -> None:
+        task = asyncio.ensure_future(job)
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
 
     def packet(p: rtc.DataPacket) -> None:
         if not p.participant or not p.participant.identity.startswith("sensor:") or not p.topic:
             return
         sid = p.participant.identity[7:]
         try:
-            cameras.setdefault(sid, Camera()).update(p.topic, p.data)
-        except (KeyError, ValueError, TypeError, OverflowError, struct.error):
+            if sid not in cameras:
+                cameras[sid] = Camera()
+            camera = cameras[sid]
+            if p.topic == "still":
+                still = camera.still(sid, p.data)
+                if still and camera.selector.accept(still):
+                    schedule(add(still))
+            else:
+                camera.update(p.topic, p.data)
+        except (
+            KeyError,
+            ValueError,
+            TypeError,
+            OverflowError,
+            struct.error,
+            OSError,
+            Image.DecompressionBombError,
+        ):
             return
 
     async def video(track: rtc.Track, sid: str, camera: Camera) -> None:
@@ -230,10 +297,7 @@ async def run(scene: str, ready: Path | None = None, refine: Refine | None = Non
                 )
                 frame = Frame(sid, stamp, pose, camera.k, depth, rgb)
                 if camera.selector.accept(frame):
-                    try:
-                        await builder.add(frame)
-                    except (aiohttp.ClientError, PublishDataError, TimeoutError):
-                        logger.warning("Keyframe unavailable")
+                    await add(frame)
         finally:
             await stream.aclose()
 
@@ -242,9 +306,7 @@ async def run(scene: str, ready: Path | None = None, refine: Refine | None = Non
     ) -> None:
         if person.identity.startswith("sensor:") and isinstance(track, rtc.RemoteVideoTrack):
             sid = person.identity[7:]
-            task = asyncio.create_task(video(track, sid, cameras.setdefault(sid, Camera())))
-            tasks.add(task)
-            task.add_done_callback(tasks.discard)
+            schedule(video(track, sid, cameras.setdefault(sid, Camera())))
 
     room.on("track_subscribed", subscribed)
     room.on("data_received", packet)

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from link import Publisher, ms
 from protocol import PRESETS, Packet
-from sim.room import export, path, render, world
+from sim.room import export, path, render, scan_still, world
 
 
 async def run() -> None:
@@ -26,6 +26,8 @@ async def run() -> None:
     start = time.monotonic()
     pose = video = depth = mesh = 0.0
     cursor = 0
+    stills = 0
+    next_still = 0.0
     active: set[int] = set()
     try:
         while True:
@@ -57,6 +59,14 @@ async def run() -> None:
                     await link.send(
                         Packet("depth", stamp, indices=tuple(mm.flat), width=80, height=60)
                     )
+                    if link.level == "Scan" and stills < 2 and t >= next_still:
+                        stills += 1
+                        next_still = t + 0.4
+                        jpeg = scan_still(rgb)
+                        if jpeg:
+                            await link.signal(
+                                "still", ms=stamp, k=link.intrinsics, pose=transform, jpeg=jpeg
+                            )
                     depth = max(t, depth + 1 / p.depth)
                 await link.update(rgb)
                 video = max(video + 1 / p.fps, t)
