@@ -109,7 +109,9 @@ def register(
     for _ in range(2):
         rgb, depth = mesh.render(best.pose, k, size)
         reference = gray(rgb)
-        corners = cv2.goodFeaturesToTrack(reference, 700, 0.01, 8, mask=interior(depth))
+        overlap = depth > 0
+        support_mask = cv2.erode(interior(depth), np.ones((13, 13), np.uint8))
+        corners = cv2.goodFeaturesToTrack(reference, 700, 0.01, 8, mask=support_mask)
         if corners is None or len(corners) < 12:
             return None
         points = lift(corners[:, 0], depth, best.pose, k)
@@ -118,7 +120,9 @@ def register(
         world, image = [support[0]], [support[1]]
         tracked = 0
         for frame in images:
-            normalized = cv2.convertScaleAbs(frame, alpha=reference.mean() / max(1, frame.mean()))
+            normalized = cv2.convertScaleAbs(
+                frame, alpha=reference[overlap].mean() / max(1, frame[overlap].mean())
+            )
             dest, status, err = cv2.calcOpticalFlowPyrLK(
                 reference, normalized, corners, None, winSize=(15, 15), maxLevel=1
             )

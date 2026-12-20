@@ -3,11 +3,11 @@ import numpy as np
 from register.check import calibration, solve
 from register.solve import Estimate, errors
 from sim.room import FIXED, look
-from sim.tapo import DIST, FX, FY, SIZE, baseline, burst, seeds, sensor_image
+from sim.tapo import DIST, FX, FY, SIZE, baseline, reconstruction, burst, seeds, sensor_image
 
 
 def test_two_mounts():
-    mesh = baseline()
+    mesh = reconstruction()
     rng = np.random.default_rng(403)
     for i, fixed in enumerate(FIXED):
         truth = np.array(fixed)
@@ -18,7 +18,7 @@ def test_two_mounts():
             "distortion": DIST.tolist(),
             "candidates": [p.tolist() for p in seeds(mount)],
         }
-        frames = burst(sensor_image(mesh, truth), rng)
+        frames = burst(sensor_image(baseline(), truth), rng)
         actual = solve(mesh, frames, spec, None)
         assert actual["registration"] == "registered" and actual["residualPx"] > 0
         cm, deg = errors(np.array(actual["pose"]), truth)

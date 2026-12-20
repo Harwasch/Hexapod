@@ -10,7 +10,7 @@ import numpy as np
 from PIL import Image
 
 from sim.room import FIXED, look
-from sim.tapo import FX, FY, SIZE, baseline, seeds, sensor_image
+from sim.tapo import FX, FY, SIZE, baseline, lighting, seeds, sensor_image
 
 
 def credentials(file: Path) -> dict[str, str]:
@@ -43,7 +43,7 @@ def generate(sensors: Path, root: Path, port: int, synthetic: bool = False) -> l
                 "candidates": [p.tolist() for p in seeds(np.array(mount))],
             }
             image = root / f"room{i}.png"
-            Image.fromarray(sensor_image(baseline(), pose, scale=3)).save(image)
+            Image.fromarray(lighting(sensor_image(baseline(), pose, scale=3))).save(image)
         for profile, stream, height, rate in [("sub", 2, 360, 10), ("main", 1, 1080, 30)]:
             key = f"cam{i}_{profile}"
             if camera["simulated"]:
@@ -51,7 +51,7 @@ def generate(sensors: Path, root: Path, port: int, synthetic: bool = False) -> l
                 streams[key] = (
                     f"exec:{ff} -hide_banner -loglevel error -threads 1 -re -loop 1 "
                     f"-framerate {rate} -i {image} -vf scale=-2:{height} -pix_fmt yuv420p "
-                    f"-c:v libx264 -threads 2 -preset ultrafast -tune zerolatency -g {rate} "
+                    f"-c:v libx264 -b:v {'512k' if profile == 'sub' else '4M'} -threads 2 -preset ultrafast -tune zerolatency -g {rate} "
                     "-rtsp_transport tcp -f rtsp {output}"
                 )
             else:

@@ -9,6 +9,10 @@ import numpy as np
 from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 
 from register.mesh import Mesh
+from buildup.geometry import Frame, supported_depth
+from register.scan import Scan
+from sim.lidar import LENS, reported, returns
+from sim.room import look
 from register.solve import errors, register
 from sim.room import BASE, FACES, FIXED
 
@@ -48,31 +52,67 @@ def sensor_image(mesh: Mesh, pose: np.ndarray, scale: int = 2) -> np.ndarray:
     return mesh.render(pose, k, (SIZE[0] * scale, SIZE[1] * scale))[0]
 
 
-def burst(image: np.ndarray, rng: np.random.Generator) -> list[np.ndarray]:
-    sub = cv2.resize(image, SIZE, interpolation=cv2.INTER_AREA)
+def scan_frames(source: Mesh) -> list[Frame]:
+    # A phone sweep of the room, with a different lens, resolution and viewpoint.
+    frames = []
+    rng = np.random.default_rng(902)
+    k = np.array([[691.2, 0, 479.5], [0, 691.2, 269.5], [0, 0, 1]])
+    for i, x in enumerate((2.74, 1.4, 0.0, -1.4, -2.74)):
+        pose = look((x, 2.02, 2.27))
+        rgb, z = source.render(np.array(pose), k, (960, 540))
+        mm = cv2.resize(z, (80, 60), interpolation=cv2.INTER_NEAREST_EXACT) * 1000
+        noisy, _ = returns(mm, rgb, rng)
+        jpeg = cv2.imencode(".jpg", rgb, [cv2.IMWRITE_JPEG_QUALITY, 88])[1]
+        texture = cv2.imdecode(jpeg, cv2.IMREAD_COLOR)
+        assert texture is not None
+        frames.append(
+            Frame(
+                "scan", i, np.array(reported(pose, i * 1.4)), LENS, supported_depth(noisy), texture
+            )
+        )
+    return frames
+
+
+def reconstruction() -> Scan:
+    return Scan(scan_frames(baseline()))
+
+
+def lighting(image: np.ndarray) -> np.ndarray:
+    h, w = image.shape[:2]
+    y, x = np.ogrid[:h, :w]
+    shade = 0.72 + 0.24 * x / w + 0.12 * y / h
+    return np.clip(image * shade[:, :, None] * [1.05, 1, 0.95] + 4, 0, 255).astype(np.uint8)
+
+
+def burst(image: np.ndarray, rng: np.random.Generator, *, distort: bool = True) -> list[np.ndarray]:
+    sub = lighting(cv2.resize(image, SIZE, interpolation=cv2.INTER_AREA))
     y, x = np.indices(sub.shape[:2], dtype=np.float32)
     lookup = cv2.undistortPoints(np.stack([x, y], axis=-1).reshape(-1, 1, 2), K, DIST, P=K)
-    sub = cv2.remap(sub, lookup.reshape(*x.shape, 2), None, cv2.INTER_LINEAR)
+    if distort:
+        sub = cv2.remap(sub, lookup.reshape(*x.shape, 2), None, cv2.INTER_LINEAR)
     encoder = av.CodecContext.create("libx264", "w")
     decoder = av.CodecContext.create("h264", "r")
     encoder.thread_count = decoder.thread_count = 1
     encoder.width, encoder.height = SIZE
     encoder.pix_fmt = "yuv420p"
     encoder.time_base = Fraction(1, 15)
+    encoder.bit_rate = 512000
     encoder.options = {
         "tune": "zerolatency",
         "preset": "veryfast",
-        "crf": str(rng.integers(24, 32)),
+        "maxrate": "512k",
+        "bufsize": "512k",
     }
     frames: list[np.ndarray] = []
     gain = rng.uniform(0.85, 1.1)
-    for i in range(3):
+    for i in range(9):
+        gain += (min(1.25, 120 / max(1, sub.mean())) - gain) * 0.25
         noisy = np.clip(gain * sub + rng.normal(0, 4, sub.shape), 0, 255).astype(np.uint8)
         frame = av.VideoFrame.from_ndarray(noisy, format="rgb24")
         frame.pts = i
         for packet in encoder.encode(frame):
             frames.extend(f.to_ndarray(format="rgb24") for f in decoder.decode(packet))
-    return frames
+    return frames[-3:]
 
 
 def seeds(approx: np.ndarray) -> list[np.ndarray]:
@@ -86,12 +126,13 @@ def seeds(approx: np.ndarray) -> list[np.ndarray]:
 
 
 def run(trials: int) -> None:
-    mesh = baseline()
+    source = baseline()
+    mesh = Scan(scan_frames(source))
     rng = np.random.default_rng(1621)
     all_errors = []
     for index, fixed in enumerate(FIXED):
         truth = np.array(fixed)
-        image = sensor_image(mesh, truth)
+        image = sensor_image(source, truth)
         sample = []
         for _ in range(trials):
             start = truth.copy()

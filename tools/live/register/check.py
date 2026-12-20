@@ -85,9 +85,9 @@ async def check(
                             None,
                         )
                     if simulated:
-                        from sim.tapo import baseline
+                        from sim.tapo import reconstruction
 
-                        mesh = await asyncio.to_thread(baseline)
+                        mesh = await asyncio.to_thread(reconstruction)
                     else:
                         mesh = await asyncio.to_thread(Mesh.load, Path(spec["baseline"]))
                 frames = []
