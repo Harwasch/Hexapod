@@ -275,7 +275,11 @@
     }
     var camera: CaptureCamera { ingress.camera }
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
-      guard !lock.withLock({ trainingBusy }) else { return }
+      guard !lock.withLock({ trainingBusy }) else {
+        // The bounded observe mailbox remains live during local training.
+        ingress.offer(frame)
+        return
+      }
       ingress.camera.observe(frame)
       ingress.offer(frame)
       let consumers = lock.withLock { (preview, perceptionDriver, trainedPreview, mesh) }

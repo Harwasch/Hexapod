@@ -174,6 +174,8 @@ PHONE_OPERATIONS = frozenset(
     {
         ("POST", "/api/v1/phone/check"),
         ("POST", "/api/v1/scenes/phone"),
+        ("POST", "/api/v1/scenes/phone/{scan_id}/stop"),
+        ("POST", "/api/v1/scenes/{scene_id}/build"),
         ("POST", "/v1/scenes/phone"),
         ("POST", "/api/v1/phone/captures"),
         *(

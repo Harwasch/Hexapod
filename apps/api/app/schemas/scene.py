@@ -15,7 +15,19 @@ class SceneCreate(CamelModel):
     scan_id: UUID | None = None
 
 
+Quality = Literal["fast", "high", "max"]
+
+
+class ScanBuild(CamelModel):
+    quality: Quality
+    keep_improving: bool
+
+
 class SceneRead(SceneCreate):
+    stopped_at: AwareDatetime | None = None
+    quality: Quality | None = None
+    keep_improving: bool = False
+    build_job_id: UUID | None = None
     id: UUID
     created_at: AwareDatetime
     version: int
@@ -32,6 +44,11 @@ class CalibrationCreate(CamelModel):
     pose: Pose
     quality: FiniteFloat = Field(ge=0, le=1)
     method: Name
+    residual_px: FiniteFloat | None = Field(default=None, ge=0)
+    registration: Literal["registered", "drift", "lost"] | None = None
+    resolution: tuple[int, int] | None = None
+    inliers: int | None = Field(default=None, ge=0)
+    distortion: list[FiniteFloat] | None = None
 
 
 class CalibrationRead(CalibrationCreate):

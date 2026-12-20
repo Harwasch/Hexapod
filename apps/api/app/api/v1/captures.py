@@ -31,7 +31,7 @@ from app.schemas.capture import (
 )
 from app.schemas.common import Problem
 from app.schemas.job import JobCreate, JobRead
-from app.services import capture_bundles, phone_access, worker_wake
+from app.services import capture_bundles, phone_access, scan_build, worker_wake
 from app.services import captures as capture_service
 from app.services import jobs as job_service
 
@@ -126,14 +126,8 @@ def complete_file(
 ) -> CaptureFileRead:
     file = capture_service.complete_file(db, storage, capture_id, file_id, payload)
     capture = file.capture
-    if (
-        settings.phone_upload_auto_process
-        and capture.metadata_.get("origin") == phone_access.ORIGIN
-        and capture.metadata_.get("bundleFormat") in capture_bundles.FORMATS
-    ):
-        phone_access.check_run(db, capture)
-        capture_bundles.process(db, capture_id, phone=True)
-        worker_wake.schedule(background)
+    if capture.metadata_.get("bundleFormat") in capture_bundles.FORMATS:
+        scan_build.archive_ready(db, capture_id, background)
     return capture_service.file_to_read(file)
 
 

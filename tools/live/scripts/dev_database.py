@@ -1,13 +1,15 @@
 """Invoked with the API interpreter, which owns the Postgres dependency."""
 
 import os
+import re
 import sys
 from uuid import UUID
 
 import psycopg
 
-NAME = os.environ.get("LIVE_DEV_DB", "twin_live_dev")
-
+NAME = os.getenv("LIVE_DEV_DB", "twin_live_dev")
+if not re.fullmatch(r"twin_live_dev(?:_[a-z0-9]+)?", NAME):
+    raise ValueError("Expected a dedicated live development database")
 BASE = "postgresql://postgres@127.0.0.1:55441/"
 
 

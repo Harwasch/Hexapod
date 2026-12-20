@@ -15,7 +15,7 @@ IOS = Path(__file__).resolve().parents[1]
 # Run 49183101461: consecutive package finish times put the three selected
 # builds on each side at ~283 s vs ~265 s, including compilation and startup.
 SHARDS = {
-    1: ('ARAnswer', 'Globe', 'LiveSplat', 'Perception', 'PhoneTrain', 'Upload'),
+    1: ('ARAnswer', 'Globe', 'LiveLink', 'LiveSplat', 'Perception', 'PhoneTrain', 'Upload'),
     2: ('Capture', 'Cloud', 'EntitySchema', 'Networking', 'Router', 'Voice', 'App'),
 }
 

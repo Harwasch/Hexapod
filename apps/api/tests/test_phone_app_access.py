@@ -16,7 +16,7 @@ from app.api.deps import _db
 from app.api.v1.ask import reasoner
 from app.config import Settings
 from app.main import create_app
-from app.models import Capture
+from app.models import Capture, Scene
 from app.schemas.ask import SpeechEvent
 from app.services import phone_key
 from app.storage import S3Storage, get_storage
@@ -36,6 +36,8 @@ QUESTION = {"id": "q", "question": "What is here?", "keyframes": [], "deviceEnti
 # reads and public POSTs, plus the non-schema alias. Updating this is a scope decision.
 ALLOW = {
     ("POST", "/api/v1/scenes/phone"),
+    ("POST", "/api/v1/scenes/phone/{scan_id}/stop"),
+    ("POST", "/api/v1/scenes/{scene_id}/build"),
     ("POST", "/v1/scenes/phone"),
     ("POST", "/api/v1/phone/check"),
     ("POST", "/api/v1/phone/captures"),
@@ -138,6 +140,17 @@ def test_every_allowed_route_accepts_phone_key(app_client: TestClient, db: Sessi
     call("POST", "/api/v1/phone/check", 204)
     for route in ("/api/v1/scenes/phone", "/v1/scenes/phone"):
         call("POST", route, 503, {"scanId": str(uuid.uuid4()), "name": "Phone"})
+    scan_id = uuid.uuid4()
+    db.add(Scene(scan_id=scan_id, name="Room", phone_owned=True))
+    db.commit()
+    stopped = call("POST", "/api/v1/scenes/phone/{scan_id}/stop", 200, scan_id=str(scan_id))
+    call(
+        "POST",
+        "/api/v1/scenes/{scene_id}/build",
+        200,
+        {"quality": "fast", "keepImproving": False},
+        scene_id=stopped["id"],
+    )
     phone = call("POST", "/api/v1/phone/captures", 201, {})["capture"]
     uploaded(db, phone["id"])
     db.commit()

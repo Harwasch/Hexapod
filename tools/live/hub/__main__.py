@@ -4,6 +4,7 @@ import asyncio
 import json
 import sys
 import threading
+from contextlib import suppress
 from pathlib import Path
 
 import av
@@ -11,6 +12,7 @@ import numpy as np
 
 from link import Publisher, ms
 from protocol import PRESETS, Packet
+from register.check import check
 
 
 class Reader:
@@ -46,6 +48,25 @@ async def camera(scene: str, spec: dict) -> None:
     await link.connect(spec["name"], "tapo", spec.get("sensorId"))
     sub = Reader(spec["sub"])
     main = None
+    pose = spec.get("pose")
+
+    def update_pose(value: list[float] | None) -> None:
+        nonlocal pose
+        pose = value
+
+    monitor = None
+    if registration := spec.get("registration"):
+        pose = None
+        monitor = asyncio.create_task(
+            check(
+                scene,
+                link.sid,
+                registration,
+                lambda: sub.last,
+                update_pose,
+                simulated=spec["simulated"],
+            )
+        )
     previous = next_video = sent = next_pose = 0.0
     try:
         while True:
@@ -68,11 +89,15 @@ async def camera(scene: str, spec: dict) -> None:
                 await link.frame(rgb, stamp)
                 sent = stamp
                 next_video = max(now, next_video + 1000 / preset.fps)
-            if "pose" in spec and now >= next_pose:
-                await link.send(Packet("pose", ms(), tuple(spec["pose"])))
+            if pose is not None and now >= next_pose:
+                await link.send(Packet("pose", ms(), tuple(pose)))
                 next_pose = max(now, next_pose + 1000 / preset.poses)
             await asyncio.sleep(0.005)
     finally:
+        if monitor:
+            monitor.cancel()
+            with suppress(asyncio.CancelledError):
+                await monitor
         sub.stop.set()
         if main:
             main.stop.set()

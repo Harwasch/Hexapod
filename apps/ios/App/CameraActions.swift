@@ -42,6 +42,7 @@ import simd
   private(set) var answering = false
   var latestCapture: URL?
   var savedCapture: URL?
+  var observing = false
   var captureDuration: TimeInterval = 0
   var siteName: String?
   var siteID: UUID?
@@ -116,7 +117,7 @@ import simd
   private(set) var trainingBusy = false
   private var trainingNeedsInPlace = false
   var keepsCameraSession: Bool {
-    TrainingCameraPolicy.keepSession(trainingBusy: trainingBusy, needsInPlace: trainingNeedsInPlace)
+    observing || TrainingCameraPolicy.keepSession(trainingBusy: trainingBusy, needsInPlace: trainingNeedsInPlace)
   }
   private var perceptionEnabled: Bool {
     TrainingCameraPolicy.perceptionEnabled(trainingBusy: trainingBusy,
@@ -211,6 +212,7 @@ import simd
       capturePhase = phase
       switch phase {
       case .starting:
+        observing = false
         if let view = arView { setReconstruction(true, in: view) }
       case .recording(let start):
         perceptionDriver?.setEnabled(false)
@@ -818,6 +820,7 @@ import simd
       if stoppedDriver == nil { await perception.clear() }
     }
     if !usesLiveCapture && recording { toggleFixtureRecording() }
+    observing = false
     recorder.stop()
     liveSplat?.stop()
     frameFeed.setPreview(nil)

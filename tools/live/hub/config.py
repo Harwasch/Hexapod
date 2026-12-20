@@ -6,9 +6,11 @@ import shlex
 from pathlib import Path
 from urllib.parse import quote
 
+import numpy as np
 from PIL import Image
 
-from sim.room import BASE, FIXED, render
+from sim.room import FIXED, look
+from sim.tapo import FX, FY, SIZE, baseline, seeds, sensor_image
 
 
 def credentials(file: Path) -> dict[str, str]:
@@ -31,9 +33,17 @@ def generate(sensors: Path, root: Path, port: int, synthetic: bool = False) -> l
             raise ValueError("Invalid camera host")
         camera["simulated"] = not (host and auth.get("TAPO_USER") and auth.get("TAPO_PASS"))
         if camera["simulated"]:
-            pose = camera.setdefault("pose", FIXED[i % 2])
+            pose = np.array(camera.pop("pose", FIXED[i % 2]))
+            # Only the synthetic source sees truth. The hub starts near the mount.
+            mount = look(((3.05 if i % 2 == 0 else -3.05), 2.4, 2.45))
+            camera["registration"] = {
+                "baseline": "simulated",
+                "resolution": list(SIZE),
+                "intrinsics": [FX, FY, 319.5, 179.5],
+                "candidates": [p.tolist() for p in seeds(np.array(mount))],
+            }
             image = root / f"room{i}.png"
-            Image.fromarray(render(BASE, tuple(pose), 1080)[0]).save(image)
+            Image.fromarray(sensor_image(baseline(), pose, scale=3)).save(image)
         for profile, stream, height, rate in [("sub", 2, 360, 10), ("main", 1, 1080, 30)]:
             key = f"cam{i}_{profile}"
             if camera["simulated"]:

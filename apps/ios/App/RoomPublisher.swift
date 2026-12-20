@@ -5,6 +5,7 @@
   import ImageIO
   import LiveKit
   import LiveLink
+  import simd
 
   private func nowMS() -> UInt64 { UInt64(Date().timeIntervalSince1970 * 1000) }
 
@@ -87,7 +88,9 @@
     private static func publish(_ stream: AsyncStream<ScanFrame>, room: Room, controls: Controls)
       async throws
     {
-      var dial = Dial(.scan)
+      var dial = ObserveDial()
+      var lastPosition: SIMD3<Float>?
+      var lastDirection: SIMD3<Float>?
       var check = ChangeCheck()
       var mesh = AnchorPreview()
       var lastPose = 0.0
@@ -113,8 +116,19 @@
         let t = frame.timestamp
         let ms = nowMS()
         let difference = check.difference(luma(frame.capturedImage))
-        dial.pin = controls.pin
-        let level = dial.step(ms: ms, difference: difference)
+        let transform = frame.camera.transform
+        let v = transform.columns.3
+        let z = transform.columns.2
+        let position = SIMD3<Float>(v.x, v.y, v.z)
+        let direction = SIMD3<Float>(z.x, z.y, z.z)
+        let moving = simd_distance(lastPosition ?? position, position) > 0.02
+          || simd_distance(lastDirection ?? direction, direction) > 0.03
+        if moving || lastPosition == nil {
+          lastPosition = position
+          lastDirection = direction
+        }
+        let level = dial.step(ms: ms, recording: sample.recording, moving: moving,
+          difference: difference, pin: controls.pin)
         let p = level.preset
         if difference >= 12 && ms >= changed {
           let data = try JSONEncoder().encode(["difference": difference, "ms": Double(ms)])
@@ -142,7 +156,7 @@
         }
         if ms >= report {
           let state: [String: Any] = [
-            "level": level.rawValue, "pin": dial.pin?.rawValue as Any? ?? NSNull(),
+            "level": level.rawValue, "pin": controls.pin?.rawValue as Any? ?? NSNull(),
             "simulated": false,
           ]
           try await local.publish(
@@ -152,7 +166,6 @@
         }
         if t - lastPose >= 1 / Double(p.poses) - 0.001 {
           lastPose = t
-          let transform = frame.camera.transform
           let pos = transform.columns.3
           let q = simd_quatf(transform).vector
           var pose = Packet(.pose, ms: ms)

@@ -16,6 +16,13 @@ class Scene(UUIDPrimaryKeyMixin, Base):
         ForeignKey("captures.id", ondelete="SET NULL"), unique=True
     )
     scan_id: Mapped[UUID | None] = mapped_column(unique=True)
+    stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    phone_owned: Mapped[bool] = mapped_column(default=False)
+    quality: Mapped[str | None]
+    keep_improving: Mapped[bool] = mapped_column(default=False)
+    build_job_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("jobs.id", ondelete="SET NULL", deferrable=True, initially="DEFERRED")
+    )
     version: Mapped[int] = mapped_column(default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 

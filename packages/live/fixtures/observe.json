@@ -1,0 +1,4 @@
+{
+  "build": "{\"keepImproving\":true,\"quality\":\"high\"}",
+  "refine": "{\"reason\":\"coverage\",\"tileId\":\"floor-7\",\"version\":42}"
+}

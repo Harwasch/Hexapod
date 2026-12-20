@@ -30,10 +30,11 @@
 
     func toggleRecording() {
       if isRecording {
-        stop()
+        stop(observe: !model)
         return
       }
       guard !finishing else { return }
+      endPreview()
       finishing = true
       onPhase?(.starting)
       let id = UUID()
@@ -95,10 +96,14 @@
       }
     }
     func pollFailure() { if writer?.hasFailed == true { stop() } }
-    func stop() {
+    private func endPreview() {
       previewTask?.cancel()
       previewTask = nil
       ingress.stop()
+    }
+    func stop(observe: Bool = false) {
+      if observe { ingress.stop(keepPreview: true) }
+      else { endPreview() }
       if starting != nil {
         generation = UUID()
         starting?.cancel()

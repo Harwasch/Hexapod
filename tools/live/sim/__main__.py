@@ -2,11 +2,29 @@ import argparse
 import asyncio
 import json
 import time
+from contextlib import suppress
 from pathlib import Path
+
+import aiohttp
 
 from link import Publisher, ms
 from protocol import PRESETS, Packet
 from sim.room import export, path, render, scan_still, world
+
+
+async def watch_stop(link: Publisher) -> None:
+    async with aiohttp.ClientSession() as session:
+        while True:
+            await asyncio.sleep(1)
+            try:
+                async with session.get(link.scene) as response:
+                    response.raise_for_status()
+                    if (await response.json()).get("stoppedAt"):
+                        link.dial.base = "Watch"
+                        link.dial.until = 0
+                        return
+            except (aiohttp.ClientError, TimeoutError):
+                continue
 
 
 async def run() -> None:
@@ -23,6 +41,7 @@ async def run() -> None:
     link = Publisher(args.scene, "Scan", True)
     link.intrinsics = [0.72, 1.28, 0.5, 0.5]
     await link.connect("iPhone", "phone", args.sensor)
+    stop = asyncio.create_task(watch_stop(link))
     start = time.monotonic()
     pose = video = depth = mesh = 0.0
     cursor = 0
@@ -72,6 +91,9 @@ async def run() -> None:
                 video = max(video + 1 / p.fps, t)
             await asyncio.sleep(0.002)
     finally:
+        stop.cancel()
+        with suppress(asyncio.CancelledError):
+            await stop
         await link.room.disconnect()
 
 

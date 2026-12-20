@@ -362,11 +362,10 @@ for native archives or `/phone/captures/{id}/process` for web uploads. New initi
 IDs. Existing queued/running jobs continue normally. The preview `/refine` action also returns
 its existing job while running, rather than creating another run.
 
-`PHONE_UPLOAD_AUTO_PROCESS=true` opts native phone bundles back into processing when their
-single archive completes; it does not auto-process administrative uploads or partial web
-photo sets. Keep it false for the manual-spend policy. Phone-key requests to
+The legacy `PHONE_UPLOAD_AUTO_PROCESS` override is ignored. Scene Build records an explicit
+choice and waits for the complete archive before queuing High or Max. Phone-key requests to
 `/captures/{id}/process-bundle` and `/phone/captures/{id}/process` must send
-`X-Hex-Refine: 1` while the flag is false. Missing or invalid headers receive 409,
+`X-Hex-Refine: 1` regardless of that setting. Missing or invalid headers receive 409,
 "Update the app to refine in the cloud", without creating a job. This blocks older
 clients' automatic process calls. Write-token/admin requests keep their existing behavior;
 `POST /captures/{id}/process` creates a new run with the operator's options. Explicit phone

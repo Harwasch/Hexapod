@@ -43,8 +43,8 @@ def run() -> None:
     parser.add_argument("--timeline", type=Path)
     args = parser.parse_args()
     state = args.state
-    name = "twin_live_dev"
-    if args.synthetic and os.getenv("E2E_PORT"):
+    name = os.getenv("LIVE_DEV_DB", "twin_live_dev")
+    if args.synthetic and os.getenv("E2E_PORT") and not os.getenv("LIVE_DEV_DB"):
         name += f"_{int(os.environ['E2E_PORT'])}"
     os.environ["LIVE_DEV_DB"] = name
     children: list[subprocess.Popen] = []

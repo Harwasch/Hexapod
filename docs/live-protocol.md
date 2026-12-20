@@ -103,3 +103,30 @@ if the message would reach 15 KiB. The worker applies the same sharpness
 and viewpoint filters as for video. This lets the first observation land
 while WebRTC negotiates and decodes. The shared control vector uses three
 opaque bytes for the base64 field. The worker tests JPEG decoding separately.
+
+## v1.3 · Scan to observe
+
+Additive JSON controls. Binary framing remains v1. [Vectors](../packages/live/fixtures/observe.json).
+
+- After raw admission stops, the phone posts `/scenes/phone/{scanId}/stop`. Repeat to recover
+  the scene id and the winning decision. `stoppedAt` with null `quality` opens Quality on
+  either client. POST `/scenes/{sceneId}/build` with `quality` (fast, high, max) and
+  `keepImproving` (boolean). First quality wins. Resubmit the same quality to change the switch.
+  Fast runs on the phone. High and Max wait for the complete archive. `buildJobId` links
+  the committed cloud job. No paid action is authorized by a room packet.
+- Reliable topic `refine`, trusted worker only. One changed tile per message, with
+  `tileId`, increasing committed scene `version` and `reason` (coverage or disagreement).
+  Each revision includes all outstanding evidence for that tile. The scheduler replies
+  directly to the sender on reliable `refine.ack` with the exact same bytes (same
+  `refine` golden vector) after committing or recognizing a replay. Only trust worker
+  receipts. T4 can `await refine.publish_change(room, signal)` to retry until confirmed
+  for up to eight seconds. On false, recheck the switch and replay outstanding evidence
+  from scene memory when connected and enabled. T4 may also call the same interface in process. Use one
+  `tools/live/refine.py` Scheduler database per scene. Await `refresh(session, scene_url)`
+  before each batch to read the switch, then `submit(Signal.decode(body))`. Only claim while
+  enabled, rebuild just the leased tile and call `finish(lease, committed=...)` after the
+  version write. Lease expiry retries abandoned work. Choose a TTL covering the rebuild.
+  Disabling pauses the queue and drops incoming signals. No full-scene training.
+- Fixed sensor calibration adds `resolution` [width,height], OpenCV `distortion`,
+  `inliers`, `residualPx` (RMS reprojection) and `registration` (registered, drift, lost).
+  Use only registered poses for fusion. Preserve failed checks in calibration history.
