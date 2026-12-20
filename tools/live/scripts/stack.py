@@ -44,6 +44,10 @@ def run() -> None:
     args = parser.parse_args()
     state = args.state
     name = "twin_live_dev"
+    if args.synthetic and os.getenv("E2E_PORT"):
+        # A parallel worktree may have a different, incompatible migration head.
+        os.environ["LIVE_DB_PORT"] = str(int(os.environ["E2E_PORT"]))
+        name += "_" + os.environ["LIVE_DB_PORT"]
     children: list[subprocess.Popen] = []
 
     def start(command: list, **options: Any) -> None:
