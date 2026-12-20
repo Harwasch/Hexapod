@@ -8,9 +8,11 @@ import numpy as np
 from change.geometry import Box, render
 from change.tiles import Tile
 from change.view import Camera, Frame
-from sim.stream import Substream
-from sim.lidar import returns, reported
+from register.mesh import Mesh
+from register.scan import Scan
+from sim.lidar import reported, returns
 from sim.room import BASE, look, world
+from sim.stream import Substream
 
 HEIGHT = 216
 WIDTH = HEIGHT * 16 // 9
@@ -98,3 +100,43 @@ def capture(
             )
         )
     return frames
+
+
+def register_rig(source: "Mesh", scan: "Scan") -> tuple[list[Camera], list[dict]]:
+    """Solve fixed poses using the measured phone sweep, never the analytic mesh."""
+    from register.check import solve
+    from sim.tapo import burst, seeds
+
+    estimates = []
+    results = []
+    rng = np.random.default_rng(84)
+    for i, camera in enumerate(CAMERAS):
+        result: dict[str, Any]
+        if i == 2:
+            pose = reported(camera.pose, 2.4)
+            result = {
+                "intrinsics": camera.intrinsics,
+                "pose": pose,
+                "quality": 1,
+                "method": "Simulated",
+            }
+        else:
+            fx, fy, cx, cy = np.array(camera.intrinsics) * 360 / HEIGHT
+            k = np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1]])
+            full = k.copy()
+            full[:2] *= 2
+            full[:2, 2] += 0.5
+            image = source.render(np.array(camera.pose), full, (1280, 720))[0]
+            mount = look((-3.05 if i == 0 else 3.05, 2.4, 2.45))
+            spec = {
+                "intrinsics": [fx, fy, cx, cy],
+                "resolution": [640, 360],
+                "candidates": [p.tolist() for p in seeds(np.array(mount))],
+            }
+            result = solve(scan, burst(image, rng, distort=False), spec, None)
+            if result["registration"] != "registered":
+                raise ValueError("Simulated mount lost")
+            pose = tuple(result["pose"])
+        results.append(result)
+        estimates.append(Camera(pose, camera.intrinsics))
+    return estimates, results

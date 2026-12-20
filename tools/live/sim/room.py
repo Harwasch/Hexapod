@@ -15,7 +15,7 @@ from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 
 from change.geometry import FACES, Box, render
 
-__all__ = ["Box", "render", "FACES"]
+__all__ = ["FACES", "Box", "render"]
 
 cv2.setNumThreads(1)
 

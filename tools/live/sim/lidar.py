@@ -25,8 +25,8 @@ def returns(
 ) -> tuple[np.ndarray, np.ndarray]:
     z = mm.astype(np.float32)
     gray = cv2.cvtColor(cv2.resize(rgb, mm.shape[::-1]), cv2.COLOR_RGB2GRAY)
-    low = cv2.erode(z, None)
-    high = cv2.dilate(z, None)
+    low = cv2.erode(z, np.ones((3, 3), np.uint8))
+    high = cv2.dilate(z, np.ones((3, 3), np.uint8))
     span = high - low
     edge = span > np.maximum(100, 0.08 * z)
     grazing = np.minimum(1, span / np.maximum(1, 0.08 * z))

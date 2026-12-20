@@ -64,7 +64,7 @@ async def check(
     token = os.environ.get("API_WRITE_TOKEN")
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     anchor = None
-    mesh = None
+    mesh: Mesh | None = None
     previous = 0
     async with aiohttp.ClientSession(
         headers=headers, timeout=aiohttp.ClientTimeout(total=10)

@@ -2,23 +2,23 @@
 
 import asyncio
 import json
-import tempfile
-from pathlib import Path
-from uuid import UUID
 import os
+import tempfile
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import aiohttp
 from livekit import rtc
 
 from change.engine import Engine
 from change.rebuild import conditional, displacement, intersects, move_instance, moved_preview
-from refine import Scheduler, Signal
 from change.tiles import ChangeSignal, Tile, Tiles
 from change.view import Frame, Renderer
 from movers.track import Tracker
+from refine import Scheduler, Signal
 
 Message = dict[str, Any]
 

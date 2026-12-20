@@ -28,8 +28,9 @@ def test_room(tmp_path: Path) -> None:
 
 def test_spatial_scan_updates_and_uncertainty():
     import numpy as np
+
     from buildup.geometry import Frame
-    from sim.lidar import Chunks, LENS, reported, returns
+    from sim.lidar import LENS, Chunks, reported, returns
     from sim.room import path, render
 
     rng = np.random.default_rng(6)

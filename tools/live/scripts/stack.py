@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 from typing import Any
 from urllib.request import urlopen
+from uuid import uuid4
 
 from hub.config import generate
 from link import post
@@ -38,13 +39,14 @@ def run() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("state", type=Path)
     parser.add_argument("--synthetic", action="store_true")
+    parser.add_argument("--demo", action="store_true")
     parser.add_argument("--reality", action="store_true")
     parser.add_argument("--sim", action="store_true")
     parser.add_argument("--sensors", type=Path, default=Path("hub/sensors.json"))
     parser.add_argument("--timeline", type=Path)
     args = parser.parse_args()
     state = args.state
-    if args.reality:
+    if args.reality or args.demo:
         args.synthetic = True
     name = os.getenv("LIVE_DEV_DB", "twin_live_dev")
     if args.synthetic and os.getenv("E2E_PORT") and not os.getenv("LIVE_DEV_DB"):
@@ -93,8 +95,10 @@ def run() -> None:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-        cameras = [] if args.reality else generate(args.sensors, state, rtsp, args.synthetic)
-        if not args.reality:
+        cameras = (
+            [] if args.reality or args.demo else generate(args.sensors, state, rtsp, args.synthetic)
+        )
+        if not (args.reality or args.demo):
             start(
                 [BIN / "go2rtc", "-c", state / "go2rtc.json"],
                 stdout=subprocess.DEVNULL,
@@ -107,9 +111,16 @@ def run() -> None:
             except OSError:
                 time.sleep(0.1)
         os.environ.pop("API_WRITE_TOKEN", None)
-        scene = asyncio.run(post(url + "/scenes", {"name": "Living room"}))["id"]
+        body = {"name": "Living room"}
+        if args.sim or args.demo:
+            body["scanId"] = str(uuid4())
+        scene = asyncio.run(post(url + "/scenes", body))["id"]
         path = url + "/scenes/" + scene
-        if args.reality:
+        if args.demo:
+            start(
+                [sys.executable, "-m", "sim.demo", path, state, "--interactive"], stderr=sys.stderr
+            )
+        elif args.reality:
             start([sys.executable, "-m", "sim.observe", path, state], stderr=sys.stderr)
         else:
             start([sys.executable, "-m", "hub", path, state / "cameras.json"])
@@ -132,7 +143,7 @@ def run() -> None:
                 raise RuntimeError("Room process failed during startup")
             with urlopen(path + "/sensors", timeout=2) as response:
                 if len(json.load(response)) == (
-                    3 if args.reality else len(cameras) + int(args.sim)
+                    3 if args.reality else len(cameras) + int(args.sim or args.demo)
                 ):
                     break
             time.sleep(0.1)

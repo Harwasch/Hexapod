@@ -8,13 +8,12 @@ import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 
-from register.mesh import Mesh
 from buildup.geometry import Frame, supported_depth
+from register.mesh import Mesh
 from register.scan import Scan
-from sim.lidar import LENS, reported, returns
-from sim.room import look
 from register.solve import errors, register
-from sim.room import BASE, FACES, FIXED
+from sim.lidar import LENS, reported, returns
+from sim.room import BASE, FACES, FIXED, look
 
 SIZE = (640, 360)
 # Approximate rectified focal lengths for C210 v3's nominal horizontal and vertical FOV.

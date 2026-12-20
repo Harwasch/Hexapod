@@ -10,17 +10,17 @@ from typing import Any
 import cv2
 import numpy as np
 
-from buildup.geometry import Frame as RGBD
-from sim.lidar import Chunks, LENS, returns, reported
-from sim.tapo import burst
 from agent.build import build
 from agent.check import Verdict, check, render
 from agent.geometry import Frame, Part, fit
 from agent.refine import Observation
 from agent.spot import Library
 from agent.vision import Vision, backend, locate
+from buildup.geometry import Frame as RGBD
+from sim.lidar import LENS, Chunks, reported, returns
 from sim.room import BASE, FIXED, Box, look, path
 from sim.room import render as camera
+from sim.tapo import burst
 
 RIG = [*FIXED, look((0.0, 1.9, 2.55))]
 NAMES = ["album", "case", "tin", "clock", "toy", "vase", "cup", "radio", "basket", "stool"]
@@ -60,6 +60,7 @@ def images(boxes: list[Box], poses: list[tuple[float, ...]], prefix: str, seed: 
         if image is None:
             raise ValueError("JPEG decode failed")
         decoded = image[:, :, ::-1].copy()
+        noisy: np.ndarray | None
         noisy, _ = returns(mm, rgb, rng)
         if pose in FIXED:
             decoded = burst(rgb, rng, distort=False)[-1]
