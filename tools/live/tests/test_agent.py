@@ -310,3 +310,15 @@ async def test_rejected_update_leaves_durable_instance_and_scene_untouched():
     assert all(
         route == "/versions" and data["element"]["layer"] == "agent/shell" for route, data in writes
     )
+
+
+def test_seat_and_back_across_a_scan_gap():
+    from agent.spatial import assemble
+    from agent.geometry import Part
+    from agent.spot import label
+
+    seat = Part(np.array([0.0, 0.48, 0.0]), np.array([0.88, 0.14, 0.66]), np.eye(3), 0)
+    back = Part(np.array([0.0, 0.91, -0.46]), np.array([0.82, 0.58, 0.12]), np.eye(3), 0)
+    (parts,) = assemble([[seat], [back]])
+    body = fit(np.concatenate([p.vertices for p in parts]), 0)
+    assert label(body, parts) == "chair"
