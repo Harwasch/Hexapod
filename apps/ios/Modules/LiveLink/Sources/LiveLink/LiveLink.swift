@@ -21,7 +21,8 @@ public struct Preset: Sendable {
   public var mesh = false, raw = false
 }
 public struct Dial: Sendable {
-  public let base: Level
+  public private(set) var base: Level
+  mutating func setBase(_ level: Level) { base = level }
   public var pin: Level?
   private var until: UInt64 = 0
   public init(_ base: Level) { self.base = base }
