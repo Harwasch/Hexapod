@@ -1,6 +1,10 @@
 """The same observation path for hub frames and the three-camera replay."""
 
+import asyncio
 import json
+import tempfile
+from pathlib import Path
+from uuid import UUID
 import os
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -10,6 +14,8 @@ import aiohttp
 from livekit import rtc
 
 from change.engine import Engine
+from change.rebuild import conditional, displacement, intersects, move_instance, moved_preview
+from refine import Scheduler, Signal
 from change.tiles import ChangeSignal, Tile, Tiles
 from change.view import Frame, Renderer
 from movers.track import Tracker
@@ -90,6 +96,9 @@ class Reality:
                     provenance="inferred",
                     affected=change.affected,
                     evidenceRefs=change.evidence,
+                    current=change.after.element(change.evidence, "inferred")
+                    if change.after
+                    else None,
                     previous=change.before.element(change.evidence) if change.before else None,
                 )
             )
@@ -117,6 +126,8 @@ def delta(op: Message, revision: Message) -> Message:
 class Writer:
     def __init__(self, scene: str):
         self.scene = scene
+        self.queue: Scheduler | None = None
+        self.retry_at = 0.0
         token = os.getenv("API_WRITE_TOKEN")
         self.http = aiohttp.ClientSession(
             headers={"Authorization": "Bearer " + token} if token else {}
@@ -142,14 +153,87 @@ class Writer:
         if not any(t.name == "floor" for t in tiles):
             raise ValueError("Observe requires registered box tiles including the floor")
         reality = Reality(Tiles(tiles))
+        if self.queue is None:
+            folder = Path(os.getenv("LIVE_STATE", tempfile.gettempdir()))
+            self.queue = Scheduler(folder / f"refine-{UUID(self.scene.rsplit('/', 1)[1])}.sqlite")
+        await self.refine(snapshot)
         reality.visible = {
             e["id"]: e["class"] for e in snapshot["elements"] if e["layer"] == "live"
         }
         return reality
 
-    async def publish(self, ops: list[Message]) -> None:
-        if not ops:
+    async def refine(self, snapshot: Message | None = None) -> None:
+        queue = self.queue
+        if not queue:
             return
+        await queue.refresh(self.http, self.scene)
+        if not queue.enabled:
+            return
+        snapshot = snapshot or await self.request("/snapshot", method="GET")
+        events = [
+            e
+            for e in snapshot["events"]
+            if e["kind"] == "moved" and e["payload"].get("current") and e["payload"].get("previous")
+        ]
+        tiles = {
+            e["id"]: e
+            for e in snapshot["elements"]
+            if e["layer"] == "photo" and e["class"] == "spz"
+        }
+        for event_row in events:
+            before, _ = displacement(event_row)
+            for key, item in tiles.items():
+                if intersects(item["bounds"], before.bounds):
+                    queue.submit(Signal(key, event_row["version"], "disagreement"))
+        while lease := queue.claim():
+            ok = False
+            try:
+                item = tiles.get(lease.change.tile_id)
+                if not item:
+                    ok = True
+                    continue
+                async with self.http.get(
+                    self.scene + "/previews/" + str(item["version"])
+                ) as response:
+                    response.raise_for_status()
+                    blob = await response.read()
+                dirty = False
+                for row in events:
+                    marker = "change:" + row["id"]
+                    if marker in item["evidenceRefs"] or row["version"] > lease.change.version:
+                        continue
+                    before, after = displacement(row)
+                    if not intersects(item["bounds"], before.bounds):
+                        continue
+                    result = await asyncio.to_thread(moved_preview, blob, before, after)
+                    if result:
+                        blob, item["bounds"] = result
+                        item["evidenceRefs"] = [*item["evidenceRefs"], marker]
+                        dirty = True
+                if dirty:
+                    await self.commit([conditional(item, blob)])
+                ok = True
+            except (aiohttp.ClientError, TimeoutError, ValueError):
+                self.retry_at = asyncio.get_running_loop().time() + 3
+            finally:
+                queue.finish(lease, committed=ok)
+
+    async def publish(self, ops: list[Message]) -> None:
+        moves = [o["event"] for o in ops if o.get("event", {}).get("kind") == "moved"]
+        if moves:
+            rows = await self.request("/elements", method="GET")
+            for row in moves:
+                before, after = displacement(row)
+                item = move_instance(rows, before, after, row["payload"]["evidenceRefs"])
+                if item:
+                    ops.append(conditional(item))
+        if ops:
+            await self.commit(ops)
+        if moves or (self.retry_at and asyncio.get_running_loop().time() >= self.retry_at):
+            self.retry_at = 0.0
+            await self.refine()
+
+    async def commit(self, ops: list[Message]) -> None:
         revisions = await self.request("/versions/batch", ops)
         for op, rev in zip(ops, revisions, strict=True):
             packet = json.dumps(delta(op, rev), separators=(",", ":")).encode()
@@ -167,5 +251,7 @@ class Writer:
             await self.room.local_participant.publish_data(packet, topic="state", reliable=True)
 
     async def close(self) -> None:
+        if self.queue:
+            self.queue.db.close()
         await self.room.disconnect()
         await self.http.close()

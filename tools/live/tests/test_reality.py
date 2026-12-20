@@ -148,3 +148,36 @@ def test_room_frame_alignment() -> None:
     receiver.times["phone"] = 2450
     receiver.receive("phone", frame.rgb, 2450)
     assert not receiver.pending
+
+
+def test_rigid_rebuild_keeps_unrelated_gaussians_and_agent_identity():
+    import gzip
+
+    from buildup.geometry import Cloud, splat_tiles
+    from change.rebuild import move_instance, moved_preview
+
+    chair = next(t for t in baseline() if t.name == "chair")
+    delta = np.array([0.5, 0, -1.5])
+    moved = chair.translate(delta)
+    cloud = Cloud(
+        np.array([chair.parts[0].center, [-1, 1, -2]]),
+        np.ones((2, 3)) * 0.5,
+        np.ones((2, 3)) * 0.03,
+        np.ones(2) * 0.75,
+    )
+    old = cloud.spz()
+    result = moved_preview(old, chair, moved)
+    assert result
+    new, bounds = result
+    assert bounds[0] == -1
+    assert gzip.decompress(new)[25:] == gzip.decompress(old)[25:]
+    assert splat_tiles.unpack_spz(new)["x"][0] - splat_tiles.unpack_spz(old)["x"][0] == 0.5
+    agent = {
+        **chair.element(["library/instances/1/seat"]),
+        "id": "agent:seat",
+        "layer": "agent/big",
+    }
+    updated = move_instance([agent], chair, moved, ["camera:44"])
+    assert updated and updated["id"] == agent["id"]
+    assert updated["evidenceRefs"] == ["library/instances/1/seat", "camera:44"]
+    assert updated["pose"] == moved.element([])["pose"]

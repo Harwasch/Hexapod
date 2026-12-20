@@ -76,6 +76,8 @@ function draw(item: Item) {
     group.add(surface);
   }
   if (instance) {
+    // A rigid scene correction retains the immutable library evidence.
+    group.position.fromArray(e.pose).sub(new T.Vector3().fromArray(instance.pose));
     const [w, h, d] = instance.size;
     const footprint = new T.LineLoop(
       new T.BufferGeometry().setFromPoints(
@@ -136,7 +138,7 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read }) =>
     start.set(e.clientX, e.clientY);
   }
   function pick(e: MouseEvent) {
-    if (!group.visible || start.distanceTo(new T.Vector2(e.clientX, e.clientY)) > 5) return;
+    if (!group.parent || !group.visible || start.distanceTo(new T.Vector2(e.clientX, e.clientY)) > 5) return;
     const rect = canvas.getBoundingClientRect();
     ray.setFromCamera(
       new T.Vector2(
@@ -266,7 +268,7 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read }) =>
       items.clear();
       highlight.dispose();
       window.clearTimeout(wake);
-      ui.unmount();
+      queueMicrotask(() => ui.unmount());
       panel.remove();
     },
   };
