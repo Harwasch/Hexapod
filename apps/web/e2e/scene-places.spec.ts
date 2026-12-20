@@ -27,6 +27,8 @@ test("register a second scan, replay both boundaries and move the revisit", asyn
   ) as { api: string; scene: string };
   const root = api + "/scenes";
   const created = new Set<string>();
+  let parked: ReturnType<typeof spawn> | undefined;
+  let worker: ReturnType<typeof spawn> | undefined;
   let publisher: ReturnType<typeof spawn> | undefined;
   const shot = async (name: string) => {
     if (!shots) return;
@@ -107,6 +109,23 @@ print(json.dumps([evidence(walk(mesh,None,83)[0]),evidence(walk(mesh,-0.84,109)[
     expect(source.scans?.map((s) => s.id)).toEqual([first.scanId, scanId]);
     expect((await request.get(root + "/" + provisional)).status()).toBe(404);
     await request.post(path + "/build", { data: { scanId, quality: "fast", keepImproving: true } });
+    // This worker survives the correction. The mixed tile must be replaced
+    // using only the first visit, without restarting the worker or publisher.
+    worker = spawn(".venv/bin/python", ["-m", "buildup", path], {
+      cwd: live,
+      env,
+      stdio: "ignore",
+    });
+    const tileEvidence = async () =>
+      (await snapshot(first.sceneId)).elements.find((e) => e.id === "tile:place")?.evidenceRefs;
+    await expect.poll(tileEvidence, { timeout: 15000 }).toHaveLength(baseline.length + walk.length);
+    const revisit = source.scans?.find((row) => row.id === scanId)?.sensorId;
+    if (!revisit) throw new Error("Missing revisit sensor");
+    parked = spawn(".venv/bin/python", ["-m", "sim", path, "--sensor", revisit], {
+      cwd: live,
+      env,
+      stdio: "ignore",
+    });
     await page.route("**/api/v1/**", async (route) => {
       const url = new URL(route.request().url());
       const response = await route.fetch({
@@ -133,14 +152,39 @@ print(json.dumps([evidence(walk(mesh,None,83)[0]),evidence(walk(mesh,-0.84,109)[
     await expect(page.getByText("History", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Now", exact: true }).click();
     await expect(page.getByText("Observe", { exact: true })).toBeVisible();
+    const connected = page.locator("article[data-level] .preview video");
+    await expect(connected).toHaveCount(2);
+    await expect
+      .poll(() =>
+        connected.evaluateAll((videos) =>
+          videos.every((video) => (video as HTMLVideoElement).readyState >= 2),
+        ),
+      )
+      .toBe(true);
+    await expect(page.locator(".stage canvas")).toHaveAttribute("data-splats", /^[1-9]/);
     await shot("place-timeline");
     await panel.getByRole("button", { name: "Move scan 2" }).click();
     await panel.getByLabel("Destination").selectOption(other.sceneId);
     await panel.getByRole("button", { name: "Move", exact: true }).click();
     await expect(page.locator(".scan-interval")).toHaveCount(1);
     expect((await snapshot(other.sceneId)).scans?.map((s) => s.id)).toContain(scanId);
+    await expect.poll(tileEvidence, { timeout: 15000 }).toHaveLength(baseline.length);
+    await expect(connected).toHaveCount(1);
+    expect(parked.exitCode).toBeNull();
+    const beforeMove = Date.parse(source.scans?.[1]?.stoppedAt ?? "") + 1;
+    await page.getByRole("slider", { name: "Time" }).fill(String(beforeMove));
+    await expect(page.getByText("History", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Latest", exact: true }).click();
+    await expect(page.locator(".scan-interval")).toHaveCount(2);
+    await page.getByRole("button", { name: "Now", exact: true }).click();
+    await expect(page.locator(".scan-interval")).toHaveCount(1);
+    expect(
+      (await tileEvidence())?.every((ref) => ref.startsWith("kf:" + first.identity.slice(7) + ":")),
+    ).toBe(true);
   } finally {
     await page.close();
+    parked?.kill();
+    worker?.kill();
     publisher?.kill();
     for (const id of created) await request.delete(root + "/" + id);
     execFileSync(resolve(live, "scripts/dev-down.sh"), { env });

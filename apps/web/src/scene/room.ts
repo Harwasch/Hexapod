@@ -57,6 +57,10 @@ export function join(
     status = "Connecting",
     closed = false;
   const sensors = new Map<string, Sensor>();
+  // Discovery may precede the roster. Suppress only previously admitted
+  // publishers whose identity has been retired by a place correction.
+  let admitted = new Set<string>();
+  const retired = new Set<string>();
   const previous = new Map<string, { time: number; bytes: number }>();
   const abort = new AbortController();
   async function api<T>(path: string, body?: object, signal = abort.signal): Promise<T> {
@@ -113,20 +117,27 @@ export function join(
     load(await api<Snapshot>("/snapshot"));
   }
   function load(data: Snapshot) {
-    if (closed) return;
+    if (closed || data.scene.version < scene.version) return;
     scene = data.scene;
     name = data.scene.name;
     state.load(data);
     updateSensors(data.sensors);
   }
   function updateSensors(list: Snapshot["sensors"]) {
+    const current = new Set(list.map((info) => info.id));
     for (const id of sensors.keys()) {
-      if (!list.some((info) => info.id === id) && !room.remoteParticipants.has("sensor:" + id)) {
+      if (current.has(id)) continue;
+      if (admitted.has(id)) retired.add(id);
+      if (retired.has(id) || !room.remoteParticipants.has("sensor:" + id)) {
+        pending.delete(id);
+        previous.delete(id);
         view.leave(id);
         sensors.delete(id);
       }
     }
+    admitted = current;
     for (const info of list) {
+      if (retired.has(info.id)) continue;
       const item = sensor(info.id);
       item.name = info.name;
       item.simulated = info.simulated ?? false;
@@ -205,6 +216,7 @@ export function join(
   }
   room.on(RoomEvent.TrackSubscribed, (track, _, person) => {
     if (person.identity.startsWith("sensor:") && track.kind === Track.Kind.Video) {
+      if (retired.has(person.identity.slice(7))) return;
       const s = sensor(person.identity.slice(7));
       s.track = track;
       previous.delete(s.id);
@@ -245,6 +257,7 @@ export function join(
         return;
       }
       if (!person.identity.startsWith("sensor:")) return;
+      if (retired.has(person.identity.slice(7))) return;
       const s = sensor(person.identity.slice(7));
       s.dataBytes += bytes.length;
       if (topic === "pose" || topic === "mesh" || topic === "depth") {

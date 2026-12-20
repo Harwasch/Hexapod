@@ -31,8 +31,10 @@ function Scans({
   scans,
   place,
   jump,
+  history,
 }: {
   session: Session;
+  history: boolean;
   scans: Scan[];
   place: string;
   jump: (ms: number) => void;
@@ -98,7 +100,7 @@ function Scans({
                   {scan.stoppedAt ? format(Date.parse(scan.stoppedAt)) : "Now"}
                 </time>
               </button>
-              {scan.stoppedAt && scan.sensorId && (
+              {!history && scan.stoppedAt && scan.sensorId && (
                 <button
                   disabled={busy}
                   aria-label={"Move scan " + String(index + 1)}
@@ -112,7 +114,7 @@ function Scans({
                   <ArrowRightLeft />
                 </button>
               )}
-              {selected === scan.id && (
+              {!history && selected === scan.id && (
                 <form
                   onSubmit={(event) => {
                     event.preventDefault();
@@ -154,11 +156,12 @@ export function Timeline({
   onCursor: (t: number | null) => void;
 }) {
   const store = session.state.store;
-  const scans = useStore(store, (s) => s.scans);
+  const currentScans = useStore(store, (s) => s.scans);
   const start = useStore(store, (s) => s.start);
   const events = useStore(store, (s) => s.events);
   const review = useStore(store, (s) => s.review);
   const [then, setThen] = useState(false);
+  const scans = (then && review?.scans) || currentScans;
   const [cursor, setCursor] = useState<number | null>(null);
   const [now, setNow] = useState(Date.now);
   const [until, setUntil] = useState<number | null>(null);
@@ -237,7 +240,15 @@ export function Timeline({
         ))}
       </section>
       <footer>
-        {scans.length > 0 && <Scans session={session} place={place} scans={scans} jump={jump} />}
+        {scans.length > 0 && (
+          <Scans
+            session={session}
+            history={cursor !== null}
+            place={place}
+            scans={scans}
+            jump={jump}
+          />
+        )}
         <button
           className="play"
           aria-label={play ? "Pause" : "Play"}
