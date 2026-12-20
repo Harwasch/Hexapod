@@ -73,7 +73,7 @@ jobs:
           ROOM_PUBLIC_IP: ${{ steps.setup.outputs.ipv4 }}
         run: |
           flyctl deploy . --remote-only --ha=false --config infra/livekit/fly.toml \
-            --dockerfile "$GITHUB_WORKSPACE/infra/livekit/Dockerfile" --env "ROOM_PUBLIC_IP=$ROOM_PUBLIC_IP"
+            --env "ROOM_PUBLIC_IP=$ROOM_PUBLIC_IP"
       - name: Check public signaling
         run: curl --fail --silent --show-error --max-time 10 --retry 8 --retry-all-errors https://hex-scene-room.fly.dev/
       - name: Deploy single supervisor
@@ -81,8 +81,7 @@ jobs:
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: |
-          flyctl deploy . --remote-only --ha=false --config infra/scene-services/fly.toml \
-            --dockerfile "$GITHUB_WORKSPACE/infra/scene.Dockerfile"
+          flyctl deploy . --remote-only --ha=false --config infra/scene-services/fly.toml
       - uses: astral-sh/setup-uv@v6
         if: ${{ !inputs.skip_smoke }}
       - name: Join with an API-issued grant and delete the Simulated scene

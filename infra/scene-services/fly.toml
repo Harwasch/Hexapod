@@ -4,7 +4,8 @@ kill_signal = "SIGTERM"
 kill_timeout = "30s"
 
 [build]
-  dockerfile = "infra/scene.Dockerfile"
+  # Relative to this file: flyctl resolves [build] paths from the config folder.
+  dockerfile = "../scene.Dockerfile"
 
 # One supervisor owns all scene assignments. No inbound service or auto-stop.
 [deploy]
