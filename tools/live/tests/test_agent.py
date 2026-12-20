@@ -206,6 +206,9 @@ def test_sensor_cadence_does_not_mutate_the_accepted_version():
         poses.add(props["poseAt"])
         skeletons.add(props["skeletonAt"])
     assert len(poses) == 10 and len(skeletons) == 30
+    joints = np.reshape(props["joints"], (-1, 3))
+    assert joints.shape == (len(learn(obj)["articulation"]), 3)
+    assert joints[0, 1] > joints[1, 1] > joints[2, 1] > joints[4, 1] > joints[5, 1]
     assert motion.proposal("person", 3) is None
     assert record["properties"] == {} and record["parts"][0]["pose"][0] == 0
     events = [

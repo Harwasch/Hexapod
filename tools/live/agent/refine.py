@@ -8,6 +8,46 @@ import numpy as np
 from agent.geometry import Frame, Part, packed, rgb
 from agent.spot import Spot
 
+JOINTS = [
+    "head",
+    "neck",
+    "pelvis",
+    "left hip",
+    "left knee",
+    "left ankle",
+    "right hip",
+    "right knee",
+    "right ankle",
+]
+
+
+def skeleton(s: Spot) -> np.ndarray:
+    """Fit an inferred lower-body rig to gravity-aligned head and leg supports."""
+    b = s.body
+    w, h, _ = b.size
+    up = np.array([0.0, 1.0, 0.0])
+    side = b.rotation[:, 0]
+    pelvis = b.center - up * h * 0.04
+    top = max(s.parts, key=lambda p: p.center[1])
+    head = top.center if top.size[1] < 0.3 * h else b.center + up * (0.42 * h)
+    joints = [head, head - up * h * 0.09, pelvis]
+    for sign in (-1, 1):
+        hip = pelvis + sign * side * 0.22 * w
+        legs = [
+            p
+            for p in s.parts
+            if p.center[1] < pelvis[1] and sign * ((p.center - pelvis) @ side) > 0
+        ]
+        if legs:
+            leg = min(legs, key=lambda p: p.center[1])
+            ankle = leg.center - up * (leg.size[1] / 2)
+            knee = leg.center
+        else:
+            ankle = hip - up * (0.46 * h)
+            knee = (hip + ankle) / 2
+        joints.extend([hip, knee, ankle])
+    return np.stack(joints)
+
 
 def learn(s: Spot) -> dict[str, Any]:
     human = s.name == "person"
@@ -19,7 +59,7 @@ def learn(s: Spot) -> dict[str, Any]:
         "version": 1,
         "minSize": (s.body.size * 0.25).tolist(),
         "maxSize": np.maximum(s.body.size * 2, s.body.size.max()).tolist(),
-        "articulation": ["head", "torso", "left leg", "right leg"] if human else [],
+        "articulation": JOINTS if human else [],
         "physics": {"friction": 0.5, "massKg": {"chair": 6, "table": 20, "book": 0.4}.get(s.name)},
     }
 
@@ -84,7 +124,7 @@ class Track:
             write("pose", s.body.pose)
         if human and due("skeletonAt", 30):
             write("skeletonAt", o.ms)
-            joints = np.array([p.center for p in sorted(s.parts, key=lambda p: -p.center[1])])
+            joints = skeleton(s)
             write("joints", joints.flatten().tolist())
         if human and props.get("move") != o.move:
             write("move", o.move)
@@ -108,10 +148,16 @@ class Track:
         if o.close:
             write("detailAt", o.ms)
             # Retain the measured high-frequency colour samples for close inspection.
-            write("detail", detail(s.body, views))
+            focus = replace(s.body, center=skeleton(s)[0]) if human else s.body
+            write("detail", detail(focus, views))
         if o.event and props.get("event") != o.event:
             write("event", o.event)
-            write("physics", {"massKg": o.mass_kg, "friction": o.friction})
+            physics = dict(props.get("physics", {}))
+            if o.mass_kg is not None:
+                physics["massKg"] = o.mass_kg
+            if o.friction is not None:
+                physics["friction"] = o.friction
+            write("physics", physics)
         return refreshed
 
 
