@@ -5,14 +5,14 @@ import gzip
 import io
 import itertools
 import struct
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import numpy as np
 from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models.scene import ScenePreview
+from app.models.scene import Element, Revision, ScenePreview
 from app.models.scene_library import LibraryEntry
 from app.schemas import scene as s
 from app.schemas.scene_library import ObjectInstance
@@ -22,9 +22,12 @@ from app.services.relocalize import Array, apply, matrix, pose_of
 
 def rebase_tile(blob: bytes, transform: Array) -> bytes:
     # T2 uses degree-zero SPZ v2. Leave opacity, colour and scale byte-exact.
-    with gzip.GzipFile(fileobj=io.BytesIO(blob)) as stream:
-        raw = bytearray(stream.read(16 * 1024 * 1024 + 1))
-    magic, version, n, degree, bits = struct.unpack_from("<4sIIBB", raw)
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(blob)) as stream:
+            raw = bytearray(stream.read(16 * 1024 * 1024 + 1))
+        magic, version, n, degree, bits = struct.unpack_from("<4sIIBB", raw)
+    except (struct.error, EOFError, OSError) as exc:
+        raise ConflictError("Malformed tile") from exc
     if (
         (magic, version, degree) != (b"NGSP", 2, 0)
         or bits > 23
@@ -163,7 +166,7 @@ def rebase(
         if same:
             item.id = same[0].id
         elif any(other.id == item.id for other in existing):
-            item.id = f"{item.id}:{replacement}"
+            item.id = f"agent:{uuid4()}" if item.layer.startswith("agent/") else f"tile:{uuid4()}"
         if item.evidence_refs[0].startswith("library/instances/"):
             transfer_instance(db, source, dest, item, transform)
     return s.RevisionCreate(
@@ -173,3 +176,40 @@ def rebase(
         expected_version=0 if blob else None,
         preview_base64=blob,
     )
+
+
+def without_visit(db: Session, place: UUID, device: UUID, row: s.ElementRead) -> s.RevisionCreate:
+    """A later visit can refine an earlier wall or instance under the same key."""
+    remove = s.RevisionCreate(op="remove", id=row.id, effective_at=row.created_at)
+    if row.layer == "photo":
+        return remove
+    history = (
+        select(Revision)
+        .where(
+            Revision.scene_id == place,
+            Revision.element_id == row.id,
+            Revision.effective_at <= row.created_at,
+            Revision.version != row.version,
+        )
+        .order_by(Revision.effective_at.desc(), Revision.version.desc())
+    )
+    for revision in db.scalars(history):
+        if revision.op == "remove":
+            break
+        element = db.get(Element, (place, row.id, revision.version))
+        if element is None:
+            raise ConflictError("Missing object revision")
+        prior = s.ElementRead(
+            **element.data,
+            version=element.version,
+            created_at=element.created_at,
+            superseded_at=None,
+        )
+        if belongs(prior, device):
+            remove.effective_at = prior.created_at
+            continue
+        item = s.ElementCreate.model_validate(element.data)
+        if item.evidence_refs and item.evidence_refs[0].startswith("library/instances/"):
+            transfer_instance(db, place, place, item, np.eye(4))
+        return s.RevisionCreate(op="upsert", element=item, effective_at=remove.effective_at)
+    return remove

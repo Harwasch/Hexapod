@@ -434,6 +434,8 @@ def batch(
     with db.begin_nested():
         head = scene(db, scene_id, lock=True)
         now = utcnow()
+        if any(value.event and value.event.kind in {"departed", "arrived"} for value in values):
+            raise InvalidInputError("Reserved scan event")
         result = [s.RevisionRead.model_validate(append(db, head, value, now)) for value in values]
     db.commit()
     return result
@@ -465,6 +467,7 @@ def snapshot(
             or 0
         )
     roster = []
+    moved_later: set[UUID] = set()
     cutoff = min(known, instant)
     for row in db.scalars(
         select(Sensor)
@@ -512,16 +515,26 @@ def snapshot(
         for event in db.scalars(corrections):
             prior = s.ScanRead.model_validate(event.payload["scan"])
             if event.kind == "arrived":
+                if prior.sensor_id:
+                    moved_later.add(prior.sensor_id)
                 records.pop(prior.id, None)
             elif prior.started_at <= cutoff:
                 records[prior.id] = prior
     for record in records.values():
         if record.stopped_at and record.stopped_at > cutoff:
             record.stopped_at = record.quality = record.build_job_id = None
+    ordered = sorted(records.values(), key=lambda r: r.started_at)
+    if at or as_believed_at:
+        current = ordered[-1] if ordered else None
+        result.scan_id = current.id if current else None
+        result.stopped_at = current.stopped_at if current else None
+        result.capture_id = current.capture_id if current else None
+        result.quality = current.quality if current else None
+        result.build_job_id = current.build_job_id if current else None
     return s.Snapshot(
-        scans=sorted(records.values(), key=lambda r: r.started_at),
+        scans=ordered,
         scene=result,
-        sensors=roster,
+        sensors=[sensor for sensor in roster if sensor.id not in moved_later],
         elements=visible_elements(db, scene_id, instant, known),
         events=visible_events(db, scene_id, at, known),
     )
@@ -593,6 +606,7 @@ def stop_scan(scan_id: UUID, request: Request, db: DbSession) -> s.SceneRead:
         scan.stopped_at = utcnow()
         if scan.result == "pending":
             scan.result = "new"
+            scan.seed = None
         db.commit()
     return describe(db, head, scan)
 

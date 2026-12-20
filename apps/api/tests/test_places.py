@@ -200,4 +200,67 @@ def test_checked_object_follows_its_only_scan(rooms: TestClient) -> None:
     (checked,) = rooms.get(ROOT + "/" + target + "/library").json()["instances"]
     assert checked["id"] == key and checked["pose"] == pytest.approx([1, *IDENTITY[1:]], abs=1e-6)
     assert rooms.get(url + "/elements").json() == []
+    assert rooms.get(url + "/library").json()["instances"] == []
     assert rooms.get(url + "/library/instances/1/" + key).json() == instance
+
+
+def test_move_restores_the_previous_visits_object(rooms: TestClient) -> None:
+    _, source = start(rooms, [observation()])
+    scan, _ = start(rooms, [observation()])
+    _, target = start(rooms, [observation()], choice="new")
+    url = ROOT + "/" + source
+    scans = rooms.get(url + "/snapshot").json()["scans"]
+    for index, record in enumerate(scans):
+        panel = {
+            "id": "panel",
+            "class": "wall",
+            "layer": "tiles",
+            "pose": [index, *IDENTITY[1:]],
+            "bounds": [0, 0, 0, 1, 1, 1],
+            "provenance": "observed",
+            "evidenceRefs": [record["sensorId"] + ":8"],
+        }
+        assert (
+            rooms.post(url + "/versions", json={"op": "upsert", "element": panel}).status_code
+            == 200
+        )
+    rooms.post(f"{ROOT}/phone/{scan}/stop")
+    assert rooms.post(f"{url}/scans/{scan}/move", json={"sceneId": target}).status_code == 200
+    (restored,) = rooms.get(url + "/elements").json()[-1:]
+    assert restored["id"] == "panel" and restored["pose"] == IDENTITY
+
+
+def test_simulation_and_phone_admission_are_separate(
+    rooms: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.test_phone_app_access import ADMIN, PHONE, settings
+
+    frame = observation()
+    _, operator = start(rooms, [frame])
+    _, sim = start(rooms, [frame], simulated=True)
+    assert sim != operator
+    config = settings()
+    for field in ("api_write_token", "api_phone_key_hash"):
+        monkeypatch.setattr(get_settings(), field, getattr(config, field))
+    monkeypatch.setattr(get_settings(), "api_phone_daily_captures", 2)
+
+    def create() -> Any:
+        return rooms.post(
+            ROOT + "/phone",
+            headers=PHONE,
+            json={"scanId": str(uuid4()), "name": "Visit", "location": HERE, "keyframes": [frame]},
+        )
+
+    one = create()
+    assert one.status_code == 201
+    place = one.json()["sceneId"]
+    assert place not in (sim, operator)
+    assert create().json()["sceneId"] == place
+    assert create().status_code == 409
+    record = rooms.get(ROOT + "/" + place + "/snapshot", headers=ADMIN).json()["scans"][0]
+    assert (
+        rooms.post(
+            f"{ROOT}/{place}/scans/{record['id']}/move", headers=PHONE, json={"sceneId": operator}
+        ).status_code
+        == 401
+    )

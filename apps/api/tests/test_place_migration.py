@@ -49,3 +49,35 @@ def test_place_round_trip(engine: Engine) -> None:
         migration.downgrade()
         assert db.execute(before, keys).mappings().all() == old
         migration.upgrade()
+        keys.update(extra=uuid4(), phone=uuid4())
+        db.execute(
+            text("""
+        INSERT INTO scene_sensors (id,scene_id,name,kind,simulated,retired,registered_at,calibration_version)
+        VALUES (:phone,:place,'Second','phone',false,false,now(),0)
+        """),
+            keys,
+        )
+        db.execute(
+            text("""
+        INSERT INTO scene_scans(id,scene_id,sensor_id,started_at,quality)
+        VALUES (:extra,:place,:phone,now()+interval '1 minute','max')
+        """),
+            keys,
+        )
+        migration.downgrade()
+        assert db.execute(before, keys).mappings().all() == old
+        assert (
+            db.execute(
+                text("""
+          SELECT s.quality FROM scenes s JOIN scene_sensors p ON p.scene_id=s.id
+          WHERE s.scan_id=:extra AND p.id=:phone AND s.id<>:place
+        """),
+                keys,
+            ).scalar_one()
+            == "max"
+        )
+        migration.upgrade()
+        assert (
+            db.execute(text("SELECT sensor_id FROM scene_scans WHERE id=:extra"), keys).scalar_one()
+            == keys["phone"]
+        )

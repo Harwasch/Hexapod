@@ -34,7 +34,6 @@ def apply(transform: Array, points: Array) -> Array:
 class View:
     pose: list[float]
     patch: bytes
-    jpeg: bytes
     xyz: Array
     descriptors: Array
     surface: Array
@@ -84,7 +83,7 @@ class View:
             gray, None
         )
         if not points:
-            return cls(pose, patch, jpeg, np.empty((0, 3)), np.empty((0, 128), np.float32), surface)
+            return cls(pose, patch, np.empty((0, 3)), np.empty((0, 128), np.float32), surface)
         uv = (np.array([p.pt for p in points]) + 0.5) / gray.shape[::-1]
         xy = uv * [w, h] - 0.5
         ij = np.floor(xy).astype(int)
@@ -97,7 +96,7 @@ class View:
             depth, xy.astype(np.float32).reshape(-1, 1, 2), None, cv2.INTER_LINEAR
         ).ravel()
         valid &= (z >= 0.15) & (z <= 10) & (np.ptp(corners, axis=0) < 0.05 * z)
-        return cls(pose, patch, jpeg, lift(uv[valid], z[valid]), desc[valid], surface)
+        return cls(pose, patch, lift(uv[valid], z[valid]), desc[valid], surface)
 
 
 @dataclass
@@ -126,7 +125,7 @@ def rigid(a: Array, b: Array) -> Array:
     return t
 
 
-def solve(live: list[View], baseline: list[View]) -> Fit | None:
+def solve(live: list[View], baseline: list[View], seed: list[float] | None = None) -> Fit | None:
     pairs: list[tuple[Array, Array]] = []
     matcher = cv2.BFMatcher()
     for frame in live:
@@ -147,6 +146,8 @@ def solve(live: list[View], baseline: list[View]) -> Fit | None:
     # Generate seeds from paired metre coordinates. Both cameras have depth.
     rng = np.random.default_rng(2718)
     best = np.zeros(len(a), bool)
+    if seed is not None:
+        best = np.linalg.norm(apply(matrix(seed), a) - b, axis=1) < 0.06
     for _ in range(256):
         idx = rng.choice(len(a), 3, replace=False)
         trial = rigid(a[idx], b[idx])

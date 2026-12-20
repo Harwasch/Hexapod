@@ -2,6 +2,7 @@
 
 import base64
 import io
+import struct
 from datetime import datetime
 from uuid import UUID, uuid4
 
@@ -17,7 +18,7 @@ from app.models.scene import Element, Revision, Scene, ScenePreview, SceneScan, 
 from app.schemas import scene as s
 from app.services import phone_access, scan_build
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
-from app.services.place_transfer import belongs, rebase
+from app.services.place_transfer import belongs, rebase, without_visit
 from app.services.relocalize import Fit, View, apply, matrix, pose_of, solve
 from app.services.scene_history import visible_elements
 
@@ -37,12 +38,21 @@ def point(location: s.CoarseLocation) -> str:
     return f"SRID=4326;POINT({location.longitude:.4f} {location.latitude:.4f})"
 
 
-def thumbnail(view: View) -> bytes:
-    with Image.open(io.BytesIO(view.jpeg), formats=["JPEG"]) as image:
-        image.thumbnail((480, 320))
-        buffer = io.BytesIO()
-        image.convert("RGB").save(buffer, "JPEG", quality=84)
-        return buffer.getvalue()
+def thumbnail(patch: bytes) -> bytes:
+    # The index only needs the JPEG tail, never a SIFT descriptor table.
+    try:
+        tag, w, h = struct.unpack_from("<4sHH", patch)
+        if tag != b"T2KF" or w > 160 or h > 120:
+            raise ValueError
+        with Image.open(io.BytesIO(patch[24 + 2 * w * h :]), formats=["JPEG"]) as image:
+            if max(image.size) > 1024:
+                raise ValueError
+            image.thumbnail((480, 320))
+            buffer = io.BytesIO()
+            image.convert("RGB").save(buffer, "JPEG", quality=84)
+            return buffer.getvalue()
+    except (struct.error, OSError, ValueError, Image.DecompressionBombError) as exc:
+        raise InvalidInputError("Invalid thumbnail") from exc
 
 
 def read_view(pose: list[float], patch: bytes) -> View:
@@ -85,10 +95,12 @@ def baseline(db: Session, place: UUID, sid: UUID | None = None) -> list[View]:
     if sid:
         stmt = stmt.where(Element.id.startswith(f"kf:{sid}:"))
     views = []
-    # Reserve space for admission views even after a long stream. Later
-    # observations add coverage without displacing the original reference.
-    order = Element.id.like("kf:%:start%").desc()
-    for row, blob in db.execute(stmt.order_by(order, Element.version.desc()).limit(12)):
+    # Retain the founding sweep to constrain cumulative drift. Revisit
+    # frames and later live views can extend the original field of view.
+    founding = stmt.with_only_columns(Element.version).order_by(Element.version).limit(7)
+    for row, blob in db.execute(
+        stmt.order_by(Element.version.in_(founding).desc(), Element.version.desc()).limit(12)
+    ):
         try:
             views.append(read_view(row.data["pose"], blob))
         except InvalidInputError:
@@ -97,9 +109,9 @@ def baseline(db: Session, place: UUID, sid: UUID | None = None) -> list[View]:
 
 
 def nearby(
-    db: Session, source: Scene, simulated: bool, frames: list[View]
+    db: Session, source: Scene, simulated: bool, frames: list[View], scan: SceneScan
 ) -> list[tuple[Scene, Fit, View]]:
-    if source.centre is None:
+    if source.centre is None or not frames:
         return []
     # A shared phone key must never become a path into operator rooms.
     eligible = select(Sensor.id).where(
@@ -117,15 +129,17 @@ def nearby(
     )
     candidates = []
     for target in db.scalars(stmt):
-        if frames:
-            refs = baseline(db, target.id)
-            fit = solve(frames, refs)
-            if (
-                fit
-                and fit.stats["spreadM"] >= 0.5
-                and (fit.stats["fraction"] >= 0.46 or fit.stats["inliers"] >= 210)
-            ):
-                candidates.append((target, fit, refs[0]))
+        refs = baseline(db, target.id)
+        seed = scan.seed
+        fit = solve(
+            frames, refs, seed["pose"] if seed and seed["place"] == str(target.id) else None
+        )
+        if (
+            fit
+            and fit.stats["spreadM"] >= 0.5
+            and (fit.stats["fraction"] >= 0.46 or fit.stats["inliers"] >= 210)
+        ):
+            candidates.append((target, fit, refs[0]))
     return sorted(candidates, key=lambda c: (c[1].automatic, c[1].stats["inliers"]), reverse=True)
 
 
@@ -180,11 +194,13 @@ def decide(
         source.centre = point(value.location)
         db.flush()
         db.refresh(source)
-    candidates = nearby(db, source, device.simulated, views) if value.choice != "new" else []
+    candidates = nearby(db, source, device.simulated, views, scan) if value.choice != "new" else []
     if defer:
         # New clients collect a short burst before publishing any coordinates.
-        grant = grant_for(settings, scan, device)
-        return grant
+        if candidates:
+            first, seed, _ = candidates[0]
+            scan.seed = {"place": str(first.id), "pose": pose_of(seed.transform)}
+        return grant_for(settings, scan, device)
     if isinstance(value.choice, UUID) and (not candidates or value.choice != candidates[0][0].id):
         raise ConflictError("Candidate changed")
     now = utcnow()
@@ -194,16 +210,32 @@ def decide(
         if value.choice is None and sum(match.automatic for _, match, _ in candidates) != 1:
             grant = grant_for(settings, scan, device)
             grant.suggestion = s.Suggestion(
-                scene_id=target.id, thumbnail=base64.b64encode(thumbnail(cover)).decode()
+                scene_id=target.id, thumbnail=base64.b64encode(thumbnail(cover.patch)).decode()
             )
             return grant
         # Only empty, private provisional rooms may disappear. No published
         # geometry or other participant may be stranded by a late retry.
-        if source.version or db.scalar(
-            select(Sensor.id).where(Sensor.scene_id == source.id, Sensor.id != device.id)
+        if (
+            source.version
+            or db.scalar(
+                select(SceneScan.id).where(SceneScan.scene_id == source.id, SceneScan.id != scan.id)
+            )
+            or db.scalar(
+                select(Sensor.id).where(Sensor.scene_id == source.id, Sensor.id != device.id)
+            )
         ):
             raise ConflictError("Place already in use")
+        version = target.version
         place = scene(db, target.id, lock=True)
+        if place.version != version and db.scalar(
+            select(Revision.version).where(
+                Revision.scene_id == place.id,
+                Revision.version > version,
+                Revision.op == "remove",
+                Revision.element_id.like("kf:%"),
+            )
+        ):
+            raise ConflictError("Place baseline changed")
         scan.result = "confirmed" if value.choice else "matched"
         scan.pose = pose_of(fit.transform)
         scan.method = "sift-rgbd-icp"
@@ -213,6 +245,7 @@ def decide(
         db.delete(source)
     else:
         scan.result = "new"
+    scan.seed = None
     publish_views(db, place, scan, views, now)
     grant = grant_for(settings, scan, device)
     return grant
@@ -285,7 +318,7 @@ def cover(scene_id: UUID, version: int, db: DbSession) -> Response:
     preview = db.get(ScenePreview, (scene_id, version))
     if not preview:
         raise NotFoundError("thumbnail", version)
-    data = thumbnail(read_view([0, 0, 0, 0, 0, 0, 1], preview.content))
+    data = thumbnail(preview.content)
     return Response(
         data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"}
     )
@@ -308,6 +341,12 @@ def move_scan(scene_id: UUID, scan_id: UUID, value: s.MoveScan, db: DbSession) -
         device = db.get(Sensor, scan.sensor_id, with_for_update=True)
         if not device or device.scene_id != source.id or device.retired:
             raise ConflictError("Phone sensor unavailable")
+        if db.scalar(
+            select(Sensor.id).where(
+                Sensor.scene_id == dest.id, Sensor.simulated != device.simulated
+            )
+        ):
+            raise ConflictError("Incompatible sensor")
         views = baseline(db, source.id, device.id)
         fit = solve(views, baseline(db, dest.id))
         if not fit or not fit.automatic:
@@ -317,6 +356,7 @@ def move_scan(scene_id: UUID, scan_id: UUID, value: s.MoveScan, db: DbSession) -
         device.retired = True
         device.retired_at = now
         new = Sensor(
+            registered_at=scan.started_at,
             id=uuid4(),
             scene_id=dest.id,
             name=device.name,
@@ -349,12 +389,7 @@ def move_scan(scene_id: UUID, scan_id: UUID, value: s.MoveScan, db: DbSession) -
                 continue
             write = rebase(db, source.id, dest.id, device.id, new.id, fit.transform, row, existing)
             append(db, dest, write, now)
-            append(
-                db,
-                source,
-                s.RevisionCreate(op="remove", id=row.id, effective_at=row.created_at),
-                now,
-            )
+            append(db, source, without_visit(db, source.id, device.id, row), now)
         result = s.ScanRead.model_validate(scan)
         for place, kind, record in ((source, "departed", old), (dest, "arrived", result)):
             event = s.EventCreate(

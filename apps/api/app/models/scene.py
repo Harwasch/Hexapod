@@ -33,6 +33,7 @@ class SceneScan(UUIDPrimaryKeyMixin, Base):
     pose: Mapped[list[float]] = mapped_column(JSONB, default=lambda: [0, 0, 0, 0, 0, 0, 1])
     result: Mapped[str] = mapped_column(default="new")
     method: Mapped[str] = mapped_column(default="origin")
+    seed: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     residuals: Mapped[dict[str, float]] = mapped_column(JSONB, default=dict)
     quality: Mapped[Literal["fast", "high", "max"] | None]
     capture_id: Mapped[UUID | None] = mapped_column(

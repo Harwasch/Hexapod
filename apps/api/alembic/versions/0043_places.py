@@ -23,7 +23,7 @@ def upgrade() -> None:
       build_job_id uuid REFERENCES jobs ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED,
       pose jsonb NOT NULL DEFAULT '[0,0,0,0,0,0,1]',
       result varchar NOT NULL DEFAULT 'new', method varchar NOT NULL DEFAULT 'origin',
-      residuals jsonb NOT NULL DEFAULT '{}', anonymous boolean NOT NULL DEFAULT false
+      seed jsonb, residuals jsonb NOT NULL DEFAULT '{}', anonymous boolean NOT NULL DEFAULT false
     );
     CREATE INDEX place_timeline ON scene_scans(scene_id, started_at);
     INSERT INTO scene_scans

@@ -8,10 +8,12 @@ from sqlalchemy import select
 
 from app.api.deps import DbSession
 from app.api.v1.scenes import SnapshotReader, operator, revise, scene
+from app.models.base import utcnow
 from app.models.scene_library import LibraryEntry
 from app.schemas.scene import ElementCreate, RevisionCreate, RevisionRead
 from app.schemas.scene_library import ObjectClass, ObjectInstance, ObjectLibrary
 from app.services.errors import ConflictError, NotFoundError
+from app.services.scene_history import visible_elements
 
 router = APIRouter(prefix="/scenes/{scene_id}/library", tags=["scenes"])
 
@@ -29,10 +31,16 @@ def entries(db: DbSession, scene_id: UUID, kind: str) -> list[LibraryEntry]:
 @router.get("", dependencies=operator)
 def library(scene_id: UUID, db: SnapshotReader) -> ObjectLibrary:
     scene(db, scene_id)
+    now = utcnow()
+    active = {
+        r.id for r in visible_elements(db, scene_id, now, now) if r.layer.startswith("agent/")
+    }
     return ObjectLibrary(
         classes=[ObjectClass.model_validate(e.data) for e in entries(db, scene_id, "classes")],
         instances=[
-            ObjectInstance.model_validate(e.data) for e in entries(db, scene_id, "instances")
+            ObjectInstance.model_validate(e.data)
+            for e in entries(db, scene_id, "instances")
+            if "agent:" + e.key in active
         ],
     )
 
