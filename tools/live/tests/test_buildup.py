@@ -129,3 +129,24 @@ def test_reject_mixed_returns_before_projection_and_fit():
     depth = valid_depth(packet)
     assert depth is not None and not depth[30, 40]
     assert depth[20, 20] == 1200 and depth[20, 60] == 3400
+
+
+def test_registered_views_share_one_replaceable_tile():
+    from buildup.places import fuse
+
+    first = example()
+    again = example()
+    again.sensor = "other"
+
+    def patch(frame):
+        return {
+            "id": f"kf:{frame.sensor}:start0",
+            "pose": frame.pose.tolist(),
+            "evidenceRefs": [frame.sensor],
+        }, frame.patch()
+
+    a, one = fuse([patch(first)])
+    b, two = fuse([patch(first), patch(again)])
+    assert a["id"] == b["id"] == "tile:place"
+    assert b["evidenceRefs"] == ["kf:phone:start0", "kf:other:start0"]
+    assert len(splat_tiles.unpack_spz(one)["x"]) == len(splat_tiles.unpack_spz(two)["x"])

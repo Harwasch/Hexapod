@@ -363,6 +363,16 @@ def append(db: DbSession, head: Scene, value: s.RevisionCreate, now: datetime) -
         if not key or (value.op == "upsert" and not value.element):
             raise InvalidInputError("Missing element")
         rev.element_id = key
+        if key == "tile:place" and value.element and value.op == "upsert":
+            refs = [ref for ref in value.element.evidence_refs if ref.startswith("kf:")]
+            if not refs or db.scalar(
+                select(Revision.element_id).where(
+                    Revision.scene_id == scene_id,
+                    Revision.element_id.in_(refs),
+                    Revision.op == "remove",
+                )
+            ):
+                raise ConflictError("Place membership changed during fusion")
         if value.expected_version is not None:
             db.flush()
             previous = db.scalar(

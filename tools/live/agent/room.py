@@ -98,6 +98,18 @@ class Room:
         except (KeyError, ValueError, TypeError, OverflowError, struct.error):
             return
 
+    def leave(self, participant: rtc.RemoteParticipant) -> None:
+        if participant.identity.startswith("sensor:"):
+            sid = participant.identity[7:]
+            for key in list(self.mesh):
+                if key[0] == sid:
+                    self.mesh.pop(key)
+            self.frames.pop(sid, None)
+            self.poses.pop(sid, None)
+            self.depth.pop(sid, None)
+            self.lenses.pop(sid, None)
+            self.stamps.pop(sid, None)
+
     def subscribe(
         self,
         track: rtc.RemoteTrack,
@@ -172,6 +184,7 @@ class Room:
             grant = await self.api("/token", {"role": "worker"})
             self.roster = {s["id"]: s for s in await self.api("/sensors")}
             self.rtc.on("track_subscribed", self.subscribe)
+            self.rtc.on("participant_disconnected", self.leave)
             self.rtc.on("data_received", self.receive)
             await self.rtc.connect(grant["url"], grant["token"])
         except BaseException:

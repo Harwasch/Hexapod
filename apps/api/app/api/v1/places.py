@@ -85,7 +85,10 @@ def baseline(db: Session, place: UUID, sid: UUID | None = None) -> list[View]:
     if sid:
         stmt = stmt.where(Element.id.startswith(f"kf:{sid}:"))
     views = []
-    for row, blob in db.execute(stmt.order_by(Element.version.desc()).limit(12)):
+    # Reserve space for admission views even after a long stream. Later
+    # observations add coverage without displacing the original reference.
+    order = Element.id.like("kf:%:start%").desc()
+    for row, blob in db.execute(stmt.order_by(order, Element.version.desc()).limit(12)):
         try:
             views.append(read_view(row.data["pose"], blob))
         except InvalidInputError:
@@ -330,6 +333,18 @@ def move_scan(scene_id: UUID, scan_id: UUID, value: s.MoveScan, db: DbSession) -
         scan.residuals = fit.stats
         existing = visible_elements(db, dest.id, now, now)
         for row in visible_elements(db, source.id, now, now):
+            if row.id == "tile:place" and any(
+                ref.startswith(f"kf:{device.id}:") for ref in row.evidence_refs
+            ):
+                # Mixed splats cannot be rigidly split. Reveal their surviving
+                # RGB-D inputs while build-up re-fits the affected tile.
+                append(
+                    db,
+                    source,
+                    s.RevisionCreate(op="remove", id=row.id, effective_at=row.created_at),
+                    now,
+                )
+                continue
             if not belongs(row, device.id):
                 continue
             write = rebase(db, source.id, dest.id, device.id, new.id, fit.transform, row, existing)

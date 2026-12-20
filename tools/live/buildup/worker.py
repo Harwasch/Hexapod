@@ -236,6 +236,8 @@ class Builder:
 
 
 async def run(scene: str, ready: Path | None = None, refine: Refine | None = None) -> None:
+    from buildup.places import follow
+
     cv2.setNumThreads(1)
     grant = await post(scene + "/token", {"role": "worker"})
     room = rtc.Room()
@@ -331,6 +333,7 @@ async def run(scene: str, ready: Path | None = None, refine: Refine | None = Non
         async with asyncio.TaskGroup() as group:
             group.create_task(builder.publish())
             group.create_task(builder.improve())
+            group.create_task(follow(builder.writer))
             group.create_task(watch_room())
     finally:
         for task in tasks:

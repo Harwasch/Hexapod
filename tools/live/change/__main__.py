@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 from livekit import rtc
 
+from buildup.worker import intrinsics, valid_pose
 from change.view import Camera, Frame
 from change.worker import BaselinePending, Writer
 from link import ms
@@ -25,6 +26,8 @@ class Receiver:
     def __init__(self) -> None:
         self.cameras: dict[str, Camera] = {}
         self.fixed: set[str] = set()
+        self.phones: set[str] = set()
+        self.lenses: dict[str, tuple[float, ...]] = {}
         self.poses: dict[str, Packet] = {}
         self.depths: dict[str, Packet] = {}
         self.times: dict[str, int] = {}
@@ -35,6 +38,9 @@ class Receiver:
     def calibrate(self, roster: list[dict[str, Any]]) -> None:
         self.cameras.clear()
         self.fixed.clear()
+        self.phones = {
+            s["id"] for s in roster if s.get("kind") == "phone" and not s.get("calibration")
+        }
         for sensor in roster:
             cal = sensor.get("calibration")
             if sensor.get("kind") == "tapo":
@@ -66,7 +72,11 @@ class Receiver:
                 if 0 <= now - sent < self.clocks.get(sid, (1000, 0))[0]:
                     self.clocks[sid] = (now - sent, offset(sent, remote, now))
             elif packet.topic == "frame":
-                self.times[sid] = int(json.loads(packet.data)["ms"])
+                timing = json.loads(packet.data)
+                self.times[sid] = int(timing["ms"])
+                self.lenses.pop(sid, None)
+                if sid in self.phones and "k" in timing:
+                    self.lenses[sid] = tuple(intrinsics(timing) * [384, 216, 384, 216])
             elif packet.topic in ("depth", "pose"):
                 p = Packet.decode(packet.data)
                 if p.kind == "depth" and p.width and p.height:
@@ -81,6 +91,16 @@ class Receiver:
             return
 
     def receive(self, sid: str, rgb: np.ndarray, now: int) -> None:
+        if sid in self.phones:
+            current = self.poses.get(sid)
+            if (
+                not current
+                or sid not in self.lenses
+                or not valid_pose(np.array(current.values))
+                or abs(current.ms - self.times.get(sid, 0)) >= 150
+            ):
+                return
+            self.cameras[sid] = Camera(current.values, self.lenses[sid])
         if sid not in self.cameras:
             return
         camera = self.cameras[sid]
@@ -142,6 +162,7 @@ async def run(scene: str) -> None:
         reality = None
         delay = 0.5
         refresh = 0
+        last_roster: set[str] | None = None
         while not connected or writer.room.isconnected():
             try:
                 if not connected:
@@ -150,7 +171,13 @@ async def run(scene: str) -> None:
                 if reality is None:
                     reality = await writer.load()
                 if ms() >= refresh:
-                    receiver.calibrate(await writer.request("/sensors", method="GET"))
+                    roster = await writer.request("/sensors", method="GET")
+                    phones = {s["id"] for s in roster if s.get("kind") == "phone"}
+                    if last_roster is not None and phones != last_roster:
+                        reality = await writer.load()
+                        receiver.pending.clear()
+                    receiver.calibrate(roster)
+                    last_roster = phones
                     await writer.room.local_participant.publish_data(
                         json.dumps({"sent": ms()}), topic="ping", reliable=False
                     )

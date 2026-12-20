@@ -346,3 +346,12 @@ def test_local_votes_bridge_codec_seams():
     votes = Local().regions(views, [{"className": obj.name, "color": obj.color}])
     assert all(len(v) == 1 for v in votes)
     assert "panel" in locate(views, votes)
+
+
+def test_revisit_keeps_shell_id_across_partial_sweeps():
+    from agent.build import shell_key
+
+    wall = fit(BASE[1].vertices(), BASE[1].color)
+    previous = [{"class": "wall", "bounds": wall.bounds, "id": "agent:shell:7"}]
+    assert shell_key("wall", wall, previous, set(), 0) == "agent:shell:7"
+    assert shell_key("opening", wall, previous, set(), 7) == "agent:shell:8"

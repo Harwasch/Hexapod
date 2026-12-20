@@ -70,6 +70,26 @@ class Candidate:
         return payload, verdict
 
 
+def shell_key(name: str, part: Part, previous: list[Data], used: set[str], index: int) -> str:
+    # A partial sweep can enumerate the same panels in a different order.
+    # Missing support in this visit cannot justify removing an earlier wall.
+    old = {e["id"] for e in previous}
+    low, high = np.asarray(part.bounds).reshape(2, 3)
+    candidates = []
+    for e in previous:
+        if e["class"] != name or e["id"] in used:
+            continue
+        a, b = np.array(e["bounds"]).reshape(2, 3)
+        overlap = np.minimum(high, b) - np.maximum(low, a)
+        if np.all(overlap > 0):
+            candidates.append((float(np.prod(overlap)), e["id"]))
+    if candidates:
+        return str(max(candidates)[1])
+    while f"agent:shell:{index}" in old | used:
+        index += 1
+    return f"agent:shell:{index}"
+
+
 async def build(
     mesh: list[Packet],
     train: list[Frame],
@@ -80,7 +100,7 @@ async def build(
     observation: Observation,
     *,
     outdoors: bool = False,
-    previous_shell: set[str] | None = None,
+    previous_shell: list[Data] | None = None,
     anchors: dict[int, Anchor] | None = None,
     pending: Motion | None = None,
     tracking: Motion | None = None,
@@ -94,10 +114,12 @@ async def build(
     if tracking:
         tracking.shell = shell
     refs = [v.ref for v in train[:6]]
-    current = set()
+    current: set[str] = set()
     for i, surface in enumerate(shell):
         e = element(
-            f"shell:{i}",
+            shell_key(surface.name, surface.part, previous_shell or [], current, i).removeprefix(
+                "agent:"
+            ),
             surface.name,
             "shell",
             surface.part,
@@ -107,8 +129,6 @@ async def build(
         e["parts"] = [surface.part.data()]
         await write("/versions", {"op": "upsert", "element": e})
         current.add(e["id"])
-    for key in sorted((previous_shell or set()) - current):
-        await write("/versions", {"op": "remove", "id": key})
     hints = await model.spot(train, list(library.instances.values()))
     objects = await asyncio.to_thread(spot, mesh, shell, train, hints)
     verdicts = []

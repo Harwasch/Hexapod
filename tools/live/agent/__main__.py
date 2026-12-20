@@ -28,7 +28,9 @@ async def run() -> None:
     visit = str(uuid4())
     async with Room(args.scene) as room:
         while room.rtc.isconnected():
-            room.roster = {s["id"]: s for s in await room.api("/sensors")}
+            snapshot = await room.api("/snapshot")
+            room.roster = {s["id"]: s for s in snapshot["sensors"]}
+            visit = snapshot["scene"].get("scanId") or visit
             await asyncio.sleep(args.window)
             streams = [list(series) for series in room.frames.values() if len(series) >= 3]
             if not streams or not room.mesh:
@@ -39,7 +41,7 @@ async def run() -> None:
             held = [s[-1] for s in streams] + [s[-2] for s in streams if len(s) >= 5]
             room.frames.clear()
             library = Library.load(await room.api("/library"))
-            shell = {e["id"] for e in await room.api("/elements") if e["layer"] == "agent/shell"}
+            shell = [e for e in await room.api("/elements") if e["layer"] == "agent/shell"]
             events = await room.api("/events")
             mesh = room.mesh.copy()
             pending = room.motion

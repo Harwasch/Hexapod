@@ -110,6 +110,9 @@ async def test_wait_for_measured_floor_and_stop_before_observing(tmp_path, monke
     try:
         with pytest.raises(BaselinePending):
             await writer.load()
+        snapshot["scans"] = [{"stoppedAt": "2026-12-20T00:00:00Z"}, {"stoppedAt": None}]
+        assert (await writer.load()).tiles.active[floor.key].name == "floor"
+        snapshot.pop("scans")
         snapshot["scene"]["stoppedAt"] = "2026-12-20T00:00:00Z"
         assert (await writer.load()).tiles.active[floor.key].name == "floor"
     finally:
@@ -133,3 +136,24 @@ def test_fixed_camera_cannot_override_registration_with_drifting_packet():
     receiver.poses["cam"] = Packet("pose", 40, pose)
     receiver.receive("cam", image, 40)
     assert "cam" in receiver.pending
+
+
+def test_visit_uses_registered_phone_lens_and_skips_pre_scan_moves():
+    from change.worker import predates
+    from protocol import Packet
+
+    receiver = worker.Receiver()
+    receiver.calibrate([{"id": "new", "kind": "phone"}])
+    packet = MagicMock(topic="frame", data=b'{"ms":42,"k":[0.8,1.25,0.5,0.5]}')
+    packet.participant.identity = "sensor:new"
+    receiver.data(packet)
+    image = np.arange(128, dtype=np.uint8).reshape(8, 16, 1).repeat(3, axis=2)
+    image[:, 8:] = 255
+    receiver.receive("new", image, 42)
+    assert not receiver.pending
+    pose = (1, 2, 3, 0, 0, 0, 1)
+    receiver.poses["new"] = Packet("pose", 42, pose)
+    receiver.receive("new", image, 42)
+    assert receiver.pending["new"].camera.pose == pose
+    assert receiver.pending["new"].camera.intrinsics == (384 * 0.8, 270, 192, 108)
+    assert not predates({"createdAt": "2026-12-02T00:00Z"}, {"time": "2026-12-01T00:00Z"})

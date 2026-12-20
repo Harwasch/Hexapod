@@ -124,6 +124,13 @@ def delta(op: Message, revision: Message) -> Message:
     return data
 
 
+def predates(item: Message, event: Message) -> bool:
+    # A newly observed surface already reflects older moves in this place.
+    if item.get("createdAt") and event.get("time"):
+        return datetime.fromisoformat(item["createdAt"]) <= datetime.fromisoformat(event["time"])
+    return True
+
+
 class BaselinePending(ValueError):
     """A new scan has no measured floor yet."""
 
@@ -156,7 +163,9 @@ class Writer:
             Tile.read(e) for e in snapshot["elements"] if e["layer"] == "tiles" and e.get("parts")
         ]
         if not any(t.name == "floor" for t in tiles):
-            if snapshot["scene"].get("stoppedAt"):
+            if snapshot["scene"].get("stoppedAt") or any(
+                scan.get("stoppedAt") for scan in snapshot.get("scans", [])
+            ):
                 tiles.extend(
                     Tile.read(e)
                     for e in snapshot["elements"]
@@ -197,7 +206,7 @@ class Writer:
         for event_row in events:
             before, _ = displacement(event_row)
             for key, item in tiles.items():
-                if intersects(item["bounds"], before.bounds):
+                if predates(item, event_row) and intersects(item["bounds"], before.bounds):
                     queue.submit(Signal(key, event_row["version"], "disagreement"))
         while lease := queue.claim():
             ok = False
@@ -214,7 +223,11 @@ class Writer:
                 dirty = False
                 for row in events:
                     marker = "change:" + row["id"]
-                    if marker in item["evidenceRefs"] or row["version"] > lease.change.version:
+                    if (
+                        not predates(item, row)
+                        or marker in item["evidenceRefs"]
+                        or row["version"] > lease.change.version
+                    ):
                         continue
                     before, after = displacement(row)
                     if not intersects(item["bounds"], before.bounds):

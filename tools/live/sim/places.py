@@ -1,13 +1,13 @@
 """Revisit the textured living room with an independent tracking origin on each walk."""
 
 import base64
-from time import perf_counter
 import sys
 from pathlib import Path
+from time import perf_counter
 
 import cv2
 import numpy as np
-from scipy.spatial.transform import Rotation
+from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 
 from buildup.geometry import Frame
 from register.mesh import Mesh
@@ -64,7 +64,7 @@ def evidence(frames: list[Frame]) -> list[dict]:
 
 def measure(starts=STARTS, seed=107):
     sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "apps/api"))
-    from app.services.relocalize import View, solve, pose_of
+    from app.services.relocalize import View, pose_of, solve  # type: ignore[import-not-found]
 
     source = baseline()
     other = baseline(919)
