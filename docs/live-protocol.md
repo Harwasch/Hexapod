@@ -1,4 +1,4 @@
-# Scene room v1
+# Scene room v1.6
 
 All scene and library HTTP reads use the same operator bearer credential as
 writes, including the index, previews and historical evidence. Room grants
@@ -15,11 +15,10 @@ Sensors publish one camera track named `video`. Workers subscribe and write deri
 state. Viewers subscribe and publish control data only. No microphone. Times are
 Unix milliseconds. Use the lowest round-trip clock sample to align remote frames.
 
-Sections v1.1 through v1.5 are cumulative. The binary version byte stays at
-
-1. TypeScript, Python and Swift share the [room vectors](../packages/live/fixtures/v1.json)
-   and [observe vectors](../packages/live/fixtures/observe.json). Apply optional
-   fields by topic. Independent tracks can join a room at different times.
+Sections v1.1 through v1.6 are cumulative. The binary version byte stays at 1.
+TypeScript, Python and Swift share the [room vectors](../packages/live/fixtures/v1.json)
+and [observe vectors](../packages/live/fixtures/observe.json). Apply optional
+fields by topic. Independent tracks can join a room at different times.
 
 ## Sensor packets
 
@@ -118,7 +117,7 @@ immutable bytes in that scene. Snapshot and time queries carry metadata only.
 Retry `POST /scenes/phone` with the original `scanId`. An authorised retry
 gets a new 201 grant for the original sensor. A phone key cannot resume an
 operator-owned room or reactivate a retired sensor. New phone rooms count
-recent phone captures and unlinked phone rooms against the daily limit.
+recent phone captures and unlinked phone scans against the daily limit.
 The archive retains its own upload path and budget. The iOS preview retries
 transport errors, 408, 429 and server errors after 0.5, 1, 2 and 4 seconds.
 
@@ -199,3 +198,51 @@ as Live movers. The layers are `agent/shell`, `agent/big`, `agent/small`
 and `agent/movers`. Committed instances reference an immutable
 `library/instances/<version>/<id>` first. Resolve that revision at replay.
 All additions since v1 are cumulative. Packed messages retain version 1.
+
+## v1.6 · Places and repeated scans
+
+The scene identifier names a lasting place. A scan identifier names one
+recording in it. This revision extends HTTP only. Binary packets, data
+topics and the shared golden vectors remain at v1. All paths below use
+the existing `/api/v1` prefix.
+
+1. POST `/scenes/phone` with `name` and `scanId`. Old builds still get a
+   distinct place and a 201 grant per UUID. A new phone adds
+   `provisional: true`, an optional fresh `location` with `latitude` and
+   `longitude` rounded to four decimal degrees, and the first available
+   keyframe. A simulator also sets `simulated: true`. The API evaluates
+   this evidence and retains a candidate seed. Hold publication while
+   `result` is `pending`. No SSID, BSSID or world map is collected.
+2. POST `/scenes/phone/{scanId}/match` with `keyframes` and an optional
+   refreshed location. The phone samples up to three tracking views at
+   approximately 0, 1.3 and 2.6 seconds. Each has a local camera `pose`
+   (metres, xyzw unit quaternion) and `patch` (base64 of the existing T2KF
+   preview, at most 300000 decoded bytes). The API accepts up to seven.
+   A caller with a complete burst may also send it on the initial POST
+   without requesting a provisional grant.
+3. A 200 response may replace the provisional `sceneId` and room grant.
+   If it includes `suggestion`, show the base64 JPEG `thumbnail` and **New**.
+   Repeat the match with the evidence and `choice` equal to the offered
+   `sceneId` or `"new"`. The server rechecks the candidate. A changed
+   candidate or an already occupied provisional room returns 409. A retry
+   with the same recording UUID after resolution returns the committed
+   identity and transform.
+4. Connect with the final grant. Its `pose` maps scan space to place space.
+   Pre-multiply the local camera and anchor transforms before sending poses,
+   stills and mesh. Keep depth camera-relative. A `new` grant uses identity.
+   `matched`, `confirmed` and `moved` describe the accepted registrations.
+   An empty provisional place disappears after a successful switch.
+5. Stop by scan UUID. Include that `scanId` with the build decision. The
+   compatibility fields on a scene describe the latest visit, or the
+   specific visit returned by Stop, Build or a capture lookup. The snapshot
+   includes ordered `scans` with registration and build information.
+   `thumbnailVersion` on an index row selects the authenticated
+   `/scenes/{sceneId}/thumbnail/{version}` JPEG.
+6. The operator can POST `/scenes/{sceneId}/scans/{scanId}/move` with the
+   destination `sceneId`. A 409 leaves both heads unchanged if a stopped
+   scan cannot register. Reload the snapshot after success. The reserved
+   `departed` and `arrived` revisions record the correction. The original
+   membership remains available through `as_believed_at`.
+
+See [decision 0024](DECISIONS/0024-lasting-places.md) for ownership,
+migration and device constraints.
