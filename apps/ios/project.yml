@@ -17,6 +17,11 @@ settings:
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
 packages:
+  LiveKit:
+    url: https://github.com/livekit/client-sdk-swift.git
+    exactVersion: 2.9.0
+  LiveLink:
+    path: Modules/LiveLink
   GLTFKit2:
     url: https://github.com/warrenm/GLTFKit2.git
     exactVersion: 0.5.9
@@ -77,6 +82,9 @@ targets:
       - package: Globe
       - package: Capture
       - package: LiveSplat
+      - package: LiveLink
+      - package: LiveKit
+        product: LiveKit
       - package: PhoneTrain
       - package: Msplat
         product: Msplat

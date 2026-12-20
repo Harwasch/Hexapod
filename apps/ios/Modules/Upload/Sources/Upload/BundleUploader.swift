@@ -98,7 +98,7 @@ public actor BundleUploader {
   private var eventsFinished: (@MainActor @Sendable () -> Void)?
 
   public init(
-    directory: URL, archive: URL? = nil, name: String = "Capture",
+    directory: URL, archive: URL? = nil, name: String = "Capture", scanID: UUID? = nil,
     placement: BundlePlacementSource = .bundleGPS, siteID: UUID? = nil, apiBase: URL,
     token: @escaping @Sendable () async throws -> String,
     transport: any APITransport = URLSessionAPITransport(),
@@ -132,7 +132,7 @@ public actor BundleUploader {
       }
       guard let size = try FileManager.default.attributesOfItem(atPath: owned.path)[.size] as? NSNumber
       else { throw UploadError.changedArchive }
-      state = try UploadState(name: name, totalBytes: size.uint64Value)
+      state = try UploadState(bundleID: scanID ?? UUID(), name: name, totalBytes: size.uint64Value)
       state.apiBase = apiBase.absoluteString
       state.placement = try placement.resolve(archive: owned, siteID: siteID)
       state.siteID = siteID

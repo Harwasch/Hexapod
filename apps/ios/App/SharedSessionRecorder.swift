@@ -25,6 +25,7 @@
     private var finishing = false
     private var starting: Task<Void, Never>?
     private var generation = UUID()
+    private var previewTask: Task<Void, Never>?
     private lazy var location = CLLocationManager()
 
     func toggleRecording() {
@@ -77,6 +78,11 @@
           self.writer = writer
           self.directory = directory
           ingress.start(writer, video: video, model: model, journal: worker.journal)
+          #if canImport(LiveKit)
+            if let scanID = UUID(uuidString: directory.lastPathComponent) {
+              previewTask = RoomPublisher.start(scanID: scanID, ingress: ingress)
+            }
+          #endif
           finishing = false
           isRecording = true
           location.delegate = self
@@ -90,6 +96,8 @@
     }
     func pollFailure() { if writer?.hasFailed == true { stop() } }
     func stop() {
+      previewTask?.cancel()
+      previewTask = nil
       ingress.stop()
       if starting != nil {
         generation = UUID()
@@ -134,6 +142,8 @@
     }
     private func fail(_ error: any Error) {
       ModelDiagnostics.failure(error)
+      previewTask?.cancel()
+      previewTask = nil
       ingress.stop()
       ingress.camera.releaseExposure()
       location.stopUpdatingLocation()

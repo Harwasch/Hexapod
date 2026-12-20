@@ -156,7 +156,8 @@ import Upload
           }
           return try BundleUploader(
             directory: directory, archive: archive,
-            name: chosenName ?? "Capture", siteID: chosenSiteID, apiBase: api,
+            name: chosenName ?? "Capture", scanID: UUID(uuidString: capture.directory.lastPathComponent),
+            siteID: chosenSiteID, apiBase: api,
             token: { APICredentials.token }, beginBackgroundTask: Self.beginBackgroundTask)
         }.value
         // A background wake may have reattached while the archive was being prepared.

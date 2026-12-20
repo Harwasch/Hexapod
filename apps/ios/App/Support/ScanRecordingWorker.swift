@@ -96,6 +96,12 @@ enum ScanDepthPolicy {
     let camera = CaptureCamera()
     private let lock = NSLock()
     private var writer: BackgroundWriter<ScanPacket>?
+    private var preview: AsyncStream<ScanFrame>.Continuation?
+    func attachPreview(_ continuation: AsyncStream<ScanFrame>.Continuation) {
+      lock.withLock {
+        if writer != nil { preview = continuation } else { continuation.finish() }
+      }
+    }
     private var cadence = CaptureCadence()
     private var timelineStarted = false
     private var model = false
@@ -118,6 +124,8 @@ enum ScanDepthPolicy {
     func stop(error: String? = nil) {
       let snapshot = lock.withLock {
         let result = (journal, missingDepth, backpressure)
+        preview?.finish()
+        preview = nil
         writer = nil
         journal = nil
         return result
@@ -127,6 +135,7 @@ enum ScanDepthPolicy {
     }
     func offer(_ frame: ARFrame) {
       lock.withLock {
+        preview?.yield(ScanFrame(frame))
         guard let writer, cadence.admit(frame.timestamp) else { return }
         guard ScanDepthPolicy.admit(model: model, raw: frame.sceneDepth?.confidenceMap != nil,
           smooth: frame.smoothedSceneDepth?.confidenceMap != nil) else { missingDepth += 1; return }

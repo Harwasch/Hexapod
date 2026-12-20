@@ -234,3 +234,29 @@ See [Build B compile self-audit](BUILD_B_REPORT.md#compile-self-audit) for the
 complete Apple-only source inventory and SDK ownership checks. The final local
 gates cover PhoneTrain, LiveSplat, Upload, App support, CI scripts and formatting.
 Apple compilation and physical-device acceptance remain required.
+
+## Live Reality room publisher · 2026-12-19
+
+The app target links LiveKit Swift 2.9.0 through XcodeGen. Linux tests cover the
+local LiveLink package, Upload, and AppSupport. The app-only publisher has had
+a Swift syntax parse and source review. Apple SDK type checking, physical camera
+capture and device throughput still need an iOS build.
+
+- `App/SharedSessionRecorder.swift` starts the publisher after writer admission.
+  `ScanIngress` offers the newest immutable frame through a one-slot AsyncStream
+  before applying the archive cadence. Stop, interruption and failure close the
+  stream. AreaCapture owns a RealityKit object-capture session without this
+  ARFrame feed and has no room publisher.
+- `App/RoomPublisher.swift` uses the configured API root and phone credential.
+  Device operation needs HTTPS and a reachable secure WebSocket endpoint.
+  No microphone or second camera session is opened. The
+  [buffer track](https://github.com/livekit/client-sdk-swift/blob/2.9.0/Sources/LiveKit/Track/Capturers/BufferCapturer.swift)
+  is started and fed a CVPixelBuffer before publication so dimensions can resolve.
+  Check negotiated dimensions, colour, orientation and frame cadence on 4K and
+  fallback formats. Exercise Scan → Watch → Auto during a still and interruption.
+- The [room delegate](https://github.com/livekit/client-sdk-swift/blob/2.9.0/Sources/LiveKit/Protocols/RoomDelegate.swift)
+  accepts pins only from viewer identities. Its only shared mutable field is lock
+  protected. Inspect reconnect, disconnection at Stop, and thermal pressure on
+  device. Confirm the original archive, resumable parts and relaunch identity when
+  LiveKit is unreachable. New uploads reuse the capture directory UUID. Existing
+  upload state always wins on resume.

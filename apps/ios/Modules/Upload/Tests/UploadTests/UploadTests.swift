@@ -111,11 +111,13 @@ func backgroundSessionCompletionRunsOnMainActorOnce(corrupt: Bool) async throws 
   try Data([1, 2, 3]).write(to: archive)
   let folder = root.appendingPathComponent("transfer")
   let base = URL(string: "https://api.example.test/api/v1")!
+  let scanID = UUID()
   let uploader = try BundleUploader(
-    directory: folder, archive: archive,
+    directory: folder, archive: archive, scanID: scanID,
     placement: .explicit(try BundlePlacement(latitude: 37, longitude: -122, uncertaintyM: 12)),
     apiBase: base, token: { "unused" })
   let before = await uploader.snapshot
+  #expect(before.bundleID == scanID)
   let resumed = try BundleUploader(directory: folder, apiBase: base, token: { "unused" })
   #expect(await resumed.snapshot == before)
   #expect(throws: UploadError.self) {
