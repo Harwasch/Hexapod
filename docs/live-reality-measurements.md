@@ -1,5 +1,103 @@
 # Live Reality · integrated measurements
 
+## Run 9 · Lasting places · 2026-12-20
+
+HWGeekom, Intel Core Ultra 9 285H, Linux 7.0.0-38-generic. All evidence
+was simulated. The API, PostGIS and room server ran locally. The renderer
+supplied ground truth only to the scorer. The matcher received coarse
+candidate locations, JPEGs, noisy depth and reported local poses.
+
+### Held-out revisits
+
+One seven-view sweep established the baseline. Eight visits started at
+different positions across 4.46 m, each with a new local origin and random
+yaw. Each three-view burst moved 42 cm horizontally and changed height,
+pitch and direction. The simulation used correlated tracking drift,
+lighting changes, exposure variation, pixel noise, JPEG compression,
+80 × 60 LiDAR with range-dependent noise, mixed depth edges and missing
+returns. The baseline drift model includes a partial map correction after
+4 m. No model or image service was involved.
+
+| Loopback admission test                                               |           Result |         Pass line |
+| --------------------------------------------------------------------- | ---------------: | ----------------: |
+| Revisit joined the original place                                     |              8/8 | ≥5 starting poses |
+| Same GPS cell, identical geometry and furnishings, different textures | 0/8 false merges |                 0 |
+| Same GPS cell, different room geometry and textures                   | 0/8 false merges |                 0 |
+| Same visual room far outside the GPS radius                           | 0/8 false merges |                 0 |
+| Translation error p50 / p95                                           | 0.437 / 0.639 cm |   ≤2 cm per visit |
+| Rotation error p50 / p95                                              |   0.029 / 0.052° |   ≤0.5° per visit |
+
+The place ended with nine scans. Every negative received a distinct new
+place without a prompt. The worst translation was 0.667 cm and the worst
+angle was 0.053°. These errors measure the recovered scan-to-place transform
+at the local origin. They do not bound subsequent AR tracking drift. The
+false-match rate of 0/24 applies to this test set only.
+
+Time from the initial request to the final grant was **3.290 / 3.370 s**
+(p50 / p95). The initial request took 527 / 629 ms and overlapped the
+2.6 s capture window. The match request took 681 / 759 ms. The test
+released pre-rendered positive bursts at the phone cadence, measured
+wall time over HTTP and included database writes. The negative trials
+skipped the capture wait. The first seven and up to five recent keyframes
+formed a growing reference set. The timings exclude camera encoding,
+Internet latency, a human choice and connecting WebRTC.
+
+A separate migration rehearsal populated 100 synthetic legacy scenes with
+phone and fixed sensors, calibrations, events, jobs and archives. All 100
+recordings retained their identifiers and links. Downgrade reproduced all
+rows in the seven populated tables and re-upgrade succeeded. The separate
+committed migration test also exercises a null legacy scan ID and a second
+recording added after upgrade. See [rollback limits](DECISIONS/0024-lasting-places.md).
+
+A separate fixed-baseline test used the original seven references on
+every trial. It matched 8/8 and rejected 8/8 lookalikes with translation
+0.662 / 0.905 cm, rotation 0.053 / 0.093° and compute time 404 / 409 ms
+including feature extraction. NumPy percentiles throughout.
+
+### Decision thresholds
+
+Seven separate calibration starts (seeds 791–797) used the same room
+generator, with one true and one same-layout negative walk at each start.
+Held-out starts and noise seeds (107–114) were separate. The measured
+separation defines an initial operating point for this simulator.
+
+| Statistic                        |  True revisits | Same-layout negatives | Automatic gate |
+| -------------------------------- | -------------: | --------------------: | -------------: |
+| Inlier pairs                     |       852–1060 |                 23–51 |           ≥210 |
+| Inlier fraction                  |    0.704–0.748 |           0.123–0.219 |          ≥0.46 |
+| RMS residual                     | 15.37–16.12 mm |        18.89–21.96 mm |       ≤17.5 mm |
+| Second principal axis RMS spread |  1.025–1.300 m |         0.656–1.102 m |         ≥0.5 m |
+
+The support cutoff rounds the geometric mean of the closest counts.
+Fraction and RMS use rounded midpoints of the measured gaps. Spread is
+a degeneracy check at about half the smallest positive extent. It cannot
+distinguish rooms on its own. Counts include frame-pair matches, so they
+need recalibration for another camera or reference sampling strategy.
+
+Following the fixed-camera solver, use SIFT with contrast 0.018, a 0.75
+descriptor ratio, a 5% depth-edge limit and at least 12 supported pairs.
+Lift the correspondences on both sides, estimate a rigid transform from
+three-pair hypotheses (up to 256), and tighten from 60 to 40 to 30 mm.
+The final radius is about twice the calibration RMS. Run three closest-point
+iterations on feature-supported surfaces. First-frame alignment supplies
+another hypothesis. A viable candidate needs spatial spread and either
+the count or fraction gate. Exactly one automatic fit selects the place.
+Otherwise a viable candidate requires a thumbnail tap or **New**. With no
+viable candidate, keep the new place. GPS only shortlists within 150 m.
+
+From `tools/live`, run `heavy uv run python -m sim.places --calibrate`,
+then `heavy uv run python -m sim.places`. For the HTTP run, start an isolated
+`scripts/dev-up.sh --synthetic --no-workers` stack and pass its loopback
+API base to `heavy uv run python -m sim.places_api "$api"`. Stop the stack
+with `scripts/dev-down.sh`. The benchmark deletes its temporary places.
+See the [place index](images/live-reality/places-index.jpg) and
+[two-scan timeline](images/live-reality/place-timeline.jpg).
+
+A real device still needs to establish depth and JPEG orientation,
+timing, tracking stability, sparse-texture behavior, GPS availability
+indoors, mobile latency and the usability of the choice during recording.
+The [phone preflight](../apps/ios/SDK_PREFLIGHT.md) covers those checks.
+
 ## Run 6 · 2026-12-19
 
 HWGeekom, Intel Core Ultra 9 285H, Linux 7.0.0-38-generic, HEAVY_CPUS=8,
