@@ -77,13 +77,24 @@ async def run(scene: str, state: Path, interactive: bool) -> None:
                         await phone.send(packet)
                     await asyncio.sleep(0.06)
             mesh = [chunks.packet(k, ms()) for k in chunks.cells]
+            # Give the demo time to display each completed stage.
+            # Only the interactive demo is paced. The experiments time native work.
+            shown: set[str] = set()
+
+            async def display(route: str, data: dict) -> None:
+                layer = data.get("element", {}).get("layer")
+                if interactive and layer in ("agent/big", "agent/small") and layer not in shown:
+                    shown.add(layer)
+                    await asyncio.sleep(1.8)
+                await agent.write(route, data)
+
             await build(
                 mesh,
                 views[::3],
                 views[1::3],
                 Library(),
                 Local(),
-                agent.write,
+                display,
                 Observation(ms(), "demo"),
             )
         head = await writer.request("", method="GET")

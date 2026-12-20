@@ -54,6 +54,7 @@ test("an obsolete decode cannot remove a newer tile or a neighbour, including on
     resume = resolve;
   });
   const layer = photo({
+    read: vi.fn(),
     state,
     camera: new PerspectiveCamera(),
     renderer: { domElement: document.createElement("canvas") } as WebGLRenderer,
@@ -115,6 +116,7 @@ test("only a displayed tile fades its own supporting photo", async () => {
   vi.stubGlobal("createImageBitmap", () => Promise.resolve({ close: textureClose }));
   const clock = vi.spyOn(performance, "now").mockReturnValue(100);
   const layer = photo({
+    read: vi.fn(),
     state,
     renderer,
     camera: new PerspectiveCamera(),

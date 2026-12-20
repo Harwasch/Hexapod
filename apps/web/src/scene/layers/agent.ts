@@ -138,7 +138,12 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read }) =>
     start.set(e.clientX, e.clientY);
   }
   function pick(e: MouseEvent) {
-    if (!group.parent || !group.visible || start.distanceTo(new T.Vector2(e.clientX, e.clientY)) > 5) return;
+    if (
+      !group.parent ||
+      !group.visible ||
+      start.distanceTo(new T.Vector2(e.clientX, e.clientY)) > 5
+    )
+      return;
     const rect = canvas.getBoundingClientRect();
     ray.setFromCamera(
       new T.Vector2(

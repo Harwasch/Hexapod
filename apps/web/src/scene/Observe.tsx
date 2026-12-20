@@ -12,7 +12,15 @@ const choices = [
   ["max", "Max", "~$4–12", Gauge],
 ] as const;
 
-export function Quality({ scene, session }: { scene: Scene; session: ReturnType<typeof join> }) {
+export function Quality({
+  scene,
+  session,
+  simulated,
+}: {
+  scene: Scene;
+  simulated: boolean;
+  session: ReturnType<typeof join>;
+}) {
   const [quality, select] = useState<Build["quality"]>("fast");
   const [improve, setImprove] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -37,7 +45,7 @@ export function Quality({ scene, session }: { scene: Scene; session: ReturnType<
         <div className="built-title">
           <ScanLine />
           {selected}
-          {selected !== "fast" && !scene.buildJobId && <small>Uploading</small>}
+          {selected !== "fast" && !scene.buildJobId && !simulated && <small>Uploading</small>}
         </div>
       ) : (
         <>

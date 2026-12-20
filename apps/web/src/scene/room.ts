@@ -326,7 +326,9 @@ export function join(
         if (Date.now() > request.expires) pending.delete(id);
         else void signal("pin", { sensorId: id, level: request.level }, "sensor:" + id);
       }
-      void stats().then(notify);
+      void stats()
+        .then(notify)
+        .catch(() => undefined);
       void signal("ping", { sent: Date.now() });
     }
   }, 1000);
@@ -340,9 +342,12 @@ export function join(
   });
   room.on(RoomEvent.Reconnected, () => {
     status = "Online";
-    void snapshot();
+    void snapshot().catch(() => undefined);
   });
   async function connect() {
+    // History can load even while the viewer waits for a room grant.
+    await snapshot();
+    if (closed) return;
     const grant = await api<components["schemas"]["Grant"]>("/token", { role: "viewer" });
     await room.connect(grant.url, grant.token);
     if (closed) {

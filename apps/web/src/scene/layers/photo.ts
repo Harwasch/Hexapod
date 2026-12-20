@@ -136,7 +136,12 @@ export const photo: Factory = ({ state, preview, renderer, invalidate }) => {
         // Late joiners only need the SPZ for completed batches.
         if (covered.has(row.id) && !item && !loading.has(row.id)) continue;
         const fade = covered.get(row.id);
-        const opacity = fade === undefined ? 1 : Math.max(0, 1 - (performance.now() - fade) / 550);
+        const opacity =
+          fade === undefined
+            ? 1
+            : window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+              ? 0
+              : Math.max(0, 1 - (performance.now() - fade) / 550);
         if (opacity === 0) continue;
         if (item?.patch) {
           item.patch.mesh.material.opacity = opacity;

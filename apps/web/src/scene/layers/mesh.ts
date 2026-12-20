@@ -24,7 +24,7 @@ export const mesh: Factory = () => {
       const surface = new T.Mesh(
         geometry,
         new T.MeshStandardMaterial({
-          color: p.color,
+          color: p.color || 0xe9edf2,
           side: T.DoubleSide,
           flatShading: true,
           roughness: 0.95,

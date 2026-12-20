@@ -7,7 +7,7 @@ import { mesh } from "./layers/mesh";
 import { agent } from "./layers/agent";
 import { live } from "./layers/live";
 import { photo } from "./layers/photo";
-import { memory, type Snapshot } from "./store";
+import type { memory, Snapshot } from "./store";
 import { journal } from "./journal";
 import { tiles } from "./layers/tiles";
 
@@ -26,7 +26,6 @@ export function stage(
   host: HTMLDivElement,
   state: ReturnType<typeof memory>,
   preview: Context["preview"],
-
   read: Context["read"],
 ) {
   const scene = new T.Scene();
@@ -43,6 +42,28 @@ export function stage(
   camera.position.set(6.1, 6.3, 8.2);
   controls.update();
   controls.saveState();
+  controls.minDistance = 0.3;
+  controls.maxDistance = 55;
+  renderer.domElement.tabIndex = 0;
+  renderer.domElement.setAttribute("aria-label", "Scene orbit");
+  renderer.domElement.addEventListener("keydown", (event) => {
+    const key = event.key;
+    if (key === "Home") controls.reset();
+    else if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "+", "=", "-"].includes(key)) {
+      const orbit = new T.Spherical().setFromVector3(camera.position.clone().sub(controls.target));
+      const step = event.shiftKey ? 0.22 : 0.08;
+      if (key === "ArrowLeft") orbit.theta -= step;
+      if (key === "ArrowRight") orbit.theta += step;
+      if (key === "ArrowUp") orbit.phi -= step;
+      if (key === "ArrowDown") orbit.phi += step;
+      if (key === "+" || key === "=") orbit.radius *= 0.9;
+      if (key === "-") orbit.radius /= 0.9;
+      orbit.phi = T.MathUtils.clamp(orbit.phi, 0.04, Math.PI - 0.04);
+      camera.position.setFromSpherical(orbit).add(controls.target);
+      controls.update();
+    } else return;
+    event.preventDefault();
+  });
   const grid = new T.GridHelper(36, 72, 0x405060, 0x29323f);
   grid.position.y = -0.14;
   const sun = new T.DirectionalLight(0xfff3db, 1.75);
@@ -71,6 +92,8 @@ export function stage(
       const active = review ?? layersByName;
       Object.values(active).forEach((l) => l.frame?.(time));
       baseline.frame?.(time);
+      // Once observed tiles arrive they replace transient scan mesh at this instant.
+      active.Mesh.group.visible = baseline.group.visible && !baseline.group.children.length;
       renderer.render(scene, camera);
       fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       const drawn = Date.now();
@@ -120,9 +143,9 @@ export function stage(
   let review: ReturnType<typeof createLayers> | null = null;
   function clearReview() {
     if (review)
-      for (const layer of Object.values(review)) {
+      for (const layer of [review.Mesh, review.Cameras]) {
         scene.remove(layer.group);
-        layer.dispose?.();
+        void layer.dispose?.();
       }
     review = null;
   }
@@ -140,7 +163,7 @@ export function stage(
     samples,
     coverage() {
       return {
-        frames: Number(layersByName.Cameras.group.userData.keyframes ?? 0),
+        frames: Number((review ?? layersByName).Cameras.group.userData.keyframes ?? 0),
         splats: Number(renderer.domElement.dataset.splats ?? 0),
       };
     },
@@ -151,19 +174,17 @@ export function stage(
     seek(ms: number | null, sensors: Snapshot["sensors"] = []) {
       clearReview();
       at = ms;
-      if (ms === null) layers.forEach((l) => scene.add(l.group));
+      host.dataset.at = ms === null ? "now" : String(ms);
+      if (ms === null) scene.add(layersByName.Mesh.group, layersByName.Cameras.group);
       else {
-        layers.forEach((l) => scene.remove(l.group));
-        const history = memory();
-        const snapshot = state.store.getState().review;
-        if (snapshot) history.store.setState({ ...snapshot, version: snapshot.scene.version });
-        review = createLayers({ ...context, state: snapshot ? history : state });
-        for (const name of Object.keys(review) as LayerName[]) {
-          review[name].group.visible = layersByName[name].group.visible;
-          scene.add(review[name].group);
-        }
+        // Durable layers share state.at(ms), including the belief cutoff. Only
+        // ephemeral packets need independent replay buffers. Keep Spark alive.
+        scene.remove(layersByName.Mesh.group, layersByName.Cameras.group);
+        review = { ...layersByName, Mesh: mesh(context), Cameras: cameras(context) };
+        review.Cameras.group.visible = layersByName.Cameras.group.visible;
+        scene.add(review.Mesh.group, review.Cameras.group);
         for (const { id, packet, color } of packets.replay(ms, sensors)) {
-          for (const layer of Object.values(review)) layer.packet?.(id, packet, color);
+          for (const layer of [review.Cameras, review.Mesh]) layer.packet?.(id, packet, color);
         }
       }
       invalidate();
@@ -196,7 +217,7 @@ export function stage(
       controls.dispose();
       cancelAnimationFrame(request);
       clearReview();
-      baseline.dispose?.();
+      void baseline.dispose?.();
       if (fence) gl.deleteSync(fence);
       void Promise.all(layers.map(async (l) => l.dispose?.())).then(() => renderer.dispose());
       grid.dispose();

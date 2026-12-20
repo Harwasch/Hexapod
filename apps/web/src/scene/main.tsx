@@ -33,10 +33,12 @@ function Tile({
   sensor: s,
   session,
   cursor,
+  hidden,
 }: {
   sensor: Sensor;
   session: Session;
   cursor: number | null;
+  hidden: boolean;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
   useEffect(() => {
@@ -75,7 +77,7 @@ function Tile({
   }, [cursor]);
   const phone = s.color === 0xffb400;
   return (
-    <article data-level={s.level} data-sensor={s.name}>
+    <article hidden={hidden} data-level={s.level} data-sensor={s.name}>
       <h3>
         {phone ? <Smartphone color="#ffb400" /> : <Video color="#5898ff" />}
         {s.name}
@@ -92,29 +94,37 @@ function Tile({
         {cursor !== null && <canvas ref={replay} width="240" height="135" />}
         <span>
           <i className={s.track ? "green" : ""} />
-          {cursor === null ? (s.level ?? "Offline") : "Replay"}
+          {cursor === null ? (s.level ?? (s.track ? "Connecting" : "Offline")) : "Replay"}
         </span>
       </div>
-      <div className="rate">
-        <Wifi />
-        {s.rate.toFixed(2)} <em>Mbit/s</em>
-        <button className="auto" aria-pressed={!s.pin} onClick={() => void session.pin(s.id, null)}>
-          {s.pin ? <Pin /> : <Aperture />}Auto
-        </button>
-      </div>
-      <div className="levels">
-        {(Object.keys(presets) as Level[]).map((l) => (
-          <button
-            key={l}
-            aria-pressed={l === s.pin}
-            className={s.level === l ? "current" : ""}
-            onClick={() => void session.pin(s.id, l)}
-          >
-            {l}
-          </button>
-        ))}
-      </div>
-      {!phone && <Registration sensor={s} />}
+      {cursor === null && (
+        <>
+          <div className="rate">
+            <Wifi />
+            {s.rate.toFixed(2)} <em>Mbit/s</em>
+            <button
+              className="auto"
+              aria-pressed={!s.pin}
+              onClick={() => void session.pin(s.id, null)}
+            >
+              {s.pin ? <Pin /> : <Aperture />}Auto
+            </button>
+          </div>
+          <div className="levels">
+            {(Object.keys(presets) as Level[]).map((l) => (
+              <button
+                key={l}
+                aria-pressed={l === s.pin}
+                className={s.level === l ? "current" : ""}
+                onClick={() => void session.pin(s.id, l)}
+              >
+                {l}
+              </button>
+            ))}
+          </div>
+          {!phone && <Registration sensor={s} />}
+        </>
+      )}
     </article>
   );
 }
@@ -149,7 +159,11 @@ export function App() {
   }, []);
   const { frames, splats } = session?.view.coverage() ?? { frames: 0, splats: 0 };
 
-  const scan = !model.scene?.stoppedAt && model.sensors.some((s) => s.level === "Scan");
+  const online = model.status === "Online";
+  const history = cursor !== null;
+  const past = history ? session?.state.store.getState().review?.sensors : null;
+  const count = past?.length ?? model.sensors.length;
+  const scan = online && !model.scene?.stoppedAt && model.sensors.some((s) => s.level === "Scan");
   return (
     <>
       <header>
@@ -162,11 +176,13 @@ export function App() {
         <h1>{model.name}</h1>
         <strong>
           <i className={scan ? "red" : model.status === "Online" ? "green" : ""} />
-          {scan
-            ? "Scan"
-            : model.scene?.quality && model.status === "Online"
-              ? "Observe"
-              : model.status}
+          {history
+            ? "History"
+            : scan
+              ? "Scan"
+              : model.scene?.quality && model.status === "Online"
+                ? "Observe"
+                : model.status}
         </strong>
         <nav>
           {names.map((n) => {
@@ -201,14 +217,28 @@ export function App() {
       </header>
       <main>
         <div className="stage" ref={host} />
+        {(!online || (!model.sensors.length && !model.scene?.version)) && (
+          <div role="status" className="scene-status">
+            {online ? (
+              "No sensors"
+            ) : model.status === "Offline" ? (
+              <button onClick={() => location.reload()}>Reconnect</button>
+            ) : (
+              <span>Connecting…</span>
+            )}
+          </div>
+        )}
         <button aria-label="Reset camera" className="reset" onClick={() => session?.view.reset()}>
           <Focus />
         </button>
-        {on.includes("Photo") && frames > 0 && (
+        {on.includes("Photo") && frames > 0 && (!model.scene?.stoppedAt || history) && (
           <div className="coverage">
             <span>
               <i style={{ background: provenance.observed }} />
-              Observed <b>{frames} frames</b>
+              Observed{" "}
+              <b>
+                {frames} {frames === 1 ? "frame" : "frames"}
+              </b>
             </span>
             {splats > 0 && (
               <span>
@@ -221,15 +251,27 @@ export function App() {
         <div className="scale">
           <Layers3 /> 0.5 m
         </div>
-        {session && model.scene && <Quality scene={model.scene} session={session} />}
+        {session && !history && online && model.scene && (
+          <Quality
+            scene={model.scene}
+            session={session}
+            simulated={model.sensors.some((s) => s.simulated)}
+          />
+        )}
       </main>
-      <aside>
+      <aside data-count={count}>
         <h2>
-          Sensors <b>{model.sensors.length}</b>
+          Sensors <b>{count}</b>
         </h2>
         {session &&
           model.sensors.map((s) => (
-            <Tile key={s.id} sensor={s} session={session} cursor={cursor} />
+            <Tile
+              hidden={!!past && !past.some((row) => row.id === s.id)}
+              key={s.id}
+              sensor={s}
+              session={session}
+              cursor={cursor}
+            />
           ))}
       </aside>
       {session && <Timeline session={session} onCursor={setCursor} />}

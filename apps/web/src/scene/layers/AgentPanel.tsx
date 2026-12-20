@@ -25,12 +25,7 @@ export function AgentPanel({
   return (
     <>
       <div className="agent-key">
-        {Object.entries(provenance).map(([tag, color]) => (
-          <span key={tag}>
-            <i style={{ background: color }} />
-            {tag}
-          </span>
-        ))}
+        Objects
         <b>
           <Check />
           {count}
