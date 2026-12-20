@@ -1,4 +1,149 @@
-# Live Reality · room measurements
+# Live Reality · integrated measurements
+
+## Run 6 · 2026-12-19
+
+HWGeekom, Intel Core Ultra 9 285H, Linux 7.0.0-38-generic, HEAVY_CPUS=8,
+one Playwright worker, Chromium at 1440 × 900 with SwiftShader. All new
+measurements use simulation on loopback. Old columns refer to the original
+track runs preserved below. Each pair is p50 / p95. The browser uses nearest
+rank for p95. T1 also uses nearest rank for p50. Other browser medians average
+the two middle samples. Numerical experiments use NumPy percentiles.
+
+### T1 · transport and rendering
+
+Both publishers are pinned simultaneously. Each window follows 2.5 s of
+settling and spans ten seconds. The timer starts before packing and ends on
+return from the first WebGL draw submission that consumes the update.
+Several messages can land in a single draw. This measures neither display
+scanout nor the delivery of every requested frame.
+
+| Preset and topic |    Old ms | Run 6 ms |   N | Send to receive ms | Receive to draw ms |
+| ---------------- | --------: | -------: | --: | -----------------: | -----------------: |
+| Idle pose        |   10 / 27 |  13 / 31 | 199 |              1 / 3 |            13 / 29 |
+| Watch pose       |   15 / 17 |  26 / 30 | 598 |              1 / 3 |            25 / 29 |
+| Live pose        | 103 / 295 |  25 / 92 | 557 |             2 / 16 |            21 / 91 |
+| Live mesh        | 107 / 314 | 22 / 102 | 109 |             3 / 15 |            20 / 91 |
+| Scan pose        |  91 / 222 | 32 / 221 | 471 |             3 / 51 |           26 / 219 |
+| Scan mesh        |  88 / 230 | 32 / 213 |  95 |             5 / 72 |           24 / 211 |
+
+**Pass at p95 under 500 ms.** Scan pose p95 exceeds the 100 ms responsiveness
+target. Under load the publishers also fell short of the requested total of
+600 pose packets for two 30 Hz streams. No device or physical LAN result is implied.
+
+| Preset | Source | Old mean Mbit/s | Video |  Data | Run 6 mean | One-second totals |
+| ------ | ------ | --------------: | ----: | ----: | ---------: | ----------------: |
+| Idle   | Phone  |           0.076 | 0.077 | 0.004 |      0.081 |     0.081 / 0.097 |
+| Idle   | Tapo   |           0.006 | 0.076 | 0.004 |      0.080 |     0.075 / 0.112 |
+| Watch  | Phone  |           1.013 | 0.930 | 0.091 |      1.021 |     1.006 / 1.101 |
+| Watch  | Tapo   |           0.084 | 0.931 | 0.012 |      0.943 |     0.982 / 1.068 |
+| Live   | Phone  |           3.154 | 3.673 | 1.515 |      5.188 |     5.019 / 6.070 |
+| Live   | Tapo   |           0.373 | 3.467 | 0.014 |      3.481 |     3.480 / 4.648 |
+| Scan   | Phone  |           3.661 | 2.883 | 1.456 |      4.340 |     4.178 / 5.847 |
+| Scan   | Tapo   |           0.381 | 2.651 | 0.013 |      2.664 |     2.648 / 3.852 |
+
+Received video uses WebRTC inbound RTP counters. Data counts application payloads.
+Rates exclude transport overhead and the independent raw upload. New Tapo imagery
+has much more texture. Old rates have no one-second distribution. Phone Watch and
+Live means exceed the approximate 1 and 5 Mbit/s budgets by 2.1% and 3.8%.
+Depth has a bitrate reservation. Variable mesh and control traffic can overshoot it.
+
+With the new simulator before optimisation, Live and Scan poses took 119 / 482
+and 263 / 1,007 ms. Scan transport alone took 6 / 60 ms and the browser portion
+221 / 921 ms. Hiding geometry left Live at 104 / 319 ms. With video playback
+also paused, Scan still took 99 / 512 ms. The shared CPU was throttling while
+the synthetic camera transcoded a static image in parallel with WebRTC, software
+rendering and scan fusion. Pre-encoding the RTSP loops brought Live to 13 / 56
+and Scan to 119 / 389 ms in one diagnostic run. The fusion worker now subscribes
+only to scanning RGB-D sources with intrinsics. Sharing exact mesh vertices then
+cuts duplicate payload without changing geometry. A run before vertex sharing
+measured 44 / 302 and 30 / 157 ms. The tails vary with scheduling. This evidence
+localises most delay to host and draw contention. It cannot isolate a hardware
+decoder cost. Reproduce with `tools/live/bench/run.sh`. The diagnostic toggle
+is `SCENE_PROFILE=1`.
+
+### T2 through T5 · pass lines
+
+| Measure                                    |          Original |             Run 6 | Line and result                        |
+| ------------------------------------------ | ----------------: | ----------------: | -------------------------------------- |
+| First projected photo, ms                  |     596.5 / 1,062 |         278 / 355 | <2,000, 5/5                            |
+| First active splats, ms                    |     5,103 / 6,373 |     2,768 / 2,841 | <30,000, 5/5                           |
+| Tapo East, cm                              |   0.0487 / 0.1358 |   0.1460 / 0.3147 | <2, 20/20                              |
+| Tapo East, °                               | 0.00883 / 0.01530 | 0.02271 / 0.03370 | <0.5, 20/20                            |
+| Tapo West, cm                              |   0.0331 / 0.0524 |   0.9880 / 1.3317 | <2, 20/20                              |
+| Tapo West, °                               | 0.00320 / 0.00737 | 0.10958 / 0.14621 | <0.5, 20/20                            |
+| Tapo pooled, cm                            |   0.0399 / 0.1335 |   0.4166 / 1.3158 | <2, 40/40                              |
+| Tapo pooled, °                             | 0.00564 / 0.01530 | 0.04333 / 0.13689 | <0.5, 40/40                            |
+| Person first appearance, ms                |          74 / 241 |           83 / 90 | <1,000, 5/5                            |
+| Observed person to draw, ms                |          78 / 182 |        59.5 / 114 | <1,000, 200 draws                      |
+| Foot error, cm                             |         3.0 / 7.7 |       3.14 / 9.27 | ~15, maximum 13.11                     |
+| Chair observation to committed rebuild, ms |         795 / 811 |         740 / 754 | 5/5 caught and rebuilt                 |
+| 100 ms prediction, cm                      |         3.8 / 7.1 |       3.67 / 7.21 | Beats hold, 40 frames                  |
+| Hold last position, cm                     |         5.3 / 7.6 |       4.91 / 7.61 | Control                                |
+| E1 local centre error, cm                  |       0.72 / 3.84 |       1.50 / 2.39 | 10/10 in both, no error threshold      |
+| E2 detector, ms                            |     25.02 / 25.95 |     38.03 / 41.66 | Both 10/10, 0 swaps, 0/10 false alarms |
+| E3 accepted                                |             27/29 |              6/11 | 0 regressions in both                  |
+| E3 negative control                        |    27/27 rejected |      6/6 rejected | 0 regressions in both                  |
+
+**T2.** The clock starts before rendering the phone's first frame. The CPU worker
+uses the live room. It filters unsupported depth edges before projecting patches or
+fitting splats. The median initial draw contained 13,474 splats and grew to 25,868.
+Machine load and the synthetic camera loop changed. A faster time alone does not
+establish a quality improvement. GPU refinement remains unmeasured.
+
+**T3.** Five phone views at 960 × 540 supply JPEG textures, uncertain 80 × 60
+depth and drifting poses to T2's triangle grid. Registration gets that reconstruction
+and approximate candidates, with starts perturbed up to ±16 cm per axis and ±5°.
+Lighting, auto exposure, sensor noise and 512 kbit/s H.264 affect the fixed bursts.
+The original solver lost all six initial attempts on the partial mesh. Normalising
+only over valid overlap and excluding optical flow windows at holes restored tracking.
+The worst final errors were 1.49 cm and 0.173°. Repeated bursts share the same
+reconstruction, intrinsics and surveyed simulation truth. Generalisation to other
+scans and physical Tapos is open.
+
+**T4.** Five browser replays use two estimated fixed cameras and the parked phone.
+The production of static box priors remains simulated. The observation scene
+omits the table and tabletop books. Chair timing spans the first changed frame to
+persistence and publication of the rigid compound. The integrated product test
+separately checks an updated checked instance, changed SPZ versions and a rewind.
+The chair timing excludes completion of that additional preview work. The held-out
+test uses the deterministic camera fixture at 5 Hz, with 100 ms prediction between
+observations. The real-time replay and prediction test use different sample sets.
+
+**T5.** The mesh now mixes uncoloured faces from different objects in metre cells.
+Individual returns have range and incidence-dependent noise, dropouts and mixed
+edge depths. The simulator models reflective risk with image brightness. Coverage
+replaces older faces within revisited 6 cm bins. Reported phone poses drift about
+3.6 mm per metre horizontally with a partial reset each 4 m. The agent segments
+connected geometry after support removal and associates colour from projected
+views. The scan still misses or merges objects. E3's smaller denominator matters.
+
+E1 uses local swatches and three-view triangulation. Codec seams initially produced
+2.84 / 14.54 cm error. Closing small gaps before component selection reduced the
+worst error to 2.541 cm. Errors in cm for album, case, tin, clock, toy, vase, cup,
+radio, basket and stool were 2.205, 0.787, 0.978, 0.609, 2.541, 0.765, 1.693,
+1.373, 2.193 and 1.636. E2 initially flagged all ten static controls. A common
+exposure fit now yields static residuals of 0.049 / 0.051 and moved residuals of
+0.248 / 0.321 at the original 0.15 threshold. These tests use separated targets.
+
+E3 scored 0.775 / 0.822 before, 0.814 / 0.904 proposed and 0.814 / 0.904 retained.
+Four proposals rolled back and one lacked a view. Recolouring the six accepted
+objects yielded 0.873 / 0.916 before, 0.568 / 0.613 proposed and 0.873 / 0.916 kept.
+Proxy and accepted-write time from in-memory input measured 102 / 177 ms and
+151 / 196 ms respectively. The original timings were 231 / 232 ms and 307 / 433 ms.
+
+The local Tapo and Anthropic environment files were absent. No measured living-room
+survey or Claude Opus 5.5 comparison is included. Sensor realism, actual thermal
+limits, sustained 30 Hz, foreground and background handoff, physical LAN latency,
+Apple SDK compilation and paid training remain unverified.
+
+The [integration decision](DECISIONS/0022-live-integration.md) documents the
+scripted demo, inputs and replay limits. Reproduce the browser trials below with
+five repeats per spec and HEAVY_CPUS=8. Use the separate T3 and T5 commands
+below for the registration and local agent experiments.
+
+---
+
+## Original track reports
 
 2026-12-19 · hwgeekom · Intel(R) Core(TM) Ultra 9 285H · Linux 7.0.0-38-generic
 

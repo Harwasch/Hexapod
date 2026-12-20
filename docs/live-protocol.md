@@ -8,6 +8,12 @@ Sensors publish one camera track named `video`. Workers subscribe and write deri
 state. Viewers subscribe and publish control data only. No microphone. Times are
 Unix milliseconds. Use the lowest round-trip clock sample to align remote frames.
 
+Sections v1.1 through v1.5 are cumulative. The binary version byte stays at
+
+1. TypeScript, Python and Swift share the [room vectors](../packages/live/fixtures/v1.json)
+   and [observe vectors](../packages/live/fixtures/observe.json). Apply optional
+   fields by topic. Independent tracks can join a room at different times.
+
 ## Sensor packets
 
 Bare topic names below. Packed little endian, no padding. All start with u8 version
@@ -24,6 +30,12 @@ camera looks down local -Z. RGB is sRGB. Stay below 15 KiB per packet.
 Mesh keys are participant plus anchor. Both add and replace are idempotent upserts.
 Split large anchors into independent parts with stable ids. Refresh active parts
 for late joiners. Raw data stays in the phone archive.
+
+A zero mesh colour indicates uncoloured spatial geometry. A mesh anchor
+identifies a replaceable chunk. Vertices may be shared across triangles.
+Only the index order defines the faces. No object identity or material is
+implied by the anchor ID. Low-confidence or missing depth can use zero.
+The v1 depth packet has no separate confidence plane.
 
 ## Control and memory
 
@@ -154,7 +166,9 @@ vectors include the following optional fields. Unknown fields can be ignored.
   Results in request order include `effectiveAt` and the assigned `eventId`
   for events. Broadcast in order after commit. Change events carry
   `label`, `provenance`, `evidenceRefs`, `affected` world bounds and the
-  previous geometry when present. `revises` on an event points to the
+  previous geometry when present. A move also carries the replacement in
+  `current`. Conditional SPZ corrections record `change:<event UUID>` in
+  their evidence and retain the old version for historical reads. `revises` on an event points to the
   currently accepted event at the same time in the same scene.
 - `/snapshot`, `/events` and `/elements` accept `at` (world time) and
   `as_believed_at` (knowledge cutoff), both timezone-aware ISO instants.

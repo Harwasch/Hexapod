@@ -31,7 +31,7 @@ its compound silhouette. Keep its ID on a successful match. For an addition,
 fit a new box against silhouette extents in the cameras. Commit only the
 affected tile and its event in one transaction.
 
-T2 splat tiles and T3 scheduling are absent on this branch. The local backend
+The [integration decision](0022-live-integration.md) adds T2 splat tiles and T3 scheduling. The local backend
 stores rigid box compounds in scene elements, with Y rotation and planar
 translation. A new shape starts as an axis-aligned box. This works for a
 registered room with a horizontal floor at Y = 0. It does not reconstruct
