@@ -8,6 +8,8 @@ import numpy as np
 from change.geometry import Box, render
 from change.tiles import Tile
 from change.view import Camera, Frame
+from sim.stream import Substream
+from sim.lidar import returns, reported
 from sim.room import BASE, look, world
 
 HEIGHT = 216
@@ -50,7 +52,13 @@ def truth(t: float) -> list[float] | None:
     return None
 
 
-def capture(t: float, ms: int, sensors: list[str]) -> list[Frame]:
+def capture(
+    t: float,
+    ms: int,
+    sensors: list[str],
+    streams: list[Substream] | None = None,
+    estimates: list[Camera] | None = None,
+) -> list[Frame]:
     boxes = [b for b in world(t, TIMELINE) if b.name not in ("book", "table") or b.center[2] < -1]
     if 2 <= t < 9:
         x = -1.65 + (t - 2) * 0.29
@@ -70,7 +78,23 @@ def capture(t: float, ms: int, sensors: list[str]) -> list[Frame]:
                     )
                 )
     frames = []
+    rng = np.random.default_rng(round(t * 1000) + 80)
     for i, (sensor, camera) in enumerate(zip(sensors, CAMERAS, strict=True)):
         rgb, mm = render(boxes, camera.pose, HEIGHT)
-        frames.append(Frame(sensor, ms, camera, rgb, mm if i == 2 else None))
+        pose = reported(camera.pose, 2.4) if i == 2 else camera.pose
+        if i == 2:
+            mm, confidence = returns(mm, rgb, rng)
+            mm[confidence == 0] = 0
+        else:
+            stream = streams[i] if streams else Substream(WIDTH, HEIGHT)
+            rgb = stream.frame(rgb, rng)
+        frames.append(
+            Frame(
+                sensor,
+                ms,
+                estimates[i] if estimates else Camera(pose, camera.intrinsics),
+                rgb,
+                mm if i == 2 else None,
+            )
+        )
     return frames

@@ -8,7 +8,8 @@ from pathlib import Path
 from change.worker import Writer, upsert
 from link import Publisher, ms
 from protocol import Packet
-from sim.reality import CAMERAS, HEIGHT, MOVE, baseline, capture, truth
+from sim.reality import CAMERAS, HEIGHT, WIDTH, MOVE, baseline, capture, truth
+from sim.stream import Substream
 
 
 async def run(scene: str, state: Path) -> None:
@@ -34,6 +35,7 @@ async def run(scene: str, state: Path) -> None:
         sensors = [link.sid for link in links]
         await writer.publish([upsert(tile.element(["baseline"]), ms()) for tile in baseline()])
         reality = await writer.load()
+        streams = [Substream(WIDTH, HEIGHT) for _ in range(2)]
         start = 0
         next_pose = 0
         with (state / "truth.json").open("w") as log:
@@ -42,7 +44,7 @@ async def run(scene: str, state: Path) -> None:
                     start = ms()
                 stamp = ms()
                 t = (stamp - start) / 1000 if start else 0.0
-                frames = capture(t, stamp, sensors)
+                frames = capture(t, stamp, sensors, streams)
                 ops = reality.step(stamp, frames)
                 await writer.publish(ops)
                 if start and t < 12:
