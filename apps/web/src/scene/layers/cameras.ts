@@ -1,4 +1,5 @@
 import * as T from "three";
+import { provenance } from "../store";
 import type { Factory } from "./layer";
 
 function camera(color: number) {
@@ -46,11 +47,43 @@ function camera(color: number) {
     },
   };
 }
-export const cameras: Factory = () => {
+export const cameras: Factory = ({ state }) => {
   const group = new T.Group();
+  const markers = new T.Points(
+    new T.BufferGeometry(),
+    new T.PointsMaterial({
+      color: provenance.observed,
+      size: 6,
+      sizeAttenuation: false,
+      depthTest: false,
+      transparent: true,
+    }),
+  );
+  markers.renderOrder = 5;
+  group.add(markers);
+  let marked = "";
   const active = new Map<string, ReturnType<typeof camera>>();
   return {
     group,
+    frame(ms) {
+      const frames = state
+        .at(ms)
+        .elements.filter((e) => e.layer === "photo" && e.class === "keyframe");
+      const key = frames.map((e) => e.version).join(",");
+      group.userData.active = active.size;
+      if (key === marked) return;
+      marked = key;
+      group.userData.keyframes = frames.length;
+      markers.geometry.dispose();
+      markers.geometry = new T.BufferGeometry();
+      markers.geometry.setAttribute(
+        "position",
+        new T.Float32BufferAttribute(
+          frames.flatMap((e) => e.pose.slice(0, 3)),
+          3,
+        ),
+      );
+    },
     packet(id, p, color) {
       if (p.kind !== "pose") return;
       let item = active.get(id);
@@ -89,6 +122,8 @@ export const cameras: Factory = () => {
       }
     },
     dispose() {
+      markers.geometry.dispose();
+      markers.material.dispose();
       active.forEach((item) => item.dispose());
     },
   };

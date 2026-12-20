@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { presets, type Level } from "@twin/live";
 import { join, type Sensor } from "./room";
+import { provenance } from "./store";
 import type { LayerName } from "./stage";
 import "./scene.css";
 
@@ -84,7 +85,7 @@ export function App() {
     sensors: [] as Sensor[],
     status: "Connecting",
   });
-  const [on, setOn] = useState<LayerName[]>(["Mesh", "Cameras"]);
+  const [on, setOn] = useState<LayerName[]>(["Photo", "Cameras"]);
   const [start] = useState(Date.now);
   const [cursor, setCursor] = useState<number | null>(null);
   const [now, setNow] = useState(start);
@@ -94,7 +95,7 @@ export function App() {
       setModel({ name, sensors, status }),
     );
     setSession(session);
-    names.forEach((n) => session.view.visible(n, n === "Mesh" || n === "Cameras"));
+    names.forEach((n) => session.view.visible(n, n === "Photo" || n === "Cameras"));
     if (import.meta.env.DEV)
       Object.assign(window, {
         sceneBench: { stats: session.stats, samples: session.view.samples },
@@ -109,6 +110,7 @@ export function App() {
     setCursor(t);
     session?.view.seek(t);
   }
+  const { frames, splats } = session?.view.coverage() ?? { frames: 0, splats: 0 };
   const scan = model.sensors.some((s) => s.level === "Scan");
   return (
     <>
@@ -149,6 +151,20 @@ export function App() {
         <button aria-label="Reset camera" className="reset" onClick={() => session?.view.reset()}>
           <Focus />
         </button>
+        {on.includes("Photo") && frames > 0 && (
+          <div className="coverage">
+            <span>
+              <i style={{ background: provenance.observed }} />
+              Observed <b>{frames} frames</b>
+            </span>
+            {splats > 0 && (
+              <span>
+                <i style={{ background: provenance.inferred }} />
+                Inferred <b>{splats.toLocaleString()} splats</b>
+              </span>
+            )}
+          </div>
+        )}
         <div className="scale">
           <Layers3 /> 0.5 m
         </div>

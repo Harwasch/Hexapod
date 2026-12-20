@@ -6,6 +6,7 @@ export interface Context {
   renderer: WebGLRenderer;
   state: ReturnType<typeof memory>;
   invalidate: () => void;
+  preview: (version: number, signal: AbortSignal) => Promise<ArrayBuffer>;
 }
 export interface Layer {
   group: Group;
@@ -13,6 +14,6 @@ export interface Layer {
   video?: (id: string, video: HTMLVideoElement) => void;
   frame?: (ms: number) => void;
   leave?: (id: string) => void;
-  dispose?: () => void;
+  dispose?: () => void | Promise<void>;
 }
 export type Factory = (context: Context) => Layer;

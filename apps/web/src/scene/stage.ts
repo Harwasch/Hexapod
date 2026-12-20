@@ -1,6 +1,7 @@
 import * as T from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import type { Packet } from "@twin/live";
+import type { Context } from "./layers/layer";
 import { cameras } from "./layers/cameras";
 import { mesh } from "./layers/mesh";
 import { agent } from "./layers/agent";
@@ -16,9 +17,17 @@ export interface Sample {
   received: number;
   drawn: number;
 }
-export function stage(host: HTMLDivElement, state: ReturnType<typeof memory>) {
+export function stage(
+  host: HTMLDivElement,
+  state: ReturnType<typeof memory>,
+  preview: Context["preview"],
+) {
   const scene = new T.Scene();
-  const renderer = new T.WebGLRenderer({ alpha: true, antialias: true });
+  // Spark filters projected footprints itself. Multisampling the full transparent
+  // framebuffer multiplies the cost of blending every overlapping depth sample.
+  const renderer = new T.WebGLRenderer({ alpha: true, antialias: false });
+  const gl = renderer.getContext() as WebGL2RenderingContext;
+  let fence: WebGLSync | null = null;
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   host.append(renderer.domElement);
   const camera = new T.PerspectiveCamera(44, 1, 0.025, 150);
@@ -40,8 +49,18 @@ export function stage(host: HTMLDivElement, state: ReturnType<typeof memory>) {
     if (request) return;
     request = requestAnimationFrame(() => {
       request = 0;
+      // Coalesce incoming poses while the last draw is still in flight. In
+      // particular, do not queue seconds of stale draws ahead of a Spark sort.
+      if (fence) {
+        if (gl.clientWaitSync(fence, 0, 0) === gl.TIMEOUT_EXPIRED) {
+          invalidate();
+          return;
+        }
+        gl.deleteSync(fence);
+      }
       layers.forEach((l) => l.frame?.(at ?? Date.now()));
       renderer.render(scene, camera);
+      fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       const drawn = Date.now();
       for (const s of queue) {
         s.drawn = drawn;
@@ -49,12 +68,13 @@ export function stage(host: HTMLDivElement, state: ReturnType<typeof memory>) {
       }
       if (samples.length > 12000) samples.splice(0, 6000);
       queue.length = 0;
-      host.dataset.cameras = String(layersByName.Cameras.group.children.length / 2);
+      host.dataset.cameras = String(layersByName.Cameras.group.userData.active ?? 0);
+      host.dataset.keyframes = String(layersByName.Cameras.group.userData.keyframes ?? 0);
       host.dataset.trail = String(layersByName.Cameras.group.userData.trail ?? 0);
       host.dataset.mesh = String(layersByName.Mesh.group.children.length);
     });
   }
-  const context = { renderer, camera, state, invalidate };
+  const context = { renderer, camera, state, invalidate, preview };
   const layersByName = Object.fromEntries(
     Object.entries(factories).map(([name, factory]) => [name, factory(context)]),
   ) as Record<LayerName, ReturnType<typeof mesh>>;
@@ -71,6 +91,12 @@ export function stage(host: HTMLDivElement, state: ReturnType<typeof memory>) {
   const unsubscribe = state.store.subscribe(invalidate);
   return {
     samples,
+    coverage() {
+      return {
+        frames: Number(layersByName.Cameras.group.userData.keyframes ?? 0),
+        splats: Number(renderer.domElement.dataset.splats ?? 0),
+      };
+    },
     reset() {
       controls.reset();
       invalidate();
@@ -103,9 +129,9 @@ export function stage(host: HTMLDivElement, state: ReturnType<typeof memory>) {
       resize.disconnect();
       controls.dispose();
       cancelAnimationFrame(request);
-      layers.forEach((l) => l.dispose?.());
+      if (fence) gl.deleteSync(fence);
+      void Promise.all(layers.map(async (l) => l.dispose?.())).then(() => renderer.dispose());
       grid.dispose();
-      renderer.dispose();
       renderer.domElement.remove();
     },
   };
