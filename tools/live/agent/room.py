@@ -19,6 +19,7 @@ from agent.motion import Motion
 from buildup.worker import intrinsics
 from link import ms
 from protocol import Packet
+from register.check import drifted
 
 
 class Room:
@@ -133,7 +134,15 @@ class Room:
                     k = (640 * 0.72, 640 * 0.72, 320.0, 180.0)
                 else:
                     continue
-                if self.poses[sid]:
+                if info["kind"] == "tapo":
+                    if not cal or cal.get("registration") != "registered":
+                        continue
+                    pose = tuple(cal["pose"])
+                    if self.poses[sid] and drifted(
+                        np.array(pose), np.array(self.poses[sid][-1].values)
+                    ):
+                        continue
+                elif self.poses[sid]:
                     nearest = min(self.poses[sid], key=lambda p: abs(p.ms - stamp))
                     if abs(nearest.ms - stamp) > 200 and info["kind"] == "phone":
                         continue

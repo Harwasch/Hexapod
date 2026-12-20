@@ -16,6 +16,7 @@ from change.view import Camera, Frame
 from change.worker import BaselinePending, Writer
 from link import ms
 from protocol import Packet, offset
+from register.check import drifted
 
 
 class Receiver:
@@ -23,6 +24,7 @@ class Receiver:
 
     def __init__(self) -> None:
         self.cameras: dict[str, Camera] = {}
+        self.fixed: set[str] = set()
         self.poses: dict[str, Packet] = {}
         self.depths: dict[str, Packet] = {}
         self.times: dict[str, int] = {}
@@ -32,8 +34,13 @@ class Receiver:
 
     def calibrate(self, roster: list[dict[str, Any]]) -> None:
         self.cameras.clear()
+        self.fixed.clear()
         for sensor in roster:
             cal = sensor.get("calibration")
+            if sensor.get("kind") == "tapo":
+                self.fixed.add(sensor["id"])
+                if not cal or cal.get("registration") != "registered":
+                    continue
             if cal and cal["quality"] > 0 and cal.get("registration") not in ("drift", "lost"):
                 # The local box renderer uses a 384x216 analysis image. Intrinsics
                 # for centred, uncropped 16:9 sensors scale with preview resolution.
@@ -43,6 +50,9 @@ class Receiver:
                     self.cameras[sensor["id"]] = Camera(
                         pose, (fx * 192 / cx, fy * 108 / cy, 192, 108)
                     )
+
+        for sid in self.pending.keys() - self.cameras.keys():
+            self.pending.pop(sid)
 
     def data(self, packet: rtc.DataPacket) -> None:
         if not packet.participant or not packet.participant.identity.startswith("sensor:"):
@@ -86,7 +96,11 @@ class Receiver:
             return
         self.accepted[sid] = stamp
         pose = self.poses.get(sid)
-        if pose and remote and abs(pose.ms - remote) < 150:
+        if sid in self.fixed:
+            if pose and drifted(np.array(camera.pose), np.array(pose.values)):
+                self.pending.pop(sid, None)
+                return
+        elif pose and remote and abs(pose.ms - remote) < 150:
             camera = Camera(pose.values, camera.intrinsics)
         depth = self.depths.get(sid)
         mm = None
@@ -140,6 +154,8 @@ async def run(scene: str) -> None:
                     await writer.room.local_participant.publish_data(
                         json.dumps({"sent": ms()}), topic="ping", reliable=False
                     )
+                    if writer.queue and writer.queue.pending():
+                        await writer.refine()
                     refresh = ms() + 3000
                 await asyncio.sleep(0.09)
                 # Hold a partial cohort briefly for the slower decoder.

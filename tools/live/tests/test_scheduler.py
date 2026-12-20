@@ -99,3 +99,18 @@ async def test_retry_requires_trusted_receipt(tmp_path):
     assert scheduler.claim().change == signal
     assert not scheduler.claim()
     scheduler.db.close()
+
+
+def test_listener_and_observer_share_pending_work(tmp_path):
+    path = tmp_path / "scene.sqlite"
+    listener, consumer = Scheduler(path), Scheduler(path)
+    listener.enabled = consumer.enabled = True
+    assert not consumer.pending()
+    listener.submit(Signal("tile", 1, "disagreement"))
+    assert consumer.pending()
+    lease = consumer.claim()
+    assert lease and not consumer.pending()
+    assert consumer.finish(lease, committed=True)
+    assert not listener.pending()
+    listener.db.close()
+    consumer.db.close()

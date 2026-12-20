@@ -94,6 +94,16 @@ class Scheduler:
                 == 1
             )
 
+    def pending(self) -> bool:
+        """The separate room listener can enqueue work between local changes."""
+        return (
+            self.db.execute(
+                "SELECT 1 FROM tiles WHERE done<version AND available<=? LIMIT 1",
+                (time.time(),),
+            ).fetchone()
+            is not None
+        )
+
     def claim(self, *, ttl: int = 120) -> Lease | None:
         if not self.enabled:
             return None

@@ -57,6 +57,7 @@ async def test_instance_conflict_does_not_rollback_observation(monkeypatch):
 
 async def test_observer_backs_off_and_resumes_after_http_failure(monkeypatch):
     writer = MagicMock()
+    writer.queue = None
     writer.load = AsyncMock(return_value=MagicMock())
     writer.connect = AsyncMock()
     writer.close = AsyncMock()
@@ -113,3 +114,22 @@ async def test_wait_for_measured_floor_and_stop_before_observing(tmp_path, monke
         assert (await writer.load()).tiles.active[floor.key].name == "floor"
     finally:
         await writer.close()
+
+
+def test_fixed_camera_cannot_override_registration_with_drifting_packet():
+    from protocol import Packet
+
+    receiver = worker.Receiver()
+    pose = (0, 0, 0, 0, 0, 0, 1)
+    cal = {"pose": pose, "intrinsics": [1] * 4, "quality": 1, "registration": "registered"}
+    receiver.calibrate([{"id": "cam", "kind": "tapo", "calibration": cal}])
+    image = np.arange(128, dtype=np.uint8).reshape(8, 16, 1).repeat(3, axis=2)
+    image[:, 8:] = 255
+    receiver.times["cam"] = 20
+    receiver.poses["cam"] = Packet("pose", 20, (0.1, *pose[1:]))
+    receiver.receive("cam", image, 20)
+    assert not receiver.pending
+    receiver.times["cam"] = 40
+    receiver.poses["cam"] = Packet("pose", 40, pose)
+    receiver.receive("cam", image, 40)
+    assert "cam" in receiver.pending

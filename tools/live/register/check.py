@@ -13,14 +13,18 @@ from register.mesh import Mesh
 from register.solve import Estimate, errors, register
 
 
+def drifted(anchor: np.ndarray, pose: np.ndarray) -> bool:
+    """Use the same registration check at the hub and on room subscribers."""
+    cm, deg = errors(anchor, pose)
+    return cm >= 2 or deg >= 0.5
+
+
 def calibration(estimate: Estimate | None, anchor: np.ndarray | None, spec: dict) -> dict:
     state = "lost"
     if estimate:
         state = "registered"
-        if anchor is not None:
-            cm, deg = errors(anchor, estimate.pose)
-            if cm >= 2 or deg >= 0.5:
-                state = "drift"
+        if anchor is not None and drifted(anchor, estimate.pose):
+            state = "drift"
     fallback = anchor if anchor is not None else np.array(spec["candidates"][0])
     return {
         "pose": (estimate.pose if estimate else fallback).tolist(),
