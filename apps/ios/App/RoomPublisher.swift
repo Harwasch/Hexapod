@@ -288,6 +288,7 @@
       var packet = Packet(batch.kind, ms: nowMS())
       packet.anchor = batch.id
       packet.color = 0  // Uncoloured spatial geometry.
+      var local = [Int: UInt16]()
       let indices = faces.buffer.contents()
       for i in (range.lowerBound * 3)..<(range.upperBound * 3) {
         let index =
@@ -295,11 +296,17 @@
           ? Int(indices.load(fromByteOffset: i * 4, as: UInt32.self))
           : Int(indices.load(fromByteOffset: i * 2, as: UInt16.self))
         guard index < vertices.count else { return packets }
+        if let existing = local[index] {
+          packet.indices.append(existing)
+          continue
+        }
         let point = vertices.buffer.contents().advanced(
           by: vertices.offset + index * vertices.stride)
         let f = point.assumingMemoryBound(to: Float.self)
         let v = anchor.transform * SIMD4<Float>(f[0], f[1], f[2], 1)
-        packet.indices.append(UInt16(packet.indices.count))
+        let next = UInt16(packet.values.count / 3)
+        local[index] = next
+        packet.indices.append(next)
         packet.values += [v.x, v.y, v.z]
       }
       packets.append(packet)

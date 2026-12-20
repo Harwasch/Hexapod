@@ -48,6 +48,20 @@ def test_spatial_scan_updates_and_uncertainty():
         packet = chunks.packet(k, 0)
         assert packet.color == 0 and len(packet.encode()) < 15 * 1024
         assert chunks.packet(k, 1).kind == "update"
-        centers = np.array(packet.values).reshape(-1, 3, 3).mean(1)
+        xyz = np.array(packet.values).reshape(-1, 3)
+        centers = xyz[np.array(packet.indices).reshape(-1, 3)].mean(1)
         assert len(np.unique(np.floor(centers), axis=0)) == 1
     assert reported(p, 3.99) != reported(p, 4)
+
+
+def test_mesh_packet_shares_vertices_without_welding_nearby_returns():
+    from sim.lidar import Chunks
+
+    room = Chunks()
+    faces = np.array([[[1, 2, 3], [4, 5, 6], [7, 8, 9]], [[1, 2, 3.01], [7, 8, 9], [4, 5, 6]]])
+    room.cells[7] = faces
+    packet = Packet.decode(room.packet(7, 100).encode())
+    assert len(packet.values) == 4 * 3
+    np.testing.assert_allclose(
+        np.array(packet.values).reshape(-1, 3)[list(packet.indices)], faces.reshape(-1, 3)
+    )

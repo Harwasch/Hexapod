@@ -71,8 +71,9 @@ class Chunks:
         faces = self.cells[key]
         kind = "update" if key in self.sent else "add"
         self.sent.add(key)
+        vertices, indices = np.unique(faces.reshape(-1, 3), axis=0, return_inverse=True)
         return Packet(
-            kind, stamp, tuple(faces.ravel().tolist()), key, 0, tuple(range(len(faces) * 3))
+            kind, stamp, tuple(vertices.ravel().tolist()), key, 0, tuple(indices.ravel().tolist())
         )
 
     def next(self, stamp: int) -> Packet | None:

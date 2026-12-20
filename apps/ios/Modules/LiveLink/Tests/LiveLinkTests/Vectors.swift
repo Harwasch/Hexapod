@@ -18,6 +18,14 @@ final class Vectors: XCTestCase {
     XCTAssertEqual(result.removed, [last.id])
     XCTAssertEqual(schedule.next([:]).removed, [first.id])
   }
+  func testSharedVerticesKeepBothFaces() throws {
+    var packet = Packet(.update, ms: 10)
+    packet.values = [0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0]
+    packet.indices = [0, 1, 2, 2, 1, 3]
+    let copy = try Packet.decode(packet.encode())
+    XCTAssertEqual(copy.values, packet.values)
+    XCTAssertEqual(copy.indices, packet.indices)
+  }
   func testProtocol() throws {
     var root = URL(fileURLWithPath: #filePath)
     for _ in 0..<7 { root.deleteLastPathComponent() }
