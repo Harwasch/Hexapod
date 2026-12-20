@@ -23,7 +23,7 @@ const lines = [
   "The publisher stamps Unix ms before packing. The browser records data arrival and the return of the first Three.js render call after applying the packet. This includes frame scheduling and draw submission. Display scanout is outside the measurement. Both endpoints use the host clock.",
   "",
   "| Preset | Topic | Count | Send to draw | Receive to draw | Send to receive |",
-  "|---|---|---:|---:|---:|---:|",
+  "|---|---|---:|---:|---:|---:|---:|",
 ];
 for (const run of runs) {
   for (const topic of ["pose", "mesh"]) {
@@ -52,19 +52,35 @@ lines.push(
   "",
   "Video uses the delta of inbound-rtp bytesReceived in browser WebRTC stats per subscribed track. Data counts application payload bytes by sending participant, including depth, control and timing. Transport overhead and background raw upload are excluded. The fixed camera sees a static scene. Encoder ceilings do not prescribe actual content rates.",
   "",
-  "| Preset | Sensor | Video | Data | Total |",
-  "|---|---|---:|---:|---:|",
+  "| Preset | Sensor | Video | Data | Mean total | Total p50 / p95 (1 s) |",
+  "|---|---|---:|---:|---:|---:|",
 );
-for (const { level, before, after } of runs) {
+for (const { level, before, after, readings } of runs) {
   for (const track of after.tracks) {
     const first = before.tracks.find((t) => t.name === track.name);
     const rate = (k) => ((track[k] - first[k]) * 8) / (after.time - before.time) / 1000;
     const video = rate("video"),
       data = rate("data");
     if (!(video > 0 && data > 0)) throw Error("No media for " + track.name + " " + level);
+    const totals = readings.slice(1).map((end, i) => {
+      const bytes = (r) => {
+        const t = r.tracks.find((t) => t.name === track.name);
+        return t.video + t.data;
+      };
+      return (
+        ((bytes(end) - bytes(readings[i])) * 8) /
+        (end.time - readings[i].time) /
+        1000
+      ).toFixed(3);
+    });
     lines.push(
       "| " +
-        [level, track.name, ...[video, data, video + data].map((n) => n.toFixed(3))].join(" | ") +
+        [
+          level,
+          track.name,
+          ...[video, data, video + data].map((n) => n.toFixed(3)),
+          pair(totals),
+        ].join(" | ") +
         " |",
     );
   }

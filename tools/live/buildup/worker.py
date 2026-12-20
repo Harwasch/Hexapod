@@ -268,6 +268,12 @@ async def run(scene: str, ready: Path | None = None, refine: Refine | None = Non
                     schedule(add(still))
             else:
                 camera.update(p.topic, p.data)
+                # Fixed RGB-only feeds cannot contribute to RGB-D fusion.
+                if p.topic in ("frame", "budget"):
+                    for pub in p.participant.track_publications.values():
+                        wanted = camera.scanning and camera.k is not None
+                        if pub.subscribed != wanted:
+                            pub.set_subscribed(wanted)
         except (
             KeyError,
             ValueError,
@@ -312,7 +318,7 @@ async def run(scene: str, ready: Path | None = None, refine: Refine | None = Non
     room.on("track_subscribed", subscribed)
     room.on("data_received", packet)
     room.on("participant_disconnected", lambda person: cameras.pop(person.identity[7:], None))
-    await room.connect(grant["url"], grant["token"])
+    await room.connect(grant["url"], grant["token"], options=rtc.RoomOptions(auto_subscribe=False))
     if ready:
         ready.touch()
     try:

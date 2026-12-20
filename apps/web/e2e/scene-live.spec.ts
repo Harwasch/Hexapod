@@ -32,11 +32,11 @@ async function benchmark(page: Page) {
   const results = [];
   if (process.env.SCENE_PROFILE) {
     const stage = page.locator(".stage");
-    for (const name of ["Photo","Mesh"]) {
-      const button=page.locator("nav").getByRole("button",{name,exact:true})
-      if(await button.getAttribute("aria-pressed")==="true") await button.click()
+    for (const name of ["Photo", "Mesh"]) {
+      const button = page.locator("nav").getByRole("button", { name, exact: true });
+      if ((await button.getAttribute("aria-pressed")) === "true") await button.click();
     }
-    await expect(stage).toHaveAttribute("data-photo-visible","false");
+    await expect(stage).toHaveAttribute("data-photo-visible", "false");
   }
   for (const level of ["Idle", "Watch", "Live", "Scan"]) {
     for (const tile of await page.locator("article").all()) {
@@ -52,19 +52,23 @@ async function benchmark(page: Page) {
         ),
       )
       .toBe(true);
-    if(process.env.SCENE_PROFILE && level==="Scan"){
-      await page.evaluate(()=>document.querySelectorAll("video").forEach(v=>v.pause()));
+    if (process.env.SCENE_PROFILE && level === "Scan") {
+      await page.evaluate(() => document.querySelectorAll("video").forEach((v) => v.pause()));
     }
     // Exclude the codec switch, then collect a fixed stats window.
     await page.waitForTimeout(2500);
     const before = await reading(page);
-    await page.waitForTimeout(10000);
-    const after = await reading(page);
+    const readings = [before];
+    for (let i = 1; i <= 10; i++) {
+      await page.waitForTimeout(Math.max(0, before.time + i * 1000 - Date.now()));
+      readings.push(await reading(page));
+    }
+    const after = readings[10]!;
     const samples = await page.evaluate(
       ({ start, end }) => window.sceneBench.samples.filter((s) => s.ms >= start && s.drawn <= end),
       { start: before.time, end: after.time },
     );
-    results.push({ level, before, after, samples });
+    results.push({ level, before, after, readings, samples });
   }
   execFileSync(process.execPath, [resolve(live, "bench/report.mjs")], {
     input: JSON.stringify(results),
@@ -121,7 +125,7 @@ test("scene room draws the scanning phone and the RTSP camera", async ({ page })
       await expect.poll(() => count("trail")).toBeGreaterThan(100);
       await page.screenshot({
         path: resolve(live, "../../docs/images/live-reality/scan.jpg"),
-        quality: 82,
+        quality: 68,
       });
       await page.mouse.move(490, 455);
       await page.mouse.down();
@@ -129,7 +133,7 @@ test("scene room draws the scanning phone and the RTSP camera", async ({ page })
       await page.mouse.up();
       await page.screenshot({
         path: resolve(live, "../../docs/images/live-reality/orbit.jpg"),
-        quality: 80,
+        quality: 68,
       });
     }
     for (const label of ["Cameras", "Mesh", "Photo", "Live", "Agent model"]) {
