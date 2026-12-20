@@ -1,15 +1,26 @@
 """One room per scan. Serialize changes against the scene head."""
 
 import base64
+from collections.abc import Iterator
 from datetime import datetime, timedelta
 from typing import Annotated
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Query, Request, Response
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Body,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+)
 from livekit import api
 from pydantic import AwareDatetime
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession, RequireWriteOrPhoneKey, RequireWriteToken, SettingsDep
 from app.models import Capture
@@ -22,6 +33,17 @@ from app.services.scene_history import visible_elements, visible_events
 
 router = APIRouter(prefix="/scenes", tags=["scenes"])
 operator = [RequireWriteToken]
+
+
+def snapshot_reader(db: DbSession) -> Iterator[Session]:
+    # Keep all queries on one PostgreSQL snapshot, even when an observation
+    # commits between the head, roster and history reads.
+    with Session(db.get_bind()) as reader:
+        reader.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+        yield reader
+
+
+SnapshotReader = Annotated[Session, Depends(snapshot_reader)]
 
 
 def scene(db: DbSession, scene_id: UUID, *, lock: bool = False) -> Scene:
@@ -275,11 +297,11 @@ def revise(scene_id: UUID, value: s.RevisionCreate, db: DbSession) -> s.Revision
 @router.get("/{scene_id}/snapshot", dependencies=operator)
 def snapshot(
     scene_id: UUID,
-    db: DbSession,
+    db: SnapshotReader,
     at: AwareDatetime | None = None,
     as_believed_at: AwareDatetime | None = None,
 ) -> s.Snapshot:
-    head = scene(db, scene_id, lock=True)
+    head = scene(db, scene_id)
     result = s.SceneRead.model_validate(head)
     known = as_believed_at or utcnow()
     instant = at or utcnow()

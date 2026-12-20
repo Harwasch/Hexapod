@@ -7,7 +7,7 @@ from fastapi import APIRouter
 from sqlalchemy import select
 
 from app.api.deps import DbSession
-from app.api.v1.scenes import operator, revise, scene
+from app.api.v1.scenes import SnapshotReader, operator, revise, scene
 from app.models.scene_library import LibraryEntry
 from app.schemas.scene import ElementCreate, RevisionCreate, RevisionRead
 from app.schemas.scene_library import ObjectClass, ObjectInstance, ObjectLibrary
@@ -27,8 +27,8 @@ def entries(db: DbSession, scene_id: UUID, kind: str) -> list[LibraryEntry]:
 
 
 @router.get("", dependencies=operator)
-def library(scene_id: UUID, db: DbSession) -> ObjectLibrary:
-    scene(db, scene_id, lock=True)
+def library(scene_id: UUID, db: SnapshotReader) -> ObjectLibrary:
+    scene(db, scene_id)
     return ObjectLibrary(
         classes=[ObjectClass.model_validate(e.data) for e in entries(db, scene_id, "classes")],
         instances=[

@@ -172,3 +172,29 @@ def test_every_scene_read_requires_operator(client: TestClient, monkeypatch: Mon
         assert client.get(url).status_code == 401
         assert client.get(url, headers={"Authorization": "Bearer invalid"}).status_code == 401
         assert client.get(url, headers={"Authorization": "Bearer " + token}).status_code == status
+
+
+def test_composite_reads_allow_concurrent_writers(client: TestClient, engine: Any) -> None:
+    from sqlalchemy import event, text
+
+    root = "/api/v1/scenes"
+    scene_id = client.post(root, json={"name": "Room"}).json()["id"]
+    isolation = []
+
+    def check(conn: Any, cursor: Any, statement: str, *args: Any) -> None:
+        if "FROM scenes" not in statement or "scenes.name" not in statement:
+            return
+        # Take the writer lock during the read, in an independent transaction.
+        with engine.begin() as writer:
+            writer.execute(
+                text("SELECT id FROM scenes WHERE id=:id FOR UPDATE NOWAIT"), {"id": scene_id}
+            )
+        isolation.append(conn.scalar(text("SHOW transaction_isolation")))
+
+    event.listen(engine, "after_cursor_execute", check)
+    try:
+        for suffix in ("/snapshot", "/library"):
+            assert client.get(f"{root}/{scene_id}{suffix}").status_code == 200
+    finally:
+        event.remove(engine, "after_cursor_execute", check)
+    assert isolation == ["repeatable read", "repeatable read"]
