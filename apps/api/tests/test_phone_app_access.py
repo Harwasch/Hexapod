@@ -36,6 +36,8 @@ QUESTION = {"id": "q", "question": "What is here?", "keyframes": [], "deviceEnti
 # reads and public POSTs, plus the non-schema alias. Updating this is a scope decision.
 ALLOW = {
     ("POST", "/api/v1/scenes/phone"),
+    ("POST", "/api/v1/scenes/phone/{scan_id}/stop"),
+    ("POST", "/api/v1/scenes/{scene_id}/build"),
     ("POST", "/v1/scenes/phone"),
     ("POST", "/api/v1/phone/check"),
     ("POST", "/api/v1/phone/captures"),

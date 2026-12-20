@@ -2745,6 +2745,32 @@
       "CalibrationCreate": {
         "additionalProperties": false,
         "properties": {
+          "distortion": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Distortion"
+          },
+          "inliers": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inliers"
+          },
           "intrinsics": {
             "items": {
               "type": "number"
@@ -2774,6 +2800,55 @@
             "minimum": 0.0,
             "title": "Quality",
             "type": "number"
+          },
+          "registration": {
+            "anyOf": [
+              {
+                "enum": [
+                  "registered",
+                  "drift",
+                  "lost"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Registration"
+          },
+          "residualPx": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Residualpx"
+          },
+          "resolution": {
+            "anyOf": [
+              {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "integer"
+                  }
+                ],
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolution"
           }
         },
         "required": [
@@ -2793,6 +2868,32 @@
             "title": "Createdat",
             "type": "string"
           },
+          "distortion": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Distortion"
+          },
+          "inliers": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inliers"
+          },
           "intrinsics": {
             "items": {
               "type": "number"
@@ -2822,6 +2923,55 @@
             "minimum": 0.0,
             "title": "Quality",
             "type": "number"
+          },
+          "registration": {
+            "anyOf": [
+              {
+                "enum": [
+                  "registered",
+                  "drift",
+                  "lost"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Registration"
+          },
+          "residualPx": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Residualpx"
+          },
+          "resolution": {
+            "anyOf": [
+              {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "integer"
+                  }
+                ],
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolution"
           },
           "version": {
             "title": "Version",
@@ -21875,6 +22025,30 @@
         "title": "ScaleSource",
         "type": "string"
       },
+      "ScanBuild": {
+        "additionalProperties": false,
+        "properties": {
+          "keepImproving": {
+            "title": "Keepimproving",
+            "type": "boolean"
+          },
+          "quality": {
+            "enum": [
+              "fast",
+              "high",
+              "max"
+            ],
+            "title": "Quality",
+            "type": "string"
+          }
+        },
+        "required": [
+          "quality",
+          "keepImproving"
+        ],
+        "title": "ScanBuild",
+        "type": "object"
+      },
       "ScanRequestCreate": {
         "additionalProperties": false,
         "description": "What the landing page's \"Request a site scan\" form sends (src/landing/form.ts).",
@@ -22535,6 +22709,18 @@
       "SceneRead": {
         "additionalProperties": false,
         "properties": {
+          "buildJobId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Buildjobid"
+          },
           "captureId": {
             "anyOf": [
               {
@@ -22557,11 +22743,32 @@
             "title": "Id",
             "type": "string"
           },
+          "keepImproving": {
+            "default": false,
+            "title": "Keepimproving",
+            "type": "boolean"
+          },
           "name": {
             "maxLength": 160,
             "minLength": 1,
             "title": "Name",
             "type": "string"
+          },
+          "quality": {
+            "anyOf": [
+              {
+                "enum": [
+                  "fast",
+                  "high",
+                  "max"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quality"
           },
           "scanId": {
             "anyOf": [
@@ -22574,6 +22781,18 @@
               }
             ],
             "title": "Scanid"
+          },
+          "stoppedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stoppedat"
           },
           "version": {
             "title": "Version",
@@ -46405,6 +46624,84 @@
         ]
       }
     },
+    "/api/v1/scenes/phone/{scan_id}/stop": {
+      "post": {
+        "operationId": "stop_scan_api_v1_scenes_phone__scan_id__stop_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scan_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scan Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SceneRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeOrPhoneKey": []
+          }
+        ],
+        "summary": "Stop Scan",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
     "/api/v1/scenes/{scene_id}": {
       "get": {
         "operationId": "get_scene_api_v1_scenes__scene_id__get",
@@ -46473,6 +46770,94 @@
           }
         },
         "summary": "Get Scene",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/build": {
+      "post": {
+        "operationId": "build_scan_api_v1_scenes__scene_id__build_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScanBuild"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SceneRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeOrPhoneKey": []
+          }
+        ],
+        "summary": "Build Scan",
         "tags": [
           "scenes"
         ]

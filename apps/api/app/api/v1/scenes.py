@@ -4,7 +4,7 @@ from datetime import timedelta
 from typing import Annotated
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request
 from livekit import api
 from pydantic import AwareDatetime
 from sqlalchemy import or_, select
@@ -15,6 +15,7 @@ from app.models import Capture
 from app.models.base import utcnow
 from app.models.scene import Calibration, Element, Revision, Scene, SceneEvent, Sensor
 from app.schemas import scene as s
+from app.services import scan_build
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 
 router = APIRouter(prefix="/scenes", tags=["scenes"])
@@ -267,11 +268,49 @@ def room_grant(
 
 
 @router.post("/phone", dependencies=[RequireWriteOrPhoneKey], status_code=201)
-def start_phone(value: s.PhoneScan, db: DbSession, settings: SettingsDep) -> s.Grant:
+def start_phone(
+    value: s.PhoneScan, request: Request, db: DbSession, settings: SettingsDep
+) -> s.Grant:
     # A phone may only publish as the new sensor it creates in a new room.
     scene_id, participant = uuid4(), uuid4()
     grant = mint(settings, scene_id, "sensor", participant)
-    db.add(Scene(id=scene_id, name=value.name, scan_id=value.scan_id))
+    db.add(
+        Scene(
+            id=scene_id,
+            name=value.name,
+            scan_id=value.scan_id,
+            phone_owned=request.state.api_credential == "phone",
+        )
+    )
     db.add(Sensor(id=participant, scene_id=scene_id, name="iPhone", kind="phone", simulated=False))
     save(db)
     return grant
+
+
+@router.post("/phone/{scan_id}/stop", dependencies=[RequireWriteOrPhoneKey])
+def stop_scan(scan_id: UUID, request: Request, db: DbSession) -> s.SceneRead:
+    head = db.scalar(select(Scene).where(Scene.scan_id == scan_id).with_for_update())
+    if head is None:
+        raise NotFoundError("scan", scan_id)
+    scan_build.authorize(head, phone=request.state.api_credential == "phone")
+    if not head.stopped_at:
+        head.stopped_at = utcnow()
+        db.commit()
+    return s.SceneRead.model_validate(head)
+
+
+@router.post("/{scene_id}/build", dependencies=[RequireWriteOrPhoneKey])
+def build_scan(
+    scene_id: UUID, value: s.ScanBuild, request: Request, db: DbSession, background: BackgroundTasks
+) -> s.SceneRead:
+    head = scene(db, scene_id, lock=True)
+    scan_build.authorize(head, phone=request.state.api_credential == "phone")
+    if not head.stopped_at:
+        raise ConflictError("Scan still recording")
+    if head.quality and head.quality != value.quality:
+        raise ConflictError("Quality already selected")
+    head.quality = value.quality
+    head.keep_improving = value.keep_improving
+    scan_build.dispatch(db, head, background)
+    db.commit()
+    return s.SceneRead.model_validate(head)

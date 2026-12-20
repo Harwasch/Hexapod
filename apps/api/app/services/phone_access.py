@@ -17,7 +17,7 @@ ORIGIN = "phone-key"
 
 def require_explicit_refine(request: Request, settings: Settings) -> None:
     """Legacy clients auto-call process after upload; refuse those paid requests."""
-    if not settings.phone_upload_auto_process and request.headers.get("X-Hex-Refine") != "1":
+    if request.headers.get("X-Hex-Refine") != "1":
         raise ConflictError("Update the app to refine in the cloud")
 
 
