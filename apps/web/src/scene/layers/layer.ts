@@ -7,6 +7,8 @@ export interface Context {
   state: ReturnType<typeof memory>;
   invalidate: () => void;
   preview: (version: number, signal: AbortSignal) => Promise<ArrayBuffer>;
+
+  read: <T>(path: string) => Promise<T>;
 }
 export interface Layer {
   group: Group;

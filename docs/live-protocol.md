@@ -163,3 +163,11 @@ vectors include the following optional fields. Unknown fields can be ignored.
   `effectiveAt` equal to the removal time. Later observations keep their
   intervals. `/versions?as_believed_at=...` lists the original decisions
   through the cutoff, including superseded ones.
+
+## v1.5 · Object library
+
+Agent objects use the same versioned state, bounds, evidence and provenance
+as Live movers. The layers are `agent/shell`, `agent/big`, `agent/small`
+and `agent/movers`. Committed instances reference an immutable
+`library/instances/<version>/<id>` first. Resolve that revision at replay.
+All additions since v1 are cumulative. Packed messages retain version 1.

@@ -26,6 +26,8 @@ export function stage(
   host: HTMLDivElement,
   state: ReturnType<typeof memory>,
   preview: Context["preview"],
+
+  read: Context["read"],
 ) {
   const scene = new T.Scene();
   // Spark filters projected footprints itself. Multisampling the full transparent
@@ -106,7 +108,7 @@ export function stage(
       host.dataset.mesh = String(active.Mesh.group.children.length);
     });
   }
-  const context = { renderer, camera, state, invalidate, preview };
+  const context = { renderer, camera, state, invalidate, preview, read };
   const createLayers = (source = context) =>
     Object.fromEntries(
       Object.entries(factories).map(([name, factory]) => [name, factory(source)]),

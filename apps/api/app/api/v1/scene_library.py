@@ -1,0 +1,108 @@
+"""Append-only object memory. Serialize both writers on the scene lock."""
+
+from typing import Literal
+from uuid import UUID
+
+from fastapi import APIRouter
+from sqlalchemy import select
+
+from app.api.deps import DbSession
+from app.api.v1.scenes import operator, revise, scene
+from app.models.scene_library import LibraryEntry
+from app.schemas.scene import ElementCreate, RevisionCreate, RevisionRead
+from app.schemas.scene_library import ObjectClass, ObjectInstance, ObjectLibrary
+from app.services.errors import ConflictError, NotFoundError
+
+router = APIRouter(prefix="/scenes/{scene_id}/library", tags=["scenes"])
+
+
+def entries(db: DbSession, scene_id: UUID, kind: str) -> list[LibraryEntry]:
+    stmt = (
+        select(LibraryEntry)
+        .where(LibraryEntry.scene_id == scene_id, LibraryEntry.kind == kind)
+        .distinct(LibraryEntry.key)
+        .order_by(LibraryEntry.key, LibraryEntry.version.desc())
+    )
+    return list(db.scalars(stmt))
+
+
+@router.get("")
+def library(scene_id: UUID, db: DbSession) -> ObjectLibrary:
+    scene(db, scene_id, lock=True)
+    return ObjectLibrary(
+        classes=[ObjectClass.model_validate(e.data) for e in entries(db, scene_id, "classes")],
+        instances=[
+            ObjectInstance.model_validate(e.data) for e in entries(db, scene_id, "instances")
+        ],
+    )
+
+
+@router.get("/{kind}/{version}/{key}")
+def historical(
+    scene_id: UUID, kind: Literal["classes", "instances"], version: int, key: str, db: DbSession
+) -> ObjectClass | ObjectInstance:
+    entry = db.get(LibraryEntry, (scene_id, kind, key, version))
+    if entry is None:
+        raise NotFoundError(kind, key)
+    schema = ObjectClass if kind == "classes" else ObjectInstance
+    return schema.model_validate(entry.data)
+
+
+def append(
+    db: DbSession, scene_id: UUID, kind: str, key: str, value: ObjectClass | ObjectInstance
+) -> None:
+    previous = db.scalar(
+        select(LibraryEntry)
+        .where(
+            LibraryEntry.scene_id == scene_id, LibraryEntry.kind == kind, LibraryEntry.key == key
+        )
+        .order_by(LibraryEntry.version.desc())
+        .limit(1)
+    )
+    if value.version != (previous.version if previous else 0) + 1:
+        raise ConflictError("Stale library version")
+    if (
+        previous
+        and isinstance(value, ObjectInstance)
+        and previous.data["class_name"] != value.class_name
+    ):
+        raise ConflictError("Instance class changed")
+    db.add(
+        LibraryEntry(
+            scene_id=scene_id,
+            kind=kind,
+            key=key,
+            version=value.version,
+            data=value.model_dump(mode="json"),
+        )
+    )
+
+
+@router.post("/classes", dependencies=operator, status_code=201)
+def learn(scene_id: UUID, value: ObjectClass, db: DbSession) -> ObjectClass:
+    scene(db, scene_id, lock=True)
+    append(db, scene_id, "classes", value.name, value)
+    db.commit()
+    return value
+
+
+@router.post("/instances", dependencies=operator, status_code=201)
+def commit(scene_id: UUID, value: ObjectInstance, db: DbSession) -> RevisionRead:
+    scene(db, scene_id, lock=True)
+    historical(scene_id, "classes", value.class_version, value.class_name, db)
+    key = str(value.id)
+    append(db, scene_id, "instances", key, value)
+    element = ElementCreate(
+        id="agent:" + key,
+        class_name=value.class_name,
+        layer="agent/" + value.stage,
+        pose=value.pose,
+        bounds=value.bounds,
+        provenance="inferred",
+        evidence_refs=[
+            f"library/instances/{value.version}/{key}",
+            *(item.frame for item in value.evidence),
+        ],
+    )
+    # revise owns the commit, so an instance and its scene element become visible together.
+    return revise(scene_id, RevisionCreate(op="upsert", element=element), db)

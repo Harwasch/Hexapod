@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from typing import Annotated
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Body, HTTPException, Query, BackgroundTasks, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Query, Request, Response
 from livekit import api
 from pydantic import AwareDatetime
 from sqlalchemy import func, select
@@ -204,12 +204,18 @@ def append(db: DbSession, head: Scene, value: s.RevisionCreate, now: datetime) -
         if value.expected_version is not None:
             db.flush()
             previous = db.scalar(
-                select(Revision).where(
-                    Revision.scene_id == scene_id, Revision.element_id == key,
-                    Revision.effective_at <= effective
-                ).order_by(Revision.effective_at.desc(), Revision.version.desc()).limit(1)
+                select(Revision)
+                .where(
+                    Revision.scene_id == scene_id,
+                    Revision.element_id == key,
+                    Revision.effective_at <= effective,
+                )
+                .order_by(Revision.effective_at.desc(), Revision.version.desc())
+                .limit(1)
             )
-            if value.expected_version != (previous.version if previous and previous.op == "upsert" else 0):
+            if value.expected_version != (
+                previous.version if previous and previous.op == "upsert" else 0
+            ):
                 raise ConflictError("Element changed since preview was built")
         if value.op == "upsert" and value.element:
             db.add(
@@ -392,6 +398,7 @@ def preview(scene_id: UUID, version: int, db: DbSession) -> Response:
             "X-Content-Type-Options": "nosniff",
         },
     )
+
 
 @router.post("/phone/{scan_id}/stop", dependencies=[RequireWriteOrPhoneKey])
 def stop_scan(scan_id: UUID, request: Request, db: DbSession) -> s.SceneRead:
