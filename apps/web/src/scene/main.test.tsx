@@ -1,0 +1,180 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
+import { useSettings } from "@/state/settings";
+import { App } from "./main";
+import { join } from "./room";
+import { memory, type Snapshot } from "./store";
+
+vi.mock("./room", () => ({ join: vi.fn() }));
+
+const scene = { id: "one", name: "Studio", createdAt: "2026-12-19T13:00:00Z", version: 0 };
+const snapshot: Snapshot = { scene, sensors: [], elements: [], events: [] };
+const seek = vi.fn(() => Promise.resolve());
+const dispose = vi.fn();
+const json = (data: unknown) => Promise.resolve(Response.json(data));
+function setup(hash = "") {
+  history.replaceState(null, "", "/scene.html" + hash);
+  vi.mocked(join).mockReturnValue({
+    view: { coverage: () => ({ frames: 0, splats: 0 }), visible: vi.fn() },
+    state: memory(),
+    seek,
+    dispose,
+  } as unknown as ReturnType<typeof join>);
+  const request = vi.fn((url: string) => json(url.endsWith("/snapshot") ? snapshot : []));
+  vi.stubGlobal("fetch", request);
+  return request;
+}
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  useSettings.getState().reset();
+});
+
+test("the index sorts by instant and marks only active and simulated scenes", async () => {
+  const request = setup();
+  request.mockImplementation((url) => {
+    if (url.endsWith("/scenes"))
+      return json([
+        { ...scene, id: "two", name: "Hall", createdAt: "2026-12-19T14:00:00+02:00" },
+        { ...scene, captureId: "capture" },
+      ]);
+    if (url.endsWith("/active")) return json(["one"]);
+    if (url.endsWith("/one/sensors")) return json([{ simulated: true }]);
+    if (url.includes("/captures")) return json([{ id: "capture", siteId: "site" }]);
+    if (url.endsWith("/sites")) return json([{ id: "site", thumbnailUrl: "/photo.jpg" }]);
+    return json([]);
+  });
+  render(<App />);
+  const cards = within(await screen.findByRole("list")).getAllByRole("link");
+  expect(cards.map((row) => row.getAttribute("href"))).toEqual([
+    "scene.html#one",
+    "scene.html#two",
+  ]);
+  expect(await within(cards[0]!).findByText("Live")).toBeVisible();
+  expect(await within(cards[0]!).findByText("Simulated")).toBeVisible();
+  expect(cards[0]!.querySelector("img")).toHaveAttribute("src", "/photo.jpg");
+  expect(cards[1]).toHaveTextContent("Hall");
+  expect(screen.getAllByText("Live")).toHaveLength(1);
+  expect(join).not.toHaveBeenCalled();
+});
+
+test("only visible cards poll for presence and a hidden tab resumes immediately", async () => {
+  vi.useFakeTimers();
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const request = setup();
+  let polls = 0;
+  request.mockImplementation((url) => {
+    if (url.endsWith("/scenes")) return json([scene]);
+    if (url.endsWith("/active")) return json(++polls === 1 ? ["one"] : []);
+    return json([]);
+  });
+  const { unmount } = render(<App />);
+  const advance = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  await advance(0);
+  expect(screen.getByText("Live")).toBeVisible();
+  await advance(5000);
+  expect(screen.queryByText("Live")).toBeNull();
+  hidden.mockReturnValue(true);
+  fireEvent(document, new Event("visibilitychange"));
+  await advance(10000);
+  expect(polls).toBe(2);
+  hidden.mockReturnValue(false);
+  fireEvent(document, new Event("visibilitychange"));
+  await advance(0);
+  expect(polls).toBe(3);
+  unmount();
+  await advance(10000);
+  expect(polls).toBe(3);
+});
+
+test("an empty index never starts a room", async () => {
+  setup();
+  render(<App />);
+  expect(await screen.findByText("No scenes")).toBeVisible();
+  expect(join).not.toHaveBeenCalled();
+});
+
+test("production waits for the operator token before discovery", async () => {
+  const request = setup();
+  vi.stubEnv("PROD", true);
+  render(<App />);
+  const field = screen.getByLabelText("Write token");
+  expect(field).toHaveAttribute("type", "password");
+  expect(request).not.toHaveBeenCalled();
+  const value = crypto.randomUUID();
+  fireEvent.change(field, { target: { value } });
+  fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+  expect(await screen.findByText("No scenes")).toBeVisible();
+  expect(useSettings.getState().writeToken === value).toBe(true);
+  expect(join).not.toHaveBeenCalled();
+});
+
+test.each([401, 403, 404])("snapshot %i never starts a stage or a timeline", async (status) => {
+  setup("#one").mockResolvedValue(new Response(null, { status }));
+  render(<App />);
+  if (status === 404) {
+    expect(await screen.findByText("Scene not found")).toBeVisible();
+    expect(screen.getByRole("link", { name: "Scenes" })).toHaveAttribute("href", "scene.html");
+  } else expect(await screen.findByLabelText("Write token")).toBeVisible();
+  expect(document.querySelector(".stage,footer")).toBeNull();
+  expect(join).not.toHaveBeenCalled();
+});
+
+test("a late snapshot cannot reopen a room after navigating back", async () => {
+  let resolve!: (response: Response) => void;
+  const result = new Promise<Response>((done) => {
+    resolve = done;
+  });
+  setup("#one").mockReturnValueOnce(result);
+  render(<App />);
+  act(() => {
+    history.replaceState(null, "", "/scene.html");
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  });
+  expect(await screen.findByText("No scenes")).toBeVisible();
+  await act(async () => {
+    resolve(Response.json(snapshot));
+    await result;
+  });
+  expect(join).not.toHaveBeenCalled();
+  expect(screen.getByText("No scenes")).toBeVisible();
+});
+
+test("a connection failure offers a retry without starting the timeline", async () => {
+  setup("#one").mockRejectedValue(new TypeError());
+  render(<App />);
+  expect(await screen.findByText("Offline")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Reconnect" })).toBeVisible();
+  expect(join).not.toHaveBeenCalled();
+});
+
+test("the timeline only mounts online and stops playback on disconnect", async () => {
+  setup("#one");
+  render(<App />);
+  await screen.findByRole("heading", { name: scene.name });
+  const update = vi.mocked(join).mock.calls[0]![2];
+  const status = (value: string) => act(() => update(scene.name, [], value, scene));
+  status("Connecting");
+  expect(screen.queryByRole("slider")).toBeNull();
+  expect(seek).not.toHaveBeenCalled();
+  status("Online");
+  fireEvent.click(screen.getByRole("button", { name: "Play" }));
+  expect(screen.getByRole("button", { name: "Pause" })).toBeVisible();
+  status("Offline");
+  expect(screen.queryByRole("slider")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
+  status("Online");
+  expect(screen.getByRole("button", { name: "Play" })).toBeVisible();
+  act(() => {
+    history.replaceState(null, "", "/scene.html");
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  });
+  expect(await screen.findByText("No scenes")).toBeVisible();
+  expect(dispose).toHaveBeenCalledOnce();
+});

@@ -1,7 +1,7 @@
 import { Room, RoomEvent, Track, type RemoteTrack } from "livekit-client";
 import type { components } from "@twin/contracts";
 import { decode, offset, presets, type Level } from "@twin/live";
-import { useSettings } from "@/state/settings";
+import { sceneBase, sceneHeaders, type Failure } from "./api";
 import { memory, type Delta, type Snapshot } from "./store";
 import { stage } from "./stage";
 
@@ -32,12 +32,12 @@ const encoder = new TextEncoder(),
   decoder = new TextDecoder();
 export function join(
   host: HTMLDivElement,
-  sceneId: string,
-  update: (name: string, sensors: Sensor[], status: string, scene?: Snapshot["scene"]) => void,
+  initial: Snapshot,
+  update: (name: string, sensors: Sensor[], status: string, scene: Snapshot["scene"]) => void,
+  onFailure: (failure: Failure) => void,
 ) {
-  const base =
-    (import.meta.env.VITE_API_BASE_URL ?? "") + "/api/v1/scenes/" + encodeURIComponent(sceneId);
-  let scene: Snapshot["scene"] | undefined;
+  const base = sceneBase(initial.scene.id);
+  let scene = initial.scene;
   const state = memory();
   const view = stage(
     host,
@@ -45,7 +45,7 @@ export function join(
     async (version, signal) => {
       const response = await fetch(base + "/previews/" + String(version), {
         signal,
-        headers: writeToken ? { Authorization: "Bearer " + writeToken } : {},
+        headers: sceneHeaders(),
       });
       if (!response.ok) throw Error("Preview unavailable");
       return response.arrayBuffer();
@@ -59,7 +59,6 @@ export function join(
   const sensors = new Map<string, Sensor>();
   const previous = new Map<string, { time: number; bytes: number }>();
   const abort = new AbortController();
-  const writeToken = useSettings.getState().writeToken;
   async function api<T>(path: string, body?: object, signal = abort.signal): Promise<T> {
     const result = await fetch(base + path, {
       signal,
@@ -67,10 +66,17 @@ export function join(
       body: body ? JSON.stringify(body) : undefined,
       headers: {
         ...(body ? { "Content-Type": "application/json" } : {}),
-        ...(writeToken ? { Authorization: "Bearer " + writeToken } : {}),
+        ...sceneHeaders(),
       },
     });
-    if (!result.ok) throw Error("Scene unavailable");
+    if (!result.ok) {
+      if (!closed && !signal.aborted) {
+        if (result.status === 401 || result.status === 403) onFailure("token");
+        if (result.status === 404 && ["", "/snapshot", "/token"].includes(path))
+          onFailure("missing");
+      }
+      throw Error("Scene unavailable");
+    }
     return (await result.json()) as T;
   }
   function notify() {
@@ -104,7 +110,10 @@ export function join(
     return s;
   }
   async function snapshot() {
-    const data = await api<Snapshot>("/snapshot");
+    load(await api<Snapshot>("/snapshot"));
+  }
+  function load(data: Snapshot) {
+    if (closed) return;
     scene = data.scene;
     name = data.scene.name;
     state.load(data);
@@ -334,10 +343,12 @@ export function join(
   }, 1000);
   room.on(RoomEvent.Disconnected, () => {
     status = "Offline";
+    pendingSeek?.abort();
     notify();
   });
   room.on(RoomEvent.Reconnecting, () => {
     status = "Connecting";
+    pendingSeek?.abort();
     notify();
   });
   room.on(RoomEvent.Reconnected, () => {
@@ -345,10 +356,9 @@ export function join(
     void snapshot().catch(() => undefined);
   });
   async function connect() {
-    // History can load even while the viewer waits for a room grant.
-    await snapshot();
-    if (closed) return;
+    load(initial);
     const grant = await api<components["schemas"]["Grant"]>("/token", { role: "viewer" });
+    if (closed) return;
     await room.connect(grant.url, grant.token);
     if (closed) {
       await room.disconnect();
@@ -359,6 +369,7 @@ export function join(
   }
   void connect().catch(() => {
     status = "Offline";
+    pendingSeek?.abort();
     notify();
   });
   return {

@@ -1,0 +1,31 @@
+import { useSettings } from "@/state/settings";
+
+export type Failure = "token" | "missing" | "offline";
+export const apiBase = (import.meta.env.VITE_API_BASE_URL ?? "") + "/api/v1";
+export const sceneBase = (id: string) => apiBase + "/scenes/" + encodeURIComponent(id);
+
+export function sceneHeaders(): Record<string, string> {
+  const token = useSettings.getState().writeToken.trim();
+  return token ? { Authorization: "Bearer " + token } : {};
+}
+
+class SceneError extends Error {
+  constructor(readonly status: number) {
+    super("Scene unavailable");
+  }
+}
+
+export async function read<T>(path: string, signal: AbortSignal): Promise<T> {
+  const response = await fetch(path, { signal, cache: "no-store", headers: sceneHeaders() });
+  if (!response.ok) throw new SceneError(response.status);
+  return (await response.json()) as T;
+}
+
+export function failure(error: unknown): Failure {
+  if (error instanceof SceneError) {
+    if (error.status === 401 || error.status === 403) return "token";
+    // FastAPI rejects malformed UUIDs before looking up the scene.
+    if (error.status === 404 || error.status === 422) return "missing";
+  }
+  return "offline";
+}

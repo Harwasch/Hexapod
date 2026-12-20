@@ -1,0 +1,133 @@
+@import "@twin/ui/styles.css";
+@import "../shared/product.css";
+
+.scene-browser {
+  --font-sans: Instrument, system-ui, sans-serif;
+  --glass-bg-flat: #171b21;
+  --glass-border: #303641;
+  grid-area: 1 / 1 / -1 / -1;
+  width: min(100%, 1040px);
+  margin: 0 auto;
+  padding: 20px 20px 48px;
+}
+.scene-browser .product-bar__brand {
+  padding: 4px;
+}
+.scene-browser h1 {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 28px;
+  margin: 40px 0 22px;
+}
+.scene-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
+  gap: 20px;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.scene-cards a {
+  display: block;
+  padding: 0;
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  color: inherit;
+  background: var(--glass-bg-flat);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow-soft);
+}
+.scene-cards a:hover,
+.scene-cards a:focus-visible {
+  border-color: #5898ff;
+}
+.scene-thumbnail {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  background: linear-gradient(145deg, #293342, #1b212b);
+}
+.scene-thumbnail img {
+  width: 100%;
+  height: 100%;
+  position: absolute;
+  object-fit: cover;
+}
+.scene-live {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  top: 14px;
+  left: 14px;
+  background: #c92e2a;
+  color: white;
+  padding: 5px 10px;
+  border-radius: 20px;
+  font-size: 13px;
+}
+.scene-live i {
+  background: currentColor;
+}
+.scene-meta {
+  padding: 16px 18px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 10px;
+}
+.scene-meta h2 {
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  font-weight: 600;
+}
+.scene-meta time {
+  grid-column: 1;
+  font-weight: 400;
+  color: var(--muted);
+}
+.scene-browser .scene-prompt {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+  margin: 32vh auto 0;
+  font-size: 23px;
+  font-weight: 600;
+}
+.scene-prompt h1 {
+  margin: 0;
+  font: inherit;
+}
+.scene-prompt h1 svg {
+  width: 23px;
+  height: 23px;
+  color: var(--muted);
+}
+.scene-prompt div {
+  display: flex;
+  width: min(100%, 338px);
+  gap: 8px;
+}
+.scene-prompt input {
+  background: #191e26;
+  border: 1px solid #3c4653;
+  font:
+    16px Instrument,
+    sans-serif;
+  border-radius: 9px;
+  padding: 0 12px;
+  height: 42px;
+}
+.scene-prompt button,
+.scene-prompt a {
+  background: var(--blue);
+  color: white;
+  padding: 11px 18px;
+}
+.scene-prompt button:hover,
+.scene-prompt a:hover {
+  background: #064fdc;
+}
