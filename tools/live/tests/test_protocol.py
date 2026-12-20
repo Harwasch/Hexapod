@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
-from protocol import Dial, PRESETS, Packet, offset
+
+from protocol import PRESETS, Dial, Packet, offset
 
 
 def test_vectors():
@@ -8,6 +9,9 @@ def test_vectors():
         (Path(__file__).resolve().parents[3] / "packages/live/fixtures/v1.json").read_text()
     )
     assert {k: list(p) for k, p in PRESETS.items()} == v["presets"]
+    for entry in v["controls"]:
+        body = entry["body"]
+        assert json.dumps(json.loads(body), sort_keys=True, separators=(",", ":")) == body
     d = Dial("Idle")
     for ms, difference, pin, level in v["steps"]:
         d.pin = pin or None

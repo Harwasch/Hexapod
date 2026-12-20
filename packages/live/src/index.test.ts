@@ -3,9 +3,12 @@ import vectors from "../fixtures/v1.json";
 import { decode, encode, Dial, offset, presets, type Level } from "./index";
 test("v1 packets and dial", () => {
   expect(presets).toEqual(vectors.presets);
+  for (const { body } of vectors.controls) {
+    expect(JSON.stringify(JSON.parse(body))).toBe(body);
+  }
   const dial = new Dial("Idle");
   for (const [ms, difference, pin, level] of vectors.steps) {
-    dial.pin = (pin || null) as Level | null;
+    dial.pin = (pin === "" ? null : pin) as Level | null;
     expect(dial.step(Number(ms), Number(difference))).toBe(level);
   }
   for (const [kind, hex] of Object.entries(vectors.packets)) {

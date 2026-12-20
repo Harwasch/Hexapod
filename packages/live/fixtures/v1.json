@@ -18,5 +18,29 @@
     "update": "010240432f91a20100002a00000000b4ff0003000300000000000000000000000000000000000000803f000000000000803f0000000000000000000001000200",
     "remove": "010340432f91a20100002a000000",
     "depth": "010440432f91a20100000200020000007b00e703ffff"
-  }
+  },
+  "controls": [
+    { "topic": "frame", "body": "{\"ms\":1797732123456}" },
+    { "topic": "ping", "body": "{\"sent\":1797732123456}" },
+    { "topic": "pong", "body": "{\"remote\":1797732123476,\"sent\":1797732123456}" },
+    {
+      "topic": "pin",
+      "body": "{\"level\":null,\"sensorId\":\"4ee540eb-d790-40ce-b44f-e465cb9fbbc8\"}"
+    },
+    { "topic": "budget", "body": "{\"level\":\"Watch\",\"pin\":null,\"simulated\":true}" },
+    { "topic": "change", "body": "{\"difference\":12,\"ms\":1797732123456}" },
+    {
+      "topic": "state",
+      "body": "{\"element\":{\"bounds\":[0,0,0,1,1,1],\"class\":\"chair\",\"createdAt\":\"2026-12-19T00:00:00Z\",\"evidenceRefs\":[\"frame1\"],\"id\":\"chair1\",\"layer\":\"big\",\"pose\":[0,0,1,0,0,0,1],\"provenance\":\"observed\",\"supersededAt\":null,\"version\":1},\"ms\":1797732123456,\"op\":\"upsert\",\"version\":1}"
+    },
+    {
+      "topic": "state",
+      "body": "{\"event\":{\"elementRefs\":[\"chair1\"],\"id\":\"4ee540eb-d790-40ce-b44f-e465cb9fbbc8\",\"kind\":\"move\",\"payload\":{},\"sensorId\":\"4ee540eb-d790-40ce-b44f-e465cb9fbbc8\",\"time\":\"2026-12-19T00:00:00Z\",\"version\":2},\"ms\":1797732123457,\"op\":\"event\",\"version\":2}"
+    },
+    {
+      "topic": "state",
+      "body": "{\"id\":\"chair1\",\"ms\":1797732123458,\"op\":\"remove\",\"version\":3}"
+    },
+    { "topic": "state", "body": "{\"ms\":1797732123459,\"op\":\"version\",\"version\":4}" }
+  ]
 }

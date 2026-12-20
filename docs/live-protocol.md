@@ -61,3 +61,11 @@ Scan. A viewer pin overrides preview until cleared. Pins never start, stop or
 downgrade a local recording. Fixed RGB cameras lack depth, mesh and raw.
 [Golden vectors](../packages/live/fixtures/v1.json) use table column order.
 Steps are time, difference, pin (empty for auto), expected level.
+
+Control vectors use sorted object keys with no whitespace. Receivers accept
+any JSON key order. Calibration intrinsics are [fx, fy, cx, cy] in pixels at
+the calibrated resolution. Bounds are [minX, minY, minZ, maxX, maxY, maxZ].
+For persistent updates POST the op and payload to the scene's `/versions`,
+omitting server-assigned fields. Broadcast the committed revision number and
+creation timestamp with the resulting element or event. The snapshot and
+`/elements?at=<ISO instant>` share these wire types.
