@@ -136,6 +136,12 @@ def test_move_is_atomic_and_knowledge_time_preserves_both_sides(rooms: TestClien
         len(after["elements"]) == 1 and len(rooms.get(dest + "/snapshot").json()["elements"]) == 2
     )
     assert rooms.get(path + "/previews/2").status_code == 200
+    # The old publisher may still be parked in Observe. A late worker
+    # write must not resurrect evidence after its sensor was retired.
+    late = next(e for e in before["elements"] if e["version"] == 2).copy()
+    for field in ("version", "createdAt", "supersededAt"):
+        late.pop(field)
+    assert rooms.post(path + "/versions", json={"op": "upsert", "element": late}).status_code == 409
     params = {"as_believed_at": stopped["stoppedAt"]}
     previous = rooms.get(path + "/snapshot", params=params).json()
     assert previous["scans"] == before["scans"] and previous["elements"] == before["elements"]

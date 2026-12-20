@@ -355,3 +355,24 @@ def test_revisit_keeps_shell_id_across_partial_sweeps():
     previous = [{"class": "wall", "bounds": wall.bounds, "id": "agent:shell:7"}]
     assert shell_key("wall", wall, previous, set(), 0) == "agent:shell:7"
     assert shell_key("opening", wall, previous, set(), 7) == "agent:shell:8"
+
+
+async def test_move_forgets_parked_phone_while_keeping_the_other_sensors():
+    from types import SimpleNamespace
+
+    from agent.room import Room
+
+    room = Room("http://localhost")
+    room.refresh([{"id": "stays"}, {"id": "moves"}])
+    mesh = packets(BASE[:1])[0]
+    for sensor in ("stays", "moves"):
+        room.mesh[sensor, 4] = mesh
+        room.frames[sensor].append(view(BASE, FIXED[0]))
+    room.refresh([{"id": "stays"}])
+    # Its original RTC identity may remain connected in Observe.
+    room.receive(
+        SimpleNamespace(
+            participant=SimpleNamespace(identity="sensor:moves"), topic="mesh", data=mesh.encode()
+        )
+    )
+    assert list(room.frames) == ["stays"] and list(room.mesh) == [("stays", 4)]

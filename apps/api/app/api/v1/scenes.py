@@ -363,6 +363,22 @@ def append(db: DbSession, head: Scene, value: s.RevisionCreate, now: datetime) -
         if not key or (value.op == "upsert" and not value.element):
             raise InvalidInputError("Missing element")
         rev.element_id = key
+        # A scan may move while a worker still has frames in flight. Take
+        # the same head lock as the move before accepting new evidence.
+        if value.op == "upsert" and value.element:
+            publishers = set()
+            for ref in [key, *value.element.evidence_refs]:
+                sid, _, _ = ref.removeprefix("kf:").partition(":")
+                try:
+                    publishers.add(UUID(sid))
+                except ValueError:
+                    continue
+            if publishers and db.scalar(
+                select(Sensor.id).where(
+                    Sensor.scene_id == scene_id, Sensor.retired, Sensor.id.in_(publishers)
+                )
+            ):
+                raise ConflictError("Sensor retired")
         if key == "tile:place" and value.element and value.op == "upsert":
             refs = [ref for ref in value.element.evidence_refs if ref.startswith("kf:")]
             if not refs or db.scalar(

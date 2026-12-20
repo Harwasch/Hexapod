@@ -135,9 +135,16 @@ class Writer:
         self.scene = scene
         self.room = room
         self.lock = asyncio.Lock()
+        self.retired: set[str] = set()
 
     async def commit(self, element: dict[str, Any], blob: bytes, expected: int = 0) -> int:
         async with self.lock:
+            if any(
+                ref.split(":")[1] in self.retired
+                for ref in [element["id"], *element["evidenceRefs"]]
+                if ref.startswith("kf:")
+            ):
+                raise aiohttp.ClientError("Retired scan")
             payload = {
                 "op": "upsert",
                 "element": element,
@@ -260,6 +267,8 @@ async def run(scene: str, ready: Path | None = None, refine: Refine | None = Non
         if not p.participant or not p.participant.identity.startswith("sensor:") or not p.topic:
             return
         sid = p.participant.identity[7:]
+        if sid in builder.writer.retired:
+            return
         try:
             if sid not in cameras:
                 cameras[sid] = Camera()

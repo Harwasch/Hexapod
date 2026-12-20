@@ -33,6 +33,7 @@ class Room:
         self.lenses: dict[str, tuple[float, ...]] = {}
         self.stamps: dict[str, int] = {}
         self.roster: dict[str, Data] = {}
+        self.retired: set[str] = set()
         self.frames: dict[str, deque[Frame]] = defaultdict(lambda: deque(maxlen=8))
         self.tasks: set[asyncio.Task[None]] = set()
 
@@ -73,6 +74,8 @@ class Room:
         if not p.participant or not p.participant.identity.startswith("sensor:"):
             return
         sid = p.participant.identity[7:]
+        if sid in self.retired:
+            return
         try:
             if p.topic == "frame":
                 timing = json.loads(p.data)
@@ -98,17 +101,26 @@ class Room:
         except (KeyError, ValueError, TypeError, OverflowError, struct.error):
             return
 
+    def refresh(self, sensors: list[Data]) -> None:
+        current = {s["id"]: s for s in sensors}
+        for sid in self.roster.keys() - current.keys():
+            self.retired.add(sid)
+            self.forget(sid)
+        self.roster = current
+
     def leave(self, participant: rtc.RemoteParticipant) -> None:
         if participant.identity.startswith("sensor:"):
-            sid = participant.identity[7:]
-            for key in list(self.mesh):
-                if key[0] == sid:
-                    self.mesh.pop(key)
-            self.frames.pop(sid, None)
-            self.poses.pop(sid, None)
-            self.depth.pop(sid, None)
-            self.lenses.pop(sid, None)
-            self.stamps.pop(sid, None)
+            self.forget(participant.identity[7:])
+
+    def forget(self, sid: str) -> None:
+        for key in list(self.mesh):
+            if key[0] == sid:
+                self.mesh.pop(key)
+        self.frames.pop(sid, None)
+        self.poses.pop(sid, None)
+        self.depth.pop(sid, None)
+        self.lenses.pop(sid, None)
+        self.stamps.pop(sid, None)
 
     def subscribe(
         self,
@@ -182,7 +194,7 @@ class Room:
         )
         try:
             grant = await self.api("/token", {"role": "worker"})
-            self.roster = {s["id"]: s for s in await self.api("/sensors")}
+            self.refresh(await self.api("/sensors"))
             self.rtc.on("track_subscribed", self.subscribe)
             self.rtc.on("participant_disconnected", self.leave)
             self.rtc.on("data_received", self.receive)

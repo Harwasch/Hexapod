@@ -150,3 +150,19 @@ def test_registered_views_share_one_replaceable_tile():
     assert a["id"] == b["id"] == "tile:place"
     assert b["evidenceRefs"] == ["kf:phone:start0", "kf:other:start0"]
     assert len(splat_tiles.unpack_spz(one)["x"]) == len(splat_tiles.unpack_spz(two)["x"])
+
+
+async def test_pending_tile_cannot_resurrect_a_moved_visit():
+    from unittest.mock import MagicMock
+
+    import aiohttp
+    import pytest
+
+    from buildup.worker import Writer
+
+    writer = Writer("http://localhost", MagicMock())
+    writer.retired.add("phone")
+    with pytest.raises(aiohttp.ClientError, match="Retired scan"):
+        await writer.commit(
+            {"id": "tile:place", "evidenceRefs": ["kf:other:1", "kf:phone:2"]}, b"tile"
+        )

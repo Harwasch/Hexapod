@@ -74,6 +74,8 @@ async def follow(writer: Writer) -> None:
                     response.raise_for_status()
                     phones = {row["id"] for row in await response.json() if row["kind"] == "phone"}
                 if phones != previous:
+                    if previous is not None:
+                        writer.retired.update(previous - phones)
                     async with http.get(writer.scene + "/elements") as response:
                         response.raise_for_status()
                         await rebuild(writer, http, await response.json())
