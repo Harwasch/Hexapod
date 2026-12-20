@@ -104,7 +104,7 @@ write_or_phone_key_scheme = HTTPBearer(
     auto_error=False,
     scheme_name="writeOrPhoneKey",
     description=(
-        "The write token or a PBKDF2-checked phone key. Phone keys reach only their "
+        "The write token or a PBKDF2-checked phone key. Phone keys reach only new scan rooms, their "
         "own capture bundles and questions, and property reads for their captures' sites."
     ),
 )
@@ -173,6 +173,8 @@ PhoneRead = Depends(optional_phone_read)
 PHONE_OPERATIONS = frozenset(
     {
         ("POST", "/api/v1/phone/check"),
+        ("POST", "/api/v1/scenes/phone"),
+        ("POST", "/v1/scenes/phone"),
         ("POST", "/api/v1/phone/captures"),
         *(
             ("POST", f"/api/v1/phone/captures/{{capture_id}}/{action}")

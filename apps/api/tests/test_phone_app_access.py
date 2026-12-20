@@ -35,6 +35,8 @@ QUESTION = {"id": "q", "question": "What is here?", "keyframes": [], "deviceEnti
 # Independent of production's allowlist. Every schema operation is visited, even public
 # reads and public POSTs, plus the non-schema alias. Updating this is a scope decision.
 ALLOW = {
+    ("POST", "/api/v1/scenes/phone"),
+    ("POST", "/v1/scenes/phone"),
     ("POST", "/api/v1/phone/check"),
     ("POST", "/api/v1/phone/captures"),
     ("POST", "/api/v1/phone/captures/{capture_id}/process"),
@@ -73,7 +75,7 @@ def operations() -> list[tuple[str, str]]:
         for path, methods in spec["paths"].items()
         for method in methods
         if method.upper() in {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
-    ] + [("POST", "/v1/ask")]
+    ] + [("POST", "/v1/ask"), ("POST", "/v1/scenes/phone")]
 
 
 @pytest.fixture(scope="module")
@@ -134,6 +136,8 @@ def test_every_allowed_route_accepts_phone_key(app_client: TestClient, db: Sessi
         return response.json() if response.content else None
 
     call("POST", "/api/v1/phone/check", 204)
+    for route in ("/api/v1/scenes/phone", "/v1/scenes/phone"):
+        call("POST", route, 503, {"scanId": str(uuid.uuid4()), "name": "Phone"})
     phone = call("POST", "/api/v1/phone/captures", 201, {})["capture"]
     uploaded(db, phone["id"])
     db.commit()

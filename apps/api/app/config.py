@@ -49,6 +49,9 @@ class Settings(BaseSettings):
         enable_decoding=False,
     )
 
+    livekit_url: str | None = None
+    livekit_api_key: str | None = Field(default=None, repr=False)
+    livekit_api_secret: str | None = Field(default=None, repr=False)
     app_name: str = "Digital Twin API"
     environment: str = Field(default="development", alias="APP_ENV")
     database_url: str = "postgresql+psycopg://twin:twin@localhost:5432/twin"

@@ -64,6 +64,7 @@ from app.models.research import (
 )
 from app.models.scan_request import ScanRequest
 from app.models.scenario import LandScenario, LandScenarioRevision
+from app.models.scene import Scene
 from app.models.site import Site
 from app.models.workspace import Membership, Workspace, WorkspaceInvitation, WorkspaceProfile
 
@@ -136,6 +137,7 @@ __all__ = [
     "ScaleSource",
     "ScanEntity",
     "ScanRequest",
+    "Scene",
     "Site",
     "SiteCheckTarget",
     "SiteFrame",

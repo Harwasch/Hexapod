@@ -16,11 +16,11 @@ from datetime import UTC, datetime
 
 import segno
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session, selectinload
 
 from app.config import Settings
-from app.models import Artifact, Capture, CaptureFile, Job, JobStep, Site
+from app.models import Artifact, Capture, CaptureFile, Job, JobStep, Scene, Site
 from app.models.enums import ArtifactKind, CaptureStatus, RunStatus, UploadStatus
 from app.schemas.capture import (
     CaptureCreate,
@@ -113,7 +113,9 @@ def _unique_slug(db: Session, base: str) -> str:
     return slug
 
 
-def create_capture(db: Session, payload: CaptureCreate) -> Capture:
+def create_capture(
+    db: Session, payload: CaptureCreate, *, scan_id: uuid.UUID | None = None
+) -> Capture:
     """A new capture, awaiting its files.
 
     `siteId` names the site the capture is a new epoch of. It is kept in
@@ -147,6 +149,14 @@ def create_capture(db: Session, payload: CaptureCreate) -> Capture:
         else None,
     )
     db.add(capture)
+    if scan_id is not None:
+        # Link the preview and archive in the same transaction, including lost-response retries.
+        db.flush()
+        db.execute(
+            update(Scene)
+            .where(Scene.scan_id == scan_id, Scene.capture_id.is_(None))
+            .values(capture_id=capture.id)
+        )
     db.commit()
     db.refresh(capture)
     return capture

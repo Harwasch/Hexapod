@@ -60,7 +60,7 @@ def begin(
     value = payload.model_copy(
         update={"slug": slug, "metadata": {**payload.metadata, "bundleFormat": requested}}
     )
-    return captures.create_capture(db, value)
+    return captures.create_capture(db, value, scan_id=bundle_id)
 
 
 def locked_capture(db: Session, capture_id: uuid.UUID) -> Capture:

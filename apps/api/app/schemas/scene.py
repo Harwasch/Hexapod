@@ -1,0 +1,111 @@
+from typing import Annotated, Any, Literal
+from uuid import UUID
+
+from pydantic import AwareDatetime, Field, FiniteFloat
+
+from app.schemas.base import CamelModel
+
+Name = Annotated[str, Field(min_length=1, max_length=160)]
+Pose = Annotated[list[FiniteFloat], Field(min_length=7, max_length=7)]
+
+
+class SceneCreate(CamelModel):
+    name: Name
+    capture_id: UUID | None = None
+    scan_id: UUID | None = None
+
+
+class SceneRead(SceneCreate):
+    id: UUID
+    created_at: AwareDatetime
+    version: int
+
+
+class SensorCreate(CamelModel):
+    name: Name
+    kind: Name
+    simulated: bool = False
+
+
+class CalibrationCreate(CamelModel):
+    intrinsics: Annotated[list[FiniteFloat], Field(min_length=4, max_length=4)]
+    pose: Pose
+    quality: FiniteFloat = Field(ge=0, le=1)
+    method: Name
+
+
+class CalibrationRead(CalibrationCreate):
+    version: int
+    created_at: AwareDatetime
+
+
+class SensorRead(SensorCreate):
+    id: UUID
+    calibration: CalibrationRead | None
+
+
+class ElementCreate(CamelModel):
+    id: Name
+    class_name: Name = Field(alias="class")
+    layer: Name
+    pose: Pose
+    bounds: Annotated[list[FiniteFloat], Field(min_length=6, max_length=6)]
+    provenance: Literal["observed", "inferred", "predicted", "unknown"]
+    evidence_refs: list[str]
+
+
+class ElementRead(ElementCreate):
+    created_at: AwareDatetime
+    superseded_at: AwareDatetime | None
+    version: int
+
+
+class EventCreate(CamelModel):
+    kind: Name
+    sensor_id: UUID | None = None
+    element_refs: list[str]
+    payload: dict[str, Any]
+    time: AwareDatetime
+
+
+class SceneEventRead(EventCreate):
+    id: UUID
+    version: int
+
+
+class RevisionCreate(CamelModel):
+    op: Literal["upsert", "remove", "event", "version"]
+    element: ElementCreate | None = None
+    id: Name | None = None
+    event: EventCreate | None = None
+
+
+class RevisionRead(CamelModel):
+    version: int
+    created_at: AwareDatetime
+    op: str
+    element_id: str | None
+
+
+class Snapshot(CamelModel):
+    scene: SceneRead
+    sensors: list[SensorRead]
+    elements: list[ElementRead]
+    events: list[SceneEventRead]
+
+
+class GrantRequest(CamelModel):
+    role: Literal["viewer", "sensor", "worker"]
+    sensor_id: UUID | None = None
+
+
+class Grant(CamelModel):
+    url: str
+    token: str
+    scene_id: UUID
+    identity: str
+
+
+class PhoneScan(CamelModel):
+    scan_id: UUID
+    name: Name
