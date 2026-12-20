@@ -1,3 +1,4 @@
+import type { Sample } from "./sample";
 import * as T from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import type { Packet } from "@twin/live";
@@ -13,15 +14,6 @@ import { tiles } from "./layers/tiles";
 
 const factories = { Photo: photo, Mesh: mesh, "Agent model": agent, Cameras: cameras, Live: live };
 export type LayerName = keyof typeof factories;
-export interface Sample {
-  topic: string;
-  ms: number;
-  received: number;
-  drawn: number;
-  pose?: number[];
-  provenance?: string;
-  version?: number;
-}
 export function stage(
   host: HTMLDivElement,
   state: ReturnType<typeof memory>,

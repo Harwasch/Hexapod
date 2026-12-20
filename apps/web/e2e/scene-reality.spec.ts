@@ -5,7 +5,6 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import type { Snapshot } from "../src/scene/store";
-import type { Sample } from "../src/scene/stage";
 
 const live = resolve(import.meta.dirname, "../../../tools/live");
 const photos = process.env.REALITY_SHOTS === "1";
@@ -92,7 +91,7 @@ test("three cameras track a person and pet, rebuild only the chair and rewind", 
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line) as Reading);
-    const samples = (await page.evaluate(() => window.sceneBench.samples)) as Sample[];
+    const samples = await page.evaluate(() => window.sceneBench.samples);
     const people = samples.filter((s) => s.topic === "person" && s.provenance === "observed");
     const matched = people.flatMap((s) => {
       const truth = readings.find((r) => r.ms === s.ms)?.truth;

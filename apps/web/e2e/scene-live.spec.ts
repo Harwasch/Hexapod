@@ -1,3 +1,4 @@
+import type { Sample } from "../src/scene/sample";
 import { test, expect, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
@@ -22,7 +23,7 @@ declare global {
   interface Window {
     sceneBench: {
       stats: () => Promise<Counters[]>;
-      samples: { ms: number; topic: string; received: number; drawn: number }[];
+      samples: Sample[];
     };
   }
 }
