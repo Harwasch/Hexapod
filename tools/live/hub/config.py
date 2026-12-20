@@ -1,0 +1,59 @@
+"""The generated config contains credentials. Write only to a private runtime directory."""
+
+import json
+import re
+import shlex
+from pathlib import Path
+from urllib.parse import quote
+
+from PIL import Image
+
+from sim.room import BASE, FIXED, render
+
+
+def credentials(file: Path) -> dict[str, str]:
+    result = {}
+    if file.exists():
+        for line in file.read_text().splitlines():
+            key, sep, value = line.strip().removeprefix("export ").partition("=")
+            if sep and key in ("TAPO_USER", "TAPO_PASS"):
+                result[key] = shlex.split(value, comments=True)[0] if value else ""
+    return result
+
+
+def generate(sensors: Path, root: Path, port: int, synthetic: bool = False) -> list[dict]:
+    auth = {} if synthetic else credentials(Path.home() / ".config/hexapod/tapo.env")
+    streams = {}
+    cameras = json.loads(sensors.read_text())
+    for i, camera in enumerate(cameras):
+        host = camera.get("host")
+        if host and not re.fullmatch(r"[a-zA-Z0-9.-]+(?::[0-9]+)?", host):
+            raise ValueError("Invalid camera host")
+        camera["simulated"] = not (host and auth.get("TAPO_USER") and auth.get("TAPO_PASS"))
+        if camera["simulated"]:
+            pose = camera.setdefault("pose", FIXED[i % 2])
+            image = root / f"room{i}.png"
+            Image.fromarray(render(BASE, tuple(pose), 1080)[0]).save(image)
+        for profile, stream, height, rate in [("sub", 2, 360, 10), ("main", 1, 1080, 30)]:
+            key = f"cam{i}_{profile}"
+            if camera["simulated"]:
+                ff = Path.home() / ".cache/ffmpeg-static/ffmpeg"
+                streams[key] = (
+                    f"exec:{ff} -hide_banner -loglevel error -threads 1 -re -loop 1 "
+                    f"-framerate {rate} -i {image} -vf scale=-2:{height} -pix_fmt yuv420p "
+                    f"-c:v libx264 -threads 2 -preset ultrafast -tune zerolatency -g {rate} "
+                    "-rtsp_transport tcp -f rtsp {output}"
+                )
+            else:
+                user, password = (quote(auth[k], safe="") for k in ("TAPO_USER", "TAPO_PASS"))
+                streams[key] = f"rtsp://{user}:{password}@{host}/stream{stream}"
+            camera[profile] = f"rtsp://127.0.0.1:{port}/{key}"
+    config = {
+        "api": {"listen": ""},
+        "webrtc": {"listen": ""},
+        "rtsp": {"listen": f"127.0.0.1:{port}"},
+        "streams": streams,
+    }
+    (root / "go2rtc.json").write_text(json.dumps(config))
+    (root / "cameras.json").write_text(json.dumps(cameras))
+    return cameras

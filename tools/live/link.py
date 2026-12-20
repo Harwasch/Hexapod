@@ -1,0 +1,151 @@
+"""Shared publisher. Only video is renegotiated when the dial changes."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import time
+from typing import Any
+
+import aiohttp
+import cv2
+import numpy as np
+from livekit import rtc
+
+from protocol import PRESETS, Dial, Packet
+
+
+def ms() -> int:
+    return time.time_ns() // 1_000_000
+
+
+async def post(url: str, data: dict[str, Any]) -> dict[str, Any]:
+    token = os.getenv("API_WRITE_TOKEN")
+    headers = {"Authorization": "Bearer " + token} if token else {}
+    async with (
+        aiohttp.ClientSession(headers=headers) as session,
+        session.post(url, json=data) as response,
+    ):
+        response.raise_for_status()
+        return await response.json()
+
+
+class Publisher:
+    def __init__(self, scene: str, base: str, simulated: bool):
+        self.scene = scene
+        self.dial = Dial(base)
+        self.simulated = simulated
+        self.room = rtc.Room()
+        self.sid = ""
+        self.level = ""
+        self.previous: np.ndarray | None = None
+        self.source: rtc.VideoSource | None = None
+        self.track: rtc.LocalVideoTrack | None = None
+        self.report = 0
+        self.last_change = 0
+
+    async def connect(self, name: str, kind: str, sid: str | None = None) -> None:
+        self.sid = (
+            sid
+            or (
+                await post(
+                    self.scene + "/sensors",
+                    {"name": name, "kind": kind, "simulated": self.simulated},
+                )
+            )["id"]
+        )
+        grant = await post(self.scene + "/token", {"role": "sensor", "sensorId": self.sid})
+        self.room.on("data_received", self.control)
+        await self.room.connect(
+            grant["url"], grant["token"], options=rtc.RoomOptions(auto_subscribe=False)
+        )
+
+    def control(self, p: rtc.DataPacket) -> None:
+        if not p.participant or p.topic not in ("ping", "pin"):
+            return
+        sender = p.participant.identity
+        if not sender.startswith(("viewer:", "worker:")):
+            return
+        try:
+            data = json.loads(p.data)
+            if not isinstance(data, dict):
+                return
+            if p.topic == "ping" and isinstance(data.get("sent"), int):
+                asyncio.create_task(
+                    self.room.local_participant.publish_data(
+                        json.dumps({"sent": data["sent"], "remote": ms()}),
+                        topic="pong",
+                        reliable=False,
+                        destination_identities=[sender],
+                    )
+                )
+            if (
+                sender.startswith("viewer:")
+                and data.get("sensorId") == self.sid
+                and p.topic == "pin"
+            ):
+                level = data["level"]
+                if level is None or level in PRESETS:
+                    self.dial.pin = level
+                    self.report = 0
+        except (ValueError, KeyError, TypeError):
+            return
+
+    async def send(self, packet: Packet) -> None:
+        await self.room.local_participant.publish_data(
+            packet.encode(), topic=packet.topic, reliable=packet.kind != "pose"
+        )
+
+    async def signal(self, topic: str, **data: Any) -> None:
+        await self.room.local_participant.publish_data(
+            json.dumps(data), topic=topic, reliable=topic != "frame"
+        )
+
+    async def update(self, sample: np.ndarray | None = None) -> str:
+        now = ms()
+        difference = 0.0
+        if sample is not None:
+            thumbnail = cv2.cvtColor(
+                cv2.resize(sample, (32, 18), interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2GRAY
+            )
+            if self.previous is not None:
+                difference = float(cv2.absdiff(self.previous, thumbnail).mean())
+            self.previous = thumbnail
+        if difference >= 12 and now - self.last_change >= 1000:
+            await self.signal("change", ms=now, difference=difference)
+            self.last_change = now
+        level = self.dial.step(now, difference)
+        if level != self.level:
+            self.level = level
+            self.report = 0
+            await self.publish_video()
+        if now >= self.report:
+            await self.signal("budget", level=level, pin=self.dial.pin, simulated=self.simulated)
+            self.report = now + 1000
+        return level
+
+    async def publish_video(self) -> None:
+        p = PRESETS[self.level]
+        if self.track and self.source:
+            await self.room.local_participant.unpublish_track(self.track.sid)
+            self.source.close()
+        self.source = rtc.VideoSource(p.height * 16 // 9, p.height)
+        self.track = rtc.LocalVideoTrack.create_video_track("video", self.source)
+        video = rtc.VideoEncoding(max_bitrate=(p.kbps - 80 * p.depth) * 1000, max_framerate=p.fps)
+        opts = rtc.TrackPublishOptions(
+            source=rtc.TrackSource.SOURCE_CAMERA,
+            simulcast=False,
+            video_codec=rtc.VideoCodec.VP8,
+            video_encoding=video,
+        )
+        await self.room.local_participant.publish_track(self.track, opts)
+
+    async def frame(self, rgb: np.ndarray, stamp: int) -> None:
+        assert self.source
+        h = PRESETS[self.level].height
+        w = h * 16 // 9
+        if rgb.shape[:2] != (h, w):
+            rgb = cv2.resize(rgb, (w, h))
+        self.source.capture_frame(rtc.VideoFrame(w, h, rtc.VideoBufferType.RGB24, rgb.tobytes()))
+        await self.signal("frame", ms=stamp)

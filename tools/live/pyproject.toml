@@ -36,3 +36,9 @@ line-length = 100
 pythonpath = ["."]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[[tool.mypy.overrides]]
+# dev_database runs under apps/api's Python. Its psycopg installation is local to that project.
+module = ["psycopg"]
+ignore_missing_imports = true

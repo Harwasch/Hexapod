@@ -1,0 +1,28 @@
+app = "hex-scene-room"
+primary_region = "sjc"
+[build]
+  image = "livekit/livekit-server:v1.14.1"
+[env]
+  LIVEKIT_CONFIG = """
+port: 7880
+rtc:
+  tcp_port: 7881
+  udp_port: 7882
+  use_external_ip: true
+"""
+[[services]]
+  protocol = "tcp"
+  internal_port = 7880
+  [[services.ports]]
+    port = 443
+    handlers = ["tls", "http"]
+[[services]]
+  protocol = "tcp"
+  internal_port = 7881
+  [[services.ports]]
+    port = 7881
+[[services]]
+  protocol = "udp"
+  internal_port = 7882
+  [[services.ports]]
+    port = 7882
