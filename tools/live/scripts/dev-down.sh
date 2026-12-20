@@ -8,5 +8,5 @@ for _ in {1..120}; do
   sleep .1
 done
 test -f "$state/stopped" || exit 1
-rm -f "$state"/{ready,ready.tmp,stopped,stop,pid,stack.log,go2rtc.json,cameras.json,room*.png,truth.json}
+rm -f "$state"/{ready,ready.tmp,stopped,stop,pid,stack.log,go2rtc.json,cameras.json,room*.png,truth.json,play}
 rmdir "$state"

@@ -1,0 +1,83 @@
+"""Feed raw RGB at the hub, in parallel with publishing the sensor previews."""
+
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+from change.worker import Writer, upsert
+from link import Publisher, ms
+from protocol import Packet
+from sim.reality import CAMERAS, MOVE, baseline, capture, truth
+
+
+async def run(scene: str, state: Path) -> None:
+    writer = Writer(scene)
+    await writer.connect()
+    links = []
+    try:
+        for name, camera in zip(("Tapo · West", "Tapo · East", "iPhone"), CAMERAS, strict=True):
+            link = Publisher(scene, "Watch", True)
+            await link.connect(name, "phone" if name == "iPhone" else "tapo")
+            links.append(link)
+            await writer.request(
+                f"/sensors/{link.sid}/calibration",
+                {
+                    "intrinsics": camera.intrinsics,
+                    "pose": camera.pose,
+                    "quality": 1,
+                    "method": "Simulated",
+                },
+                "PUT",
+            )
+            await link.update()
+        sensors = [link.sid for link in links]
+        await writer.publish([upsert(tile.element(["baseline"]), ms()) for tile in baseline()])
+        reality = await writer.load()
+        start = 0
+        with (state / "truth.json").open("w") as log:
+            while True:
+                if not start and (state / "play").exists():
+                    start = ms()
+                stamp = ms()
+                t = (stamp - start) / 1000 if start else 0.0
+                frames = capture(t, stamp, sensors)
+                for frame, link in zip(frames, links, strict=True):
+                    await link.update()
+                    await link.frame(frame.rgb, stamp)
+                    await link.send(Packet("pose", stamp, frame.camera.pose))
+                    if frame.depth is not None:
+                        await link.send(
+                            Packet(
+                                "depth", stamp, indices=tuple(frame.depth.flat), width=80, height=60
+                            )
+                        )
+                ops = reality.step(stamp, frames)
+                await writer.publish(ops)
+                if start and t < 12:
+                    print(
+                        json.dumps(
+                            {
+                                "ms": stamp,
+                                "truth": truth(t),
+                                "moved": t >= MOVE,
+                                "caught": ms()
+                                if any(o.get("event", {}).get("kind") == "moved" for o in ops)
+                                else None,
+                            }
+                        ),
+                        file=log,
+                        flush=True,
+                    )
+                if start and t < 11:
+                    await asyncio.sleep(max(0, (stamp + 100 - ms()) / 1000))
+                    await writer.publish(reality.step(ms(), []))
+                await asyncio.sleep(max(0, (stamp + 200 - ms()) / 1000))
+    finally:
+        for link in links:
+            await link.room.disconnect()
+        await writer.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(run(sys.argv[1], Path(sys.argv[2])))

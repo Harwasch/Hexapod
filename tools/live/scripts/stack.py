@@ -38,12 +38,21 @@ def run() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("state", type=Path)
     parser.add_argument("--synthetic", action="store_true")
+    parser.add_argument("--reality", action="store_true")
     parser.add_argument("--sim", action="store_true")
     parser.add_argument("--sensors", type=Path, default=Path("hub/sensors.json"))
     parser.add_argument("--timeline", type=Path)
     args = parser.parse_args()
     state = args.state
-    name = "twin_live_dev"
+    if args.reality:
+        args.synthetic = True
+    # Parallel worktrees can have different migration heads.
+    os.environ["LIVE_DB_SUFFIX"] = (
+        "_" + str(int(os.environ["E2E_PORT"]))
+        if args.synthetic and "E2E_PORT" in os.environ
+        else ""
+    )
+    name = "twin_live_dev" + os.environ["LIVE_DB_SUFFIX"]
     children: list[subprocess.Popen] = []
 
     def start(command: list, **options: Any) -> None:
@@ -87,12 +96,13 @@ def run() -> None:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-        cameras = generate(args.sensors, state, rtsp, args.synthetic)
-        start(
-            [BIN / "go2rtc", "-c", state / "go2rtc.json"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        cameras = [] if args.reality else generate(args.sensors, state, rtsp, args.synthetic)
+        if not args.reality:
+            start(
+                [BIN / "go2rtc", "-c", state / "go2rtc.json"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
         for _ in range(150):
             try:
                 with urlopen(url + "/health/live", timeout=1):
@@ -102,7 +112,10 @@ def run() -> None:
         os.environ.pop("API_WRITE_TOKEN", None)
         scene = asyncio.run(post(url + "/scenes", {"name": "Living room"}))["id"]
         path = url + "/scenes/" + scene
-        start([sys.executable, "-m", "hub", path, state / "cameras.json"])
+        if args.reality:
+            start([sys.executable, "-m", "sim.observe", path, state], stderr=sys.stderr)
+        else:
+            start([sys.executable, "-m", "hub", path, state / "cameras.json"])
         if args.sim:
             command = [sys.executable, "-m", "sim", path, "--truth", str(state / "truth.json")]
             if args.timeline:
@@ -112,7 +125,9 @@ def run() -> None:
             if any(child.poll() is not None for child in children):
                 raise RuntimeError("Room process failed during startup")
             with urlopen(path + "/sensors", timeout=2) as response:
-                if len(json.load(response)) == len(cameras) + int(args.sim):
+                if len(json.load(response)) == (
+                    3 if args.reality else len(cameras) + int(args.sim)
+                ):
                     break
             time.sleep(0.1)
         else:
