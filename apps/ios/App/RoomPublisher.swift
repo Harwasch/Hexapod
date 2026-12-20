@@ -5,7 +5,6 @@
   import ImageIO
   import LiveKit
   import LiveLink
-  import Observation
   import simd
 
   private func nowMS() -> UInt64 { UInt64(Date().timeIntervalSince1970 * 1000) }
@@ -42,29 +41,6 @@
           try? await room.localParticipant.publish(data: reply, options: options)
         }
       }
-    }
-  }
-
-  @MainActor @Observable final class PlacePrompt {
-    static let shared = PlacePrompt()
-    private(set) var thumbnail: Data?
-    private var response: AsyncStream<Bool>.Continuation?
-
-    func choose(_ existing: Bool) {
-      response?.yield(existing)
-      response?.finish()
-      response = nil
-      thumbnail = nil
-    }
-
-    func ask(_ data: Data) async -> Bool {
-      choose(false)
-      let (stream, reply) = AsyncStream<Bool>.makeStream()
-      response = reply
-      thumbnail = data
-      for await answer in stream { return answer }
-      if thumbnail == data { choose(false) }
-      return false
     }
   }
 
@@ -124,7 +100,7 @@
         let grant = try JSONDecoder().decode(Grant.self, from: body)
         guard let choice = grant.suggestion else { return grant }
         try Task.checkCancellation()
-        let join = await PlacePrompt.shared.ask(choice.thumbnail)
+        let join = await PlacePrompt.shared.ask(choice.thumbnail, for: scanID)
         evidence.choice = join ? choice.sceneId.uuidString : "new"
       }
       throw URLError(.cannotParseResponse)
@@ -139,6 +115,7 @@
       let token = config.writeToken
       let (stream, continuation) = AsyncStream<ScanFrame>.makeStream(
         bufferingPolicy: .bufferingNewest(1))
+      PlacePrompt.shared.begin(scanID)
       ingress.attachPreview(continuation)
       return Task.detached(priority: .utility) {
         defer { continuation.finish() }
@@ -157,6 +134,7 @@
           if let view = sample(first.frame, context: context) { burst.keyframes.append(view) }
           break
         }
+        guard !Task.isCancelled else { return }
         request.httpBody = try? burst.start(scanID)
         var retry = RoomStartRetry()
         while !Task.isCancelled {
@@ -173,13 +151,13 @@
                 if grant.result == "pending" {
                   // Only JPEG and axial depth survive each iteration. Never retain ARFrames
                   // while waiting for the network or the one-tap decision.
-                  var next = began + 1.3
+                  var next = burst.keyframes.isEmpty ? began : began + 1.3
                   for await item in stream {
                     let t = item.frame.timestamp
                     if !item.recording || burst.keyframes.count >= 3 { break }
                     if t >= next, let view = sample(item.frame, context: context) {
                       burst.keyframes.append(view)
-                      next = t + 1.3
+                      next = began + Double(burst.keyframes.count) * 1.3
                     }
                     if t >= began + 2.6 { break }
                   }

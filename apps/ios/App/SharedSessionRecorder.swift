@@ -112,7 +112,7 @@
     }
     func stop(observe: Bool = false) {
       #if canImport(LiveKit)
-        PlacePrompt.shared.choose(false)
+        PlacePrompt.shared.end()
       #endif
       if observe { ingress.stop(keepPreview: true) }
       else { endPreview() }

@@ -32,3 +32,28 @@ final class PlaceTests: XCTestCase {
     XCTAssertNil(match["scanId"])
   }
 }
+
+extension PlaceTests {
+  @MainActor func testStopAndLateChoice() async {
+    let prompt = PlacePrompt()
+    let first = UUID()
+    let next = UUID()
+    let data = Data([1])
+    prompt.begin(first)
+    let pending = Task { await prompt.ask(data, for: first) }
+    while prompt.thumbnail == nil { await Task.yield() }
+    prompt.end()
+    let stopped = await pending.value
+    XCTAssertFalse(stopped)
+    prompt.begin(next)
+    let choice = Task { await prompt.ask(data, for: next) }
+    while prompt.thumbnail == nil { await Task.yield() }
+    let late = await prompt.ask(data, for: first)
+    XCTAssertFalse(late)
+    XCTAssertEqual(prompt.thumbnail, data)
+    prompt.choose(true)
+    let accepted = await choice.value
+    XCTAssertTrue(accepted)
+    XCTAssertNil(prompt.thumbnail)
+  }
+}
