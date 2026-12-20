@@ -10,6 +10,7 @@ import numpy as np
 
 from agent.check import Verdict, check
 from agent.geometry import Frame, Part
+from agent.motion import Anchor, Motion, physics
 from agent.refine import Observation, Track, learn, proxy
 from agent.shell import extract
 from agent.spot import Library, Match, Spot, spot
@@ -41,11 +42,11 @@ class Candidate:
     initial: Part
 
     def refine(
-        self, train: list[Frame], held: list[Frame], obs: Observation
+        self, train: list[Frame], held: list[Frame], obs: Observation, pending: Track | None = None
     ) -> tuple[Data, Verdict]:
         previous = self.match.prior
         old = [Part.load(p) for p in previous["parts"]] if previous else [self.initial]
-        track = Track(dict(previous["properties"]), old) if previous else Track()
+        track = pending or (Track(dict(previous["properties"]), old) if previous else Track())
         track.update(self.obj, obs, train)
         verdict = check(old, track.parts, held)
         payload = {
@@ -80,6 +81,10 @@ async def build(
     *,
     outdoors: bool = False,
     previous_shell: set[str] | None = None,
+    anchors: dict[int, Anchor] | None = None,
+    pending: Motion | None = None,
+    tracking: Motion | None = None,
+    events: list[Data] | None = None,
 ) -> list[Verdict]:
     if not train or not held or {v.ref for v in train} & {v.ref for v in held}:
         raise ValueError("Independent fit and check frames required")
@@ -140,9 +145,19 @@ async def build(
                 observation.mass_kg,
                 observation.friction,
             )
-            payload, verdict = await asyncio.to_thread(candidate.refine, train, held, obs)
+            update = (
+                pending.proposal(candidate.key, previous["version"])
+                if pending and previous
+                else None
+            )
+            if update and "move" in update.properties:
+                obs.move = update.properties["move"]
+            obs = physics(events or [], candidate.key, obs)
+            payload, verdict = await asyncio.to_thread(candidate.refine, train, held, obs, update)
             verdicts.append(verdict)
             if not verdict.accepted:
+                if previous and tracking:
+                    tracking.bind(anchors or {}, obj, previous, obs.visit)
                 if not previous:
                     await write("/versions", {"op": "remove", "id": "agent:" + candidate.key})
                 continue
@@ -153,4 +168,6 @@ async def build(
                 payload["match"] = "new instance"
             await write("/library/instances", payload)
             library.instances[candidate.key] = payload
+            if tracking:
+                tracking.bind(anchors or {}, obj, payload, obs.visit)
     return verdicts

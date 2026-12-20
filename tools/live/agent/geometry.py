@@ -66,6 +66,7 @@ class Part:
     rotation: np.ndarray
     color: int
     primitive: str = "box"
+    source: tuple[int, int] = (-1, 0)  # transient packet and component, never persisted
 
     @property
     def vertices(self) -> np.ndarray:

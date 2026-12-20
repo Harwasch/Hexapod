@@ -30,7 +30,7 @@ class Spot:
 def segments(mesh: list[Packet], shell: list[Surface]) -> list[list[Part]]:
     parts = []
     for packet in mesh:
-        for pts in components(packet):
+        for index, pts in enumerate(components(packet)):
             p = fit(pts, packet.color)
             # A small wall-mounted panel or a book is not part of the support.
             if any(
@@ -46,6 +46,7 @@ def segments(mesh: list[Packet], shell: list[Surface]) -> list[list[Part]]:
                 for s in shell
             ):
                 continue
+            p.source = (id(packet), index)
             parts.append(p)
     if not parts:
         return []

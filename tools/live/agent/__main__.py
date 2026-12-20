@@ -7,6 +7,7 @@ import logging
 from uuid import uuid4
 
 from agent.build import build
+from agent.motion import Motion
 from agent.refine import Observation
 from agent.room import Room
 from agent.spot import Library
@@ -39,8 +40,12 @@ async def run() -> None:
             room.frames.clear()
             library = Library.load(await room.api("/library"))
             shell = {e["id"] for e in await room.api("/elements") if e["layer"] == "agent/shell"}
+            events = await room.api("/events")
+            mesh = room.mesh.copy()
+            pending = room.motion
+            room.motion = Motion()
             results = await build(
-                list(room.mesh.values()),
+                list(mesh.values()),
                 train,
                 held,
                 library,
@@ -49,6 +54,10 @@ async def run() -> None:
                 Observation(ms(), visit),
                 outdoors=args.outdoors,
                 previous_shell=shell,
+                pending=pending,
+                tracking=room.motion,
+                anchors={id(packet): key for key, packet in mesh.items()},
+                events=events,
             )
             print(
                 json.dumps(

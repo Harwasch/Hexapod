@@ -177,3 +177,40 @@ async def test_build_and_resume_after_move():
                 )
             )
         )
+
+
+def test_sensor_cadence_does_not_mutate_the_accepted_version():
+    from agent.motion import Motion, physics
+    from agent.spot import spot
+
+    box = Box("person", (0, 0.9, 0), (0.48, 1.8, 0.3), 0x123456)
+    packet = box.mesh(7, 0, "add")
+    (obj,) = spot([packet], [], [], [])
+    assert obj.stage == "movers"
+    record = {
+        "id": "person",
+        "version": 2,
+        "properties": {},
+        "parts": [p.data() for p in obj.parts],
+    }
+    motion = Motion()
+    motion.bind({id(packet): ("phone", 7)}, obj, record, "visit")
+    motion.observe(("other", 7), packet, 100)
+    assert not motion.proposal("person", 2).properties
+    poses = set()
+    skeletons = set()
+    for t in range(0, 1000, 10):
+        frame = replace(box, center=(t / 1000, 0.9, 0))
+        motion.observe(("phone", 7), frame.mesh(7, t, "update"), t)
+        props = motion.proposal("person", 2).properties
+        poses.add(props["poseAt"])
+        skeletons.add(props["skeletonAt"])
+    assert len(poses) == 10 and len(skeletons) == 30
+    assert motion.proposal("person", 3) is None
+    assert record["properties"] == {} and record["parts"][0]["pose"][0] == 0
+    events = [
+        {"kind": "physics", "id": "lift", "elementRefs": ["agent:chair"], "payload": {"massKg": 7}}
+    ]
+    obs = Observation(1000, "visit")
+    assert physics(events, "chair", obs).mass_kg == 7
+    assert physics(events, "person", obs).event == ""

@@ -15,6 +15,8 @@ from livekit import rtc
 
 from agent.build import Data, element
 from agent.geometry import Frame, Part
+from agent.motion import Motion
+from link import ms
 from protocol import Packet
 
 
@@ -22,6 +24,7 @@ class Room:
     def __init__(self, url: str):
         self.url = url.rstrip("/")
         self.rtc = rtc.Room()
+        self.motion = Motion()
         self.mesh: dict[tuple[str, int], Packet] = {}
         self.poses: dict[str, deque[Packet]] = defaultdict(lambda: deque(maxlen=120))
         self.depth: dict[str, Packet] = {}
@@ -84,6 +87,7 @@ class Room:
                 self.mesh.pop((sid, packet.anchor), None)
             elif p.topic == "mesh":
                 self.mesh[sid, packet.anchor] = packet
+                self.motion.observe((sid, packet.anchor), packet, ms())
         except (KeyError, ValueError, TypeError, struct.error):
             return
 
