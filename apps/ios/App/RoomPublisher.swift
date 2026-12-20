@@ -62,6 +62,7 @@
         defer { continuation.finish() }
         var request = URLRequest(url: root.appendingPathComponent("scenes/phone"))
         request.httpMethod = "POST"
+        request.timeoutInterval = 10
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if !token.isEmpty {
           request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
@@ -69,20 +70,42 @@
         request.httpBody = try? JSONEncoder().encode([
           "scanId": scanID.uuidString, "name": "iPhone scan",
         ])
-        guard let (body, response) = try? await URLSession.shared.data(for: request),
-          (response as? HTTPURLResponse)?.statusCode == 201,
-          let grant = try? JSONDecoder().decode(Grant.self, from: body), !Task.isCancelled
-        else { return }
-        let controls = Controls(sensor: String(grant.identity.dropFirst(7)))
-        let room = Room(delegate: controls)
-        do {
-          try await room.connect(
-            url: grant.url, token: grant.token,
-            connectOptions: ConnectOptions(autoSubscribe: false))
-          try await publish(stream, room: room, controls: controls)
-        } catch { /* A room failure is independent of scan completion. */  }
-        await room.disconnect()
+        var retry = RoomStartRetry()
+        while !Task.isCancelled {
+          var status: Int?
+          if let (body, response) = try? await URLSession.shared.data(for: request) {
+            status = (response as? HTTPURLResponse)?.statusCode
+            if status == 201 {
+              // A truncated response may follow a successful server commit.
+              status = nil
+              if let grant = try? JSONDecoder().decode(Grant.self, from: body), !Task.isCancelled {
+                if await join(grant, stream: stream) { return }
+              }
+            }
+          }
+          guard !Task.isCancelled, let delay = retry.next(status: status) else { return }
+          do {
+            try await Task.sleep(for: delay)
+          } catch { return }
+        }
       }
+    }
+
+    // Only failures before joining are safe to retry with a fresh grant.
+    private static func join(_ grant: Grant, stream: AsyncStream<ScanFrame>) async -> Bool {
+      let controls = Controls(sensor: String(grant.identity.dropFirst(7)))
+      let room = Room(delegate: controls)
+      do {
+        try await room.connect(
+          url: grant.url, token: grant.token,
+          connectOptions: ConnectOptions(autoSubscribe: false))
+      } catch {
+        await room.disconnect()
+        return false
+      }
+      try? await publish(stream, room: room, controls: controls)
+      await room.disconnect()
+      return true
     }
 
     private static func publish(_ stream: AsyncStream<ScanFrame>, room: Room, controls: Controls)

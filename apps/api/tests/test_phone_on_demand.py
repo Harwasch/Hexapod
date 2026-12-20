@@ -414,3 +414,50 @@ def test_scan_build(app_client: TestClient, db: Session, quality: str, before: b
         app_client.post(root + "/" + foreign["id"] + "/build", headers=PHONE, json=data).status_code
         == 401
     )
+
+
+def test_phone_room_resume_at_budget_and_ownership(app_client: TestClient) -> None:
+    import secrets
+
+    config = app_client.app.state.settings  # type: ignore[attr-defined]
+    config.livekit_api_key = secrets.token_hex(10)
+    config.livekit_api_secret = secrets.token_hex(32)
+    config.livekit_url = "ws://localhost"
+    config.api_phone_daily_captures = 1
+    root = "/api/v1/scenes"
+    scan = uuid.uuid4()
+    data = {"name": "Room", "scanId": str(scan)}
+    start = root + "/phone"
+    first = app_client.post(start, headers=PHONE, json=data)
+    assert first.status_code == 201
+    again = app_client.post(start, headers=PHONE, json=data)
+    assert again.status_code == 201
+    assert again.json()["identity"] == first.json()["identity"]
+    assert again.json()["sceneId"] == first.json()["sceneId"]
+    assert bool(again.json()["token"] != first.json()["token"])
+    another = {"name": "Other", "scanId": str(uuid.uuid4())}
+    assert app_client.post(start, headers=PHONE, json=another).status_code == 409
+    roster = root + "/" + first.json()["sceneId"] + "/sensors"
+    assert len(app_client.get(roster, headers=ADMIN).json()) == 1
+    # A room must not consume its own archive's last slot.
+    upload(app_client, scan)
+    assert app_client.post(start, headers=PHONE, json=data).status_code == 201
+    assert app_client.post(start, headers=PHONE, json=another).status_code == 409
+    assert app_client.post(start, headers=ADMIN, json=another).status_code == 201
+    assert app_client.post(start, headers=PHONE, json=another).status_code == 401
+    sid = first.json()["identity"].split(":")[1]
+    assert app_client.delete(roster + "/" + sid, headers=ADMIN).status_code == 204
+    assert app_client.post(start, headers=PHONE, json=data).status_code == 409
+
+
+def test_phone_room_creation_respects_existing_capture_budget(app_client: TestClient) -> None:
+    import secrets
+
+    config = app_client.app.state.settings  # type: ignore[attr-defined]
+    config.livekit_api_key = secrets.token_hex(10)
+    config.livekit_api_secret = secrets.token_hex(32)
+    config.livekit_url = "ws://localhost"
+    config.api_phone_daily_captures = 1
+    upload(app_client)
+    payload = {"name": "Room", "scanId": str(uuid.uuid4())}
+    assert app_client.post("/api/v1/scenes/phone", headers=PHONE, json=payload).status_code == 409

@@ -165,3 +165,16 @@ public struct ScanStill: Encodable, Sendable {
     self.jpeg = jpeg
   }
 }
+
+/// Only room admission and the initial connection may retry. The archive never waits for either.
+public struct RoomStartRetry: Sendable {
+  private var failures = 0
+  public init() {}
+
+  public mutating func next(status: Int?) -> Duration? {
+    if let status, status != 408, status != 429, !(500...599).contains(status) { return nil }
+    guard failures < 4 else { return nil }
+    defer { failures += 1 }
+    return .milliseconds(500 << failures)
+  }
+}

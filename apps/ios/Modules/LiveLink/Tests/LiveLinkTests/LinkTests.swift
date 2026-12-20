@@ -60,3 +60,18 @@ final class LinkTests: XCTestCase {
     XCTAssertEqual(flow.phase, .observing(remote))
   }
 }
+
+extension LinkTests {
+  func testRoomStartRetriesTransientFailuresOnlyAndStops() {
+    var retry = RoomStartRetry()
+    XCTAssertEqual(retry.next(status: nil), .milliseconds(500))
+    XCTAssertEqual(retry.next(status: 503), .seconds(1))
+    XCTAssertEqual(retry.next(status: 408), .seconds(2))
+    XCTAssertEqual(retry.next(status: 429), .seconds(4))
+    XCTAssertNil(retry.next(status: nil))
+    for status in [400, 401, 403, 409, 422] {
+      var fresh = RoomStartRetry()
+      XCTAssertNil(fresh.next(status: status))
+    }
+  }
+}

@@ -115,6 +115,13 @@ immutable bytes in that scene. Snapshot and time queries carry metadata only.
 
 ### v1.2 · Scan startup
 
+Retry `POST /scenes/phone` with the original `scanId`. An authorised retry
+gets a new 201 grant for the original sensor. A phone key cannot resume an
+operator-owned room or reactivate a retired sensor. New phone rooms count
+recent phone captures and unlinked phone rooms against the daily limit.
+The archive retains its own upload path and budget. The iOS preview retries
+transport errors, 408, 429 and server errors after 0.5, 1, 2 and 4 seconds.
+
 `still` is optional reliable sensor JSON, sent immediately after the matching
 depth (same ms) on up to two Scan frames about 400 ms apart. Fields are `ms`,
 `k` as above, `pose` as in the pose packet and `jpeg` (base64, sRGB). Skip

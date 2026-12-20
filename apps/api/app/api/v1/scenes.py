@@ -27,7 +27,7 @@ from app.models import Capture
 from app.models.base import utcnow
 from app.models.scene import Calibration, Element, Revision, Scene, SceneEvent, ScenePreview, Sensor
 from app.schemas import scene as s
-from app.services import scan_build
+from app.services import phone_access, scan_build
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.scene_history import visible_elements, visible_events
 
@@ -362,6 +362,7 @@ def mint(settings: SettingsDep, scene_id: UUID, role: str, participant: UUID) ->
     token = (
         api.AccessToken(settings.livekit_api_key, settings.livekit_api_secret)
         .with_identity(identity)
+        .with_attributes({"grantId": uuid4().hex})
         .with_ttl(timedelta(minutes=10))
         .with_grants(grants)
         .to_jwt()
@@ -386,7 +387,25 @@ def room_grant(
 def start_phone(
     value: s.PhoneScan, request: Request, db: DbSession, settings: SettingsDep
 ) -> s.Grant:
-    # A phone may only publish as the new sensor it creates in a new room.
+    # Use the bundle lock order (scan, then daily budget). A lost response
+    # must not create another sensor or consume another admission.
+    key = int.from_bytes(value.scan_id.bytes[:8], "big", signed=True)
+    db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
+    phone = request.state.api_credential == "phone"
+    existing = db.scalar(select(Scene).where(Scene.scan_id == value.scan_id))
+    if existing is not None:
+        scan_build.authorize(existing, phone=phone)
+        original = db.scalar(
+            select(Sensor)
+            .where(Sensor.scene_id == existing.id, Sensor.kind == "phone")
+            .order_by(Sensor.registered_at, Sensor.id)
+            .limit(1)
+        )
+        if original is None or original.retired:
+            raise ConflictError("Phone sensor unavailable")
+        return mint(settings, existing.id, "sensor", original.id)
+    if phone:
+        phone_access.creation_budget(db, settings, starting_scene=True)
     scene_id, participant = uuid4(), uuid4()
     grant = mint(settings, scene_id, "sensor", participant)
     db.add(
@@ -394,7 +413,7 @@ def start_phone(
             id=scene_id,
             name=value.name,
             scan_id=value.scan_id,
-            phone_owned=request.state.api_credential == "phone",
+            phone_owned=phone,
         )
     )
     db.add(Sensor(id=participant, scene_id=scene_id, name="iPhone", kind="phone", simulated=False))

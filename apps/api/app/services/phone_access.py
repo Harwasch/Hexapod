@@ -8,7 +8,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.models import Capture, Site
+from app.models import Capture, Scene, Site
 from app.services import epochs
 from app.services.errors import ConflictError, NotFoundError, UnauthorizedError
 
@@ -40,8 +40,8 @@ def site(db: Session, site_id: uuid.UUID) -> None:
         raise UnauthorizedError("That phone key is not right.")
 
 
-def creation_budget(db: Session, settings: Settings) -> None:
-    # Serialize both phone entry points until create_capture commits, so concurrent
+def creation_budget(db: Session, settings: Settings, *, starting_scene: bool = False) -> None:
+    # Serialize phone entry points until their creation commits, so concurrent
     # first requests cannot exceed the shared rolling daily limit.
     db.execute(text("SELECT pg_advisory_xact_lock(7241923401)"))
     since = datetime.now(tz=UTC) - timedelta(hours=24)
@@ -50,7 +50,20 @@ def creation_budget(db: Session, settings: Settings) -> None:
             Capture.metadata_["origin"].as_string() == ORIGIN, Capture.created_at >= since
         )
     )
-    if (recent or 0) >= settings.api_phone_daily_captures:
+    used = recent or 0
+    if starting_scene:
+        # A stream can start without ever uploading. Count those starts for
+        # room admission only. Raw uploads keep their existing budget, and
+        # a linked archive counts once through the capture query above.
+        used += (
+            db.scalar(
+                select(func.count(Scene.id)).where(
+                    Scene.phone_owned, Scene.capture_id.is_(None), Scene.created_at >= since
+                )
+            )
+            or 0
+        )
+    if used >= settings.api_phone_daily_captures:
         raise ConflictError(
             f"The phone key has started {settings.api_phone_daily_captures} captures in "
             "the last 24 hours, which is its limit. Try again later."
