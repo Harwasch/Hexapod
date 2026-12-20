@@ -8,7 +8,7 @@ from pathlib import Path
 from change.worker import Writer, upsert
 from link import Publisher, ms
 from protocol import Packet
-from sim.reality import CAMERAS, MOVE, baseline, capture, truth
+from sim.reality import CAMERAS, HEIGHT, MOVE, baseline, capture, truth
 
 
 async def run(scene: str, state: Path) -> None:
@@ -17,7 +17,7 @@ async def run(scene: str, state: Path) -> None:
     links = []
     try:
         for name, camera in zip(("Tapo · West", "Tapo · East", "iPhone"), CAMERAS, strict=True):
-            link = Publisher(scene, "Watch", True)
+            link = Publisher(scene, "Watch", True, native_height=HEIGHT)
             await link.connect(name, "phone" if name == "iPhone" else "tapo")
             links.append(link)
             await writer.request(
@@ -35,6 +35,7 @@ async def run(scene: str, state: Path) -> None:
         await writer.publish([upsert(tile.element(["baseline"]), ms()) for tile in baseline()])
         reality = await writer.load()
         start = 0
+        next_pose = 0
         with (state / "truth.json").open("w") as log:
             while True:
                 if not start and (state / "play").exists():
@@ -42,16 +43,6 @@ async def run(scene: str, state: Path) -> None:
                 stamp = ms()
                 t = (stamp - start) / 1000 if start else 0.0
                 frames = capture(t, stamp, sensors)
-                for frame, link in zip(frames, links, strict=True):
-                    await link.update()
-                    await link.frame(frame.rgb, stamp)
-                    await link.send(Packet("pose", stamp, frame.camera.pose))
-                    if frame.depth is not None:
-                        await link.send(
-                            Packet(
-                                "depth", stamp, indices=tuple(frame.depth.flat), width=80, height=60
-                            )
-                        )
                 ops = reality.step(stamp, frames)
                 await writer.publish(ops)
                 if start and t < 12:
@@ -69,7 +60,22 @@ async def run(scene: str, state: Path) -> None:
                         file=log,
                         flush=True,
                     )
-                if start and t < 11:
+                for frame, link in zip(frames, links, strict=True):
+                    await link.update()
+                    await link.frame(frame.rgb, stamp)
+                    if stamp >= next_pose:
+                        await link.send(Packet("pose", stamp, frame.camera.pose))
+                    if frame.depth is not None:
+                        await link.send(
+                            Packet(
+                                "depth", stamp, indices=tuple(frame.depth.flat), width=80, height=60
+                            )
+                        )
+                if stamp >= next_pose:
+                    next_pose = stamp + 1000
+                # When processing runs late the next observation is already due.
+                # Never replace a fresh observation with a same-tick prediction.
+                if start and t < 11 and ms() < stamp + 100:
                     await asyncio.sleep(max(0, (stamp + 100 - ms()) / 1000))
                     await writer.publish(reality.step(ms(), []))
                 await asyncio.sleep(max(0, (stamp + 200 - ms()) / 1000))

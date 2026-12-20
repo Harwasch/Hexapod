@@ -26,6 +26,7 @@ class Receiver:
         self.times: dict[str, int] = {}
         self.clocks: dict[str, tuple[int, float]] = {}
         self.pending: dict[str, Frame] = {}
+        self.accepted: dict[str, int] = {}
 
     def calibrate(self, roster: list[dict[str, Any]]) -> None:
         self.cameras.clear()
@@ -73,8 +74,15 @@ class Receiver:
         camera = self.cameras[sid]
         remote = self.times.get(sid)
         stamp = round(remote - self.clocks.get(sid, (0, 0))[1]) if remote else now
-        if not now - 500 <= stamp <= now + 100:
+        # WebRTC can deliver synthetic black preroll before the first capture,
+        # and repeat decoded frames under congestion. Neither is new evidence.
+        if (
+            not now - 500 <= stamp <= now + 100
+            or stamp <= self.accepted.get(sid, -1)
+            or np.ptp(rgb[::8, ::8]) < 8
+        ):
             return
+        self.accepted[sid] = stamp
         pose = self.poses.get(sid)
         if pose and remote and abs(pose.ms - remote) < 150:
             camera = Camera(pose.values, camera.intrinsics)
@@ -125,9 +133,16 @@ async def run(scene: str) -> None:
                 )
                 refresh = ms() + 3000
             await asyncio.sleep(0.09)
+            # Hold a partial cohort briefly for the slower decoder.
+            if (
+                0 < len(receiver.pending) < len(receiver.cameras)
+                and ms() - min(f.ms for f in receiver.pending.values()) < 140
+            ):
+                continue
             frames = list(receiver.pending.values())
             receiver.pending.clear()
-            stamp = max((f.ms for f in frames), default=ms())
+            # Leave a decoder jitter window before declaring a missed observation.
+            stamp = max((f.ms for f in frames), default=ms() - 200)
             await writer.publish(reality.step(stamp, frames))
     finally:
         for task in tasks:

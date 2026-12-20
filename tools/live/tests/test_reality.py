@@ -46,6 +46,7 @@ def test_replay_and_held_out_prediction() -> None:
                 held.append(np.linalg.norm(pos - future))
     assert entered == ["person", "pet"]
     assert all(len(ids) == 1 for ids in seen.values()) and not world.visible
+    assert observed[0] < 0.15  # clipped entrance with depth
     assert len(observed) > 25 and np.percentile(observed, 95) < 0.15
     for name, values in [("observed", observed), ("predicted", predicted), ("last", held)]:
         print(name, len(values), np.percentile(values, [50, 95]))
@@ -136,9 +137,14 @@ def test_room_frame_alignment() -> None:
     receiver.clocks["phone"] = (10, 1000)
     receiver.times["phone"] = 2400
     receiver.depths["phone"] = Packet("depth", 2390, indices=(23, 45), width=2, height=1)
+    receiver.receive("phone", np.zeros_like(frame.rgb), 1450)
+    assert not receiver.pending
     receiver.receive("phone", frame.rgb, 1450)
     received = receiver.pending.pop("phone")
     assert received.ms == 1400 and received.camera == frame.camera
     assert received.depth is not None and received.depth.tolist() == [[23, 45]]
+    receiver.receive("phone", frame.rgb, 1460)
+    assert not receiver.pending
+    receiver.times["phone"] = 2450
     receiver.receive("phone", frame.rgb, 2450)
     assert not receiver.pending

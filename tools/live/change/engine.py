@@ -114,9 +114,26 @@ class Engine:
         axes = [np.arange(lo + 0.05, hi, 0.1) for lo, hi in ((x, right), (0, 2.3), (z, back))]
         self.shape = tuple(map(len, axes))
         self.xyz = np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, 3)
+        self.projections: dict[str, tuple[object, np.ndarray, np.ndarray, np.ndarray]] = {}
         self.age = np.zeros(len(self.xyz), np.int64)
         self.last = -1
         self.count = np.zeros(len(self.xyz), np.int32)
+
+    def vote(self, view: View, mask: np.ndarray) -> np.ndarray:
+        # Fixed sensors reuse the same ray-to-voxel map across tile versions.
+        frame = view.frame
+        cache = self.projections.get(frame.sensor)
+        key = (frame.camera, mask.shape)
+        if not cache or cache[0] != key:
+            u, v, d = frame.camera.project(self.xyz)
+            h, w = mask.shape
+            valid = np.flatnonzero((u >= 0) & (u < w) & (v >= 0) & (v < h) & (d > 0))
+            cache = (key, valid, u[valid], v[valid])
+            self.projections[frame.sensor] = cache
+        _, valid, u, v = cache
+        votes = np.zeros(len(self.xyz), bool)
+        votes[valid] = mask[v, u]
+        return votes
 
     def step(self, views: list[View], tracks: list[Track], ms: int) -> ChangeSignal | None:
         if ms <= self.last or len({v.frame.sensor for v in views}) < 2:
@@ -142,7 +159,7 @@ class Engine:
                 if (d > 0.05).all():
                     cv2.fillConvexPoly(view.movers, cv2.convexHull(np.c_[u, v].astype(np.int32)), 1)
         usable = [v.changed & (v.movers == 0) for v in views]
-        votes = np.sum([support(v, self.xyz, mask) for v, mask in zip(views, usable)], axis=0)
+        votes = np.sum([self.vote(v, mask) for v, mask in zip(views, usable)], axis=0)
         hit = votes >= 2
         self.age[(self.count == 0) & hit] = ms
         self.count[~hit] = 0

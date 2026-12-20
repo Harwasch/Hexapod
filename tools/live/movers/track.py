@@ -18,6 +18,7 @@ class Blob:
     position: np.ndarray
     rect: tuple[int, int, int, int]
     ray: np.ndarray
+    clipped_depth: bool = False
 
 
 def detect(view: View) -> list[Blob]:
@@ -51,7 +52,18 @@ def detect(view: View) -> list[Blob]:
         else:
             continue
         ray = camera.ray(u, top + height * 0.5)
-        result.append(Blob(view, kind, pos[[0, 2]], (left, top, width, height), ray))
+        # A clipped silhouette biases the centre ray toward the image centre.
+        # Recover range from the foreground torso instead of triangulating it.
+        depth = view.frame.depth
+        measured = False
+        if depth is not None and kind == "person" and (left == 0 or left + width >= w):
+            region = np.s_[top + height // 5 : top + height // 2, left : left + width]
+            mm = cv2.resize(depth, (w, h), interpolation=cv2.INTER_NEAREST)[region]
+            front = mm[view.nearer[region]]
+            if front.size:
+                pos = eye + ray * (np.median(front) / 1000 + 0.17)
+                measured = True
+        result.append(Blob(view, kind, pos[[0, 2]], (left, top, width, height), ray, measured))
     return result
 
 
@@ -69,10 +81,11 @@ def fuse(views: list[View]) -> list[tuple[str, np.ndarray, list[Blob]]]:
 
         group = max(map(cluster, blobs), key=len)
         blobs = [b for b in blobs if all(b is not member for member in group)]
-        if len(group) < 2 and len(views) > 1:
-            continue
         position = np.median([b.position for b in group], axis=0)
-        if len(group) > 1:
+        measured = [b.position for b in group if b.clipped_depth]
+        if measured:
+            position = np.median(measured, axis=0)
+        elif len(group) > 1:
             # Minimise perpendicular distance to each silhouette's centre ray.
             projectors = []
             origins = []
@@ -122,16 +135,20 @@ class Tracker:
     def step(self, views: list[View], ms: int, shell: Shell) -> list[Track]:
         self.tracks = [t for t in self.tracks if 0 <= ms - t.motion.ms <= 900]
         measurements = fuse(views)
+
+        # Prefer consensus. During occlusion a single silhouette can still
+        # constrain lateral motion, but its ground range is much less reliable.
+        def cost_for(t: Track, kind: str, xz: np.ndarray, group: list[Blob]) -> float:
+            if t.kind != kind:
+                return 100.0
+            distance = float(np.linalg.norm(t.motion.predict(ms, shell, t.radius) - xz))
+            return distance + (0.4 if len(group) == 1 and len(views) > 1 else 0.0)
+
         matches = {}
         if self.tracks and measurements:
             cost = np.array(
                 [
-                    [
-                        np.linalg.norm(t.motion.predict(ms, shell, t.radius) - xz)
-                        if t.kind == kind
-                        else 100
-                        for kind, xz, _ in measurements
-                    ]
+                    [cost_for(t, kind, xz, group) for kind, xz, group in measurements]
                     for t in self.tracks
                 ]
             )
@@ -139,6 +156,13 @@ class Tracker:
             matches = {j: self.tracks[i] for i, j in zip(rows, cols) if cost[i, j] < 0.85}
         for j, (kind, xz, group) in enumerate(measurements):
             t = matches.get(j)
+            if len(group) == 1 and len(views) > 1:
+                if t is None or not t.confirmed:
+                    continue
+                prior = t.motion.predict(ms, shell, t.radius)
+                ray = group[0].ray[[0, 2]]
+                unit = ray / np.linalg.norm(ray)
+                xz = xz - unit * np.dot(xz - prior, unit)
             if t is None:
                 t = Track(str(uuid4()), kind, Motion(xz, ms), [], xz)
                 self.tracks.append(t)
