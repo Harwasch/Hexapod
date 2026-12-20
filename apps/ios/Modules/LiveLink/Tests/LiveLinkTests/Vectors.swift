@@ -51,6 +51,13 @@ final class Vectors: XCTestCase {
     for entry in try XCTUnwrap(v["controls"] as? [[String: String]]) {
       let bytes = Data(try XCTUnwrap(entry["body"]).utf8)
       let object = try JSONSerialization.jsonObject(with: bytes)
+      if entry["topic"] == "frame", (object as? [String: Any])?["k"] != nil {
+        let sample = PreviewTiming(
+          ms: 1_797_732_123_456, fx: 144, fy: 128, cx: 100, cy: 50, width: 200, height: 100)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        XCTAssertEqual(try encoder.encode(sample), bytes)
+      }
       XCTAssertEqual(
         try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), bytes)
     }

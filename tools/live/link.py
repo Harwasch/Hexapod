@@ -38,6 +38,7 @@ class Publisher:
         self.simulated = simulated
         self.room = rtc.Room()
         self.sid = ""
+        self.intrinsics: list[float] | None = None
         self.level = ""
         self.previous: np.ndarray | None = None
         self.source: rtc.VideoSource | None = None
@@ -138,6 +139,9 @@ class Publisher:
             simulcast=False,
             video_codec=rtc.VideoCodec.VP8,
             video_encoding=video,
+            frame_metadata_features=[rtc.FrameMetadataFeature.FMF_USER_TIMESTAMP]
+            if self.intrinsics
+            else [],
         )
         await self.room.local_participant.publish_track(self.track, opts)
 
@@ -147,5 +151,11 @@ class Publisher:
         w = h * 16 // 9
         if rgb.shape[:2] != (h, w):
             rgb = cv2.resize(rgb, (w, h))
-        self.source.capture_frame(rtc.VideoFrame(w, h, rtc.VideoBufferType.RGB24, rgb.tobytes()))
-        await self.signal("frame", ms=stamp)
+        self.source.capture_frame(
+            rtc.VideoFrame(w, h, rtc.VideoBufferType.RGB24, rgb.tobytes()),
+            metadata=rtc.FrameMetadata(user_timestamp=stamp) if self.intrinsics else None,
+        )
+        if self.intrinsics:
+            await self.signal("frame", ms=stamp, k=self.intrinsics)
+        else:
+            await self.signal("frame", ms=stamp)

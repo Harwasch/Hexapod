@@ -136,3 +136,16 @@ public struct Packet: Sendable {
     return packet
   }
 }
+
+/// Intrinsics at unit image width and height, independent of preview resolution.
+public struct PreviewTiming: Encodable, Sendable {
+  public let ms: UInt64
+  public let k: [Float]
+
+  public init(
+    ms: UInt64, fx: Float, fy: Float, cx: Float, cy: Float, width: Float, height: Float
+  ) {
+    self.ms = ms
+    k = [fx / width, fy / height, cx / width, cy / height]
+  }
+}

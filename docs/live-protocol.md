@@ -69,3 +69,27 @@ For persistent updates POST the op and payload to the scene's `/versions`,
 omitting server-assigned fields. Broadcast the committed revision number and
 creation timestamp with the resulting element or event. The snapshot and
 `/elements?at=<ISO instant>` share these wire types.
+
+## v1.1 · Photo previews (additive)
+
+The optional `frame.k` is [fx/width, fy/height, cx/width, cy/height] for the
+aligned RGB and axial depth images, measured from the top left. A depth sample
+(i, j) lies at ((i + 0.5)/width, (j + 0.5)/height). Match by sensor and frame
+ms. When present, LiveKit video user_timestamp is the same ms. The packed v1
+packets are unchanged. See the second frame control in the shared vectors.
+
+Photo uses existing `state` upserts. POST `/versions` with `previewBase64`
+(up to 3 MiB decoded) and `expectedVersion` (0 for new, otherwise the current
+**element** version). A 409 means discard stale work. Only broadcast the
+committed element. GET `/previews/{version}` with the operator token for the
+immutable bytes in that scene. Snapshot and time queries carry metadata only.
+
+- `layer: photo`, `class: keyframe`, observed. Camera pose, world bounds and
+  sensor ID in evidenceRefs. Bytes are ASCII T2KF, u16 width and height of
+  depth, four f32 normalized intrinsics, row-major u16 axial mm, then JPEG.
+  Little endian. ID `kf:<sensor>:<frame ms>`.
+- `layer: photo`, `class: spz`, inferred. SPZ v2 in scene coordinates with
+  identity pose. One bounded group of neighbouring views per additive tile,
+  with world bounds and keyframe IDs in evidenceRefs. Reuse the same ID and
+  evidence when refining a tile. New IDs add coverage. Distinct versions of
+  one ID never draw together.
