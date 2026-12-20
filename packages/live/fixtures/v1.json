@@ -46,6 +46,22 @@
       "topic": "state",
       "body": "{\"id\":\"chair1\",\"ms\":1797732123458,\"op\":\"remove\",\"version\":3}"
     },
-    { "topic": "state", "body": "{\"ms\":1797732123459,\"op\":\"version\",\"version\":4}" }
+    { "topic": "state", "body": "{\"ms\":1797732123459,\"op\":\"version\",\"version\":4}" },
+    {
+      "topic": "state",
+      "body": "{\"effectiveAt\":\"2026-12-19T00:00:00Z\",\"element\":{\"bounds\":[0,0,0,1,1,1],\"class\":\"chair\",\"createdAt\":\"2026-12-19T00:00:00Z\",\"evidenceRefs\":[\"frame1\"],\"id\":\"chair1\",\"layer\":\"tiles\",\"parts\":[{\"color\":12596480,\"pose\":[0,0,1,0,0,0,1],\"size\":[1,1,1]}],\"pose\":[0,0,1,0,0,0,1],\"provenance\":\"inferred\",\"supersededAt\":null,\"version\":5},\"ms\":1797732123461,\"op\":\"upsert\",\"version\":5}"
+    },
+    {
+      "topic": "state",
+      "body": "{\"effectiveAt\":\"2026-12-19T00:00:00Z\",\"element\":{\"bounds\":[0,0,0,1,1,1],\"class\":\"pet\",\"createdAt\":\"2026-12-19T00:00:00Z\",\"evidenceRefs\":[\"frame1\"],\"id\":\"track1\",\"layer\":\"live\",\"pose\":[0,0,1,0,0,0,1],\"provenance\":\"predicted\",\"supersededAt\":null,\"version\":6},\"ms\":1797732123462,\"op\":\"upsert\",\"version\":6}"
+    },
+    {
+      "topic": "state",
+      "body": "{\"effectiveAt\":\"2026-12-19T00:00:00Z\",\"event\":{\"elementRefs\":[\"chair1\"],\"id\":\"f705a6e1-8710-4b15-ae0a-b8dfc2020abc\",\"kind\":\"occluded\",\"payload\":{\"provenance\":\"inferred\"},\"revises\":\"4ee540eb-d790-40ce-b44f-e465cb9fbbc8\",\"sensorId\":\"4ee540eb-d790-40ce-b44f-e465cb9fbbc8\",\"time\":\"2026-12-19T00:00:00Z\",\"version\":7},\"ms\":1797732123463,\"op\":\"event\",\"version\":7}"
+    },
+    {
+      "topic": "state",
+      "body": "{\"ms\":1797732123464,\"op\":\"version\",\"refresh\":true,\"version\":8}"
+    }
   ]
 }

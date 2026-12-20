@@ -92,3 +92,54 @@ def test_grants(client: TestClient, monkeypatch: MonkeyPatch) -> None:
     )
     monkeypatch.setattr(settings, "api_write_token", secrets.token_hex())
     assert client.post(path, json={"role": "worker"}).status_code == 401
+
+
+def test_corrections_do_not_rewrite_earlier_beliefs(client: TestClient) -> None:
+    root = "/api/v1/scenes"
+    path = root + "/" + client.post(root, json={"name": "History"}).json()["id"]
+    at = "2026-01-01T00:00:00Z"
+    later = "2026-01-01T00:01:00Z"
+    tile = {
+        "id": "seat",
+        "class": "chair",
+        "layer": "tiles",
+        "pose": [0, 0, 0, 0, 0, 0, 1],
+        "bounds": [0, 0, 0, 1, 1, 1],
+        "provenance": "inferred",
+        "evidenceRefs": ["camera:42"],
+    }
+    event = {"time": at, "kind": "removed", "elementRefs": ["seat"], "payload": {}}
+    batch = path + "/versions/batch"
+    removal, original, observed = client.post(
+        batch,
+        json=[
+            {"op": "remove", "id": "seat", "effectiveAt": at},
+            {"op": "event", "event": event},
+            {"op": "upsert", "effectiveAt": later, "element": {**tile, "provenance": "observed"}},
+        ],
+    ).json()
+    assert removal["createdAt"] == observed["createdAt"]
+    correction = {
+        "op": "event",
+        "event": {**event, "kind": "occluded", "revises": original["eventId"]},
+    }
+    assert (
+        client.post(
+            batch, json=[correction, {"op": "upsert", "effectiveAt": at, "element": tile}]
+        ).status_code
+        == 200
+    )
+    old = client.get(
+        path + "/snapshot", params={"at": at, "as_believed_at": observed["createdAt"]}
+    ).json()
+    assert old["scene"]["version"] == 3
+    assert old["events"][0]["kind"] == "removed"
+    assert old["elements"] == []
+    new = client.get(path + "/snapshot", params={"at": at}).json()
+    assert [e["kind"] for e in new["events"]] == ["occluded"]
+    assert new["elements"][0]["supersededAt"] == later
+    assert (
+        client.get(path + "/elements", params={"at": later}).json()[0]["provenance"] == "observed"
+    )
+    assert client.post(batch, json=[{"op": "remove", "id": "seat"}, correction]).status_code == 409
+    assert client.get(path).json()["version"] == 5

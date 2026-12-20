@@ -1,0 +1,171 @@
+"""The same observation path for hub frames and the three-camera replay."""
+
+import json
+import os
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any
+
+import aiohttp
+from livekit import rtc
+
+from change.engine import Engine
+from change.tiles import ChangeSignal, Tile, Tiles
+from change.view import Frame, Renderer
+from movers.track import Tracker
+
+Message = dict[str, Any]
+
+
+def instant(ms: int) -> str:
+    return datetime.fromtimestamp(ms / 1000, UTC).isoformat(timespec="milliseconds")
+
+
+def upsert(element: Message, ms: int) -> Message:
+    return {"op": "upsert", "element": element, "effectiveAt": instant(ms)}
+
+
+def event(kind: str, key: str, ms: int, **payload: Any) -> Message:
+    return {
+        "op": "event",
+        "event": {"kind": kind, "elementRefs": [key], "time": instant(ms), "payload": payload},
+    }
+
+
+class Reality:
+    def __init__(self, tiles: Tiles, notify: Callable[[ChangeSignal], None] | None = None):
+        self.renderer = Renderer(tiles)
+        self.tracker = Tracker()
+        self.engine = Engine(tiles, notify)
+        self.tiles = tiles
+        self.visible: dict[str, str] = {}
+        self.last = -1
+
+    def step(self, ms: int, frames: list[Frame]) -> list[Message]:
+        if ms <= self.last:
+            return []
+        self.last = ms
+        recent = {f.sensor: f for f in frames if 0 <= ms - f.ms <= 150}
+        views = [self.renderer.compare(f) for f in recent.values()]
+        tracks = self.tracker.step(views, ms, self.tiles.shell)
+        ops = []
+        active = {t.key: t.kind for t in tracks}
+        for key, kind in self.visible.items():
+            if key not in active:
+                ops.extend(
+                    [
+                        {"op": "remove", "id": key, "effectiveAt": instant(ms)},
+                        event("lost", key, ms, label=kind, provenance="unknown"),
+                    ]
+                )
+        for track in tracks:
+            ops.append(upsert(track.element(ms, self.tiles.shell), ms))
+            if track.key not in self.visible:
+                ops.append(
+                    event(
+                        "entered",
+                        track.key,
+                        ms,
+                        label=track.kind,
+                        provenance="observed",
+                        evidenceRefs=track.evidence,
+                    )
+                )
+        self.visible = active
+        change = self.engine.step(views, tracks, ms)
+        if change:
+            tile = change.after or change.before
+            assert tile
+            ops.append(
+                upsert(tile.element(change.evidence, "inferred"), ms)
+                if change.after
+                else {"op": "remove", "id": tile.key, "effectiveAt": instant(ms)}
+            )
+            ops.append(
+                event(
+                    change.kind,
+                    tile.key,
+                    ms,
+                    label=tile.name,
+                    provenance="inferred",
+                    affected=change.affected,
+                    evidenceRefs=change.evidence,
+                    previous=change.before.element(change.evidence) if change.before else None,
+                )
+            )
+        return ops
+
+
+def delta(op: Message, revision: Message) -> Message:
+    version = revision["version"]
+    stamp = round(datetime.fromisoformat(revision["createdAt"]).timestamp() * 1000)
+    data = {"ms": stamp, "op": op["op"], "version": version, "effectiveAt": revision["effectiveAt"]}
+    if op["op"] == "upsert":
+        data["element"] = {
+            **op["element"],
+            "createdAt": revision["effectiveAt"],
+            "version": version,
+            "supersededAt": None,
+        }
+    elif op["op"] == "remove":
+        data["id"] = op["id"]
+    elif op["op"] == "event":
+        data["event"] = {**op["event"], "id": revision["eventId"], "version": version}
+    return data
+
+
+class Writer:
+    def __init__(self, scene: str):
+        self.scene = scene
+        token = os.getenv("API_WRITE_TOKEN")
+        self.http = aiohttp.ClientSession(
+            headers={"Authorization": "Bearer " + token} if token else {}
+        )
+        self.room = rtc.Room()
+
+    async def request(self, path: str, body: Any = None, method: str = "POST") -> Any:
+        async with self.http.request(method, self.scene + path, json=body) as response:
+            response.raise_for_status()
+            return await response.json()
+
+    async def connect(self, subscribe: bool = False) -> None:
+        grant = await self.request("/token", {"role": "worker"})
+        await self.room.connect(
+            grant["url"], grant["token"], options=rtc.RoomOptions(auto_subscribe=subscribe)
+        )
+
+    async def load(self) -> Reality:
+        snapshot = await self.request("/snapshot", method="GET")
+        tiles = [
+            Tile.read(e) for e in snapshot["elements"] if e["layer"] == "tiles" and e.get("parts")
+        ]
+        if not any(t.name == "floor" for t in tiles):
+            raise ValueError("Observe requires registered box tiles including the floor")
+        reality = Reality(Tiles(tiles))
+        reality.visible = {
+            e["id"]: e["class"] for e in snapshot["elements"] if e["layer"] == "live"
+        }
+        return reality
+
+    async def publish(self, ops: list[Message]) -> None:
+        if not ops:
+            return
+        revisions = await self.request("/versions/batch", ops)
+        for op, rev in zip(ops, revisions, strict=True):
+            packet = json.dumps(delta(op, rev), separators=(",", ":")).encode()
+            if len(packet) > 15 * 1024:
+                # The next version would otherwise look contiguous. Send a gap
+                # hint so the viewer fetches the full committed tile by HTTP.
+                packet = json.dumps(
+                    {
+                        "op": "version",
+                        "version": rev["version"],
+                        "ms": delta(op, rev)["ms"],
+                        "refresh": True,
+                    }
+                ).encode()
+            await self.room.local_participant.publish_data(packet, topic="state", reliable=True)
+
+    async def close(self) -> None:
+        await self.room.disconnect()
+        await self.http.close()

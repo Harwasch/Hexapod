@@ -61,7 +61,14 @@ class SensorRead(SensorCreate):
     calibration: CalibrationRead | None
 
 
+class TilePart(CamelModel):
+    pose: Pose
+    size: Annotated[list[Annotated[FiniteFloat, Field(gt=0)]], Field(min_length=3, max_length=3)]
+    color: int = Field(ge=0, le=0xFFFFFF)
+
+
 class ElementCreate(CamelModel):
+    parts: list[TilePart] | None = Field(default=None, max_length=100)
     id: Name
     class_name: Name = Field(alias="class")
     layer: Name
@@ -78,6 +85,7 @@ class ElementRead(ElementCreate):
 
 
 class EventCreate(CamelModel):
+    revises: UUID | None = None
     kind: Name
     sensor_id: UUID | None = None
     element_refs: list[str]
@@ -91,6 +99,7 @@ class SceneEventRead(EventCreate):
 
 
 class RevisionCreate(CamelModel):
+    effective_at: AwareDatetime | None = None
     op: Literal["upsert", "remove", "event", "version"]
     element: ElementCreate | None = None
     id: Name | None = None
@@ -100,6 +109,8 @@ class RevisionCreate(CamelModel):
 
 
 class RevisionRead(CamelModel):
+    event_id: UUID | None = None
+    effective_at: AwareDatetime
     version: int
     created_at: AwareDatetime
     op: str

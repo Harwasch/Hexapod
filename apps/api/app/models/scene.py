@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import DateTime, ForeignKey, String
+from sqlalchemy import DateTime, ForeignKey, Index, String
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -33,6 +33,8 @@ class Sensor(UUIDPrimaryKeyMixin, Base):
     name: Mapped[str]
     kind: Mapped[str]
     simulated: Mapped[bool]
+    registered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     retired: Mapped[bool] = mapped_column(default=False)
     calibration_version: Mapped[int] = mapped_column(default=0)
 
@@ -49,11 +51,14 @@ class Calibration(Base):
 
 class Revision(Base):
     __tablename__ = "scene_versions"
+    __table_args__ = (Index("scene_history", "scene_id", "element_id", "effective_at", "version"),)
     scene_id: Mapped[UUID] = mapped_column(
         ForeignKey("scenes.id", ondelete="CASCADE"), primary_key=True
     )
     version: Mapped[int] = mapped_column(primary_key=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    effective_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    event_id: Mapped[UUID | None]
     op: Mapped[str]
     element_id: Mapped[str | None]
 
@@ -79,6 +84,7 @@ class SceneEvent(UUIDPrimaryKeyMixin, Base):
     element_refs: Mapped[list[str]] = mapped_column(JSONB)
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB)
     version: Mapped[int]
+    revises: Mapped[UUID | None] = mapped_column(ForeignKey("scene_events.id"), unique=True)
 
 
 class ScenePreview(Base):

@@ -130,3 +130,36 @@ Additive JSON controls. Binary framing remains v1. [Vectors](../packages/live/fi
 - Fixed sensor calibration adds `resolution` [width,height], OpenCV `distortion`,
   `inliers`, `residualPx` (RMS reprojection) and `registration` (registered, drift, lost).
   Use only registered poses for fusion. Preserve failed checks in calibration history.
+
+## v1.4 · Live elements and beliefs (additive)
+
+T4 reuses reliable worker `state` packets and v1 binary packets. The shared v1
+vectors include the following optional fields. Unknown fields can be ignored.
+
+- `effectiveAt` is an ISO instant. Element `createdAt` is the start of validity.
+  Revision `createdAt` and packet `ms` record when evidence was committed.
+  The two clocks coincide by default for element writes. An event uses its
+  `time` for validity. `version` with `refresh: true` requests a snapshot
+  when a committed tile exceeds the room packet budget.
+- Layer `live` uses classes `person` and `pet`, a stable track ID, foot pose
+  and world bounds. Evidence strings are `<sensor UUID>:<frame ms>`.
+  Predictions retain the last observation's references.
+- The local CPU tile interface uses layer `tiles`. Each element ID names one
+  independently replaceable compound. Its revision is the tile version.
+  Optional `parts` carry world-space box poses (Y rotation), positive XYZ
+  sizes in metres and integer RGB colours. A baseline needs a `floor` tile.
+  A move upserts the same ID, an addition creates an ID and a removal
+  tombstones it. Other tile IDs keep their versions.
+- `POST /versions/batch` accepts 1–128 v1 writes in one transaction.
+  Results in request order include `effectiveAt` and the assigned `eventId`
+  for events. Broadcast in order after commit. Change events carry
+  `label`, `provenance`, `evidenceRefs`, `affected` world bounds and the
+  previous geometry when present. `revises` on an event points to the
+  currently accepted event at the same time in the same scene.
+- `/snapshot`, `/events` and `/elements` accept `at` (world time) and
+  `as_believed_at` (knowledge cutoff), both timezone-aware ISO instants.
+  The default is the latest belief. To correct a removal, batch an
+  `occluded` event referencing the removal and a restored element with
+  `effectiveAt` equal to the removal time. Later observations keep their
+  intervals. `/versions?as_believed_at=...` lists the original decisions
+  through the cutoff, including superseded ones.

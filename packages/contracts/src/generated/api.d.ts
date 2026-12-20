@@ -2781,6 +2781,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/scenes/{scene_id}/versions/batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Batch
+         * @description Publish a rebuild, its event and any corrections at one belief instant.
+         */
+        post: operations["batch_api_v1_scenes__scene_id__versions_batch_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/scenes/phone": {
         parameters: {
             query?: never;
@@ -6575,6 +6595,8 @@ export interface components {
             id: string;
             /** Layer */
             layer: string;
+            /** Parts */
+            parts?: components["schemas"]["TilePart"][] | null;
             /** Pose */
             pose: number[];
             /**
@@ -6600,6 +6622,8 @@ export interface components {
             id: string;
             /** Layer */
             layer: string;
+            /** Parts */
+            parts?: components["schemas"]["TilePart"][] | null;
             /** Pose */
             pose: number[];
             /**
@@ -6829,6 +6853,8 @@ export interface components {
             payload: {
                 [key: string]: unknown;
             };
+            /** Revises */
+            revises?: string | null;
             /** Sensorid */
             sensorId?: string | null;
             /**
@@ -11565,6 +11591,8 @@ export interface components {
         };
         /** RevisionCreate */
         RevisionCreate: {
+            /** Effectiveat */
+            effectiveAt?: string | null;
             element?: components["schemas"]["ElementCreate"] | null;
             event?: components["schemas"]["EventCreate"] | null;
             /** Expectedversion */
@@ -11586,8 +11614,15 @@ export interface components {
              * Format: date-time
              */
             createdAt: string;
+            /**
+             * Effectiveat
+             * Format: date-time
+             */
+            effectiveAt: string;
             /** Elementid */
             elementId: string | null;
+            /** Eventid */
+            eventId?: string | null;
             /** Op */
             op: string;
             /** Version */
@@ -11989,6 +12024,8 @@ export interface components {
             payload: {
                 [key: string]: unknown;
             };
+            /** Revises */
+            revises?: string | null;
             /** Sensorid */
             sensorId?: string | null;
             /**
@@ -13444,6 +13481,15 @@ export interface components {
             /** Prompt */
             prompt: string;
         };
+        /** TilePart */
+        TilePart: {
+            /** Color */
+            color: number;
+            /** Pose */
+            pose: number[];
+            /** Size */
+            size: number[];
+        };
         /** TilesUrlLayerSource */
         TilesUrlLayerSource: {
             /**
@@ -14486,6 +14532,7 @@ export type SchemaTableOutput = components['schemas']['TableOutput'];
 export type SchemaTaxonQuery = components['schemas']['TaxonQuery'];
 export type SchemaTemporalExtent = components['schemas']['TemporalExtent'];
 export type SchemaTextEmbedding = components['schemas']['TextEmbedding'];
+export type SchemaTilePart = components['schemas']['TilePart'];
 export type SchemaTilesUrlLayerSource = components['schemas']['TilesUrlLayerSource'];
 export type SchemaTilesUrlSource = components['schemas']['TilesUrlSource'];
 export type SchemaTimelineEntry = components['schemas']['TimelineEntry'];
@@ -25929,6 +25976,7 @@ export interface operations {
     elements_api_v1_scenes__scene_id__elements_get: {
         parameters: {
             query?: {
+                as_believed_at?: string | null;
                 at?: string | null;
             };
             header?: never;
@@ -25989,6 +26037,7 @@ export interface operations {
     events_api_v1_scenes__scene_id__events_get: {
         parameters: {
             query?: {
+                as_believed_at?: string | null;
                 at?: string | null;
             };
             header?: never;
@@ -26528,7 +26577,10 @@ export interface operations {
     };
     snapshot_api_v1_scenes__scene_id__snapshot_get: {
         parameters: {
-            query?: never;
+            query?: {
+                as_believed_at?: string | null;
+                at?: string | null;
+            };
             header?: never;
             path: {
                 scene_id: string;
@@ -26648,7 +26700,9 @@ export interface operations {
     };
     versions_api_v1_scenes__scene_id__versions_get: {
         parameters: {
-            query?: never;
+            query?: {
+                as_believed_at?: string | null;
+            };
             header?: never;
             path: {
                 scene_id: string;
@@ -26726,6 +26780,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RevisionRead"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    batch_api_v1_scenes__scene_id__versions_batch_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RevisionCreate"][];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RevisionRead"][];
                 };
             };
             /** @description Missing or wrong write token */

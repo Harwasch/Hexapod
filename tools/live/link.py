@@ -32,7 +32,8 @@ async def post(url: str, data: dict[str, Any]) -> dict[str, Any]:
 
 
 class Publisher:
-    def __init__(self, scene: str, base: str, simulated: bool):
+    def __init__(self, scene: str, base: str, simulated: bool, *, native_height: int | None = None):
+        self.native_height = native_height
         self.scene = scene
         self.dial = Dial(base)
         self.simulated = simulated
@@ -131,7 +132,8 @@ class Publisher:
         if self.track and self.source:
             await self.room.local_participant.unpublish_track(self.track.sid)
             self.source.close()
-        self.source = rtc.VideoSource(p.height * 16 // 9, p.height)
+        height = min(self.native_height or p.height, p.height)
+        self.source = rtc.VideoSource(height * 16 // 9, height)
         self.track = rtc.LocalVideoTrack.create_video_track("video", self.source)
         video = rtc.VideoEncoding(max_bitrate=(p.kbps - 80 * p.depth) * 1000, max_framerate=p.fps)
         opts = rtc.TrackPublishOptions(
@@ -148,6 +150,7 @@ class Publisher:
     async def frame(self, rgb: np.ndarray, stamp: int) -> None:
         assert self.source
         h = PRESETS[self.level].height
+        h = min(self.native_height or h, h)
         w = h * 16 // 9
         if rgb.shape[:2] != (h, w):
             rgb = cv2.resize(rgb, (w, h))

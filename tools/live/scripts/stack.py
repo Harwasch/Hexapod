@@ -38,11 +38,14 @@ def run() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("state", type=Path)
     parser.add_argument("--synthetic", action="store_true")
+    parser.add_argument("--reality", action="store_true")
     parser.add_argument("--sim", action="store_true")
     parser.add_argument("--sensors", type=Path, default=Path("hub/sensors.json"))
     parser.add_argument("--timeline", type=Path)
     args = parser.parse_args()
     state = args.state
+    if args.reality:
+        args.synthetic = True
     name = os.getenv("LIVE_DEV_DB", "twin_live_dev")
     if args.synthetic and os.getenv("E2E_PORT") and not os.getenv("LIVE_DEV_DB"):
         name += f"_{int(os.environ['E2E_PORT'])}"
@@ -90,12 +93,13 @@ def run() -> None:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-        cameras = generate(args.sensors, state, rtsp, args.synthetic)
-        start(
-            [BIN / "go2rtc", "-c", state / "go2rtc.json"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        cameras = [] if args.reality else generate(args.sensors, state, rtsp, args.synthetic)
+        if not args.reality:
+            start(
+                [BIN / "go2rtc", "-c", state / "go2rtc.json"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
         for _ in range(150):
             try:
                 with urlopen(url + "/health/live", timeout=1):
@@ -105,16 +109,19 @@ def run() -> None:
         os.environ.pop("API_WRITE_TOKEN", None)
         scene = asyncio.run(post(url + "/scenes", {"name": "Living room"}))["id"]
         path = url + "/scenes/" + scene
-        start([sys.executable, "-m", "hub", path, state / "cameras.json"])
-        ready = state / "worker-ready"
-        start([sys.executable, "-m", "buildup", path, "--ready", ready])
-        for _ in range(150):
-            if ready.exists():
-                ready.unlink()
-                break
-            time.sleep(0.1)
+        if args.reality:
+            start([sys.executable, "-m", "sim.observe", path, state], stderr=sys.stderr)
         else:
-            raise TimeoutError("Photo worker did not connect")
+            start([sys.executable, "-m", "hub", path, state / "cameras.json"])
+            ready = state / "worker-ready"
+            start([sys.executable, "-m", "buildup", path, "--ready", ready])
+            for _ in range(150):
+                if ready.exists():
+                    ready.unlink()
+                    break
+                time.sleep(0.1)
+            else:
+                raise TimeoutError("Photo worker did not connect")
         if args.sim:
             command = [sys.executable, "-m", "sim", path, "--truth", str(state / "truth.json")]
             if args.timeline:
@@ -124,7 +131,9 @@ def run() -> None:
             if any(child.poll() is not None for child in children):
                 raise RuntimeError("Room process failed during startup")
             with urlopen(path + "/sensors", timeout=2) as response:
-                if len(json.load(response)) == len(cameras) + int(args.sim):
+                if len(json.load(response)) == (
+                    3 if args.reality else len(cameras) + int(args.sim)
+                ):
                     break
             time.sleep(0.1)
         else:

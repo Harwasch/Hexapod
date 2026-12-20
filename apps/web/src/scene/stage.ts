@@ -7,7 +7,9 @@ import { mesh } from "./layers/mesh";
 import { agent } from "./layers/agent";
 import { live } from "./layers/live";
 import { photo } from "./layers/photo";
-import type { memory } from "./store";
+import { memory, type Snapshot } from "./store";
+import { journal } from "./journal";
+import { tiles } from "./layers/tiles";
 
 const factories = { Photo: photo, Mesh: mesh, "Agent model": agent, Cameras: cameras, Live: live };
 export type LayerName = keyof typeof factories;
@@ -16,6 +18,9 @@ export interface Sample {
   ms: number;
   received: number;
   drawn: number;
+  pose?: number[];
+  provenance?: string;
+  version?: number;
 }
 export function stage(
   host: HTMLDivElement,
@@ -43,6 +48,8 @@ export function stage(
   scene.add(grid, new T.HemisphereLight(0xe4edff, 0xffdecf, 1.82), sun);
   const queue: Sample[] = [];
   const samples: Sample[] = [];
+  const packets = journal();
+  const shown = new Map<string, number>();
   let request = 0;
   let at: number | null = null;
   function invalidate() {
@@ -58,7 +65,10 @@ export function stage(
         }
         gl.deleteSync(fence);
       }
-      layers.forEach((l) => l.frame?.(at ?? Date.now()));
+      const time = at ?? Date.now();
+      const active = review ?? layersByName;
+      Object.values(active).forEach((l) => l.frame?.(time));
+      baseline.frame?.(time);
       renderer.render(scene, camera);
       fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       const drawn = Date.now();
@@ -66,19 +76,54 @@ export function stage(
         s.drawn = drawn;
         samples.push(s);
       }
+      const movers = state
+        .at(time)
+        .elements.filter((e) => e.layer === "live" && (e.class === "person" || e.class === "pet"));
+      host.dataset.movers = movers.map((e) => e.class).join(" ");
+      host.dataset.moved = String(active.Live.group.userData.moved ?? 0);
+      host.dataset.tiles = String(baseline.group.children.length);
+      if (at === null && active.Live.group.visible) {
+        for (const e of movers) {
+          if (shown.get(e.id) === e.version) continue;
+          shown.set(e.id, e.version);
+          samples.push({
+            topic: e.class,
+            pose: e.pose,
+            version: e.version,
+            provenance: e.provenance,
+            ms: Date.parse(e.createdAt),
+            received: time,
+            drawn,
+          });
+        }
+        for (const id of shown.keys()) if (!movers.some((e) => e.id === id)) shown.delete(id);
+      }
       if (samples.length > 12000) samples.splice(0, 6000);
       queue.length = 0;
-      host.dataset.cameras = String(layersByName.Cameras.group.userData.active ?? 0);
-      host.dataset.keyframes = String(layersByName.Cameras.group.userData.keyframes ?? 0);
-      host.dataset.trail = String(layersByName.Cameras.group.userData.trail ?? 0);
-      host.dataset.mesh = String(layersByName.Mesh.group.children.length);
+      host.dataset.cameras = String(active.Cameras.group.userData.active ?? 0);
+      host.dataset.keyframes = String(active.Cameras.group.userData.keyframes ?? 0);
+      host.dataset.trail = String(active.Cameras.group.userData.trail ?? 0);
+      host.dataset.mesh = String(active.Mesh.group.children.length);
     });
   }
   const context = { renderer, camera, state, invalidate, preview };
-  const layersByName = Object.fromEntries(
-    Object.entries(factories).map(([name, factory]) => [name, factory(context)]),
-  ) as Record<LayerName, ReturnType<typeof mesh>>;
+  const createLayers = (source = context) =>
+    Object.fromEntries(
+      Object.entries(factories).map(([name, factory]) => [name, factory(source)]),
+    ) as Record<LayerName, ReturnType<typeof mesh>>;
+  const layersByName = createLayers();
   const layers = Object.values(layersByName);
+  const baseline = tiles(context);
+  scene.add(baseline.group);
+  let review: ReturnType<typeof createLayers> | null = null;
+  function clearReview() {
+    if (review)
+      for (const layer of Object.values(review)) {
+        scene.remove(layer.group);
+        layer.dispose?.();
+      }
+    review = null;
+  }
   layers.forEach((l) => scene.add(l.group));
   const resize = new ResizeObserver(() => {
     camera.aspect = host.clientWidth / Math.max(1, host.clientHeight);
@@ -101,18 +146,37 @@ export function stage(
       controls.reset();
       invalidate();
     },
-    seek(ms: number | null) {
+    seek(ms: number | null, sensors: Snapshot["sensors"] = []) {
+      clearReview();
       at = ms;
+      if (ms === null) layers.forEach((l) => scene.add(l.group));
+      else {
+        layers.forEach((l) => scene.remove(l.group));
+        const history = memory();
+        const snapshot = state.store.getState().review;
+        if (snapshot) history.store.setState({ ...snapshot, version: snapshot.scene.version });
+        review = createLayers({ ...context, state: snapshot ? history : state });
+        for (const name of Object.keys(review) as LayerName[]) {
+          review[name].group.visible = layersByName[name].group.visible;
+          scene.add(review[name].group);
+        }
+        for (const { id, packet, color } of packets.replay(ms, sensors)) {
+          for (const layer of Object.values(review)) layer.packet?.(id, packet, color);
+        }
+      }
       invalidate();
     },
     visible(name: LayerName, on: boolean) {
       layersByName[name].group.visible = on;
+      if (review) review[name].group.visible = on;
+      if (name === "Mesh") baseline.group.visible = on;
       host.setAttribute("data-" + name.replace(" ", "-").toLowerCase() + "-visible", String(on));
       invalidate();
     },
     packet(id: string, p: Packet, color: number, received: number) {
+      packets.record(id, p, color);
       layers.forEach((l) => l.packet?.(id, p, color));
-      if (p.kind !== "depth") {
+      if (p.kind !== "depth" && at === null) {
         queue.push({ topic: p.kind === "pose" ? "pose" : "mesh", ms: p.ms, received, drawn: 0 });
         invalidate();
       }
@@ -129,6 +193,8 @@ export function stage(
       resize.disconnect();
       controls.dispose();
       cancelAnimationFrame(request);
+      clearReview();
+      baseline.dispose?.();
       if (fence) gl.deleteSync(fence);
       void Promise.all(layers.map(async (l) => l.dispose?.())).then(() => renderer.dispose());
       grid.dispose();

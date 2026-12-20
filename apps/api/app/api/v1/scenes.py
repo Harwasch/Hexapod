@@ -1,15 +1,14 @@
 """One room per scan. Serialize changes against the scene head."""
 
 import base64
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Annotated
 from uuid import UUID, uuid4
 
-
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Body, HTTPException, Query, BackgroundTasks, Request, Response
 from livekit import api
 from pydantic import AwareDatetime
-from sqlalchemy import or_, select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from app.api.deps import DbSession, RequireWriteOrPhoneKey, RequireWriteToken, SettingsDep
@@ -19,6 +18,7 @@ from app.models.scene import Calibration, Element, Revision, Scene, SceneEvent, 
 from app.schemas import scene as s
 from app.services import scan_build
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
+from app.services.scene_history import visible_elements, visible_events
 
 router = APIRouter(prefix="/scenes", tags=["scenes"])
 operator = [RequireWriteToken]
@@ -121,7 +121,9 @@ def update_sensor(
 
 @router.delete("/{scene_id}/sensors/{sensor_id}", dependencies=operator, status_code=204)
 def retire(scene_id: UUID, sensor_id: UUID, db: DbSession) -> None:
-    sensor(db, scene_id, sensor_id, lock=True).retired = True
+    row = sensor(db, scene_id, sensor_id, lock=True)
+    row.retired = True
+    row.retired_at = utcnow()
     db.commit()
 
 
@@ -147,46 +149,45 @@ def calibrations(scene_id: UUID, sensor_id: UUID, db: DbSession) -> list[s.Calib
 
 
 @router.get("/{scene_id}/elements")
-def elements(scene_id: UUID, db: DbSession, at: AwareDatetime | None = None) -> list[s.ElementRead]:
+def elements(
+    scene_id: UUID,
+    db: DbSession,
+    at: AwareDatetime | None = None,
+    as_believed_at: AwareDatetime | None = None,
+) -> list[s.ElementRead]:
     scene(db, scene_id)
-    t = at or utcnow()
-    stmt = (
-        select(Element)
-        .where(
-            Element.scene_id == scene_id,
-            Element.created_at <= t,
-            or_(Element.superseded_at.is_(None), Element.superseded_at > t),
-        )
-        .order_by(Element.id)
-    )
-    return [
-        s.ElementRead(
-            **e.data, version=e.version, created_at=e.created_at, superseded_at=e.superseded_at
-        )
-        for e in db.scalars(stmt)
-    ]
+    return visible_elements(db, scene_id, at or utcnow(), as_believed_at or utcnow())
 
 
 @router.get("/{scene_id}/events")
 def events(
-    scene_id: UUID, db: DbSession, at: AwareDatetime | None = None
+    scene_id: UUID,
+    db: DbSession,
+    at: AwareDatetime | None = None,
+    as_believed_at: AwareDatetime | None = None,
 ) -> list[s.SceneEventRead]:
     scene(db, scene_id)
-    stmt = select(SceneEvent).where(SceneEvent.scene_id == scene_id).order_by(SceneEvent.time)
-    if at:
-        stmt = stmt.where(SceneEvent.time <= at)
-    return [s.SceneEventRead.model_validate(e) for e in db.scalars(stmt)]
+    return visible_events(db, scene_id, at, as_believed_at or utcnow())
 
 
 @router.get("/{scene_id}/versions")
-def versions(scene_id: UUID, db: DbSession) -> list[s.RevisionRead]:
+def versions(
+    scene_id: UUID, db: DbSession, as_believed_at: AwareDatetime | None = None
+) -> list[s.RevisionRead]:
     scene(db, scene_id)
     stmt = select(Revision).where(Revision.scene_id == scene_id).order_by(Revision.version)
+    if as_believed_at:
+        stmt = stmt.where(Revision.created_at <= as_believed_at)
     return [s.RevisionRead.model_validate(row) for row in db.scalars(stmt)]
 
 
-@router.post("/{scene_id}/versions", dependencies=operator)
-def revise(scene_id: UUID, value: s.RevisionCreate, db: DbSession) -> s.RevisionRead:
+def append(db: DbSession, head: Scene, value: s.RevisionCreate, now: datetime) -> Revision:
+    scene_id = head.id
+    head.version += 1
+    effective = value.effective_at or now
+    rev = Revision(
+        scene_id=scene_id, version=head.version, created_at=now, op=value.op, effective_at=effective
+    )
     content = None
     if value.preview_base64 is not None:
         if value.op != "upsert" or value.expected_version is None:
@@ -195,56 +196,127 @@ def revise(scene_id: UUID, value: s.RevisionCreate, db: DbSession) -> s.Revision
             content = base64.b64decode(value.preview_base64, validate=True)
         except ValueError as exc:
             raise InvalidInputError("Invalid preview encoding") from exc
-    head = scene(db, scene_id, lock=True)
-    rev = Revision(scene_id=scene_id, version=head.version + 1, created_at=utcnow(), op=value.op)
     if value.op in ("upsert", "remove"):
         key = value.element.id if value.op == "upsert" and value.element else value.id
         if not key or (value.op == "upsert" and not value.element):
             raise InvalidInputError("Missing element")
         rev.element_id = key
-        previous = db.scalar(
-            select(Element).where(
-                Element.scene_id == scene_id, Element.id == key, Element.superseded_at.is_(None)
+        if value.expected_version is not None:
+            db.flush()
+            previous = db.scalar(
+                select(Revision).where(
+                    Revision.scene_id == scene_id, Revision.element_id == key,
+                    Revision.effective_at <= effective
+                ).order_by(Revision.effective_at.desc(), Revision.version.desc()).limit(1)
             )
-        )
-        if value.expected_version is not None and value.expected_version != (
-            previous.version if previous else 0
-        ):
-            raise ConflictError("Element changed since preview was built")
-        if previous:
-            previous.superseded_at = rev.created_at
+            if value.expected_version != (previous.version if previous and previous.op == "upsert" else 0):
+                raise ConflictError("Element changed since preview was built")
         if value.op == "upsert" and value.element:
             db.add(
                 Element(
                     scene_id=scene_id,
                     id=key,
-                    version=rev.version,
-                    created_at=rev.created_at,
+                    version=head.version,
+                    created_at=effective,
                     data=value.element.model_dump(),
                 )
             )
     elif value.op == "event":
-        if not value.event:
+        event = value.event
+        if not event:
             raise InvalidInputError("Missing event")
-        if value.event.sensor_id:
-            sensor(db, scene_id, value.event.sensor_id)
-        db.add(SceneEvent(scene_id=scene_id, version=rev.version, **value.event.model_dump()))
-    head.version = rev.version
+        if event.sensor_id:
+            sensor(db, scene_id, event.sensor_id)
+        if event.revises:
+            prior = db.get(SceneEvent, event.revises)
+            if prior is None or prior.scene_id != scene_id or prior.time != event.time:
+                raise InvalidInputError("Correction must reference the same scene and instant")
+            if db.scalar(select(SceneEvent.id).where(SceneEvent.revises == event.revises)):
+                raise ConflictError("Event already revised")
+        rev.event_id = uuid4()
+        rev.effective_at = event.time
+        db.add(
+            SceneEvent(
+                id=rev.event_id, scene_id=scene_id, version=head.version, **event.model_dump()
+            )
+        )
     if content is not None:
         db.add(ScenePreview(scene_id=scene_id, version=rev.version, content=content))
     db.add(rev)
+    return rev
+
+
+@router.post("/{scene_id}/versions/batch", dependencies=operator)
+def batch(
+    scene_id: UUID,
+    values: Annotated[list[s.RevisionCreate], Body(min_length=1, max_length=128)],
+    db: DbSession,
+) -> list[s.RevisionRead]:
+    """Publish a rebuild, its event and any corrections at one belief instant."""
+    with db.begin_nested():
+        head = scene(db, scene_id, lock=True)
+        now = utcnow()
+        result = [s.RevisionRead.model_validate(append(db, head, value, now)) for value in values]
     db.commit()
-    return s.RevisionRead.model_validate(rev)
+    return result
+
+
+@router.post("/{scene_id}/versions", dependencies=operator)
+def revise(scene_id: UUID, value: s.RevisionCreate, db: DbSession) -> s.RevisionRead:
+    return batch(scene_id, [value], db)[0]
 
 
 @router.get("/{scene_id}/snapshot")
-def snapshot(scene_id: UUID, db: DbSession) -> s.Snapshot:
+def snapshot(
+    scene_id: UUID,
+    db: DbSession,
+    at: AwareDatetime | None = None,
+    as_believed_at: AwareDatetime | None = None,
+) -> s.Snapshot:
     head = scene(db, scene_id, lock=True)
+    result = s.SceneRead.model_validate(head)
+    known = as_believed_at or utcnow()
+    instant = at or utcnow()
+    if as_believed_at:
+        result.version = (
+            db.scalar(
+                select(func.max(Revision.version)).where(
+                    Revision.scene_id == scene_id, Revision.created_at <= known
+                )
+            )
+            or 0
+        )
+    roster = []
+    cutoff = min(known, instant)
+    for row in db.scalars(
+        select(Sensor)
+        .where(
+            Sensor.scene_id == scene_id,
+            Sensor.registered_at <= cutoff,
+            Sensor.retired_at.is_(None) | (Sensor.retired_at > cutoff),
+        )
+        .order_by(Sensor.name)
+    ):
+        cal = db.scalar(
+            select(Calibration)
+            .where(Calibration.sensor_id == row.id, Calibration.created_at <= cutoff)
+            .order_by(Calibration.version.desc())
+            .limit(1)
+        )
+        roster.append(
+            s.SensorRead(
+                id=row.id,
+                name=row.name,
+                kind=row.kind,
+                simulated=row.simulated,
+                calibration=calibration_read(cal) if cal else None,
+            )
+        )
     return s.Snapshot(
-        scene=s.SceneRead.model_validate(head),
-        sensors=sensors(scene_id, db),
-        elements=elements(scene_id, db),
-        events=events(scene_id, db),
+        scene=result,
+        sensors=roster,
+        elements=visible_elements(db, scene_id, instant, known),
+        events=visible_events(db, scene_id, at, known),
     )
 
 

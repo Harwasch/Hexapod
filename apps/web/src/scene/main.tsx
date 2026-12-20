@@ -5,7 +5,6 @@ import {
   ArrowLeft,
   Box,
   Camera,
-  Clock3,
   Focus,
   Grid3x3,
   Image,
@@ -23,12 +22,22 @@ import { provenance } from "./store";
 import type { LayerName } from "./stage";
 import { Quality, Registration } from "./Observe";
 import type { Snapshot } from "./store";
+
+import { Timeline } from "./timeline";
 import "./scene.css";
 
 type Session = ReturnType<typeof join>;
 const layers = { Photo: Image, Mesh: Grid3x3, "Agent model": Box, Cameras: Camera, Live: Radio };
 const names = Object.keys(layers) as LayerName[];
-function Tile({ sensor: s, session }: { sensor: Sensor; session: Session }) {
+function Tile({
+  sensor: s,
+  session,
+  cursor,
+}: {
+  sensor: Sensor;
+  session: Session;
+  cursor: number | null;
+}) {
   const ref = useRef<HTMLVideoElement>(null);
   useEffect(() => {
     const v = ref.current;
@@ -41,6 +50,29 @@ function Tile({ sensor: s, session }: { sensor: Sensor; session: Session }) {
       };
     }
   }, [s.id, s.track, session]);
+  const replay = useRef<HTMLCanvasElement>(null);
+  const frames = useRef<{ ms: number; image: HTMLCanvasElement }[]>([]);
+  useEffect(() => {
+    const buffer = frames.current;
+    const timer = setInterval(() => {
+      const video = ref.current;
+      if (!video || video.readyState < 2) return;
+      const image = document.createElement("canvas");
+      image.width = 240;
+      image.height = 135;
+      image.getContext("2d")?.drawImage(video, 0, 0, 240, 135);
+      buffer.push({ ms: Date.now(), image });
+      if (buffer.length > 120) buffer.shift();
+    }, 500);
+    return () => clearInterval(timer);
+  }, []);
+  useEffect(() => {
+    if (cursor === null) return;
+    const frame = frames.current.findLast((f) => f.ms <= cursor);
+    const context = replay.current?.getContext("2d");
+    context?.clearRect(0, 0, 240, 135);
+    if (frame && cursor - frame.ms < 1500) context?.drawImage(frame.image, 0, 0);
+  }, [cursor]);
   const phone = s.color === 0xffb400;
   return (
     <article data-level={s.level} data-sensor={s.name}>
@@ -50,10 +82,17 @@ function Tile({ sensor: s, session }: { sensor: Sensor; session: Session }) {
         {s.simulated && <small>Simulated</small>}
       </h3>
       <div className="preview">
-        <video ref={ref} muted playsInline autoPlay />
+        <video
+          ref={ref}
+          muted
+          playsInline
+          autoPlay
+          style={{ visibility: cursor === null ? "visible" : "hidden" }}
+        />
+        {cursor !== null && <canvas ref={replay} width="240" height="135" />}
         <span>
           <i className={s.track ? "green" : ""} />
-          {s.level ?? "Offline"}
+          {cursor === null ? (s.level ?? "Offline") : "Replay"}
         </span>
       </div>
       <div className="rate">
@@ -79,7 +118,6 @@ function Tile({ sensor: s, session }: { sensor: Sensor; session: Session }) {
     </article>
   );
 }
-const format = (ms: number) => new Date(ms).toLocaleTimeString("en-GB", { hour12: false });
 export function App() {
   const host = useRef<HTMLDivElement>(null);
   const [session, setSession] = useState<Session | null>(null);
@@ -89,31 +127,24 @@ export function App() {
     sensors: [] as Sensor[],
     status: "Connecting",
   });
-  const [on, setOn] = useState<LayerName[]>(["Photo", "Cameras"]);
-  const [start] = useState(Date.now);
+  const [on, setOn] = useState<LayerName[]>(["Photo", "Mesh", "Cameras", "Live"]);
   const [cursor, setCursor] = useState<number | null>(null);
-  const [now, setNow] = useState(start);
   useEffect(() => {
     if (!host.current) return;
     const session = join(host.current, location.hash.slice(1), (name, sensors, status, scene) =>
       setModel({ name, sensors, status, scene }),
     );
     setSession(session);
-    names.forEach((n) => session.view.visible(n, n === "Photo" || n === "Cameras"));
+    names.forEach((n) => session.view.visible(n, n === "Photo" || n === "Mesh" || n === "Cameras" || n === "Live"));
     if (import.meta.env.DEV)
       Object.assign(window, {
         sceneBench: { stats: session.stats, samples: session.view.samples },
       });
-    const timer = setInterval(() => setNow(Date.now()), 1000);
+
     return () => {
-      clearInterval(timer);
       session.dispose();
     };
   }, []);
-  function seek(t: number | null) {
-    setCursor(t);
-    session?.view.seek(t);
-  }
   const { frames, splats } = session?.view.coverage() ?? { frames: 0, splats: 0 };
 
   const scan = !model.scene?.stoppedAt && model.sensors.some((s) => s.level === "Scan");
@@ -183,24 +214,12 @@ export function App() {
         <h2>
           Sensors <b>{model.sensors.length}</b>
         </h2>
-        {session && model.sensors.map((s) => <Tile key={s.id} sensor={s} session={session} />)}
+        {session &&
+          model.sensors.map((s) => (
+            <Tile key={s.id} sensor={s} session={session} cursor={cursor} />
+          ))}
       </aside>
-      <footer>
-        <Clock3 />
-        <time>{format(cursor ?? now)}</time>
-        <input
-          aria-label="Time"
-          type="range"
-          min={start}
-          max={now}
-          value={cursor ?? now}
-          onChange={(e) => seek(+e.target.value === now ? null : +e.target.value)}
-        />
-        <button aria-pressed={cursor === null} onClick={() => seek(null)}>
-          <i className="red" />
-          Now
-        </button>
-      </footer>
+      {session && <Timeline session={session} onCursor={setCursor} />}
     </>
   );
 }
