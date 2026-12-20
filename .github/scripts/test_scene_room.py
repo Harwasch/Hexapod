@@ -90,7 +90,9 @@ class RoomDeployTests(unittest.TestCase):
 
     def test_dispatch_and_ports(self):
         flow = yaml.safe_load((ROOT / ".github/workflows/scene-room.yml").read_text())
-        self.assertEqual(list(flow.get("on", flow.get(True))), ["workflow_dispatch"])
+        self.assertEqual(list(flow.get("on", flow.get(True))), ["workflow_dispatch", "workflow_call"])
+        caller = yaml.safe_load((ROOT / ".github/workflows/deploy.yml").read_text())
+        self.assertEqual(caller["jobs"]["scene-room"]["uses"], "./.github/workflows/scene-room.yml")
         steps = flow["jobs"]["deploy"]["steps"]
         self.assertIn("API_WRITE_TOKEN", steps[0]["run"])
         commands = [s["run"] for s in steps if "flyctl deploy" in s.get("run", "")]

@@ -12,12 +12,29 @@ on:
         description: Skip the authenticated room join until the API has been deployed
         type: boolean
         default: false
+  # deploy.yml calls this with target=scene-room: GitHub only dispatches workflows
+  # that already exist on the default branch, and deploy.yml does.
+  workflow_call:
+    inputs:
+      target:
+        type: string
+        default: both
+      skip_smoke:
+        type: boolean
+        default: false
+    secrets:
+      FLY_API_TOKEN:
+        required: false
+      API_WRITE_TOKEN:
+        required: false
 
 permissions:
   contents: read
 
+# Its own group: when deploy.yml calls this it already holds deploy-production, and the
+# same group here would wait on itself.
 concurrency:
-  group: deploy-production
+  group: deploy-scene-room
   cancel-in-progress: false
 
 jobs:
