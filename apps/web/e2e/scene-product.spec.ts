@@ -43,16 +43,27 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
     ) as { api: string; scene: string };
     const path = api + "/scenes/" + scene;
     const snapshot = async () => (await (await request.get(path + "/snapshot")).json()) as Snapshot;
+    let empty = shots;
     await page.route("**/api/v1/scenes/**", async (route) => {
       const url = new URL(route.request().url());
-      await route.fulfill({
-        response: await route.fetch({
-          url: api + url.pathname.slice("/api/v1".length) + url.search,
-        }),
+      const response = await route.fetch({
+        url: api + url.pathname.slice("/api/v1".length) + url.search,
       });
+      if (empty && url.pathname.endsWith("/snapshot")) {
+        const data = (await response.json()) as Snapshot;
+        return route.fulfill({ response, json: { ...data, sensors: [] } });
+      }
+      if (empty && url.pathname.endsWith("/sensors")) return route.fulfill({ response, json: [] });
+      await route.fulfill({ response });
     });
     await page.goto("/scene.html#" + scene);
     await expect(page.getByText("Online", { exact: true })).toBeVisible();
+    if (empty) {
+      await expect(page.getByText("No sensors")).toBeVisible();
+      await shot("empty");
+      empty = false;
+      await expect(page.getByText("Simulated")).toBeVisible();
+    }
     const cdp = await page.context().newCDPSession(page);
     if (movie) {
       cdp.on("Page.screencastFrame", ({ data, sessionId, metadata }) => {
@@ -96,6 +107,28 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
     await quality.getByRole("radio", { name: /High/ }).check();
     await quality.getByRole("switch").click();
     await shot("quality");
+    if (!movie) {
+      // A malformed grant or response must keep the chosen settings available.
+      let fail!: () => void;
+      const interrupted = new Promise<void>((resolve) => {
+        fail = resolve;
+      });
+      await page.route(
+        "**/scenes/*/build",
+        async (route) => {
+          await interrupted;
+          await route.fulfill({ body: "", status: 200 });
+        },
+        { times: 1 },
+      );
+      await quality.getByRole("button", { name: "Build" }).click();
+      await expect(quality.getByText("Building…")).toBeDisabled();
+      await shot("building");
+      fail();
+      await expect(quality.getByRole("alert")).toHaveText("Retry");
+      await expect(quality.getByRole("radio", { name: /High/ })).toBeChecked();
+      await shot("retry");
+    }
     const before = await snapshot();
     await layer("Photo").click();
     await layer("Mesh").click();
