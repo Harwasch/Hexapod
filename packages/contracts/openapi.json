@@ -6715,6 +6715,21 @@
             "title": "Layer",
             "type": "string"
           },
+          "parts": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/TilePart"
+                },
+                "maxItems": 100,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parts"
+          },
           "pose": {
             "items": {
               "type": "number"
@@ -6788,6 +6803,21 @@
             "minLength": 1,
             "title": "Layer",
             "type": "string"
+          },
+          "parts": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/TilePart"
+                },
+                "maxItems": 100,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parts"
           },
           "pose": {
             "items": {
@@ -7364,6 +7394,18 @@
             "additionalProperties": true,
             "title": "Payload",
             "type": "object"
+          },
+          "revises": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revises"
           },
           "sensorId": {
             "anyOf": [
@@ -21248,6 +21290,18 @@
       "RevisionCreate": {
         "additionalProperties": false,
         "properties": {
+          "effectiveAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effectiveat"
+          },
           "element": {
             "anyOf": [
               {
@@ -21306,6 +21360,11 @@
             "title": "Createdat",
             "type": "string"
           },
+          "effectiveAt": {
+            "format": "date-time",
+            "title": "Effectiveat",
+            "type": "string"
+          },
           "elementId": {
             "anyOf": [
               {
@@ -21317,6 +21376,18 @@
             ],
             "title": "Elementid"
           },
+          "eventId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eventid"
+          },
           "op": {
             "title": "Op",
             "type": "string"
@@ -21327,6 +21398,7 @@
           }
         },
         "required": [
+          "effectiveAt",
           "version",
           "createdAt",
           "op",
@@ -22498,6 +22570,18 @@
             "additionalProperties": true,
             "title": "Payload",
             "type": "object"
+          },
+          "revises": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revises"
           },
           "sensorId": {
             "anyOf": [
@@ -26522,6 +26606,43 @@
           "embedding"
         ],
         "title": "TextEmbedding",
+        "type": "object"
+      },
+      "TilePart": {
+        "additionalProperties": false,
+        "properties": {
+          "color": {
+            "maximum": 16777215.0,
+            "minimum": 0.0,
+            "title": "Color",
+            "type": "integer"
+          },
+          "pose": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 7,
+            "minItems": 7,
+            "title": "Pose",
+            "type": "array"
+          },
+          "size": {
+            "items": {
+              "exclusiveMinimum": 0.0,
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Size",
+            "type": "array"
+          }
+        },
+        "required": [
+          "pose",
+          "size",
+          "color"
+        ],
+        "title": "TilePart",
         "type": "object"
       },
       "TilesUrlLayerSource": {
@@ -46508,6 +46629,23 @@
               ],
               "title": "At"
             }
+          },
+          {
+            "in": "query",
+            "name": "as_believed_at",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "As Believed At"
+            }
           }
         ],
         "responses": {
@@ -46601,6 +46739,23 @@
                 }
               ],
               "title": "At"
+            }
+          },
+          {
+            "in": "query",
+            "name": "as_believed_at",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "As Believed At"
             }
           }
         ],
@@ -47283,6 +47438,40 @@
               "title": "Scene Id",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "at",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "At"
+            }
+          },
+          {
+            "in": "query",
+            "name": "as_believed_at",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "As Believed At"
+            }
           }
         ],
         "responses": {
@@ -47444,6 +47633,23 @@
               "title": "Scene Id",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "as_believed_at",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "As Believed At"
+            }
           }
         ],
         "responses": {
@@ -47589,6 +47795,105 @@
           }
         ],
         "summary": "Revise",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/versions/batch": {
+      "post": {
+        "description": "Publish a rebuild, its event and any corrections at one belief instant.",
+        "operationId": "batch_api_v1_scenes__scene_id__versions_batch_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "items": {
+                  "$ref": "#/components/schemas/RevisionCreate"
+                },
+                "maxItems": 128,
+                "minItems": 1,
+                "title": "Values",
+                "type": "array"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RevisionRead"
+                  },
+                  "title": "Response Batch Api V1 Scenes  Scene Id  Versions Batch Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Batch",
         "tags": [
           "scenes"
         ]
