@@ -34,6 +34,7 @@ from app.api.v1 import (
     research,
     scan_requests,
     scenarios,
+    scene_library,
     scenes,
     sites,
     storage,
@@ -108,3 +109,4 @@ api_v1.include_router(ask.router)
 
 api_v1.include_router(property_router)
 api_v1.include_router(scenes.router)
+api_v1.include_router(scene_library.router)
