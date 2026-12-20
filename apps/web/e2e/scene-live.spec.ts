@@ -1,0 +1,146 @@
+import { test, expect, type Page } from "@playwright/test";
+import { execFileSync } from "node:child_process";
+import { resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { randomUUID } from "node:crypto";
+
+const live = resolve(import.meta.dirname, "../../../tools/live");
+const measure = process.env.SCENE_BENCH === "1";
+const photos = process.env.SCENE_SHOTS === "1";
+test.use({
+  viewport: { width: 1440, height: 900 },
+  deviceScaleFactor: photos ? 2 : 1,
+  trace: "off",
+});
+interface Counters {
+  name: string;
+  video: number;
+  data: number;
+  depth: number;
+}
+declare global {
+  interface Window {
+    sceneBench: {
+      stats: () => Promise<Counters[]>;
+      samples: { ms: number; topic: string; received: number; drawn: number }[];
+    };
+  }
+}
+const reading = (page: Page) =>
+  page.evaluate(async () => ({ tracks: await window.sceneBench.stats(), time: Date.now() }));
+async function benchmark(page: Page) {
+  const results = [];
+  for (const level of ["Idle", "Watch", "Live", "Scan"]) {
+    for (const tile of await page.locator("article").all()) {
+      await tile.getByRole("button", { name: level, exact: true }).click();
+      await expect(tile).toHaveAttribute("data-level", level);
+    }
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          Array.from(document.querySelectorAll("video")).every(
+            (v) => v.readyState >= 2 && v.currentTime > 0,
+          ),
+        ),
+      )
+      .toBe(true);
+    // Exclude the codec switch, then collect a fixed stats window.
+    await page.waitForTimeout(2500);
+    const before = await reading(page);
+    await page.waitForTimeout(10000);
+    const after = await reading(page);
+    const samples = await page.evaluate(
+      ({ start, end }) => window.sceneBench.samples.filter((s) => s.ms >= start && s.drawn <= end),
+      { start: before.time, end: after.time },
+    );
+    results.push({ level, before, after, samples });
+  }
+  execFileSync(process.execPath, [resolve(live, "bench/report.mjs")], {
+    input: JSON.stringify(results),
+  });
+}
+test("scene room draws the scanning phone and the RTSP camera", async ({ page }) => {
+  test.setTimeout(measure ? 200000 : 100000);
+  const env = { ...process.env, LIVE_STATE: resolve(tmpdir(), "room-" + randomUUID()) };
+  const errors: string[] = [];
+  page.on("pageerror", (err) => errors.push(err.message));
+  const cesium: string[] = [];
+  page.on("request", (r) => {
+    if (/cesium/i.test(r.url())) cesium.push(r.url());
+  });
+  try {
+    const { api, scene } = JSON.parse(
+      execFileSync(resolve(live, "scripts/dev-up.sh"), ["--sim", "--synthetic"], {
+        env,
+        encoding: "utf8",
+      }),
+    ) as { api: string; scene: string };
+    await page.route("**/api/v1/scenes/**", async (route) => {
+      const url = new URL(route.request().url());
+      const response = await route.fetch({ url: api + url.pathname.slice("/api/v1".length) });
+      await route.fulfill({ response });
+    });
+    await page.goto("/scene.html#" + scene);
+    await expect(page.getByRole("heading", { name: "Living room" })).toBeVisible();
+    const stage = page.locator(".stage");
+    await expect(stage).toHaveAttribute("data-cameras", "2", { timeout: 30000 });
+    const count = (key: string) => stage.getAttribute("data-" + key).then(Number);
+    for (const key of ["trail", "mesh"]) {
+      const initial = await count(key);
+      await expect.poll(() => count(key)).toBeGreaterThan(Math.max(2, initial));
+    }
+    await expect(page.getByText("Simulated")).toHaveCount(2);
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(
+            () =>
+              Array.from(document.querySelectorAll("video")).filter(
+                (v) => v.videoWidth > 0 && v.currentTime > 0,
+              ).length,
+          ),
+        { timeout: 25000 },
+      )
+      .toBe(2);
+    await expect
+      .poll(async () => (await reading(page)).tracks.find((t) => t.name === "iPhone")?.depth)
+      .toBeGreaterThan(0);
+    if (photos) {
+      await expect.poll(() => count("mesh")).toBeGreaterThan(65);
+      await expect.poll(() => count("trail")).toBeGreaterThan(100);
+      await page.screenshot({
+        path: resolve(live, "../../docs/images/live-reality/scan.jpg"),
+        quality: 82,
+      });
+      await page.mouse.move(490, 455);
+      await page.mouse.down();
+      await page.mouse.move(563, 495, { steps: 5 });
+      await page.mouse.up();
+      await page.screenshot({
+        path: resolve(live, "../../docs/images/live-reality/orbit.jpg"),
+        quality: 80,
+      });
+    }
+    for (const label of ["Cameras", "Mesh", "Photo", "Live", "Agent model"]) {
+      const b = page.locator("nav").getByRole("button", { name: label, exact: true });
+      const active = (await b.getAttribute("aria-pressed")) === "true";
+      await b.click();
+      await expect(stage).toHaveAttribute(
+        "data-" + label.toLowerCase().replace(" ", "-") + "-visible",
+        String(!active),
+      );
+      await b.click();
+    }
+    const phone = page.locator('[data-sensor="iPhone"]');
+    await phone.getByText("Watch", { exact: true }).click();
+    await expect(phone).toHaveAttribute("data-level", "Watch");
+    await phone.getByRole("button", { name: "Auto" }).click();
+    await expect(phone).toHaveAttribute("data-level", "Scan");
+    if (measure) await benchmark(page);
+    expect(errors).toEqual([]);
+    expect(cesium).toEqual([]);
+  } finally {
+    await page.close();
+    execFileSync(resolve(live, "scripts/dev-down.sh"), [], { env });
+  }
+});
