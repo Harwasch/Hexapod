@@ -20,6 +20,7 @@ def test_room(tmp_path: Path) -> None:
     packet = BASE[0].mesh(5, 12, "add")
     assert Packet.decode(packet.encode()).indices == packet.indices
     result = generate(Path("hub/sensors.json"), tmp_path, 8900, True)
-    assert result[0]["simulated"] and result[0]["pose"] == FIXED[0]
+    assert result[0]["simulated"] and "pose" not in result[0]
+    assert list(FIXED[0]) not in result[0]["registration"]["candidates"]
     config = json.loads((tmp_path / "go2rtc.json").read_text())
     assert all(s.startswith("exec:") for s in config["streams"].values())
