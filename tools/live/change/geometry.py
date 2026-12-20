@@ -44,7 +44,8 @@ def render(
     """Back-to-front clipped faces. Evaluate their plane equations at depth pixel centres."""
     w = height * 16 // 9
     fx, fy, cx, cy = intrinsics or (w * 0.72, w * 0.72, w / 2, height / 2)
-    rgb = np.full((height, w, 3), [32, 42, 58], np.uint8)
+    rgb = np.empty((height, w, 3), np.uint8)
+    cv2.rectangle(rgb, (0, 0), (w - 1, height - 1), (32, 42, 58), cv2.FILLED)
     labels = np.zeros((60, 80), np.int32)
     vertices = np.array([b.vertices() for b in boxes])
     cam = (vertices - pose[:3]) @ Rotation.from_quat(pose[3:]).as_matrix() * [1, -1, -1]

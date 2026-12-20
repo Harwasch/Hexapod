@@ -22,8 +22,8 @@ const lines = [
   "",
   "The publisher stamps Unix ms before packing. The browser records data arrival and the return of the first Three.js render call after applying the packet. This includes frame scheduling and draw submission. Display scanout is outside the measurement. Both endpoints use the host clock.",
   "",
-  "| Preset | Topic | Count | Send to draw | Receive to draw |",
-  "|---|---|---:|---:|---:|",
+  "| Preset | Topic | Count | Send to draw | Receive to draw | Send to receive |",
+  "|---|---|---:|---:|---:|---:|",
 ];
 for (const run of runs) {
   for (const topic of ["pose", "mesh"]) {
@@ -40,6 +40,7 @@ for (const run of runs) {
           samples.length,
           pair(samples.map((s) => s.drawn - s.ms)),
           pair(samples.map((s) => s.drawn - s.received)),
+          pair(samples.map((s) => s.received - s.ms)),
         ].join(" | ") +
         " |",
     );
@@ -69,6 +70,6 @@ for (const { level, before, after } of runs) {
   }
 }
 writeFileSync(
-  new URL("../../../docs/live-reality-measurements.md", import.meta.url),
+  process.env.SCENE_REPORT ?? new URL("../../../docs/live-link-benchmark.md", import.meta.url),
   lines.join("\n") + "\n",
 );

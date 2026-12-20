@@ -30,6 +30,14 @@ const reading = (page: Page) =>
   page.evaluate(async () => ({ tracks: await window.sceneBench.stats(), time: Date.now() }));
 async function benchmark(page: Page) {
   const results = [];
+  if (process.env.SCENE_PROFILE) {
+    const stage = page.locator(".stage");
+    for (const name of ["Photo","Mesh"]) {
+      const button=page.locator("nav").getByRole("button",{name,exact:true})
+      if(await button.getAttribute("aria-pressed")==="true") await button.click()
+    }
+    await expect(stage).toHaveAttribute("data-photo-visible","false");
+  }
   for (const level of ["Idle", "Watch", "Live", "Scan"]) {
     for (const tile of await page.locator("article").all()) {
       await tile.getByRole("button", { name: level, exact: true }).click();
@@ -44,6 +52,9 @@ async function benchmark(page: Page) {
         ),
       )
       .toBe(true);
+    if(process.env.SCENE_PROFILE && level==="Scan"){
+      await page.evaluate(()=>document.querySelectorAll("video").forEach(v=>v.pause()));
+    }
     // Exclude the codec switch, then collect a fixed stats window.
     await page.waitForTimeout(2500);
     const before = await reading(page);

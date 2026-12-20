@@ -3,6 +3,7 @@
 import json
 import re
 import shlex
+import subprocess
 from pathlib import Path
 from urllib.parse import quote
 
@@ -48,11 +49,46 @@ def generate(sensors: Path, root: Path, port: int, synthetic: bool = False) -> l
             key = f"cam{i}_{profile}"
             if camera["simulated"]:
                 ff = Path.home() / ".cache/ffmpeg-static/ffmpeg"
+                # Encode the static test source once. Repeated PNG decoding and
+                # H.264 encoding would compete with the WebRTC sender and renderer.
+                clip = root / f"room{i}-{profile}.mp4"
+                subprocess.run(
+                    [
+                        str(ff),
+                        "-loglevel",
+                        "error",
+                        "-y",
+                        "-threads",
+                        "1",
+                        "-i",
+                        str(image),
+                        "-vf",
+                        f"scale=-2:{height},loop=loop=-1:size=1:start=0,setpts=N/({rate}*TB)",
+                        "-t",
+                        "2",
+                        "-r",
+                        str(rate),
+                        "-pix_fmt",
+                        "yuv420p",
+                        "-c:v",
+                        "libx264",
+                        "-threads",
+                        "2",
+                        "-b:v",
+                        "512k" if profile == "sub" else "4M",
+                        "-preset",
+                        "veryfast",
+                        "-tune",
+                        "zerolatency",
+                        "-g",
+                        str(rate),
+                        str(clip),
+                    ],
+                    check=True,
+                )
                 streams[key] = (
-                    f"exec:{ff} -hide_banner -loglevel error -threads 1 -re -loop 1 "
-                    f"-framerate {rate} -i {image} -vf scale=-2:{height} -pix_fmt yuv420p "
-                    f"-c:v libx264 -b:v {'512k' if profile == 'sub' else '4M'} -threads 2 -preset ultrafast -tune zerolatency -g {rate} "
-                    "-rtsp_transport tcp -f rtsp {output}"
+                    f"exec:{ff} -hide_banner -loglevel error -stream_loop -1 -re -i {clip} "
+                    "-c:v copy -rtsp_transport tcp -f rtsp {output}"
                 )
             else:
                 user, password = (quote(auth[k], safe="") for k in ("TAPO_USER", "TAPO_PASS"))
