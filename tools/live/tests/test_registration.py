@@ -25,3 +25,29 @@ def test_two_mounts():
         assert cm < 2 and deg < 0.5
         assert solve(mesh, [np.zeros_like(frames[0])] * 3, spec, truth)["registration"] == "lost"
         assert calibration(Estimate(mount, 0.4, 400), truth, spec)["registration"] == "drift"
+
+
+def test_independent_survey():
+    import cv2
+
+    from register.markers import CODES, compare
+
+    # Three fronto-parallel sheets at different depths under a known pinhole.
+    frame = np.full((360, 640), 255, np.uint8)
+    survey = {}
+    for i, (u, v, z) in enumerate(((50, 80, 1.5), (250, 200, 2.5), (475, 60, 2.0))):
+        frame[v : v + 72, u : u + 72] = cv2.aruco.generateImageMarker(CODES, i, 72)
+        survey[str(i)] = [
+            [(u + x - 320) * z / 400, -(v + y - 180) * z / 400, -z]
+            for x, y in ((-0.5, -0.5), (71.5, -0.5), (71.5, 71.5), (-0.5, 71.5))
+        ]
+    cal = {
+        "intrinsics": [400, 400, 320, 180],
+        "resolution": [640, 360],
+        "pose": [0, 0, 0, 0, 0, 0, 1],
+        "registration": "registered",
+    }
+    cm, deg, _ = compare(frame, survey, cal)
+    assert cm < 2 and deg < 0.5
+    cal["pose"][0] = 0.05
+    assert compare(frame, survey, cal)[0] > 2
