@@ -46,9 +46,9 @@ export function join(
   const previous = new Map<string, { time: number; bytes: number }>();
   const abort = new AbortController();
   const writeToken = useSettings.getState().writeToken;
-  async function api<T>(path: string, body?: object): Promise<T> {
+  async function api<T>(path: string, body?: object, signal = abort.signal): Promise<T> {
     const result = await fetch(base + path, {
-      signal: abort.signal,
+      signal,
       method: body ? "POST" : "GET",
       body: body ? JSON.stringify(body) : undefined,
       headers: {
@@ -103,13 +103,43 @@ export function join(
       ) {
         view.packet(
           info.id,
-          { kind: "pose", ms: Date.now(), values: info.calibration.pose },
+          {
+            kind: "pose",
+            ms: Date.parse(info.calibration.createdAt),
+            values: info.calibration.pose,
+          },
           item.color,
           Date.now(),
         );
       }
     }
     notify();
+  }
+  let pendingSeek: AbortController | undefined;
+  async function seek(t: number | null, then = false) {
+    pendingSeek?.abort();
+    if (t === null) {
+      state.store.setState({ review: null });
+      view.seek(null);
+      return;
+    }
+    const request = new AbortController();
+    pendingSeek = request;
+    const at = new Date(t).toISOString();
+    const query = new URLSearchParams({ at });
+    if (then) query.set("as_believed_at", at);
+    try {
+      const data = await api<Snapshot>("/snapshot?" + query.toString(), undefined, request.signal);
+      if (!request.signal.aborted && !closed) {
+        state.store.setState({ review: data });
+        view.seek(t, data.sensors);
+      }
+    } catch {
+      if (!request.signal.aborted && !closed) {
+        state.store.setState({ review: null });
+        view.seek(t);
+      }
+    }
   }
   function signal(topic: string, payload: object, destination?: string) {
     return room.localParticipant.publishData(encoder.encode(JSON.stringify(payload)), {
@@ -229,6 +259,20 @@ export function join(
       depth: s.depth,
     }));
   }
+  // A quiet room can miss the very last delta (or a correction entered by HTTP).
+  let lastVersion = 0;
+  const reconcile = setInterval(() => {
+    const version = state.store.getState().version;
+    if (version === lastVersion && status === "Online") {
+      void api<Snapshot["scene"]>("")
+        .then((head) => {
+          if (head.version > state.store.getState().version) return snapshot();
+          return undefined;
+        })
+        .catch(() => undefined);
+    }
+    lastVersion = version;
+  }, 5000);
   const timer = setInterval(() => {
     if (status === "Online") {
       for (const [id, request] of pending) {
@@ -267,13 +311,16 @@ export function join(
   });
   return {
     view,
+    seek,
     state,
     stats,
     pin,
     dispose() {
       closed = true;
+      pendingSeek?.abort();
       abort.abort();
       clearInterval(timer);
+      clearInterval(reconcile);
       void room.disconnect();
       view.dispose();
     },
