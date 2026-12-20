@@ -250,3 +250,63 @@ def test_cross_camera_new_detection_outside_mesh():
     assert obj.name == "case" and np.allclose(obj.body.center, target.center)
     assert obj.body.color != 0 and obj.body.size.min() > 0
     assert len(spot(packets([target]), [], train, hints)) == 1
+
+
+def test_continuous_slow_move_refreshes_clothing_once():
+    from agent.motion import Motion
+    from agent.spot import spot
+
+    person = Box("person", (0, 0.9, 0), (0.45, 1.8, 0.25), 0xAB3311)
+    packet = person.mesh(1, 0, "add")
+    (obj,) = spot([packet], [], [], [])
+    motion = Motion()
+    motion.bind(
+        {id(packet): ("phone", 1)},
+        obj,
+        {
+            "id": "walk",
+            "version": 1,
+            "properties": {"move": ""},
+            "parts": [p.data() for p in obj.parts],
+        },
+        "visit",
+    )
+    moves = set()
+    for tick in range(1, 31):
+        moved = replace(person, center=(tick * 0.02, 0.9, 0))
+        motion.observe(("phone", 1), moved.mesh(1, tick, "update"), tick * 33)
+        moves.add(motion.proposal("walk", 1).properties["move"])
+    assert len(moves - {""}) == 1
+
+
+async def test_rejected_update_leaves_durable_instance_and_scene_untouched():
+    # Same geometry, erroneous new colour. The old part still fits the photo.
+    boxes = BASE[:5] + [Box("case", (0, 0.4, 0), (0.6, 0.8, 0.5), 0x444444)]
+    train = [view(boxes, FIXED[0], "fit")]
+    held = [view(boxes, path(0), "held")]
+    part = fit(boxes[-1].vertices(), boxes[-1].color)
+    obj = Spot("box", part, [part], [0.27] * 3)
+    prior = {
+        **part.data(),
+        "className": "box",
+        "version": 1,
+        "id": "old",
+        "appearance": obj.appearance,
+        "properties": {},
+        "parts": [part.data()],
+    }
+    library = Library({"box": learn(obj)}, {"old": prior})
+    writes = []
+
+    async def save(route, data):
+        writes.append((route, data))
+
+    altered = [*boxes[:-1], replace(boxes[-1], color=0x5F5F5F)]
+    checks = await build(
+        packets(altered), train, held, library, Local(), save, Observation(42, "v2", changed=True)
+    )
+    assert len(checks) == 1 and checks[0].after < checks[0].before
+    assert library.instances == {"old": prior}
+    assert all(
+        route == "/versions" and data["element"]["layer"] == "agent/shell" for route, data in writes
+    )

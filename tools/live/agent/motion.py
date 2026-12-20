@@ -22,7 +22,6 @@ class Active:
     track: Track
     visit: str
     origin: np.ndarray
-    moving: bool = False
 
 
 @dataclass
@@ -65,12 +64,15 @@ class Motion:
                 max(obj.parts, key=lambda p: p.size.prod()).color,
             )
             obj.body = body
-            moving = bool(np.linalg.norm(body.center - state.origin) > 0.05)
-            move = state.track.properties.get("move", "")
-            if moving and not state.moving:
-                move = str(now)
-            state.moving = moving
-            state.origin = body.center
+            props = state.track.properties
+            move = props.get("move", "")
+            # Accumulate small steps from the last displacement, not the last
+            # packet. One continuous walk should start just one clothing fit.
+            if np.linalg.norm(body.center - state.origin) > 0.05:
+                if "motionAt" not in props or now - props["motionAt"] > 700:
+                    move = str(now)
+                props["motionAt"] = now
+                state.origin = body.center
             state.track.update(obj, Observation(now, state.visit, move), [])
 
     def proposal(self, key: str, version: int) -> Track | None:
