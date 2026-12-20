@@ -67,6 +67,9 @@ importers:
       '@twin/geo':
         specifier: workspace:*
         version: link:../../packages/geo
+      '@twin/live':
+        specifier: workspace:*
+        version: link:../../packages/live
       '@twin/ui':
         specifier: workspace:*
         version: link:../../packages/ui
@@ -190,6 +193,18 @@ importers:
       '@types/geojson':
         specifier: ^7946.0.16
         version: 7946.0.16
+      typescript:
+        specifier: ~6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^5.0.0
+        version: 5.0.0(@types/node@26.5.1)(jsdom@30.0.1)(vite@8.3.3(@types/node@26.5.1))
+
+  packages/live:
+    devDependencies:
+      '@twin/config':
+        specifier: workspace:*
+        version: link:../config
       typescript:
         specifier: ~6.0.3
         version: 6.0.3
