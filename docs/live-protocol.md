@@ -82,8 +82,12 @@ Additive JSON controls. Binary framing remains v1. [Vectors](../packages/live/fi
   the committed cloud job. No paid action is authorized by a room packet.
 - Reliable topic `refine`, trusted worker only. One changed tile per message, with
   `tileId`, increasing committed scene `version` and `reason` (coverage or disagreement).
-  Each revision includes all outstanding evidence for that tile. Replay from scene memory
-  after reconnect. T4 may also call the same interface in process. Use one
+  Each revision includes all outstanding evidence for that tile. The scheduler replies
+  directly to the sender on reliable `refine.ack` with the exact same bytes (same
+  `refine` golden vector) after committing or recognizing a replay. Only trust worker
+  receipts. T4 can `await refine.publish_change(room, signal)` to retry until confirmed
+  for up to eight seconds. On false, recheck the switch and replay outstanding evidence
+  from scene memory when connected and enabled. T4 may also call the same interface in process. Use one
   `tools/live/refine.py` Scheduler database per scene. Await `refresh(session, scene_url)`
   before each batch to read the switch, then `submit(Signal.decode(body))`. Only claim while
   enabled, rebuild just the leased tile and call `finish(lease, committed=...)` after the

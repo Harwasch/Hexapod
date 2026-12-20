@@ -14,6 +14,7 @@ from uuid import uuid4
 
 import aiohttp
 from livekit import rtc
+from livekit.rtc.participant import PublishDataError
 
 from link import post
 
@@ -66,16 +67,18 @@ class Scheduler:
         except (aiohttp.ClientError, TimeoutError, ValueError):
             self.enabled = False
 
-    def receive(self, packet: rtc.DataPacket) -> None:
-        if packet.topic != "refine" or not packet.participant:
-            return
+    def receive(self, packet: rtc.DataPacket) -> bool:
+        if packet.topic != "refine" or not packet.participant or not self.enabled:
+            return False
         if not packet.participant.identity.startswith("worker:") or len(packet.data) > 15360:
-            return
+            return False
         try:
             change = Signal.decode(json.loads(packet.data))
         except (ValueError, TypeError, KeyError, RecursionError):
-            return
+            return False
         self.submit(change)
+        # A replay of a committed or superseded revision also gets a receipt.
+        return True
 
     def submit(self, change: Signal) -> bool:
         if not self.enabled:
@@ -129,21 +132,71 @@ class Scheduler:
             )
 
 
+async def publish_change(room: rtc.Room, change: Signal) -> bool:
+    """Return True only once a worker has durably received this revision."""
+    data = json.dumps(change.encode(), separators=(",", ":")).encode()
+    confirmed = asyncio.Event()
+
+    def receipt(packet: rtc.DataPacket) -> None:
+        if (
+            packet.topic == "refine.ack"
+            and packet.participant
+            and packet.participant.identity.startswith("worker:")
+            and packet.data == data
+        ):
+            confirmed.set()
+
+    room.on("data_received", receipt)
+    try:
+        # A reliable packet can precede discovery of its sender on a fresh connection.
+        async with asyncio.timeout(8):
+            while not confirmed.is_set():
+                try:
+                    await room.local_participant.publish_data(data, topic="refine", reliable=True)
+                except PublishDataError:
+                    return False
+                try:
+                    await asyncio.wait_for(confirmed.wait(), 0.5)
+                except TimeoutError:
+                    continue
+            return True
+    except TimeoutError:
+        return False
+    finally:
+        room.off("data_received", receipt)
+
+
 async def listen(scene_url: str, path: Path) -> None:
     """Optional separate scheduler process. T4 can also submit in process."""
     queue = Scheduler(path)
     room = rtc.Room()
+    receipts: asyncio.Queue[tuple[str, bytes]] = asyncio.Queue(maxsize=256)
+
+    def receive(packet: rtc.DataPacket) -> None:
+        if queue.receive(packet) and packet.participant and not receipts.full():
+            receipts.put_nowait((packet.participant.identity, packet.data))
+
     try:
         grant = await post(scene_url + "/token", {"role": "worker"})
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as client:
             await queue.refresh(client, scene_url)
-            room.on("data_received", queue.receive)
+            room.on("data_received", receive)
             await room.connect(
                 grant["url"], grant["token"], options=rtc.RoomOptions(auto_subscribe=False)
             )
             while room.isconnected():
-                await asyncio.sleep(2)
-                await queue.refresh(client, scene_url)
+                try:
+                    async with asyncio.timeout(2):
+                        while True:
+                            sender, data = await receipts.get()
+                            await room.local_participant.publish_data(
+                                data,
+                                reliable=True,
+                                topic="refine.ack",
+                                destination_identities=[sender],
+                            )
+                except (TimeoutError, PublishDataError):
+                    await queue.refresh(client, scene_url)
     finally:
         await room.disconnect()
         queue.db.close()

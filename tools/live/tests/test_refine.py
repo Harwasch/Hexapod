@@ -67,3 +67,35 @@ def test_worker_identity_and_durable_handoff(tmp_path):
     assert producer.claim() is None
     producer.db.close()
     consumer.db.close()
+
+
+async def test_retry_requires_trusted_receipt(tmp_path):
+    from refine import publish_change
+
+    room = MagicMock()
+    scheduler = Scheduler(tmp_path / "replay.sqlite")
+    scheduler.enabled = True
+    signal = Signal("floor-7", 42, "coverage")
+    attempts = 0
+
+    async def send(data, *, topic, reliable):
+        nonlocal attempts
+        attempts += 1
+        assert topic == "refine" and reliable
+        packet = MagicMock(topic=topic, data=data)
+        packet.participant = None
+        assert not scheduler.receive(packet)
+        packet.participant = MagicMock(identity="worker:source")
+        assert scheduler.receive(packet)
+        callback = room.on.call_args.args[1]
+        packet.topic = "refine.ack"
+        packet.participant.identity = "viewer:untrusted" if attempts == 1 else "worker:queue"
+        callback(packet)
+
+    room.local_participant.publish_data = AsyncMock(side_effect=send)
+    assert await publish_change(room, signal)
+    assert attempts == 2
+    room.off.assert_called_once_with(*room.on.call_args.args)
+    assert scheduler.claim().change == signal
+    assert not scheduler.claim()
+    scheduler.db.close()
