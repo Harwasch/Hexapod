@@ -1,0 +1,87 @@
+from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
+
+import pytest
+
+from protocol import Packet
+from scripts import prod_smoke as smoke
+
+
+async def test_correlates_only_own_packets(monkeypatch):
+    phone = smoke.Phone("local")
+    phone.sid = "mine"
+    packet = Packet("pose", 2, (0, 0, 0, 0, 0, 0, 1))
+    phone.sent["pose", 2] = 5
+    data = MagicMock(topic="pose", data=packet.encode())
+    data.participant.identity = "sensor:other"
+    phone.receive(data)
+    assert not phone.samples["pose"]
+    data.participant.identity = "sensor:mine"
+    with monkeypatch.context() as m:
+        m.setattr(smoke.time, "monotonic", lambda: 5.01)
+        phone.receive(data)
+        phone.receive(data)
+    with pytest.raises(RuntimeError):
+        phone.latency()
+    phone.samples["mesh"] = [2, 6]
+    assert phone.latency() == {
+        "pose": {"count": 1, "p50": 10, "p95": 10},
+        "mesh": {"count": 2, "p50": 4, "p95": 5.8},
+    }
+
+
+@pytest.mark.parametrize("fail", [True, False])
+async def test_join_cleans_even_on_failure(monkeypatch, fail):
+    http = MagicMock()
+    factory = MagicMock()
+    factory.return_value.__aenter__.return_value = http
+    monkeypatch.setattr(smoke.aiohttp, "ClientSession", factory)
+    sid = str(uuid4())
+    response = http.post.return_value.__aenter__.return_value
+    response.raise_for_status = MagicMock()
+    http.delete.return_value.__aenter__.return_value.raise_for_status = MagicMock()
+    response.json = AsyncMock(side_effect=[{"id": sid}, {"url": "local", "token": str(uuid4())}])
+    http.get.return_value.__aenter__.return_value.status = 404
+    room = MagicMock(
+        connect=AsyncMock(side_effect=ValueError() if fail else None), disconnect=AsyncMock()
+    )
+    monkeypatch.setattr(smoke.rtc, "Room", lambda: room)
+    report = {}
+    try:
+        await smoke.run("https://api", 10, True, report)
+    except ValueError:
+        assert fail
+    assert report.get("joined", False) is not fail
+    assert report["deleted"]
+    http.delete.assert_called_once_with("https://api/api/v1/scenes/" + sid)
+    room.disconnect.assert_awaited_once()
+
+
+async def test_milestones_require_splat_and_shell(monkeypatch):
+    http = MagicMock()
+
+    def reply(rows):
+        ctx = MagicMock()
+        r = ctx.__aenter__.return_value
+        r.raise_for_status = MagicMock()
+        r.json = AsyncMock(return_value=rows)
+        r.read = AsyncMock(return_value=b"preview")
+        return ctx
+
+    http.get.side_effect = [
+        reply([{"layer": "photo", "class": "keyframe"}]),
+        reply([{"layer": "agent/shell"}, {"layer": "photo", "class": "spz", "version": 5}]),
+        reply(None),
+    ]
+    monkeypatch.setattr(smoke.asyncio, "sleep", AsyncMock())
+    report = {}
+    await smoke.wait_for_geometry(http, "local", smoke.time.monotonic(), report)
+    assert set(report) == {"firstSplatSeconds", "firstShellSeconds"}
+    assert http.get.call_args.args == ("local/previews/5",)
+
+
+def test_api_origin():
+    assert smoke.api_root("https://api/api/v1/") == "https://api/api/v1"
+    assert smoke.api_root("http://127.0.0.1:1234") == "http://127.0.0.1:1234/api/v1"
+    with pytest.raises(ValueError):
+        smoke.api_root("http://example.org")

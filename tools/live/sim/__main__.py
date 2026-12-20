@@ -44,6 +44,10 @@ async def run() -> None:
     link = Publisher(args.scene, "Scan", True)
     link.intrinsics = [0.72, 1.28, 0.5, 0.5]
     await link.connect("iPhone", "phone", args.sensor)
+    await publish(link, timeline, args.first_frame)
+
+
+async def publish(link: Publisher, timeline: list[dict], first_frame: Path | None = None) -> None:
     stop = asyncio.create_task(watch_stop(link))
     start = time.monotonic()
     pose = video = depth = mesh = 0.0
@@ -73,9 +77,9 @@ async def run() -> None:
                 mesh = t + 0.08
             if t >= video:
                 stamp = ms()
-                if args.first_frame:
-                    args.first_frame.write_text(str(stamp))
-                    args.first_frame = None
+                if first_frame:
+                    first_frame.write_text(str(stamp))
+                    first_frame = None
                 rgb, mm = render(boxes, true_pose, p.height)
                 await link.frame(rgb, stamp)
                 if p.depth and t >= depth:
@@ -106,4 +110,5 @@ async def run() -> None:
         await link.room.disconnect()
 
 
-asyncio.run(run())
+if __name__ == "__main__":
+    asyncio.run(run())
