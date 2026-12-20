@@ -1,11 +1,13 @@
 """One room per scan. Serialize changes against the scene head."""
 
+import asyncio
 import base64
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 from typing import Annotated
 from uuid import UUID, uuid4
 
+import aiohttp
 from fastapi import (
     APIRouter,
     BackgroundTasks,
@@ -18,7 +20,7 @@ from fastapi import (
 )
 from livekit import api
 from pydantic import AwareDatetime
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -103,6 +105,64 @@ def scenes(
     if capture_id:
         stmt = stmt.where(Scene.capture_id == capture_id)
     return [s.SceneRead.model_validate(row) for row in db.scalars(stmt)]
+
+
+async def room_sensors(settings: SettingsDep) -> list[tuple[UUID, UUID]]:
+    """Only sensor presence counts. Workers and viewers must never sustain a room."""
+    if not settings.livekit_url or not settings.livekit_api_key or not settings.livekit_api_secret:
+        raise HTTPException(503, "Room unavailable")
+    present = []
+    try:
+        async with (
+            asyncio.timeout(6),
+            api.LiveKitAPI(
+                settings.livekit_url, settings.livekit_api_key, settings.livekit_api_secret
+            ) as client,
+        ):
+            rooms = await client.room.list_rooms(api.ListRoomsRequest())
+            for room in rooms.rooms:
+                if not room.name.startswith("scene-"):
+                    continue
+                try:
+                    scene_id = UUID(room.name[6:])
+                except ValueError:
+                    continue
+                roster = await client.room.list_participants(
+                    api.ListParticipantsRequest(room=room.name)
+                )
+                for participant in roster.participants:
+                    if participant.identity.startswith("sensor:"):
+                        try:
+                            present.append((scene_id, UUID(participant.identity[7:])))
+                        except ValueError:
+                            continue
+    except (TimeoutError, aiohttp.ClientError, api.TwirpError):
+        raise HTTPException(503, "Room discovery unavailable") from None
+    return present
+
+
+@router.get("/active", dependencies=operator)
+def active_scenes(
+    db: DbSession, present: Annotated[list[tuple[UUID, UUID]], Depends(room_sensors)]
+) -> list[UUID]:
+    # stopped_at ends recording only. A parked phone or fixed camera may still observe.
+    if not present:
+        return []
+    stmt = (
+        select(Sensor.scene_id)
+        .where(~Sensor.retired, tuple_(Sensor.scene_id, Sensor.id).in_(present))
+        .group_by(Sensor.scene_id)
+        .order_by(func.min(Sensor.registered_at), Sensor.scene_id)
+    )
+    return list(db.scalars(stmt))
+
+
+@router.delete("/{scene_id}", dependencies=operator, status_code=204)
+def delete_scene(scene_id: UUID, db: DbSession) -> None:
+    # The scene owns library objects and preview bytes via ON DELETE CASCADE.
+    # A linked capture and its bucket objects have a separate owner/lifetime.
+    db.delete(scene(db, scene_id, lock=True))
+    db.commit()
 
 
 @router.get("/{scene_id}", dependencies=operator)

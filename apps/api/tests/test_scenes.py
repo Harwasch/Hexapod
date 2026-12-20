@@ -1,12 +1,17 @@
 import secrets
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import jwt
 from fastapi.testclient import TestClient
+from livekit import api
 from pytest import MonkeyPatch
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from app.config import get_settings
+from app.models.scene import Calibration, Element, Revision, SceneEvent, ScenePreview, Sensor
+from app.models.scene_library import LibraryEntry
 
 
 def test_scene_history(client: TestClient) -> None:
@@ -198,3 +203,85 @@ def test_composite_reads_allow_concurrent_writers(client: TestClient, engine: An
     finally:
         event.remove(engine, "after_cursor_execute", check)
     assert isolation == ["repeatable read", "repeatable read"]
+
+
+def test_presence_and_deletion(client: TestClient, monkeypatch: MonkeyPatch, db: Session) -> None:
+    root = "/api/v1/scenes"
+    scan = str(uuid4())
+    scene = client.post(root, json={"name": "Simulated", "scanId": scan}).json()["id"]
+    other = client.post(root, json={"name": "Other"}).json()["id"]
+    path = root + "/" + scene
+    sid = client.post(
+        path + "/sensors", json={"name": "Simulated", "kind": "phone", "simulated": True}
+    ).json()["id"]
+    settings = get_settings()
+    monkeypatch.setattr(settings, "livekit_url", "ws://localhost")
+    monkeypatch.setattr(settings, "livekit_api_key", secrets.token_hex())
+    monkeypatch.setattr(settings, "livekit_api_secret", secrets.token_hex())
+    members = ["viewer:" + str(uuid4()), "worker:" + str(uuid4())]
+
+    async def rooms(*args: Any) -> Any:
+        return api.ListRoomsResponse(
+            rooms=[api.Room(name="scene-" + scene), api.Room(name="scene-" + other)]
+        )
+
+    async def participants(*args: Any) -> Any:
+        return api.ListParticipantsResponse(
+            participants=[api.ParticipantInfo(identity=i) for i in members]
+        )
+
+    from livekit.api.room_service import RoomService
+
+    monkeypatch.setattr(RoomService, "list_rooms", rooms)
+    monkeypatch.setattr(RoomService, "list_participants", participants)
+    active = root + "/active"
+    assert client.get(active).json() == []
+    members.append("sensor:" + sid)
+    assert client.get(active).json() == [scene]
+    assert client.post(f"{root}/phone/{scan}/stop").is_success
+    assert client.get(active).json() == [scene]  # observing
+    pose = [0, 0, 0, 0, 0, 0, 1]
+    sensor = path + "/sensors/" + sid
+    assert client.put(
+        sensor + "/calibration",
+        json={"pose": pose, "quality": 1, "method": "fixture", "intrinsics": [1] * 4},
+    ).is_success
+    tile = {
+        "id": "tile",
+        "class": "spz",
+        "layer": "photo",
+        "pose": pose,
+        "bounds": [0] * 6,
+        "provenance": "observed",
+        "evidenceRefs": [sid],
+    }
+    assert client.post(
+        path + "/versions/batch",
+        json=[
+            {"op": "upsert", "element": tile, "previewBase64": "YQ==", "expectedVersion": 0},
+            {
+                "op": "event",
+                "event": {
+                    "kind": "test",
+                    "sensorId": sid,
+                    "time": "2026-01-01T00:00:00Z",
+                    "payload": {},
+                    "elementRefs": ["tile"],
+                },
+            },
+        ],
+    ).is_success
+    db.add(LibraryEntry(scene_id=UUID(scene), kind="classes", key="box", version=1, data={}))
+    db.commit()
+    assert client.delete(sensor).is_success
+    assert client.get(active).json() == []
+    token = secrets.token_hex()
+    monkeypatch.setattr(settings, "api_write_token", token)
+    assert client.delete(path).status_code == client.get(active).status_code == 401
+    headers = {"Authorization": "Bearer " + token}
+    assert client.delete(path, headers=headers).status_code == 204
+    assert client.get(path, headers=headers).status_code == 404
+    assert client.get(root + "/" + other, headers=headers).is_success
+    for table in (Sensor, Element, Revision, SceneEvent, ScenePreview, LibraryEntry):
+        assert not db.scalar(select(table).where(table.scene_id == UUID(scene)))
+    assert not db.scalar(select(Calibration).where(Calibration.sensor_id == UUID(sid)))
