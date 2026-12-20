@@ -9,6 +9,8 @@ depends_on = None
 
 
 def upgrade() -> None:
+    # Older Fly machines still map the nullable scan columns during rollout.
+    # Keep them in place until a later release (ADR 0024).
     op.execute("""
     SET CONSTRAINTS ALL IMMEDIATE;
     ALTER TABLE scenes ADD COLUMN centre geography(Point,4326);
@@ -34,8 +36,6 @@ def upgrade() -> None:
       created_at, stopped_at, capture_id, quality, build_job_id, scan_id IS NULL
     FROM scenes s;
     SET CONSTRAINTS ALL IMMEDIATE;
-    ALTER TABLE scenes DROP COLUMN scan_id, DROP COLUMN stopped_at,
-      DROP COLUMN quality, DROP COLUMN build_job_id, DROP COLUMN capture_id;
     """)
 
 
@@ -43,13 +43,14 @@ def downgrade() -> None:
     # The old schema cannot express a shared room. Keep the history on its
     # original UUID and give additional archives their own old-style scenes.
     op.execute("""
-    ALTER TABLE scenes ADD COLUMN scan_id uuid UNIQUE, ADD COLUMN stopped_at timestamptz,
-      ADD COLUMN quality varchar CHECK (quality IN ('fast','high','max')),
-      ADD COLUMN build_job_id uuid REFERENCES jobs ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED,
-      ADD COLUMN capture_id uuid UNIQUE REFERENCES captures ON DELETE SET NULL;
     CREATE TEMP TABLE split_scans ON COMMIT DROP AS
       SELECT *, row_number() OVER (PARTITION BY scene_id ORDER BY started_at,id) AS n,
         gen_random_uuid() AS split_id FROM scene_scans;
+    -- Release legacy unique IDs before restoring a moved scan to its new scene.
+    -- Leave old-machine inserts that have no corresponding scan intact.
+    UPDATE scenes SET scan_id=NULL, stopped_at=NULL, quality=NULL, build_job_id=NULL, capture_id=NULL
+      WHERE scan_id IN (SELECT id FROM split_scans)
+         OR capture_id IN (SELECT capture_id FROM split_scans);
     UPDATE scenes s SET scan_id=CASE WHEN NOT a.anonymous THEN a.id END,
       stopped_at=a.stopped_at, quality=a.quality, build_job_id=a.build_job_id, capture_id=a.capture_id
       FROM split_scans a WHERE s.id=a.scene_id AND a.n=1;

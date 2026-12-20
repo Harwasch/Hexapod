@@ -59,6 +59,17 @@ def test_place_round_trip(engine: Engine) -> None:
         before = text("SELECT * FROM scenes WHERE id in (:place,:other) ORDER BY id")
         old = db.execute(before, keys).mappings().all()
         migration.upgrade()
+        # During the rolling release the previous ORM still selects these columns.
+        legacy = {"scan_id", "stopped_at", "quality", "build_job_id", "capture_id"}
+        nullable = db.scalars(
+            text("""
+            SELECT column_name FROM information_schema.columns
+            WHERE table_schema=current_schema() AND table_name='scenes' AND is_nullable='YES'
+            """)
+        )
+        assert legacy <= set(nullable)
+        for row, original in zip(db.execute(before, keys).mappings(), old, strict=True):
+            assert all(row[field] == original[field] for field in legacy)
         rows = (
             db.execute(
                 text(
@@ -107,4 +118,31 @@ def test_place_round_trip(engine: Engine) -> None:
         assert (
             db.execute(text("SELECT sensor_id FROM scene_scans WHERE id=:extra"), keys).scalar_one()
             == keys["phone"]
+        )
+        # An operator can move the original archive while the legacy columns
+        # still point at it. Rollback must not duplicate either unique ID.
+        db.execute(text("UPDATE scene_scans SET scene_id=:other WHERE id=:scan"), keys)
+        # A machine still on 0042 can also create a scene after the backfill.
+        keys.update(late=uuid4(), late_scan=uuid4())
+        db.execute(
+            text("""
+            INSERT INTO scenes (id,name,scan_id,created_at,version)
+            VALUES (:late,'During rollout',:late_scan,now(),0)
+            """),
+            keys,
+        )
+        migration.downgrade()
+        assert (
+            db.execute(text("SELECT scan_id FROM scenes WHERE id=:late"), keys).scalar_one()
+            == keys["late_scan"]
+        )
+        assert (
+            db.execute(
+                text("SELECT id FROM scenes WHERE scan_id=:scan AND capture_id=:capture"), keys
+            ).scalar_one()
+            != keys["place"]
+        )
+        assert (
+            db.execute(text("SELECT quality FROM scenes WHERE id=:place"), keys).scalar_one()
+            is None
         )

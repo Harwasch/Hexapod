@@ -19,15 +19,22 @@ event IDs intact. Existing rows start without a GPS centre. No historical
 device locations are inferred. Old rooms can still receive an operator move
 if their RGB-D previews support registration.
 
-Downgrade restores the original columns, including null IDs. After new visits,
+Fly runs migrations before replacing the API machines. Keep the nullable
+`scenes.scan_id`, `stopped_at`, `quality`, `build_job_id` and `capture_id`
+columns in 0043 so the previous API can still query scenes during rollout.
+The new API reads and writes recording state only in `scene_scans`. The copy
+is a one-time backfill. Reconcile any writes by old machines after that copy
+before dropping the five columns in a later migration, once all machines
+and rollback targets use `scene_scans`.
+
+Downgrade repopulates the original columns, including null IDs. After new visits,
 0042 has room for one archive per scene. Keep the earliest on the original
 scene and split extra archives into separate scenes. Move a phone sensor with
 that archive only when no event depends on it. Retain the shared history on
 the original room. A downgrade cannot express a shared frame, membership,
 match statistics or coarse centre. Back up 0043 before rolling back after
-new writes. Coordinate the API and schema cutover since 0042 writers depend
-on the removed columns. The round-trip test exercises both populated legacy
-rows and a second visit under PostGIS.
+new writes. The round-trip test exercises populated legacy rows, a second
+visit and a moved archive under PostGIS.
 
 ## Admission
 
