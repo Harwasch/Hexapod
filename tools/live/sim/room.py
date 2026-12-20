@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from dataclasses import asdict, dataclass, replace
 from math import cos, sin
@@ -244,3 +245,11 @@ def export(file: Path, timeline: list[dict[str, Any]]) -> None:
             indent=2,
         )
     )
+
+
+def scan_still(rgb: np.ndarray) -> str | None:
+    image = cv2.resize(rgb, (320, 180), interpolation=cv2.INTER_AREA)
+    ok, jpeg = cv2.imencode(
+        ".jpg", cv2.cvtColor(image, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 55]
+    )
+    return base64.b64encode(jpeg).decode() if ok and len(jpeg) <= 10500 else None

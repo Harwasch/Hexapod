@@ -361,3 +361,27 @@ input::-webkit-slider-thumb {
     padding: 0 10px;
   }
 }
+.coverage {
+  position: absolute;
+  top: 22px;
+  left: 22px;
+  padding: 10px 12px;
+  border: 1px solid #353c46;
+  border-radius: 9px;
+  background: #151b23e8;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.coverage span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.coverage span + span {
+  margin-top: 6px;
+}
+.coverage b {
+  margin-left: auto;
+}

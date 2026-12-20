@@ -37,7 +37,14 @@ export function join(
   const base =
     (import.meta.env.VITE_API_BASE_URL ?? "") + "/api/v1/scenes/" + encodeURIComponent(sceneId);
   const state = memory();
-  const view = stage(host, state);
+  const view = stage(host, state, async (version, signal) => {
+    const response = await fetch(base + "/previews/" + String(version), {
+      signal,
+      headers: writeToken ? { Authorization: "Bearer " + writeToken } : {},
+    });
+    if (!response.ok) throw Error("Preview unavailable");
+    return response.arrayBuffer();
+  });
   const room = new Room();
   let name = "Scene",
     status = "Connecting",

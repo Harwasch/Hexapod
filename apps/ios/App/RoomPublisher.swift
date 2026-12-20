@@ -1,6 +1,8 @@
 #if canImport(LiveKit) && canImport(ARKit) && os(iOS)
   @preconcurrency import ARKit
+  import CoreImage
   import Foundation
+  import ImageIO
   import LiveKit
   import LiveLink
 
@@ -92,6 +94,9 @@
       var lastVideo = 0.0
       var lastDepth = 0.0
       var lastMesh = 0.0
+      let context = CIContext()
+      var stills = 0
+      var nextStill = 0.0
       var report: UInt64 = 0
       var changed: UInt64 = 0
       var current: Level?
@@ -150,27 +155,60 @@
           let transform = frame.camera.transform
           let pos = transform.columns.3
           let q = simd_quatf(transform).vector
-          var pose = Packet(.pose, ms: nowMS())
+          var pose = Packet(.pose, ms: ms)
           pose.values = [pos.x, pos.y, pos.z, q.x, q.y, q.z, q.w]
           try await send(pose)
         }
+        let k: simd_float3x3 = frame.camera.intrinsics
+        let size: CGSize = frame.camera.imageResolution
+        let timing = PreviewTiming(
+          ms: ms, fx: k.columns.0.x, fy: k.columns.1.y, cx: k.columns.2.x, cy: k.columns.2.y,
+          width: Float(size.width), height: Float(size.height))
         if t - lastVideo >= 1 / Double(p.fps) - 0.001 {
           lastVideo = t
           capturer?.capture(frame.capturedImage)
           try await local.publish(
-            data: JSONEncoder().encode(["ms": ms]), options: DataPublishOptions(topic: "frame"))
+            data: JSONEncoder().encode(timing), options: DataPublishOptions(topic: "frame"))
         }
         if p.depth > 0, t - lastDepth >= 1 / Double(p.depth) - 0.001,
           let map = frame.sceneDepth?.depthMap
         {
           lastDepth = t
-          if let packet = depth(map) { try await send(packet) }
+          if let packet = depth(map, ms: ms) {
+            try await send(packet)
+            if level == .scan, stills < 2, t >= nextStill {
+              stills += 1
+              nextStill = t + 0.4
+              if let data = still(frame, timing: timing, context: context) {
+                try await local.publish(
+                  data: data, options: DataPublishOptions(topic: "still", reliable: true))
+              }
+            }
+          }
         }
         if p.mesh && t - lastMesh >= 0.1 {
           lastMesh = t
           for packet in mesh.next(frame) { try await send(packet) }
         }
       }
+    }
+
+    private static func still(_ frame: ARFrame, timing: PreviewTiming, context: CIContext) -> Data? {
+      let source = CIImage(cvPixelBuffer: frame.capturedImage)
+      let scale: CGFloat = 320 / source.extent.width
+      let image = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+      let quality = CIImageRepresentationOption(
+        rawValue: kCGImageDestinationLossyCompressionQuality as String)
+      let transform = frame.camera.transform
+      let p = transform.columns.3
+      let q = simd_quatf(transform).vector
+      let pose: [Float] = [p.x, p.y, p.z, q.x, q.y, q.z, q.w]
+      guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+        let jpeg = context.jpegRepresentation(of: image, colorSpace: space, options: [quality: 0.55]),
+        let data = try? JSONEncoder().encode(ScanStill(timing: timing, pose: pose, jpeg: jpeg)),
+        data.count < 15 * 1024
+      else { return nil }
+      return data
     }
 
     private static func luma(_ image: CVPixelBuffer) -> [UInt8] {
@@ -187,7 +225,7 @@
         return base.load(fromByteOffset: row * stride + (i % 32) * w / 32, as: UInt8.self)
       }
     }
-    private static func depth(_ image: CVPixelBuffer) -> Packet? {
+    private static func depth(_ image: CVPixelBuffer, ms: UInt64) -> Packet? {
       guard CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_DepthFloat32,
         CVPixelBufferLockBaseAddress(image, .readOnly) == kCVReturnSuccess
       else { return nil }
@@ -196,13 +234,13 @@
       let w = CVPixelBufferGetWidth(image)
       let h = CVPixelBufferGetHeight(image)
       let stride = CVPixelBufferGetBytesPerRow(image)
-      var result = Packet(.depth, ms: nowMS())
+      var result = Packet(.depth, ms: ms)
       result.width = 80
       result.height = 60
       for y in 0..<60 {
-        let row = y * h / 60 * stride
+        let row = ((2 * y + 1) * h / 120) * stride
         for x in 0..<80 {
-          let z = base.load(fromByteOffset: row + (x * w / 80) * 4, as: Float.self)
+          let z = base.load(fromByteOffset: row + ((2 * x + 1) * w / 160) * 4, as: Float.self)
           result.indices.append(z > 0 && z < 65.535 ? UInt16(z * 1000) : 0)
         }
       }

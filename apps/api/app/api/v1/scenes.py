@@ -1,10 +1,11 @@
 """One room per scan. Serialize changes against the scene head."""
 
+import base64
 from datetime import timedelta
 from typing import Annotated
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 from livekit import api
 from pydantic import AwareDatetime
 from sqlalchemy import or_, select
@@ -13,7 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from app.api.deps import DbSession, RequireWriteOrPhoneKey, RequireWriteToken, SettingsDep
 from app.models import Capture
 from app.models.base import utcnow
-from app.models.scene import Calibration, Element, Revision, Scene, SceneEvent, Sensor
+from app.models.scene import Calibration, Element, Revision, Scene, SceneEvent, ScenePreview, Sensor
 from app.schemas import scene as s
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 
@@ -184,10 +185,16 @@ def versions(scene_id: UUID, db: DbSession) -> list[s.RevisionRead]:
 
 @router.post("/{scene_id}/versions", dependencies=operator)
 def revise(scene_id: UUID, value: s.RevisionCreate, db: DbSession) -> s.RevisionRead:
+    content = None
+    if value.preview_base64 is not None:
+        if value.op != "upsert" or value.expected_version is None:
+            raise InvalidInputError("Preview requires a conditional upsert")
+        try:
+            content = base64.b64decode(value.preview_base64, validate=True)
+        except ValueError as exc:
+            raise InvalidInputError("Invalid preview encoding") from exc
     head = scene(db, scene_id, lock=True)
-    head.version += 1
-    now = utcnow()
-    rev = Revision(scene_id=scene_id, version=head.version, created_at=now, op=value.op)
+    rev = Revision(scene_id=scene_id, version=head.version + 1, created_at=utcnow(), op=value.op)
     if value.op in ("upsert", "remove"):
         key = value.element.id if value.op == "upsert" and value.element else value.id
         if not key or (value.op == "upsert" and not value.element):
@@ -198,15 +205,19 @@ def revise(scene_id: UUID, value: s.RevisionCreate, db: DbSession) -> s.Revision
                 Element.scene_id == scene_id, Element.id == key, Element.superseded_at.is_(None)
             )
         )
+        if value.expected_version is not None and value.expected_version != (
+            previous.version if previous else 0
+        ):
+            raise ConflictError("Element changed since preview was built")
         if previous:
-            previous.superseded_at = now
+            previous.superseded_at = rev.created_at
         if value.op == "upsert" and value.element:
             db.add(
                 Element(
                     scene_id=scene_id,
                     id=key,
-                    version=head.version,
-                    created_at=now,
+                    version=rev.version,
+                    created_at=rev.created_at,
                     data=value.element.model_dump(),
                 )
             )
@@ -215,7 +226,10 @@ def revise(scene_id: UUID, value: s.RevisionCreate, db: DbSession) -> s.Revision
             raise InvalidInputError("Missing event")
         if value.event.sensor_id:
             sensor(db, scene_id, value.event.sensor_id)
-        db.add(SceneEvent(scene_id=scene_id, version=head.version, **value.event.model_dump()))
+        db.add(SceneEvent(scene_id=scene_id, version=rev.version, **value.event.model_dump()))
+    head.version = rev.version
+    if content is not None:
+        db.add(ScenePreview(scene_id=scene_id, version=rev.version, content=content))
     db.add(rev)
     db.commit()
     return s.RevisionRead.model_validate(rev)
@@ -275,3 +289,23 @@ def start_phone(value: s.PhoneScan, db: DbSession, settings: SettingsDep) -> s.G
     db.add(Sensor(id=participant, scene_id=scene_id, name="iPhone", kind="phone", simulated=False))
     save(db)
     return grant
+
+
+@router.get(
+    "/{scene_id}/previews/{version}",
+    dependencies=operator,
+    response_class=Response,
+    responses={200: {"content": {"application/octet-stream": {}}}},
+)
+def preview(scene_id: UUID, version: int, db: DbSession) -> Response:
+    row = db.get(ScenePreview, (scene_id, version))
+    if row is None:
+        raise NotFoundError("scene preview", version)
+    return Response(
+        row.content,
+        media_type="application/octet-stream",
+        headers={
+            "Cache-Control": "private, max-age=3600, immutable",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )

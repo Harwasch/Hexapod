@@ -2640,6 +2640,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/scenes/{scene_id}/previews/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview */
+        get: operations["preview_api_v1_scenes__scene_id__previews__version__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/scenes/{scene_id}/sensors": {
         parameters: {
             query?: never;
@@ -11490,6 +11507,8 @@ export interface components {
         RevisionCreate: {
             element?: components["schemas"]["ElementCreate"] | null;
             event?: components["schemas"]["EventCreate"] | null;
+            /** Expectedversion */
+            expectedVersion?: number | null;
             /** Id */
             id?: string | null;
             /**
@@ -11497,6 +11516,8 @@ export interface components {
              * @enum {string}
              */
             op: "upsert" | "remove" | "event" | "version";
+            /** Previewbase64 */
+            previewBase64?: string | null;
         };
         /** RevisionRead */
         RevisionRead: {
@@ -25841,6 +25862,65 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SceneEventRead"][];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    preview_api_v1_scenes__scene_id__previews__version__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": unknown;
                 };
             };
             /** @description Missing or wrong write token */

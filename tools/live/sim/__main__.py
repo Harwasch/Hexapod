@@ -6,7 +6,7 @@ from pathlib import Path
 
 from link import Publisher, ms
 from protocol import PRESETS, Packet
-from sim.room import export, path, render, world
+from sim.room import export, path, render, scan_still, world
 
 
 async def run() -> None:
@@ -15,15 +15,19 @@ async def run() -> None:
     parser.add_argument("--timeline", type=Path)
     parser.add_argument("--truth", type=Path)
     parser.add_argument("--sensor")
+    parser.add_argument("--first-frame", type=Path)
     args = parser.parse_args()
     timeline = json.loads(args.timeline.read_text()) if args.timeline else []
     if args.truth:
         export(args.truth, timeline)
     link = Publisher(args.scene, "Scan", True)
+    link.intrinsics = [0.72, 1.28, 0.5, 0.5]
     await link.connect("iPhone", "phone", args.sensor)
     start = time.monotonic()
     pose = video = depth = mesh = 0.0
     cursor = 0
+    stills = 0
+    next_still = 0.0
     active: set[int] = set()
     try:
         while True:
@@ -46,12 +50,23 @@ async def run() -> None:
                 mesh = t + 0.04
             if t >= video:
                 stamp = ms()
+                if args.first_frame:
+                    args.first_frame.write_text(str(stamp))
+                    args.first_frame = None
                 rgb, mm = render(boxes, transform, p.height)
                 await link.frame(rgb, stamp)
                 if p.depth and t >= depth:
                     await link.send(
-                        Packet("depth", ms(), indices=tuple(mm.flat), width=80, height=60)
+                        Packet("depth", stamp, indices=tuple(mm.flat), width=80, height=60)
                     )
+                    if link.level == "Scan" and stills < 2 and t >= next_still:
+                        stills += 1
+                        next_still = t + 0.4
+                        jpeg = scan_still(rgb)
+                        if jpeg:
+                            await link.signal(
+                                "still", ms=stamp, k=link.intrinsics, pose=transform, jpeg=jpeg
+                            )
                     depth = max(t, depth + 1 / p.depth)
                 await link.update(rgb)
                 video = max(video + 1 / p.fps, t)

@@ -51,6 +51,19 @@ final class Vectors: XCTestCase {
     for entry in try XCTUnwrap(v["controls"] as? [[String: String]]) {
       let bytes = Data(try XCTUnwrap(entry["body"]).utf8)
       let object = try JSONSerialization.jsonObject(with: bytes)
+      if (object as? [String: Any])?["k"] != nil {
+        let sample = PreviewTiming(
+          ms: 1_797_732_123_456, fx: 144, fy: 128, cx: 100, cy: 50, width: 200, height: 100)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        if entry["topic"] == "still" {
+          let still = ScanStill(
+            timing: sample, pose: [0, 0, 0, 0, 0, 0, 1], jpeg: Data([1, 2, 3]))
+          XCTAssertEqual(try encoder.encode(still), bytes)
+        } else {
+          XCTAssertEqual(try encoder.encode(sample), bytes)
+        }
+      }
       XCTAssertEqual(
         try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), bytes)
     }
