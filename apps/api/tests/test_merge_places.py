@@ -126,3 +126,12 @@ def test_archived_visit_round_trip(monkeypatch: pytest.MonkeyPatch) -> None:
     assert scan.pose[0] == 0
     with pytest.raises(ConflictError):
         merge.undo(db, event)
+
+
+def test_shortlist_in_metres_and_both_hemispheres() -> None:
+    zero = merge.capture_fix({"lat": 0, "lon": 0, "locationAccuracyM": 5})
+    near = merge.capture_fix({"lat": 0, "lon": -0.001, "locationAccuracyM": 20})
+    far = merge.capture_fix({"lat": 0, "lon": 1, "locationAccuracyM": 20})
+    assert zero and near and far
+    assert merge.within_radius(zero, near)
+    assert not merge.within_radius(zero, far)

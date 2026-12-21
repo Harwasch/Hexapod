@@ -7,10 +7,13 @@ from collections.abc import Iterable, Iterator
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select, text
+from geoalchemy2.shape import to_shape
+from pyproj import Geod
+from shapely.geometry import Point
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
-from app.api.v1.places import baseline, lock_scan, point, transfer
+from app.api.v1.places import baseline, lock_scan, transfer
 from app.api.v1.scenes import append, scene
 from app.db import get_session_factory
 from app.models import Capture
@@ -20,13 +23,23 @@ from app.schemas import scene as s
 from app.services.errors import ConflictError
 from app.services.relocalize import Fit, View, solve
 
+Position = tuple[float, float]
+geodesic = Geod(ellps="WGS84")
 
-def capture_fix(meta: dict[str, Any]) -> str | None:
+
+def within_radius(a: Position, b: Position) -> bool:
+    # Don't pay a Neon round trip per pair of rooms during an offline sweep.
+    _, _, metres = geodesic.inv(*a, *b)
+    return bool(metres <= 150)
+
+
+def capture_fix(meta: dict[str, Any]) -> Position | None:
     try:
         accuracy = float(meta["locationAccuracyM"])
         if not 0 < accuracy <= 150:
             return None
-        return point(s.CoarseLocation(latitude=meta["lat"], longitude=meta["lon"]))
+        fix = s.CoarseLocation(latitude=meta["lat"], longitude=meta["lon"])
+        return round(fix.longitude, 4), round(fix.latitude, 4)
     except (KeyError, ValueError, TypeError):
         return None
 
@@ -41,7 +54,7 @@ def choose(
 def plan(db: Session) -> Iterator[tuple[UUID, UUID, UUID]]:
     # One fixed snapshot. Compare each source directly to canonical baselines,
     # never chain a transform through a previously merged room.
-    roots: list[tuple[Scene, Sensor, Any]] = []
+    roots: list[tuple[Scene, Sensor, Position]] = []
     for head in db.scalars(select(Scene).order_by(Scene.created_at, Scene.id)):
         scans = list(
             db.scalars(
@@ -64,13 +77,18 @@ def plan(db: Session) -> Iterator[tuple[UUID, UUID, UUID]]:
         if any(d.kind != "phone" or d.simulated != device.simulated for d in devices):
             skip("mixed sensors")
             continue
-        # Preserve geography (metres) for both operands, including two WKB values.
-        centre = func.ST_GeogFromWKB(bytes(head.centre.data)) if head.centre is not None else None
-        if centre is None:
+        centre: Position | None = None
+        if head.centre is not None:
+            gps = to_shape(head.centre)
+            if not isinstance(gps, Point) or gps.is_empty:
+                skip("invalid GPS")
+                continue
+            centre = (gps.x, gps.y)
+        else:
             for scan in scans:
                 capture = db.get(Capture, scan.capture_id) if scan.capture_id else None
                 if capture and (fix := capture_fix(capture.metadata_)):
-                    centre = func.ST_GeogFromText(fix)
+                    centre = fix
                     break
         if centre is None:
             skip("no reliable GPS")
@@ -87,7 +105,7 @@ def plan(db: Session) -> Iterator[tuple[UUID, UUID, UUID]]:
             for root, sensor, fix in roots
             if root.phone_owned == head.phone_owned
             and sensor.simulated == device.simulated
-            and db.scalar(select(func.ST_DWithin(fix, centre, 150)))
+            and within_radius(fix, centre)
         )
         match = choose(views, options)
         if match:
