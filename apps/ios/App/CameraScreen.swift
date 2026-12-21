@@ -377,11 +377,13 @@ private typealias CameraStyle = HexStyle
 
   private var homeHeader: some View {
     HStack(spacing: 12) {
-      icon("slider.horizontal.3", label: "Settings", action: onSettings)
+      Button { onSettings?() } label: {
+        ScanSymbol.settings.icon(20).frame(width: 44, height: 44).cameraGlass(0.5)
+      }.accessibilityLabel("Settings").accessibilityIdentifier("home.settings").disabled(onSettings == nil)
       Spacer(minLength: 0)
       Button { onCaptures?() } label: {
         HStack(spacing: 8) {
-          Image(systemName: "mappin").foregroundStyle(HexStyle.teal)
+          ScanSymbol.pin.icon(16).foregroundStyle(HexStyle.teal)
           Text(model.placeName ?? model.siteName ?? "Places").font(.inter(15)).lineLimit(1).minimumScaleFactor(0.75)
         }.padding(.horizontal, 16).frame(minHeight: 44).cameraGlass(0.5)
       }.accessibilityIdentifier("home.place")
@@ -393,12 +395,7 @@ private typealias CameraStyle = HexStyle
   }
 
   private func timer(_ date: Date) -> some View {
-    HStack(spacing: 8) {
-      Circle().fill(HexStyle.red).frame(width: 9, height: 9)
-      let elapsed = showPrompt && LaunchMode.current.showPlace ? 3 : model.capturePhase.elapsed(at: date)
-      Text(CapturePhase.time(elapsed)).font(.counter(16))
-    }.padding(.horizontal, 16).frame(minHeight: 44).cameraGlass(0.6)
-      .accessibilityElement(children: .combine).accessibilityIdentifier("scan.timer")
+    ScanTimer(elapsed: showPrompt && LaunchMode.current.showPlace ? 3 : model.capturePhase.elapsed(at: date))
   }
 
   private func scanHeader(_ date: Date) -> some View {
@@ -488,16 +485,7 @@ private typealias CameraStyle = HexStyle
 
   @ViewBuilder private var stills: some View {
     let count = LaunchMode.current.usesFixtureProviders ? 214 : model.stillCount
-    let tile = RoundedRectangle(cornerRadius: 16).fill(HexStyle.shade.opacity(0.55))
-        .frame(width: 56, height: 56)
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.3), lineWidth: 1.5))
-        .overlay {
-          if model.modelMode { Image(systemName: "camera.shutter.button.fill").offset(y: -6) }
-        }
-        .overlay(alignment: .bottomTrailing) {
-          Text("\(count)").font(.counter(11)).padding(.vertical, 2).padding(.horizontal, 6)
-            .background(HexStyle.background, in: RoundedRectangle(cornerRadius: 6)).padding(4)
-        }
+    let tile = FrameTile(count: count, shutter: model.modelMode)
     if model.modelMode {
       Button { model.shutter() } label: { tile }
         .accessibilityLabel("Shutter, \(count) stills").disabled(model.capturePhase.isPaused)

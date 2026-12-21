@@ -187,7 +187,7 @@
           }.sensoryFeedback(.selection, trigger: choice.quality)
           Toggle(isOn: $choice.keepImproving) {
             HStack(spacing: 10) {
-              Image(systemName: "arrow.up.right").foregroundStyle(HexStyle.teal)
+              ScanSymbol.improving.icon(20).foregroundStyle(HexStyle.teal)
               Text("Keep improving").font(.inter(15, .medium))
             }
           }.tint(HexStyle.teal).padding(.horizontal, 14).frame(minHeight: 52)

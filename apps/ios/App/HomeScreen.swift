@@ -1059,8 +1059,11 @@ private struct ReconstructionStatus: View {
   private func toggle(_ name: String, _ symbol: String, _ color: Color, _ enabled: Binding<Bool>) -> some View {
     Toggle(isOn: enabled) {
       HStack(spacing: 12) {
-        Image(systemName: symbol).font(.system(size: 15, weight: .medium))
-          .frame(width: 30, height: 30).foregroundStyle(HexStyle.background)
+        Group {
+          if symbol == "arrow.up.right" { ScanSymbol.improving.icon(17) }
+          else if symbol == "mappin" { ScanSymbol.pin.icon(17) }
+          else { Image(systemName: symbol).font(.system(size: 15, weight: .medium)) }
+        }.frame(width: 30, height: 30).foregroundStyle(HexStyle.background)
           .background(color, in: RoundedRectangle(cornerRadius: 9)).accessibilityHidden(true)
         Text(name).font(.inter(16, .medium)).foregroundStyle(.white)
       }

@@ -45,6 +45,46 @@ extension View {
   }
 }
 
+// The board paths use a 24-point view box. Stroke after scaling to preserve their weight.
+enum ScanSymbol: Shape {
+  case pin, settings, improving
+
+  func path(in rect: CGRect) -> Path {
+    var path = Path()
+    switch self {
+    case .pin:
+      path.move(to: CGPoint(x: 12, y: 21))
+      path.addCurve(to: CGPoint(x: 5, y: 10), control1: CGPoint(x: 12, y: 21), control2: CGPoint(x: 5, y: 14.8))
+      path.addArc(center: CGPoint(x: 12, y: 10), radius: 7, startAngle: .degrees(180),
+        endAngle: .degrees(360), clockwise: false)
+      path.addCurve(to: CGPoint(x: 12, y: 21), control1: CGPoint(x: 19, y: 14.8), control2: CGPoint(x: 12, y: 21))
+      path.closeSubpath()
+      path.addEllipse(in: CGRect(x: 9.5, y: 7.5, width: 5, height: 5))
+    case .settings:
+      let knobs: [(CGFloat, CGFloat)] = [(16, 7), (10, 17)]
+      for (x, y) in knobs {
+        path.move(to: CGPoint(x: 4, y: y))
+        path.addLine(to: CGPoint(x: x - 2, y: y))
+        path.addEllipse(in: CGRect(x: x - 2, y: y - 2, width: 4, height: 4))
+        path.move(to: CGPoint(x: x + 2, y: y))
+        path.addLine(to: CGPoint(x: 20, y: y))
+      }
+    case .improving:
+      path.addLines([CGPoint(x: 3, y: 17), CGPoint(x: 9, y: 11), CGPoint(x: 13, y: 15), CGPoint(x: 21, y: 7)])
+      path.move(to: CGPoint(x: 15, y: 7))
+      path.addLine(to: CGPoint(x: 21, y: 7))
+      path.addLine(to: CGPoint(x: 21, y: 13))
+    }
+    return path.applying(CGAffineTransform(scaleX: rect.width / 24, y: rect.height / 24))
+  }
+
+  func icon(_ size: CGFloat) -> some View {
+    let weight: CGFloat = self == .pin ? 2.2 : self == .settings ? 1.8 : 2
+    return stroke(style: StrokeStyle(lineWidth: weight * size / 24, lineCap: .round, lineJoin: .round))
+      .frame(width: size, height: size)
+  }
+}
+
 struct RoundIcon: View {
   let symbol: String
   var solid = false
@@ -101,6 +141,34 @@ struct ScanArc: View {
         .stroke(color, style: StrokeStyle(lineWidth: stroke, lineCap: .round))
         .rotationEffect(.degrees(-90))
     }.frame(width: diameter, height: diameter)
+  }
+}
+
+struct ScanTimer: View {
+  let elapsed: TimeInterval
+  var body: some View {
+    HStack(spacing: 8) {
+      Circle().fill(HexStyle.red).frame(width: 9, height: 9)
+      Text(CapturePhase.time(elapsed)).font(.counter(16))
+    }.padding(.horizontal, 16).frame(minHeight: 44).cameraGlass(0.6)
+      .accessibilityElement(children: .combine).accessibilityIdentifier("scan.timer")
+  }
+}
+
+struct FrameTile: View {
+  let count: Int
+  let shutter: Bool
+  var body: some View {
+    RoundedRectangle(cornerRadius: 16).fill(HexStyle.shade.opacity(0.55))
+      .frame(width: 56, height: 56)
+      .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.3), lineWidth: 1.5))
+      .overlay {
+        if shutter { Image(systemName: "camera.shutter.button.fill").offset(y: -6) }
+      }
+      .overlay(alignment: .bottomTrailing) {
+        Text("\(count)").font(.counter(11)).padding(.vertical, 2).padding(.horizontal, 6)
+          .background(HexStyle.background, in: RoundedRectangle(cornerRadius: 6)).padding(4)
+      }
   }
 }
 

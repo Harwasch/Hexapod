@@ -25,7 +25,7 @@
     private(set) var session: ObjectCaptureSession?
     private(set) var saving = false
     private var writer: AreaWriter?
-    private var started = Date()
+    private(set) var started = Date()
     private var seen = Set<String>()
     private let location = CLLocationManager()
     private var fixes: [CaptureLocation] = []
@@ -146,32 +146,38 @@
     @Environment(\.scenePhase) private var phase
     var body: some View {
       ObjectCaptureView(session: session).hideObjectReticle(true)
-        .ignoresSafeArea()
-        .overlay(alignment: .bottom) {
-          HStack(spacing: 24) {
-            Button {
-              session.cancel()
-            } label: {
-              Image(systemName: "xmark").frame(width: 48, height: 48)
-            }.accessibilityLabel("Cancel capture")
-            Button {
-              session.finish()
-            } label: {
-              ZStack {
-                Circle().stroke(.white, lineWidth: 3).frame(width: 74, height: 74)
-                RoundedRectangle(cornerRadius: 8).fill(HexStyle.amber).frame(width: 30, height: 30)
+        .overlay(alignment: .top) {
+          ZStack {
+            HStack {
+              Button { session.cancel() } label: { RoundIcon(symbol: "xmark") }
+                .accessibilityLabel("Cancel capture")
+              Spacer()
+              if session.isPaused {
+                RoundIcon(symbol: "pause.fill").accessibilityLabel("Scan paused")
               }
-            }.disabled(session.state != .capturing || session.numberOfShotsTaken == 0)
+            }
+            TimelineView(.periodic(from: owner.started, by: 1)) { context in
+              ScanTimer(elapsed: context.date.timeIntervalSince(owner.started))
+            }
+          }.padding(.horizontal, 20).padding(.top, 58)
+        }
+        .overlay(alignment: .bottom) {
+          HStack {
+            Color.clear.frame(width: 56, height: 56)
+            Spacer()
+            Button { session.finish() } label: { RecordMark(stopping: true) }
+              .disabled(session.state != .capturing || session.numberOfShotsTaken == 0)
               .accessibilityLabel("Finish area").accessibilityIdentifier("area.finish")
+            Spacer()
             Button {
               owner.writerRequest()
               session.requestImageCapture()
             } label: {
-              Image(systemName: "camera.shutter.button.fill").frame(width: 48, height: 48)
+              FrameTile(count: session.numberOfShotsTaken, shutter: true)
             }.disabled(!session.canRequestImageCapture).accessibilityLabel("Shutter")
-          }.font(.title2).padding(12).background(.ultraThinMaterial, in: Capsule()).padding(
-            .bottom, 12)
-        }
+              .accessibilityValue("\(session.numberOfShotsTaken) stills")
+          }.padding(.horizontal, 36).padding(.bottom, 40)
+        }.ignoresSafeArea().buttonStyle(.plain).foregroundStyle(.white)
         .onChange(of: session.numberOfShotsTaken) { _, _ in owner.observe() }
         .onChange(of: session.feedback) { _, _ in owner.observe() }
         .onChange(of: phase) { _, phase in

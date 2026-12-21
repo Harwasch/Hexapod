@@ -48,7 +48,7 @@ import SwiftUI
           Spacer()
           Button(action: open) {
             HStack(spacing: 10) {
-              Image(systemName: "mappin").foregroundStyle(HexStyle.teal)
+              ScanSymbol.pin.icon(18).foregroundStyle(HexStyle.teal)
               Text(row.placeName)
             }.panelAction()
           }.accessibilityIdentifier("building.place")
