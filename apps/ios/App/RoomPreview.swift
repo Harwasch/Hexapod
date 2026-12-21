@@ -4,6 +4,7 @@
   import CoreVideo
   import Foundation
   import LiveLink
+  import Metal
   import simd
 
   /// Only the private pool can construct one. Immutable once handed to the consumer.
@@ -14,7 +15,7 @@
 
   struct RoomFrame: Sendable {
     let timestamp: Double
-    let recording, normal: Bool
+    let recording: Bool
     let transform: simd_float4x4
     let timing: PreviewTiming
     let image: PreviewImage?
@@ -46,8 +47,12 @@
     }
 
     func offer(_ frame: ARFrame, recording: Bool) {
+      func canMatch() -> Bool {
+        guard case .normal = frame.camera.trackingState else { return false }
+        return frame.sceneDepth != nil
+      }
       let (plan, alignment) = lock.withLock {
-        (admission.take(at: frame.timestamp, recording: recording), self.alignment)
+        (admission.take(at: frame.timestamp, recording: recording, canMatch: canMatch()), self.alignment)
       }
       guard let plan else { return }
       let k = frame.camera.intrinsics
@@ -56,10 +61,8 @@
       let timing = PreviewTiming(
         ms: ms, fx: k.columns.0.x, fy: k.columns.1.y, cx: k.columns.2.x, cy: k.columns.2.y,
         width: Float(size.width), height: Float(size.height))
-      let normal: Bool
-      if case .normal = frame.camera.trackingState { normal = true } else { normal = false }
       pipe.continuation.yield(RoomFrame(
-        timestamp: frame.timestamp, recording: recording, normal: normal,
+        timestamp: frame.timestamp, recording: recording,
         transform: alignment * frame.camera.transform, timing: timing,
         image: plan.video ? copyImage(frame.capturedImage) : nil,
         depth: plan.depth ? frame.sceneDepth.flatMap { depth($0.depthMap, ms: ms) } : nil,
@@ -118,6 +121,7 @@
       var result = Packet(.depth, ms: ms)
       result.width = 80
       result.height = 60
+      result.indices.reserveCapacity(80 * 60)
       for y in 0..<60 {
         let row = ((2 * y + 1) * h / 120) * stride
         for x in 0..<80 {

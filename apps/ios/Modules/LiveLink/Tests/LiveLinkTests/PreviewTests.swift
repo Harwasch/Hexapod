@@ -11,6 +11,9 @@ import Testing
   let sample = try #require(admitted)
   #expect(sample.video && sample.depth && !sample.mesh)
   for i in 2...100 { #expect(gate.take(at: Double(i), recording: true) == nil) }
+  gate.request(.place(after: 101))
+  let untracked = gate.take(at: 101, recording: true, canMatch: false)
+  #expect(untracked?.video == false && untracked?.depth == false)
   gate.request(.place(after: 200))
   let last = gate.take(at: 101, recording: false)
   let stopped = try #require(last)
@@ -59,4 +62,15 @@ import Testing
     throw URLError(.timedOut)
   }
   #expect(attempts == 4)
+}
+
+@Test func brokenEncoderCanRecoverWithoutRestartingTheScan() async {
+  struct EncoderError: Error {}
+  var attempts = 0
+  var waits = [Duration]()
+  await RoomStartRetry.run(sleep: { waits.append($0) }) {
+    attempts += 1
+    if attempts == 1 { throw EncoderError() }
+  }
+  #expect(attempts == 2 && waits == [.milliseconds(500)])
 }

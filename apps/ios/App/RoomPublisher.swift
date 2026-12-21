@@ -1,6 +1,7 @@
 #if canImport(LiveKit) && canImport(ARKit) && os(iOS)
-  import CoreVideo
+  import CoreGraphics
   import CoreImage
+  import CoreVideo
   import Foundation
   import ImageIO
   import LiveKit
@@ -46,6 +47,7 @@
 
   // One consumer per scan. Dropping a preview never backpressures the archive writer.
   enum RoomPublisher {
+    private enum PublicationError: Error { case noBufferCapturer }
     private struct Suggestion: Decodable { let sceneId: UUID, thumbnail: Data }
     private struct Grant: Decodable {
       let url, token, identity: String
@@ -64,7 +66,7 @@
     private static func sample(_ frame: RoomFrame, context: CIContext) -> PlaceFrame? {
       let quality = CIImageRepresentationOption(
         rawValue: kCGImageDestinationLossyCompressionQuality as String)
-      guard frame.normal, let packet = frame.depth, let image = frame.image,
+      guard let packet = frame.depth, let image = frame.image,
         let space = CGColorSpace(name: CGColorSpace.sRGB),
         let jpeg = context.jpegRepresentation(of: CIImage(cvPixelBuffer: image.pixels),
           colorSpace: space, options: [quality: 0.88]) else { return nil }
@@ -125,10 +127,9 @@
           began = first.timestamp
           if let view = sample(first, context: context) { burst.keyframes.append(view) }
         }
-        guard let body = try? burst.start(scanID) else { return }
-        request.httpBody = body
         var collected = false
         await RoomStartRetry.run {
+          if request.httpBody == nil { request.httpBody = try burst.start(scanID) }
           // Re-admission with the same UUID recovers a committed grant after
           // a lost reply, even if the failure occurred after publication.
           var final = try await grant(request, expected: 201)
@@ -239,7 +240,7 @@
             let options = BufferCaptureOptions(dimensions: size, fps: fps)
             let track = LocalVideoTrack.createBufferTrack(name: "video", source: .camera, options: options)
             try await track.start()
-            guard let buffer = track.capturer as? BufferCapturer else { throw URLError(.unsupportedURL) }
+            guard let buffer = track.capturer as? BufferCapturer else { throw PublicationError.noBufferCapturer }
             buffer.capture(image.pixels)
             let encoding = VideoEncoding(maxBitrate: 900_000, maxFps: fps)
             _ = try await local.publish(videoTrack: track,
