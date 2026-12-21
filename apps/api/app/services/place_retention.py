@@ -8,11 +8,11 @@ mark. Only `purge` removes rows, and only after RETENTION.
 
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.models.base import utcnow
-from app.models.scene import Element, Revision, Scene, ScenePreview, SceneScan, Sensor
+from app.models.scene import Element, Revision, Scene, SceneEvent, ScenePreview, SceneScan, Sensor
 from app.services.errors import ConflictError, GoneError
 
 RETENTION = timedelta(days=7)
@@ -30,7 +30,7 @@ def delete_place(db: Session, place: Scene, now: datetime | None = None) -> None
 
 
 def delete_scan(db: Session, scan: SceneScan, now: datetime | None = None) -> None:
-    if scan.result == "pending" and not scan.stopped_at:
+    if not scan.stopped_at:
         raise ConflictError("Stop the scan before deleting it")
     scan.deleted_at = now or utcnow()
 
@@ -85,18 +85,19 @@ def purge(db: Session, now: datetime | None = None, *, write: bool = False) -> d
     the visit but are not owned by it.
     """
     cutoff = (now or utcnow()) - RETENTION
-    places = list(
-        db.scalars(select(Scene).where(Scene.deleted_at.is_not(None), Scene.deleted_at < cutoff))
+    # A cascade must never shorten a child's own recovery window, even
+    # if a legacy writer added a visit after the place was marked.
+    protected = select(SceneScan.id).where(
+        SceneScan.scene_id == Scene.id,
+        or_(SceneScan.deleted_at.is_(None), SceneScan.deleted_at >= cutoff),
     )
-    scans = list(
-        db.scalars(
-            select(SceneScan).where(
-                SceneScan.deleted_at.is_not(None),
-                SceneScan.deleted_at < cutoff,
-                SceneScan.scene_id.not_in([p.id for p in places]),
-            )
-        )
+    heads = select(Scene).where(Scene.deleted_at < cutoff, ~protected.exists())
+    places = list(db.scalars(heads.with_for_update() if write else heads))
+    visits = select(SceneScan).where(
+        SceneScan.deleted_at < cutoff,
+        SceneScan.scene_id.not_in([p.id for p in places]),
     )
+    scans = list(db.scalars(visits.with_for_update() if write else visits))
     counts = {"places": len(places), "scans": len(scans), "elements": 0}
     for scan in scans:
         ids = visit_elements(db, scan.scene_id, scan.sensor_id) if scan.sensor_id else []
@@ -124,6 +125,11 @@ def purge(db: Session, now: datetime | None = None, *, write: bool = False) -> d
         db.delete(scan)
         db.flush()
         if sensor is not None:
+            # Shared timeline events have a nullable, non-cascading FK.
+            # Keep the events while removing the expired sensor.
+            db.execute(
+                update(SceneEvent).where(SceneEvent.sensor_id == sensor.id).values(sensor_id=None)
+            )
             db.delete(sensor)
     if write:
         for place in places:

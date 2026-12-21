@@ -84,6 +84,18 @@ def test_restore_window_and_purge(rooms: TestClient, db: Session) -> None:
     row = db.get(SceneScan, UUID(second))
     assert row
     sensor = row.sensor_id
+    from app.models.scene import SceneEvent
+
+    event = SceneEvent(
+        scene_id=UUID(place),
+        sensor_id=sensor,
+        time=old,
+        kind="change",
+        element_refs=[],
+        payload={},
+        version=4,
+    )
+    db.add(event)
     row.deleted_at = old
     db.commit()
     gone = rooms.post(f"{PLACES}/{place}/scans/{second}/restore")
@@ -95,6 +107,8 @@ def test_restore_window_and_purge(rooms: TestClient, db: Session) -> None:
     place_retention.purge(db, write=True)
     db.commit()
     assert db.get(SceneScan, UUID(second)) is None
+    db.refresh(event)
+    assert event.sensor_id is None
     left = db.scalars(select(Element.id).where(Element.scene_id == UUID(place))).all()
     assert left and not [i for i in left if str(sensor) in i]
     assert not db.scalars(
@@ -107,10 +121,15 @@ def test_restore_window_and_purge(rooms: TestClient, db: Session) -> None:
     assert head
     head.deleted_at = old
     db.commit()
+    # An older parent must not cascade through a younger visit.
+    assert place_retention.purge(db, write=True)["places"] == 0
+    remaining = db.get(SceneScan, UUID(first))
+    assert remaining
+    remaining.deleted_at = old
+    db.commit()
     assert place_retention.purge(db, write=True)["places"] == 1
     db.commit()
     assert db.get(Scene, UUID(place)) is None
-    del first
 
 
 def test_delete_and_restore_are_owner_only(rooms: TestClient, monkeypatch: Any) -> None:
@@ -129,3 +148,14 @@ def test_delete_and_restore_are_owner_only(rooms: TestClient, monkeypatch: Any) 
     ):
         assert getattr(rooms, method)(url, headers=PHONE).status_code == 401
         assert getattr(rooms, method)(url).status_code == 401
+
+
+def test_running_registered_scan_cannot_be_trashed() -> None:
+    from unittest.mock import Mock
+
+    import pytest
+
+    from app.services.errors import ConflictError
+
+    with pytest.raises(ConflictError):
+        place_retention.delete_scan(Mock(), SceneScan(result="matched"))
