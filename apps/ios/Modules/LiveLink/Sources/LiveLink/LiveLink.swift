@@ -166,15 +166,37 @@ public struct ScanStill: Encodable, Sendable {
   }
 }
 
-/// Only room admission and the initial connection may retry. The archive never waits for either.
+public struct RoomResponseError: Error {
+  let status: Int
+  public init(status: Int) { self.status = status }
+}
+
+/// Admission, matching, connect and publication share one retry boundary.
+/// The only outcomes visible to the caller are normal completion or cancellation.
 public struct RoomStartRetry: Sendable {
   private var failures = 0
   public init() {}
 
   public mutating func next(status: Int?) -> Duration? {
     if let status, status != 408, status != 429, !(500...599).contains(status) { return nil }
-    guard failures < 4 else { return nil }
-    defer { failures += 1 }
+    defer { failures = min(4, failures + 1) }
     return .milliseconds(500 << failures)
+  }
+
+  public static func run(
+    sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+    attempt: () async throws -> Void
+  ) async {
+    var retry = RoomStartRetry()
+    while !Task.isCancelled {
+      do {
+        try await attempt()
+        return
+      } catch {
+        guard !Task.isCancelled,
+          let delay = retry.next(status: (error as? RoomResponseError)?.status) else { return }
+        do { try await sleep(delay) } catch { return }
+      }
+    }
   }
 }

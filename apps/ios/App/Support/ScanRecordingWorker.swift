@@ -24,10 +24,8 @@ enum ScanDepthPolicy {
   /// ARFrame and pixel buffers are immutable snapshots. Only a reserved queue slot retains one.
   final class ScanFrame: @unchecked Sendable {
     let frame: ARFrame
-    let recording: Bool
     let exposure: CaptureExposure
-    init(_ frame: ARFrame, recording: Bool = true, exposure: CaptureExposure = CaptureExposure()) {
-      self.recording = recording
+    init(_ frame: ARFrame, exposure: CaptureExposure = CaptureExposure()) {
       self.frame = frame
       self.exposure = exposure
     }
@@ -93,15 +91,21 @@ enum ScanDepthPolicy {
     }
   }
 
-  /// The delegate does admission + retain only. Lock also orders stop against the last admission.
+  /// Implementations must finish borrowing the camera frame before returning.
+  protocol ScanPreviewSink: Sendable {
+    func offer(_ frame: ARFrame, recording: Bool)
+    func finish()
+  }
+
+  /// Order archive admission against Stop. Optional preview work never holds this lock.
   final class ScanIngress: @unchecked Sendable {
     let camera = CaptureCamera()
     private let lock = NSLock()
     private var writer: BackgroundWriter<ScanPacket>?
-    private var preview: AsyncStream<ScanFrame>.Continuation?
-    func attachPreview(_ continuation: AsyncStream<ScanFrame>.Continuation) {
+    private var preview: (any ScanPreviewSink)?
+    func attachPreview(_ sink: any ScanPreviewSink) {
       lock.withLock {
-        if writer != nil { preview = continuation } else { continuation.finish() }
+        if writer != nil { preview = sink } else { sink.finish() }
       }
     }
     private var cadence = CaptureCadence()
@@ -135,16 +139,20 @@ enum ScanDepthPolicy {
       snapshot.0?.record(.drops(depth: snapshot.1, backpressure: snapshot.2))
     }
     func offer(_ frame: ARFrame) {
-      lock.withLock {
-        preview?.yield(ScanFrame(frame, recording: writer != nil))
-        guard let writer, cadence.admit(frame.timestamp) else { return }
-        guard ScanDepthPolicy.admit(model: model, raw: frame.sceneDepth?.confidenceMap != nil,
-          smooth: frame.smoothedSceneDepth?.confidenceMap != nil) else { missingDepth += 1; return }
-        let exposure = camera.exposure(frame)
-        if !writer.submit(makeJob: { .frame(ScanFrame(frame, exposure: exposure)) }) {
-          backpressure += 1
+      let (sink, recording): ((any ScanPreviewSink)?, Bool) = lock.withLock {
+        if let writer, cadence.admit(frame.timestamp) {
+          guard ScanDepthPolicy.admit(model: model, raw: frame.sceneDepth?.confidenceMap != nil,
+            smooth: frame.smoothedSceneDepth?.confidenceMap != nil)
+          else { missingDepth += 1; return (preview, true) }
+          let exposure = camera.exposure(frame)
+          if !writer.submit(makeJob: { .frame(ScanFrame(frame, exposure: exposure)) }) {
+            backpressure += 1
+            return (nil, true)
+          }
         }
+        return (preview, writer != nil)
       }
+      sink?.offer(frame, recording: recording)
     }
     func location(_ fix: CaptureLocation) {
       lock.withLock { _ = writer?.submit { .location(fix) } }

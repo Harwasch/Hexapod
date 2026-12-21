@@ -62,13 +62,13 @@ final class LinkTests: XCTestCase {
 }
 
 extension LinkTests {
-  func testRoomStartRetriesTransientFailuresOnlyAndStops() {
+  func testRoomRetriesTransientFailuresAtCappedRateUntilCancelled() {
     var retry = RoomStartRetry()
     XCTAssertEqual(retry.next(status: nil), .milliseconds(500))
     XCTAssertEqual(retry.next(status: 503), .seconds(1))
     XCTAssertEqual(retry.next(status: 408), .seconds(2))
     XCTAssertEqual(retry.next(status: 429), .seconds(4))
-    XCTAssertNil(retry.next(status: nil))
+    for _ in 0..<100 { XCTAssertEqual(retry.next(status: nil), .seconds(8)) }
     for status in [400, 401, 403, 409, 422] {
       var fresh = RoomStartRetry()
       XCTAssertNil(fresh.next(status: status))
