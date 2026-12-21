@@ -34,7 +34,10 @@ def decode(cursor: str) -> tuple[datetime, str]:
     try:
         raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
         data: dict[str, Any] = json.loads(raw)
-        return datetime.fromisoformat(data["t"]), str(data["k"])
+        at = datetime.fromisoformat(data["t"])
+        if at.tzinfo is None:
+            raise ValueError
+        return at, str(data["k"])
     except (binascii.Error, ValueError, KeyError, TypeError):
         raise InvalidInputError("Invalid cursor") from None
 
@@ -65,10 +68,12 @@ def rows(
             # A deleted visit hides its archive too.
             linked.update(x for x in (bundle, scan.id) if x)
             continue
-        owned = scan.device_hash is not None and scan.device_hash == device
-        if phone and not owned and not place.phone_owned:
-            continue
         linked.update(x for x in (bundle, scan.id) if x)
+        # Offered ids recover legacy rows only. They never override a binding.
+        if scan.device_hash is not None and scan.device_hash != device:
+            continue
+        if phone and not place.phone_owned:
+            continue
         found.append(
             s.HistoryRow(
                 scan_id=scan.id,
@@ -87,16 +92,14 @@ def rows(
         .outerjoin(CaptureDevice, CaptureDevice.capture_id == Capture.id)
         .where(or_(*claims))
     )
+    slugs = {f"hex-{key}" for key in linked}
     for capture, bound in db.execute(captures).tuples():
         # A bundle's slug is hex-<bundle UUID>, and the bundle UUID is the scan UUID.
-        bundle = UUID(capture.slug[4:]) if capture.slug.startswith("hex-") else None
-        if capture.id in linked or (bundle and bundle in linked):
+        if capture.id in linked or capture.slug in slugs:
             continue
-        if (
-            phone
-            and bound != device
-            and (capture.metadata_ or {}).get("origin") != phone_access.ORIGIN
-        ):
+        if bound is not None and bound != device:
+            continue
+        if phone and (capture.metadata_ or {}).get("origin") != phone_access.ORIGIN:
             continue
         found.append(
             s.HistoryRow(

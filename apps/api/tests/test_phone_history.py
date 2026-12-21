@@ -139,3 +139,27 @@ def test_upload_diff_lists_live_items_and_never_another_phones(
     assert data["live"]["meshChunks"][0]["anchor"] == 7
     foreign = rooms.post(url, json=body, headers=theirs).json()
     assert foreign == {"have": [], "live": {"keyframes": [], "meshChunks": [], "depthFrames": []}}
+
+
+def test_offered_ids_cannot_override_installation_or_phone_origin() -> None:
+    from unittest.mock import MagicMock
+
+    from app.models import Capture
+    from app.models.base import utcnow
+    from app.models.scene import Scene, SceneScan
+    from app.schemas.scene import HistoryQuery
+    from app.services.phone_access import ORIGIN
+
+    now = utcnow()
+    place = Scene(id=uuid4(), phone_owned=True, name="Other phone")
+    scan = SceneScan(id=uuid4(), device_hash="other", started_at=now)
+    foreign = Capture(id=uuid4(), slug="other", created_at=now, metadata_={"origin": ORIGIN})
+    private = Capture(id=uuid4(), slug="private", created_at=now, metadata_={})
+    query = HistoryQuery(scan_ids=[scan.id], capture_ids=[foreign.id, private.id])
+    for device in ("mine", None):
+        db = MagicMock()
+        db.execute.return_value.tuples.side_effect = [
+            [(scan, place, False)],
+            [(foreign, "other"), (private, None)],
+        ]
+        assert phone_history.rows(db, device, query, phone=True) == []
