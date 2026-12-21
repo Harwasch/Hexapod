@@ -149,6 +149,15 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
 
   if (!scenes) return <div className="scene-status">Connecting…</div>;
   if (!scenes.length) return <h1 className="scene-prompt">No places</h1>;
+  const ids = new Set(scenes.map((row) => row.id));
+  const archives = new Map<string, Scene[]>();
+  const places = scenes.filter((row) => {
+    if (!row.mergedInto || !ids.has(row.mergedInto)) return true;
+    const visits = archives.get(row.mergedInto) ?? [];
+    visits.push(row);
+    archives.set(row.mergedInto, visits);
+    return false;
+  });
   return (
     <>
       <h1>
@@ -158,7 +167,7 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
         Places
       </h1>
       <ul className="scene-cards">
-        {scenes.map((scene) => {
+        {places.map((scene) => {
           const updated = scene.updatedAt ?? scene.createdAt;
           return (
             <li key={scene.id}>
@@ -179,8 +188,23 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
                   <h2>{scene.name}</h2>
                   {simulated.has(scene.id) && <small>Simulated</small>}
                   <time dateTime={updated}>{date.format(new Date(updated))}</time>
+                  {!!scene.visitCount && (
+                    <small>
+                      {scene.visitCount} {scene.visitCount === 1 ? "visit" : "visits"}
+                    </small>
+                  )}
                 </div>
               </a>
+              {archives.has(scene.id) && (
+                <details className="merged-visits">
+                  <summary>Merged visits</summary>
+                  {archives.get(scene.id)?.map((visit) => (
+                    <a key={visit.id} href={"scene.html#" + encodeURIComponent(visit.id)}>
+                      {visit.name} · {date.format(new Date(visit.createdAt))}
+                    </a>
+                  ))}
+                </details>
+              )}
             </li>
           );
         })}

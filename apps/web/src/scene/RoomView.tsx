@@ -23,7 +23,7 @@ import { Quality, Registration } from "./Observe";
 import type { Snapshot } from "./store";
 
 import { Timeline } from "./timeline";
-import type { Failure } from "./api";
+import { apiBase, sceneHeaders, type Failure } from "./api";
 
 type Session = ReturnType<typeof join>;
 const layers = { Photo: Image, Mesh: Grid3x3, "Agent model": Box, Cameras: Camera, Live: Radio };
@@ -127,6 +127,53 @@ function Tile({
     </article>
   );
 }
+function AddVisit({ id, streaming }: { id: string; streaming: boolean }) {
+  const [status, setStatus] = useState("");
+  async function upload(file: File) {
+    setStatus("Uploading…");
+    try {
+      if (file.size > 3_000_000) throw Error();
+      const payload: unknown = JSON.parse(await file.text());
+      const response = await fetch(
+        apiBase + "/places/" + encodeURIComponent(id) + "/observations",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...sceneHeaders() },
+          body: JSON.stringify(payload),
+        },
+      );
+      if (!response.ok) throw Error();
+      setStatus("Observation added");
+    } catch {
+      setStatus("Upload failed. Check the place and keyframe file.");
+    }
+  }
+  return (
+    <details className="add-visit">
+      <summary>Add</summary>
+      <p>{streaming ? "Phone live" : "Waiting for phone"}</p>
+      <p>Select this place on the phone and start streaming.</p>
+      <a href={"scene.html#" + encodeURIComponent(id)}>Place link</a>
+      <code>{id}</code>
+      <label>
+        Upload posed observations
+        <input
+          type="file"
+          accept=".json"
+          disabled={status === "Uploading…"}
+          onChange={(event) => {
+            const file = event.currentTarget.files?.[0];
+            if (file) void upload(file);
+            event.currentTarget.value = "";
+          }}
+        />
+      </label>
+      <p>JSON with 1–7 RGB-D keyframes in place coordinates.</p>
+      <span role="status">{status}</span>
+    </details>
+  );
+}
+
 export default function RoomView({
   initial,
   onFailure,
@@ -272,6 +319,12 @@ export default function RoomView({
         )}
       </main>
       <aside data-count={count}>
+        {!history && (
+          <AddVisit
+            id={model.scene.id}
+            streaming={online && model.sensors.some((s) => s.color === 0xffb400 && !!s.track)}
+          />
+        )}
         <h2>
           Sensors <b>{count}</b>
         </h2>

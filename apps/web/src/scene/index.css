@@ -131,3 +131,26 @@
 .scene-prompt a:hover {
   background: #064fdc;
 }
+
+.add-visit,
+.merged-visits {
+  margin: 10px 0 16px;
+  font-size: 13px;
+  color: #bbc4d1;
+}
+.add-visit summary,
+.merged-visits summary {
+  cursor: pointer;
+  color: #aaceff;
+}
+.add-visit code,
+.add-visit input,
+.merged-visits a {
+  display: block;
+  margin: 8px 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.merged-visits a {
+  padding: 8px;
+}

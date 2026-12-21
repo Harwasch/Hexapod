@@ -178,3 +178,34 @@ test("the timeline only mounts online and stops playback on disconnect", async (
   expect(await screen.findByText("No places")).toBeVisible();
   expect(dispose).toHaveBeenCalledOnce();
 });
+
+test("a folded visit stays accessible under the surviving place", async () => {
+  const request = setup();
+  request.mockImplementation((url) =>
+    json(
+      url.endsWith("/scenes")
+        ? [
+            { ...scene, visitCount: 2 },
+            { ...scene, id: "old", name: "December", mergedInto: "one" },
+          ]
+        : [],
+    ),
+  );
+  render(<App />);
+  const list = await screen.findByRole("list");
+  expect(within(list).getAllByRole("listitem")).toHaveLength(1);
+  expect(list).toHaveTextContent("2 visits");
+  expect(list.querySelector('a[href="scene.html#old"]')).toHaveTextContent("December");
+});
+
+test("the Add entry shares a place id without a credential", async () => {
+  setup("#one");
+  render(<App />);
+  fireEvent.click(await screen.findByText("Add"));
+  expect(screen.getByRole("link", { name: "Place link" })).toHaveAttribute(
+    "href",
+    "scene.html#one",
+  );
+  expect(screen.getByText("Waiting for phone")).toBeVisible();
+  expect(screen.getByLabelText("Upload posed observations")).toBeInTheDocument();
+});
