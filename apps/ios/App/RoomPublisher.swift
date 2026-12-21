@@ -175,6 +175,7 @@
       var changed: UInt64 = 0
       var current: Level?
       var capturer: BufferCapturer?
+      var rotation: Int?
       var streaming = false
       var connectedSince: ContinuousClock.Instant? = .now
       let local = room.localParticipant
@@ -220,8 +221,13 @@
           report = 0
         }
         if let image = frame.image {
+          // Rotation metadata only: the worker keeps sensor-space pixels and intrinsics.
+          let degrees = PreviewRotation.degrees(upX: transform.columns.0.y, upY: transform.columns.1.y,
+            previous: rotation)
+          rotation = degrees
+          let orientation = VideoRotation(rawValue: degrees) ?? ._90
           if let capturer {
-            capturer.capture(image.pixels)
+            capturer.capture(image.pixels, rotation: orientation)
           } else {
             // Publish once. Keep the dimensions and encoder fixed across pins,
             // Stop and Observe. The delegate changes the input rate.
@@ -232,7 +238,7 @@
             let track = LocalVideoTrack.createBufferTrack(name: "video", source: .camera, options: options)
             try await track.start()
             guard let buffer = track.capturer as? BufferCapturer else { throw RoomLocalError.noBufferCapturer }
-            buffer.capture(image.pixels)
+            buffer.capture(image.pixels, rotation: orientation)
             let encoding = VideoEncoding(maxBitrate: 900_000, maxFps: fps)
             _ = try await local.publish(videoTrack: track,
               options: VideoPublishOptions(encoding: encoding, simulcast: false, preferredCodec: .vp8))
