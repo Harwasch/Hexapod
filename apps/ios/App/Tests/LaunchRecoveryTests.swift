@@ -252,3 +252,29 @@ private struct UnexpectedBuild: ModelRebuilding {
   #expect(visible.last?.quarantined == true && visible.last?.directory.path == bad.path)
   #expect(fm.fileExists(atPath: bad.appendingPathComponent("still_00000000.jpg").path))
 }
+
+@Test func historicalPlacesIncludeRemnantsWithoutRestoringThemToWorkers() throws {
+  let library = DecemberLibrary()
+  let fm = FileManager.default
+  defer { try? fm.removeItem(at: library.base) }
+  let scene = UUID()
+  let movie = try library.scan("movie", model: false)
+  try Data(#"{"sceneId":"\#(scene)","duration":2}"#.utf8)
+    .write(to: movie.appendingPathComponent("capture-info.json"))
+  let broken = try library.scan("model")
+  try ScanVisit(sceneID: scene).save(broken)
+  try Data("{".utf8).write(to: broken.appendingPathComponent("manifest.json"))
+  let discarded = library.base.appendingPathComponent("DiscardedScans/model")
+  try fm.createDirectory(at: discarded, withIntermediateDirectories: true)
+  try Data("partial".utf8).write(to: discarded.appendingPathComponent("session.jsonl"))
+  try fm.createDirectory(at: library.root.appendingPathComponent("empty"), withIntermediateDirectories: true)
+  try library.upload("orphan", "{}")
+  for _ in 0..<2 {
+    let rows = try CaptureInventory.list(at: library.root, forPlaces: true).map(CaptureRow.init)
+    #expect(Set(rows.map(\.id)) == ["movie", "quarantine/model", "discarded/model", "isolated/empty", "remnant/orphan"])
+    let known = ScanPlace.grouped(rows).first { $0.id == .scene(scene) }
+    #expect(known?.scans.count == 2)
+    #expect(rows.filter { !$0.local.interrupted }.map(\.id) == ["movie"])
+    #expect(try Data(contentsOf: discarded.appendingPathComponent("session.jsonl")) == Data("partial".utf8))
+  }
+}

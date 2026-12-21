@@ -154,7 +154,7 @@ enum HexStyle {
     do {
       let root = CaptureRow.root
       var next = try await Task.detached(priority: .utility) {
-        try LocalCapture.list(at: root).map(CaptureRow.init)
+        try CaptureInventory.list(at: root, forPlaces: true).map(CaptureRow.init)
       }.value
       guard !Task.isCancelled else { return }
       if LaunchMode.current.showBuild {

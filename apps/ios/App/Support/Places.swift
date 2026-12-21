@@ -48,8 +48,25 @@ struct ScanVisit: Codable, Sendable {
     ScanSidecars(capture: directory).directory.appendingPathComponent("place.json")
   }
   static func read(_ directory: URL) -> Self? {
-    guard let data = try? ScanMetadata.read(url(directory), limit: 64 << 10) else { return nil }
-    return try? JSONDecoder().decode(Self.self, from: data)
+    // Old recordings can have a per-scan scene, or no association at all.
+    // Never infer membership from the site's GPS, display name or capture UUID.
+    struct Legacy: Decodable {
+      var sceneId, sceneID, placeId: UUID?
+      var name: String?
+    }
+    let decoder = JSONDecoder()
+    let path = url(directory)
+    let data = try? ScanMetadata.read(path, limit: 64 << 10)
+    let visit = data.flatMap { try? decoder.decode(Self.self, from: $0) }
+    if visit?.sceneID != nil { return visit }
+    for file in [path, directory.appendingPathComponent("place.json"),
+      directory.appendingPathComponent("capture-info.json")] {
+      guard let bytes = try? ScanMetadata.read(file, limit: 64 << 10),
+        let old = try? decoder.decode(Legacy.self, from: bytes),
+        let scene = old.sceneId ?? old.sceneID ?? old.placeId else { continue }
+      return Self(sceneID: scene, name: visit?.name ?? old.name, quality: visit?.quality)
+    }
+    return visit
   }
   func save(_ directory: URL) throws {
     try Self.lock.withLock {
@@ -176,7 +193,7 @@ enum ScanStorage {
   static func bytes(at root: URL) -> Int64 {
     var total: Int64 = 0
     let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey, .isSymbolicLinkKey]
-    for name in ["Captures", "ScanData", "PhoneResults", "Uploads", "Quarantine"] {
+    for name in ["Captures", "ScanData", "PhoneResults", "Uploads", "Quarantine", "DiscardedScans"] {
       guard let files = FileManager.default.enumerator(at: root.appendingPathComponent(name),
         includingPropertiesForKeys: Array(keys)) else { continue }
       for case let file as URL in files {

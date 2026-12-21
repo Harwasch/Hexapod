@@ -57,7 +57,7 @@ enum CaptureInventory {
     }
   }
 
-  static func list(at root: URL) throws -> [LocalCapture] {
+  static func list(at root: URL, forPlaces: Bool = false) throws -> [LocalCapture] {
     try lock.withLock {
       let quarantine = root.deletingLastPathComponent().appendingPathComponent("Quarantine/Captures")
       var rows: [LocalCapture] = []
@@ -68,7 +68,10 @@ enum CaptureInventory {
       for directory in try folders(root) where !RecordingDirectories.shared.contains(directory) {
         let capture = LocalCapture(directory: directory, upload: nil)
         do {
-          guard let row = try inspect(capture) else { continue }
+          guard let row = try inspect(capture) else {
+            if forPlaces { rows.append(LocalCapture(directory: directory, upload: nil, quarantined: true)) }
+            continue
+          }
           if let upload = row.upload, !upload.uploadComplete, !sessions.insert(upload.bundleID).inserted {
             throw UploadError.invalidState
           }
@@ -76,6 +79,28 @@ enum CaptureInventory {
         } catch {
           guard !RecordingDirectories.shared.contains(directory) else { continue }
           rows.append(isolate(capture, in: quarantine, error: error))
+        }
+      }
+      if forPlaces {
+        // These are read-only evidence. Never feed them to recovery, upload or training.
+        let base = root.deletingLastPathComponent()
+        let discarded = base.appendingPathComponent("DiscardedScans")
+        for folder in (try? folders(discarded)) ?? [] {
+          rows.append(LocalCapture(directory: folder, upload: nil, quarantined: true))
+        }
+        var known = Set(rows.map(\.id))
+        for name in ["Uploads", "ScanData"] {
+          for folder in (try? folders(base.appendingPathComponent(name))) ?? [] {
+            let id = folder.lastPathComponent
+            let original = root.appendingPathComponent(id)
+            guard !known.contains(id), !RecordingDirectories.shared.contains(original),
+              !FileManager.default.fileExists(atPath: original.path),
+              let files = try? FileManager.default.contentsOfDirectory(atPath: folder.path),
+              !Set(files).isDisjoint(with: ["upload.json", "capture.hexcap", "mesh.ply", "place.json", "model.usdz"])
+            else { continue }
+            known.insert(id)
+            rows.append(LocalCapture(directory: folder, upload: nil, quarantined: true))
+          }
         }
       }
       return rows.sorted { $0.id < $1.id }
