@@ -82,3 +82,15 @@ def test_element_has_both_clocks() -> None:
     row = element("phone", packet, 555)
     assert row["deviceMs"] == 100 and row["receivedMs"] == 555
     assert row["bounds"] == [2, 0, 0, 3, 1, 0]
+
+
+@pytest.mark.asyncio
+async def test_first_packet_after_restart_can_remove_a_persisted_anchor() -> None:
+    writer = FakeWriter()
+    writer.stored["mesh:phone:7"] = 40
+    archive = MeshArchive(writer)
+    remove = Packet("remove", 200)
+    remove.anchor = 7
+    archive.offer("phone", remove.encode())
+    await archive.flush()
+    assert not writer.stored

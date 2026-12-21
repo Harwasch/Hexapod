@@ -60,9 +60,9 @@ class MeshArchive:
         for key, (item, data) in batch.items():
             try:
                 if item is None:
-                    if key in self.versions:
-                        await self.writer.remove(key)  # type: ignore[attr-defined]
-                        self.versions.pop(key, None)
+                    # A restarted worker may never have seen the persisted add.
+                    await self.writer.remove(key)  # type: ignore[attr-defined]
+                    self.versions.pop(key, None)
                     continue
                 self.versions[key] = await self.writer.commit(  # type: ignore[attr-defined]
                     item, data, self.versions.get(key, 0)
@@ -81,9 +81,7 @@ class MeshArchive:
 
     async def resync(self) -> None:
         rows = await self.writer.elements()  # type: ignore[attr-defined]
-        self.versions.update(
-            {row["id"]: row["version"] for row in rows if row["id"].startswith("mesh:")}
-        )
+        self.versions = {row["id"]: row["version"] for row in rows if row["id"].startswith("mesh:")}
 
     async def run(self) -> None:
         while True:
