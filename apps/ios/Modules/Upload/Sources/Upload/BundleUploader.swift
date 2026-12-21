@@ -56,6 +56,11 @@ private struct Complete: Encodable { var parts: [CompletedPart] }
 protocol PartSession: Sendable {
   func activeParts() async throws -> Set<Int>
   func submit(_ request: URLRequest, file: URL, part: Int)
+  func cancelAll()
+}
+
+extension PartSession {
+  func cancelAll() {}
 }
 
 extension URLSession: PartSession {
@@ -74,6 +79,8 @@ extension URLSession: PartSession {
     task.taskDescription = String(part)
     task.resume()
   }
+
+  func cancelAll() { invalidateAndCancel() }
 }
 
 /// One durable archive per instance. Recreate with the same directory/base URL and
@@ -226,6 +233,16 @@ public actor BundleUploader {
       throw UploadError.http(status, detail: UploadDiagnostics.detail(data, credential: credential))
     }
     return try JSONDecoder().decode(Response.self, from: data)
+  }
+
+  /// Stop this upload's part PUTs so a dead upload cannot hold the link or wake
+  /// the app again. The durable state and archive stay for a manual retry.
+  public func abandon() {
+    background?.cancelAll()
+    background = nil
+    outstanding = []
+    inFlight = [:]
+    changes.continuation.yield()
   }
 
   public func resume() async throws {

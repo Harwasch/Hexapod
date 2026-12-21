@@ -632,7 +632,7 @@ private struct CaptureQualityBadge: View {
               }.accessibilityLabel("Select site")
             } else {
               Button {
-                Task { await queue.enqueue(capture.local) }
+                Task { await queue.enqueue(capture.local, manual: true) }
               } label: {
                 Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
               }.accessibilityLabel("Retry upload").accessibilityIdentifier("capture.retry")
@@ -646,7 +646,7 @@ private struct CaptureQualityBadge: View {
     }
     .sheet(isPresented: $placing) {
       CameraSitePicker(siteID: capture.details?.siteID, choose: { id, name in
-        Task { await queue.enqueue(capture.local, siteName: name, siteID: id) }
+        Task { await queue.enqueue(capture.local, siteName: name, siteID: id, manual: true) }
       }, requireSite: true)
     }
     .fullScreenCover(isPresented: $comparing) {

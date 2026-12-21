@@ -638,7 +638,7 @@ private typealias CameraStyle = HexStyle
             Button {
               if issue == "Sign in" { onSettings?() }
               else if issue == "Location needed" { onSite() }
-              else { Task { await upload() } }
+              else { Task { await upload(manual: true) } }
             } label: {
               Image(systemName: issue == "Sign in" ? "key" :
                 (issue == "Location needed" ? "location.slash" : "arrow.clockwise")).instrument()
@@ -677,7 +677,9 @@ private typealias CameraStyle = HexStyle
     .onChange(of: siteID) { _, _ in Task { await upload() } }
     .sheet(isPresented: $replay) { CaptureReplay(directory: capture.directory) }
   }
-  private func upload() async { await queue.enqueue(capture, siteName: siteName, siteID: siteID) }
+  private func upload(manual: Bool = false) async {
+    await queue.enqueue(capture, siteName: siteName, siteID: siteID, manual: manual)
+  }
 }
 
 @MainActor private struct CaptureReplay: View {

@@ -62,6 +62,11 @@ import Upload
   private(set) var states: [String: UploadState] = [:]
   private(set) var issues: [String: String] = [:]
   private(set) var uploadRevision = 0
+  static let parallelStarts = 4
+  nonisolated static func recorded(_ capture: LocalCapture) -> Date {
+    let values = try? capture.directory.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
+    return values?.creationDate ?? values?.contentModificationDate ?? .distantPast
+  }
 
   // A disk reload or a background wake can beat the observation task to
   // MainActor. Never cover a newer acknowledgement with an older snapshot.
@@ -111,28 +116,96 @@ import Upload
     #endif
   }
 
-  func enqueue(_ capture: LocalCapture, siteName: String? = nil, siteID: UUID? = nil) async {
-    await start(capture, siteName: siteName, siteID: siteID)
+  /// `manual` is a person tapping retry: it clears back-off and a give-up.
+  func enqueue(_ capture: LocalCapture, siteName: String? = nil, siteID: UUID? = nil,
+    manual: Bool = false) async {
+    await start(capture, siteName: siteName, siteID: siteID, manual: manual)
     uploadRevision += 1
   }
 
-  private func start(_ capture: LocalCapture, siteName: String?, siteID: UUID?) async {
+  var now: @MainActor () -> Date = { Date() }
+
+  /// Automatic attempts obey the upload's retry book; a dead one stops and shows Failed.
+  private func admit(_ capture: LocalCapture, manual: Bool) async -> Bool {
     let id = capture.id
-    guard !capture.interrupted, starting.insert(id).inserted else { return }
+    let directory = capture.uploadDirectory
+    var book = UploadRetryBook.current(directory, now: now())
+    if (states[id] ?? capture.upload)?.uploadComplete == true {
+      UploadRetryBook.clear(directory)
+      return true
+    }
+    switch book.decide(now: now(), manual: manual) {
+    case .run:
+      if manual {
+        // A rejected upload starts again from the kept archive.
+        if book.gaveUp == "rejected" { await setAside(capture) }
+        book.restart(now: now())
+        book.save(directory)
+        preparationFailures.remove(id)
+      }
+      return true
+    case .wait:
+      if issues[id] == nil { issues[id] = "Retry upload" }
+      return false
+    case .failed(let reason):
+      if book.gaveUp == nil {
+        book.gaveUp = reason
+        book.save(directory)
+      }
+      await stop(capture)
+      preparationFailures.insert(id)
+      issues[id] = "Retry upload"
+      return false
+    }
+  }
+
+  private func record(_ error: any Error, for capture: LocalCapture) async {
+    var book = UploadRetryBook.current(capture.uploadDirectory, now: now())
+    book.failed(error, now: now())
+    book.save(capture.uploadDirectory)
+    if book.gaveUp != nil {
+      await stop(capture)
+      preparationFailures.insert(capture.id)
+    }
+  }
+
+  private func stop(_ capture: LocalCapture) async {
+    guard let uploader = uploaders.removeValue(forKey: capture.id) else { return }
+    await uploader.abandon()
+  }
+
+  private func setAside(_ capture: LocalCapture) async {
+    await stop(capture)
+    let state = capture.uploadDirectory.appendingPathComponent("upload.json")
+    let kept = capture.uploadDirectory.appendingPathComponent(
+      "upload.rejected-\(Int(now().timeIntervalSince1970)).json")
+    try? FileManager.default.moveItem(at: state, to: kept)
+    states[capture.id] = nil
+  }
+
+  private func start(_ capture: LocalCapture, siteName: String?, siteID: UUID?, manual: Bool = false) async {
+    let id = capture.id
+    guard !capture.interrupted, !starting.contains(id) else { return }
+    guard await admit(capture, manual: manual), starting.insert(id).inserted else { return }
     SessionJournal.note(.upload("queued"), in: capture.directory)
     defer {
       let status = states[id]?.uploadComplete == true ? "stored" : issues[id] ?? "started"
       SessionJournal.note(.upload(status), in: capture.directory)
     }
     defer { starting.remove(id) }
-    if states[id] == nil { states[id] = capture.upload }
+    if states[id] == nil, FileManager.default.fileExists(
+      atPath: capture.uploadDirectory.appendingPathComponent("upload.json").path) { states[id] = capture.upload }
     issues[id] = nil
     preparationFailures.remove(id)
     if let fixtureAPI {
       do {
         states[id] = try await fixtureAPI.store(capture, siteName: siteName, siteID: siteID)
         issues[id] = nil
-      } catch { issues[id] = "Retry upload" }
+        if states[id]?.uploadComplete == true { UploadRetryBook.clear(capture.uploadDirectory) }
+      } catch {
+        issues[id] = "Retry upload"
+        await record(error, for: capture)
+      }
       return
     }
     let config = ServiceConfiguration(defaults: .standard)
@@ -177,14 +250,19 @@ import Upload
         issues[id] = "Sign in"
       } catch {
         issues[id] = "Retry upload"
+        await record(error, for: capture)
       }
       states[id] = await uploader.snapshot
+      if states[id]?.uploadComplete == true { UploadRetryBook.clear(capture.uploadDirectory) }
     } catch {
       UploadDiagnostics.record(error, in: capture.uploadDirectory,
         captureID: capture.upload?.captureID ?? id, phase: .begin)
       if UploadError.isPermanent(error) { preparationFailures.insert(id) }
       if case UploadError.missingLocation = error { issues[id] = "Location needed" }
-      else { issues[id] = "Retry upload" }
+      else {
+        issues[id] = "Retry upload"
+        await record(error, for: capture)
+      }
     }
   }
 
@@ -221,10 +299,19 @@ import Upload
     resuming = true
     defer { resuming = false }
     let captures = await models.restore(root: root)
-    for capture in captures where !capture.interrupted {
-      await start(capture, siteName: nil, siteID: nil)
-      if CloudRefineIntent.pending(for: capture) { monitorRefinement(capture) }
+    // Newest first and side by side (at most four control flows at a time), so an
+    // old upload can never hold the one just recorded.
+    let order = captures.filter { !$0.interrupted }.map { ($0, Self.recorded($0)) }
+      .sorted { $0.1 > $1.1 }.map(\.0)
+    var running: [Task<Void, Never>] = []
+    for capture in order {
+      if running.count >= Self.parallelStarts { await running.removeFirst().value }
+      running.append(Task {
+        await start(capture, siteName: nil, siteID: nil)
+        if CloudRefineIntent.pending(for: capture) { monitorRefinement(capture) }
+      })
     }
+    for task in running { await task.value }
     uploadRevision += 1
   }
 

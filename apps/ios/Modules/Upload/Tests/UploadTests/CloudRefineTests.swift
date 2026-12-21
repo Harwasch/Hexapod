@@ -113,6 +113,9 @@ private final class RecordedParts: PartSession, @unchecked Sendable {
   private let lock = NSLock()
   private var submitted: [Int] = []
   private var active: Set<Int> = []
+  private var cancelled = 0
+  var cancels: Int { lock.withLock { cancelled } }
+  func cancelAll() { lock.withLock { cancelled += 1 } }
   var puts: [Int] { lock.withLock { submitted } }
   func setActive(_ parts: Set<Int>) { lock.withLock { active = parts } }
   func activeParts() async throws -> Set<Int> { lock.withLock { active } }
@@ -367,4 +370,18 @@ private func diagnostics(in directory: URL) throws -> [UploadDiagnostics.Entry] 
   try await uploader.resume()
   #expect(await uploader.snapshot.uploadComplete)
   #expect(await transport.paths == Array(repeating: "/api/v1/captures/capture/bundle-upload", count: 2))
+}
+
+// A dead upload must stop its part PUTs so it cannot hold the link for newer scans.
+@Test func abandonedUploadCancelsItsPartsAndKeepsItsState() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let transport = StoredTransport(multipart: true)
+  let parts = RecordedParts()
+  let uploader = try await startBatch(
+    root: root, model: true, site: UUID(), transport: transport, parts: parts)
+  let before = await uploader.snapshot
+  await uploader.abandon()
+  #expect(parts.cancels == 1)
+  #expect(await uploader.snapshot.captureID == before.captureID)
 }
