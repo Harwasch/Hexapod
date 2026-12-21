@@ -310,15 +310,17 @@ import Upload
     // old upload can never hold the one just recorded.
     let order = captures.filter { !$0.interrupted }.map { ($0, Self.recorded($0)) }
       .sorted { $0.1 > $1.1 }.map(\.0)
-    var running: [Task<Void, Never>] = []
-    for capture in order {
-      if running.count >= Self.parallelStarts { await running.removeFirst().value }
-      running.append(Task {
-        await start(capture, siteName: nil, siteID: nil)
-        if CloudRefineIntent.pending(for: capture) { monitorRefinement(capture) }
-      })
+    // Refill whichever slot completes first, even if the first request hangs.
+    var remaining = order.makeIterator()
+    let workers = (0..<min(order.count, Self.parallelStarts)).map { _ in
+      Task { @MainActor in
+        while let capture = remaining.next() {
+          await start(capture, siteName: nil, siteID: nil)
+          if CloudRefineIntent.pending(for: capture) { monitorRefinement(capture) }
+        }
+      }
     }
-    for task in running { await task.value }
+    for worker in workers { await worker.value }
     uploadRevision += 1
   }
 

@@ -1,4 +1,5 @@
 import Capture
+import Globe
 import Foundation
 import Testing
 import Upload
@@ -277,4 +278,30 @@ private struct UnexpectedBuild: ModelRebuilding {
     #expect(rows.filter { !$0.local.interrupted }.map(\.id) == ["movie"])
     #expect(try Data(contentsOf: discarded.appendingPathComponent("session.jsonl")) == Data("partial".utf8))
   }
+}
+
+private actor SlowFirstUpload: FixtureCaptureServing {
+  var starts = 0
+  var overtook = false
+  func store(_ capture: LocalCapture, siteName: String?, siteID: UUID?) async throws -> UploadState {
+    starts += 1
+    if starts == 1 {
+      let deadline = ContinuousClock.now + .seconds(2)
+      while starts < 5 && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+      overtook = starts == 5
+    }
+    throw UploadError.http(410)
+  }
+  func refine(_ capture: LocalCapture) async throws -> UploadState { throw UploadError.invalidState }
+  func status(_ capture: LocalCapture) async throws -> CatalogCaptureState { throw UploadError.invalidState }
+}
+
+@Test @MainActor func theFifthUploadUsesAnyFreeSlot() async throws {
+  let library = DecemberLibrary()
+  defer { try? FileManager.default.removeItem(at: library.base) }
+  for i in 1...5 { _ = try library.scan("scan-\(i)", model: false) }
+  let api = SlowFirstUpload()
+  let queue = CaptureUploadQueue(fixtureAPI: api)
+  await queue.resumeQueued(root: library.root, models: ModelQueue(renderer: UnexpectedBuild()))
+  #expect(await api.overtook)
 }

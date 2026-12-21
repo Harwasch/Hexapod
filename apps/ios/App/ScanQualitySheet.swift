@@ -85,8 +85,8 @@
       }
     }
 
-    private func upload() async {
-      await queue.enqueue(capture, siteName: siteName, siteID: siteID)
+    private func upload(manual: Bool = false) async {
+      await queue.enqueue(capture, siteName: siteName, siteID: siteID, manual: manual)
     }
 
     private var title: String { placeName ?? siteName ?? row?.placeName ?? "Places" }
@@ -106,7 +106,7 @@
           Button {
             if issue == "Sign in" { onSettings?() }
             else if issue == "Location needed" { onSite() }
-            else { Task { await upload() } }
+            else { Task { await upload(manual: true) } }
           } label: {
             Image(systemName: "arrow.clockwise.icloud").frame(width: 44, height: 44)
           }.accessibilityLabel(issue)
