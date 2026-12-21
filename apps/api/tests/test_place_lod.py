@@ -26,7 +26,7 @@ def grid_packet(anchor: int, n: int, offset: float) -> bytes:
 
 
 def chunk(rooms: TestClient, place: str, sensor: str, anchor: int, blob: bytes) -> None:
-    body = {
+    body: dict[str, Any] = {
         "op": "upsert",
         "expectedVersion": 0,
         "previewBase64": base64.b64encode(blob).decode(),
@@ -103,7 +103,7 @@ def test_every_element_carries_server_receipt_and_device_time(rooms: TestClient)
 
     _, place = start(rooms, [observation()])
     before = int(time.time() * 1000)
-    body = {
+    body: dict[str, Any] = {
         "op": "upsert",
         "element": {
             "id": "panel",
