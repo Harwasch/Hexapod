@@ -21,7 +21,7 @@ from app.models.scene import Element, Revision, Scene, ScenePreview, SceneScan, 
 from app.schemas import scene as s
 from app.services import phone_access, scan_build
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
-from app.services.phone_device import device_hash
+from app.services.phone_device import check_scan, device_hash
 from app.services.place_transfer import belongs, rebase, without_visit
 from app.services.relocalize import Array, Fit, View, apply, matrix, pose_of, solve
 from app.services.scene_history import visible_elements
@@ -452,6 +452,7 @@ def start_phone(
     phone = request.state.api_credential == "phone"
     digest = device_hash(request)
     if existing := db.get(SceneScan, value.scan_id):
+        check_scan(request, existing)
         if existing.deleted_at:
             raise NotFoundError("scan", value.scan_id)
         scan_build.authorize(scene(db, existing.scene_id), phone=phone)
@@ -525,6 +526,9 @@ def match_scan(
     head = scene(db, scan.scene_id, lock=True)
     scan_build.authorize(head, phone=request.state.api_credential == "phone")
     db.refresh(scan, with_for_update=True)
+    check_scan(request, scan)
+    if scan.deleted_at:
+        raise NotFoundError("scan", scan_id)
     device = db.get(Sensor, scan.sensor_id) if scan.sensor_id else None
     if not device or device.retired or device.scene_id != head.id or device.kind != "phone":
         raise ConflictError("Phone sensor unavailable")
@@ -551,6 +555,7 @@ def suggestion_thumbnail(scan_id: UUID, request: Request, db: DbSession) -> Resp
     scan = db.get(SceneScan, scan_id)
     if not scan or scan.deleted_at or scan.result != "pending" or not scan.seed:
         raise NotFoundError("suggestion", scan_id)
+    check_scan(request, scan)
     phone = request.state.api_credential == "phone"
     scan_build.authorize(scene(db, scan.scene_id), phone=phone)
     place = scene(db, UUID(scan.seed["place"]))

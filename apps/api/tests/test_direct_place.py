@@ -61,3 +61,43 @@ def test_direct_place(path: str, monkeypatch: pytest.MonkeyPatch) -> None:
     assert client.post(path, json=body).status_code == 401
     assert client.post(path, json={**body, "placeId": str(uuid4())}).status_code == 404
     assert client.post(path, json={**body, "placeId": "bad"}).status_code == 422
+
+
+def test_shared_phone_key_cannot_recover_another_installations_grant() -> None:
+    from app.api.v1 import scenes
+    from app.models.scene import SceneScan, Sensor
+    from app.schemas.scene import PhoneScan
+    from app.services.errors import NotFoundError
+
+    settings = Settings(
+        livekit_url="ws://localhost",
+        livekit_api_secret=secrets.token_hex(32),
+        livekit_api_key=secrets.token_hex(8),
+    )
+    head = Scene(id=uuid4(), phone_owned=True, version=1)
+    device = Sensor(id=uuid4(), kind="phone", scene_id=head.id, retired=False)
+    scan = SceneScan(
+        id=uuid4(),
+        scene_id=head.id,
+        sensor_id=device.id,
+        result="new",
+        device_hash="other",
+        pose=[0, 0, 0, 0, 0, 0, 1],
+    )
+    db = Mock()
+    db.get.side_effect = lambda model, *args, **kwargs: {
+        Scene: head,
+        Sensor: device,
+        SceneScan: scan,
+    }[model]
+    request = Mock()
+    request.state.api_credential = "phone"
+    for headers in ({}, {"X-Hex-Phone-Instance": str(uuid4())}):
+        request.headers = headers
+        body = PhoneScan.model_validate({"name": "Other", "scanId": str(scan.id)})
+        with pytest.raises(NotFoundError):
+            places.start_phone(body, request, db, settings)
+        with pytest.raises(NotFoundError):
+            places.match_scan(scan.id, body, request, db, settings)
+        with pytest.raises(NotFoundError):
+            scenes.stop_scan(scan.id, request, db)

@@ -72,7 +72,8 @@ extension SceneHTTP {
   static func stop(_ scanID: String, configuration: ServiceConfiguration,
     client: APIClient = APIClient()) async throws -> SceneDecision {
     guard let root = configuration.sceneRoot else { throw URLError(.badURL) }
-    let post = request(root.appendingPathComponent("phone/" + scanID + "/stop"), token: configuration.writeToken)
+    var post = request(root.appendingPathComponent("phone/" + scanID + "/stop"), token: configuration.writeToken)
+    post.setValue(PhoneHistory.instance(for: root), forHTTPHeaderField: PhoneHistory.header)
     let data = try await client.data(for: post)
     return try JSONDecoder().decode(SceneDecision.self, from: data)
   }
@@ -81,6 +82,7 @@ extension SceneHTTP {
     configuration: ServiceConfiguration, transport: any APITransport = URLSessionAPITransport()) async throws -> SceneDecision {
     guard let root = configuration.sceneRoot else { throw URLError(.badURL) }
     var post = request(root.appendingPathComponent(sceneID.uuidString + "/build"), token: configuration.writeToken)
+    post.setValue(PhoneHistory.instance(for: root), forHTTPHeaderField: PhoneHistory.header)
     post.httpBody = try JSONSerialization.data(withJSONObject: [
       "scanId": scanID, "quality": choice.quality.rawValue, "keepImproving": choice.keepImproving,
     ])

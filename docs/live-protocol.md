@@ -253,7 +253,8 @@ HTTP and element fields only. Binary packets and the golden vectors stay v1.
 
 **Device identity.** The phone sends `X-Hex-Phone-Instance` (a random UUID
 per install and API origin, from its Keychain) on `POST /scenes/phone` and
-`/places/phone`, `/match`, `PUT /captures/bundles/{id}`, history and the
+`/places/phone`, `/match`, `/stop`, `/build`, the suggestion thumbnail,
+`PUT /captures/bundles/{id}`, history and the
 upload diff, never on signed part uploads. The API stores only a salted
 SHA-256 and never echoes or logs the value. Sensor ids stay per scan. In the
 snapshot roster one row stands for one device: `deviceId` is an opaque

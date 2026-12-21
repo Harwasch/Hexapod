@@ -40,7 +40,7 @@ from app.models.scene import (
 from app.schemas import scene as s
 from app.services import place_lod, place_retention, scan_build
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
-from app.services.phone_device import device_id
+from app.services.phone_device import check_scan, device_id
 from app.services.scene_history import (
     hidden_publishers,
     publisher,
@@ -755,6 +755,7 @@ def stop_scan(scan_id: UUID, request: Request, db: DbSession) -> s.SceneRead:
     scan = db.get(SceneScan, scan_id, with_for_update=True)
     if scan is None or scan.deleted_at:
         raise NotFoundError("scan", scan_id)
+    check_scan(request, scan)
     head = scene(db, scan.scene_id)
     scan_build.authorize(head, phone=request.state.api_credential == "phone")
     if not scan.stopped_at:
@@ -789,6 +790,7 @@ def build_scan(
     if len(matches) != 1:
         raise ConflictError("Build requires scanId or sensorId unless the place has one scan")
     (scan,) = matches
+    check_scan(request, scan)
     if not scan.stopped_at:
         raise ConflictError("Scan still recording")
     if scan.quality and scan.quality != value.quality:

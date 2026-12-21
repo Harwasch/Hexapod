@@ -11,7 +11,8 @@ from uuid import UUID
 
 from fastapi import Request
 
-from app.services.errors import InvalidInputError
+from app.models.scene import SceneScan
+from app.services.errors import InvalidInputError, NotFoundError
 
 HEADER = "X-Hex-Phone-Instance"
 
@@ -31,3 +32,13 @@ def device_hash(request: Request) -> str | None:
 def device_id(place: UUID, digest: str) -> str:
     """A per-place opaque label for one device, safe to show to a viewer."""
     return hashlib.sha256(f"{place}:{digest}".encode()).hexdigest()[:16]
+
+
+def check_scan(request: Request, scan: SceneScan) -> None:
+    """A shared phone credential cannot act as a different bound sensor."""
+    if (
+        request.state.api_credential == "phone"
+        and scan.device_hash is not None
+        and scan.device_hash != device_hash(request)
+    ):
+        raise NotFoundError("scan", scan.id)
