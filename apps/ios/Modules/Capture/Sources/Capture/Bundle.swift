@@ -204,6 +204,9 @@ public struct CaptureManifest: Codable, Equatable, Sendable {
   public var exposureControl: CaptureExposureControl?
   /// Every payload file, excluding manifest.json itself.
   public var files: [BundleFile]
+  /// Members left out because only the live stream carried them (`CaptureArchive.liveOnly`),
+  /// so a missing `mesh.ply` is recorded rather than silent. Absent in a local manifest.
+  public var fromLive: [String]?
 
   /// Append-only local continuations. They grow after Stop, so their size is never
   /// checked and they are never archived, even when an older build listed them.

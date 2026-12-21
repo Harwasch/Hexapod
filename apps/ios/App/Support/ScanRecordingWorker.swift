@@ -189,6 +189,9 @@ enum ScanDepthPolicy {
     private var stillIndex = 0
     private var depthCadence = CaptureCadence(framesPerSecond: 5)
     private lazy var context = CIContext(options: [.cacheIntermediates: false])
+    /// Finished members go up while recording, when the scan has a live room.
+    private var segments: LiveSegments?
+    func upload(_ segments: LiveSegments?) { self.segments = segments }
     init(directory: URL, device: String, model: Bool = false, recordVideo: Bool = true) throws {
       self.model = model
       self.recordVideo = recordVideo
@@ -248,6 +251,7 @@ enum ScanDepthPolicy {
         imageHeight: CVPixelBufferGetHeight(sample.image),
         trackingState: sample.tracking, exposure: sample.exposure)
       try bundle.appendStill(metadata, blurPixels: blur, jpeg: jpeg(sample))
+      segments?.closed([String(format: "still_%08d.jpg", stillIndex)])
       journal.record(.calibration(index: stillIndex, exif: sample.lens))
       stillIndex += 1
     }
@@ -343,6 +347,8 @@ enum ScanDepthPolicy {
       }
       for file in files { try file.data.write(to: directory.appendingPathComponent(file.name)) }
       try bundle.append(metadata)
+      // Named only once the frame that references them is in the log.
+      segments?.closed(files.map(\.name))
       journal.record(.frame(index: index, time: frame.timestamp))
       origin = origin ?? frame.timestamp
       index += 1

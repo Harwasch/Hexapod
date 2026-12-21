@@ -30,6 +30,7 @@
     private var starting: Task<Void, Never>?
     private var generation = UUID()
     private var previewTask: Task<Void, Never>?
+    private var segments: LiveSegments?
     private lazy var location = CLLocationManager()
 
     func toggleRecording() {
@@ -106,6 +107,15 @@
                   abs(fix.timestamp.timeIntervalSinceNow) < 30 else { return nil }
                 return PlaceLocation(latitude: fix.coordinate.latitude, longitude: fix.coordinate.longitude)
               }
+              // Only a scan with a live room has a server-side scan to add members to.
+              let config = ServiceConfiguration(defaults: .standard)
+              if previewTask != nil, !LaunchMode.current.isUITest, let api = config.apiRoot,
+                !config.writeToken.isEmpty {
+                let live = LiveSegments(bundle: directory, bundleID: scanID, api: api,
+                  token: { APICredentials.token })
+                segments = live
+                await worker.upload(live)
+              }
             }
           #endif
         } catch {
@@ -117,7 +127,14 @@
       }
     }
     func pollFailure() { if writer?.hasFailed == true { stop() } }
+    /// Before the archive is built: what has not finished uploading travels in it.
+    private func endSegments() {
+      guard let live = segments else { return }
+      segments = nil
+      Task { await live.stop() }
+    }
     private func endPreview() {
+      endSegments()
       RoomActivity.shared.begin(nil)
       previewTask?.cancel()
       previewTask = nil
@@ -139,6 +156,7 @@
       }
       guard isRecording else { return }
       isRecording = false
+      endSegments()
       location.stopUpdatingLocation()
       let settings = ingress.camera.settings
       mesh?.stop()
@@ -186,6 +204,7 @@
       }
     }
     private func fail(_ error: any Error) {
+      endSegments()
       RoomActivity.shared.begin(nil)
       previewTask?.cancel()
       previewTask = nil

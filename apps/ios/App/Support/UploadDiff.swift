@@ -6,12 +6,15 @@ import Networking
 #endif
 
 /// Live first, then only the rest. Before a new archive is built, ask the server
-/// which recording members it already holds from the live stream, and leave those
-/// out. Any failure (endpoint missing, offline, malformed) uploads everything.
+/// which recording members it already holds (the live segments `LiveSegments` sent
+/// while recording), and leave those out. Any failure (endpoint missing, offline,
+/// malformed) uploads everything.
 ///
-/// Proposed contract: `POST /api/v1/captures/bundles/{bundleId}/diff` with the
-/// phone bearer and `X-Hex-Phone-Instance`, body `{scanId, files: [{path, bytes}]}`
-/// (the manifest inventory). 200 `{have: [{path, bytes}]}`. Read-only and retry-safe.
+/// `POST /api/v1/captures/bundles/{bundleId}/diff` with the phone bearer and
+/// `X-Hex-Phone-Instance`, body `{scanId, files: [{path, bytes}]}` (the manifest
+/// inventory). 200 `{have: [{path, bytes}], live: {meshChunks, ...}}`. Read-only and
+/// retry-safe. `mesh.ply` is also left out once the live stream carried mesh chunks:
+/// reconstruction never reads it, and the manifest names it in `fromLive`.
 enum UploadDiff {
   static let file = "diff.json"
 
@@ -25,16 +28,29 @@ enum UploadDiff {
     let path: String
     let bytes: UInt64
   }
+  struct Chunk: Codable, Equatable, Sendable {
+    let id: String
+  }
+  struct Live: Codable, Equatable, Sendable {
+    var meshChunks: [Chunk]?
+  }
   struct Reply: Codable, Equatable, Sendable {
     var have: [Member]
+    var live: Live?
   }
 
-  /// Leave out only members the server holds at the recorded size.
+  /// Leave out only members the server holds at the recorded size, and the LiDAR
+  /// snapshot once live mesh chunks arrived.
   static func omitted(_ manifest: CaptureManifest, reply: Reply) -> Set<String> {
     let held = Set(reply.have.map { "\($0.path)\u{0}\($0.bytes)" })
-    return Set(manifest.transported.files.filter {
+    let files = manifest.transported.files
+    var result = Set(files.filter {
       !essential($0.path, manifest: manifest) && held.contains("\($0.path)\u{0}\($0.bytes)")
     }.map(\.path))
+    if reply.live?.meshChunks?.isEmpty == false {
+      result.formUnion(Set(files.map(\.path)).intersection(CaptureArchive.liveOnly))
+    }
+    return result
   }
 
   static func request(api: URL, bundleID: UUID, manifest: CaptureManifest, token: String,
