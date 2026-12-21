@@ -21,8 +21,12 @@ rtc:
   udp_port: 7882
   use_external_ip: false
   node_ip: "@PUBLIC@"
+  # Public clients use the dedicated IPv4. Fly machines reach neither its UDP
+  # port nor ICE-TCP through the proxy, so workers connect over this machine's
+  # 6PN address. That host candidate matches no node_ip rule and is advertised
+  # unchanged.
   ips:
-    includes: ["@LOCAL@/32"]
+    includes: ["@LOCAL@/32", "@PRIVATE@/128"]
 """
 
 [[services]]

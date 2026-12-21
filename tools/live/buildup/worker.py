@@ -23,7 +23,7 @@ from livekit.rtc.participant import PublishDataError
 from PIL import Image
 
 from buildup.geometry import Cloud, Frame, Selector, fit, supported_depth
-from link import ms, post
+from link import join, ms, post
 from protocol import Packet
 
 logger = logging.getLogger(__name__)
@@ -329,7 +329,7 @@ async def run(scene: str, ready: Path | None = None, refine: Refine | None = Non
     room.on("track_subscribed", subscribed)
     room.on("data_received", packet)
     room.on("participant_disconnected", lambda person: cameras.pop(person.identity[7:], None))
-    await room.connect(grant["url"], grant["token"], options=rtc.RoomOptions(auto_subscribe=False))
+    await join(room, grant, "buildup", rtc.RoomOptions(auto_subscribe=False))
     if ready:
         ready.touch()
 

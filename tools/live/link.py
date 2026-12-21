@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import time
 from typing import Any
 
@@ -33,6 +34,76 @@ async def post(url: str, data: dict[str, Any]) -> dict[str, Any]:
     ):
         response.raise_for_status()
         return await response.json()
+
+
+_SECRET = re.compile(r"eyJ[\w-]+\.[\w-]+\.[\w-]+|[A-Za-z0-9+/_=-]{32,}")
+_RTC_DETAIL = re.compile(r"ufrag|pwd|candidate|\bsdp\b|fingerprint|a=", re.IGNORECASE)
+
+
+def join_failure(message: str) -> tuple[str, str]:
+    """Stage and a credential-free reason for an SDK ConnectError message."""
+    lower = message.lower()
+    if "wait_pc_connection" in lower or "connection error" in lower:
+        stage = "media"  # signalling joined; the peer connection never reached connected
+    elif "signal" in lower or "websocket" in lower or "join" in lower:
+        stage = "signal"
+    else:
+        stage = "join"
+    reason = "withheld (RTC detail)" if _RTC_DETAIL.search(message) else message
+    return stage, _SECRET.sub("<redacted>", reason)[:200]
+
+
+def selected_path(reports: list[list[Any]]) -> str | None:
+    """The selected ICE pair's remote end as 'udp 1.2.3.4:7882 host'. Addresses only."""
+    for report in reports:
+        by_id = {}
+        for item in report:
+            kind = item.WhichOneof("stats")
+            if kind:
+                by_id[getattr(item, kind).rtc.id] = item
+        for item in report:
+            if item.WhichOneof("stats") != "transport":
+                continue
+            pair = by_id.get(item.transport.transport.selected_candidate_pair_id)
+            if pair is None or pair.WhichOneof("stats") != "candidate_pair":
+                continue
+            remote = by_id.get(pair.candidate_pair.candidate_pair.remote_candidate_id)
+            if remote is None or remote.WhichOneof("stats") != "remote_candidate":
+                continue
+            c = remote.remote_candidate.candidate
+            kind = rtc.stats.IceCandidateType.Name(c.candidate_type).lower()
+            return f"{c.protocol} {c.address}:{c.port} {kind}"
+    return None
+
+
+async def media_path(room: rtc.Room) -> str | None:
+    try:
+        stats = await room.get_rtc_stats()
+        return selected_path([stats.subscriber_stats, stats.publisher_stats])
+    except Exception:  # noqa: BLE001 - diagnostics must never fail a join
+        return None
+
+
+async def join(
+    room: rtc.Room,
+    grant: dict[str, Any],
+    worker: str,
+    options: rtc.RoomOptions | None = None,
+) -> None:
+    """Connect after the SDK's own retries and log one JSON line either way."""
+    scene = os.getenv("SCENE_URL", "").rsplit("/", 1)[-1] or None
+    try:
+        await room.connect(grant["url"], grant["token"], options=options or rtc.RoomOptions())
+    except rtc.ConnectError as exc:
+        stage, reason = join_failure(exc.message)
+        event = {"worker": worker, "scene": scene, "stage": stage, "reason": reason}
+        print(json.dumps({"event": "room_join_failed", **event}), flush=True)
+        raise
+    path = await media_path(room)
+    print(
+        json.dumps({"event": "room_joined", "worker": worker, "scene": scene, "path": path}),
+        flush=True,
+    )
 
 
 class Publisher:

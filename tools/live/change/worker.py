@@ -18,6 +18,7 @@ from change.engine import Engine
 from change.rebuild import conditional, displacement, intersects, move_instance, moved_preview
 from change.tiles import ChangeSignal, Tile, Tiles
 from change.view import Frame, Renderer
+from link import join
 from movers.track import Tracker
 from refine import Scheduler, Signal
 
@@ -153,9 +154,7 @@ class Writer:
 
     async def connect(self, subscribe: bool = False) -> None:
         grant = await self.request("/token", {"role": "worker"})
-        await self.room.connect(
-            grant["url"], grant["token"], options=rtc.RoomOptions(auto_subscribe=subscribe)
-        )
+        await join(self.room, grant, "change", rtc.RoomOptions(auto_subscribe=subscribe))
 
     async def load(self) -> Reality:
         snapshot = await self.request("/snapshot", method="GET")

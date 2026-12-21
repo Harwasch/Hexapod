@@ -582,6 +582,13 @@ Independent archived captures and their R2 objects survive scene deletion.
   the machine and checks the UDP bind. `rtc.ips.includes` selects that exact
   local /32 for the UDP mux. `rtc.node_ip` advertises the allocated public IPv4
   with `use_external_ip=false` so STUN cannot substitute an egress address.
+  Fly machines cannot reach that UDP port or ICE TCP through the proxy, so
+  `start.py` also adds the machine's 6PN address (`FLY_PRIVATE_IP`) as a /128.
+  It matches no `node_ip` rule and stays an unrewritten host candidate, which
+  the `hex-scene-services` workers use directly over the private network.
+  Each worker logs `room_joined` with the selected `path` (expect
+  `udp fdaa:…:7882 host`), or one `room_join_failed` line with `stage` and
+  `reason` after the SDK's three retries.
 - Verify the selected candidate pair and actual media on a phone over Wi-Fi
   and cellular. Repeat with UDP blocked and check ICE TCP 7881. A successful
   HTTPS probe covers only signaling. There is no TURN relay for networks

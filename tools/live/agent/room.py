@@ -17,7 +17,7 @@ from agent.build import Data, element
 from agent.geometry import Frame, Part
 from agent.motion import Motion
 from buildup.worker import intrinsics
-from link import ms
+from link import join, ms
 from protocol import Packet
 from register.check import drifted
 
@@ -198,7 +198,7 @@ class Room:
             self.rtc.on("track_subscribed", self.subscribe)
             self.rtc.on("participant_disconnected", self.leave)
             self.rtc.on("data_received", self.receive)
-            await self.rtc.connect(grant["url"], grant["token"])
+            await join(self.rtc, grant, "agent")
         except BaseException:
             await self.http.close()
             raise
