@@ -88,7 +88,7 @@
           ingress.start(writer, video: video, model: model, journal: worker.journal)
           #if canImport(LiveKit)
             if let scanID = UUID(uuidString: directory.lastPathComponent) {
-              previewTask = RoomPublisher.start(scanID: scanID, ingress: ingress) { [weak self] in
+              previewTask = RoomPublisher.start(scanID: scanID, ingress: ingress, directory: directory) { [weak self] in
                 guard let manager = self?.location,
                   [.authorizedAlways, .authorizedWhenInUse].contains(manager.authorizationStatus),
                   let fix = manager.location, (0...150).contains(fix.horizontalAccuracy),

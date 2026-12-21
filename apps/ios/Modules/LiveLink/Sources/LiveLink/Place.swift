@@ -38,6 +38,11 @@ public struct PlaceRequest: Encodable, Sendable {
   public var choice: String?
   public init(location: PlaceLocation?) { self.location = location }
 
+  public mutating func decide(sceneID: UUID, ask: () async -> Bool) async {
+    guard choice == nil else { return }
+    choice = await ask() ? sceneID.uuidString : "new"
+  }
+
   public func start(_ id: UUID) throws -> Data {
     struct Start: Encodable {
       let scanId: UUID

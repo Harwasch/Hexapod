@@ -47,7 +47,6 @@
 
   // One consumer per scan. Dropping a preview never backpressures the archive writer.
   enum RoomPublisher {
-    private enum PublicationError: Error { case noBufferCapturer }
     private struct Suggestion: Decodable { let sceneId: UUID, thumbnail: Data }
     private struct Grant: Decodable {
       let url, token, identity: String
@@ -94,14 +93,15 @@
         let reply = try await grant(request, expected: 200)
         guard let choice = reply.suggestion else { return reply }
         try Task.checkCancellation()
-        let join = await PlacePrompt.shared.ask(choice.thumbnail, for: scanID)
-        evidence.choice = join ? choice.sceneId.uuidString : "new"
+        await evidence.decide(sceneID: choice.sceneId) {
+          await PlacePrompt.shared.ask(choice.thumbnail, for: scanID)
+        }
       }
       throw URLError(.cannotParseResponse)
     }
 
     @MainActor static func start(
-      scanID: UUID, ingress: ScanIngress,
+      scanID: UUID, ingress: ScanIngress, directory: URL,
       location: @escaping @MainActor @Sendable () -> PlaceLocation?
     ) -> Task<Void, Never>? {
       let config = ServiceConfiguration(defaults: .standard)
@@ -128,12 +128,12 @@
           if let view = sample(first, context: context) { burst.keyframes.append(view) }
         }
         var collected = false
-        await RoomStartRetry.run {
+        await RoomStartRetry.run(resolve: {
           if request.httpBody == nil { request.httpBody = try burst.start(scanID) }
           // Re-admission with the same UUID recovers a committed grant after
           // a lost reply, even if the failure occurred after publication.
           var final = try await grant(request, expected: 201)
-          guard config.acceptsRoom(final.url) else { return }
+          guard config.acceptsRoom(final.url) else { throw RoomLocalError.invalidGrant }
           if final.result == "pending" {
             if !collected {
               var next = began + Double(burst.keyframes.count) * 1.3
@@ -151,18 +151,26 @@
             final = try await match(request, scanID: scanID, evidence: &burst)
           }
           try Task.checkCancellation()
-          guard config.acceptsRoom(final.url) else { return }
-          guard final.result != "pending" else { throw URLError(.badServerResponse) }
-          try await join(final, preview: preview, context: context)
+          guard config.acceptsRoom(final.url), final.result != "pending" else {
+            throw RoomLocalError.invalidGrant
+          }
+          return final
+        }, stopped: { error in
+          let code = (error as? RoomLocalError)?.rawValue ?? ModelDiagnostics.reason(error)
+          SessionJournal.note(.error(stage: "room", code: code), in: directory)
+        }) { final, healthy in
+          try await join(final, preview: preview, context: context, healthy: healthy)
         }
       }
     }
 
-    private static func join(_ grant: Grant, preview: RoomPreview, context: CIContext) async throws {
+    private static func join(_ grant: Grant, preview: RoomPreview, context: CIContext,
+      healthy: (Duration) -> Void) async throws {
       // Room.init prepares AudioManager. Fail closed on the live side before
       // constructing a room if WebRTC cannot disable both audio paths.
       AudioManager.shared.audioSession.isAutomaticConfigurationEnabled = false
-      try AudioManager.shared.setEngineAvailability(.none)
+      do { try AudioManager.shared.setEngineAvailability(.none) }
+      catch { throw RoomLocalError.audioSetup }
       try Task.checkCancellation()
       let controls = Controls(sensor: String(grant.identity.dropFirst(7)))
       let room = Room(delegate: controls)
@@ -171,7 +179,7 @@
           url: grant.url, token: grant.token,
           connectOptions: ConnectOptions(autoSubscribe: false, enableMicrophone: false))
         try await publish(preview, room: room, controls: controls, alignment: grant.alignment,
-          context: context)
+          context: context, healthy: healthy)
       } catch {
         await room.disconnect()
         throw error
@@ -181,7 +189,7 @@
 
     private static func publish(
       _ preview: RoomPreview, room: Room, controls: Controls, alignment: simd_float4x4,
-      context: CIContext
+      context: CIContext, healthy: (Duration) -> Void
     ) async throws {
       var dial = ObserveDial()
       var lastPosition: SIMD3<Float>?
@@ -193,6 +201,7 @@
       var changed: UInt64 = 0
       var current: Level?
       var capturer: BufferCapturer?
+      var connectedSince: ContinuousClock.Instant? = .now
       let local = room.localParticipant
       func send(_ packet: Packet) async throws {
         let options = DataPublishOptions(topic: packet.topic, reliable: packet.kind != .pose)
@@ -201,6 +210,7 @@
       while let frame = await preview.next(.stream(controls.pin ?? current ?? .scan), alignment: alignment) {
         try Task.checkCancellation()
         if room.connectionState == .disconnected { throw URLError(.networkConnectionLost) }
+        if room.connectionState != .connected { connectedSince = nil }
         let t = frame.timestamp
         let ms = frame.timing.ms
         let difference = frame.image.map { check.difference(luma($0.pixels)) } ?? 0
@@ -240,7 +250,7 @@
             let options = BufferCaptureOptions(dimensions: size, fps: fps)
             let track = LocalVideoTrack.createBufferTrack(name: "video", source: .camera, options: options)
             try await track.start()
-            guard let buffer = track.capturer as? BufferCapturer else { throw PublicationError.noBufferCapturer }
+            guard let buffer = track.capturer as? BufferCapturer else { throw RoomLocalError.noBufferCapturer }
             buffer.capture(image.pixels)
             let encoding = VideoEncoding(maxBitrate: 900_000, maxFps: fps)
             _ = try await local.publish(videoTrack: track,
@@ -277,6 +287,11 @@
           }
         }
         for packet in frame.mesh { try await send(packet) }
+        if room.connectionState == .connected {
+          let now = ContinuousClock.now
+          healthy((connectedSince ?? now).duration(to: now))
+          connectedSince = connectedSince ?? now
+        } else { connectedSince = nil }
       }
     }
 

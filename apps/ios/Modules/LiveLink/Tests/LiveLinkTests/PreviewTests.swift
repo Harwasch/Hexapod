@@ -74,3 +74,47 @@ import Testing
   }
   #expect(attempts == 2 && waits == [.milliseconds(500)])
 }
+
+@Test func roomRetriesReuseResolvedPlaceAndStopOnLocalFailure() async {
+  var resolutions = 0, attempts = 0, failures = 0, waits = 0
+  await RoomStartRetry.run(sleep: { _ in
+    waits += 1
+    if waits > 3 { throw CancellationError() }
+  }, resolve: {
+    resolutions += 1
+    return "decided place"
+  }, stopped: { _ in failures += 1 }) { place, healthy in
+    #expect(place == "decided place")
+    attempts += 1
+    if attempts == 1 { throw URLError(.networkConnectionLost) }
+    healthy(.seconds(30))
+    throw RoomLocalError.noBufferCapturer
+  }
+  #expect(resolutions == 1 && attempts == 2 && failures == 1)
+  var retry = RoomStartRetry()
+  for _ in 0..<5 { _ = retry.next(status: nil) }
+  retry.connected(for: .seconds(29))
+  #expect(retry.next(status: nil) == .seconds(8))
+  retry.connected(for: .seconds(30))
+  #expect(retry.next(status: nil) == .milliseconds(500))
+  #expect(retry.next(error: RoomLocalError.audioSetup) == nil)
+  #expect(retry.next(error: RoomLocalError.noBufferCapturer) == nil)
+  struct PersistentEncoderError: Error {}
+  var unknown = RoomStartRetry()
+  for _ in 0..<3 { #expect(unknown.next(error: PersistentEncoderError()) != nil) }
+  #expect(unknown.next(error: PersistentEncoderError()) == nil)
+  for _ in 0..<20 { #expect(unknown.next(error: URLError(.timedOut)) != nil) }
+}
+
+@Test func lostMatchReplyCannotAskAgainOrChangeTheAnsweredPlace() async {
+  var evidence = PlaceRequest(location: nil)
+  let place = UUID()
+  var prompts = 0
+  await evidence.decide(sceneID: place) { prompts += 1; return true }
+  await evidence.decide(sceneID: UUID()) { prompts += 1; return false }
+  #expect(prompts == 1 && evidence.choice == place.uuidString)
+  var fresh = PlaceRequest(location: nil)
+  await fresh.decide(sceneID: place) { false }
+  await fresh.decide(sceneID: place) { prompts += 1; return true }
+  #expect(fresh.choice == "new" && prompts == 1)
+}

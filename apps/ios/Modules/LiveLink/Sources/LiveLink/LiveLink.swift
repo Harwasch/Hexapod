@@ -171,11 +171,54 @@ public struct RoomResponseError: Error {
   public init(status: Int) { self.status = status }
 }
 
+public enum RoomLocalError: String, Error { case audioSetup, noBufferCapturer, invalidGrant }
+
 /// Admission, matching, connect and publication share one retry boundary.
-/// The only outcomes visible to the caller are normal completion or cancellation.
+/// A resolved grant survives publication retries; permanent preview errors stop locally.
 public struct RoomStartRetry: Sendable {
   private var failures = 0
+  private var unknownFailures = 0
   public init() {}
+
+  public mutating func connected(for duration: Duration) {
+    if duration >= .seconds(30) { failures = 0; unknownFailures = 0 }
+  }
+  public mutating func next(error: any Error) -> Duration? {
+    if error is RoomLocalError || error is DecodingError || error is CancellationError { return nil }
+    if let error = error as? URLError {
+      switch error.code {
+      case .timedOut, .cannotFindHost, .cannotConnectToHost, .networkConnectionLost,
+        .dnsLookupFailed, .notConnectedToInternet, .internationalRoamingOff, .callIsActive, .dataNotAllowed:
+        break
+      default: return nil
+      }
+    } else if !(error is RoomResponseError) {
+      guard unknownFailures < 3 else { return nil }
+      unknownFailures += 1
+    }
+    return next(status: (error as? RoomResponseError)?.status)
+  }
+
+  public static func run<Grant>(
+    sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+    resolve: () async throws -> Grant,
+    stopped: (any Error) -> Void = { _ in },
+    attempt: (Grant, (Duration) -> Void) async throws -> Void
+  ) async {
+    var retry = RoomStartRetry()
+    var resolved: Grant?
+    while !Task.isCancelled {
+      do {
+        if resolved == nil { resolved = try await resolve() }
+        if let resolved { try await attempt(resolved, { retry.connected(for: $0) }) }
+        return
+      } catch {
+        guard !Task.isCancelled, !(error is CancellationError) else { return }
+        guard let delay = retry.next(error: error) else { stopped(error); return }
+        do { try await sleep(delay) } catch { return }
+      }
+    }
+  }
 
   public mutating func next(status: Int?) -> Duration? {
     if let status, status != 408, status != 429, !(500...599).contains(status) { return nil }
@@ -187,16 +230,6 @@ public struct RoomStartRetry: Sendable {
     sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
     attempt: () async throws -> Void
   ) async {
-    var retry = RoomStartRetry()
-    while !Task.isCancelled {
-      do {
-        try await attempt()
-        return
-      } catch {
-        guard !Task.isCancelled,
-          let delay = retry.next(status: (error as? RoomResponseError)?.status) else { return }
-        do { try await sleep(delay) } catch { return }
-      }
-    }
+    await run(sleep: sleep, resolve: { () }) { _, _ in try await attempt() }
   }
 }
