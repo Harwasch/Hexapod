@@ -1,6 +1,6 @@
 # Hex iPhone redesign
 
-The boards use a 390 × 844 pt canvas. The app uses device imagery and the UI tests replay yard-small. Simulated scenes carry one small **Simulated** tag. Inter and IBM Plex Mono Medium ship with their OFL notices. Space Grotesk was unavailable locally and package resolution failed, so titles and place names use scaled SF Pro Semibold. The controls mix paths from the boards with native symbols and switches for platform accessibility.
+The boards use a 390 × 844 pt canvas. The app uses device imagery and the UI tests replay yard-small. Simulated scenes carry one small **Simulated** tag. Inter, IBM Plex Mono Medium and Space Grotesk (titles and place names) ship with their OFL notices. The controls mix paths from the boards with native symbols and switches for platform accessibility.
 
 | Board        | SwiftUI view                                                | Device behavior and differences                                                                                                                                                                                                                                              |
 | ------------ | ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

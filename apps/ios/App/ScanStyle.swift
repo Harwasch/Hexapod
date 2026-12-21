@@ -21,7 +21,7 @@ private struct PlaceTitle: ViewModifier {
   @ScaledMetric private var size: CGFloat
   init(_ size: CGFloat) { _size = ScaledMetric(wrappedValue: size) }
   func body(content: Content) -> some View {
-    content.font(.system(size: size, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
+    content.font(.custom("SpaceGrotesk-Light", fixedSize: size).weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
   }
 }
 

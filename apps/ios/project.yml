@@ -110,6 +110,7 @@ targets:
         UIAppFonts:
           - InterVariable.ttf
           - HexMono-Medium.ttf
+          - SpaceGroteskVariable.ttf
         HEX_API_PHONE_TOKEN: $(HEX_API_PHONE_TOKEN)
         HEX_API_BASE_URL: $(HEX_API_BASE_URL)
         HEX_WEB_BASE_URL: $(HEX_WEB_BASE_URL)
