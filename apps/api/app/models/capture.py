@@ -132,3 +132,18 @@ class CaptureFile(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     parts_completed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
     capture: Mapped[Capture] = relationship(back_populates="files")
+
+
+class CaptureDevice(Base):
+    """Which phone installation began a bundle, for that phone's own history.
+
+    A side table rather than a column, so the capture row and every migration
+    test that writes one stay unchanged. Holds a SHA-256, never the header value.
+    """
+
+    __tablename__ = "capture_devices"
+
+    capture_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("captures.id", ondelete="CASCADE"), primary_key=True
+    )
+    device_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)

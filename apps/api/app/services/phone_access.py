@@ -61,7 +61,11 @@ def creation_budget(db: Session, settings: Settings, *, starting_scene: bool = F
                 select(func.count(SceneScan.id))
                 .join(Scene)
                 .where(
-                    Scene.phone_owned, SceneScan.capture_id.is_(None), SceneScan.started_at >= since
+                    Scene.phone_owned,
+                    SceneScan.capture_id.is_(None),
+                    SceneScan.started_at >= since,
+                    # A visit that named an existing place is not a new room.
+                    ~SceneScan.joined,
                 )
             )
             or 0

@@ -69,6 +69,7 @@ TABLES = (
     "artifacts",
     "job_steps",
     "jobs",
+    "capture_devices",
     "capture_files",
     "captures",
     "plan_revisions",

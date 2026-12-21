@@ -374,3 +374,28 @@ def test_direct_visit_and_web_observation(rooms: TestClient) -> None:
     snap = rooms.get(f"{ROOT}/{place}/snapshot").json()
     assert len(snap["scans"]) == len(snap["elements"]) == 3
     assert snap["scans"][-1]["method"] == "place-frame"
+
+
+def test_joining_a_place_is_not_charged_to_the_new_place_budget(
+    rooms: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.test_phone_app_access import PHONE, settings
+
+    config = settings()
+    for field in ("api_write_token", "api_phone_key_hash"):
+        monkeypatch.setattr(get_settings(), field, getattr(config, field))
+    monkeypatch.setattr(get_settings(), "api_phone_daily_captures", 2)
+
+    def create(**extra: Any) -> Any:
+        body = {"scanId": str(uuid4()), "name": "Visit", "location": HERE, **extra}
+        return rooms.post(ROOT + "/phone", headers=PHONE, json=body)
+
+    first = create(keyframes=[observation()])
+    assert first.status_code == 201
+    place = first.json()["sceneId"]
+    for _ in range(2):
+        joined = create(placeId=place, keyframes=[observation(offset=1)])
+        assert joined.status_code == 201 and joined.json()["sceneId"] == place
+    assert create(keyframes=[observation(3)]).status_code == 201
+    assert create(keyframes=[observation(5)]).status_code == 409
+    assert create(placeId=place, keyframes=[observation(offset=1)]).status_code == 201

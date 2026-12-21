@@ -135,3 +135,72 @@ def test_shortlist_in_metres_and_both_hemispheres() -> None:
     assert zero and near and far
     assert merge.within_radius(zero, near)
     assert not merge.within_radius(zero, far)
+
+
+def test_lock_retry_never_rolls_back_earlier_work() -> None:
+    from sqlalchemy.exc import DBAPIError
+
+    from app.api.v1.places import lock_scan
+
+    db = MagicMock()
+    db.in_transaction.return_value = True
+    db.execute.side_effect = DBAPIError("SELECT 1", {}, Exception("gone"), connection_invalidated=True)
+    with pytest.raises(DBAPIError):
+        lock_scan(db, uuid4())
+    db.rollback.assert_not_called()
+    # The very first statement of a transaction may still be retried once.
+    db.reset_mock()
+    db.in_transaction.return_value = False
+    db.execute.side_effect = [DBAPIError("SELECT 1", {}, Exception("gone"), connection_invalidated=True), None]
+    lock_scan(db, uuid4())
+    db.rollback.assert_called_once()
+
+
+def mergeable(rooms: TestClient) -> tuple[str, str]:
+    first, place = start(rooms, [observation()])
+    second, old = start(rooms, [observation(offset=1)], choice="new")
+    for scan in [first, second]:
+        assert rooms.post(f"{ROOT}/phone/{scan}/stop").status_code == 200
+    return place, old
+
+
+def test_each_merge_commits_alone_and_prints_undo_after_commit(
+    rooms: TestClient,
+    db: Session,
+    engine: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from sqlalchemy.orm import sessionmaker
+
+    place, old = mergeable(rooms)
+    (good,) = list(merge.plan(db))
+    db.commit()
+    bad = (uuid4(), uuid4(), uuid4())
+    monkeypatch.setattr(merge, "plan", lambda _: iter([bad, good]))
+    monkeypatch.setattr(
+        merge, "get_session_factory", lambda: sessionmaker(bind=engine, expire_on_commit=False)
+    )
+    monkeypatch.setattr("sys.argv", ["merge_places", "--apply"])
+    merge.main()
+    out = capsys.readouterr().out
+    committed = [line for line in out.splitlines() if line.startswith("Committed")]
+    assert len(committed) == 1 and str(bad[1]) in out
+    db.expire_all()
+    assert len(rooms.get(f"{ROOT}/{place}/snapshot").json()["scans"]) == 2
+    event = committed[0].split("--undo ")[1].split()[0]
+    # A dry-run undo checks the event and changes nothing.
+    monkeypatch.setattr("sys.argv", ["merge_places", "--undo", event])
+    merge.main()
+    assert "reversible" in capsys.readouterr().out
+    assert len(rooms.get(f"{ROOT}/{place}/snapshot").json()["scans"]) == 2
+    monkeypatch.setattr("sys.argv", ["merge_places", "--undo", str(uuid4())])
+    with pytest.raises(SystemExit) as stop:
+        merge.main()
+    assert stop.value.code == 1
+    assert "Unknown merge" in capsys.readouterr().out
+    monkeypatch.setattr("sys.argv", ["merge_places", "--undo", event, "--apply"])
+    merge.main()
+    assert "Undone" in capsys.readouterr().out
+    db.expire_all()
+    assert len(rooms.get(f"{ROOT}/{old}/snapshot").json()["scans"]) == 1

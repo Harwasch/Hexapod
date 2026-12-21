@@ -11,6 +11,7 @@ from geoalchemy2.shape import to_shape
 from pyproj import Geod
 from shapely.geometry import Point
 from sqlalchemy import select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from app.api.v1.places import baseline, lock_scan, transfer
@@ -20,7 +21,7 @@ from app.models import Capture
 from app.models.base import utcnow
 from app.models.scene import Element, Revision, Scene, SceneEvent, SceneScan, Sensor
 from app.schemas import scene as s
-from app.services.errors import ConflictError
+from app.services.errors import ConflictError, NotFoundError
 from app.services.relocalize import Fit, View, solve
 
 Position = tuple[float, float]
@@ -132,19 +133,26 @@ def apply(db: Session, source: UUID, scan: UUID, target: UUID) -> UUID:
     return event
 
 
-def undo(db: Session, key: UUID) -> None:
+def undo(db: Session, key: UUID, *, write: bool = True) -> dict[str, Any]:
+    """Check that one merge can be reversed and, with write, reverse it.
+
+    The dry run takes no row locks (it runs read-only) but applies every check
+    the real undo applies, so a reported "reversible" is what --apply will see
+    unless the database changes in between.
+    """
     record = db.get(SceneEvent, key)
     if not record or record.kind != "departed" or "mergedInto" not in record.payload:
         raise ConflictError("Unknown merge")
     data = record.payload
     old = s.ScanRead.model_validate(data["scan"])
     dest = UUID(data["mergedInto"])
-    lock_scan(db, old.id)
-    heads = {i: scene(db, i, lock=True) for i in sorted([record.scene_id, dest])}
+    if write:
+        lock_scan(db, old.id)
+    heads = {i: scene(db, i, lock=write) for i in sorted([record.scene_id, dest])}
     source, target = heads[record.scene_id], heads[dest]
-    scan = db.get(SceneScan, old.id, with_for_update=True)
-    device = db.get(Sensor, old.sensor_id, with_for_update=True) if old.sensor_id else None
-    new = db.get(Sensor, UUID(data["replacement"]), with_for_update=True)
+    scan = db.get(SceneScan, old.id, with_for_update=write)
+    device = db.get(Sensor, old.sensor_id, with_for_update=write) if old.sensor_id else None
+    new = db.get(Sensor, UUID(data["replacement"]), with_for_update=write)
     if (
         not scan
         or not device
@@ -159,8 +167,6 @@ def undo(db: Session, key: UUID) -> None:
         or db.scalar(select(SceneScan.id).where(SceneScan.scene_id == source.id))
     ):
         raise ConflictError("Visit changed since merge")
-    now = utcnow()
-    current = s.ScanRead.model_validate(scan)
     for name, version in data["copied"].items():
         item = db.get(Element, (dest, name, version))
         if not item or db.scalar(
@@ -169,6 +175,20 @@ def undo(db: Session, key: UUID) -> None:
             )
         ):
             raise ConflictError("Evidence changed since merge")
+    summary = {
+        "undo": str(key),
+        "scan": str(old.id),
+        "from": str(dest),
+        "to": str(source.id),
+        "copies": len(data["copied"]),
+    }
+    if not write:
+        return summary
+    now = utcnow()
+    current = s.ScanRead.model_validate(scan)
+    for name, version in data["copied"].items():
+        item = db.get(Element, (dest, name, version))
+        assert item is not None
         append(
             db,
             target,
@@ -202,6 +222,7 @@ def undo(db: Session, key: UUID) -> None:
             },
         )
         append(db, head, s.RevisionCreate(op="event", event=event), now)
+    return summary
 
 
 def arguments(argv: list[str] | None = None) -> argparse.Namespace:
@@ -213,30 +234,54 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def transaction(db: Session, *, write: bool) -> None:
+    db.execute(
+        text("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE" + ("" if write else ", READ ONLY"))
+    )
+
+
+def say(value: dict[str, Any]) -> None:
+    sys.stdout.write(json.dumps(value) + "\n")
+
+
 def main() -> None:
     args = arguments()
-    with get_session_factory()() as db:
-        db.execute(
-            text(
-                "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"
-                + ("" if args.apply else ", READ ONLY")
-            )
-        )
-        events = []
-        if args.undo:
-            sys.stdout.write(f"Undo {args.undo}\n")
+    factory = get_session_factory()
+    if args.undo:
+        with factory() as db:
+            transaction(db, write=args.apply)
+            try:
+                summary = undo(db, args.undo, write=args.apply)
+            except (ConflictError, NotFoundError) as exc:
+                db.rollback()
+                say({"undo": str(args.undo), "error": str(exc)})
+                raise SystemExit(1) from None
             if args.apply:
-                undo(db, args.undo)
-        else:
-            changes = list(plan(db))
-            if args.apply:
-                events = [apply(db, *change) for change in changes]
-        if args.apply:
-            db.commit()
-            for event in events:
-                sys.stdout.write(f"Committed. Undo with --undo {event} --apply\n")
-        else:
-            sys.stdout.write("Dry run. Nothing written.\n")
+                db.commit()
+                sys.stdout.write(f"Undone {args.undo}\n")
+            else:
+                say({**summary, "status": "reversible"})
+                sys.stdout.write("Dry run. Nothing written.\n")
+        return
+    with factory() as db:
+        transaction(db, write=False)
+        changes = list(plan(db))
+    if not args.apply:
+        sys.stdout.write("Dry run. Nothing written.\n")
+        return
+    # One transaction per merge. A failure, or a dropped connection, loses
+    # only that merge, and an undo id is printed only after its commit.
+    for change in changes:
+        with factory() as db:
+            transaction(db, write=True)
+            try:
+                event = apply(db, *change)
+                db.commit()
+            except (ConflictError, NotFoundError, DBAPIError) as exc:
+                db.rollback()
+                say({"source": str(change[0]), "scan": str(change[1]), "error": str(exc)})
+                continue
+        sys.stdout.write(f"Committed. Undo with --undo {event} --apply\n")
 
 
 if __name__ == "__main__":

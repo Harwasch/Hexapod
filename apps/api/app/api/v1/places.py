@@ -33,12 +33,15 @@ def lock_scan(db: Session, key: UUID) -> None:
     # Same order as bundle admission. Serialize retries before the rolling budget lock.
     stmt = text("SELECT pg_advisory_xact_lock(:key)")
     params = {"key": int.from_bytes(key.bytes[:8], "big", signed=True)}
+    # Only the first statement of a transaction may be retried. A rollback
+    # after earlier work (a sweep's previous merge) would silently drop it.
+    first = not db.in_transaction()
     try:
         db.execute(stmt, params)
     except DBAPIError as exc:
         # Pre-ping handles stale checkouts. A disconnect between checkout and
         # this first statement is also safe to retry. Never replay writes.
-        if not exc.connection_invalidated:
+        if not exc.connection_invalidated or not first:
             raise
         db.rollback()
         db.execute(stmt, params)
@@ -339,7 +342,9 @@ def start_phone(
         if not original:
             raise ConflictError("Phone sensor unavailable")
         return grant_for(settings, existing, original)
-    if phone:
+    if phone and value.place_id is None:
+        # The budget limits new places. Revisiting an authorized place adds a
+        # visit to existing storage and must not be refused by it.
         phone_access.creation_budget(db, settings, starting_scene=True)
     with db.begin_nested():
         if value.place_id is not None:
@@ -354,7 +359,11 @@ def start_phone(
         db.add_all([source, device])
         db.flush()
         scan = SceneScan(
-            id=value.scan_id, scene_id=source.id, sensor_id=device.id, result="pending"
+            id=value.scan_id,
+            scene_id=source.id,
+            sensor_id=device.id,
+            result="pending",
+            joined=value.place_id is not None,
         )
         db.add(scan)
         db.flush()

@@ -105,6 +105,9 @@ def describe(db: Session, row: Scene, scan: SceneScan | None = None) -> s.SceneR
     result = s.SceneRead.model_validate(row)
     revision = db.get(Revision, (row.id, row.version)) if row.version else None
     result.updated_at = revision.created_at if revision else row.created_at
+    result.visit_count = (
+        db.scalar(select(func.count()).where(SceneScan.scene_id == row.id)) or 0
+    )
     if scan := scan or latest(db, row.id):
         result.updated_at = max(
             result.updated_at, scan.started_at, scan.stopped_at or scan.started_at

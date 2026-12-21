@@ -2,7 +2,7 @@ from app.models.ask import AskRun, ScanEntity
 from app.models.asset import Asset
 from app.models.base import Base
 from app.models.bookmark import CameraBookmark
-from app.models.capture import Capture, CaptureFile
+from app.models.capture import Capture, CaptureDevice, CaptureFile
 from app.models.check_target import SiteCheckTarget
 from app.models.enums import (
     ArtifactKind,
@@ -79,6 +79,7 @@ __all__ = [
     "Base",
     "CameraBookmark",
     "Capture",
+    "CaptureDevice",
     "CaptureFile",
     "CaptureKind",
     "CaptureStatus",
