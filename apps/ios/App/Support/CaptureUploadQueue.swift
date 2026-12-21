@@ -329,8 +329,8 @@ import Upload
 /// sign-in or site retry can reuse a complete file without staging another copy.
 enum PreparedArchive {
   static func ensure(bundle: URL, archive: URL) throws {
-    let metadata = try ScanMetadata.read(bundle.appendingPathComponent("manifest.json"))
-    let manifest = try JSONDecoder().decode(CaptureManifest.self, from: metadata)
+    // The archived manifest omits the mutable lifecycle tail, even for old scans.
+    let (metadata, manifest) = try CaptureArchive.transportManifest(bundle: bundle)
     guard manifest.supported else { throw CaptureError.invalidFile }
     func memberSize(_ bytes: UInt64) -> UInt64 { 512 + (bytes + 511) / 512 * 512 }
     var expected = memberSize(UInt64(metadata.count)) + 1024

@@ -41,10 +41,23 @@ public enum CaptureArchive {
     throw CaptureError.incomplete
   }
 
+  /// The manifest exactly as it travels. Builds 41–44 listed the append-only
+  /// lifecycle.jsonl continuation with its Stop-time size; it never travels, so
+  /// those manifests are re-encoded without it. Other manifests keep their bytes.
+  public static func transportManifest(bundle: URL, limit: Int = 64 << 20) throws
+    -> (data: Data, manifest: CaptureManifest) {
+    let url = bundle.appendingPathComponent("manifest.json")
+    let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
+    guard values.isRegularFile == true, values.isSymbolicLink != true,
+      let size = values.fileSize, size > 0, size <= limit else { throw CaptureError.invalidFile }
+    let data = try Data(contentsOf: url)
+    let stored = try JSONDecoder().decode(CaptureManifest.self, from: data)
+    let manifest = stored.transported
+    return manifest == stored ? (data, stored) : (try JSONEncoder().encode(manifest), manifest)
+  }
+
   public static func write(bundle: URL, to destination: URL) throws {
-    let manifestURL = bundle.appendingPathComponent("manifest.json")
-    let manifest = try JSONDecoder().decode(
-      CaptureManifest.self, from: Data(contentsOf: manifestURL))
+    let (manifestData, manifest) = try transportManifest(bundle: bundle)
     guard manifest.supported,
       !FileManager.default.fileExists(atPath: destination.path),
       !destination.standardizedFileURL.path.hasPrefix(bundle.standardizedFileURL.path + "/")
@@ -59,18 +72,20 @@ public enum CaptureArchive {
       for name in names {
         guard CaptureBundleWriter.safeName(name) else { throw CaptureError.invalidFile }
         let url = bundle.appendingPathComponent(name)
-        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-        guard values.isRegularFile == true, values.isSymbolicLink != true else {
-          throw CaptureError.invalidFile
-        }
-        guard let number = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber
-        else { throw CaptureError.invalidFile }
-        let size = number.uint64Value
-        guard size < 8_589_934_592 else { throw CaptureError.invalidFile }
-        if name != "manifest.json" {
-          guard manifest.files.first(where: { $0.path == name })?.bytes == size else {
+        let size: UInt64
+        if name == "manifest.json" {
+          size = UInt64(manifestData.count)
+        } else {
+          let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+          guard values.isRegularFile == true, values.isSymbolicLink != true else {
             throw CaptureError.invalidFile
           }
+          guard let number = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber
+          else { throw CaptureError.invalidFile }
+          size = number.uint64Value
+          guard size < 8_589_934_592,
+            manifest.files.first(where: { $0.path == name })?.bytes == size
+          else { throw CaptureError.invalidFile }
         }
         var header = [UInt8](repeating: 0, count: 512)
         func put(_ text: String, _ offset: Int) {
@@ -92,6 +107,11 @@ public enum CaptureArchive {
         put("00", 263)
         put(octal(UInt64(header.reduce(0) { $0 + Int($1) }), 7) + " ", 148)
         try output.write(contentsOf: Data(header))
+        if name == "manifest.json" {
+          try output.write(contentsOf: manifestData)
+          try output.write(contentsOf: Data(repeating: 0, count: Int((512 - size % 512) % 512)))
+          continue
+        }
         let input = try FileHandle(forReadingFrom: url)
         do {
           var remaining = size

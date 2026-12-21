@@ -158,6 +158,10 @@ public struct CaptureExposureControl: Codable, Equatable, Sendable {
 public struct BundleFile: Codable, Equatable, Sendable {
   public var path: String
   public var bytes: UInt64
+  public init(path: String, bytes: UInt64) {
+    self.path = path
+    self.bytes = bytes
+  }
 }
 
 public struct CaptureStill: Codable, Sendable {
@@ -200,6 +204,15 @@ public struct CaptureManifest: Codable, Equatable, Sendable {
   public var exposureControl: CaptureExposureControl?
   /// Every payload file, excluding manifest.json itself.
   public var files: [BundleFile]
+
+  /// Append-only local continuations. They grow after Stop, so their size is never
+  /// checked and they are never archived, even when an older build listed them.
+  public static let mutableMembers: Set<String> = ["lifecycle.jsonl"]
+  public var transported: CaptureManifest {
+    var copy = self
+    copy.files.removeAll { Self.mutableMembers.contains($0.path) }
+    return copy
+  }
 }
 
 /// Serial use only. A manifest is published only after video finalization succeeds.
@@ -366,7 +379,8 @@ public final class CaptureBundleWriter {
       at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey])
     // Room failures can start the mutable continuation even before Stop.
     let files = try urls.filter {
-      $0.lastPathComponent != "lifecycle.jsonl" && !omitted.contains($0.lastPathComponent)
+      !CaptureManifest.mutableMembers.contains($0.lastPathComponent)
+        && !omitted.contains($0.lastPathComponent)
     }.map { url -> BundleFile in
       let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
       guard Self.safeName(url.lastPathComponent), values.isRegularFile == true,

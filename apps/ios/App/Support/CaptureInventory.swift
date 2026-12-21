@@ -171,7 +171,8 @@ enum CaptureInventory {
   private static func validate(_ directory: URL) throws -> CaptureManifest {
     let manifest = try ScanMetadata.manifest(directory)
     var names: Set<String> = ["manifest.json"]
-    for file in manifest.files {
+    // Builds 41–44 listed the growing lifecycle tail; its Stop-time size is stale by design.
+    for file in manifest.files where !CaptureManifest.mutableMembers.contains(file.path) {
       guard CaptureBundleWriter.safeName(file.path), names.insert(file.path).inserted,
         file.bytes < 8_589_934_592 else { throw CaptureError.invalidFile }
       let url = directory.appendingPathComponent(file.path)

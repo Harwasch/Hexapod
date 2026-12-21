@@ -367,3 +367,39 @@ func optionalReplayFailurePreservesModel(sidecar: String) throws {
   #expect(missing == ["shutterReplay", "capture-info.json", "location"])
   #expect(try !LocalCapture.list(at: folder.deletingLastPathComponent())[0].interrupted)
 }
+
+// Builds 41–44 inventoried lifecycle.jsonl at its Stop-time size. Every later
+// append must neither quarantine the scan nor block its upload archive.
+@Test func oldManifestListingLifecycleSurvivesLaterAppends() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let folder = root.appendingPathComponent("Captures/old")
+  let writer = try CaptureBundleWriter(directory: folder, device: "Simulated")
+  let journal = try SessionJournal(folder, device: "Simulated", model: true, video: false)
+  try writer.append(sample(0))
+  try writer.appendStill(sample(0.25), blurPixels: 1, jpeg: Data([1]))
+  SessionJournal.note(.error(stage: "room", code: "invalidGrant"), in: folder)
+  var manifest = try journal.publish(writer, model: true, video: false)
+  // Reproduce the old writer: the tail is listed with its size at Stop.
+  let tail = folder.appendingPathComponent("lifecycle.jsonl")
+  let size = try #require(FileManager.default.attributesOfItem(atPath: tail.path)[.size] as? NSNumber)
+  manifest.files.append(BundleFile(path: "lifecycle.jsonl", bytes: size.uint64Value))
+  manifest.files.sort { $0.path < $1.path }
+  try JSONEncoder().encode(manifest).write(to: folder.appendingPathComponent("manifest.json"))
+  SessionJournal.note(.upload("queued"), in: folder)
+  SessionJournal.note(.upload("started"), in: folder)
+  let rows = try LocalCapture.list(at: folder.deletingLastPathComponent())
+  let row = try #require(rows.first)
+  #expect(rows.count == 1 && !row.quarantined && !row.interrupted)
+  #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("manifest.json").path))
+  let archive = root.appendingPathComponent("upload/capture.hexcap")
+  try FileManager.default.createDirectory(at: archive.deletingLastPathComponent(), withIntermediateDirectories: true)
+  try PreparedArchive.ensure(bundle: folder, archive: archive)
+  let stored = try CaptureArchive.readManifest(from: archive)
+  #expect(!stored.files.contains { $0.path == "lifecycle.jsonl" })
+  #expect(stored.files.count == manifest.files.count - 1)
+  // Idempotent: a second preparation reuses the same complete archive.
+  SessionJournal.note(.upload("stored"), in: folder)
+  try PreparedArchive.ensure(bundle: folder, archive: archive)
+  #expect(try CaptureArchive.readManifest(from: archive) == stored)
+}
