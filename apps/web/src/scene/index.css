@@ -154,3 +154,44 @@
 .merged-visits a {
   padding: 8px;
 }
+.scene-cards li {
+  position: relative;
+}
+.scene-delete {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  padding: 7px;
+  border-radius: 9px;
+  background: #101318d9;
+  color: #bbc4d1;
+  opacity: 0;
+}
+.scene-cards li:hover .scene-delete,
+.scene-delete:focus-visible {
+  opacity: 1;
+}
+@media (hover: none) {
+  .scene-delete {
+    opacity: 1;
+  }
+}
+.scene-deleted {
+  margin-top: 28px;
+  color: #bbc4d1;
+}
+.scene-deleted summary {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  cursor: pointer;
+}
+.scene-deleted div {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 8px 0;
+}
+.scene-deleted small {
+  color: #7c8796;
+}

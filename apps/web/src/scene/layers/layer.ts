@@ -1,12 +1,20 @@
 import type { Group, PerspectiveCamera, WebGLRenderer } from "three";
 import type { Packet } from "@twin/live";
 import type { memory } from "../store";
+import type { LodManifest } from "../lod";
+import type { Cutaway } from "../cutaway";
 export interface Context {
   camera: PerspectiveCamera;
   renderer: WebGLRenderer;
   state: ReturnType<typeof memory>;
   invalidate: () => void;
-  preview: (version: number, signal: AbortSignal) => Promise<ArrayBuffer>;
+  /** `max` requests a downscaled keyframe photo (see LodManifest.photoMax). */
+  preview: (version: number, signal: AbortSignal, max?: number) => Promise<ArrayBuffer>;
+  /** Coarse-first levels, or null when the server has none. */
+  lod?: Promise<LodManifest | null>;
+  /** Scene-relative binary read, for LOD levels. */
+  bytes?: (path: string, signal: AbortSignal) => Promise<ArrayBuffer>;
+  cutaway?: Cutaway;
 
   read: <T>(path: string) => Promise<T>;
 }

@@ -25,6 +25,7 @@ export function compound(e: Pick<Element, "parts" | "provenance">, ghost = false
         ? new T.MeshBasicMaterial({ color, transparent: true, opacity: 0.15, depthWrite: false })
         : new T.MeshStandardMaterial({ color: part.color, roughness: 0.84 }),
     );
+    surface.userData.pick = !ghost;
     surface.position.fromArray(part.pose);
     surface.quaternion.fromArray(part.pose, 3).normalize();
     const edge = new T.LineSegments(

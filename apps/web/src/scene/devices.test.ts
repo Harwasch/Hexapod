@@ -1,0 +1,31 @@
+import { expect, test } from "vitest";
+import { devices } from "./devices";
+
+const phone = (id: string, extra: object = {}) => ({ id, name: "iPhone", kind: "phone", ...extra });
+
+test("one iPhone with three scan sensors is one device, shown by its live sensor", () => {
+  const rows = [phone("a"), phone("b", { track: {} }), phone("c")];
+  const groups = devices(rows);
+  expect(groups).toHaveLength(1);
+  expect(groups[0]?.primary.id).toBe("b");
+  expect(groups[0]?.members.map((s) => s.id)).toEqual(["a", "b", "c"]);
+});
+
+test("server device ids win over names, and two streaming phones stay apart", () => {
+  expect(
+    devices([
+      phone("a", { deviceId: "x" }),
+      phone("b", { deviceId: "y" }),
+      phone("c", { deviceId: "x" }),
+    ]).map((g) => g.members.length),
+  ).toEqual([2, 1]);
+  expect(devices([phone("a", { track: {} }), phone("b", { track: {} }), phone("c")])).toHaveLength(
+    2,
+  );
+  expect(
+    devices([
+      { id: "t1", name: "Door", kind: "tapo" },
+      { id: "t2", name: "Door", kind: "tapo" },
+    ]),
+  ).toHaveLength(2);
+});

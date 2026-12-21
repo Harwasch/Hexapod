@@ -15,7 +15,7 @@ const json = (data: unknown) => Promise.resolve(Response.json(data));
 function setup(hash = "") {
   history.replaceState(null, "", "/scene.html" + hash);
   vi.mocked(join).mockReturnValue({
-    view: { coverage: () => ({ frames: 0, splats: 0 }), visible: vi.fn() },
+    view: { coverage: () => ({ frames: 0, splats: 0 }), visible: vi.fn(), cutaway: vi.fn() },
     state: memory(),
     seek,
     dispose,

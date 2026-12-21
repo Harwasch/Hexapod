@@ -798,3 +798,122 @@ article,
     display: none;
   }
 }
+.reset,
+.cutaway {
+  position: absolute;
+  bottom: 22px;
+  background: #1a2029;
+  border: 1px solid #353c46;
+  border-radius: 9px;
+  padding: 10px;
+  color: #bbc4d1;
+}
+.cutaway {
+  right: 74px;
+}
+.cutaway[aria-pressed="true"] {
+  color: white;
+  background: #0a5cff;
+  border-color: #0a5cff;
+}
+.delete-place {
+  padding: 7px;
+}
+.delete-place:hover,
+.scene-delete:hover {
+  color: #ff6b6b;
+}
+/* Upright portrait phones: the browser applied WebRTC rotation metadata, or
+   an older phone sent its landscape sensor buffer and we turn it here. */
+.preview[data-portrait="true"] {
+  aspect-ratio: 9/16;
+  width: 56%;
+  margin: 0 auto;
+}
+.preview[data-rotation="90"] video,
+.preview[data-rotation="270"] video,
+.preview[data-rotation="90"] canvas,
+.preview[data-rotation="270"] canvas {
+  position: absolute;
+  inset: auto;
+  top: 50%;
+  left: 50%;
+  width: 177.78%;
+  height: 56.25%;
+  transform: translate(-50%, -50%) rotate(var(--turn));
+}
+.preview[data-rotation="90"] {
+  --turn: 90deg;
+}
+.preview[data-rotation="270"] {
+  --turn: 270deg;
+}
+.preview[data-rotation="180"] video,
+.preview[data-rotation="180"] canvas {
+  transform: rotate(180deg);
+}
+.scene-confirm {
+  background: #1a2029;
+  color: #e9edf2;
+  border: 1px solid #353c46;
+  border-radius: 14px;
+  padding: 22px 24px;
+  min-width: 300px;
+}
+.scene-confirm::backdrop {
+  background: #05070acc;
+}
+.scene-confirm h2 {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin: 0 0 20px;
+  font-size: 17px;
+}
+.scene-confirm footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 0;
+  background: none;
+}
+.scene-confirm button {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  padding: 8px 14px;
+  border-radius: 9px;
+  border: 1px solid #353c46;
+  color: #e9edf2;
+}
+.scene-confirm .danger {
+  background: #d6343a;
+  border-color: #d6343a;
+}
+.scene-undo {
+  position: fixed;
+  left: 50%;
+  bottom: 28px;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  padding: 9px 12px 9px 18px;
+  background: #1a2029;
+  border: 1px solid #353c46;
+  border-radius: 12px;
+  color: #e9edf2;
+  z-index: 20;
+}
+.scene-undo button {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  color: #85baff;
+}
+@media (max-width: 800px) {
+  .cutaway {
+    bottom: 48px;
+    right: 62px;
+  }
+}
