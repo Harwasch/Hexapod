@@ -7,11 +7,11 @@ import Upload
   import Observation
   import UIKit
 
-  @MainActor private final class UploadBackgroundTask {
+  @MainActor final class CaptureBackgroundTask {
     private var identifier = UIBackgroundTaskIdentifier.invalid
 
-    init() {
-      identifier = UIApplication.shared.beginBackgroundTask(withName: "Capture upload") { [weak self] in
+    init(_ name: String) {
+      identifier = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
         self?.end()
       }
     }
@@ -104,7 +104,7 @@ import Upload
   // Each window can start from a delegate callback long after enqueue returned.
   private static func beginBackgroundTask() -> BundleUploader.FinishBackgroundTask {
     #if os(iOS)
-      let task = UploadBackgroundTask()
+      let task = CaptureBackgroundTask("Capture upload")
       return { task.end() }
     #else
       return {}
@@ -278,7 +278,7 @@ import Upload
       uploader = try BundleUploader(
         directory: capture.uploadDirectory, apiBase: base,
         token: { APICredentials.token }, transport: PhoneHistory.UploadTransport(),
-            beginBackgroundTask: Self.beginBackgroundTask)
+        beginBackgroundTask: Self.beginBackgroundTask)
       attach(uploader, to: capture)
     }
     try await uploader.refineInCloud()

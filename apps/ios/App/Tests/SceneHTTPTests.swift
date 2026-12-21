@@ -92,3 +92,39 @@ private actor HistoryPages: APITransport {
   #expect(visits.first?.placeId == transport.scene)
   #expect(visits.last?.captureId != nil)
 }
+
+@Test func modelStopReleasesCameraAfterShutterAndSendsStopOutsideArchive() throws {
+  let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+  let source = try String(contentsOf: app.appendingPathComponent("SharedSessionRecorder.swift"), encoding: .utf8)
+  let drain = try #require(source.range(of: "await scan.drainShutter()"))
+  let pause = try #require(source.range(of: "pauseModelCamera?()"))
+  #expect(drain.lowerBound < pause.lowerBound)
+  #expect(source.contains("SceneHTTP.finishModel"))
+  #expect(source.contains("defer { background.end() }"))
+}
+
+private actor StopBeforeAdmission: APITransport {
+  let scene = UUID()
+  var calls = 0
+  func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    let url = try #require(request.url)
+    #expect(url.path.hasSuffix("/stop") && request.httpMethod == "POST")
+    calls += 1
+    let json = #"{"id":"\#(scene)","name":"Barn","keepImproving":false}"#
+    return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: calls == 1 ? 404 : 200,
+      httpVersion: nil, headerFields: nil)!)
+  }
+}
+
+@Test func lateModelAdmissionIsReconciledWithoutStartingABuild() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let folder = root.appendingPathComponent("Captures/" + UUID().uuidString)
+  try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+  try Data([1]).write(to: folder.appendingPathComponent("manifest.json"))
+  let config = ServiceConfiguration(baseURL: URL(string: "https://example.invalid"))
+  let transport = StopBeforeAdmission()
+  await SceneHTTP.finishModel(folder, configuration: config, client: APIClient(transport: transport), sleep: { _ in })
+  #expect(await transport.calls == 2)
+  #expect(ScanVisit.read(folder)?.sceneID == transport.scene)
+}

@@ -127,6 +127,7 @@
       #if canImport(LiveKit)
         PlacePrompt.shared.end()
       #endif
+      let finishRoom = model && previewTask != nil
       if observe { ingress.stop(keepPreview: true) }
       else { endPreview() }
       if starting != nil {
@@ -153,7 +154,9 @@
       onPhase?(.stopping)
       let details = captureDetails?()
       let interrupted = ingress.wasInterrupted
+      let background = CaptureBackgroundTask("Save local scan")
       Task {
+        defer { background.end() }
         // Do not reconfigure the camera under an outstanding shutter.
         if let scan { await scan.drainShutter() }
         else { worker.journal.record(.finish) }
@@ -169,6 +172,12 @@
           if !saved { endPreview() }
           reset()
           onPhase?(saved ? .saved(directory) : .idle)
+          // Model bypasses the quality sheet. Its Stop still belongs to this scan.
+          if finishRoom {
+            Task.detached(priority: .utility) {
+              await SceneHTTP.finishModel(directory, configuration: ServiceConfiguration(defaults: .standard))
+            }
+          }
         } catch {
           ModelDiagnostics.failure(error, stage: stage, directory: directory)
           await worker.preservePartialVideo()

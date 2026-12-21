@@ -39,10 +39,30 @@ struct SceneDecision: Decodable, Sendable {
 }
 
 extension SceneHTTP {
-  static func stop(_ scanID: String, configuration: ServiceConfiguration) async throws -> SceneDecision {
+  static func finishModel(_ directory: URL, configuration: ServiceConfiguration,
+    client: APIClient = APIClient(),
+    sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) async {
+    for attempt in 0...6 {
+      do {
+        let decision = try await stop(directory.lastPathComponent, configuration: configuration, client: client)
+        guard FileManager.default.fileExists(atPath: directory.appendingPathComponent("manifest.json").path) else { return }
+        try ScanVisit(sceneID: decision.id, name: decision.name, quality: decision.quality).save(directory)
+        return
+      } catch APIError.httpStatus(404) where attempt < 6 {
+        // A short scan can finish before the admission transaction commits.
+        do { try await sleep(RetryPolicy.delay(attempt: attempt)) } catch { return }
+      } catch {
+        SessionJournal.note(.error(stage: "roomStop", code: ModelDiagnostics.reason(error)), in: directory)
+        return
+      }
+    }
+  }
+
+  static func stop(_ scanID: String, configuration: ServiceConfiguration,
+    client: APIClient = APIClient()) async throws -> SceneDecision {
     guard let root = configuration.sceneRoot else { throw URLError(.badURL) }
     let post = request(root.appendingPathComponent("phone/" + scanID + "/stop"), token: configuration.writeToken)
-    let data = try await APIClient().data(for: post)
+    let data = try await client.data(for: post)
     return try JSONDecoder().decode(SceneDecision.self, from: data)
   }
 
