@@ -335,19 +335,15 @@ def test_abort_kills_the_upload_and_marks_the_row(client: TestClient, storage: S
     assert storage.head_object(file["storageKey"]) is None
     # Nothing landed, so the capture is still waiting for bytes.
     assert client.get(f"/api/v1/captures/{capture['id']}").json()["status"] == "awaiting-files"
-    # And the dead upload cannot be presigned or completed.
-    assert (
-        client.post(
-            f"/api/v1/captures/{capture['id']}/files/{file['id']}/parts", json={}
-        ).status_code
-        == 409
-    )
+    # And the dead upload cannot be presigned (410, terminal for the client) or completed.
+    gone = client.post(f"/api/v1/captures/{capture['id']}/files/{file['id']}/parts", json={})
+    assert gone.status_code == 410 and gone.json()["code"] == "upload_expired"
     assert (
         client.post(
             f"/api/v1/captures/{capture['id']}/files/{file['id']}/complete",
             json={"parts": [{"partNumber": 1, "etag": "x"}]},
         ).status_code
-        == 409
+        == 410
     )
 
 
@@ -516,7 +512,10 @@ def test_bundle_resume_and_queue_use_existing_ledger(
     file = response.json()
     assert client.put(base + "/bundle-upload", json=payload).json()["id"] == file["id"]
     assert client.post(base + "/process-bundle").status_code == 409
-    assert client.put(base + "/bundle-upload", json={**payload, "bytes": 1}).status_code == 409
+    # A rebuilt archive of another size restarts the same bundle's upload (R13).
+    restarted = client.put(base + "/bundle-upload", json={**payload, "bytes": 1})
+    assert restarted.status_code == 200 and restarted.json()["id"] == file["id"]
+    assert client.put(base + "/bundle-upload", json=payload).json()["bytes"] == len(BODY)
     file_base = base + f"/files/{file['id']}"
     window = client.post(file_base + "/parts", json={"firstPartNumber": 1}).json()
     completed = [

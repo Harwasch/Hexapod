@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.models import Capture, CaptureDevice, Job
-from app.models.enums import CaptureKind, UploadStatus
+from app.models import Capture, CaptureDevice, CaptureFile, Job
+from app.models.enums import CaptureKind, CaptureStatus, UploadStatus
 from app.schemas.capture import CaptureCreate, CaptureFileCreate, CaptureFileRead
 from app.schemas.job import JobCreate
 from app.services import captures, jobs, phone_access
@@ -96,19 +97,50 @@ def register(
         raise InvalidInputError(
             "bundle requires capture.hexcap, its content type and positive bytes"
         )
+    # Any bundle registration also abandons other phones' silent uploads, so one
+    # expired archive cannot hold a capture queue (or its storage) forever.
+    captures.expire_stale_uploads(db, storage)
     if capture.files:
         if len(capture.files) != 1:
             raise ConflictError("bundle requires exactly one archive")
         file = capture.files[0]
-        if (
-            file.filename != payload.filename
-            or file.bytes != payload.bytes
-            or file.content_type != CONTENT_TYPE
-            or file.status not in (UploadStatus.IN_PROGRESS, UploadStatus.COMPLETE)
-        ):
+        captures.expire_if_stale(db, storage, file)
+        if file.filename != payload.filename or file.content_type != CONTENT_TYPE:
             raise ConflictError("bundle upload differs from the existing upload")
-        return captures.file_to_read(file)
+        if file.status is UploadStatus.COMPLETE:
+            if file.bytes != payload.bytes:
+                raise ConflictError("bundle upload differs from the existing upload")
+            return captures.file_to_read(file)
+        if file.status is UploadStatus.IN_PROGRESS and file.bytes == payload.bytes:
+            return captures.file_to_read(file)  # resume
+        # A manual retry after an expired, aborted or failed upload, or a rebuilt
+        # archive of another size, restarts the same bundle on the same row.
+        return restart(db, storage, capture, file, payload)
     return captures.register_file(db, storage, capture_id, payload).file
+
+
+def restart(
+    db: Session,
+    storage: ObjectStorage,
+    capture: Capture,
+    file: CaptureFile,
+    payload: CaptureFileCreate,
+) -> CaptureFileRead:
+    if capture.status not in (CaptureStatus.AWAITING_FILES, CaptureStatus.NOT_STARTED):
+        raise ConflictError(f"capture {capture.id} is {capture.status.value}")
+    captures.drop_upload(storage, file)
+    assert payload.bytes is not None
+    file.bytes = payload.bytes
+    file.upload_id = storage.create_multipart(file.storage_key, CONTENT_TYPE)
+    file.parts_total = captures.count_parts(payload.bytes, captures.choose_part_size(payload.bytes))
+    file.parts_completed = 0
+    file.checksum = None
+    file.status = UploadStatus.IN_PROGRESS
+    file.updated_at = datetime.now(tz=UTC)
+    capture.status = CaptureStatus.AWAITING_FILES
+    db.commit()
+    db.refresh(file)
+    return captures.file_to_read(file)
 
 
 def completed_capture(db: Session, capture_id: uuid.UUID) -> Capture:
