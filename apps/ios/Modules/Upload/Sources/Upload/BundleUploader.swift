@@ -194,6 +194,7 @@ public actor BundleUploader {
       // Linux tests compile the protocol/state; only iOS has durable background PUTs.
       config = .default
     #endif
+    config.timeoutIntervalForRequest = 90
     config.httpMaximumConnectionsPerHost = 1
     let delegate = TransferDelegate(
       sent: { [weak self] part, bytes in await self?.sent(part: part, bytes: bytes) },
@@ -245,6 +246,7 @@ public actor BundleUploader {
     }
     pumping = true
     defer { pumping = false }
+    var retries = 0
     repeat {
       pumpAgain = false
       phase = state.captureID == nil ? .begin : .parts
@@ -279,6 +281,18 @@ public actor BundleUploader {
         await finish?()
       } catch {
         if !logged { log(error, phase: phase) }
+        // Reconcile from the durable identifiers, even after a lost /complete reply.
+        // Never replay a paid refinement or extend the part-window retry budget.
+        let transient: Bool
+        if case UploadError.http(let status, _) = error { transient = RetryPolicy.retryable(status: status) }
+        else { transient = RetryPolicy.retryable(error) }
+        if !logged, transient, retries < RetryPolicy.maximumRetries, !Task.isCancelled {
+          await finish?()
+          try await Task.sleep(for: RetryPolicy.delay(attempt: retries))
+          retries += 1
+          pumpAgain = true
+          continue
+        }
         state.record(error)
         try? save()
         await finish?()
@@ -388,6 +402,7 @@ public actor BundleUploader {
     }
     for part in parts {
       var put = URLRequest(url: part.url)
+      put.timeoutInterval = 90
       put.httpMethod = "PUT"
       // Never send the API bearer token to the signed object-storage URL.
       outstanding.insert(part.partNumber)

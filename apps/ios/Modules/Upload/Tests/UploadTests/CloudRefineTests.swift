@@ -14,10 +14,10 @@ private actor StoredTransport: APITransport {
   private var registeredBytes: UInt64 = 0
   let multipart: Bool
   init(multipart: Bool = false) { self.multipart = multipart }
-  var timeoutOnce = false
+  var timeouts = 0
   var rejection: (path: String?, message: String)?
   func rejectNextRequest(_ detail: String, path: String? = nil) { rejection = (path, detail) }
-  func timeOutNextRequest() { timeoutOnce = true }
+  func timeOutNextRequest(count: Int = 1) { timeouts = count }
   func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
     let url = request.url!
     paths.append(url.path)
@@ -29,8 +29,8 @@ private actor StoredTransport: APITransport {
       let body = try JSONEncoder().encode(["detail": rejection.message])
       return (body, HTTPURLResponse(url: url, statusCode: 422, httpVersion: nil, headerFields: nil)!)
     }
-    if timeoutOnce {
-      timeoutOnce = false
+    if timeouts > 0 {
+      timeouts -= 1
       throw URLError(.timedOut)
     }
     let json: String
@@ -78,7 +78,7 @@ private actor StoredTransport: APITransport {
   let uploader = try BundleUploader(
     directory: directory, apiBase: base, token: { "test-key" }, transport: transport)
   await #expect(throws: UploadError.self) { try await uploader.refineInCloud() }
-  await transport.timeOutNextRequest()
+  await transport.timeOutNextRequest(count: 1 + RetryPolicy.maximumRetries)
   await #expect(throws: URLError.self) { try await uploader.resume() }
   let interrupted = try UploadState.load(from: directory.appendingPathComponent("upload.json"))
   #expect(interrupted.lastError == nil)
@@ -86,11 +86,11 @@ private actor StoredTransport: APITransport {
   try await uploader.resume()
   let stored = await uploader.snapshot
   #expect(stored.uploadComplete && stored.jobID == nil && stored.paused != true)
-  #expect(await transport.paths == Array(repeating: "/api/v1/captures/capture/bundle-upload", count: 2))
+  #expect(await transport.paths == Array(repeating: "/api/v1/captures/capture/bundle-upload", count: 2 + RetryPolicy.maximumRetries))
   let restored = try BundleUploader(
     directory: directory, apiBase: base, token: { "test-key" }, transport: transport)
   try await restored.resume()
-  #expect(await transport.paths.count == 2)
+  #expect(await transport.paths.count == 2 + RetryPolicy.maximumRetries)
   try await restored.refineInCloud()
   #expect(await transport.paths.last == "/api/v1/captures/capture/process-bundle")
   #expect(try UploadState.load(from: directory.appendingPathComponent("upload.json")).jobID == "job")
@@ -349,4 +349,22 @@ private func diagnostics(in directory: URL) throws -> [UploadDiagnostics.Entry] 
   await uploader.sent(part: 1, bytes: bytes)
   let ack = await uploader.snapshot
   #expect(ack.progress == Double(bytes * 2) / Double(ack.totalBytes))
+}
+
+@Test func registrationTimeoutResumesWithoutAnotherTap() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+  try Data([1, 2, 3]).write(to: root.appendingPathComponent("capture.hexcap"))
+  let base = URL(string: "https://api.example.test/api/v1")!
+  var state = try UploadState(name: "Scan", totalBytes: 3)
+  state.apiBase = base.absoluteString
+  state.captureID = "capture"
+  try state.save(to: root.appendingPathComponent("upload.json"))
+  let transport = StoredTransport()
+  await transport.timeOutNextRequest()
+  let uploader = try BundleUploader(directory: root, apiBase: base, token: { "test-key" }, transport: transport)
+  try await uploader.resume()
+  #expect(await uploader.snapshot.uploadComplete)
+  #expect(await transport.paths == Array(repeating: "/api/v1/captures/capture/bundle-upload", count: 2))
 }
