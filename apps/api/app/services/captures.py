@@ -238,6 +238,8 @@ def create_handoff(db: Session, settings: Settings, capture_id: uuid.UUID) -> Ca
 
 
 def get_file(db: Session, capture_id: uuid.UUID, file_id: uuid.UUID) -> CaptureFile:
+    # Match bundle registration lock order before any provider-side effects.
+    db.execute(select(Capture.id).where(Capture.id == capture_id).with_for_update())
     file = db.get(CaptureFile, file_id, with_for_update=True)
     if file is None or file.capture_id != capture_id:
         raise NotFoundError("capture file", file_id)

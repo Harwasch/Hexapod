@@ -98,3 +98,17 @@ def test_sweep_locks_only_bundle_uploads_until_the_batch_finishes() -> None:
     sql = str(stmt.compile(dialect=dialect))
     assert "FOR UPDATE SKIP LOCKED" in sql and "JOIN captures" in sql
     assert "bundleFormat" in stmt.compile().params.values()
+
+
+def test_completion_locks_the_parent_before_the_multipart() -> None:
+    from unittest.mock import MagicMock
+
+    session = MagicMock()
+    capture, key = uuid.uuid4(), uuid.uuid4()
+    session.get.return_value = CaptureFile(id=key, capture_id=capture)
+    captures.get_file(session, capture, key)
+    # Registration locks the capture first. Reversing the order could deadlock
+    # after object storage has already committed the final bytes.
+    assert session.mock_calls[0][0] == "execute"
+    assert "FOR UPDATE" in str(session.execute.call_args.args[0])
+    session.get.assert_called_once_with(CaptureFile, key, with_for_update=True)
