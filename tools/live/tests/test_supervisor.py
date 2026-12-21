@@ -97,7 +97,9 @@ def test_dead_worker_logs_a_filtered_traceback(tmp_path, capsys):
     assert token not in "\n".join(tail)
     child = MagicMock(pid=1, poll=MagicMock(return_value=1))
     sup = service.Supervisor(
-        "https://api/api/v1", tmp_path, poll=MagicMock(return_value=[sid]),
+        "https://api/api/v1",
+        tmp_path,
+        poll=MagicMock(return_value=[sid]),
         start=MagicMock(return_value=child),
     )
     sup.tick(0)

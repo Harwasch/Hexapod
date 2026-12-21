@@ -34,7 +34,9 @@ def discover(base: str) -> list[str]:
 
 
 _SECRET = re.compile(r"(eyJ[\w-]+\.[\w-]+\.[\w-]+|[A-Za-z0-9+/_=-]{32,})")
-_RTC = re.compile(r"ice|ufrag|pwd|candidate|sdp|fingerprint|token|secret|password", re.I)
+_RTC = re.compile(
+    r"\bice\b|ice-|ufrag|\bpwd\b|candidate|\bsdp\b|fingerprint|token|secret|password", re.IGNORECASE
+)
 
 
 def stderr_path(folder: Path, name: str, url: str) -> Path:
@@ -80,8 +82,14 @@ class Child:
     ) -> None:
         self.process = None
         self.retry = now + self.delay
-        log("worker_exit", scene=scene, worker=name, code=code, retry_seconds=self.delay,
-            error=tail or [])
+        log(
+            "worker_exit",
+            scene=scene,
+            worker=name,
+            code=code,
+            retry_seconds=self.delay,
+            error=tail or [],
+        )
         self.delay = min(60, self.delay * 2)
 
 
