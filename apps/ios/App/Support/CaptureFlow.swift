@@ -41,8 +41,10 @@ enum CapturePhase: Equatable, Sendable {
     }
   }
   func elapsed(at date: Date) -> TimeInterval {
-    guard case .recording(let start) = self else { return 0 }
-    return max(0, date.timeIntervalSince(start))
+    switch self {
+    case .recording(let start), .paused(let start): max(0, date.timeIntervalSince(start))
+    default: 0
+    }
   }
   static func time(_ seconds: TimeInterval) -> String {
     let value = max(0, Int(seconds))

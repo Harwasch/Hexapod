@@ -1,0 +1,121 @@
+import Foundation
+import LiveLink
+#if os(iOS)
+  import Observation
+#endif
+
+enum ScanPreferences {
+  static let quality = "hex.scan.quality"
+  static let improve = "hex.scan.improve"
+  static let stream = "hex.scan.stream"
+  static let join = "hex.scan.autoJoin"
+  static let voice = "hex.ask.enabled"
+
+  static func enabled(_ key: String, in defaults: UserDefaults = .standard) -> Bool {
+    defaults.object(forKey: key) == nil || defaults.bool(forKey: key)
+  }
+  static func build(in defaults: UserDefaults = .standard) -> ScanBuild {
+    let quality = defaults.string(forKey: quality).flatMap(ScanQuality.init(rawValue:)) ?? .fast
+    return ScanBuild(quality: quality, keepImproving: defaults.bool(forKey: improve))
+  }
+}
+
+extension ScanQuality {
+  // ScanQuality.price is the live product estimate. There is no cloud ETA before submission.
+  var minutes: Int {
+    switch self {
+    case .fast: 2
+    case .high: 8
+    case .max: 25
+    }
+  }
+  func remaining(fraction: Double, seconds: Double? = nil) -> String {
+    let estimate = seconds ?? Double(minutes * 60) * (1 - fraction)
+    guard estimate.isFinite, (0...86400).contains(estimate) else { return "—" }
+    let total = Int(ceil(estimate))
+    return String(format: "%d:%02d", total / 60, total % 60)
+  }
+}
+
+/// Admission and Stop can finish in either order. Keep membership outside the immutable archive.
+struct ScanVisit: Codable, Sendable {
+  let sceneID: UUID?
+  var name: String?
+  var quality: ScanQuality?
+
+  private static let lock = NSLock()
+  private static func url(_ directory: URL) -> URL {
+    ScanSidecars(capture: directory).directory.appendingPathComponent("place.json")
+  }
+  static func read(_ directory: URL) -> Self? {
+    guard let data = try? ScanMetadata.read(url(directory), limit: 64 << 10) else { return nil }
+    return try? JSONDecoder().decode(Self.self, from: data)
+  }
+  func save(_ directory: URL) throws {
+    try Self.lock.withLock {
+      let file = Self.url(directory)
+      let previous = Self.read(directory)
+      let value = Self(sceneID: sceneID ?? previous?.sceneID, name: name ?? previous?.name,
+        quality: quality ?? previous?.quality)
+      try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
+        withIntermediateDirectories: true)
+      try JSONEncoder().encode(value).write(to: file, options: .atomic)
+    }
+  }
+}
+
+struct ScanPlace: Identifiable, Sendable {
+  enum ID: Hashable, Sendable { case scene(UUID), single(String) }
+  let id: ID
+  let latest: CaptureRow
+  let scans: [CaptureRow]
+  var name: String { latest.placeName }
+  static func grouped(_ captures: [CaptureRow]) -> [Self] {
+    let ordered = captures.sorted { $0.date == $1.date ? $0.id < $1.id : $0.date > $1.date }
+    let groups = Dictionary(grouping: ordered, by: \.placeID)
+    return ordered.compactMap { row in
+      guard let scans = groups[row.placeID], scans.first?.id == row.id else { return nil }
+      return Self(id: row.placeID, latest: row, scans: scans)
+    }
+  }
+}
+
+extension CaptureRow {
+  var placeID: ScanPlace.ID { visit?.sceneID.map(ScanPlace.ID.scene) ?? .single(id) }
+  var placeName: String {
+    if let title = visit?.name, !title.isEmpty, title != "iPhone scan" { return title }
+    return name
+  }
+}
+
+enum RecordingChip: Equatable {
+  case hidden, live, reconnecting, paused
+  init(phase: CapturePhase, streaming: Bool?) {
+    if phase.isPaused { self = .paused }
+    else if !phase.preservesSession || streaming == nil { self = .hidden }
+    else { self = streaming == true ? .live : .reconnecting }
+  }
+}
+
+/// A late publish or disconnect belongs to the old recording, never its successor.
+#if os(iOS)
+  @Observable
+#endif
+@MainActor final class RoomActivity {
+  static let shared = RoomActivity()
+  private(set) var scanID: UUID?
+  private(set) var sceneID: UUID?
+  private(set) var streaming: Bool?
+  var liveScene: UUID? { streaming == true ? sceneID : nil }
+
+  func begin(_ id: UUID?) {
+    scanID = id
+    sceneID = nil
+    streaming = nil
+  }
+  func update(_ id: UUID, streaming: Bool, scene: UUID? = nil) {
+    guard id == scanID else { return }
+    if let scene { sceneID = scene }
+    self.streaming = streaming
+  }
+}

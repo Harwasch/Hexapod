@@ -8,11 +8,13 @@ import Upload
 struct CaptureSummary: Sendable {
   let version: Int
   let startedAt: String
+  let frameCount: Int
   let engine, mode, video: String?
   let enoughViews, simulated: Bool
 
   init(_ manifest: CaptureManifest) {
     version = manifest.version
+    frameCount = manifest.frameCount
     startedAt = manifest.startedAt
     engine = manifest.engine
     mode = manifest.mode
@@ -28,6 +30,7 @@ struct CaptureRow: Identifiable, Sendable {
   let manifest: CaptureSummary?
   let details: CaptureDetails?
   let date: Date
+  let visit: ScanVisit?
   var remote: CatalogCaptureState?
   var serverUnavailable = false
   var id: String {
@@ -42,6 +45,7 @@ struct CaptureRow: Identifiable, Sendable {
     self.local = local
     isModel = local.isModel || local.interrupted
     details = local.details
+    visit = local.quarantined ? nil : ScanVisit.read(local.directory)
     manifest = local.summary ?? local.manifest.map(CaptureSummary.init)
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]

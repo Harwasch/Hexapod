@@ -1,0 +1,69 @@
+import Foundation
+import LiveLink
+import Testing
+@testable import AppSupport
+
+@Test func placesUseSceneIdentityAndKeepUnmatchedScansSeparate() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let site = UUID(), scene = UUID()
+  func row(_ id: String, _ sceneID: UUID?) throws -> CaptureRow {
+    let directory = root.appendingPathComponent("Captures/\(id)")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let details = CaptureDetails(siteName: "Ranch", siteID: site, duration: 1)
+    try JSONEncoder().encode(details).write(to: directory.appendingPathComponent("capture-info.json"))
+    if let sceneID { try ScanVisit(sceneID: sceneID).save(directory) }
+    return CaptureRow(LocalCapture(directory: directory, upload: nil))
+  }
+  let a = try row("a", scene), b = try row("b", scene)
+  let places = try ScanPlace.grouped([row("c", UUID()), a, row("d", nil), b, row("e", nil)])
+  #expect(places.count == 4)
+  #expect(places.map(\.latest.date) == places.map(\.latest.date).sorted(by: >))
+  let visits = try #require(places.first { $0.id == .scene(scene) })
+  #expect(Set(visits.scans.map(\.id)) == ["a", "b"])
+  #expect(visits.scans.first?.date == max(a.date, b.date))
+  try ScanVisit(sceneID: scene, name: "Workshop", quality: .high).save(a.local.directory)
+  try ScanVisit(sceneID: scene).save(a.local.directory)
+  let restored = CaptureRow(a.local)
+  #expect(restored.visit?.quality == .high)
+  #expect(restored.placeName == "Workshop")
+  #expect(!FileManager.default.fileExists(atPath: a.local.directory.appendingPathComponent("place.json").path))
+}
+
+@Test @MainActor func onlyStreamingShowsLiveAndInterruptionWins() {
+  let start = Date(), scan = UUID(), scene = UUID()
+  let room = RoomActivity()
+  room.begin(scan)
+  #expect(RecordingChip(phase: .recording(start), streaming: room.streaming) == .hidden)
+  room.update(scan, streaming: true, scene: scene)
+  #expect(room.liveScene == scene)
+  #expect(RecordingChip(phase: .recording(start), streaming: room.streaming) == .live)
+  room.update(scan, streaming: false)
+  #expect(room.liveScene == nil)
+  #expect(RecordingChip(phase: .recording(start), streaming: room.streaming) == .reconnecting)
+  for active: Bool? in [true, false, nil] {
+    #expect(RecordingChip(phase: .paused(start), streaming: active) == .paused)
+    #expect(RecordingChip(phase: .failed, streaming: active) == .hidden)
+    #expect(RecordingChip(phase: .idle, streaming: active) == .hidden)
+  }
+  #expect(CapturePhase.paused(start).elapsed(at: start.addingTimeInterval(4)) == 4)
+  room.begin(UUID())
+  room.update(scan, streaming: true, scene: scene)
+  #expect(room.streaming == nil && room.liveScene == nil)
+}
+
+@Test func buildDefaultsKeepOfflineFastAvailableAndUseOneEstimate() throws {
+  let id = UUID().uuidString
+  let defaults = try #require(UserDefaults(suiteName: id))
+  defer { defaults.removePersistentDomain(forName: id) }
+  #expect(ScanPreferences.build(in: defaults) == ScanBuild())
+  #expect(ScanPreferences.enabled(ScanPreferences.stream, in: defaults))
+  defaults.set(false, forKey: ScanPreferences.stream)
+  #expect(!ScanPreferences.enabled(ScanPreferences.stream, in: defaults))
+  defaults.set("high", forKey: ScanPreferences.quality)
+  defaults.set(true, forKey: ScanPreferences.improve)
+  #expect(ScanPreferences.build(in: defaults) == ScanBuild(quality: .high, keepImproving: true))
+  #expect(ScanQuality.allCases.map(\.minutes) == [2, 8, 25])
+  #expect(ScanQuality.high.remaining(fraction: 0.5) == "4:00")
+  #expect(ScanQuality.fast.remaining(fraction: 0.5, seconds: 14) == "0:14")
+}
