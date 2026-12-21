@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -32,17 +33,39 @@ def discover(base: str) -> list[str]:
     return [str(UUID(i)) for i in ids]
 
 
+_SECRET = re.compile(r"(eyJ[\w-]+\.[\w-]+\.[\w-]+|[A-Za-z0-9+/_=-]{32,})")
+_RTC = re.compile(r"ice|ufrag|pwd|candidate|sdp|fingerprint|token|secret|password", re.I)
+
+
+def stderr_path(folder: Path, name: str, url: str) -> Path:
+    return folder / f"{name}-{url.rsplit('/', 1)[1]}.stderr"
+
+
+def failure_tail(path: Path, limit: int = 12) -> list[str]:
+    """The Python traceback of a dead worker, without RTC or credential lines."""
+    try:
+        lines = path.read_text(errors="replace").splitlines()[-400:]
+    except OSError:
+        return []
+    start = max((i for i, line in enumerate(lines) if line.startswith("Traceback")), default=None)
+    picked = lines[start:] if start is not None else lines[-limit:]
+    kept = [_SECRET.sub("<redacted>", line)[:300] for line in picked if not _RTC.search(line)]
+    return kept[-limit:]
+
+
 def spawn(name: str, url: str, folder: Path) -> subprocess.Popen:
     args = [sys.executable, "-m", name, url]
     if name == "refine":
         args.append(str(folder / f"refine-{url.rsplit('/', 1)[1]}.sqlite"))
-    # Native RTC diagnostics may contain ICE credentials.
-    return subprocess.Popen(
-        args,
-        cwd=Path(__file__).resolve().parents[1],
-        env=dict(os.environ, SCENE_URL=url, LIVE_STATE=str(folder)),
-        stderr=subprocess.DEVNULL,
-    )
+    # Native RTC diagnostics may contain ICE credentials: stderr stays in a
+    # machine-local file and only a filtered traceback reaches the logs.
+    with stderr_path(folder, name, url).open("wb") as err:
+        return subprocess.Popen(
+            args,
+            cwd=Path(__file__).resolve().parents[1],
+            env=dict(os.environ, SCENE_URL=url, LIVE_STATE=str(folder)),
+            stderr=err,
+        )
 
 
 @dataclass
@@ -52,10 +75,13 @@ class Child:
     retry: float = 0
     delay: int = 1
 
-    def failed(self, now: float, scene: str, name: str, code: int | None) -> None:
+    def failed(
+        self, now: float, scene: str, name: str, code: int | None, tail: list[str] | None = None
+    ) -> None:
         self.process = None
         self.retry = now + self.delay
-        log("worker_exit", scene=scene, worker=name, code=code, retry_seconds=self.delay)
+        log("worker_exit", scene=scene, worker=name, code=code, retry_seconds=self.delay,
+            error=tail or [])
         self.delay = min(60, self.delay * 2)
 
 
@@ -126,7 +152,9 @@ class Supervisor:
                     if now - child.started >= 120:
                         child.delay = 1
                     if code is not None:
-                        child.failed(now, scene, name, code)
+                        url = self.base + "/scenes/" + scene
+                        tail = failure_tail(stderr_path(self.folder, name, url)) if code else []
+                        child.failed(now, scene, name, code, tail)
                 elif group.idle is None and now >= child.retry:
                     try:
                         child.process = self.start(

@@ -77,3 +77,33 @@ def test_discovery_and_worker_credentials(monkeypatch, tmp_path):
     env = launch.call_args.kwargs["env"]
     assert env["SCENE_URL"] == url and env["API_WRITE_TOKEN"] == token
     assert launch.call_args.args[0][-2:] == [url, str(tmp_path / f"refine-{sid}.sqlite")]
+
+
+def test_dead_worker_logs_a_filtered_traceback(tmp_path, capsys):
+    sid = str(uuid4())
+    url = "https://api/api/v1/scenes/" + sid
+    path = service.stderr_path(tmp_path, "buildup", url)
+    token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJlc2lnbmF0dXJl"
+    path.write_text(
+        "noise before\n"
+        "Traceback (most recent call last):\n"
+        '  File "buildup/__main__.py", line 9, in run\n'
+        "a=candidate:1 1 udp 2122260223 10.0.0.1 7882 typ host ufrag abc pwd secretpwd\n"
+        f"livekit.ConnectError: join failed with token {token}\n"
+    )
+    tail = service.failure_tail(path)
+    assert tail[0].startswith("Traceback") and "buildup/__main__.py" in tail[1]
+    assert not any("candidate" in line or "pwd" in line for line in tail)
+    assert token not in "\n".join(tail)
+    child = MagicMock(pid=1, poll=MagicMock(return_value=1))
+    sup = service.Supervisor(
+        "https://api/api/v1", tmp_path, poll=MagicMock(return_value=[sid]),
+        start=MagicMock(return_value=child),
+    )
+    sup.tick(0)
+    capsys.readouterr()
+    path.write_text("Traceback (most recent call last):\nValueError: bad pose\n")
+    sup.tick(1)
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    exits = [e for e in events if e["event"] == "worker_exit" and e["worker"] == "buildup"]
+    assert exits and exits[0]["error"][-1] == "ValueError: bad pose"
