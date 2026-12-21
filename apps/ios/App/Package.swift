@@ -6,6 +6,7 @@
     platforms: [.iOS("26.0"), .macOS(.v15)],
     products: [.library(name: "AppSupport", targets: ["AppSupport"])],
     dependencies: [
+      .package(path: "../Modules/Networking"),
       .package(path: "../Modules/LiveLink"), .package(path: "../Modules/EntitySchema"),
       .package(path: "../Modules/Capture"), .package(path: "../Modules/Voice"),
       .package(path: "../Modules/Router"), .package(path: "../Modules/Perception"),
@@ -18,10 +19,10 @@
         name: "AppSupport",
         dependencies: [
           "Capture", "Voice", "Router", "Perception", "ARAnswer", "Cloud", "Globe", "LiveSplat",
-          "Upload", "EntitySchema", "PhoneTrain", "LiveLink",
+          "Upload", "EntitySchema", "PhoneTrain", "LiveLink", "Networking",
         ],
         path: "Support"),
       .testTarget(
-        name: "AppSupportTests", dependencies: ["AppSupport", "Capture", "LiveSplat"], path: "Tests"),
+        name: "AppSupportTests", dependencies: ["AppSupport", "Capture", "LiveSplat", "Networking", "LiveLink"], path: "Tests"),
     ])
 #endif

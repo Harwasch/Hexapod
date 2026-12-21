@@ -44,7 +44,12 @@ import Upload
       if fixtureAPI == nil {
         network.pathUpdateHandler = { [weak self] path in
           let offline = path.status != .satisfied
-          Task { @MainActor [weak self] in self?.offline = offline }
+          Task { @MainActor [weak self] in
+            guard let self else { return }
+            let restored = self.offline && !offline
+            self.offline = offline
+            if restored { await self.resumeQueued(models: .shared) }
+          }
         }
         network.start(queue: .main)
       }

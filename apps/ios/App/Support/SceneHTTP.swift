@@ -1,0 +1,59 @@
+import Foundation
+import LiveLink
+import Networking
+#if canImport(FoundationNetworking)
+  import FoundationNetworking
+#endif
+
+enum SceneHTTP {
+  static func request(_ url: URL, token: String, method: String = "POST") -> URLRequest {
+    var request = URLRequest(url: url)
+    request.httpMethod = method
+    request.timeoutInterval = 90
+    if !token.isEmpty { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
+    if method == "POST" { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+    return request
+  }
+
+  // RoomStartRetry owns re-admission, including fresh grants after reconnects.
+  static func grant(_ request: URLRequest, expected: Int,
+    transport: any APITransport = URLSessionAPITransport()) async throws -> Data {
+    let (body, response) = try await transport.data(for: request)
+    guard response.statusCode == expected else { throw RoomResponseError(status: response.statusCode) }
+    return body
+  }
+}
+
+struct SceneDecision: Decodable, Sendable {
+  let id: UUID
+  let name: String?
+  let quality: ScanQuality?
+  let keepImproving: Bool
+}
+
+extension SceneHTTP {
+  static func stop(_ scanID: String, configuration: ServiceConfiguration) async throws -> SceneDecision {
+    guard let root = configuration.sceneRoot else { throw URLError(.badURL) }
+    let post = request(root.appendingPathComponent("phone/" + scanID + "/stop"), token: configuration.writeToken)
+    let data = try await APIClient().data(for: post)
+    return try JSONDecoder().decode(SceneDecision.self, from: data)
+  }
+
+  static func build(_ choice: ScanBuild, scanID: String, sceneID: UUID,
+    configuration: ServiceConfiguration) async throws -> SceneDecision {
+    guard let root = configuration.sceneRoot else { throw URLError(.badURL) }
+    var post = request(root.appendingPathComponent(sceneID.uuidString + "/build"), token: configuration.writeToken)
+    post.httpBody = try JSONSerialization.data(withJSONObject: [
+      "scanId": scanID, "quality": choice.quality.rawValue, "keepImproving": choice.keepImproving,
+    ])
+    // A paid submission is never automatically repeated.
+    let data = try await grant(post, expected: 200)
+    return try JSONDecoder().decode(SceneDecision.self, from: data)
+  }
+
+  static func active(configuration: ServiceConfiguration) async throws -> Set<UUID> {
+    guard let root = configuration.sceneRoot else { throw URLError(.badURL) }
+    let get = request(root.appendingPathComponent("active"), token: configuration.writeToken, method: "GET")
+    return try JSONDecoder().decode(Set<UUID>.self, from: try await APIClient().data(for: get))
+  }
+}

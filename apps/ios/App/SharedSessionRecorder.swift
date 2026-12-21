@@ -89,6 +89,14 @@
           self.writer = writer
           self.directory = directory
           ingress.start(writer, video: video, model: model, journal: worker.journal)
+          finishing = false
+          isRecording = true
+          location.delegate = self
+          if [.authorizedAlways, .authorizedWhenInUse].contains(location.authorizationStatus) {
+            location.startUpdatingLocation()
+          }
+          onChange?(true, false)
+          onPhase?(.recording(Date()))
           #if canImport(LiveKit)
             if let scanID = UUID(uuidString: directory.lastPathComponent) {
               previewTask = RoomPublisher.start(scanID: scanID, ingress: ingress, directory: directory, target: target) { [weak self] in
@@ -100,14 +108,6 @@
               }
             }
           #endif
-          finishing = false
-          isRecording = true
-          location.delegate = self
-          if [.authorizedAlways, .authorizedWhenInUse].contains(location.authorizationStatus) {
-            location.startUpdatingLocation()
-          }
-          onChange?(true, false)
-          onPhase?(.recording(Date()))
         } catch {
           if generation == id {
             ModelDiagnostics.failure(error, stage: "start", directory: directory)

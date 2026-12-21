@@ -93,18 +93,12 @@ enum HexStyle {
       guard phase == .active else { return }
       if LaunchMode.current.isUITest { return }
       let config = registry.configuration
-      guard let root = config.sceneRoot else { return }
+      guard config.sceneRoot != nil else { return }
       while !Task.isCancelled {
-        var request = URLRequest(url: root.appendingPathComponent("active"))
-        if !config.writeToken.isEmpty {
-          request.setValue("Bearer " + config.writeToken, forHTTPHeaderField: "Authorization")
-        }
-        request.timeoutInterval = 8
         do {
-          let (data, response) = try await URLSession.shared.data(for: request)
+          let active = try await SceneHTTP.active(configuration: config)
           guard !Task.isCancelled else { return }
-          guard (response as? HTTPURLResponse)?.statusCode == 200 else { activeScenes = []; return }
-          activeScenes = try JSONDecoder().decode(Set<UUID>.self, from: data)
+          activeScenes = active
         } catch { activeScenes = [] }
         do { try await Task.sleep(for: .seconds(12)) } catch { return }
       }

@@ -20,6 +20,8 @@ packages:
   LiveKit:
     url: https://github.com/livekit/client-sdk-swift.git
     exactVersion: 2.9.0
+  Networking:
+    path: Modules/Networking
   LiveLink:
     path: Modules/LiveLink
   GLTFKit2:
@@ -82,6 +84,7 @@ targets:
       - package: Globe
       - package: Capture
       - package: LiveSplat
+      - package: Networking
       - package: LiveLink
       - package: LiveKit
         product: LiveKit

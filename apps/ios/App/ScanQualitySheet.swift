@@ -24,36 +24,9 @@
     @State private var sceneID: UUID?
     @State private var failed = false
 
-    private struct Decision: Decodable {
-      let id: UUID
-      let name: String?
-      let quality: ScanQuality?
-      let keepImproving: Bool
-    }
+    private var configuration: ServiceConfiguration { ServiceConfiguration(defaults: .standard) }
 
-    private func post(_ path: String, build: ScanBuild? = nil) async throws -> Decision {
-      let config = ServiceConfiguration(defaults: .standard)
-      guard let root = config.sceneRoot else { throw URLError(.badURL) }
-      var request = URLRequest(url: root.appendingPathComponent(path))
-      request.httpMethod = "POST"
-      request.timeoutInterval = 8
-      if !config.writeToken.isEmpty {
-        request.setValue("Bearer " + config.writeToken, forHTTPHeaderField: "Authorization")
-      }
-      if let build {
-        request.httpBody = try JSONSerialization.data(withJSONObject: [
-          "scanId": capture.id, "quality": build.quality.rawValue, "keepImproving": build.keepImproving,
-        ])
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-      }
-      let (data, response) = try await URLSession.shared.data(for: request)
-      guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-        throw URLError(.badServerResponse)
-      }
-      return try JSONDecoder().decode(Decision.self, from: data)
-    }
-
-    private func receive(_ decision: Decision) {
+    private func receive(_ decision: SceneDecision) {
       guard !Task.isCancelled else { return }
       let firstDecision = sceneID != decision.id
       sceneID = decision.id
@@ -86,22 +59,31 @@
         accept(build)
         return
       }
+      // Fast without cloud improvement is local. Never hold its UI on Stop or a grant.
+      if build == ScanBuild() {
+        accept(build)
+        guard !capture.isSimulated, !LaunchMode.current.isUITest else { return }
+        Task { [capture, configuration] in
+          guard let decision = try? await SceneHTTP.stop(capture.id, configuration: configuration) else { return }
+          try? ScanVisit(sceneID: decision.id, name: decision.name, quality: decision.quality).save(capture.directory)
+          if decision.quality == nil {
+            _ = try? await SceneHTTP.build(build, scanID: capture.id, sceneID: decision.id, configuration: configuration)
+          }
+        }
+        return
+      }
       do {
         if sceneID == nil && !capture.isSimulated && !LaunchMode.current.isUITest {
-          receive(try await post("phone/" + capture.id + "/stop"))
+          receive(try await SceneHTTP.stop(capture.id, configuration: configuration))
         }
         guard case .submitting = flow.phase else { return }
         guard let sceneID else {
           throw URLError(.notConnectedToInternet)
         }
-        receive(try await post(sceneID.uuidString + "/build", build: build))
+        receive(try await SceneHTTP.build(build, scanID: capture.id, sceneID: sceneID, configuration: configuration))
       } catch {
-        if sceneID == nil && build.quality == .fast && !build.keepImproving {
-          accept(build)
-        } else {
-          flow.retry()
-          failed = true
-        }
+        flow.retry()
+        failed = true
       }
     }
 
@@ -212,7 +194,7 @@
         guard !capture.isSimulated && !LaunchMode.current.isUITest else { return }
         while !Task.isCancelled {
           if flow.phase == .choosing,
-            let decision = try? await post("phone/" + capture.id + "/stop"),
+            let decision = try? await SceneHTTP.stop(capture.id, configuration: configuration),
             !Task.isCancelled
           {
             if flow.phase == .choosing { receive(decision) }

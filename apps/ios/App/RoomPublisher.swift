@@ -77,9 +77,7 @@
     }
 
     private static func grant(_ request: URLRequest, expected: Int) async throws -> Grant {
-      let (body, response) = try await URLSession.shared.data(for: request)
-      guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-      guard http.statusCode == expected else { throw RoomResponseError(status: http.statusCode) }
+      let body = try await SceneHTTP.grant(request, expected: expected)
       return try JSONDecoder().decode(Grant.self, from: body)
     }
 
@@ -116,14 +114,7 @@
       ingress.attachPreview(preview)
       return Task.detached(priority: .utility) {
         defer { preview.finish() }
-        var request = URLRequest(url: root.appendingPathComponent("phone"))
-        request.httpMethod = "POST"
-        request.timeoutInterval = 10
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let token = config.writeToken
-        if !token.isEmpty {
-          request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-        }
+        var request = SceneHTTP.request(root.appendingPathComponent("phone"), token: config.writeToken)
         let context = CIContext(options: [.cacheIntermediates: false])
         var burst = PlaceRequest(location: await location())
         burst.choice = target?.uuidString ?? (automatic ? nil : "new")
