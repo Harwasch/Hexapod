@@ -58,6 +58,7 @@ final class SessionJournal: @unchecked Sendable {
   private var total = 0, meshBytes = 0, surfaceBytes = 0
   private var limited = Set<String>()
   private var failure: (any Error)?
+  private var surfaced = false
   private let budget: Int
   private let directory: URL
 
@@ -119,16 +120,21 @@ final class SessionJournal: @unchecked Sendable {
   }
 
   func record(_ event: SessionEvent) {
-    lock.withLock {
+    let first: (any Error)? = lock.withLock {
       do {
         switch event {
         case .frame, .skipped, .anchors, .mesh:
-          if total >= budget * 3 / 4 { try limit("samples"); return }
+          if total >= budget * 3 / 4 { try limit("samples"); return nil }
         default: break
         }
         try append(event)
       } catch { failure = error }
+      guard let failure, !surfaced else { return nil }
+      surfaced = true
+      return failure
     }
+    // Capture continues without replay data; the continuation says why, once.
+    if let first { Self.note(.error(stage: "journal", code: ModelDiagnostics.reason(first)), in: directory) }
   }
 
   var canSnapshot: Bool {
@@ -198,7 +204,12 @@ final class SessionJournal: @unchecked Sendable {
 
   func optional(_ stage: String, _ write: () throws -> Void) {
     do { try write() }
-    catch { record(.error(stage: stage, code: ModelDiagnostics.reason(error))) }
+    catch {
+      let code = ModelDiagnostics.reason(error)
+      record(.error(stage: stage, code: code))
+      // Without a working log, keep the omission visible in the local continuation.
+      if lock.withLock({ failure != nil }) { Self.note(.error(stage: stage, code: code), in: directory) }
+    }
   }
 
   func saveDetails(_ details: CaptureDetails, bundle: CaptureBundleWriter) {

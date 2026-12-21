@@ -403,3 +403,29 @@ func optionalReplayFailurePreservesModel(sidecar: String) throws {
   try PreparedArchive.ensure(bundle: folder, archive: archive)
   #expect(try CaptureArchive.readManifest(from: archive) == stored)
 }
+
+// A broken replay log must never fail capture, but it must not go silent either.
+@Test func journalFailureDuringFramesIsSurfacedWithoutFailingCapture() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let folder = root.appendingPathComponent("Captures/frames")
+  let writer = try CaptureBundleWriter(directory: folder, device: "Simulated")
+  try FileManager.default.createDirectory(at: folder.appendingPathComponent("session.jsonl"),
+    withIntermediateDirectories: true)
+  let journal = try SessionJournal(folder, device: "Simulated", model: true, video: false)
+  try writer.append(sample(0))
+  journal.record(.frame(index: 0, time: 0))
+  journal.record(.frame(index: 1, time: 0.1))
+  journal.optional("smoothedDepth") { throw CaptureError.invalidFrame }
+  try writer.appendStill(sample(0.25), blurPixels: 1, jpeg: Data([1]))
+  _ = try journal.publish(writer, model: true, video: false)
+  let tail = try String(contentsOf: folder.appendingPathComponent("lifecycle.jsonl"), encoding: .utf8)
+  let stages = tail.split(separator: "\n").compactMap { line -> String? in
+    guard let row = try? JSONDecoder().decode(SessionRecord.self, from: Data(line.utf8)),
+      case .error(let stage, _) = row.event else { return nil }
+    return stage
+  }
+  #expect(stages.filter { $0 == "journal" }.count == 1)
+  #expect(stages.contains("smoothedDepth"))
+  #expect(try !LocalCapture.list(at: folder.deletingLastPathComponent())[0].interrupted)
+}
