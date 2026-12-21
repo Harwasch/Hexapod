@@ -40,6 +40,9 @@ class ScanBuild(CamelModel):
 
 
 class SceneRead(SceneCreate):
+    # Only on GET /scenes?deleted=true rows. Restore until deletedAt + 7 days.
+    deleted_at: AwareDatetime | None = None
+    restore_until: AwareDatetime | None = None
     visit_count: int | None = None
     merged_into: UUID | None = None
     updated_at: AwareDatetime | None = None
@@ -292,3 +295,19 @@ class BundleDiff(CamelModel):
     # Archive members the server already holds byte for byte at that size.
     have: list[BundleMember]
     live: LiveReceived
+
+
+class LodLevel(CamelModel):
+    level: int
+    triangles: int
+    # Relative to the scene base: GET /scenes/{id}{path}.
+    path: str
+
+
+class LodManifest(CamelModel):
+    """GET /scenes/{id}/lod. Coarse first, then finer."""
+
+    version: int
+    mesh: list[LodLevel]
+    # Longest edge that /previews/{version}?max= honours for keyframes.
+    photo_max: int | None = None

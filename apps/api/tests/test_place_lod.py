@@ -1,0 +1,98 @@
+import base64
+import io
+import struct
+from typing import Any
+
+import numpy as np
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from app.services import place_lod
+from tests.test_places import ROOT, observation, start
+from tests.test_places import rooms as rooms
+
+
+def grid_packet(anchor: int, n: int, offset: float) -> bytes:
+    """An n x n vertex sheet: 2 (n - 1)^2 triangles at 1 cm spacing."""
+    ys, xs = np.mgrid[0:n, 0:n]
+    xyz = np.column_stack((xs.ravel() * 0.01 + offset, np.zeros(n * n), ys.ravel() * 0.01))
+    tris = []
+    for j in range(n - 1):
+        for i in range(n - 1):
+            a = j * n + i
+            tris += [a, a + 1, a + n, a + 1, a + n + 1, a + n]
+    head = struct.pack("<BBQIIHH", 1, 1, 0, anchor, 0x808080, n * n, len(tris))
+    return head + xyz.astype("<f4").tobytes() + np.array(tris, "<u2").tobytes()
+
+
+def chunk(rooms: TestClient, place: str, sensor: str, anchor: int, blob: bytes) -> None:
+    body = {
+        "op": "upsert",
+        "expectedVersion": 0,
+        "previewBase64": base64.b64encode(blob).decode(),
+        "element": {
+            "id": f"mesh:{sensor}:{anchor}",
+            "class": "chunk",
+            "layer": "mesh",
+            "pose": [0, 0, 0, 0, 0, 0, 1],
+            "bounds": [0, 0, 0, 1, 1, 1],
+            "provenance": "observed",
+            "evidenceRefs": [sensor],
+        },
+    }
+    assert rooms.post(f"{ROOT}/{place}/versions", json=body).status_code == 200
+
+
+def triangles(body: bytes) -> int:
+    total, at = 0, 0
+    while at < len(body):
+        n, count = struct.unpack_from("<HH", body, at + 18)
+        total += count // 3
+        at += 22 + 12 * n + 2 * count
+    assert at == len(body)
+    return total
+
+
+def test_lod_serves_a_coarse_whole_place_first(rooms: TestClient) -> None:
+    _, place = start(rooms, [observation()])
+    sensor = rooms.get(f"{ROOT}/{place}/snapshot").json()["scans"][0]["sensorId"]
+    # 4 chunks x 2 x 99^2 = 78k triangles. A v1 packet holds at most 21845.
+    for anchor in range(4):
+        chunk(rooms, place, sensor, anchor, grid_packet(anchor, 100, anchor * 2.0))
+    manifest = rooms.get(f"{ROOT}/{place}/lod").json()
+    assert manifest["photoMax"] == 320
+    levels = {m["level"]: m for m in manifest["mesh"]}
+    assert levels[0]["triangles"] <= 50_000 < levels[1]["triangles"] == 4 * 2 * 99**2
+    for index, entry in levels.items():
+        body = rooms.get(f"{ROOT}/{place}{entry['path']}")
+        assert body.status_code == 200
+        assert triangles(body.content) == entry["triangles"], index
+    assert rooms.get(f"{ROOT}/{place}/lod/mesh/7").status_code == 404
+    assert rooms.get(f"/api/v1/places/{place}/lod").json() == manifest
+
+
+def test_small_photo_keeps_the_keyframe_layout(rooms: TestClient) -> None:
+    _, place = start(rooms, [observation()])
+    (frame,) = rooms.get(f"{ROOT}/{place}/snapshot").json()["elements"]
+    full = rooms.get(f"{ROOT}/{place}/previews/{frame['version']}").content
+    small = rooms.get(f"{ROOT}/{place}/previews/{frame['version']}", params={"max": 320}).content
+    head = 24 + 2 * 80 * 60
+    assert small[:head] == full[:head] and len(small) < len(full)
+    with Image.open(io.BytesIO(small[head:])) as image:
+        assert max(image.size) == 320
+    assert place_lod.small_keyframe(b"not a keyframe", 64) == b"not a keyframe"
+
+
+def test_deleted_places_are_listed_for_restore(rooms: TestClient) -> None:
+    _, place = start(rooms, [observation()])
+    scan = rooms.get(f"{ROOT}/{place}/snapshot").json()["scans"][0]["id"]
+    assert rooms.post(f"{ROOT}/phone/{scan}/stop").status_code == 200
+    assert rooms.delete(f"{ROOT}/{place}/scans/{scan}").status_code == 204
+    assert rooms.post(f"{ROOT}/{place}/scans/{scan}/restore").status_code == 200
+    assert rooms.delete(f"{ROOT}/{place}").status_code == 204
+    (row,) = rooms.get(ROOT, params={"deleted": "true"}).json()
+    assert row["id"] == place and row["deletedAt"] and row["restoreUntil"] > row["deletedAt"]
+    assert rooms.get(ROOT).json() == []
+    assert rooms.post(f"{ROOT}/{place}/restore").status_code == 200
+    restored: Any = rooms.get(ROOT).json()
+    assert [r["id"] for r in restored] == [place] and restored[0]["deletedAt"] is None

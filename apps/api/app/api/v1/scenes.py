@@ -38,7 +38,7 @@ from app.models.scene import (
     Sensor,
 )
 from app.schemas import scene as s
-from app.services import place_retention, scan_build
+from app.services import place_lod, place_retention, scan_build
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.phone_device import device_id
 from app.services.scene_history import (
@@ -160,8 +160,20 @@ def create_scene(value: s.SceneCreate, db: DbSession) -> s.SceneRead:
 
 @router.get("", dependencies=operator)
 def scenes(
-    db: DbSession, capture_id: Annotated[UUID | None, Query(alias="captureId")] = None
+    db: DbSession,
+    capture_id: Annotated[UUID | None, Query(alias="captureId")] = None,
+    deleted: bool = False,
 ) -> list[s.SceneRead]:
+    if deleted:
+        # The restore list: soft-deleted places not yet purged, newest first.
+        trash = select(Scene).where(Scene.deleted_at.is_not(None))
+        rows = []
+        for row in db.scalars(trash.order_by(Scene.deleted_at.desc())):
+            item = s.SceneRead.model_validate(row)
+            if row.deleted_at:
+                item.restore_until = row.deleted_at + place_retention.RETENTION
+            rows.append(item)
+        return rows
     stmt = select(Scene).where(Scene.deleted_at.is_(None)).order_by(Scene.created_at.desc())
     if capture_id:
         stmt = stmt.join(SceneScan).where(SceneScan.capture_id == capture_id)
@@ -685,7 +697,12 @@ def room_grant(
     response_class=Response,
     responses={200: {"content": {"application/octet-stream": {}}}},
 )
-def preview(scene_id: UUID, version: int, db: DbSession) -> Response:
+def preview(
+    scene_id: UUID,
+    version: int,
+    db: DbSession,
+    max: Annotated[int | None, Query(ge=32, le=place_lod.PHOTO_MAX)] = None,
+) -> Response:
     scene(db, scene_id)
     row = db.get(ScenePreview, (scene_id, version))
     owner = db.scalar(
@@ -696,7 +713,7 @@ def preview(scene_id: UUID, version: int, db: DbSession) -> Response:
     if row is None or (owner and publisher(owner) in deleted_publishers(db, scene_id)):
         raise NotFoundError("scene preview", version)
     return Response(
-        row.content,
+        place_lod.small_keyframe(row.content, max) if max else row.content,
         media_type="application/octet-stream",
         headers={
             "Cache-Control": "private, max-age=3600, immutable",
