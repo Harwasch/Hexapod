@@ -36,6 +36,9 @@ QUESTION = {"id": "q", "question": "What is here?", "keyframes": [], "deviceEnti
 # Independent of production's allowlist. Every schema operation is visited, even public
 # reads and public POSTs, plus the non-schema alias. Updating this is a scope decision.
 ALLOW = {
+    ("POST", "/api/v1/places/phone"),
+    ("POST", "/api/v1/places/phone/{scan_id}/stop"),
+    ("POST", "/api/v1/places/phone/{scan_id}/match"),
     ("POST", "/api/v1/scenes/phone"),
     ("POST", "/api/v1/scenes/phone/{scan_id}/stop"),
     ("POST", "/api/v1/scenes/phone/{scan_id}/match"),
@@ -140,7 +143,7 @@ def test_every_allowed_route_accepts_phone_key(app_client: TestClient, db: Sessi
         return response.json() if response.content else None
 
     call("POST", "/api/v1/phone/check", 204)
-    for route in ("/api/v1/scenes/phone", "/v1/scenes/phone"):
+    for route in ("/api/v1/places/phone", "/api/v1/scenes/phone", "/v1/scenes/phone"):
         call("POST", route, 503, {"scanId": str(uuid.uuid4()), "name": "Phone"})
     scan_id = uuid.uuid4()
     place = Scene(name="Room", phone_owned=True)
@@ -149,6 +152,8 @@ def test_every_allowed_route_accepts_phone_key(app_client: TestClient, db: Sessi
     db.add(SceneScan(id=scan_id, scene_id=place.id))
     db.commit()
     call("POST", "/api/v1/scenes/phone/{scan_id}/match", 409, {}, scan_id=str(scan_id))
+    call("POST", "/api/v1/places/phone/{scan_id}/match", 409, {}, scan_id=str(scan_id))
+    call("POST", "/api/v1/places/phone/{scan_id}/stop", 200, scan_id=str(scan_id))
     stopped = call("POST", "/api/v1/scenes/phone/{scan_id}/stop", 200, scan_id=str(scan_id))
     call(
         "POST",

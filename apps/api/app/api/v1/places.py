@@ -13,7 +13,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession, RequireWriteOrPhoneKey, SettingsDep
-from app.api.v1.scenes import append, mint, operator, save, scene
+from app.api.v1.scenes import append, mint, operator, save, scene, stop_scan
 from app.models.base import utcnow
 from app.models.scene import Element, Revision, Scene, ScenePreview, SceneScan, Sensor
 from app.schemas import scene as s
@@ -23,8 +23,10 @@ from app.services.place_transfer import belongs, rebase, without_visit
 from app.services.relocalize import Fit, View, apply, matrix, pose_of, solve
 from app.services.scene_history import visible_elements
 
+place_router = APIRouter(prefix="/places", tags=["places"])
 router = APIRouter(prefix="/scenes", tags=["scenes"])
 phone_auth = [RequireWriteOrPhoneKey]
+place_router.post("/phone/{scan_id}/stop", dependencies=phone_auth)(stop_scan)
 
 
 def lock_scan(db: Session, key: UUID) -> None:
@@ -70,7 +72,7 @@ def read_view(pose: list[float], patch: bytes) -> View:
         raise InvalidInputError("Invalid RGB-D keyframe") from exc
 
 
-def observations(value: s.MatchScan) -> list[View]:
+def observations(value: s.MatchScan | s.PlaceObservation) -> list[View]:
     try:
         return [
             read_view(f.pose, base64.b64decode(f.patch, validate=True)) for f in value.keyframes
@@ -259,6 +261,67 @@ def decide(
     return grant
 
 
+def check_target(db: Session, head: Scene, simulated: bool) -> None:
+    if db.scalar(
+        select(Sensor.id).where(Sensor.scene_id == head.id, Sensor.simulated != simulated)
+    ) or db.scalar(
+        select(SceneScan.id).where(
+            SceneScan.scene_id == head.id,
+            SceneScan.result == "pending",
+            SceneScan.method != "direct",
+        )
+    ):
+        raise ConflictError("Incompatible or provisional place")
+
+
+def direct(db: Session, head: Scene, scan: SceneScan, value: s.MatchScan) -> None:
+    # The operator selected membership, not a transform. Never use a weak fit
+    # or update the existing centre from a revisit.
+    views = observations(value)
+    fit = solve(views, baseline(db, head.id)) if views else None
+    scan.result = "confirmed"
+    scan.method = "explicit-unregistered"
+    if fit and fit.automatic:
+        scan.pose = pose_of(fit.transform)
+        scan.method = "sift-rgbd-icp"
+        scan.residuals = fit.stats
+    publish_views(db, head, scan, views, utcnow())
+
+
+@place_router.post("/{place_id}/observations", dependencies=operator, status_code=201)
+def upload_views(place_id: UUID, value: s.PlaceObservation, db: DbSession) -> s.ScanRead:
+    views = observations(value)
+    head = scene(db, place_id, lock=True)
+    check_target(db, head, False)
+    now = utcnow()
+    device = Sensor(
+        id=uuid4(),
+        scene_id=head.id,
+        name="Upload",
+        kind="phone",
+        simulated=False,
+        registered_at=now,
+    )
+    db.add(device)
+    db.flush()
+    scan = SceneScan(
+        id=uuid4(),
+        scene_id=head.id,
+        sensor_id=device.id,
+        started_at=now,
+        stopped_at=now,
+        result="confirmed",
+        method="place-frame",
+    )
+    db.add(scan)
+    db.flush()
+    publish_views(db, head, scan, views, now)
+    result = s.ScanRead.model_validate(scan)
+    save(db)
+    return result
+
+
+@place_router.post("/phone", dependencies=phone_auth, status_code=201)
 @router.post("/phone", dependencies=phone_auth, status_code=201)
 def start_phone(
     value: s.PhoneScan, request: Request, db: DbSession, settings: SettingsDep
@@ -267,6 +330,8 @@ def start_phone(
     phone = request.state.api_credential == "phone"
     if existing := db.get(SceneScan, value.scan_id):
         scan_build.authorize(scene(db, existing.scene_id), phone=phone)
+        if value.place_id is not None and existing.scene_id != value.place_id:
+            raise ConflictError("Scan already belongs to another place")
         original = db.get(Sensor, existing.sensor_id) if existing.sensor_id else None
         if not original:
             raise ConflictError("Phone sensor unavailable")
@@ -274,7 +339,12 @@ def start_phone(
     if phone:
         phone_access.creation_budget(db, settings, starting_scene=True)
     with db.begin_nested():
-        source = Scene(id=uuid4(), name=value.name, phone_owned=phone)
+        if value.place_id is not None:
+            source = scene(db, value.place_id, lock=True)
+            scan_build.authorize(source, phone=phone)
+            check_target(db, source, value.simulated)
+        else:
+            source = Scene(id=uuid4(), name=value.name, phone_owned=phone)
         device = Sensor(
             id=uuid4(), scene_id=source.id, name="iPhone", kind="phone", simulated=value.simulated
         )
@@ -285,20 +355,28 @@ def start_phone(
         )
         db.add(scan)
         db.flush()
-        grant = decide(
-            db,
-            settings,
-            source,
-            scan,
-            device,
-            value,
-            defer=value.provisional or bool(value.location and not value.keyframes),
-        )
+        if value.place_id is not None:
+            if value.provisional:
+                scan.method = "direct"
+            else:
+                direct(db, source, scan, value)
+            grant = grant_for(settings, scan, device)
+        else:
+            grant = decide(
+                db,
+                settings,
+                source,
+                scan,
+                device,
+                value,
+                defer=value.provisional or bool(value.location and not value.keyframes),
+            )
 
     save(db)
     return grant
 
 
+@place_router.post("/phone/{scan_id}/match", dependencies=phone_auth)
 @router.post("/phone/{scan_id}/match", dependencies=phone_auth)
 def match_scan(
     scan_id: UUID, value: s.MatchScan, request: Request, db: DbSession, settings: SettingsDep
@@ -316,7 +394,11 @@ def match_scan(
     if scan.result != "pending" or scan.stopped_at:
         return grant_for(settings, scan, device)
     with db.begin_nested():
-        grant = decide(db, settings, head, scan, device, value)
+        if scan.method == "direct":
+            direct(db, head, scan, value)
+            grant = grant_for(settings, scan, device)
+        else:
+            grant = decide(db, settings, head, scan, device, value)
     save(db)
     return grant
 

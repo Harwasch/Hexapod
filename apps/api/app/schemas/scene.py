@@ -183,7 +183,14 @@ class MoveScan(CamelModel):
     scene_id: UUID
 
 
+class PlaceObservation(CamelModel):
+    """Posed RGB-D keyframes already expressed in the place frame."""
+
+    keyframes: list[Keyframe] = Field(min_length=1, max_length=7)
+
+
 class PhoneScan(MatchScan):
+    place_id: UUID | None = None
     provisional: bool = False
     simulated: bool = False
     scan_id: UUID

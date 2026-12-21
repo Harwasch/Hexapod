@@ -356,3 +356,21 @@ def test_simulation_and_phone_admission_are_separate(
         ).status_code
         == 401
     )
+
+
+def test_direct_visit_and_web_observation(rooms: TestClient) -> None:
+    _, place = start(rooms, [observation()])
+    scan, same = start(rooms, location=None, placeId=place, provisional=True)
+    assert same == place
+    reply = rooms.post(
+        f"/api/v1/places/phone/{scan}/match", json={"keyframes": [observation(offset=1)]}
+    )
+    assert reply.json()["sceneId"] == place and reply.json()["pose"][0] == pytest.approx(-1)
+    body = {"name": "Retry", "scanId": scan, "placeId": str(uuid4())}
+    assert rooms.post(ROOT + "/phone", json=body).status_code == 409
+    url = f"/api/v1/places/{place}/observations"
+    assert rooms.post(url, json={"keyframes": []}).status_code == 422
+    assert rooms.post(url, json={"keyframes": [observation(9)]}).status_code == 201
+    snap = rooms.get(f"{ROOT}/{place}/snapshot").json()
+    assert len(snap["scans"]) == len(snap["elements"]) == 3
+    assert snap["scans"][-1]["method"] == "place-frame"
