@@ -42,7 +42,7 @@ private actor StoredTransport: APITransport {
     case "bundle-upload" where multipart:
       struct Registration: Decodable { let bytes: UInt64 }
       registeredBytes = try JSONDecoder().decode(Registration.self, from: request.httpBody!).bytes
-      json = #"{"id":"file","status":"in_progress","bytes":\#(registeredBytes)}"#
+      json = #"{"id":"file","status":"in_progress","uploadId":"replacement","bytes":\#(registeredBytes)}"#
     case "parts":
       let body = try JSONDecoder().decode([String: Int].self, from: request.httpBody!)
       #expect(body == ["firstPartNumber": 1, "count": 32])
@@ -384,4 +384,27 @@ private func diagnostics(in directory: URL) throws -> [UploadDiagnostics.Entry] 
   await uploader.abandon()
   #expect(parts.cancels == 1)
   #expect(await uploader.snapshot.captureID == before.captureID)
+}
+
+@Test func aReplacementMultipartDoesNotInheritAcknowledgements() async throws {
+  let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: directory) }
+  try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+  let base = URL(string: "https://api.example.test/api/v1")!
+  let size = 5 * 1024 * 1024
+  try Data(count: size + 1).write(to: directory.appendingPathComponent("capture.hexcap"))
+  var state = try UploadState(name: "Scan", totalBytes: UInt64(size + 1))
+  state.apiBase = base.absoluteString
+  state.captureID = "capture"
+  state.fileID = "file"
+  state.partSize = UInt64(size)
+  try state.acknowledge(part: 1, etag: "stale")
+  try state.save(to: directory.appendingPathComponent("upload.json"))
+  let parts = RecordedParts()
+  let uploader = try await BundleUploader(directory: directory, apiBase: base, token: { "test-key" },
+    transport: StoredTransport(multipart: true), session: parts)
+  try await uploader.resume()
+  #expect(parts.puts == [1, 2])
+  let fresh = await uploader.snapshot
+  #expect(fresh.bundleID == state.bundleID && fresh.completed.isEmpty)
 }

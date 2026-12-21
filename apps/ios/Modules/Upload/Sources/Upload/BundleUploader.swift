@@ -11,6 +11,7 @@ private struct RemoteFile: Decodable {
   var id: String
   var status: String
   var bytes: UInt64?
+  var uploadId: String?
   var partsCompleted: Int?
   var partsTotal: Int?
 }
@@ -375,6 +376,9 @@ public actor BundleUploader {
     guard file.bytes == state.totalBytes else { throw UploadError.changedArchive }
     if let fileID = state.fileID, fileID != file.id { throw UploadError.invalidState }
     state.fileID = file.id
+    if file.status != "complete", let upload = file.uploadId {
+      state.resumeMultipart(upload)
+    }
     state.observe(completed: file.partsCompleted, total: file.partsTotal)
     state.clearInterruption()
     if file.status == "complete" { state.storedInCloud = true }
