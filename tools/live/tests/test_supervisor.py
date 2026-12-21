@@ -79,22 +79,24 @@ def test_discovery_and_worker_credentials(monkeypatch, tmp_path):
     assert launch.call_args.args[0][-2:] == [url, str(tmp_path / f"refine-{sid}.sqlite")]
 
 
-def test_dead_worker_logs_a_filtered_traceback(tmp_path, capsys):
+def test_dead_worker_logs_only_frames_and_exception_class(tmp_path, capsys):
     sid = str(uuid4())
     url = "https://api/api/v1/scenes/" + sid
     path = service.stderr_path(tmp_path, "buildup", url)
-    token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJlc2lnbmF0dXJl"
+    secrets = ["xY89", "demo.write-1234", "AbCdEfGhIjKlMnOpQrStUv"]
     path.write_text(
-        "noise before\n"
+        "Received STUN request with bad remote username xY89\n"
         "Traceback (most recent call last):\n"
-        '  File "buildup/__main__.py", line 9, in run\n'
-        "a=candidate:1 1 udp 2122260223 10.0.0.1 7882 typ host ufrag abc pwd secretpwd\n"
-        f"livekit.ConnectError: join failed with token {token}\n"
+        '  File "/app/tools/live/buildup/__main__.py", line 9, in run\n'
+        "    await join(room, grant)\n"
+        "Cand[:] ufrag xY89 pwd AbCdEfGhIjKlMnOpQrStUv\n"
+        "livekit.rtc.ConnectError: Authorization: Bearer demo.write-1234\n"
     )
     tail = service.failure_tail(path)
-    assert tail[0].startswith("Traceback") and "buildup/__main__.py" in tail[1]
-    assert not any("candidate" in line or "pwd" in line for line in tail)
-    assert token not in "\n".join(tail)
+    assert tail == ["__main__.py:9 in run", "livekit.rtc.ConnectError"]
+    assert not any(s in "\n".join(tail) for s in secrets)
+    path.write_text("Received STUN request with bad remote username xY89\n")
+    assert service.failure_tail(path) == []
     child = MagicMock(pid=1, poll=MagicMock(return_value=1))
     sup = service.Supervisor(
         "https://api/api/v1",
@@ -108,4 +110,25 @@ def test_dead_worker_logs_a_filtered_traceback(tmp_path, capsys):
     sup.tick(1)
     events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     exits = [e for e in events if e["event"] == "worker_exit" and e["worker"] == "buildup"]
-    assert exits and exits[0]["error"][-1] == "ValueError: bad pose"
+    assert exits and exits[0]["error"] == ["ValueError"]
+
+
+def test_stderr_is_bounded_and_removed_with_the_scene(tmp_path, monkeypatch):
+    sid = str(uuid4())
+    url = "https://api/api/v1/scenes/" + sid
+    path = service.stderr_path(tmp_path, "agent", url)
+    monkeypatch.setattr(service, "STDERR_LIMIT", 10)
+    path.write_bytes(b"x" * 11)
+    service.trim(path)
+    assert path.stat().st_size == 0
+    running = MagicMock(pid=1, poll=MagicMock(return_value=None))
+    api = MagicMock(return_value=[sid])
+    sup = service.Supervisor(
+        "https://api/api/v1", tmp_path, poll=api, start=MagicMock(return_value=running), grace=0
+    )
+    sup.tick(0)
+    path.write_bytes(b"x")
+    api.return_value = []
+    sup.tick(1)
+    sup.tick(2)
+    assert not path.exists()

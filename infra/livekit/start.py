@@ -2,14 +2,16 @@
 
 import os
 import socket
-from ipaddress import IPv4Address, IPv6Address
+from ipaddress import IPv4Address, IPv6Address, IPv6Network
+
+SIXPN = IPv6Network("fdaa::/16")
 
 
 def private_address(private: str | None) -> IPv6Address | None:
     """The 6PN address, or None when it is missing, invalid or cannot be bound."""
     try:
         sixpn = IPv6Address(private or "")
-        if not sixpn.is_private or sixpn.is_link_local:
+        if sixpn not in SIXPN or sixpn.scope_id is not None:
             raise ValueError("not a 6PN address")
         with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as probe:
             probe.bind((str(sixpn), 7882))

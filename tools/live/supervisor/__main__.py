@@ -33,10 +33,9 @@ def discover(base: str) -> list[str]:
     return [str(UUID(i)) for i in ids]
 
 
-_SECRET = re.compile(r"(eyJ[\w-]+\.[\w-]+\.[\w-]+|[A-Za-z0-9+/_=-]{32,})")
-_RTC = re.compile(
-    r"\bice\b|ice-|ufrag|\bpwd\b|candidate|\bsdp\b|fingerprint|token|secret|password", re.IGNORECASE
-)
+_FRAME = re.compile(r'^\s*File "([^"]+)", line (\d+), in (\w+)')
+_EXCEPTION = re.compile(r"^([A-Za-z_][\w.]*(?:Error|Exception|Exit|Interrupt|Timeout\w*))\b")
+STDERR_LIMIT = 1 << 20  # bytes kept per worker; older diagnostics are discarded
 
 
 def stderr_path(folder: Path, name: str, url: str) -> Path:
@@ -44,15 +43,38 @@ def stderr_path(folder: Path, name: str, url: str) -> Path:
 
 
 def failure_tail(path: Path, limit: int = 12) -> list[str]:
-    """The Python traceback of a dead worker, without RTC or credential lines."""
+    """Frame locations and the exception class of a dead worker's last traceback.
+
+    Arbitrary stderr text (libwebrtc diagnostics, exception messages) may carry
+    ICE credentials or tokens, so nothing but code locations and class names
+    leaves the machine. The raw file stays local.
+    """
     try:
-        lines = path.read_text(errors="replace").splitlines()[-400:]
+        with path.open("rb") as f:
+            f.seek(max(0, path.stat().st_size - 65536))
+            lines = f.read().decode(errors="replace").splitlines()
     except OSError:
         return []
     start = max((i for i, line in enumerate(lines) if line.startswith("Traceback")), default=None)
-    picked = lines[start:] if start is not None else lines[-limit:]
-    kept = [_SECRET.sub("<redacted>", line)[:300] for line in picked if not _RTC.search(line)]
+    if start is None:
+        return []
+    kept: list[str] = []
+    for line in lines[start + 1 :]:
+        if frame := _FRAME.match(line):
+            file, number, function = frame.groups()
+            kept.append(f"{file.rsplit('/', 2)[-2:][-1]}:{number} in {function}")
+        elif exception := _EXCEPTION.match(line):
+            kept.append(exception.group(1))
     return kept[-limit:]
+
+
+def trim(path: Path) -> None:
+    """Bound a running worker's stderr. The child appends, so truncation is safe."""
+    try:
+        if path.stat().st_size > STDERR_LIMIT:
+            os.truncate(path, 0)
+    except OSError:
+        return
 
 
 def spawn(name: str, url: str, folder: Path) -> subprocess.Popen:
@@ -61,7 +83,7 @@ def spawn(name: str, url: str, folder: Path) -> subprocess.Popen:
         args.append(str(folder / f"refine-{url.rsplit('/', 1)[1]}.sqlite"))
     # Native RTC diagnostics may contain ICE credentials: stderr stays in a
     # machine-local file and only a filtered traceback reaches the logs.
-    with stderr_path(folder, name, url).open("wb") as err:
+    with stderr_path(folder, name, url).open("ab") as err:
         return subprocess.Popen(
             args,
             cwd=Path(__file__).resolve().parents[1],
@@ -131,6 +153,8 @@ class Supervisor:
         # The queue is reconstructible from committed events on reactivation.
         for path in self.folder.glob(f"refine-{scene}.sqlite*"):
             path.unlink(missing_ok=True)
+        for path in self.folder.glob(f"*-{scene}.stderr"):
+            path.unlink(missing_ok=True)
         log("scene_stop", scene=scene)
 
     def tick(self, now: float) -> None:
@@ -156,6 +180,7 @@ class Supervisor:
         for scene, group in self.groups.items():
             for name, child in group.children.items():
                 if child.process is not None:
+                    trim(stderr_path(self.folder, name, self.base + "/scenes/" + scene))
                     code = child.process.poll()
                     if now - child.started >= 120:
                         child.delay = 1

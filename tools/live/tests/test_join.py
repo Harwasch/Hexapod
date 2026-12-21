@@ -1,3 +1,4 @@
+import asyncio
 import json
 from typing import Any
 
@@ -15,16 +16,13 @@ TOKEN = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ3b3JrZXIifQ.c2lnbmF0dXJlLXNpZ25hdHVyZQ"
         (
             "engine: connection error: wait_pc_connection timed out",
             "media",
-            "engine: connection error: wait_pc_connection timed out",
+            "wait_pc_connection timed out",
         ),
-        (
-            "engine: signal failure: ws failure: 401",
-            "signal",
-            "engine: signal failure: ws failure: 401",
-        ),
-        ("something else", "join", "something else"),
-        ("signal failure: bad ice-ufrag abc a=ice-pwd:xyz", "signal", "withheld (RTC detail)"),
-        ("signal failure: token " + TOKEN, "signal", "signal failure: token <redacted>"),
+        ("engine: signal failure: ws failure: 401", "signal", "signal"),
+        ("something else", "join", "other"),
+        ("signal failure: bad ice-ufrag abc a=ice-pwd:xyz", "signal", "signal"),
+        ("Received STUN request with bad remote username xY89", "join", "other"),
+        ("join failed: Authorization: Bearer demo.write-1234", "signal", "other"),
     ],
 )
 def test_join_failure_names_stage_without_credentials(
@@ -68,7 +66,7 @@ async def test_join_logs_one_failure_line_and_reraises(
             "worker": "buildup",
             "scene": "abc",
             "stage": "media",
-            "reason": "engine: connection error: wait_pc_connection timed out",
+            "reason": "wait_pc_connection timed out",
         }
     ]
 
@@ -122,3 +120,12 @@ async def test_join_succeeds_without_stats(
         "scene": None,
         "path": None,
     }
+
+
+async def test_stuck_stats_cannot_stall_a_join(capsys: pytest.CaptureFixture[str]) -> None:
+    class Stuck(Room):
+        async def get_rtc_stats(self) -> Any:
+            await asyncio.sleep(60)
+
+    await asyncio.wait_for(link.join(Stuck(), {"url": "wss://r", "token": TOKEN}, "agent"), 5)  # type: ignore[arg-type]
+    assert events(capsys.readouterr().out)[0]["path"] is None

@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import re
 import time
 from typing import Any
 
@@ -36,10 +35,6 @@ async def post(url: str, data: dict[str, Any]) -> dict[str, Any]:
         return await response.json()
 
 
-_SECRET = re.compile(r"eyJ[\w-]+\.[\w-]+\.[\w-]+|[A-Za-z0-9+/_=-]{32,}")
-_RTC_DETAIL = re.compile(r"ufrag|pwd|candidate|\bsdp\b|fingerprint|a=", re.IGNORECASE)
-
-
 def join_failure(message: str) -> tuple[str, str]:
     """Stage and a credential-free reason for an SDK ConnectError message."""
     lower = message.lower()
@@ -49,8 +44,12 @@ def join_failure(message: str) -> tuple[str, str]:
         stage = "signal"
     else:
         stage = "join"
-    reason = "withheld (RTC detail)" if _RTC_DETAIL.search(message) else message
-    return stage, _SECRET.sub("<redacted>", reason)[:200]
+    # SDK messages can quote STUN usernames, ICE strings or headers: only a
+    # fixed reason name ever reaches the logs.
+    for known in ("wait_pc_connection timed out", "signal", "websocket", "timeout", "unauthorized"):
+        if known in lower:
+            return stage, known
+    return stage, "other"
 
 
 def selected_path(reports: list[list[Any]]) -> str | None:
@@ -78,7 +77,8 @@ def selected_path(reports: list[list[Any]]) -> str | None:
 
 async def media_path(room: rtc.Room) -> str | None:
     try:
-        stats = await room.get_rtc_stats()
+        async with asyncio.timeout(2):
+            stats = await room.get_rtc_stats()
         return selected_path([stats.subscriber_stats, stats.publisher_stats])
     except Exception:  # noqa: BLE001 - diagnostics must never fail a join
         return None

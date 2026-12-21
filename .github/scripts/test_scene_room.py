@@ -163,7 +163,17 @@ class RoomStartTests(unittest.TestCase):
         )
 
     def test_bad_6pn_address_keeps_the_public_room_up(self):
-        for bad in ("2001:4860::1", "fe80::1", "10.0.0.1", "", None):
+        for bad in (
+            "2001:4860::1",
+            "fe80::1",
+            "10.0.0.1",
+            "::1",
+            "::",
+            "::ffff:10.0.0.1",
+            "fd00::1",
+            "",
+            None,
+        ):
             with self.subTest(bad=bad):
                 self.bound.clear()
                 out = self.start.configure(self.template, "188.93.149.225", bad)
