@@ -77,7 +77,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.models import Capture, Job, JobStep
 from app.models.enums import CaptureStatus, RunStatus, UploadStatus
-from app.services import epochs, fill_gate
+from app.services import bundle_segments, epochs, fill_gate
 from app.storage import ObjectStorage
 from app.storage.null import StorageUnavailableError
 from app.worker import (
@@ -1289,6 +1289,13 @@ class JobSupervisor:
             for source in (capture.files if capture is not None else ())
             if source.status is UploadStatus.COMPLETE
         ]
+        # Members the phone uploaded while recording and so left out of the archive.
+        # Beside it under live/, where the bundle normalizer looks for them.
+        if capture is not None:
+            wanted += [
+                (key, f"{bundle_segments.LIVE_DIR}/{segment}.hexseg")
+                for segment, key in bundle_segments.members_for(db, capture)
+            ]
         _end_transaction(db)
         began = time.monotonic()
         last_report = float("-inf")
@@ -1343,6 +1350,7 @@ class JobSupervisor:
                 # complete, and a resume that skipped it ran the recipe on half a capture.
                 path = target / filename
                 if not path.is_file():
+                    path.parent.mkdir(parents=True, exist_ok=True)
                     self._storage.download_file(key, path)
                 progress(downloaded, len(wanted))
             log.info(

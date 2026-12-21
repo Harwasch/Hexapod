@@ -32,8 +32,21 @@ from app.schemas.capture import (
 )
 from app.schemas.common import Problem
 from app.schemas.job import JobCreate, JobRead
-from app.schemas.scene import BundleDiff, BundleDiffQuery
-from app.services import capture_bundles, phone_access, scan_build, upload_diff, worker_wake
+from app.schemas.scene import (
+    BundleDiff,
+    BundleDiffQuery,
+    SegmentCreate,
+    SegmentRead,
+    SegmentUpload,
+)
+from app.services import (
+    bundle_segments,
+    capture_bundles,
+    phone_access,
+    scan_build,
+    upload_diff,
+    worker_wake,
+)
 from app.services import captures as capture_service
 from app.services import jobs as job_service
 from app.services.phone_device import device_hash
@@ -257,9 +270,47 @@ def bundle_diff(
     bundle_id: uuid.UUID, payload: BundleDiffQuery, db: DbSession, request: Request
 ) -> BundleDiff:
     # Read-only and retry-safe. An unknown or foreign scan answers an empty diff.
-    del bundle_id
     phone = request.state.api_credential == "phone"
-    return upload_diff.diff(db, payload, device_hash(request), phone=phone)
+    return upload_diff.diff(db, bundle_id, payload, device_hash(request), phone=phone)
+
+
+@router.put(
+    "/bundles/{bundle_id}/segments/{segment_id}",
+    response_model=SegmentUpload,
+    dependencies=[RequireWriteOrPhoneKey],
+    responses=STORAGE_RESPONSES,
+    summary="Begin or recover one live segment of finished members while the scan records",
+)
+def begin_segment(
+    bundle_id: uuid.UUID,
+    segment_id: uuid.UUID,
+    payload: SegmentCreate,
+    db: DbSession,
+    storage: Storage,
+    request: Request,
+) -> SegmentUpload:
+    phone = request.state.api_credential == "phone"
+    return bundle_segments.register(
+        db, storage, bundle_id, segment_id, payload, device_hash(request), phone=phone
+    )
+
+
+@router.post(
+    "/bundles/{bundle_id}/segments/{segment_id}/complete",
+    response_model=SegmentRead,
+    dependencies=[RequireWriteOrPhoneKey],
+    responses=STORAGE_RESPONSES,
+    summary="Finish one live segment; its members then count as held in the upload diff",
+)
+def complete_segment(
+    bundle_id: uuid.UUID,
+    segment_id: uuid.UUID,
+    payload: CaptureFileComplete,
+    db: DbSession,
+    storage: Storage,
+    request: Request,
+) -> SegmentRead:
+    return bundle_segments.finish(db, storage, bundle_id, segment_id, payload, device_hash(request))
 
 
 @router.put(

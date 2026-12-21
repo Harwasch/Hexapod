@@ -147,3 +147,27 @@ class CaptureDevice(Base):
         UUID(as_uuid=True), ForeignKey("captures.id", ondelete="CASCADE"), primary_key=True
     )
     device_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+
+
+class BundleSegment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Finished archive members a phone uploaded while its scan was still recording.
+
+    Keyed by the bundle id (the scan id), because the capture row is only created after
+    Stop. One segment is a small USTAR of whole members. The post-scan diff reports its
+    members as held and the worker puts them back beside the archive (`members`).
+    """
+
+    __tablename__ = "bundle_segments"
+
+    bundle_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
+    device_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    storage_key: Mapped[str] = mapped_column(String(1024), nullable=False, unique=True)
+    bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    #: [{path, bytes}] in archive order, exactly what the segment holds.
+    members: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
+    status: Mapped[UploadStatus] = mapped_column(
+        Enum(UploadStatus, name="upload_status", values_callable=lambda e: [m.value for m in e]),
+        nullable=False,
+        default=UploadStatus.IN_PROGRESS,
+    )
+    upload_id: Mapped[str | None] = mapped_column(String(1024), nullable=True)
