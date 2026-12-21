@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useStore } from "zustand";
 import {
   ScanLine,
@@ -9,7 +9,9 @@ import {
   Pause,
   Play,
   RotateCcw,
+  Trash2,
 } from "lucide-react";
+import { Confirm, Undo } from "./Confirm";
 import { apiBase, read } from "./api";
 import { provenance, type Event, type Snapshot } from "./store";
 import type { join } from "./room";
@@ -44,6 +46,9 @@ function Scans({
   const [choices, setChoices] = useState<Snapshot["scene"][]>([]);
   const [busy, setBusy] = useState(false);
   const [error, fail] = useState("");
+  const [deleting, setDeleting] = useState<{ id: string; index: number }>();
+  const [undo, setUndo] = useState<string>();
+  const clearUndo = useCallback(() => setUndo(undefined), []);
   useEffect(() => {
     if (!selected) return;
     const request = new AbortController();
@@ -114,6 +119,15 @@ function Scans({
                   <ArrowRightLeft />
                 </button>
               )}
+              {!history && (
+                <button
+                  aria-label={"Delete scan " + String(index + 1)}
+                  title="Delete scan"
+                  onClick={() => setDeleting({ id: scan.id, index })}
+                >
+                  <Trash2 />
+                </button>
+              )}
               {!history && selected === scan.id && (
                 <form
                   onSubmit={(event) => {
@@ -142,6 +156,17 @@ function Scans({
           {error && <div role="alert">{error}</div>}
         </section>
       )}
+      {deleting && (
+        <Confirm
+          title={"Delete scan " + String(deleting.index + 1) + "?"}
+          onClose={() => setDeleting(undefined)}
+          onConfirm={async () => {
+            await session.deleteScan(deleting.id);
+            setUndo(deleting.id);
+          }}
+        />
+      )}
+      {undo && <Undo onDone={clearUndo} onUndo={() => session.restoreScan(undo)} />}
     </div>
   );
 }
