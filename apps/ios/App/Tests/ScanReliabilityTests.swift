@@ -69,3 +69,21 @@ import Upload
   #expect(CapturePhase.recorderFailure(ModelDiagnostics.VideoFailure.appendPixel).archiveFailed)
   #expect(ModelDiagnostics.reason(ModelDiagnostics.VideoFailure.appendPixel) == "appendPixel")
 }
+
+@Test func interruptedEmptyScanDiscardsWithJournalEvidenceOnly() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  let folder = root.appendingPathComponent("Captures/empty")
+  try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let journal = try SessionJournal(folder, device: "Simulated", model: false, video: true)
+  #expect(try !journal.discardInterruptedEmpty(interrupted: false, frames: 0, stills: 0))
+  #expect(try !journal.discardInterruptedEmpty(interrupted: true, frames: 1, stills: 0))
+  #expect(try !journal.discardInterruptedEmpty(interrupted: true, frames: 0, stills: 1))
+  #expect(try journal.discardInterruptedEmpty(interrupted: true, frames: 0, stills: 0))
+  let discarded = root.appendingPathComponent("DiscardedScans/empty")
+  let log = try String(contentsOf: discarded.appendingPathComponent("session.jsonl"), encoding: .utf8)
+  #expect(log.contains("interrupted, nothing recorded"))
+  #expect(!FileManager.default.fileExists(atPath: discarded.appendingPathComponent("manifest.json").path))
+  #expect(CapturePhase.recorderFailure(CaptureError.incomplete) == .failed)
+  #expect(try LocalCapture.list(at: root.appendingPathComponent("Captures")).isEmpty)
+}

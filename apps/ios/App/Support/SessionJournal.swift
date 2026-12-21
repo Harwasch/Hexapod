@@ -58,10 +58,12 @@ final class SessionJournal: @unchecked Sendable {
   private var limited = Set<String>()
   private var failure: (any Error)?
   private let budget: Int
+  private let directory: URL
 
   init(_ directory: URL, device: String, model: Bool, video: Bool,
     engine: ModelEngine = .triangles, budget: Int = SessionJournal.logLimit) throws
   {
+    self.directory = directory
     func open(_ name: String) throws -> FileHandle {
       let url = directory.appendingPathComponent(name)
       try Data().write(to: url, options: .withoutOverwriting)
@@ -77,6 +79,20 @@ final class SessionJournal: @unchecked Sendable {
   }
 
   func check() throws { try lock.withLock { if let failure { throw failure } } }
+
+  func discardInterruptedEmpty(interrupted: Bool, frames: Int, stills: Int,
+    cancelVideo: () -> Void = {}) throws -> Bool {
+    guard interrupted, frames == 0, stills == 0 else { return false }
+    try check()
+    record(.skipped(time: ProcessInfo.processInfo.systemUptime, reason: "interrupted, nothing recorded"))
+    try seal()
+    cancelVideo()
+    let discarded = directory.deletingLastPathComponent().deletingLastPathComponent()
+      .appendingPathComponent("DiscardedScans/\(directory.lastPathComponent)")
+    try FileManager.default.createDirectory(at: discarded.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try FileManager.default.moveItem(at: directory, to: discarded)
+    return true
+  }
 
   private func append(_ event: SessionEvent) throws {
     let data = try SessionRecord.line(event)

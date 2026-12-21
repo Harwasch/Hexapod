@@ -148,6 +148,7 @@
       finishing = true
       onPhase?(.stopping)
       let details = captureDetails?()
+      let interrupted = ingress.wasInterrupted
       Task {
         // Do not reconfigure the camera under an outstanding shutter.
         if let scan { await scan.drainShutter() }
@@ -159,9 +160,11 @@
         do {
           try await writer.close()
           stage = "finish"
-          try await worker.finish(details: details, settings: settings, diagnostics: diagnostics)
+          let saved = try await worker.finish(details: details, settings: settings,
+            diagnostics: diagnostics, interrupted: interrupted)
+          if !saved { endPreview() }
           reset()
-          onPhase?(.saved(directory))
+          onPhase?(saved ? .saved(directory) : .idle)
         } catch {
           ModelDiagnostics.failure(error, stage: stage, directory: directory)
           await worker.preservePartialVideo()

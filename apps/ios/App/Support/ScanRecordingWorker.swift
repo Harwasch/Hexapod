@@ -113,9 +113,14 @@ enum ScanDepthPolicy {
     private var model = false
     private var missingDepth = 0, backpressure = 0
     private var journal: SessionJournal?
+    private var interruptedDuringScan = false
+    var wasInterrupted: Bool { lock.withLock { interruptedDuringScan } }
     var hasWriter: Bool { lock.withLock { writer != nil } }
     func noteInterruption(_ began: Bool) {
-      let current = lock.withLock { journal }
+      let current = lock.withLock {
+        if began, writer != nil { interruptedDuringScan = true }
+        return journal
+      }
       current?.record(.skipped(time: ProcessInfo.processInfo.systemUptime,
         reason: began ? "sessionInterrupted" : "sessionResumed"))
     }
@@ -127,6 +132,7 @@ enum ScanDepthPolicy {
         self.writer = writer
         self.model = model
         self.journal = journal
+        interruptedDuringScan = false
         missingDepth = 0
         backpressure = 0
         timelineStarted = false
@@ -368,11 +374,20 @@ enum ScanDepthPolicy {
       files.append(.init(name: name + ".u8", data: confidences))
       return reference
     }
-    func finish(
+    @discardableResult func finish(
       details: CaptureDetails?,
       settings: (CaptureVideoFormat?, CaptureExposureControl)? = nil,
-      diagnostics: ModelDiagnostics? = nil
-    ) async throws {
+      diagnostics: ModelDiagnostics? = nil,
+      interrupted: Bool = false
+    ) async throws -> Bool {
+      if let stillError { throw stillError }
+      if let video, video.status != .writing {
+        throw video.error ?? ModelDiagnostics.VideoFailure.writerStatus
+      }
+      if try journal.discardInterruptedEmpty(interrupted: interrupted, frames: index, stills: stillIndex,
+        cancelVideo: { video?.cancelWriting() }) {
+        return false
+      }
       if recordVideo { try await finishVideo() }
       if let details {
         try JSONEncoder().encode(details).write(
@@ -387,6 +402,7 @@ enum ScanDepthPolicy {
       }
       try journal.publish(bundle, model: model, video: recordVideo, failure: stillError)
       try? diagnostics?.export(for: directory)
+      return true
     }
     private func finishVideo() async throws {
       guard let video else { throw CaptureError.incomplete }

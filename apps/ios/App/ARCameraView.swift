@@ -279,14 +279,9 @@
     }
     var camera: CaptureCamera { ingress.camera }
     // Only accessed on the serial delegate queue.
-    private var recovering = false
+    private var interrupted = false
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
-      if recovering {
-        guard case .normal = frame.camera.trackingState else { return }
-        recovering = false
-        ingress.noteInterruption(false)
-        onEvent?(.resumed)
-      }
+      guard !interrupted else { return }
       guard !lock.withLock({ trainingBusy }) else {
         // The bounded observe mailbox remains live during local training.
         ingress.offer(frame)
@@ -301,6 +296,7 @@
       consumers.3?.offer(frame)
     }
     func sessionWasInterrupted(_ session: ARSession) {
+      interrupted = true
       ingress.noteInterruption(true)
       onEvent?(.interrupted)
     }
@@ -309,11 +305,12 @@
     }
     func sessionInterruptionEnded(_ session: ARSession) {
       // ARKit resumes automatically. Don't reset tracking or re-run the format probe.
-      recovering = ingress.hasWriter
-      if !recovering { onEvent?(.resumed) }
+      interrupted = false
+      ingress.noteInterruption(false)
+      onEvent?(.resumed)
     }
     func session(_ session: ARSession, didFailWithError error: Error) {
-      recovering = false
+      interrupted = false
       if ingress.hasWriter { ModelDiagnostics.failure(error, stage: "session") }
       ingress.stop(error: ModelDiagnostics.reason(error))
       onEvent?(.failed)
