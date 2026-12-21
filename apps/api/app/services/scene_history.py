@@ -24,22 +24,32 @@ def publisher(element_id: str) -> str | None:
     return None
 
 
-def deleted_publishers(db: Session, scene_id: UUID) -> set[str]:
-    """Sensors of soft-deleted visits. Their rows stay, hidden from every read."""
+def hidden_publishers(
+    db: Session, scene_id: UUID, *, include_unregistered: bool = False
+) -> set[str]:
+    """An unaligned scan has no place coordinates until an explicit move registers it."""
+    hidden = SceneScan.deleted_at.is_not(None)
+    if not include_unregistered:
+        hidden = hidden | (SceneScan.result == "unregistered")
     return {
         str(sid)
         for sid in db.scalars(
             select(SceneScan.sensor_id).where(
                 SceneScan.scene_id == scene_id,
                 SceneScan.sensor_id.is_not(None),
-                SceneScan.deleted_at.is_not(None),
+                hidden,
             )
         )
     }
 
 
 def visible_elements(
-    db: Session, scene_id: UUID, at: datetime, known: datetime
+    db: Session,
+    scene_id: UUID,
+    at: datetime,
+    known: datetime,
+    *,
+    include_unregistered: bool = False,
 ) -> list[s.ElementRead]:
     # Include tombstones when building intervals. A late correction splits only
     # its own interval, without hiding subsequent observations of the same id.
@@ -70,7 +80,7 @@ def visible_elements(
         )
         .order_by(Element.id)
     )
-    hidden = deleted_publishers(db, scene_id)
+    hidden = hidden_publishers(db, scene_id, include_unregistered=include_unregistered)
     return [
         s.ElementRead(**e.data, version=e.version, created_at=e.created_at, superseded_at=end)
         for e, end in rows

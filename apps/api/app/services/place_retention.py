@@ -2,7 +2,7 @@
 
 Deleting never rewrites the append-only revision log. A deleted visit's rows
 stay in place with their stable ids and are filtered from every read (see
-scene_history.deleted_publishers and scenes.scene). Restoring clears the
+scene_history.hidden_publishers and scenes.scene). Restoring clears the
 mark. Only `purge` removes rows, and only after RETENTION.
 """
 

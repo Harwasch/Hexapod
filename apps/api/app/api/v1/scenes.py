@@ -42,7 +42,7 @@ from app.services import place_lod, place_retention, scan_build
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.phone_device import device_id
 from app.services.scene_history import (
-    deleted_publishers,
+    hidden_publishers,
     publisher,
     visible_elements,
     visible_events,
@@ -722,7 +722,7 @@ def visible_preview(db: Session, scene_id: UUID, version: int) -> ScenePreview:
             Revision.scene_id == scene_id, Revision.version == version
         )
     )
-    if row is None or (owner and publisher(owner) in deleted_publishers(db, scene_id)):
+    if row is None or (owner and publisher(owner) in hidden_publishers(db, scene_id)):
         raise NotFoundError("scene preview", version)
     return row
 

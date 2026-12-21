@@ -631,7 +631,7 @@ def transfer(
         scan.residuals = fit.stats
         copied: dict[str, int] = {}
         existing = [] if archive else visible_elements(db, dest.id, now, now)
-        for row in visible_elements(db, source.id, now, now):
+        for row in visible_elements(db, source.id, now, now, include_unregistered=True):
             # A bulk fold leaves the original room intact. Only copy the
             # independent RGB-D evidence, never overwrite shared models.
             if archive and (row.layer != "photo" or row.class_name != "keyframe"):

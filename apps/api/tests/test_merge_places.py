@@ -97,7 +97,7 @@ def test_archived_visit_round_trip(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         places, "baseline", lambda db, key, *args: views if key == source.id else refs
     )
-    monkeypatch.setattr(places, "visible_elements", lambda *args: [frame])
+    monkeypatch.setattr(places, "visible_elements", lambda *args, **kwargs: [frame])
     db = MagicMock()
     db.scalar.return_value = None
     rows: dict[tuple[Any, Any], Any] = {

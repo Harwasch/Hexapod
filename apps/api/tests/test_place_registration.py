@@ -3,6 +3,7 @@
 import base64
 import io
 import json
+from dataclasses import replace
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -96,6 +97,8 @@ def test_direct_join_without_a_fit_is_unregistered_and_never_seeds_matching(
     assert rooms.post(f"{ROOT}/{place}/versions", json=live).status_code == 200
     from uuid import UUID
 
+    current = rooms.get(f"{ROOT}/{place}/snapshot").json()
+    assert not [e for e in current["elements"] if e["id"] == live["element"]["id"]]
     assert len(places.baseline(db, UUID(place))) == len(walks()["reference"])
     # A later, honest revisit still lands on the truth.
     later = revisit(rooms, walks()["revisit"])
@@ -186,3 +189,35 @@ def test_stopping_an_undecided_direct_visit_leaves_it_unregistered(rooms: TestCl
         s for s in rooms.get(f"{ROOT}/{place}/snapshot").json()["scans"] if s["id"] == scan
     ]
     assert record["result"] == "unregistered"
+
+
+def test_unregistered_evidence_is_excluded_from_place_geometry() -> None:
+    from unittest.mock import MagicMock
+    from uuid import uuid4
+
+    from sqlalchemy.dialects import postgresql
+
+    from app.models.base import utcnow
+    from app.services.scene_history import visible_elements
+
+    db = MagicMock()
+    visible_elements(db, uuid4(), utcnow(), utcnow())
+    filters = db.scalars.call_args.args[0].compile(dialect=postgresql.dialect())
+    assert "unregistered" in filters.params.values()
+
+
+def test_partial_revisit_needs_confirmation_before_the_full_burst() -> None:
+    from app.schemas.scene import MatchScan
+    from app.services.relocalize import pose_of, solve
+
+    reference = places.observations(MatchScan.model_validate({"keyframes": walks()["reference"]}))
+    visit = places.observations(MatchScan.model_validate({"keyframes": walks()["revisit"]}))
+    # Limit shared features to simulate an occluded first view without
+    # depending on an exact OpenCV keypoint count near a threshold.
+    first = replace(visit[0], xyz=visit[0].xyz[:500], descriptors=visit[0].descriptors[:500])
+    weak = solve([first], reference)
+    assert weak and weak.candidate and not weak.automatic
+    full = solve(visit, reference)
+    assert full and full.automatic
+    cm, degrees = error(pose_of(full.transform), walks()["truth"])
+    assert cm < 2 and degrees < 0.5
