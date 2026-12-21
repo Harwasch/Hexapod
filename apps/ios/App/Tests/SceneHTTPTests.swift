@@ -99,7 +99,7 @@ private actor HistoryPages: APITransport {
   let drain = try #require(source.range(of: "await scan.drainShutter()"))
   let pause = try #require(source.range(of: "pauseModelCamera?()"))
   #expect(drain.lowerBound < pause.lowerBound)
-  #expect(source.contains("SceneHTTP.finishModel"))
+  #expect(source.contains("SceneHTTP.finishRoom"))
   #expect(source.contains("defer { background.end() }"))
 }
 
@@ -108,7 +108,13 @@ private actor StopBeforeAdmission: APITransport {
   var calls = 0
   func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
     let url = try #require(request.url)
-    #expect(url.path.hasSuffix("/stop") && request.httpMethod == "POST")
+    #expect(request.httpMethod == "POST")
+    if calls == 2 {
+      #expect(url.path.hasSuffix("/build"))
+      let body = try #require(try JSONSerialization.jsonObject(with: request.httpBody!) as? [String: Any])
+      #expect(body["quality"] as? String == "fast")
+      #expect(body["keepImproving"] as? Bool == false)
+    } else { #expect(url.path.hasSuffix("/stop")) }
     calls += 1
     let json = #"{"id":"\#(scene)","name":"Barn","keepImproving":false}"#
     return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: calls == 1 ? 404 : 200,
@@ -116,7 +122,7 @@ private actor StopBeforeAdmission: APITransport {
   }
 }
 
-@Test func lateModelAdmissionIsReconciledWithoutStartingABuild() async throws {
+@Test(arguments: [true, false]) func lateAdmissionOnlySubmitsBuildForExplicitFast(fast: Bool) async throws {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   defer { try? FileManager.default.removeItem(at: root) }
   let folder = root.appendingPathComponent("Captures/" + UUID().uuidString)
@@ -124,7 +130,16 @@ private actor StopBeforeAdmission: APITransport {
   try Data([1]).write(to: folder.appendingPathComponent("manifest.json"))
   let config = ServiceConfiguration(baseURL: URL(string: "https://example.invalid"))
   let transport = StopBeforeAdmission()
-  await SceneHTTP.finishModel(folder, configuration: config, client: APIClient(transport: transport), sleep: { _ in })
-  #expect(await transport.calls == 2)
+  await SceneHTTP.finishRoom(folder, configuration: config, fast: fast, transport: transport, sleep: { _ in })
+  #expect(await transport.calls == (fast ? 3 : 2))
   #expect(ScanVisit.read(folder)?.sceneID == transport.scene)
+}
+
+@Test func fastAlsoReconcilesWhenStopBeatsAColdAdmission() throws {
+  let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+  let sheet = try String(contentsOf: app.appendingPathComponent("ScanQualitySheet.swift"), encoding: .utf8)
+  let fast = try #require(sheet.range(of: "if build == ScanBuild()"))
+  let local = try #require(sheet[fast.upperBound...].range(of: "accept(build)"))
+  let remote = try #require(sheet[fast.upperBound...].range(of: "SceneHTTP.finishRoom("))
+  #expect(local.lowerBound < remote.lowerBound)
 }

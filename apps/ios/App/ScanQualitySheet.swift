@@ -63,12 +63,8 @@
       if build == ScanBuild() {
         accept(build)
         guard !capture.isSimulated, !LaunchMode.current.isUITest else { return }
-        Task { [capture, configuration] in
-          guard let decision = try? await SceneHTTP.stop(capture.id, configuration: configuration) else { return }
-          try? ScanVisit(sceneID: decision.id, name: decision.name, quality: decision.quality).save(capture.directory)
-          if decision.quality == nil {
-            _ = try? await SceneHTTP.build(build, scanID: capture.id, sceneID: decision.id, configuration: configuration)
-          }
+        Task.detached(priority: .utility) { [capture, configuration] in
+          await SceneHTTP.finishRoom(capture.directory, configuration: configuration, fast: true)
         }
         return
       }

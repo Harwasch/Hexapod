@@ -175,7 +175,7 @@
           // Model bypasses the quality sheet. Its Stop still belongs to this scan.
           if finishRoom {
             Task.detached(priority: .utility) {
-              await SceneHTTP.finishModel(directory, configuration: ServiceConfiguration(defaults: .standard))
+              await SceneHTTP.finishRoom(directory, configuration: ServiceConfiguration(defaults: .standard))
             }
           }
         } catch {
