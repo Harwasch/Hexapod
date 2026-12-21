@@ -180,3 +180,19 @@ test("loads up to six chunks at once, nearest the camera first", () => {
   ]);
   void layer.dispose?.();
 });
+
+test("removing a covered chunk drops the stale whole-place mesh", async () => {
+  const { context, push, state } = fixture();
+  push(1, "mesh:a:1", "mesh");
+  const layer = mesh({
+    ...context,
+    bytes: async () => triangle(1, 0).slice().buffer,
+    lod: Promise.resolve({ version: 1, mesh: [{ level: 0, triangles: 1, path: "/lod/mesh/0" }] }),
+  });
+  await vi.waitFor(() => expect(layer.group.userData.lod).toBe(1));
+  layer.frame?.(Infinity);
+  state.apply({ op: "remove", id: "mesh:a:1", version: 2, ms: 2 });
+  layer.frame?.(Infinity);
+  expect(layer.group.getObjectByName("lod")).toBeUndefined();
+  void layer.dispose?.();
+});

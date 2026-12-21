@@ -76,19 +76,33 @@ export const mesh: Factory = ({ state, preview, invalidate, camera, lod, bytes, 
   let levels = 0;
   let coarse: { dispose: () => void } | undefined;
   const lodAbort = new AbortController();
+  const coveredVersions = new Set<number>();
+  function fallback() {
+    lodAbort.abort();
+    coarse?.dispose();
+    coarse = undefined;
+    covered = 0;
+    group.userData.lod = 0;
+    if (!closed) invalidate();
+  }
   async function refine() {
     const manifest = await lod;
     if (!manifest || !bytes || closed) return;
     const ordered = [...manifest.mesh].sort((a, b) => a.level - b.level);
     if (!ordered.length) return;
     covered = manifest.version;
+    for (const e of state.at(Infinity).elements)
+      if (e.layer === "mesh" && e.class === "chunk" && e.version <= covered)
+        coveredVersions.add(e.version);
     invalidate();
     for (const level of ordered) {
-      const data = await bytes(level.path, lodAbort.signal);
-      if (closed) return;
+      const signal = AbortSignal.any([lodAbort.signal, AbortSignal.timeout(levels ? 15000 : 1500)]);
+      const data = await bytes(level.path, signal);
+      if (closed || lodAbort.signal.aborted) return;
       const node = new T.Group();
       node.name = "lod";
       const parts = meshBundle(data).map((p) => surface(triangles(p), p.color));
+      if (!parts.length) throw Error("Empty mesh level");
       for (const part of parts) node.add(part.node);
       coarse?.dispose();
       group.add(node);
@@ -112,9 +126,8 @@ export const mesh: Factory = ({ state, preview, invalidate, camera, lod, bytes, 
       if (!closed) invalidate();
     });
   void refine().catch(() => {
-    // Per-revision chunks still load.
-    covered = 0;
-    if (!closed) invalidate();
+    // Keep a usable coarse level if a later refinement fails.
+    if (!coarse) fallback();
   });
 
   const where = new T.Vector3();
@@ -123,6 +136,18 @@ export const mesh: Factory = ({ state, preview, invalidate, camera, lod, bytes, 
     frame(ms) {
       if (!group.visible || !ready) return;
       const rows = state.at(ms).elements;
+      if (covered) {
+        // A whole-place packet has no sensor IDs. If any covered anchor
+        // disappears or is restored, redraw the surviving revisions separately.
+        const inputs = rows.filter(
+          (e) => e.layer === "mesh" && e.class === "chunk" && e.version <= covered,
+        );
+        if (
+          inputs.length !== coveredVersions.size ||
+          inputs.some((e) => !coveredVersions.has(e.version))
+        )
+          fallback();
+      }
       const chunks = rows.filter(
         (e) =>
           e.layer === "mesh" &&
@@ -192,6 +217,14 @@ export const mesh: Factory = ({ state, preview, invalidate, camera, lod, bytes, 
       saved.delete(stored);
       raw.add(key);
       draw(key, triangles(p), p.color);
+    },
+    leave(id) {
+      for (const key of raw) {
+        if (!key.startsWith("\0live:" + id + ":")) continue;
+        anchors.get(key)?.();
+        anchors.delete(key);
+        raw.delete(key);
+      }
     },
     dispose() {
       closed = true;
