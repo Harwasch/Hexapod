@@ -105,9 +105,7 @@ def describe(db: Session, row: Scene, scan: SceneScan | None = None) -> s.SceneR
     result = s.SceneRead.model_validate(row)
     revision = db.get(Revision, (row.id, row.version)) if row.version else None
     result.updated_at = revision.created_at if revision else row.created_at
-    result.visit_count = (
-        db.scalar(select(func.count()).where(SceneScan.scene_id == row.id)) or 0
-    )
+    result.visit_count = db.scalar(select(func.count()).where(SceneScan.scene_id == row.id)) or 0
     if scan := scan or latest(db, row.id):
         result.updated_at = max(
             result.updated_at, scan.started_at, scan.stopped_at or scan.started_at
@@ -658,7 +656,11 @@ def stop_scan(scan_id: UUID, request: Request, db: DbSession) -> s.SceneRead:
     if not scan.stopped_at:
         scan.stopped_at = utcnow()
         if scan.result == "pending":
-            scan.result = "new"
+            # A named place without a fit never became registered. Other
+            # pending scans own their provisional room, as before.
+            scan.result = "unregistered" if scan.method == "direct" else "new"
+            if scan.method == "direct":
+                scan.method = "explicit-unregistered"
             scan.seed = None
         db.commit()
     return describe(db, head, scan)

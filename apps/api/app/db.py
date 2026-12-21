@@ -33,7 +33,7 @@ def _read_timestamps_in_utc(dbapi_connection: Any, _record: object) -> None:
     adapters.register_loader("timestamptz", _UtcTimestamptzBinaryLoader)
 
 
-def make_engine(url: "str | URL", **kwargs: Any) -> Engine:
+def make_engine(url: str | URL, **kwargs: Any) -> Engine:
     """An engine whose `timestamptz` values come back in UTC, whatever the session's
     `TimeZone` (the server's setting, or the client's `PGTZ`).
 

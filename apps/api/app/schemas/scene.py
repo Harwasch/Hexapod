@@ -151,8 +151,23 @@ class GrantRequest(CamelModel):
 
 
 class Suggestion(CamelModel):
+    """A weak or ambiguous match. The phone shows it and asks Join or New."""
+
     scene_id: UUID
+    # Base64 JPEG (<= 480 x 320) of the place's cover, as before.
     thumbnail: str
+    # Phone-auth GET for the same cover at <= 320 px.
+    thumbnail_url: str | None = None
+    # Base64 JPEG (<= 480 x 360): the phone's first match view with the place's
+    # measured surface projected through the proposed fit, in cyan.
+    overlay: str | None = None
+    # Up to 1500 place surface points as flat x, y, z triples in the phone's own
+    # scan (ARKit) frame, metres, mapped through the inverse of `pose`.
+    points: list[FiniteFloat] = Field(default_factory=list)
+    # Proposed scan-to-place transform, translation then xyzw quaternion.
+    pose: Pose | None = None
+    # 0-1 display score. A heuristic for the prompt, not a probability.
+    confidence: FiniteFloat | None = None
 
 
 class Grant(CamelModel):

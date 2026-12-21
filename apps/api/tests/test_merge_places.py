@@ -144,14 +144,19 @@ def test_lock_retry_never_rolls_back_earlier_work() -> None:
 
     db = MagicMock()
     db.in_transaction.return_value = True
-    db.execute.side_effect = DBAPIError("SELECT 1", {}, Exception("gone"), connection_invalidated=True)
+    db.execute.side_effect = DBAPIError(
+        "SELECT 1", {}, Exception("gone"), connection_invalidated=True
+    )
     with pytest.raises(DBAPIError):
         lock_scan(db, uuid4())
     db.rollback.assert_not_called()
     # The very first statement of a transaction may still be retried once.
     db.reset_mock()
     db.in_transaction.return_value = False
-    db.execute.side_effect = [DBAPIError("SELECT 1", {}, Exception("gone"), connection_invalidated=True), None]
+    db.execute.side_effect = [
+        DBAPIError("SELECT 1", {}, Exception("gone"), connection_invalidated=True),
+        None,
+    ]
     lock_scan(db, uuid4())
     db.rollback.assert_called_once()
 

@@ -99,20 +99,54 @@ class View:
         return cls(pose, patch, lift(uv[valid], z[valid]), desc[valid], surface)
 
 
+def tilt_deg(transform: Array) -> float:
+    """Angle the fit turns +Y (gravity up) by. ARKit worlds are both gravity aligned."""
+    up = transform[:3, :3] @ np.array([0.0, 1.0, 0.0])
+    return float(np.degrees(np.arccos(np.clip(up[1] / np.linalg.norm(up), -1, 1))))
+
+
 @dataclass
 class Fit:
     transform: Array
     stats: dict[str, float]
 
+    def __post_init__(self) -> None:
+        self.stats.setdefault("tiltDeg", tilt_deg(self.transform))
+
+    @property
+    def candidate(self) -> bool:
+        """Enough support to ask the person, never enough to merge on its own."""
+        return (
+            self.stats["spreadM"] >= 0.5
+            and self.stats["tiltDeg"] <= 5
+            and (self.stats["fraction"] >= 0.46 or self.stats["inliers"] >= 210)
+        )
+
     @property
     def automatic(self) -> bool:
-        # Operating point on the independent calibration walks, see live-reality-measurements.
+        # R13 raised the R12 operating point (210 inliers, fraction 0.46) after a
+        # phone revisit auto-joined the wrong frame. Same-room sim revisits score
+        # 830-1060 inliers at fraction >= 0.70 and a lookalike room 33-49 at <= 0.21
+        # (tools/live sim.places), so the margin on both sides is still wide.
         return (
-            self.stats["inliers"] >= 210
-            and self.stats["fraction"] >= 0.46
+            self.stats["inliers"] >= 300
+            and self.stats["fraction"] >= 0.5
             and self.stats["rmsM"] <= 0.0175
             and self.stats["spreadM"] >= 0.5
+            and self.stats["tiltDeg"] <= 2
         )
+
+    @property
+    def confidence(self) -> float:
+        """A 0-1 display score for the prompt. A heuristic, not a probability."""
+        terms = (
+            self.stats["inliers"] / 600,
+            self.stats["fraction"] / 0.7,
+            (0.03 - self.stats["rmsM"]) / 0.0125,
+            self.stats["spreadM"] / 0.5,
+            (5 - self.stats["tiltDeg"]) / 5,
+        )
+        return float(np.prod(np.clip(terms, 0, 1)))
 
 
 def rigid(a: Array, b: Array) -> Array:

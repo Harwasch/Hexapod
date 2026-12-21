@@ -4,11 +4,13 @@ import base64
 import io
 import struct
 from datetime import datetime
+from typing import Any
 from uuid import UUID, uuid4
 
+import numpy as np
 from fastapi import APIRouter, Request, Response
 from PIL import Image
-from sqlalchemy import func, select, text
+from sqlalchemy import String, cast, func, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
@@ -51,7 +53,7 @@ def point(location: s.CoarseLocation) -> str:
     return f"SRID=4326;POINT({location.longitude:.4f} {location.latitude:.4f})"
 
 
-def thumbnail(patch: bytes) -> bytes:
+def thumbnail(patch: bytes, size: tuple[int, int] = (480, 320)) -> bytes:
     # The index only needs the JPEG tail, never a SIFT descriptor table.
     try:
         tag, w, h = struct.unpack_from("<4sHH", patch)
@@ -60,7 +62,7 @@ def thumbnail(patch: bytes) -> bytes:
         with Image.open(io.BytesIO(patch[24 + 2 * w * h :]), formats=["JPEG"]) as image:
             if max(image.size) > 1024:
                 raise ValueError
-            image.thumbnail((480, 320))
+            image.thumbnail(size)
             buffer = io.BytesIO()
             image.convert("RGB").save(buffer, "JPEG", quality=84)
             return buffer.getvalue()
@@ -84,6 +86,34 @@ def observations(value: s.MatchScan | s.PlaceObservation) -> list[View]:
         raise InvalidInputError("Invalid RGB-D keyframe") from exc
 
 
+def unregistered(place: UUID) -> Any:
+    """Publishers whose keyframes are not in the place frame, or are deleted."""
+    return select(cast(SceneScan.sensor_id, String)).where(
+        SceneScan.scene_id == place,
+        SceneScan.sensor_id.is_not(None),
+        (SceneScan.result == "unregistered") | SceneScan.deleted_at.is_not(None),
+    )
+
+
+def current_keyframes(place: UUID) -> Any:
+    return (
+        select(Revision.version)
+        .where(Revision.scene_id == place, Revision.element_id.like("kf:%"))
+        .distinct(Revision.element_id)
+        .order_by(Revision.element_id, Revision.effective_at.desc(), Revision.version.desc())
+    )
+
+
+def cover_version(db: Session, place: UUID) -> int | None:
+    stmt = select(func.max(Element.version)).where(
+        Element.scene_id == place,
+        Element.version.in_(current_keyframes(place)),
+        Element.data["class_name"].as_string() == "keyframe",
+        func.split_part(Element.id, ":", 2).not_in(unregistered(place)),
+    )
+    return db.scalar(stmt)
+
+
 def baseline(db: Session, place: UUID, sid: UUID | None = None) -> list[View]:
     # Read current revisions only. A moved keyframe's old bytes are still
     # addressable for replay but must never seed another match here.
@@ -105,6 +135,10 @@ def baseline(db: Session, place: UUID, sid: UUID | None = None) -> list[View]:
             Element.data["class_name"].as_string() == "keyframe",
         )
     )
+    if sid is None:
+        # An unregistered visit's views sit in its own scan frame. Seeding a
+        # match with them registered later revisits to the wrong origin.
+        stmt = stmt.where(func.split_part(Element.id, ":", 2).not_in(unregistered(place)))
     if sid:
         stmt = stmt.where(Element.id.startswith(f"kf:{sid}:"))
     views = []
@@ -123,7 +157,7 @@ def baseline(db: Session, place: UUID, sid: UUID | None = None) -> list[View]:
 
 def nearby(
     db: Session, source: Scene, simulated: bool, frames: list[View], scan: SceneScan
-) -> list[tuple[Scene, Fit, View]]:
+) -> list[tuple[Scene, Fit, list[View]]]:
     if source.centre is None or not frames:
         return []
     # A shared phone key must never become a path into operator rooms.
@@ -137,6 +171,7 @@ def nearby(
         select(Scene)
         .where(
             Scene.id != source.id,
+            Scene.deleted_at.is_(None),
             Scene.phone_owned == source.phone_owned,
             func.ST_DWithin(Scene.centre, source.centre, 150),
             eligible.exists(),
@@ -150,13 +185,68 @@ def nearby(
         fit = solve(
             frames, refs, seed["pose"] if seed and seed["place"] == str(target.id) else None
         )
-        if (
-            fit
-            and fit.stats["spreadM"] >= 0.5
-            and (fit.stats["fraction"] >= 0.46 or fit.stats["inliers"] >= 210)
-        ):
-            candidates.append((target, fit, refs[0]))
+        if fit and fit.candidate:
+            candidates.append((target, fit, refs))
     return sorted(candidates, key=lambda c: (c[1].automatic, c[1].stats["inliers"]), reverse=True)
+
+
+def decisive(candidates: list[tuple[Scene, Fit, list[View]]]) -> bool:
+    """Merge without asking only on one strong fit with a clear lead."""
+    strong = [fit for _, fit, _ in candidates if fit.automatic]
+    if len(strong) != 1:
+        return False
+    rest = [fit.stats["inliers"] for _, fit, _ in candidates[1:]]
+    return not rest or max(rest) < 0.8 * candidates[0][1].stats["inliers"]
+
+
+def overlay(view: View, refs: list[View], fit: Fit) -> tuple[bytes, list[float]]:
+    """The place drawn into the phone's first view, and its points in scan space.
+
+    The JPEG lets the phone show the proposed alignment without a renderer.
+    The points (x, y, z triples, metres, the phone's own ARKit frame) let it
+    draw the same thing live over its camera.
+    """
+    w, h = struct.unpack_from("<HH", view.patch, 4)
+    fx, fy, cx, cy = struct.unpack_from("<4f", view.patch, 8)
+    surface = np.concatenate([r.surface for r in refs])
+    rng = np.random.default_rng(0)
+    if len(surface) > 20000:
+        surface = surface[rng.choice(len(surface), 20000, replace=False)]
+    camera = fit.transform @ matrix(view.pose)
+    local = (surface - camera[:3, 3]) @ camera[:3, :3]
+    z = -local[:, 2]
+    ahead = z > 0.15
+    u = cx + fx * local[ahead, 0] / z[ahead]
+    v = cy - fy * local[ahead, 1] / z[ahead]
+    with Image.open(io.BytesIO(view.patch[24 + 2 * w * h :]), formats=["JPEG"]) as source:
+        image = source.convert("RGB")
+    image.thumbnail((480, 360))
+    pixels = np.asarray(image).copy()
+    height, width = pixels.shape[:2]
+    x, y = (u * width).astype(int), (v * height).astype(int)
+    inside = (x >= 0) & (y >= 0) & (x < width - 1) & (y < height - 1)
+    for dx, dy in ((0, 0), (1, 0), (0, 1), (1, 1)):
+        pixels[y[inside] + dy, x[inside] + dx] = (0, 229, 255)
+    buffer = io.BytesIO()
+    Image.fromarray(pixels).save(buffer, "JPEG", quality=80)
+    sample = surface if len(surface) <= 1500 else surface[rng.choice(len(surface), 1500, False)]
+    scan_space = apply(np.linalg.inv(fit.transform), sample)
+    return buffer.getvalue(), np.round(scan_space, 3).ravel().tolist()
+
+
+def suggest(
+    scan: SceneScan, target: Scene, fit: Fit, refs: list[View], views: list[View]
+) -> s.Suggestion:
+    picture, points = overlay(views[0], refs, fit)
+    return s.Suggestion(
+        scene_id=target.id,
+        thumbnail=base64.b64encode(thumbnail(refs[0].patch)).decode(),
+        thumbnail_url=f"/api/v1/places/phone/{scan.id}/suggestion/thumbnail",
+        overlay=base64.b64encode(picture).decode(),
+        points=points,
+        pose=pose_of(fit.transform),
+        confidence=round(fit.confidence, 3),
+    )
 
 
 def publish_views(
@@ -222,12 +312,12 @@ def decide(
     now = utcnow()
     place = source
     if candidates:
-        target, fit, cover = candidates[0]
-        if value.choice is None and sum(match.automatic for _, match, _ in candidates) != 1:
+        target, fit, refs = candidates[0]
+        if value.choice is None and not decisive(candidates):
+            # Remember the offered place for the thumbnail URL and the re-check.
+            scan.seed = {"place": str(target.id), "pose": pose_of(fit.transform)}
             grant = grant_for(settings, scan, device)
-            grant.suggestion = s.Suggestion(
-                scene_id=target.id, thumbnail=base64.b64encode(thumbnail(cover.patch)).decode()
-            )
+            grant.suggestion = suggest(scan, target, fit, refs, views)
             return grant
         # Only empty, private provisional rooms may disappear. No published
         # geometry or other participant may be stranded by a late retry.
@@ -285,12 +375,18 @@ def direct(db: Session, head: Scene, scan: SceneScan, value: s.MatchScan) -> Non
     # or update the existing centre from a revisit.
     views = observations(value)
     fit = solve(views, baseline(db, head.id)) if views else None
+    if not fit or not fit.automatic:
+        # Membership without a transform. The visit stays in its own scan
+        # frame: no start views are published and its live keyframes never
+        # seed a match (see baseline) until a real fit exists.
+        scan.result = "unregistered"
+        scan.method = "explicit-unregistered"
+        scan.residuals = fit.stats if fit else {}
+        return
     scan.result = "confirmed"
-    scan.method = "explicit-unregistered"
-    if fit and fit.automatic:
-        scan.pose = pose_of(fit.transform)
-        scan.method = "sift-rgbd-icp"
-        scan.residuals = fit.stats
+    scan.pose = pose_of(fit.transform)
+    scan.method = "sift-rgbd-icp"
+    scan.residuals = fit.stats
     publish_views(db, head, scan, views, utcnow())
 
 
@@ -413,6 +509,29 @@ def match_scan(
             grant = decide(db, settings, head, scan, device, value)
     save(db)
     return grant
+
+
+@place_router.get(
+    "/phone/{scan_id}/suggestion/thumbnail", dependencies=phone_auth, response_class=Response
+)
+def suggestion_thumbnail(scan_id: UUID, request: Request, db: DbSession) -> Response:
+    """The offered place's cover (<= 320 px) for a scan still deciding."""
+    scan = db.get(SceneScan, scan_id)
+    if not scan or scan.deleted_at or scan.result != "pending" or not scan.seed:
+        raise NotFoundError("suggestion", scan_id)
+    phone = request.state.api_credential == "phone"
+    scan_build.authorize(scene(db, scan.scene_id), phone=phone)
+    place = scene(db, UUID(scan.seed["place"]))
+    scan_build.authorize(place, phone=phone)
+    version = cover_version(db, place.id)
+    preview = db.get(ScenePreview, (place.id, version)) if version else None
+    if not preview:
+        raise NotFoundError("thumbnail", scan_id)
+    return Response(
+        thumbnail(preview.content, (320, 320)),
+        media_type="image/jpeg",
+        headers={"Cache-Control": "private, no-store"},
+    )
 
 
 @router.get("/{scene_id}/thumbnail/{version}", dependencies=operator, response_class=Response)
