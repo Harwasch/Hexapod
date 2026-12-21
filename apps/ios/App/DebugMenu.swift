@@ -49,7 +49,12 @@ import Voice
     .onAppear { if model == nil { apply() } }
     .onChange(of: providers) { _, _ in apply() }
     .onChange(of: testFlightDebug) { _, _ in apply() }
-    .navigationDestination(isPresented: $showSettings) { SettingsScreen(registry: registry) }
+    .navigationDestination(isPresented: $showSettings) {
+      SettingsScreen(registry: registry, scanFromStorage: model?.savedCapture == nil ? { row in
+        model?.requestScan(row)
+        showSettings = false
+      } : nil)
+    }
     .navigationDestination(isPresented: $showCaptures) {
       CapturesScreen(registry: registry, initialScan: model?.requestedPlace) { row in
         model?.requestScan(row)

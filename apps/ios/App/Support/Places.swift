@@ -154,3 +154,21 @@ enum BuildState: Equatable, Sendable {
     return nil
   }
 }
+
+enum ScanStorage {
+  static func bytes(at root: URL) -> Int64 {
+    var total: Int64 = 0
+    let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey, .isSymbolicLinkKey]
+    for name in ["Captures", "ScanData", "PhoneResults", "Uploads", "Quarantine"] {
+      guard let files = FileManager.default.enumerator(at: root.appendingPathComponent(name),
+        includingPropertiesForKeys: Array(keys)) else { continue }
+      for case let file as URL in files {
+        if Task.isCancelled { return total }
+        guard let info = try? file.resourceValues(forKeys: keys),
+          info.isRegularFile == true, info.isSymbolicLink != true else { continue }
+        total += Int64(info.fileSize ?? 0)
+      }
+    }
+    return total
+  }
+}

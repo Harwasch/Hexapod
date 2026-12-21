@@ -4,6 +4,7 @@ import Capture
 import Foundation
 import Globe
 import LiveSplat
+import LiveLink
 import SwiftUI
 import UIKit
 import Upload
@@ -40,6 +41,7 @@ enum HexStyle {
 @MainActor struct CapturesScreen: View {
   let registry: PieceRegistry
   var initialScan: String? = nil
+  var canScan = true
   let scan: (CaptureRow?) -> Void
   @State private var places: [ScanPlace] = []
   @State private var selected: ScanPlace.ID?
@@ -57,7 +59,7 @@ enum HexStyle {
   var body: some View {
     Group {
       if let selected, let place = places.first(where: { $0.id == selected }) {
-        PlaceDetailScreen(registry: registry, place: place, live: live(place),
+        PlaceDetailScreen(registry: registry, place: place, live: live(place), canScan: canScan,
           back: { self.selected = nil }, scan: { scan(place.latest) })
           .id(place.latest.id)
       } else {
@@ -124,7 +126,7 @@ enum HexStyle {
               RoundedRectangle(cornerRadius: 24)
                 .strokeBorder(.white.opacity(0.22), style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
                 .frame(height: 200).overlay { RecordMark(size: 46) }.contentShape(Rectangle())
-            }.accessibilityLabel("New scan").accessibilityIdentifier("places.new")
+            }.accessibilityLabel("New scan").accessibilityIdentifier("places.new").disabled(!canScan)
           }
         }.padding(.horizontal, 16).padding(.bottom, 40)
       }.scrollIndicators(.hidden).refreshable { await reload() }
@@ -256,6 +258,7 @@ private struct ScanShares: View {
   let registry: PieceRegistry
   let place: ScanPlace
   let live: Bool
+  let canScan: Bool
   let back: () -> Void
   let scan: () -> Void
   @State private var mesh: Bool?
@@ -294,7 +297,7 @@ private struct ScanShares: View {
           }.panelAction()
         }.accessibilityIdentifier("place.open")
         Button(action: scan) { RecordMark(size: 56) }
-          .accessibilityLabel("Scan again").accessibilityIdentifier("place.record")
+          .accessibilityLabel("Scan again").accessibilityIdentifier("place.record").disabled(!canScan)
       }.padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 40)
     }.ignoresSafeArea().buttonStyle(.plain)
       .task(id: phase == .active ? CaptureUploadQueue.shared.uploadRevision : nil) {
@@ -963,7 +966,6 @@ private struct ReconstructionStatus: View {
   @FocusState private var editingToken: Bool
   @State private var showTesting = false
   @AppStorage("hex.testflight.debugEnabled") private var testing = false
-  init(registry: PieceRegistry) { self.registry = registry }
   private var testingAvailable: Bool {
     #if DEBUG
       true
@@ -971,118 +973,231 @@ private struct ReconstructionStatus: View {
       Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt"
     #endif
   }
-  var body: some View {
-    Form {
-      Section {
-        HStack(spacing: 12) {
-          ForEach(ModelEngine.allCases, id: \.self) { item in
-            let available = ModelCapabilities.available(item)
-            Button {
-              engineName = item.rawValue
-            } label: {
-              ZStack(alignment: .bottomTrailing) {
-                RoundedRectangle(cornerRadius: 20).fill(.thinMaterial)
-                  .overlay {
-                    Image(systemName: item == .triangles ? "triangle" : "viewfinder")
-                      .font(.system(size: 42, weight: .light))
-                      .overlay {
-                        Image(systemName: item == .triangles ? "triangle.fill" : "square.grid.3x3.fill")
-                          .font(.system(size: 15)).offset(y: item == .triangles ? 6 : 0)
-                      }
-                  }
-                  .overlay(RoundedRectangle(cornerRadius: 20)
-                    .stroke(engine == item ? HexStyle.amber : .white.opacity(0.14), lineWidth: 2))
-                Image(systemName: !available ? "nosign" : engine == item ? "checkmark.circle.fill" : "circle")
-                  .font(.caption).padding(10)
-              }.frame(height: 112).foregroundStyle(engine == item ? HexStyle.amber : HexStyle.text)
-            }.buttonStyle(.plain).disabled(!available)
-              .accessibilityLabel(item == .triangles ? "Guided triangles" : "Apple area")
-              .accessibilityValue(available ? "" : "Unsupported on this device")
-              .accessibilityAddTraits(engine == item ? .isSelected : [])
-              .accessibilityIdentifier("engine.\(item.rawValue)")
-          }
-        }.sensoryFeedback(.selection, trigger: engine)
-        Toggle(isOn: Binding(get: { ModelQueue.shared.enabled }, set: { ModelQueue.shared.setEnabled($0) })) {
-          Image(systemName: "iphone.gen3").accessibilityLabel("On-phone model")
-        }.accessibilityLabel("On-phone model").accessibilityIdentifier("model.onPhone")
-        if engine == .triangles {
-          Toggle(isOn: $modelVideo) { Image(systemName: "video").accessibilityLabel("Record model video") }
-            .accessibilityIdentifier("model.video")
-        }
-      }
-      Section { LiveSplatSettingsRow(preference: registry.liveSplatPreference) }
-      Section {
-        Button { account.toggle() } label: {
-          Image(systemName: account ? "person.crop.circle.fill" : "person.crop.circle")
-            .font(.title2).frame(minHeight: 44)
-        }.accessibilityLabel("Account").accessibilityIdentifier("settings.account")
-          .accessibilityValue(account ? "Expanded" : "Collapsed")
-        if account {
-          SecureField("Token", text: $token)
-            .focused($editingToken).submitLabel(.done).onSubmit { editingToken = false }
-            .textContentType(.password).textInputAutocapitalization(.never).autocorrectionDisabled()
-            .accessibilityIdentifier("settings.token")
-          Button {
-            editingToken = false
-            do {
-              try APICredentials.setWriteToken(token)
-              saved = true
-              saveFailed = false
-              Task { await CaptureUploadQueue.shared.resumeQueued(models: .shared) }
-            } catch { saveFailed = true }
-          } label: {
-            Image(systemName: saved ? "checkmark.circle.fill" : saveFailed ? "key.slash" : "arrow.right.circle")
-              .foregroundStyle(saveFailed ? Color.red : saved ? HexStyle.teal : HexStyle.amber)
-              .frame(maxWidth: .infinity, minHeight: 44)
-          }.accessibilityLabel(saved ? "Saved" : "Sign in").accessibilityIdentifier("settings.signIn")
-            .disabled(token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-          if !token.isEmpty {
-            Button("Sign out") {
-              do {
-                try APICredentials.setWriteToken("")
-                token = ""
-                saved = false
-                saveFailed = false
-              } catch { saveFailed = true }
-            }.frame(minHeight: 44).accessibilityIdentifier("settings.signOut")
-          }
-        }
-      }
-      #if DEBUG
-        Section {
-          Image(systemName: "server.rack").accessibilityLabel("Server")
-            .accessibilityValue(registry.configuration.baseURL?.absoluteString ?? "")
-            .accessibilityIdentifier("settings.server")
-          Image(systemName: "switch.2").accessibilityLabel("Providers")
-            .accessibilityIdentifier("settings.providers")
-            .accessibilityValue(
-              PieceRegistry.options.map { "\($0.key):\(registry.choice($0.key))" }.joined(
-                separator: ","))
-        }
-      #endif
-      if testingAvailable {
-        Section {
-          Button("Testing", systemImage: "wrench.and.screwdriver") {
-            testing = true
-            showTesting = true
-          }.frame(minHeight: 44).accessibilityIdentifier("settings.testing")
-        }
+  private var credentials: some View {
+    VStack(spacing: 4) {
+      SecureField("Token", text: $token)
+        .frame(minHeight: 44)
+        .focused($editingToken).submitLabel(.done).onSubmit { editingToken = false }
+        .textContentType(.password).textInputAutocapitalization(.never).autocorrectionDisabled()
+        .accessibilityIdentifier("settings.token")
+      Button {
+        editingToken = false
+        do {
+          try APICredentials.setWriteToken(token)
+          saved = true
+          saveFailed = false
+          Task { await CaptureUploadQueue.shared.resumeQueued(models: .shared) }
+        } catch { saveFailed = true }
+      } label: {
+        Image(systemName: saved ? "checkmark.circle.fill" : saveFailed ? "key.slash" : "arrow.right.circle")
+          .foregroundStyle(saveFailed ? HexStyle.muted : saved ? HexStyle.teal : HexStyle.amber)
+          .frame(maxWidth: .infinity, minHeight: 44)
+      }.accessibilityLabel(saved ? "Saved" : "Sign in").accessibilityIdentifier("settings.signIn")
+        .disabled(token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+      if !token.isEmpty {
+        Button("Sign out") {
+          do {
+            try APICredentials.setWriteToken("")
+            token = ""
+            saved = false
+            saveFailed = false
+          } catch { saveFailed = true }
+        }.frame(minHeight: 44).accessibilityIdentifier("settings.signOut")
       }
     }
-    .scrollContentBackground(.hidden).background(HexStyle.background)
-    .navigationTitle("")
-    .navigationBarTitleDisplayMode(.inline)
-    .labelStyle(.iconOnly)
+  }
+
+  private let scanFromStorage: ((CaptureRow?) -> Void)?
+  @ObservedObject private var splat: LiveSplatPreference
+  @AppStorage(ScanPreferences.quality) private var qualityName = ScanQuality.fast.rawValue
+  @AppStorage(ScanPreferences.improve) private var improving = false
+  @AppStorage(ScanPreferences.stream) private var stream = true
+  @AppStorage(ScanPreferences.join) private var join = true
+  @AppStorage(ScanPreferences.voice) private var voice = true
+  @State private var diagnostics = false
+  @State private var storage = ""
+  @State private var showStorage = false
+
+  init(registry: PieceRegistry, scanFromStorage: ((CaptureRow?) -> Void)? = nil) {
+    self.scanFromStorage = scanFromStorage
+    self.registry = registry
+    _splat = ObservedObject(wrappedValue: registry.liveSplatPreference)
+  }
+
+  private func group<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+    VStack(spacing: 0, content: content)
+      .background(HexStyle.panel).clipShape(RoundedRectangle(cornerRadius: 20))
+  }
+
+  private var divider: some View { Color.white.opacity(0.05).frame(height: 1) }
+
+  private func row(_ name: String, _ symbol: String, _ tint: Color, value: String = "") -> some View {
+    HStack(spacing: 12) {
+      Image(systemName: symbol).font(.system(size: 15, weight: .medium))
+        .frame(width: 30, height: 30).foregroundStyle(HexStyle.background)
+        .background(tint, in: RoundedRectangle(cornerRadius: 9)).accessibilityHidden(true)
+      Text(name).font(.inter(16, .medium)).foregroundStyle(.white)
+      Spacer(minLength: 0)
+      HStack(spacing: 6) {
+        if !value.isEmpty { Text(value).font(.inter(15, .regular)) }
+        Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+          .opacity(0.55).accessibilityHidden(true)
+      }.foregroundStyle(HexStyle.muted)
+    }.padding(.horizontal, 14).frame(minHeight: 54).contentShape(Rectangle())
+  }
+
+  private func toggle(_ name: String, _ symbol: String, _ color: Color, _ enabled: Binding<Bool>) -> some View {
+    Toggle(isOn: enabled) {
+      HStack(spacing: 12) {
+        Image(systemName: symbol).font(.system(size: 15, weight: .medium))
+          .frame(width: 30, height: 30).foregroundStyle(HexStyle.background)
+          .background(color, in: RoundedRectangle(cornerRadius: 9)).accessibilityHidden(true)
+        Text(name).font(.inter(16, .medium)).foregroundStyle(.white)
+      }
+    }.tint(HexStyle.teal).padding(.horizontal, 14).frame(minHeight: 54)
+  }
+
+  private var preferences: some View {
+    group {
+      Menu {
+        Picker("Default quality", selection: $qualityName) {
+          ForEach(ScanQuality.allCases, id: \.self) { quality in
+            Text(quality.rawValue.capitalized).tag(quality.rawValue)
+          }
+        }
+      } label: {
+        row("Default quality", "pentagon", HexStyle.amber,
+          value: (ScanQuality(rawValue: qualityName) ?? .fast).rawValue.capitalized)
+      }.accessibilityIdentifier("settings.quality")
+      divider
+      toggle("Keep improving", "arrow.up.right", HexStyle.teal, $improving)
+      divider
+      toggle("Live stream", "dot.radiowaves.left.and.right", HexStyle.teal, $stream)
+        .accessibilityIdentifier("settings.stream")
+    }
+  }
+
+  private var location: some View {
+    group {
+      toggle("Auto-join places", "mappin", HexStyle.muted, $join)
+        .accessibilityIdentifier("settings.join")
+      divider
+      Button { showStorage = true } label: {
+        row("Storage", "text.alignleft", HexStyle.muted, value: storage)
+      }.accessibilityIdentifier("settings.storage")
+    }
+  }
+
+  private var personal: some View {
+    group {
+      Menu {
+        Toggle("Voice", isOn: $voice)
+      } label: {
+        row("Voice", "mic", HexStyle.lilac, value: voice ? "On" : "Off")
+      }
+      divider
+      Button { account.toggle() } label: {
+        row("Account", "plus", HexStyle.lilac)
+      }.accessibilityLabel("Account").accessibilityIdentifier("settings.account")
+        .accessibilityValue(account ? "Expanded" : "Collapsed")
+      if account { credentials.padding(.horizontal, 14) }
+    }
+  }
+
+  private var extra: some View {
+    group {
+      toggle("Live splat", "circle.hexagongrid.fill", HexStyle.teal, $splat.previewEnabled)
+        .accessibilityIdentifier("settings.liveSplat")
+      if splat.previewEnabled {
+        divider
+        Menu {
+          Picker("Preview", selection: $splat.previewStyle) {
+            ForEach(ScanPreviewStyle.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+          }
+        } label: { row("Preview", "eye", HexStyle.teal, value: splat.previewStyle.rawValue) }
+        divider
+        toggle("Coverage", "paintpalette", HexStyle.teal, $splat.coverageColoursEnabled)
+      }
+      divider
+      Menu {
+        ForEach(ModelEngine.allCases, id: \.self) { item in
+          Button { engineName = item.rawValue } label: {
+            Label(item == .triangles ? "Triangles" : "Area", systemImage: item.symbol)
+          }.disabled(!ModelCapabilities.available(item))
+            .accessibilityAddTraits(engine == item ? .isSelected : [])
+            .accessibilityIdentifier("engine.\(item.rawValue)")
+        }
+      } label: {
+        row("Engine", engine.symbol, HexStyle.muted, value: engine == .triangles ? "Triangles" : "Area")
+      }
+      divider
+      toggle("Phone model", "iphone", HexStyle.muted, Binding(get: { ModelQueue.shared.enabled },
+        set: { ModelQueue.shared.setEnabled($0) }))
+        .accessibilityLabel("On-phone model").accessibilityIdentifier("model.onPhone")
+      if engine == .triangles {
+        divider
+        toggle("Model video", "video", HexStyle.muted, $modelVideo).accessibilityIdentifier("model.video")
+      }
+    }
+  }
+
+  private var debugControls: some View {
+    HStack(spacing: 24) {
+      #if DEBUG
+        Image(systemName: "server.rack").accessibilityLabel("Server")
+          .accessibilityValue(registry.configuration.baseURL?.absoluteString ?? "")
+          .accessibilityIdentifier("settings.server")
+        Image(systemName: "switch.2").accessibilityLabel("Providers")
+          .accessibilityIdentifier("settings.providers")
+          .accessibilityValue(
+            PieceRegistry.options.map { "\($0.key):\(registry.choice($0.key))" }.joined(separator: ","))
+      #endif
+      Button("Testing", systemImage: "wrench.and.screwdriver") {
+        testing = true
+        showTesting = true
+      }.frame(minHeight: 44).accessibilityIdentifier("settings.testing")
+    }
+  }
+
+  var body: some View {
+    VStack(spacing: 22) {
+      HStack {
+        Button { dismiss() } label: { RoundIcon(symbol: "chevron.left", solid: true, size: 15) }
+          .accessibilityLabel("Back").accessibilityIdentifier("settings.back")
+        Spacer()
+        Text("Settings").placeTitle(22)
+          .frame(minHeight: 44).contentShape(Rectangle())
+          .onLongPressGesture { if testingAvailable { diagnostics.toggle() } }
+          .accessibilityIdentifier("settings.title")
+        Spacer()
+        Color.clear.frame(width: 44, height: 44)
+      }.padding(.horizontal, 20)
+      ScrollView {
+        VStack(spacing: 18) {
+          if diagnostics && testingAvailable { debugControls }
+          preferences
+          location
+          personal
+          extra
+        }.padding(.horizontal, 16).padding(.bottom, 40)
+      }.scrollIndicators(.hidden)
+    }.padding(.top, 58).ignoresSafeArea(.container).statusBarHidden()
+    .background(HexStyle.background.ignoresSafeArea()).foregroundStyle(.white)
+    .buttonStyle(.plain)
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("settings.screen")
-    .navigationBarBackButtonHidden()
-    .toolbar {
-      ToolbarItem(placement: .topBarLeading) {
-          Button("Back", systemImage: "chevron.left") { dismiss() }
-            .accessibilityIdentifier("settings.back")
+    .toolbar(.hidden, for: .navigationBar)
+    .task {
+      let root = CaptureRow.root.deletingLastPathComponent()
+      let bytes = await Task.detached(priority: .utility) { ScanStorage.bytes(at: root) }.value
+      storage = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+    .navigationDestination(isPresented: $showStorage) {
+      CapturesScreen(registry: registry, canScan: scanFromStorage != nil) { row in
+        showStorage = false
+        scanFromStorage?(row)
       }
     }
-    .toolbar(.visible, for: .navigationBar)
     .onAppear { token = APICredentials.writeToken }
     .onChange(of: token) { _, _ in saved = false }
     .sheet(isPresented: $showTesting) {

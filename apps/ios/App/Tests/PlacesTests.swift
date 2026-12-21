@@ -95,3 +95,14 @@ import Testing
   job.phase = .ready
   #expect(BuildState(capture: row, job: job) == .ready)
 }
+
+@Test func storageOnlyCountsScanFiles() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  for name in ["Captures", "ScanData", "Uploads", "Other"] {
+    let path = root.appendingPathComponent(name + "/example")
+    try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
+    try Data([1, 2]).write(to: path.appendingPathComponent("data"))
+  }
+  #expect(ScanStorage.bytes(at: root) == 6)
+}
