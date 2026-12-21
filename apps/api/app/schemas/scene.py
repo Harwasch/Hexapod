@@ -218,3 +218,8 @@ class PhoneScan(MatchScan):
     simulated: bool = False
     scan_id: UUID
     name: Name
+
+
+class Deletion(CamelModel):
+    id: UUID
+    deleted_at: AwareDatetime | None

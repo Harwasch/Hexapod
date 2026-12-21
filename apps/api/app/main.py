@@ -34,6 +34,7 @@ from app.observability import configure_logging, init_sentry
 from app.schemas.common import Problem
 from app.services.errors import (
     ConflictError,
+    GoneError,
     InvalidInputError,
     NotFoundError,
     UnauthorizedError,
@@ -287,6 +288,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.exception_handler(ConflictError)
     async def conflict_handler(_: Request, exc: ConflictError) -> JSONResponse:
         return _problem(status.HTTP_409_CONFLICT, "Conflict", str(exc), code=exc.code)
+
+    @app.exception_handler(GoneError)
+    async def gone_handler(_: Request, exc: GoneError) -> JSONResponse:
+        return _problem(status.HTTP_410_GONE, "Gone", str(exc), code=exc.code)
 
     @app.exception_handler(UnauthorizedError)
     async def unauthorized_handler(_: Request, exc: UnauthorizedError) -> JSONResponse:

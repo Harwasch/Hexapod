@@ -10,7 +10,15 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models.scene import Calibration, Element, Revision, SceneEvent, ScenePreview, Sensor
+from app.models.scene import (
+    Calibration,
+    Element,
+    Revision,
+    Scene,
+    SceneEvent,
+    ScenePreview,
+    Sensor,
+)
 from app.models.scene_library import LibraryEntry
 
 
@@ -282,6 +290,18 @@ def test_presence_and_deletion(client: TestClient, monkeypatch: MonkeyPatch, db:
     assert client.delete(path, headers=headers).status_code == 204
     assert client.get(path, headers=headers).status_code == 404
     assert client.get(root + "/" + other, headers=headers).is_success
+    # Deletion is soft for seven days. The purge then removes everything it owns.
+    from datetime import timedelta
+
+    from app.services import place_retention
+
+    db.expire_all()
+    head = db.get(Scene, UUID(scene))
+    assert head and head.deleted_at
+    head.deleted_at -= timedelta(days=8)
+    db.commit()
+    place_retention.purge(db, write=True)
+    db.commit()
     for table in (Sensor, Element, Revision, SceneEvent, ScenePreview, LibraryEntry):
         assert not db.scalar(select(table).where(table.scene_id == UUID(scene)))
     assert not db.scalar(select(Calibration).where(Calibration.sensor_id == UUID(sid)))

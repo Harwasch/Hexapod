@@ -6,8 +6,36 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.models.scene import Element, Revision, SceneEvent
+from app.models.scene import Element, Revision, SceneEvent, SceneScan
 from app.schemas import scene as s
+
+
+def publisher(element_id: str) -> str | None:
+    """The sensor whose evidence an element belongs to, from its stable id.
+
+    kf:<sensor>:<ms>, mesh:<sensor>:<anchor> and tile:kf:<sensor>:<ms>. Shared
+    elements (tile:place, agent, library) have no single publisher.
+    """
+    parts = element_id.split(":")
+    if parts[0] == "tile" and len(parts) > 2 and parts[1] == "kf":
+        return parts[2]
+    if parts[0] in ("kf", "mesh") and len(parts) > 2:
+        return parts[1]
+    return None
+
+
+def deleted_publishers(db: Session, scene_id: UUID) -> set[str]:
+    """Sensors of soft-deleted visits. Their rows stay, hidden from every read."""
+    return {
+        str(sid)
+        for sid in db.scalars(
+            select(SceneScan.sensor_id).where(
+                SceneScan.scene_id == scene_id,
+                SceneScan.sensor_id.is_not(None),
+                SceneScan.deleted_at.is_not(None),
+            )
+        )
+    }
 
 
 def visible_elements(
@@ -42,9 +70,11 @@ def visible_elements(
         )
         .order_by(Element.id)
     )
+    hidden = deleted_publishers(db, scene_id)
     return [
         s.ElementRead(**e.data, version=e.version, created_at=e.created_at, superseded_at=end)
         for e, end in rows
+        if publisher(e.id) not in hidden
     ]
 
 

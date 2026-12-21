@@ -433,6 +433,8 @@ def start_phone(
     phone = request.state.api_credential == "phone"
     digest = device_hash(request)
     if existing := db.get(SceneScan, value.scan_id):
+        if existing.deleted_at:
+            raise NotFoundError("scan", value.scan_id)
         scan_build.authorize(scene(db, existing.scene_id), phone=phone)
         if value.place_id is not None and existing.scene_id != value.place_id:
             raise ConflictError("Scan already belongs to another place")
@@ -499,7 +501,7 @@ def match_scan(
 ) -> s.Grant:
     lock_scan(db, scan_id)
     scan = db.get(SceneScan, scan_id)
-    if not scan:
+    if not scan or scan.deleted_at:
         raise NotFoundError("scan", scan_id)
     head = scene(db, scan.scene_id, lock=True)
     scan_build.authorize(head, phone=request.state.api_credential == "phone")
@@ -574,7 +576,7 @@ def transfer(
         places = {key: scene(db, key, lock=True) for key in sorted([scene_id, value.scene_id])}
         source, dest = places[scene_id], places[value.scene_id]
         scan = db.get(SceneScan, scan_id, with_for_update=True)
-        if not scan or scan.scene_id != scene_id:
+        if not scan or scan.scene_id != scene_id or scan.deleted_at:
             raise NotFoundError("scan", scan_id)
         if dest.phone_owned != source.phone_owned or not scan.stopped_at or not scan.sensor_id:
             raise ConflictError("Incompatible place or unfinished scan")
