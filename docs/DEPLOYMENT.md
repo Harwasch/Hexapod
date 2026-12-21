@@ -171,7 +171,7 @@ without them.
 - **two worker slots**: `WORKER_CONCURRENCY=1` general slot and `WORKER_CPU_ONLY_SLOTS=1`,
   which claims only recipes with no `gpu:` stage, so a one-minute `splat-ingest` is not
   queued behind a two-hour training run and two training runs never share the machine.
-- **a liveness check** on `GET /api/v1/health/live`, returning status and API version
+- **a liveness check** on `GET /healthz`, returning status and API version
   without opening a database session. `/api/v1/health` keeps its PostGIS check for
   humans and `deploy.yml`.
 - **`kill_signal = "SIGTERM"`, `kill_timeout = "30s"`.** The worker treats SIGTERM as a stop
@@ -336,7 +336,7 @@ automatic wake is unavailable: start `pnpm dev:research` locally or set
 **Expected quiet period:** with no active jobs or other database clients, allow about
 10 minutes from the last job finishing: five minutes until both worker groups stop
 (the capture loop can overshoot by one 30 s poll), then Neon's configured idle delay
-(five minutes for this deployment). Fly probes `/api/v1/health/live` every 15 s and
+(five minutes for this deployment). Fly probes `/healthz` every 15 s and
 no longer extend that delay. The web health hook polls the database-backed endpoint
 every 60 s while its tab is visible, so a visible Hexapod tab keeps Neon awake. A hidden
 tab never polled (TanStack Query's default, which `useHealth` now states explicitly), so
