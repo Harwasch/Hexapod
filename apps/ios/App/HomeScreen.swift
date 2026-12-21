@@ -23,11 +23,11 @@ enum UIFixtureLaunch {
 
 /// Shared with the hidden benchmark screen, so not file-private.
 enum HexStyle {
-  static let red = Color(red: 1, green: 0.31, blue: 0.31)
+  static let red = Color(red: 1, green: 77 / 255, blue: 77 / 255)
   static let background = Color(red: 13 / 255, green: 21 / 255, blue: 23 / 255)
   static let panel = Color(red: 20 / 255, green: 32 / 255, blue: 35 / 255)
-  static let text = Color(red: 228 / 255, green: 236 / 255, blue: 233 / 255)
-  static let muted = Color(red: 138 / 255, green: 160 / 255, blue: 155 / 255)
+  static let text = Color.white
+  static let muted = Color(red: 159 / 255, green: 176 / 255, blue: 172 / 255)
   static let teal = Color(red: 63 / 255, green: 208 / 255, blue: 201 / 255)
   static let amber = Color(red: 1, green: 181 / 255, blue: 71 / 255)
 }
