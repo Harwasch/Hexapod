@@ -340,7 +340,8 @@ public final class CaptureBundleWriter {
     closed = true
     let urls = try FileManager.default.contentsOfDirectory(
       at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-    let files = try urls.map { url -> BundleFile in
+    // Room failures can start the mutable continuation even before Stop.
+    let files = try urls.filter { $0.lastPathComponent != "lifecycle.jsonl" }.map { url -> BundleFile in
       let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
       guard Self.safeName(url.lastPathComponent), values.isRegularFile == true,
         values.isSymbolicLink != true

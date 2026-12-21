@@ -302,3 +302,20 @@ private func replayWalk(_ walk: Walk) throws {
   #expect(!ScanDepthPolicy.admit(model: false, raw: true, smooth: false))
   #expect(!ScanDepthPolicy.admit(model: true, raw: false, smooth: true))
 }
+
+@Test func earlyRoomFailureCannotInvalidateTheSavedArchive() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let folder = root.appendingPathComponent("Captures/walk")
+  let writer = try CaptureBundleWriter(directory: folder, device: "Simulated")
+  let journal = try SessionJournal(folder, device: "Simulated", model: true, video: false)
+  try writer.append(sample(0))
+  try writer.appendStill(sample(0.25), blurPixels: 1, jpeg: Data([1]))
+  SessionJournal.note(.error(stage: "room", code: "invalidGrant"), in: folder)
+  let manifest = try journal.publish(writer, model: true, video: false)
+  #expect(!manifest.files.contains { $0.path == "lifecycle.jsonl" })
+  SessionJournal.note(.upload("queued"), in: folder)
+  let row = try #require(LocalCapture.list(at: folder.deletingLastPathComponent()).first)
+  #expect(!row.interrupted)
+  try CaptureArchive.write(bundle: folder, to: root.appendingPathComponent("scan.hexcap"))
+}
