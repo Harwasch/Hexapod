@@ -305,14 +305,33 @@ packets in place coordinates. Levels cover chunks up to `version`. Load
 later chunks individually. `GET /previews/{version}?max=N` (N ≤ `photoMax`, 320) returns the same T2KF keyframe with a smaller JPEG.
 
 **Upload diff.** After a scan, `POST /captures/bundles/{bundleId}/diff` with
-`{scanId, files: [{path, bytes}]}` answers `{have, live}`. `have` lists
-archive members the server holds byte for byte at that size. Live evidence
-is stored in derived formats, never as archive members, so `have` is
-currently empty and the whole archive uploads. `live` itemizes what arrived:
+`{scanId, files: [{path, bytes}]}` answers `{have, live}`. `have` lists offered
+archive members the server holds at that size from the scan's live segments
+(below). The phone leaves those out of the archive. The manifest still lists them
+and the worker puts them back beside the archive before the pipeline reads it.
+The preview stream's own evidence is derived and lossy (80 × 60 mm depth,
+640 px video), so it never counts as a member. `live` itemizes that evidence:
 `keyframes` `[{id, ms, version}]` (`ms` is the phone frame clock, null for
 start views), `meshChunks` `[{id, anchor, version}]` and `depthFrames` (the
-keyframe ms; depth is stored inside each T2KF keyframe). Another
-installation's scan answers empty.
+keyframe ms; depth is stored inside each T2KF keyframe). When `meshChunks` is
+non-empty the phone also leaves out `mesh.ply`, which reconstruction never
+reads: the archived manifest drops it from `files` and names it in `fromLive`.
+Another installation's scan, or a body `scanId` other than the bundle id, holds
+nothing. A failed diff uploads the whole archive.
+
+**Live segments.** While a scan with a live room records, the phone uploads
+finished, never-rewritten members (`depth_*`/`smooth_*` `.f16`/`.u8`, model
+`still_*.jpg`) as segments: a USTAR of whole members, its 512-byte headers and
+padded bytes, then two zero blocks, at most 8 MiB.
+`PUT /captures/bundles/{bundleId}/segments/{segmentId}` with `{members: [{path,
+bytes}], bytes}` returns `{segment, upload}` with one presigned part (`upload` is
+null once complete). PUT the bytes, then `POST …/complete` with `{parts:
+[{partNumber, etag}]}`. Only the installation that owns the live scan may add
+segments, and a repeated PUT with the same id recovers the same upload. A stored
+object of another size is marked `error` and never held. The phone keeps one
+upload in flight and idles as long as each took, so the preview keeps priority.
+Video, `frames.jsonl` and anything still growing upload after Stop. A segment
+that never completes holds nothing, so its members simply travel in the archive.
 
 **History.** `POST /places/phone/history` with `{scanIds, captureIds,
 cursor?}` returns `{scans: [{scanId?, captureId?, placeId?, name?,
