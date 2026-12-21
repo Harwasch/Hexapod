@@ -2,6 +2,7 @@
   import Foundation
   import Globe
   import LiveSplat
+  import LiveLink
   import SwiftUI
   import UIKit
   import Upload
@@ -24,6 +25,7 @@
     @State private var refineFailed = false
     @State private var refining = false
     @State private var closing = false
+    @State private var showPlace = false
     @State private var showSettings = false
     @State private var drag = CGSize.zero
     @State private var magnification: CGFloat = 1
@@ -90,6 +92,9 @@
               .accessibilityLabel("Cloud splat. Drag to orbit, pinch to zoom.")
               .accessibilityAction(named: "Focus") { cloudController.focus() }
           }
+          if quickBuild && model.experience.stage.busy {
+            progressScreen
+          } else {
           VStack(spacing: 16) {
             header
             Spacer()
@@ -98,6 +103,7 @@
             else if isResult { resultControls }
             else { trainingControls }
           }.padding(24)
+          }
         }
         .animation(reduced || LaunchMode.current.isUITest ? nil : .easeInOut(duration: 0.7), value: selection.source)
         .animation(reduced || LaunchMode.current.isUITest ? nil : .easeInOut(duration: 0.4), value: model.inPlace)
@@ -143,6 +149,17 @@
           camera?.setTrainingBusy(false, capture: model.capture.directory)
         }
       }
+      .sheet(isPresented: $showPlace) {
+        if let registry {
+          NavigationStack {
+            CapturesScreen(registry: registry, initialScan: model.capture.id) { row in
+              camera?.requestScan(row)
+              showPlace = false
+              close()
+            }
+          }.presentationDragIndicator(.visible)
+        }
+      }
       .sheet(isPresented: $showSettings) {
         if let registry { NavigationStack { SettingsScreen(registry: registry) } }
       }
@@ -150,6 +167,19 @@
         ScanConfirmation(action: .refine) { Task { await refine() } }
       }
     }
+    private var progressScreen: some View {
+      let stage = model.experience.stage
+      let paused = stage == .paused || stage == .cooling
+      let pause: (() -> Void)? = paused || stage == .training ? {
+        Task { if paused { await model.resume() } else { await model.pause() } }
+      } : nil
+      return BuildingScreen(row: model.row, fraction: model.progress,
+        remaining: ScanQuality.fast.remaining(fraction: model.progress, seconds: model.etaSeconds),
+        close: close, open: { showPlace = true }, paused: paused, thermal: model.thermal,
+        pause: pause)
+        .disabled(closing)
+    }
+
     private var header: some View {
       HStack {
         Image(systemName: isResult ? "sparkles" : "iphone").font(.headline)

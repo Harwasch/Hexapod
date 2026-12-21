@@ -77,6 +77,7 @@ private typealias CameraStyle = HexStyle
   @AppStorage(ScanPreferences.voice) private var voiceEnabled = true
   @AppStorage(ScanPreferences.stream) private var streamEnabled = true
   @State private var showSites = false
+  @State private var cloudBuild: CaptureRow?
   @State private var trainCapture: LocalCapture?
   private let registry: PieceRegistry?
   @State private var latestThumbnail: UIImage?
@@ -143,7 +144,7 @@ private typealias CameraStyle = HexStyle
             }
           }
       }
-      if trainCapture == nil && !busyArea && model.savedCapture == nil {
+      if trainCapture == nil && cloudBuild == nil && !busyArea && model.savedCapture == nil {
         CameraTimeline { date in cameraControls(date) }
       }
       if let area, let session = area.session {
@@ -155,10 +156,11 @@ private typealias CameraStyle = HexStyle
         let capture = LocalCapture(directory: directory, upload: nil)
         if capture.canTrainSplat {
           ScanQualitySheet(capture: capture, siteName: model.siteName, siteID: model.siteID,
-            onSettings: onSettings, onSite: { showSites = true }) { build in
+            onSettings: onSettings, onSite: { showSites = true }, resume: model.resumeScan) { build in
             model.observing = model.usesLiveCapture
             model.dismissCapture()
             if build.quality == .fast { trainCapture = capture }
+            else { cloudBuild = CaptureRow(capture) }
           }.id(directory)
         } else {
           CaptureUploadScreen(
@@ -170,9 +172,18 @@ private typealias CameraStyle = HexStyle
       }
     }
     .overlay {
-      if let trainCapture {
+      if let cloudBuild {
+        CloudBuildScreen(row: cloudBuild, quality: cloudBuild.visit?.quality ?? .high,
+          close: { self.cloudBuild = nil },
+          open: {
+            model.requestedPlace = cloudBuild.id
+            self.cloudBuild = nil
+            onCaptures?()
+          })
+      } else if let trainCapture {
         TrainingScreen(capture: trainCapture, registry: registry, camera: model, quickBuild: model.savedCapture == nil) {
           self.trainCapture = nil
+          if model.scanRequested && model.cameraReady { record() }
         }
       }
     }

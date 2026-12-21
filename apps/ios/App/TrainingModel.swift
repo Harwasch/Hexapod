@@ -14,7 +14,8 @@
     var experience = TrainingExperience()
     var best = false
     var progress = 0.0
-    var eta = "—"
+    var etaSeconds: Double?
+    let row: CaptureRow
     var sharpness: Int?
     var thermal = false
     var surface: MetalPreviewSurface?
@@ -40,6 +41,7 @@
 
     init(capture: LocalCapture) {
       self.capture = capture
+      self.row = CaptureRow(capture)
       simulated = capture.isSimulated || LaunchMode.current.isUITest
     }
 
@@ -66,7 +68,7 @@
       stopRequested = false
       experience.begin()
       progress = 0
-      eta = "—"
+      etaSeconds = nil
       sharpness = nil
       previewPNG = nil
       previewImage = nil
@@ -129,7 +131,7 @@
               if let sample = event.sample {
                 self.progress = TrainingPresentation.fraction(step: sample.step, budget: budget,
                   elapsed: sample.elapsedSeconds, remaining: sample.etaSeconds)
-                self.eta = TrainingPresentation.eta(sample.etaSeconds)
+                self.etaSeconds = sample.etaSeconds
                 self.thermal = sample.thermalState >= 2
               }
               self.sharpness = TrainingPresentation.sharpness(psnr: event.psnr)

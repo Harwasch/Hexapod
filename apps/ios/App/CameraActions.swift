@@ -50,6 +50,12 @@ import simd
   var modelMode = false
   var requestedPlace: String?
   var scanRequested = false
+  func resumeScan(scene: UUID?) {
+    recorder.targetScene = scene
+    dismissCapture()
+    toggleRecording()
+  }
+
   func requestScan(_ row: CaptureRow?) {
     if let row {
       siteName = row.details?.siteName
