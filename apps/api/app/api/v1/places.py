@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Request, Response
 from PIL import Image
 from sqlalchemy import func, select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession, RequireWriteOrPhoneKey, SettingsDep
@@ -28,10 +29,17 @@ phone_auth = [RequireWriteOrPhoneKey]
 
 def lock_scan(db: Session, key: UUID) -> None:
     # Same order as bundle admission. Serialize retries before the rolling budget lock.
-    db.execute(
-        text("SELECT pg_advisory_xact_lock(:key)"),
-        {"key": int.from_bytes(key.bytes[:8], "big", signed=True)},
-    )
+    stmt = text("SELECT pg_advisory_xact_lock(:key)")
+    params = {"key": int.from_bytes(key.bytes[:8], "big", signed=True)}
+    try:
+        db.execute(stmt, params)
+    except DBAPIError as exc:
+        # Pre-ping handles stale checkouts. A disconnect between checkout and
+        # this first statement is also safe to retry. Never replay writes.
+        if not exc.connection_invalidated:
+            raise
+        db.rollback()
+        db.execute(stmt, params)
 
 
 def point(location: s.CoarseLocation) -> str:
