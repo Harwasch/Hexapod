@@ -209,3 +209,14 @@ def test_each_merge_commits_alone_and_prints_undo_after_commit(
     assert "Undone" in capsys.readouterr().out
     db.expire_all()
     assert len(rooms.get(f"{ROOT}/{old}/snapshot").json()["scans"]) == 1
+
+
+def test_offline_merge_also_requires_a_decisive_lead(monkeypatch: pytest.MonkeyPatch) -> None:
+    import numpy as np
+
+    from app.services.relocalize import Fit
+    from tests.test_place_registration import stats
+
+    fits = iter([Fit(np.eye(4), stats(inliers=n)) for n in (320, 290)])
+    monkeypatch.setattr(merge, "solve", lambda *_: next(fits))
+    assert merge.choose([], [(uuid4(), []), (uuid4(), [])]) is None

@@ -191,13 +191,12 @@ def nearby(
     return sorted(candidates, key=lambda c: (c[1].automatic, c[1].stats["inliers"]), reverse=True)
 
 
-def decisive(candidates: list[tuple[Scene, Fit, list[View]]]) -> bool:
+def decisive(fits: list[Fit]) -> bool:
     """Merge without asking only on one strong fit with a clear lead."""
-    strong = [fit for _, fit, _ in candidates if fit.automatic]
-    if len(strong) != 1:
+    if not fits or not fits[0].automatic or any(f.automatic for f in fits[1:]):
         return False
-    rest = [fit.stats["inliers"] for _, fit, _ in candidates[1:]]
-    return not rest or max(rest) < 0.8 * candidates[0][1].stats["inliers"]
+    rest = [fit.stats["inliers"] for fit in fits[1:]]
+    return not rest or max(rest) < 0.8 * fits[0].stats["inliers"]
 
 
 def coloured(view: View) -> tuple[Array, Array]:
@@ -334,7 +333,7 @@ def decide(
     place = source
     if candidates:
         target, fit, refs = candidates[0]
-        if value.choice is None and not decisive(candidates):
+        if value.choice is None and not decisive([f for _, f, _ in candidates]):
             # Remember the offered place for the thumbnail URL and the re-check.
             scan.seed = {"place": str(target.id), "pose": pose_of(fit.transform)}
             grant = grant_for(settings, scan, device)

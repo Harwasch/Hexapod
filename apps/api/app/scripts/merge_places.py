@@ -14,7 +14,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
-from app.api.v1.places import baseline, lock_scan, transfer
+from app.api.v1.places import baseline, decisive, lock_scan, transfer
 from app.api.v1.scenes import append, scene
 from app.db import get_session_factory
 from app.models import Capture
@@ -48,15 +48,18 @@ def capture_fix(meta: dict[str, Any]) -> Position | None:
 def choose(
     views: list[View], options: Iterable[tuple[UUID, list[View]]]
 ) -> tuple[UUID, Fit] | None:
-    hits = [(key, fit) for key, refs in options if (fit := solve(views, refs)) and fit.automatic]
-    return hits[0] if len(hits) == 1 else None
+    hits = [(key, fit) for key, refs in options if (fit := solve(views, refs)) and fit.candidate]
+    hits.sort(key=lambda pair: (pair[1].automatic, pair[1].stats["inliers"]), reverse=True)
+    return hits[0] if decisive([fit for _, fit in hits]) else None
 
 
 def plan(db: Session) -> Iterator[tuple[UUID, UUID, UUID]]:
     # One fixed snapshot. Compare each source directly to canonical baselines,
     # never chain a transform through a previously merged room.
     roots: list[tuple[Scene, Sensor, Position]] = []
-    for head in db.scalars(select(Scene).order_by(Scene.created_at, Scene.id)):
+    for head in db.scalars(
+        select(Scene).where(Scene.deleted_at.is_(None)).order_by(Scene.created_at, Scene.id)
+    ):
         scans = list(
             db.scalars(
                 select(SceneScan)
@@ -71,7 +74,11 @@ def plan(db: Session) -> Iterator[tuple[UUID, UUID, UUID]]:
         def skip(reason: str, scene_id: UUID = head.id) -> None:
             sys.stdout.write(json.dumps({"scene": str(scene_id), "skip": reason}) + "\n")
 
-        if not scans or not devices or any(not scan.stopped_at for scan in scans):
+        if (
+            not scans
+            or not devices
+            or any(scan.deleted_at or not scan.stopped_at for scan in scans)
+        ):
             skip("empty or unfinished")
             continue
         device = devices[0]
@@ -155,6 +162,7 @@ def undo(db: Session, key: UUID, *, write: bool = True) -> dict[str, Any]:
     new = db.get(Sensor, UUID(data["replacement"]), with_for_update=write)
     if (
         not scan
+        or scan.deleted_at
         or not device
         or not new
         or not device.retired
