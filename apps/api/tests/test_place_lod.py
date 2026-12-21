@@ -96,3 +96,33 @@ def test_deleted_places_are_listed_for_restore(rooms: TestClient) -> None:
     assert rooms.post(f"{ROOT}/{place}/restore").status_code == 200
     restored: Any = rooms.get(ROOT).json()
     assert [r["id"] for r in restored] == [place] and restored[0]["deletedAt"] is None
+
+
+def test_every_element_carries_server_receipt_and_device_time(rooms: TestClient) -> None:
+    import time
+
+    _, place = start(rooms, [observation()])
+    before = int(time.time() * 1000)
+    body = {
+        "op": "upsert",
+        "element": {
+            "id": "panel",
+            "class": "wall",
+            "layer": "tiles",
+            "pose": [0, 0, 0, 0, 0, 0, 1],
+            "bounds": [0, 0, 0, 1, 1, 1],
+            "provenance": "observed",
+            "evidenceRefs": ["phone:15"],
+            "deviceMs": 15,
+        },
+    }
+    assert rooms.post(f"{ROOT}/{place}/versions", json=body).status_code == 200
+    stamped = {"id": "stamped", "receivedMs": 1234}
+    stamped_body = {**body, "element": {**body["element"], **stamped}}
+    assert rooms.post(f"{ROOT}/{place}/versions", json=stamped_body).status_code == 200
+    rows = {e["id"]: e for e in rooms.get(f"{ROOT}/{place}/snapshot").json()["elements"]}
+    assert rows["panel"]["deviceMs"] == 15
+    assert before <= rows["panel"]["receivedMs"] <= int(time.time() * 1000)
+    assert rows["stamped"]["receivedMs"] == 1234
+    # The validity clock is unchanged by the new fields.
+    assert rows["panel"]["createdAt"] and rows["panel"]["supersededAt"] is None

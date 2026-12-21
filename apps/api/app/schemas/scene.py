@@ -105,6 +105,11 @@ class ElementCreate(CamelModel):
     bounds: Annotated[list[FiniteFloat], Field(min_length=6, max_length=6)]
     provenance: Literal["observed", "inferred", "predicted", "unknown"]
     evidence_refs: list[str]
+    # Clocks (v1.7). deviceMs is the sensor's own frame clock, as sent. receivedMs is
+    # the server clock (Unix ms) when the evidence first reached a scene service or,
+    # if the writer omits it, the API. Neither changes createdAt or effectiveAt.
+    device_ms: int | None = Field(default=None, ge=0)
+    received_ms: int | None = Field(default=None, ge=0)
 
 
 class ElementRead(ElementCreate):

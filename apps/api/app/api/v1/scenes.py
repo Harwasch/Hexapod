@@ -492,6 +492,9 @@ def append(db: DbSession, head: Scene, value: s.RevisionCreate, now: datetime) -
             ):
                 raise ConflictError("Element changed since preview was built")
         if value.op == "upsert" and value.element:
+            if value.element.received_ms is None:
+                # One server clock for every sensor: stamp receipt here.
+                value.element.received_ms = int(now.timestamp() * 1000)
             db.add(
                 Element(
                     scene_id=scene_id,
