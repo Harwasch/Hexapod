@@ -208,6 +208,22 @@ public final class CaptureBundleWriter {
   private let device: String
   private let startedAt: String
   private let log: FileHandle
+  // Never omit required frame, depth, still or movie members. Failed optional files
+  // stay on disk as evidence, outside the immutable transport inventory.
+  public enum Sidecar: String {
+    case location = "location.jsonl", details = "capture-info.json", mesh = "mesh.ply"
+    case session = "session.jsonl", binary = "session.bin", shutters = "shutters.bin"
+  }
+  private var omitted = Set<String>()
+  public func omit(_ file: Sidecar) {
+    omitted.insert(file.rawValue)
+    if file == .location {
+      try? locationLog?.close()
+      locationLog = nil
+      location = nil
+    }
+  }
+
   private var locationLog: FileHandle?
   private var location: CaptureLocation?
   private var stills: [CaptureStill] = []
@@ -243,6 +259,7 @@ public final class CaptureBundleWriter {
   public func appendLocation(_ fix: CaptureLocation) throws {
     guard !closed else { throw CaptureError.closed }
     guard fix.isValid else { throw CaptureError.invalidFrame }
+    guard !omitted.contains(Sidecar.location.rawValue) else { return }
     if locationLog == nil {
       let url = directory.appendingPathComponent("location.jsonl")
       guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
@@ -330,18 +347,27 @@ public final class CaptureBundleWriter {
       to: directory.appendingPathComponent("stills.json"), options: .atomic)
   }
 
-  public func finish(model: Bool = false, video: Bool = true) throws -> CaptureManifest {
+  public func finish(model: Bool = false, video: Bool = true,
+    locationFailure: ((any Error) -> Void)? = nil) throws -> CaptureManifest {
     guard !closed, count > 0 else { throw CaptureError.incomplete }
     guard model == !stills.isEmpty, model || video else { throw CaptureError.incomplete }
-    try locationLog?.synchronize()
-    try locationLog?.close()
+    do {
+      try locationLog?.synchronize()
+      try locationLog?.close()
+    } catch {
+      guard let locationFailure else { throw error }
+      omit(.location)
+      locationFailure(error)
+    }
     try log.synchronize()
     try log.close()
     closed = true
     let urls = try FileManager.default.contentsOfDirectory(
       at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey])
     // Room failures can start the mutable continuation even before Stop.
-    let files = try urls.filter { $0.lastPathComponent != "lifecycle.jsonl" }.map { url -> BundleFile in
+    let files = try urls.filter {
+      $0.lastPathComponent != "lifecycle.jsonl" && !omitted.contains($0.lastPathComponent)
+    }.map { url -> BundleFile in
       let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
       guard Self.safeName(url.lastPathComponent), values.isRegularFile == true,
         values.isSymbolicLink != true

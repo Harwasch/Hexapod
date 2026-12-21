@@ -126,7 +126,11 @@ enum CaptureInventory {
         (manifest.engine == "area") == capture.frozenArea else { throw CaptureError.invalidFile }
     }
     if capture.frozenArea { _ = try AreaInventory.load(directory) }
-    if names.contains("session.jsonl") { try SessionJournal.read(in: directory) { _ in } }
+    if names.contains("session.jsonl"),
+      manifest?.files.contains(where: { $0.path == "session.jsonl" }) == true
+        || !SessionJournal.replayOmitted(in: directory) {
+      try SessionJournal.read(in: directory) { _ in }
+    }
     let job = try ModelJob.load(for: capture, manifest: manifest)
     let file = capture.uploadDirectory.appendingPathComponent("upload.json")
     let upload = fm.fileExists(atPath: file.path) ? try UploadState.load(from: file) : nil

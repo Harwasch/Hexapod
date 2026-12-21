@@ -216,8 +216,7 @@ enum ScanDepthPolicy {
       let starting = origin == nil
       switch packet {
       case .location(let fix):
-        if fix.isValid { try bundle.appendLocation(fix) }
-        else { journal.record(.error(stage: "location", code: "invalid")) }
+        journal.location(fix, bundle: bundle)
       case .frame(let transfer): try append(ScanSample(transfer.frame, exposure: transfer.exposure))
       }
       return starting && origin != nil
@@ -226,16 +225,17 @@ enum ScanDepthPolicy {
     // mesh queue waits for this acknowledgement before publishing colour.
     func store(_ sample: ScanSample, acceptedBlur: Double?) throws {
       if let stillError { throw stillError }
-      do {
-        if let acceptedBlur { try appendStill(sample, blur: acceptedBlur) }
+      if let acceptedBlur {
+        do { try appendStill(sample, blur: acceptedBlur) }
+        catch { stillError = error; throw error }
+      }
+      // Shutter depth and rejected JPEGs are supplementary replay data.
+      journal.optional("shutterReplay") {
         var files: [RecordedFile] = []
         let raw = try depth(sample.raw, prefix: "shutter", files: &files)
         try journal.sensor(time: sample.timestamp, rejectedJPEG: acceptedBlur == nil ? jpeg(sample) : nil,
           width: raw?.width ?? 0, height: raw?.height ?? 0,
           depth: files.first?.data, confidence: files.count == 2 ? files.last?.data : nil)
-      } catch {
-        stillError = error
-        throw error
       }
     }
     func appendStill(_ sample: ScanSample, blur: Double) throws {
@@ -306,7 +306,16 @@ enum ScanDepthPolicy {
       var files: [RecordedFile] = []
       let saveDepth = !model || !recordVideo || depthCadence.admit(frame.timestamp)
       let raw = try depth(saveDepth ? frame.raw : nil, prefix: "depth", files: &files)
-      let smooth = try depth(saveDepth ? frame.smooth : nil, prefix: "smooth", files: &files)
+      var smooth: DepthReference?
+      if model {
+        journal.optional("smoothedDepth") {
+          var pair: [RecordedFile] = []
+          smooth = try depth(saveDepth ? frame.smooth : nil, prefix: "smooth", files: &pair)
+          files += pair
+        }
+      } else {
+        smooth = try depth(frame.smooth, prefix: "smooth", files: &files)
+      }
       let timestamp = frame.timestamp - (origin ?? frame.timestamp)
       let metadata = CaptureFrame(
         index: index, timestamp: timestamp,
@@ -325,7 +334,6 @@ enum ScanDepthPolicy {
       for file in files { try file.data.write(to: directory.appendingPathComponent(file.name)) }
       try bundle.append(metadata)
       journal.record(.frame(index: index, time: frame.timestamp))
-      try journal.check()
       origin = origin ?? frame.timestamp
       index += 1
     }
@@ -395,10 +403,7 @@ enum ScanDepthPolicy {
         return false
       }
       if recordVideo { try await finishVideo() }
-      if let details {
-        try JSONEncoder().encode(details).write(
-          to: directory.appendingPathComponent("capture-info.json"), options: .atomic)
-      }
+      if let details { journal.saveDetails(details, bundle: bundle) }
       if let (format, control) = settings {
         // The format is what ARKit was asked for; record it only if the frames match it.
         if let format, format.width == width, format.height == height {
@@ -407,7 +412,8 @@ enum ScanDepthPolicy {
         bundle.exposureControl = control
       }
       try journal.publish(bundle, model: model, video: recordVideo, failure: stillError)
-      try? diagnostics?.export(for: directory)
+      do { try diagnostics?.export(for: directory) }
+      catch { SessionJournal.note(.error(stage: "diagnostics", code: ModelDiagnostics.reason(error)), in: directory) }
       return true
     }
     private func finishVideo() async throws {

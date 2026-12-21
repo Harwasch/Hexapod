@@ -319,3 +319,51 @@ private func replayWalk(_ walk: Walk) throws {
   #expect(!row.interrupted)
   try CaptureArchive.write(bundle: folder, to: root.appendingPathComponent("scan.hexcap"))
 }
+
+@Test(arguments: ["session.bin", "shutters.bin", "diagnostic", "session.jsonl"])
+func optionalReplayFailurePreservesModel(sidecar: String) throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let folder = root.appendingPathComponent("Captures/sample")
+  let writer = try CaptureBundleWriter(directory: folder, device: "Simulated")
+  if sidecar != "diagnostic" {
+    try FileManager.default.createDirectory(at: folder.appendingPathComponent(sidecar),
+      withIntermediateDirectories: true)
+  }
+  let journal = try SessionJournal(folder, device: "Simulated", model: true, video: false)
+  try writer.append(sample(0))
+  try writer.appendStill(sample(0.25), blurPixels: 1, jpeg: Data([1]))
+  if sidecar == "diagnostic" { journal.record(.skipped(time: .nan, reason: "dropped")) }
+  let manifest = try journal.publish(writer, model: true, video: false)
+  #expect(!manifest.files.contains { $0.path == sidecar })
+  #expect(try !LocalCapture.list(at: folder.deletingLastPathComponent())[0].interrupted)
+  #expect(try ModelSamples(folder).stills.count == 1)
+  try CaptureArchive.write(bundle: folder, to: root.appendingPathComponent("model.hexcap"))
+  let tail = try String(contentsOf: folder.appendingPathComponent("lifecycle.jsonl"), encoding: .utf8)
+  #expect(tail.contains("error"))
+}
+
+@Test func supplementaryWritesCannotPoisonAcceptedStills() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let folder = root.appendingPathComponent("Captures/model")
+  let writer = try CaptureBundleWriter(directory: folder, device: "Simulated")
+  let journal = try SessionJournal(folder, device: "Simulated", model: true, video: false)
+  try writer.append(sample(0))
+  try writer.appendStill(sample(0.25), blurPixels: 1, jpeg: Data([1]))
+  journal.optional("shutterReplay") { throw CaptureError.invalidFrame }
+  journal.saveDetails(CaptureDetails(duration: .nan), bundle: writer)
+  try FileManager.default.createDirectory(at: folder.appendingPathComponent("location.jsonl"),
+    withIntermediateDirectories: true)
+  journal.location(CaptureLocation(timestamp: 10, latitude: 45, longitude: 1, altitudeM: 10,
+    horizontalAccuracyM: 1, verticalAccuracyM: 1), bundle: writer)
+  let manifest = try journal.publish(writer, model: true, video: false)
+  #expect(manifest.locationLog == nil && manifest.location == nil)
+  #expect(!manifest.files.contains { $0.path == "capture-info.json" || $0.path == "location.jsonl" })
+  var missing = Set<String>()
+  try SessionJournal.read(in: folder) { record in
+    if case .error(let stage, _) = record.event { missing.insert(stage) }
+  }
+  #expect(missing == ["shutterReplay", "capture-info.json", "location"])
+  #expect(try !LocalCapture.list(at: folder.deletingLastPathComponent())[0].interrupted)
+}
