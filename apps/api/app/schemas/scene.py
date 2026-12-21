@@ -228,3 +228,67 @@ class PhoneScan(MatchScan):
 class Deletion(CamelModel):
     id: UUID
     deleted_at: AwareDatetime | None
+
+
+class HistoryQuery(CamelModel):
+    """POST /places/phone/history. IDs the phone still holds locally."""
+
+    scan_ids: list[UUID] = Field(default_factory=list, max_length=1000)
+    capture_ids: list[UUID] = Field(default_factory=list, max_length=1000)
+    cursor: str | None = Field(default=None, max_length=512)
+
+
+class HistoryRow(CamelModel):
+    """One visit. At least one of scanId and captureId is present."""
+
+    scan_id: UUID | None = None
+    capture_id: UUID | None = None
+    place_id: UUID | None = None
+    name: str | None = None
+    started_at: AwareDatetime
+    simulated: bool | None = None
+
+
+class HistoryPage(CamelModel):
+    scans: list[HistoryRow]
+    next_cursor: str | None
+
+
+class BundleMember(CamelModel):
+    path: str = Field(min_length=1, max_length=1024)
+    bytes: int = Field(ge=0)
+
+
+class BundleDiffQuery(CamelModel):
+    """POST /captures/bundles/{bundleId}/diff. The archive's member inventory."""
+
+    scan_id: UUID
+    files: list[BundleMember] = Field(default_factory=list, max_length=100_000)
+
+
+class LiveKeyframe(CamelModel):
+    id: str
+    # Sensor-clock frame ms from the id, null for start views (kf:<sensor>:start<i>).
+    ms: int | None
+    version: int
+
+
+class LiveChunk(CamelModel):
+    id: str
+    anchor: int
+    version: int
+
+
+class LiveReceived(CamelModel):
+    """What the scene services stored from this scan's live stream."""
+
+    keyframes: list[LiveKeyframe] = Field(default_factory=list)
+    mesh_chunks: list[LiveChunk] = Field(default_factory=list)
+    # Depth is stored inside keyframes (T2KF), so these are the keyframe ms.
+    depth_frames: list[int] = Field(default_factory=list)
+
+
+class BundleDiff(CamelModel):
+    # Archive members the server already holds byte for byte at that size.
+    have: list[BundleMember]
+    live: LiveReceived

@@ -176,6 +176,8 @@ PHONE_OPERATIONS = frozenset(
         ("POST", "/api/v1/places/phone"),
         ("POST", "/api/v1/places/phone/{scan_id}/stop"),
         ("POST", "/api/v1/places/phone/{scan_id}/match"),
+        ("POST", "/api/v1/places/phone/history"),
+        ("POST", "/api/v1/captures/bundles/{bundle_id}/diff"),
         ("POST", "/api/v1/scenes/phone"),
         ("POST", "/api/v1/scenes/phone/{scan_id}/stop"),
         ("POST", "/api/v1/scenes/phone/{scan_id}/match"),

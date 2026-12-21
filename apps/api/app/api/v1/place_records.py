@@ -2,15 +2,17 @@
 
 from uuid import UUID
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from sqlalchemy.orm import Session
 
-from app.api.deps import DbSession, RequireWriteToken
+from app.api.deps import DbSession, RequireWriteOrPhoneKey, RequireWriteToken
 from app.api.v1.scenes import save, scene
 from app.models.scene import SceneScan
 from app.schemas import scene as s
+from app.services import phone_history as phone_history_service
 from app.services import place_retention
 from app.services.errors import NotFoundError
+from app.services.phone_device import device_hash
 
 router = APIRouter(prefix="/places", tags=["places"])
 operator = [RequireWriteToken]
@@ -21,6 +23,14 @@ def visit(db: Session, place_id: UUID, scan_id: UUID, *, lock: bool = True) -> S
     if row is None or row.scene_id != place_id:
         raise NotFoundError("scan", scan_id)
     return row
+
+
+@router.post("/phone/history", dependencies=[RequireWriteOrPhoneKey])
+def phone_history(value: s.HistoryQuery, request: Request, db: DbSession) -> s.HistoryPage:
+    """This installation's visits, newest first. Read-only and retry-safe."""
+    phone = request.state.api_credential == "phone"
+    found = phone_history_service.rows(db, device_hash(request), value, phone=phone)
+    return phone_history_service.page(found, value.cursor)
 
 
 @router.delete("/{place_id}", dependencies=operator, status_code=204)

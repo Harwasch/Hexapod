@@ -39,6 +39,8 @@ ALLOW = {
     ("POST", "/api/v1/places/phone"),
     ("POST", "/api/v1/places/phone/{scan_id}/stop"),
     ("POST", "/api/v1/places/phone/{scan_id}/match"),
+    ("POST", "/api/v1/places/phone/history"),
+    ("POST", "/api/v1/captures/bundles/{bundle_id}/diff"),
     ("POST", "/api/v1/scenes/phone"),
     ("POST", "/api/v1/scenes/phone/{scan_id}/stop"),
     ("POST", "/api/v1/scenes/phone/{scan_id}/match"),
@@ -143,6 +145,14 @@ def test_every_allowed_route_accepts_phone_key(app_client: TestClient, db: Sessi
         return response.json() if response.content else None
 
     call("POST", "/api/v1/phone/check", 204)
+    call("POST", "/api/v1/places/phone/history", 200, {})
+    call(
+        "POST",
+        "/api/v1/captures/bundles/{bundle_id}/diff",
+        200,
+        {"scanId": str(uuid.uuid4()), "files": []},
+        bundle_id=str(uuid.uuid4()),
+    )
     for route in ("/api/v1/places/phone", "/api/v1/scenes/phone", "/v1/scenes/phone"):
         call("POST", route, 503, {"scanId": str(uuid.uuid4()), "name": "Phone"})
     scan_id = uuid.uuid4()

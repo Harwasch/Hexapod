@@ -1,0 +1,141 @@
+from typing import Any
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.config import get_settings
+from app.services import phone_history
+from tests.test_places import HERE, ROOT, observation
+from tests.test_places import rooms as rooms
+
+URL = "/api/v1/places/phone/history"
+
+
+@pytest.fixture
+def phone(rooms: TestClient, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    from tests.test_phone_app_access import PHONE, settings
+
+    config = settings()
+    for field in ("api_write_token", "api_phone_key_hash"):
+        monkeypatch.setattr(get_settings(), field, getattr(config, field))
+    return dict(PHONE)
+
+
+def visit(rooms: TestClient, headers: dict[str, str], **extra: Any) -> str:
+    scan = str(uuid4())
+    body = {"name": "Room", "scanId": scan, "location": HERE, **extra}
+    assert rooms.post(ROOT + "/phone", json=body, headers=headers).status_code == 201
+    return scan
+
+
+def test_history_is_scoped_to_the_installation(rooms: TestClient, phone: dict[str, str]) -> None:
+    mine = {**phone, "X-Hex-Phone-Instance": str(uuid4())}
+    theirs = {**phone, "X-Hex-Phone-Instance": str(uuid4())}
+    first = visit(rooms, mine, keyframes=[observation()])
+    second = visit(rooms, mine, keyframes=[observation(offset=1)])
+    other = visit(rooms, theirs, keyframes=[observation(offset=1)])
+    legacy = visit(rooms, phone, keyframes=[observation(7)])
+    bundle = uuid4()
+    capture = rooms.put(
+        f"/api/v1/captures/bundles/{bundle}", json={"name": "Walk", "kind": "video"}, headers=mine
+    ).json()
+    # The scan's own archive folds into the scan's row.
+    linked = rooms.put(
+        f"/api/v1/captures/bundles/{second}", json={"name": "Room", "kind": "video"}, headers=mine
+    ).json()
+    reply = rooms.post(URL, json={"scanIds": [], "captureIds": []}, headers=mine)
+    assert reply.status_code == 200
+    body = reply.json()
+    assert body["nextCursor"] is None
+    keys = [r.get("scanId") or r.get("captureId") for r in body["scans"]]
+    assert keys == [capture["id"], second, first]
+    assert other not in reply.text and legacy not in reply.text and linked["id"] not in keys
+    row = body["scans"][1]
+    assert row["placeId"] and row["name"] == "Room" and row["simulated"] is False
+    # Offered legacy ids are looked up and authorized one by one.
+    offered = rooms.post(URL, json={"scanIds": [legacy], "captureIds": []}, headers=mine).json()
+    assert legacy in [r.get("scanId") for r in offered["scans"]]
+    # A shared key with no installation and no ids gets nothing, never everyone.
+    empty = rooms.post(URL, json={"scanIds": [], "captureIds": []}, headers=phone).json()
+    assert empty == {"scans": [], "nextCursor": None}
+    assert mine["X-Hex-Phone-Instance"] not in reply.text
+
+
+def test_cursor_pages_newest_first_until_exhausted(
+    rooms: TestClient, phone: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(phone_history, "PAGE", 2)
+    mine = {**phone, "X-Hex-Phone-Instance": str(uuid4())}
+    monkeypatch.setattr(get_settings(), "api_phone_daily_captures", 50)
+    made = [visit(rooms, mine, keyframes=[observation(seed)]) for seed in range(5)]
+    seen: list[str] = []
+    cursor = None
+    while True:
+        page = rooms.post(
+            URL, json={"scanIds": [], "captureIds": [], "cursor": cursor}, headers=mine
+        )
+        assert page.status_code == 200
+        seen += [r["scanId"] for r in page.json()["scans"]]
+        cursor = page.json()["nextCursor"]
+        if not cursor:
+            break
+    assert seen == made[::-1]
+    bad = rooms.post(URL, json={"scanIds": [], "captureIds": [], "cursor": "%%"}, headers=mine)
+    assert bad.status_code == 422
+
+
+def test_deleted_visits_leave_history(rooms: TestClient, phone: dict[str, str]) -> None:
+    from tests.test_phone_app_access import ADMIN
+
+    mine = {**phone, "X-Hex-Phone-Instance": str(uuid4())}
+    scan = visit(rooms, mine, keyframes=[observation()])
+    place = rooms.post(URL, json={}, headers=mine).json()["scans"][0]["placeId"]
+    assert rooms.delete(f"/api/v1/places/{place}", headers=ADMIN).status_code == 204
+    assert rooms.post(URL, json={"scanIds": [scan]}, headers=mine).json()["scans"] == []
+
+
+def test_upload_diff_lists_live_items_and_never_another_phones(
+    rooms: TestClient, phone: dict[str, str]
+) -> None:
+    from tests.test_phone_app_access import ADMIN
+
+    mine = {**phone, "X-Hex-Phone-Instance": str(uuid4())}
+    theirs = {**phone, "X-Hex-Phone-Instance": str(uuid4())}
+    scan = visit(rooms, mine, keyframes=[observation()])
+    place = rooms.post(URL, json={}, headers=mine).json()["scans"][0]["placeId"]
+    sensor = rooms.get(f"{ROOT}/{place}/snapshot", headers=ADMIN).json()["scans"][0]["sensorId"]
+    frame = observation(2)
+    for key, layer, kind in (
+        (f"kf:{sensor}:1300", "photo", "keyframe"),
+        (f"mesh:{sensor}:7", "mesh", "chunk"),
+    ):
+        live = {
+            "op": "upsert",
+            "expectedVersion": 0,
+            "previewBase64": frame["patch"],
+            "element": {
+                "id": key,
+                "class": kind,
+                "layer": layer,
+                "pose": frame["pose"],
+                "bounds": [0, 0, 0, 1, 1, 1],
+                "provenance": "observed",
+                "evidenceRefs": [sensor],
+            },
+        }
+        assert rooms.post(f"{ROOT}/{place}/versions", json=live, headers=ADMIN).status_code == 200
+    url = f"/api/v1/captures/bundles/{scan}/diff"
+    body = {"scanId": scan, "files": [{"path": "frames.jsonl", "bytes": 10}]}
+    reply = rooms.post(url, json=body, headers=mine)
+    assert reply.status_code == 200
+    data = reply.json()
+    assert data["have"] == []
+    assert sorted(k["id"] for k in data["live"]["keyframes"]) == [
+        f"kf:{sensor}:1300",
+        f"kf:{sensor}:start0",
+    ]
+    assert data["live"]["depthFrames"] == [1300]
+    assert data["live"]["meshChunks"][0]["anchor"] == 7
+    foreign = rooms.post(url, json=body, headers=theirs).json()
+    assert foreign == {"have": [], "live": {"keyframes": [], "meshChunks": [], "depthFrames": []}}

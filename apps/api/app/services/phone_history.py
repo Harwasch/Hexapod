@@ -1,0 +1,120 @@
+"""A phone's own visit history: its installation's records plus IDs it still holds.
+
+Never a global list. Rows come only from the caller's X-Hex-Phone-Instance
+binding or from scan and capture IDs the phone offers, each authorized on its
+own (a phone key reaches only phone-owned places and phone-origin captures).
+"""
+
+import base64
+import binascii
+import json
+from datetime import datetime
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import ColumnElement, or_, select
+from sqlalchemy.orm import Session
+
+from app.models import Capture, CaptureDevice
+from app.models.scene import Scene, SceneScan, Sensor
+from app.schemas import scene as s
+from app.services import phone_access
+from app.services.errors import InvalidInputError
+
+PAGE = 50
+
+
+def encode(row: s.HistoryRow) -> str:
+    key = str(row.scan_id or row.capture_id)
+    raw = json.dumps({"t": row.started_at.isoformat(), "k": key}).encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def decode(cursor: str) -> tuple[datetime, str]:
+    try:
+        raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
+        data: dict[str, Any] = json.loads(raw)
+        return datetime.fromisoformat(data["t"]), str(data["k"])
+    except (binascii.Error, ValueError, KeyError, TypeError):
+        raise InvalidInputError("Invalid cursor") from None
+
+
+def rows(
+    db: Session, device: str | None, query: s.HistoryQuery, *, phone: bool
+) -> list[s.HistoryRow]:
+    scan_ids, capture_ids = set(query.scan_ids), set(query.capture_ids)
+    if not device and not scan_ids and not capture_ids:
+        return []
+    found: list[s.HistoryRow] = []
+    linked: set[UUID] = set()
+    claims: list[ColumnElement[bool]] = [
+        SceneScan.id.in_(scan_ids),
+        SceneScan.capture_id.in_(capture_ids),
+    ]
+    if device:
+        claims.append(SceneScan.device_hash == device)
+    stmt = (
+        select(SceneScan, Scene, Sensor.simulated)
+        .join(Scene, Scene.id == SceneScan.scene_id)
+        .outerjoin(Sensor, Sensor.id == SceneScan.sensor_id)
+        .where(or_(*claims))
+    )
+    for scan, place, simulated in db.execute(stmt).tuples():
+        bundle = scan.capture_id
+        if scan.deleted_at or place.deleted_at:
+            # A deleted visit hides its archive too.
+            linked.update(x for x in (bundle, scan.id) if x)
+            continue
+        owned = scan.device_hash is not None and scan.device_hash == device
+        if phone and not owned and not place.phone_owned:
+            continue
+        linked.update(x for x in (bundle, scan.id) if x)
+        found.append(
+            s.HistoryRow(
+                scan_id=scan.id,
+                capture_id=bundle,
+                place_id=place.id,
+                name=place.name,
+                started_at=scan.started_at,
+                simulated=simulated,
+            )
+        )
+    claims = [Capture.id.in_(capture_ids)]
+    if device:
+        claims.append(CaptureDevice.device_hash == device)
+    captures = (
+        select(Capture, CaptureDevice.device_hash)
+        .outerjoin(CaptureDevice, CaptureDevice.capture_id == Capture.id)
+        .where(or_(*claims))
+    )
+    for capture, bound in db.execute(captures).tuples():
+        # A bundle's slug is hex-<bundle UUID>, and the bundle UUID is the scan UUID.
+        bundle = UUID(capture.slug[4:]) if capture.slug.startswith("hex-") else None
+        if capture.id in linked or (bundle and bundle in linked):
+            continue
+        if (
+            phone
+            and bound != device
+            and (capture.metadata_ or {}).get("origin") != phone_access.ORIGIN
+        ):
+            continue
+        found.append(
+            s.HistoryRow(
+                capture_id=capture.id,
+                name=capture.name,
+                started_at=capture.captured_at or capture.created_at,
+            )
+        )
+    return found
+
+
+def page(rows: list[s.HistoryRow], cursor: str | None) -> s.HistoryPage:
+    ordered = sorted(
+        rows, key=lambda r: (r.started_at, str(r.scan_id or r.capture_id)), reverse=True
+    )
+    if cursor:
+        at, key = decode(cursor)
+        ordered = [r for r in ordered if (r.started_at, str(r.scan_id or r.capture_id)) < (at, key)]
+    chunk = ordered[:PAGE]
+    more = len(ordered) > PAGE
+    return s.HistoryPage(scans=chunk, next_cursor=encode(chunk[-1]) if more else None)

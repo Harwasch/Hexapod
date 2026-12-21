@@ -32,7 +32,8 @@ from app.schemas.capture import (
 )
 from app.schemas.common import Problem
 from app.schemas.job import JobCreate, JobRead
-from app.services import capture_bundles, phone_access, scan_build, worker_wake
+from app.schemas.scene import BundleDiff, BundleDiffQuery
+from app.services import capture_bundles, phone_access, scan_build, upload_diff, worker_wake
 from app.services import captures as capture_service
 from app.services import jobs as job_service
 from app.services.phone_device import device_hash
@@ -244,6 +245,21 @@ def begin_bundle(
             device=device_hash(request),
         )
     )
+
+
+@router.post(
+    "/bundles/{bundle_id}/diff",
+    response_model=BundleDiff,
+    dependencies=[RequireWriteOrPhoneKey],
+    summary="Archive members and live items the server already holds for a scan",
+)
+def bundle_diff(
+    bundle_id: uuid.UUID, payload: BundleDiffQuery, db: DbSession, request: Request
+) -> BundleDiff:
+    # Read-only and retry-safe. An unknown or foreign scan answers an empty diff.
+    del bundle_id
+    phone = request.state.api_credential == "phone"
+    return upload_diff.diff(db, payload, device_hash(request), phone=phone)
 
 
 @router.put(
