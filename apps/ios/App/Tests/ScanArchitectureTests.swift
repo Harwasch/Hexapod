@@ -120,3 +120,12 @@ import Testing
   #expect(gallery.contains(#".accessibilityLabel("On-phone model")"#))
   #expect(try read("Support/CapturePreview").contains("CGImageSourceCreateThumbnailAtIndex"))
 }
+
+@Test func scanHereCanReclaimAnAlreadyOpenedCameraFromARebuild() throws {
+  let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+  let camera = try String(contentsOf: app.appendingPathComponent("CameraScreen.swift"), encoding: .utf8)
+  let pending = try #require(camera.range(of: "if model.scanRequested && ("))
+  let condition = camera[pending.upperBound...].prefix { $0 != ")" }
+  #expect(condition.contains("building"))
+  #expect(camera.contains("if ready && visible && model.scanRequested"))
+}

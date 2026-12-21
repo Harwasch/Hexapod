@@ -225,7 +225,7 @@ private typealias CameraStyle = HexStyle
       visible = true
       model.requestedPlace = nil
       permission = AVCaptureDevice.authorizationStatus(for: .video)
-      if model.scanRequested && (needsCameraEntry || usesArea || model.cameraReady || !allowed) { record() }
+      if model.scanRequested && (building || needsCameraEntry || usesArea || model.cameraReady || !allowed) { record() }
     }
     .onChange(of: scenePhase) { _, phase in
       if phase == .active { permission = AVCaptureDevice.authorizationStatus(for: .video) }
