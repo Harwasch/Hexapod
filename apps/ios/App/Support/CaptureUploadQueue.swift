@@ -34,7 +34,7 @@ import Upload
   #if os(iOS)
     private let network = NWPathMonitor()
   #endif
-  private var offline = false
+  private(set) var offline = false
   private var resuming = false
   private var preparationFailures: Set<String> = []
   private let fixtureAPI: (any FixtureCaptureServing)?

@@ -50,6 +50,7 @@
     private struct Suggestion: Decodable { let sceneId: UUID, thumbnail: Data }
     private struct Grant: Decodable {
       let url, token, identity: String
+      let sceneId: UUID
       let pose: [Float]?
       let result: String?
       let suggestion: Suggestion?
@@ -93,6 +94,7 @@
         let reply = try await grant(request, expected: 200)
         guard let choice = reply.suggestion else { return reply }
         try Task.checkCancellation()
+        await RoomActivity.shared.suggest(scanID, scene: choice.sceneId)
         await evidence.decide(sceneID: choice.sceneId) {
           await PlacePrompt.shared.ask(choice.thumbnail, for: scanID)
         }
@@ -101,12 +103,15 @@
     }
 
     @MainActor static func start(
-      scanID: UUID, ingress: ScanIngress, directory: URL,
+      scanID: UUID, ingress: ScanIngress, directory: URL, target: UUID?,
       location: @escaping @MainActor @Sendable () -> PlaceLocation?
     ) -> Task<Void, Never>? {
       let config = ServiceConfiguration(defaults: .standard)
       guard let root = config.sceneRoot else { return nil }
       let preview = RoomPreview()
+      let stream = ScanPreferences.enabled(ScanPreferences.stream)
+      let automatic = ScanPreferences.enabled(ScanPreferences.join)
+      RoomActivity.shared.begin(scanID)
       PlacePrompt.shared.begin(scanID)
       ingress.attachPreview(preview)
       return Task.detached(priority: .utility) {
@@ -121,6 +126,7 @@
         }
         let context = CIContext(options: [.cacheIntermediates: false])
         var burst = PlaceRequest(location: await location())
+        burst.choice = target?.uuidString ?? (automatic ? nil : "new")
         let began: Double
         do {
           guard let first = await preview.next(.place(after: 0)) else { return }
@@ -128,7 +134,10 @@
           if let view = sample(first, context: context) { burst.keyframes.append(view) }
         }
         var collected = false
-        await RoomStartRetry.run(resolve: {
+        await RoomStartRetry.run(sleep: { delay in
+          if stream { await RoomActivity.shared.update(scanID, streaming: false) }
+          try await Task.sleep(for: delay)
+        }, resolve: {
           if request.httpBody == nil { request.httpBody = try burst.start(scanID) }
           // Re-admission with the same UUID recovers a committed grant after
           // a lost reply, even if the failure occurred after publication.
@@ -154,17 +163,22 @@
           guard config.acceptsRoom(final.url), final.result != "pending" else {
             throw RoomLocalError.invalidGrant
           }
+          try? ScanVisit(sceneID: final.sceneId).save(directory)
           return final
         }, stopped: { error in
           let code = (error as? RoomLocalError)?.rawValue ?? ModelDiagnostics.reason(error)
           SessionJournal.note(.error(stage: "room", code: code), in: directory)
         }) { final, healthy in
-          try await join(final, preview: preview, context: context, healthy: healthy)
+          guard stream else { return }
+          try await join(final, scanID: scanID, preview: preview, context: context, healthy: healthy)
+        }
+        if stream {
+          await RoomActivity.shared.update(scanID, streaming: false)
         }
       }
     }
 
-    private static func join(_ grant: Grant, preview: RoomPreview, context: CIContext,
+    private static func join(_ grant: Grant, scanID: UUID, preview: RoomPreview, context: CIContext,
       healthy: (Duration) -> Void) async throws {
       // Room.init prepares AudioManager. Fail closed on the live side before
       // constructing a room if WebRTC cannot disable both audio paths.
@@ -178,7 +192,7 @@
         try await room.connect(
           url: grant.url, token: grant.token,
           connectOptions: ConnectOptions(autoSubscribe: false, enableMicrophone: false))
-        try await publish(preview, room: room, controls: controls, alignment: grant.alignment,
+        try await publish(preview, scanID: scanID, sceneID: grant.sceneId, room: room, controls: controls, alignment: grant.alignment,
           context: context, healthy: healthy)
       } catch {
         await room.disconnect()
@@ -188,7 +202,7 @@
     }
 
     private static func publish(
-      _ preview: RoomPreview, room: Room, controls: Controls, alignment: simd_float4x4,
+      _ preview: RoomPreview, scanID: UUID, sceneID: UUID, room: Room, controls: Controls, alignment: simd_float4x4,
       context: CIContext, healthy: (Duration) -> Void
     ) async throws {
       var dial = ObserveDial()
@@ -201,6 +215,7 @@
       var changed: UInt64 = 0
       var current: Level?
       var capturer: BufferCapturer?
+      var streaming = false
       var connectedSince: ContinuousClock.Instant? = .now
       let local = room.localParticipant
       func send(_ packet: Packet) async throws {
@@ -210,7 +225,13 @@
       while let frame = await preview.next(.stream(controls.pin ?? current ?? .scan), alignment: alignment) {
         try Task.checkCancellation()
         if room.connectionState == .disconnected { throw URLError(.networkConnectionLost) }
-        if room.connectionState != .connected { connectedSince = nil }
+        if room.connectionState != .connected {
+          connectedSince = nil
+          if streaming {
+            streaming = false
+            await RoomActivity.shared.update(scanID, streaming: false)
+          }
+        }
         let t = frame.timestamp
         let ms = frame.timing.ms
         let difference = frame.image.map { check.difference(luma($0.pixels)) } ?? 0
@@ -288,6 +309,10 @@
         }
         for packet in frame.mesh { try await send(packet) }
         if room.connectionState == .connected {
+          if !streaming, capturer != nil {
+            streaming = true
+            await RoomActivity.shared.update(scanID, streaming: true, scene: sceneID)
+          }
           let now = ContinuousClock.now
           healthy((connectedSince ?? now).duration(to: now))
           connectedSince = connectedSince ?? now

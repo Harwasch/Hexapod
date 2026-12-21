@@ -66,7 +66,7 @@ import Voice
         // The recorded replay has no device GPS. An explicit fixture site supplies
         // placement without changing the user's saved current-site preferences.
         model?.siteID = FakeGlobeDataSource.siteID
-        model?.siteName = "Simulated property"
+        model?.siteName = "Living room"
       }
       model?.savedCapture = pendingCapture
       model?.captureDuration = duration

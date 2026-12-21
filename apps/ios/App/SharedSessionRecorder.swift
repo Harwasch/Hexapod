@@ -20,6 +20,7 @@
     var enableMesh: (() -> Void)?
     var pauseModelCamera: (() -> Void)?
     var model = false
+    var targetScene: UUID?
     var recordVideo: Bool { !model || UserDefaults.standard.bool(forKey: "model.video") }
     var mesh: MeshScan?
     private var writer: BackgroundWriter<ScanPacket>?
@@ -38,6 +39,8 @@
       }
       guard !finishing else { return }
       endPreview()
+      let target = targetScene
+      targetScene = nil
       finishing = true
       onPhase?(.starting)
       let id = UUID()
@@ -88,7 +91,7 @@
           ingress.start(writer, video: video, model: model, journal: worker.journal)
           #if canImport(LiveKit)
             if let scanID = UUID(uuidString: directory.lastPathComponent) {
-              previewTask = RoomPublisher.start(scanID: scanID, ingress: ingress, directory: directory) { [weak self] in
+              previewTask = RoomPublisher.start(scanID: scanID, ingress: ingress, directory: directory, target: target) { [weak self] in
                 guard let manager = self?.location,
                   [.authorizedAlways, .authorizedWhenInUse].contains(manager.authorizationStatus),
                   let fix = manager.location, (0...150).contains(fix.horizontalAccuracy),
@@ -115,6 +118,7 @@
     }
     func pollFailure() { if writer?.hasFailed == true { stop() } }
     private func endPreview() {
+      RoomActivity.shared.begin(nil)
       previewTask?.cancel()
       previewTask = nil
       ingress.stop()
@@ -173,6 +177,7 @@
       }
     }
     private func fail(_ error: any Error) {
+      RoomActivity.shared.begin(nil)
       previewTask?.cancel()
       previewTask = nil
       ingress.stop()

@@ -72,12 +72,13 @@ struct LiveBadge: View {
   @Environment(\.accessibilityReduceMotion) private var reduced
   var body: some View {
     HStack(spacing: 6) {
-      Circle().fill(HexStyle.teal).frame(width: 7, height: 7)
-        .phaseAnimator([false, true]) { dot, dim in
-          dot.opacity(dim && !reduced && !LaunchMode.current.isUITest ? 0.35 : 1)
-        } animation: { _ in
-          reduced || LaunchMode.current.isUITest ? nil : .easeInOut(duration: 0.8)
-        }
+      let dot = Circle().fill(HexStyle.teal).frame(width: 7, height: 7)
+      if reduced || LaunchMode.current.isUITest { dot }
+      else {
+        dot.phaseAnimator([false, true]) { mark, dim in
+          mark.opacity(dim ? 0.35 : 1)
+        } animation: { _ in .easeInOut(duration: 0.8) }
+      }
       Text("LIVE").tracking(0.48).font(.inter(12))
     }.padding(.horizontal, compact ? 10 : 12).frame(minHeight: compact ? 28 : 32)
       .foregroundStyle(tinted ? HexStyle.teal : .white)

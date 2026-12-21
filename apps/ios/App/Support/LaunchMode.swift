@@ -13,6 +13,11 @@ struct LaunchMode: Equatable, Sendable {
   let fixtureName: String?
   let resetCaptures: Bool
   let emptyGlobe: Bool
+  let reconnecting, showPlace, showBuild: Bool
+  var fixtureSeconds: Int {
+    guard usesFixtureProviders else { return 0 }
+    return showPlace ? 3 : reconnecting ? 77 : 42
+  }
   var isUITest: Bool { fixtureName != nil }
   // The provider-defaults flow needs quiet rendering while resolving real providers.
   var usesFixtureProviders: Bool { fixtureName == "yard-small" }
@@ -26,6 +31,10 @@ struct LaunchMode: Equatable, Sendable {
     } else {
       fixtureName = nil
     }
+    let yard = fixtureName == "yard-small"
+    reconnecting = yard && arguments.contains("-uiTestReconnecting")
+    showPlace = yard && arguments.contains("-uiTestPlace")
+    showBuild = yard && arguments.contains("-uiTestBuilding")
     resetCaptures = fixtureName != nil && arguments.contains("-uiTestResetCaptures")
     emptyGlobe = fixtureName != nil && arguments.contains("-uiTestGlobeEmpty")
   }

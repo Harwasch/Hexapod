@@ -67,3 +67,13 @@ import Testing
   #expect(ScanQuality.high.remaining(fraction: 0.5) == "4:00")
   #expect(ScanQuality.fast.remaining(fraction: 0.5, seconds: 14) == "0:14")
 }
+
+@Test func recordingBoardsRequireTheYardReplay() {
+  let flags = ["-uiTestPlace", "-uiTestReconnecting", "-uiTestBuilding"]
+  for prefix in [[], ["-uiTestFixture", "production-providers"]] {
+    let mode = LaunchMode(arguments: prefix + flags)
+    #expect(!mode.showPlace && !mode.reconnecting && !mode.showBuild && mode.fixtureSeconds == 0)
+  }
+  let mode = LaunchMode(arguments: ["-uiTestFixture", "yard-small"] + flags)
+  #expect(mode.showPlace && mode.reconnecting && mode.showBuild)
+}

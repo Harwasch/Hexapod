@@ -52,13 +52,14 @@ private typealias CameraStyle = HexStyle
         Task {
           let granted = await AVCaptureDevice.requestAccess(for: .video)
           permission = AVCaptureDevice.authorizationStatus(for: .video)
-          if granted && needsCameraEntry { openCamera() }
+          if granted { record() } else { model.scanRequested = false }
         }
       } else { openSettings() }
       return
     }
-    if needsCameraEntry { openCamera(); return }
+    if needsCameraEntry { openCamera(); model.scanRequested = openedCamera; return }
     if model.failed && !model.cameraReady && !usesArea { cameraAttempt += 1; return }
+    model.scanRequested = false
     if usesArea {
       guard ModelCapabilities.available(.area) else { return }
       ModelQueue.shared.environment(camera: true)
@@ -72,6 +73,9 @@ private typealias CameraStyle = HexStyle
     if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
   }
   @State private var isPressing = false
+  @State private var fixtureAnswered = false
+  @AppStorage(ScanPreferences.voice) private var voiceEnabled = true
+  @AppStorage(ScanPreferences.stream) private var streamEnabled = true
   @State private var showSites = false
   @State private var trainCapture: LocalCapture?
   private let registry: PieceRegistry?
@@ -96,10 +100,17 @@ private typealias CameraStyle = HexStyle
     ZStack {
       CameraStyle.background.ignoresSafeArea()
       cameraSurface
-      LinearGradient(
-        colors: [.clear, .black.opacity(0.65)], startPoint: .center, endPoint: .bottom
-      )
-      .ignoresSafeArea().allowsHitTesting(false).opacity(trainCapture == nil ? 1 : 0)
+      if model.savedCapture == nil && trainCapture == nil {
+        VStack(spacing: 0) {
+          LinearGradient(colors: [HexStyle.shade.opacity(0.8), .clear], startPoint: .top, endPoint: .bottom)
+            .frame(height: model.recording ? 150 : 160)
+          Spacer()
+          if !model.recording {
+            LinearGradient(colors: [.clear, HexStyle.shade.opacity(0.9)], startPoint: .top, endPoint: .bottom)
+              .frame(height: 240)
+          }
+        }.ignoresSafeArea().allowsHitTesting(false)
+      }
       GeometryReader { _ in
         ForEach(model.screenPins) { pin in
           Button {
@@ -116,7 +127,7 @@ private typealias CameraStyle = HexStyle
             .position(x: pin.x, y: pin.y)
         }
       }.ignoresSafeArea().opacity(trainCapture == nil ? 1 : 0).allowsHitTesting(trainCapture == nil)
-      if model.recording && model.modelMode {
+      if model.recording && model.modelMode && !showPrompt {
         ZStack {
           Circle().stroke(.white.opacity(0.9), lineWidth: 1.3).frame(width: 25, height: 25)
           if model.blurred { Circle().stroke(HexStyle.amber, lineWidth: 2).frame(width: 33, height: 33) }
@@ -132,95 +143,9 @@ private typealias CameraStyle = HexStyle
             }
           }
       }
-      CameraTimeline { date in
-        GeometryReader { geometry in
-          VStack {
-            header(at: date)
-            #if canImport(LiveKit)
-              if model.recording, let data = PlacePrompt.shared.thumbnail,
-                let image = UIImage(data: data)
-              {
-                HStack(spacing: 12) {
-                  Button { PlacePrompt.shared.choose(true) } label: {
-                    Image(uiImage: image).resizable().scaledToFill().frame(width: 116, height: 70)
-                      .clipShape(RoundedRectangle(cornerRadius: 12))
-                  }.accessibilityLabel("Use this place")
-                  Button("New") { PlacePrompt.shared.choose(false) }
-                    .font(.headline).frame(width: 80, height: 70)
-                }.padding(8).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
-              }
-            #endif
-            if model.recording, !model.modelMode, let tip = model.scanGuidance.tip {
-              Image(systemName: tip.symbol).accessibilityLabel(tip.rawValue)
-                .font(.title3).shadow(radius: 3).accessibilityIdentifier("scan.tip")
-            }
-            if !model.answerEntities.isEmpty {
-              HStack {
-                Spacer()
-                Button("Clear all", systemImage: "xmark") { model.clearAnswer() }.labelStyle(.iconOnly)
-                  .font(.caption.weight(.medium)).padding(10)
-                  .background(.ultraThinMaterial, in: Capsule())
-                  .accessibilityIdentifier("answer.clearAll")
-              }
-            }
-            Spacer()
-            if model.simulated || LaunchMode.current.isUITest {
-              Text("Simulated").font(.caption).padding(8).background(.black, in: Capsule())
-            }
-            if building, let id = ModelQueue.shared.active {
-              ModelRing(id: id).padding(8).background(.regularMaterial, in: Circle())
-            } else if model.capturePhase.archiveFailed {
-              Button { onCaptures?() } label: {
-                Image(systemName: "doc.badge.ellipsis").instrument().foregroundStyle(.red)
-              }.accessibilityLabel("Scan failed")
-            } else if !allowed || (model.failed && !model.cameraReady) {
-              Button(action: record) {
-                Image(systemName: permission == .denied ? "camera.fill" : "camera").instrument()
-                  .foregroundStyle(permission == .denied ? Color.red : HexStyle.amber)
-              }.accessibilityLabel(allowed ? "Camera unavailable" : "Allow camera")
-            } else if model.failed && !model.capturePhase.isBusy {
-              Button { if model.failureText == "Voice unavailable" { openSettings() } else { onCaptures?() } } label: {
-                Image(systemName: model.failureText == "Voice unavailable" ? "mic.slash" : "exclamationmark.triangle")
-                  .instrument().foregroundStyle(HexStyle.amber)
-              }.accessibilityLabel(model.failureText)
-            }
-            if let entity = model.card {
-              EntityCard(
-                entity: entity, compact: true, pin: model.pinCard,
-                ask: {
-                  model.card = nil
-                  setPressing(true)
-                }
-              ) { model.card = nil }.padding(.horizontal, 20)
-            } else if model.isTalking {
-              listening
-            }
-            if model.usesLiveCapture && !model.capturePhase.isBusy && !model.isTalking
-              && model.question.isEmpty && model.card == nil {
-              Picker("Scan", selection: $model.modelMode) {
-                Image(systemName: "circle.hexagongrid.fill").accessibilityLabel("Splat").tag(false)
-                Image(systemName: "cube").accessibilityLabel("Model").tag(true)
-              }
-              .pickerStyle(.segmented).labelsHidden().frame(width: 140, height: 44)
-              .sensoryFeedback(.selection, trigger: model.modelMode)
-              .background(.ultraThinMaterial, in: Capsule()).accessibilityIdentifier("scan.mode")
-            }
-            if model.card == nil {
-              controls.padding(.horizontal, 10).padding(.vertical, 9)
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 0.8))
-            }
-          }
-          .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 18)
-          .animation(
-            LaunchMode.current.isUITest || reduced ? Animation?.none : Animation.easeInOut(duration: 0.25),
-            value: model.scanGuidance.tip)
-
-        }
+      if trainCapture == nil && !busyArea && model.savedCapture == nil {
+        CameraTimeline { date in cameraControls(date) }
       }
-      .opacity(trainCapture == nil && !busyArea ? 1 : 0)
-      .allowsHitTesting(trainCapture == nil && !busyArea && model.savedCapture == nil)
-      .accessibilityHidden(busyArea || model.savedCapture != nil || trainCapture != nil)
       if let area, let session = area.session {
         AreaSurface(owner: area, session: session)
       } else if area?.saving == true {
@@ -258,15 +183,36 @@ private typealias CameraStyle = HexStyle
     .keepScreenAwake(model.cameraReady && model.canRecord && (model.capturePhase.keepsScreenAwake || model.observing)
       && model.savedCapture == nil && trainCapture == nil && !showSites)
     .toolbar(.hidden, for: .navigationBar)
+    .statusBarHidden()
+    .task(id: model.recording) {
+      if model.recording { await model.followFrameCount() }
+      else { fixtureAnswered = false }
+    }
+    .onChange(of: model.cameraReady) { _, ready in
+      if ready && visible && model.scanRequested && !model.capturePhase.isBusy { record() }
+    }
     .sheet(isPresented: $showSites) { CameraSitePicker(siteID: model.siteID) { model.chooseSite(id: $0, name: $1) } }
     .task(id: model.latestCapture) {
       if let directory = model.latestCapture {
+        if !LaunchMode.current.isUITest {
+          UserDefaults.standard.set(directory.lastPathComponent, forKey: "hex.latestScan")
+        }
         latestThumbnail = await CapturePreview.image(directory: directory)
+      }
+    }
+    .task(id: openedCamera) {
+      guard openedCamera, model.latestCapture == nil,
+        let key = UserDefaults.standard.string(forKey: "hex.latestScan"), UUID(uuidString: key) != nil
+      else { return }
+      let url = CaptureRow.root.appendingPathComponent(key)
+      if FileManager.default.fileExists(atPath: url.appendingPathComponent("manifest.json").path) {
+        model.latestCapture = url
       }
     }
     .onAppear {
       visible = true
       permission = AVCaptureDevice.authorizationStatus(for: .video)
+      if model.scanRequested && (needsCameraEntry || usesArea || model.cameraReady || !allowed) { record() }
     }
     .onChange(of: scenePhase) { _, phase in
       if phase == .active { permission = AVCaptureDevice.authorizationStatus(for: .video) }
@@ -276,6 +222,7 @@ private typealias CameraStyle = HexStyle
       }
     }
     .onDisappear {
+      model.scanRequested = false
       visible = false
       if !model.capturePhase.isBusy && !busyArea { ModelQueue.shared.environment(camera: false) }
       setPressing(false)
@@ -313,6 +260,21 @@ private typealias CameraStyle = HexStyle
           .allowsHitTesting(false).ignoresSafeArea()
       }
     } else {
+      if needsCameraEntry && !busyArea && model.savedCapture == nil {
+        Button {
+          if allowed { openCamera() }
+          else if permission == .notDetermined {
+            Task {
+              if await AVCaptureDevice.requestAccess(for: .video) {
+                permission = .authorized
+                openCamera()
+              }
+            }
+          } else { openSettings() }
+        } label: {
+          HexStyle.background.contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel("Open camera")
+      }
       if allowed && !needsCameraEntry && !busyArea && !usesArea &&
         visible && !building && !(model.modelMode && model.savedCapture != nil) &&
         (!model.usesLiveCapture || ARCameraView.supportsDevice) {
@@ -328,121 +290,203 @@ private typealias CameraStyle = HexStyle
     }
   }
 
-  private func header(at date: Date) -> some View {
-    HStack {
-      icon("globe.americas", label: "Globe", action: onGlobe)
-        .opacity(model.capturePhase.isBusy ? 0 : 1).disabled(model.capturePhase.isBusy)
-      Spacer()
-      Button {
-        if !model.capturePhase.isBusy { showSites = true }
-      } label: {
-        HStack(spacing: 8) {
-          if model.capturePhase.isPaused {
-            Image(systemName: "pause.fill").foregroundStyle(HexStyle.amber)
-            Text("Paused")
-          } else if model.recording {
-            Circle().fill(CameraStyle.red).frame(width: 9, height: 9)
-            Text(CapturePhase.time(model.capturePhase.elapsed(at: date))).monospacedDigit()
-          } else if model.observing {
-            Image(systemName: "eye").foregroundStyle(CameraStyle.teal)
-            Text("Observe")
-          } else if model.capturePhase.isBusy {
-            CameraActivityIndicator(tint: CameraStyle.teal)
-          } else {
-            Image(systemName: "mappin.and.ellipse").foregroundStyle(CameraStyle.teal)
-            if let name = model.siteName { Text(name).lineLimit(1) }
-          }
-        }
-        .font(.system(size: 13, weight: .medium)).padding(.horizontal, 12).frame(height: 44)
-        .background(.black.opacity(0.55), in: Capsule())
-      }
-      .disabled(model.capturePhase.isBusy)
-      .accessibilityLabel(
-        model.capturePhase.isPaused ? "Scan paused" : model.recording
-          ? "Recording, \(CapturePhase.time(model.capturePhase.elapsed(at: date)))"
-          : model.siteName ?? "Choose site")
-      Spacer()
-      icon("gearshape", label: "Settings", action: onSettings)
-        .opacity(model.recording ? 0 : 1).disabled(model.recording)
+  private var recordingChip: RecordingChip {
+    let launch = LaunchMode.current
+    var streaming = RoomActivity.shared.streaming
+    if launch.usesFixtureProviders { streaming = !launch.reconnecting }
+    else if RoomActivity.shared.scanID != nil && streamEnabled && CaptureUploadQueue.shared.offline {
+      streaming = false
     }
+    return RecordingChip(phase: model.capturePhase, streaming: streaming)
+  }
+
+  private var coverage: Double {
+    if LaunchMode.current.usesFixtureProviders { return LaunchMode.current.reconnecting ? 0.78 : 0.64 }
+    return model.modelMode ? model.surfaceCredit : model.scanGuidance.fraction
+  }
+
+  private var showPrompt: Bool {
+    model.recording && !model.capturePhase.isPaused &&
+      (PlacePrompt.shared.thumbnail != nil || (LaunchMode.current.showPlace && !fixtureAnswered))
+  }
+
+  private func cameraControls(_ date: Date) -> some View {
+    ZStack {
+      if showPrompt {
+        HexStyle.shade.opacity(0.45)
+        VStack(spacing: 0) {
+          timer(date)
+          Spacer()
+          PlaceChoice(thumbnail: PlacePrompt.shared.thumbnail.flatMap { UIImage(data: $0) } ?? fixtureBackground,
+            name: RoomActivity.shared.suggestionName ?? model.siteName ?? "Places") { existing in
+              fixtureAnswered = true
+              PlacePrompt.shared.choose(existing)
+            }
+        }.padding(.top, 58)
+      } else {
+        VStack(spacing: 0) {
+          if model.recording { scanHeader(date) }
+          else { homeHeader.disabled(model.capturePhase.isBusy) }
+          Spacer()
+          if !model.answerEntities.isEmpty {
+            Button { model.clearAnswer() } label: { RoundIcon(symbol: "xmark") }
+              .accessibilityLabel("Clear all").accessibilityIdentifier("answer.clearAll")
+          }
+          if let entity = model.card {
+            EntityCard(entity: entity, compact: true, pin: model.pinCard, ask: {
+              model.card = nil
+              setPressing(true)
+            }) { model.card = nil }.padding(.horizontal, 20)
+          } else {
+            if model.isTalking { listening }
+            if !model.capturePhase.isBusy && !model.isTalking && model.question.isEmpty {
+              ScanModePill(mesh: $model.modelMode)
+                .accessibilityElement(children: .contain).accessibilityIdentifier("scan.mode")
+                .padding(.bottom, 22)
+            }
+            controls
+          }
+        }.padding(.top, 58).padding(.bottom, 40)
+        if model.recording, recordingChip != .reconnecting, recordingChip != .paused,
+          let tip = model.scanGuidance.tip {
+          Image(systemName: tip == .around ? "chevron.left" : tip.symbol)
+            .font(.system(size: 17, weight: .semibold)).frame(width: 44, height: 44)
+            .cameraGlass(0.6).accessibilityLabel(tip.rawValue).accessibilityIdentifier("scan.tip")
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 24).offset(y: 20)
+        }
+      }
+    }
+    .overlay(alignment: .top) {
+      if model.simulated || LaunchMode.current.isUITest { SimulatedTag().padding(.top, 112) }
+    }
+    .buttonStyle(.plain).ignoresSafeArea()
+  }
+
+  private var homeHeader: some View {
+    HStack(spacing: 12) {
+      icon("slider.horizontal.3", label: "Settings", action: onSettings)
+      Spacer(minLength: 0)
+      Button { onCaptures?() } label: {
+        HStack(spacing: 8) {
+          Image(systemName: "mappin").foregroundStyle(HexStyle.teal)
+          Text(model.siteName ?? "Places").font(.inter(15)).lineLimit(1).minimumScaleFactor(0.75)
+        }.padding(.horizontal, 16).frame(minHeight: 44).cameraGlass(0.5)
+      }.accessibilityIdentifier("home.place")
+        .contextMenu { Button("Choose site", systemImage: "map") { showSites = true } }
+        .accessibilityAction(named: "Choose site") { showSites = true }
+      Spacer(minLength: 0)
+      icon("globe", label: "Globe", action: onGlobe)
+    }.padding(.horizontal, 20)
+  }
+
+  private func timer(_ date: Date) -> some View {
+    HStack(spacing: 8) {
+      Circle().fill(HexStyle.red).frame(width: 9, height: 9)
+      Text(CapturePhase.time(model.capturePhase.elapsed(at: date))).font(.counter(16))
+    }.padding(.horizontal, 16).frame(minHeight: 44).cameraGlass(0.6)
+      .accessibilityElement(children: .combine).accessibilityIdentifier("scan.timer")
+  }
+
+  private func scanHeader(_ date: Date) -> some View {
+    HStack(spacing: 6) {
+      switch recordingChip {
+      case .live: LiveBadge().accessibilityIdentifier("scan.live")
+      case .reconnecting, .paused:
+        let paused = recordingChip == .paused
+        Image(systemName: paused ? "pause.fill" : "wifi.slash")
+          .font(.system(size: 18)).foregroundStyle(HexStyle.muted)
+          .frame(width: 48, height: 44).cameraGlass()
+          .accessibilityLabel(paused ? "Scan paused" : "Live paused, recording continues")
+          .accessibilityIdentifier(paused ? "scan.paused" : "scan.reconnecting")
+      case .hidden: Color.clear.frame(width: 44, height: 44)
+      }
+      Spacer(minLength: 0)
+      timer(date)
+      Spacer(minLength: 0)
+      ScanArc(fraction: coverage, diameter: 26, stroke: 4, color: HexStyle.teal)
+        .frame(width: 44, height: 44).cameraGlass(0.6)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Coverage \(Int(coverage * 100)) percent")
+    }.padding(.horizontal, 20)
   }
 
   private var controls: some View {
-    GeometryReader { geometry in
-      ZStack {
-        Button {
-          onCaptures?()
-        } label: {
-          ZStack {
-            if let latestThumbnail {
-              Image(uiImage: latestThumbnail).resizable().scaledToFill()
-            } else {
-              CameraStyle.panel
-            }
-            Image(systemName: "square.grid.2x2").font(.system(size: 23))
-          }
-          .frame(width: 52, height: 52).clipShape(RoundedRectangle(cornerRadius: 14))
-          .overlay(RoundedRectangle(cornerRadius: 14).stroke(.white.opacity(0.85), lineWidth: 2))
-        }.accessibilityLabel("Captures").accessibilityIdentifier("home.captures").disabled(
-          onCaptures == nil || model.capturePhase.isBusy
-        )
-        .opacity(model.capturePhase.isBusy || model.isTalking || !model.question.isEmpty ? 0 : 1)
-        .position(x: 34, y: 42)
-        Button(action: record) {
-          ZStack {
-            if model.recording && model.modelMode {
-              Circle().stroke(.white.opacity(0.2), lineWidth: 4)
-              Circle().trim(from: 0, to: CGFloat(model.surfaceCredit))
-                .stroke(CameraStyle.teal, style: StrokeStyle(lineWidth: 4, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-            } else {
-              ScanCoverageRing(
-                sectors: model.recording ? model.scanGuidance.completedSectors : 0,
-                recording: model.recording)
-            }
-            if model.recording {
-              RoundedRectangle(cornerRadius: 8).fill(flash ? HexStyle.teal : HexStyle.amber).frame(width: 32, height: 32)
-            } else if model.capturePhase.isBusy {
-              CameraActivityIndicator(tint: CameraStyle.red)
-            } else {
-              Circle().fill(HexStyle.amber).frame(width: 62, height: 62)
-              Image(systemName: building || needsCameraEntry ? "camera" : (model.modelMode ? engine.symbol : "circle.hexagongrid.fill"))
-                .font(.system(size: 25, weight: .semibold)).foregroundStyle(HexStyle.background)
-            }
-          }.frame(width: 84, height: 84)
-        }
-        .accessibilityLabel(building ? "Pause model and open camera" : needsCameraEntry ? "Open camera" : model.recording ? "Stop scan" : "Start scan")
-        .accessibilityValue(
-          model.recording
-            ? model.modelMode ? "\(model.stillCount) stills" : "Viewpoints \(Int(model.scanGuidance.fraction * 100)) percent, \(model.scanGuidance.tip?.rawValue ?? "Scanning")"
-            : ""
-        )
-        .accessibilityIdentifier(model.recording ? "scan.stop" : "home.record")
-        .disabled(
-          !building && allowed && !needsCameraEntry && !model.recording && (model.capturePhase.isBusy || !model.canRecord ||
-            (!usesArea && !model.cameraReady) || (model.modelMode && !ModelCapabilities.available(engine)))
-        )
-        .opacity(model.isTalking || !model.question.isEmpty ? 0 : 1)
-        .allowsHitTesting(!model.isTalking && model.question.isEmpty)
-        .position(x: geometry.size.width / 2, y: 42)
-        if !model.question.isEmpty && !model.isTalking {
-          answer.frame(width: max(44, geometry.size.width - 88))
-            .position(x: (geometry.size.width - 88) / 2, y: 42)
-        }
-        if model.modelMode && model.recording {
-          icon("camera.shutter.button.fill", label: "Shutter", action: model.shutter)
-            .disabled(model.capturePhase.isPaused)
-            .symbolEffect(.bounce, value: model.stillCount)
-            .position(x: geometry.size.width - 36, y: 42)
-        }
-        // Keep the same gesture host alive when Listening moves the microphone.
-        microphone(size: 56).scaleEffect(model.isTalking ? 80.0 / 56 : 1)
-          .opacity(model.capturePhase.isBusy ? 0 : 1)
-          .allowsHitTesting(!model.capturePhase.isBusy)
-          .position(x: geometry.size.width - 36, y: 42)
-
+    ZStack {
+      if model.question.isEmpty && !model.isTalking {
+        recordButton
+      } else if !model.isTalking {
+        answer.padding(.trailing, 68)
       }
-    }.frame(height: 84).buttonStyle(.plain)
+      HStack {
+        if !model.capturePhase.isBusy && !model.isTalking && model.question.isEmpty {
+          Button { onCaptures?() } label: {
+            HexStyle.panel.frame(width: 56, height: 56)
+              .overlay {
+                if let image = latestThumbnail ?? fixtureBackground {
+                  Image(uiImage: image).resizable().scaledToFill()
+                } else { Image(systemName: "square.grid.2x2").font(.title3) }
+              }.clipShape(RoundedRectangle(cornerRadius: 16))
+              .overlay(RoundedRectangle(cornerRadius: 16).stroke(.white.opacity(0.9), lineWidth: 2))
+              .overlay(alignment: .topTrailing) {
+                if model.capturePhase.archiveFailed {
+                  Image(systemName: "exclamationmark.circle.fill").foregroundStyle(HexStyle.red)
+                    .background(HexStyle.background, in: Circle()).accessibilityLabel("Scan failed")
+                } else if model.failed && !model.cameraReady {
+                  Image(systemName: "camera.fill").foregroundStyle(HexStyle.amber)
+                }
+              }
+          }.accessibilityLabel(model.capturePhase.archiveFailed ? "Scan failed, Places" : "Places")
+            .accessibilityIdentifier("home.captures")
+        }
+        Spacer()
+        if model.recording {
+          if model.modelMode || (recordingChip != .reconnecting && recordingChip != .paused) {
+            stills
+          }
+        } else if !model.capturePhase.isBusy && voiceEnabled {
+          if model.failed && model.failureText == "Voice unavailable" {
+            Button(action: openSettings) { RoundIcon(symbol: "mic.slash") }
+              .accessibilityLabel("Voice unavailable")
+          } else {
+            microphone(size: 56).scaleEffect(model.isTalking && !reduced ? 1.25 : 1)
+          }
+        }
+      }
+    }.frame(height: 88).padding(.horizontal, 36)
+  }
+
+  private var recordButton: some View {
+    Button(action: record) {
+      if model.capturePhase.isBusy && !model.recording {
+        CameraActivityIndicator(tint: HexStyle.teal).frame(width: 88, height: 88)
+      } else {
+        RecordMark(stopping: model.recording)
+      }
+    }
+    .accessibilityLabel(building ? "Pause model and open camera" : !allowed ? "Allow camera" :
+      model.recording ? "Stop scan" : "Start scan")
+    .accessibilityValue(model.recording ? "\(Int(coverage * 100)) percent" : "")
+    .accessibilityIdentifier(model.recording ? "scan.stop" : "home.record")
+    .disabled(!building && allowed && !needsCameraEntry && !model.recording &&
+      (model.capturePhase.isBusy || !model.canRecord || (!usesArea && !model.cameraReady && !model.failed)
+        || (model.modelMode && model.usesLiveCapture && !ModelCapabilities.available(engine))))
+  }
+
+  private var stills: some View {
+    let count = LaunchMode.current.usesFixtureProviders ? 214 : model.stillCount
+    return Button { model.shutter() } label: {
+      RoundedRectangle(cornerRadius: 16).fill(HexStyle.shade.opacity(0.55))
+        .frame(width: 56, height: 56)
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.3), lineWidth: 1.5))
+        .overlay {
+          if model.modelMode { Image(systemName: "camera.shutter.button.fill").offset(y: -6) }
+        }
+        .overlay(alignment: .bottomTrailing) {
+          Text("\(count)").font(.counter(11)).padding(.vertical, 2).padding(.horizontal, 6)
+            .background(HexStyle.background, in: RoundedRectangle(cornerRadius: 6)).padding(4)
+        }
+    }.accessibilityLabel(model.modelMode ? "Shutter, \(count) stills" : "\(count) frames")
+      .disabled(!model.modelMode || model.capturePhase.isPaused)
   }
 
   private var listening: some View {
@@ -492,12 +536,9 @@ private typealias CameraStyle = HexStyle
   }
 
   private func microphone(size: CGFloat) -> some View {
-    Image(systemName: "mic.fill").font(.system(size: size == 80 ? 30 : 24))
-      .foregroundStyle(CameraStyle.background).frame(width: size, height: size)
-      .background(CameraStyle.text, in: Circle())
-      .overlay(
-        Circle().stroke(CameraStyle.amber.opacity(model.isTalking ? 0.25 : 0), lineWidth: 10)
-      )
+    Image(systemName: "mic").font(.system(size: 21, weight: .medium))
+      .foregroundStyle(.white).frame(width: size, height: size).cameraGlass()
+      .overlay(Circle().strokeBorder(model.isTalking ? HexStyle.amber : .white.opacity(0.35), lineWidth: 1.5))
       .contentShape(Circle())
       .gesture(
         DragGesture(minimumDistance: 0).onChanged { _ in setPressing(true) }
@@ -507,21 +548,21 @@ private typealias CameraStyle = HexStyle
       .accessibilityIdentifier("ask.microphone")
       .accessibilityAddTraits(.isButton)
       .accessibilityAction { setPressing(!isPressing) }
-      .allowsHitTesting(model.cameraReady && scenePhase == .active)
+      .allowsHitTesting((model.cameraReady || needsCameraEntry) && scenePhase == .active)
   }
 
   private func icon(_ symbol: String, label: String, action: (() -> Void)?) -> some View {
     Button {
       action?()
     } label: {
-      Image(systemName: symbol).font(.system(size: 20)).frame(width: 44, height: 44)
-        .background(.black.opacity(0.55), in: Circle())
+      RoundIcon(symbol: symbol, size: 19)
     }.accessibilityLabel(label).accessibilityIdentifier("home.\(label.lowercased())").disabled(
       action == nil)
   }
 
   private func setPressing(_ value: Bool) {
     guard value != isPressing else { return }
+    if value && needsCameraEntry && allowed { openCamera(); return }
     if value && (!model.cameraReady || scenePhase != .active) { return }
     isPressing = value
     if value { model.beginTalking() } else { model.endTalking() }
@@ -770,44 +811,6 @@ private typealias CameraStyle = HexStyle
     } else {
       ProgressView().tint(tint)
     }
-  }
-}
-
-/// Each segment is one completed 15° viewpoint sector, independent of phone heading.
-private struct ScanCoverageRing: View {
-  let sectors: UInt32
-  let recording: Bool
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-  var body: some View {
-    ZStack {
-      Circle().stroke(.white.opacity(recording ? 0.2 : 0.9), lineWidth: 4)
-      if recording {
-        ForEach(0..<CoverageHash.sectorCount, id: \.self) { sector in
-          sectorArc(sector)
-        }
-        .rotationEffect(.degrees(-90))
-      }
-    }
-    .frame(width: 79, height: 79)
-    .animation(
-      reduceMotion || LaunchMode.current.isUITest
-        ? Animation?.none : Animation.easeInOut(duration: 0.5), value: sectors)
-    .accessibilityHidden(true)
-  }
-
-  /// One sector of the ring, with typed values: inline mixed-type arithmetic inside the
-  /// ForEach is the kind of expression that times out Xcode's type checker.
-  private func sectorArc(_ sector: Int) -> some View {
-    let count: Double = Double(CoverageHash.sectorCount)
-    let start: Double = Double(sector) / count + 0.004
-    let end: Double = Double(sector + 1) / count - 0.004
-    let filled: Bool = sectors & (UInt32(1) << UInt32(sector)) != 0
-    let colour: Color = filled ? CameraStyle.teal : Color.white.opacity(0.13)
-    let glow: Color = filled ? CameraStyle.teal.opacity(0.35) : Color.clear
-    return Circle().trim(from: start, to: end)
-      .stroke(colour, style: StrokeStyle(lineWidth: 4, lineCap: .round))
-      .shadow(color: glow, radius: 4)
   }
 }
 

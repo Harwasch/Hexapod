@@ -48,6 +48,27 @@ import simd
   var siteID: UUID?
   private var recordingStarted: Date?
   var modelMode = false
+  var scanRequested = false
+  func requestScan(_ row: CaptureRow?) {
+    if let row {
+      siteName = row.details?.siteName
+      siteID = row.details?.siteID
+      modelMode = usesLiveCapture && row.isModel && !row.local.interrupted
+    }
+    recorder.targetScene = row?.visit?.sceneID
+    scanRequested = true
+  }
+
+  // Read the worker's committed RGB frames off the delegate path.
+  func followFrameCount() async {
+    guard !modelMode, let worker = recorder.worker else { return }
+    while recording && !Task.isCancelled {
+      let count = await worker.index
+      guard !Task.isCancelled, worker === recorder.worker else { return }
+      stillCount = count
+      do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+    }
+  }
   private(set) var stillCount = 0
   private(set) var surfaceCredit = 0.0
   private(set) var blurred = false
@@ -585,7 +606,7 @@ import simd
       }
     } else if !capturePhase.isBusy {
       clearAnswer()
-      let start = LaunchMode.current.date()
+      let start = LaunchMode.current.date().addingTimeInterval(-Double(LaunchMode.current.fixtureSeconds))
       recordingStarted = start
       capturePhase = .recording(start)
       recording = true

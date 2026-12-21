@@ -105,12 +105,18 @@ enum RecordingChip: Equatable {
   static let shared = RoomActivity()
   private(set) var scanID: UUID?
   private(set) var sceneID: UUID?
+  private(set) var suggestionName: String?
+  func suggest(_ id: UUID, scene: UUID) {
+    guard id == scanID else { return }
+    suggestionName = UserDefaults.standard.string(forKey: "hex.place." + scene.uuidString)
+  }
   private(set) var streaming: Bool?
   var liveScene: UUID? { streaming == true ? sceneID : nil }
 
   func begin(_ id: UUID?) {
     scanID = id
     sceneID = nil
+    suggestionName = nil
     streaming = nil
   }
   func update(_ id: UUID, streaming: Bool, scene: UUID? = nil) {

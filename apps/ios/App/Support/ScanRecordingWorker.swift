@@ -182,7 +182,7 @@ enum ScanDepthPolicy {
     private var input: AVAssetWriterInput?
     private var pixels: AVAssetWriterInputPixelBufferAdaptor?
     private var origin: Double?
-    private var index = 0
+    private(set) var index = 0
     private var width = 0, height = 0
     private let model, recordVideo: Bool
     private var stillIndex = 0
