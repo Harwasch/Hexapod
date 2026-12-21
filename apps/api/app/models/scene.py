@@ -19,6 +19,22 @@ class Scene(UUIDPrimaryKeyMixin, Base):
     centre: Mapped[Any | None] = mapped_column(Geography("POINT", srid=4326, spatial_index=False))
     version: Mapped[int] = mapped_column(default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # Pre-0043 visit columns. Older Fly machines still write them during the
+    # rollout (ADR 0024), so the schema keeps them. Declared here only so the
+    # model matches the migrations. New code reads and writes `scene_scans`.
+    legacy_scan_id: Mapped[UUID | None] = mapped_column("scan_id", unique=True, deferred=True)
+    legacy_capture_id: Mapped[UUID | None] = mapped_column(
+        "capture_id", ForeignKey("captures.id", ondelete="SET NULL"), unique=True, deferred=True
+    )
+    legacy_stopped_at: Mapped[datetime | None] = mapped_column(
+        "stopped_at", DateTime(timezone=True), deferred=True
+    )
+    legacy_quality: Mapped[str | None] = mapped_column("quality", String, deferred=True)
+    legacy_build_job_id: Mapped[UUID | None] = mapped_column(
+        "build_job_id",
+        ForeignKey("jobs.id", ondelete="SET NULL", deferrable=True, initially="DEFERRED"),
+        deferred=True,
+    )
 
 
 class SceneScan(UUIDPrimaryKeyMixin, Base):
