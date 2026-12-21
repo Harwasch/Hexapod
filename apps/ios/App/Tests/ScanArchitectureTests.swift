@@ -63,7 +63,7 @@ import Testing
   let actions = try String(contentsOf: app.appendingPathComponent("CameraActions.swift"), encoding: .utf8)
   let session = try String(contentsOf: app.appendingPathComponent("ARCameraView.swift"), encoding: .utf8)
   #expect(session.contains(".resetSceneReconstruction"))
-  #expect(actions.contains("setReconstruction(true, in: view)"))
+  #expect(actions.contains("resetGeometry(in: view)"))
   #expect(actions.contains("processor.setActive(true, enabled: true)"))
   #expect(actions.contains("processor.setStyle(splat: false, coverage: true)"))
 }

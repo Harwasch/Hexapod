@@ -141,7 +141,7 @@
           self.model.meshUnavailable = self.meshRejected
           let configuration = self.configuration(fourK: true)
           self.model.attach(view)
-          view.session.run(configuration)
+          view.session.run(configuration, options: [.resetSceneReconstruction])
           self.running = true
           let displayLink = CADisplayLink(target: self, selector: #selector(self.displayFrame))
           displayLink.preferredFrameRateRange = CAFrameRateRange(
@@ -156,21 +156,11 @@
           }
         }
       }
-      /// The scan session: gravity-aligned world tracking with raw and smoothed LiDAR depth,
-      /// in ARKit's 4K format unless `fourK` is false or this device ruled it out.
+      /// The scan session: gravity-aligned world tracking with raw and smoothed LiDAR depth.
+      /// The current scan mode's reconstruction and format are set here, when the camera
+      /// opens, so Record never re-runs the session under a starting writer.
       private func configuration(fourK: Bool) -> ARWorldTrackingConfiguration {
-        let camera = model.frameFeed.camera
-        let configuration = ARWorldTrackingConfiguration()
-        configuration.frameSemantics = [.sceneDepth, .smoothedSceneDepth]
-        configuration.worldAlignment = .gravity
-        var kind = "default"
-        if fourK {
-          let (format, chosen) = CaptureCamera.videoFormat()
-          if let format { configuration.videoFormat = format }
-          kind = chosen
-        }
-        camera.configure(configuration, kind: kind)
-        return configuration
+        model.scanConfiguration(fourK: fourK, meshRejected: meshRejected)
       }
       private func retryWithoutMesh() {
         guard running, !meshRejected, !model.recording, let view else { return }
@@ -207,33 +197,64 @@
   }
 
   extension CameraModel {
-    /// Keep one tracking origin. Discard home and previous-scan geometry before
-    /// admission, while exposure is still automatic and the writer is idle.
-    func setReconstruction(_ active: Bool, in view: ARView) {
-      guard !meshUnavailable, ARCameraView.supportsDevice,
-        let configuration = view.session.configuration as? ARWorldTrackingConfiguration,
-        ARWorldTrackingConfiguration.supportsSceneReconstruction(.meshWithClassification),
-        ARWorldTrackingConfiguration.supportsFrameSemantics(configuration.frameSemantics),
-        let format = frameFeed.camera.settings.0 else { return }
-      configuration.sceneReconstruction = active ? .meshWithClassification : []
-      var kind = format.kind
-      if modelMode {
-        if active,
-          let still = ARWorldTrackingConfiguration.recommendedVideoFormatForHighResolutionFrameCapturing {
+    var meshAllowed: Bool {
+      ARCameraView.supportsDevice
+        && ARWorldTrackingConfiguration.supportsSceneReconstruction(.meshWithClassification)
+    }
+
+    /// Build and register the session for the current mode (ScanCameraPlan).
+    func scanConfiguration(fourK: Bool, meshRejected: Bool) -> ARWorldTrackingConfiguration {
+      let configuration = ARWorldTrackingConfiguration()
+      configuration.frameSemantics = [.sceneDepth, .smoothedSceneDepth]
+      configuration.worldAlignment = .gravity
+      let (fourKFormat, fourKKind) = CaptureCamera.videoFormat()
+      let plan = ScanCameraPlan.make(model: modelMode, meshAllowed: meshAllowed && !meshRejected,
+        fourK: fourK && fourKFormat != nil)
+      var kind = "default"
+      switch plan.format {
+      case .still:
+        if let still = ARWorldTrackingConfiguration.recommendedVideoFormatForHighResolutionFrameCapturing {
           configuration.videoFormat = still
-          kind = "default"
-        } else if !active {
-          let (video, choice) = CaptureCamera.videoFormat()
-          configuration.videoFormat = video ?? ARWorldTrackingConfiguration().videoFormat
-          kind = choice
         }
+      case .fourK:
+        if let fourKFormat { configuration.videoFormat = fourKFormat }
+        kind = fourKKind
+      case .standard: break
       }
+      configuration.sceneReconstruction = plan.mesh ? .meshWithClassification : []
       frameFeed.camera.configure(configuration, kind: kind)
-      if active {
-        view.session.run(configuration, options: [.resetSceneReconstruction])
-      } else {
-        view.session.run(configuration)
-      }
+      runningPlan = plan
+      return configuration
+    }
+
+    /// Mode switches on the home screen re-run the camera once, before any Record,
+    /// and drop geometry gathered in the other mode.
+    func applyScanMode(in view: ARView) {
+      guard !recording, !capturePhase.isBusy, ARCameraView.supportsDevice,
+        view.session.configuration != nil else { return }
+      let configuration = scanConfiguration(fourK: true, meshRejected: meshUnavailable)
+      view.session.run(configuration, options: [.resetSceneReconstruction])
+    }
+
+    /// After a scan is saved, drop its geometry with the same configuration, so the
+    /// next Record starts clean without a format change or a re-run at start.
+    func resetGeometry(in view: ARView) {
+      guard !recording, frameFeed.camera.usesMesh,
+        let configuration = view.session.configuration as? ARWorldTrackingConfiguration else { return }
+      view.session.run(configuration, options: [.resetSceneReconstruction])
+    }
+
+    /// Record keeps the session the mode already opened. It re-runs only when that
+    /// session could not take the plan (the writer does not exist yet and readiness
+    /// waits for the new stream); stopping never re-runs.
+    func setReconstruction(_ active: Bool, in view: ARView) {
+      guard active, !meshUnavailable, meshAllowed,
+        view.session.configuration is ARWorldTrackingConfiguration else { return }
+      let wanted = ScanCameraPlan.make(model: modelMode, meshAllowed: true,
+        fourK: runningPlan?.format == .fourK)
+      guard ScanCameraPlan.rerunAtStart(running: runningPlan, wanted: wanted) else { return }
+      let configuration = scanConfiguration(fourK: wanted.format == .fourK, meshRejected: false)
+      view.session.run(configuration, options: [.resetSceneReconstruction])
     }
   }
 

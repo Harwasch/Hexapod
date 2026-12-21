@@ -48,7 +48,11 @@ import simd
   var placeName: String?
   var siteID: UUID?
   private var recordingStarted: Date?
-  var modelMode = false
+  var modelMode = false {
+    // Open the camera for the new mode now, so Record never re-runs it.
+    didSet { if modelMode != oldValue, let view = arView { applyScanMode(in: view) } }
+  }
+  @ObservationIgnored var runningPlan: ScanCameraPlan?
   var requestedPlace: String?
   var scanRequested = false
   func resumeScan(scene: UUID?) {
@@ -278,8 +282,9 @@ import simd
         arView?.renderCallbacks.postProcess = nil
         (overlay as? RealityAnswerOverlay)?.setScanning(false)
       case .saved(let directory):
-        // Do not restart world tracking just to switch formats before teardown.
-        if !modelMode, let view = arView, frameFeed.camera.usesMesh { setReconstruction(false, in: view) }
+        // The camera keeps the mode's session; the next Record reuses it as is.
+        // Model pauses the camera for reconstruction and reopens clean.
+        if !modelMode, let view = arView { resetGeometry(in: view) }
         savedCapture = directory
         if usesLiveCapture, cameraReady, let view = arView {
           splatWorld.record(capture: directory, session: ObjectIdentifier(view.session))
@@ -288,7 +293,6 @@ import simd
         published(directory)
       case .idle, .failed:
         ModelQueue.shared.environment(camera: false)
-        if let view = arView, frameFeed.camera.usesMesh { setReconstruction(false, in: view) }
         guard case .failed = phase else { return }
         failureText = "Scan failed"
         frameFeed.setMesh(nil)

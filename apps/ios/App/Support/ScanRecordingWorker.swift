@@ -184,6 +184,7 @@ enum ScanDepthPolicy {
     private var origin: Double?
     private(set) var index = 0
     private var width = 0, height = 0
+    private var sizeGate = FrameSizeGate()
     private let model, recordVideo: Bool
     private var stillIndex = 0
     private var depthCadence = CaptureCadence(framesPerSecond: 5)
@@ -263,13 +264,20 @@ enum ScanDepthPolicy {
     }
 
     func append(_ frame: ScanSample) throws {
+      let frameWidth = CVPixelBufferGetWidth(frame.image)
+      let frameHeight = CVPixelBufferGetHeight(frame.image)
       if width == 0 {
         guard frame.tracking == "normal" else {
           journal.record(.skipped(time: frame.timestamp, reason: frame.tracking))
           return
         }
-        width = CVPixelBufferGetWidth(frame.image)
-        height = CVPixelBufferGetHeight(frame.image)
+        // Trailing frames of a session re-run must not fix the size of the scan.
+        guard sizeGate.admit(width: frameWidth, height: frameHeight) == .start else {
+          journal.record(.skipped(time: frame.timestamp, reason: "settling"))
+          return
+        }
+        width = frameWidth
+        height = frameHeight
         if recordVideo {
           let writer = try AVAssetWriter(
             outputURL: directory.appendingPathComponent("rgb.mov"), fileType: .mov)
@@ -300,9 +308,11 @@ enum ScanDepthPolicy {
           return
         }
       }
-      guard CVPixelBufferGetWidth(frame.image) == width,
-        CVPixelBufferGetHeight(frame.image) == height
-      else { throw CaptureError.invalidFrame }
+      // A frame of another size is dropped, never fatal: capture must not fail on start.
+      guard sizeGate.admit(width: frameWidth, height: frameHeight) == .write else {
+        journal.record(.skipped(time: frame.timestamp, reason: "size \(frameWidth)x\(frameHeight)"))
+        return
+      }
       var files: [RecordedFile] = []
       let saveDepth = !model || !recordVideo || depthCadence.admit(frame.timestamp)
       let raw = try depth(saveDepth ? frame.raw : nil, prefix: "depth", files: &files)
