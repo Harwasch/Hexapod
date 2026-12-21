@@ -26,6 +26,8 @@ class Frame:
     k: np.ndarray
     depth: np.ndarray
     rgb: np.ndarray
+    # Server-clock ms when the worker received the frame, 0 if unknown.
+    received: int = 0
 
     @property
     def id(self) -> str:

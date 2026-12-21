@@ -23,7 +23,8 @@ from livekit.rtc.participant import PublishDataError
 from PIL import Image
 
 from buildup.geometry import Cloud, Frame, Selector, fit, supported_depth
-from link import ms, post
+from buildup.mesh import MeshArchive
+from link import ms, post, scene_headers
 from protocol import Packet
 
 logger = logging.getLogger(__name__)
@@ -123,7 +124,7 @@ class Camera:
             if image.width > 640 or image.height > 640:
                 return None
             rgb = np.asarray(image.convert("RGB"))
-        return Frame(sid, stamp, pose, intrinsics(timing), mm, rgb)
+        return Frame(sid, stamp, pose, intrinsics(timing), mm, rgb, ms())
 
 
 def bounds(points: np.ndarray) -> list[float]:
@@ -165,6 +166,30 @@ class Writer:
             )
             return version
 
+    async def remove(self, key: str) -> int:
+        async with self.lock:
+            result = await post(self.scene + "/versions", {"op": "remove", "id": key})
+            created = result["createdAt"]
+            delta = {
+                "op": "remove",
+                "id": key,
+                "version": result["version"],
+                "ms": int(datetime.fromisoformat(created).timestamp() * 1000),
+            }
+            await self.room.local_participant.publish_data(
+                json.dumps(delta), topic="state", reliable=True
+            )
+            return int(result["version"])
+
+    async def elements(self) -> list[dict[str, Any]]:
+        async with (
+            aiohttp.ClientSession(headers=scene_headers()) as http,
+            http.get(self.scene + "/elements") as response,
+        ):
+            response.raise_for_status()
+            rows: list[dict[str, Any]] = await response.json()
+            return rows
+
 
 @dataclass
 class Tile:
@@ -204,6 +229,9 @@ class Builder:
             "bounds": bounds(samples[:, :3]),
             "provenance": "observed",
             "evidenceRefs": [frame.sensor],
+            # Sensor clock, and this worker's receipt on the server clock.
+            "deviceMs": frame.ms,
+            "receivedMs": frame.received or ms(),
         }
         await self.writer.commit(element, frame.patch())
         batch = self.pending.setdefault(frame.sensor, [])
@@ -249,6 +277,7 @@ async def run(scene: str, ready: Path | None = None, refine: Refine | None = Non
     grant = await post(scene + "/token", {"role": "worker"})
     room = rtc.Room()
     builder = Builder(Writer(scene, room), refine)
+    archive = MeshArchive(builder.writer)
     cameras: dict[str, Camera] = {}
     tasks: set[asyncio.Future[None]] = set()
 
@@ -273,6 +302,9 @@ async def run(scene: str, ready: Path | None = None, refine: Refine | None = Non
             if sid not in cameras:
                 cameras[sid] = Camera()
             camera = cameras[sid]
+            if p.topic == "mesh":
+                archive.offer(sid, p.data)
+                return
             if p.topic == "still":
                 still = camera.still(sid, p.data)
                 if still and camera.selector.accept(still):
@@ -313,7 +345,7 @@ async def run(scene: str, ready: Path | None = None, refine: Refine | None = Non
                     (640, round(640 * image.height / image.width)),
                     interpolation=cv2.INTER_AREA,
                 )
-                frame = Frame(sid, stamp, pose, camera.k, depth, rgb)
+                frame = Frame(sid, stamp, pose, camera.k, depth, rgb, ms())
                 if camera.selector.accept(frame):
                     await add(frame)
         finally:
@@ -343,6 +375,7 @@ async def run(scene: str, ready: Path | None = None, refine: Refine | None = Non
             group.create_task(builder.publish())
             group.create_task(builder.improve())
             group.create_task(follow(builder.writer))
+            group.create_task(archive.run())
             group.create_task(watch_room())
     finally:
         for task in tasks:

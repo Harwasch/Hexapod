@@ -108,6 +108,7 @@ def fixture(path: Path, start: float = 1.04, seed: int = 107) -> None:
     reference = walk(source, None, 83)[0]
     frames, truth = walk(source, start, seed)
     lookalike = walk(baseline(919), start, seed)[0]
+
     def small(views: list[Frame]) -> list[dict]:
         # Re-encode at JPEG quality 60 to keep the committed fixture small.
         rows = []
