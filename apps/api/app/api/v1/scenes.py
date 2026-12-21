@@ -4,7 +4,7 @@ import asyncio
 import base64
 from collections.abc import Iterator
 from datetime import datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID, uuid4
 
 import aiohttp
@@ -40,6 +40,7 @@ from app.models.scene import (
 from app.schemas import scene as s
 from app.services import scan_build
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
+from app.services.phone_device import device_id
 from app.services.scene_history import visible_elements, visible_events
 
 router = APIRouter(prefix="/scenes", tags=["scenes"])
@@ -55,6 +56,15 @@ def snapshot_reader(db: DbSession) -> Iterator[Session]:
 
 
 SnapshotReader = Annotated[Session, Depends(snapshot_reader)]
+
+
+def deleted_sensors(scene_id: UUID) -> Any:
+    """Sensors of soft-deleted visits. Their evidence is hidden, not removed."""
+    return select(SceneScan.sensor_id).where(
+        SceneScan.scene_id == scene_id,
+        SceneScan.sensor_id.is_not(None),
+        SceneScan.deleted_at.is_not(None),
+    )
 
 
 def scene(db: DbSession, scene_id: UUID, *, lock: bool = False) -> Scene:
@@ -517,33 +527,43 @@ def snapshot(
             )
             or 0
         )
-    roster = []
+    roster: list[s.SensorRead] = []
+    devices: dict[str, s.SensorRead] = {}
     moved_later: set[UUID] = set()
     cutoff = min(known, instant)
-    for row in db.scalars(
+    rows = db.scalars(
         select(Sensor)
         .where(
             Sensor.scene_id == scene_id,
             Sensor.registered_at <= cutoff,
             Sensor.retired_at.is_(None) | (Sensor.retired_at > cutoff),
+            Sensor.id.not_in(deleted_sensors(scene_id)),
         )
-        .order_by(Sensor.name)
-    ):
+        # Newest first so a device's row carries its current sensor id.
+        .order_by(Sensor.registered_at.desc(), Sensor.id)
+    )
+    for row in rows:
+        if row.device_hash and (seen := devices.get(row.device_hash)):
+            seen.aliases.append(row.id)
+            continue
         cal = db.scalar(
             select(Calibration)
             .where(Calibration.sensor_id == row.id, Calibration.created_at <= cutoff)
             .order_by(Calibration.version.desc())
             .limit(1)
         )
-        roster.append(
-            s.SensorRead(
-                id=row.id,
-                name=row.name,
-                kind=row.kind,
-                simulated=row.simulated,
-                calibration=calibration_read(cal) if cal else None,
-            )
+        item = s.SensorRead(
+            id=row.id,
+            name=row.name,
+            kind=row.kind,
+            simulated=row.simulated,
+            calibration=calibration_read(cal) if cal else None,
+            device_id=device_id(scene_id, row.device_hash) if row.device_hash else None,
         )
+        if row.device_hash:
+            devices[row.device_hash] = item
+        roster.append(item)
+    roster.sort(key=lambda r: r.name)
     scans = db.scalars(
         select(SceneScan)
         .where(SceneScan.scene_id == scene_id, SceneScan.started_at <= cutoff)

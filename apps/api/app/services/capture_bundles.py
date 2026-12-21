@@ -8,7 +8,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.models import Capture, Job
+from app.models import Capture, CaptureDevice, Job
 from app.models.enums import CaptureKind, UploadStatus
 from app.schemas.capture import CaptureCreate, CaptureFileCreate, CaptureFileRead
 from app.schemas.job import JobCreate
@@ -29,6 +29,7 @@ def begin(
     payload: CaptureCreate,
     *,
     phone_settings: Settings | None = None,
+    device: str | None = None,
 ) -> Capture:
     # The client persists this UUID BEFORE its first request. A lost response must not
     # create a second capture. Transaction lock also covers simultaneous first requests.
@@ -47,6 +48,7 @@ def begin(
             phone_access.capture(db, existing.id)
         if existing.metadata_.get("bundleFormat") != requested:
             raise ConflictError("bundle identifier belongs to another capture")
+        bind(db, existing, device)
         return existing
     if payload.kind != CaptureKind.VIDEO:
         raise InvalidInputError("a capture bundle must have kind video")
@@ -60,7 +62,16 @@ def begin(
     value = payload.model_copy(
         update={"slug": slug, "metadata": {**payload.metadata, "bundleFormat": requested}}
     )
-    return captures.create_capture(db, value, scan_id=bundle_id)
+    created = captures.create_capture(db, value, scan_id=bundle_id)
+    bind(db, created, device)
+    return created
+
+
+def bind(db: Session, capture: Capture, device: str | None) -> None:
+    """Record the first installation that began this bundle. Never rebind."""
+    if device and db.get(CaptureDevice, capture.id) is None:
+        db.add(CaptureDevice(capture_id=capture.id, device_hash=device))
+        db.commit()
 
 
 def locked_capture(db: Session, capture_id: uuid.UUID) -> Capture:

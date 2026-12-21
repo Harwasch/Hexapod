@@ -328,3 +328,13 @@ def test_invalid_worlds_config_does_not_break_earth_redactor_or_expose_config_er
     redactor = Redactor.for_settings(Settings(api_write_token=WRITE_TOKEN))
     assert redactor(f"{WRITE_TOKEN} {reconstruction_secret}") == "[redacted] [redacted]"
     assert "invalid-sensitive-config-value" not in caplog.text
+
+
+def test_the_phone_instance_header_never_reaches_sentry() -> None:
+    from app.observability import Redactor, _redact_event
+
+    instance = "0b6f4a8e-61b3-4c3e-9a36-2f1ef0c4d0a7"
+    event = {"request": {"headers": {"X-Hex-Phone-Instance": instance, "Accept": "*/*"}}}
+    redacted = _redact_event(event, Redactor.for_settings(Settings()))
+    assert instance not in json.dumps(redacted)
+    assert redacted["request"]["headers"]["Accept"] == "*/*"

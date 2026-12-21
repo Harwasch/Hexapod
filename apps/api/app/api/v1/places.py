@@ -21,6 +21,7 @@ from app.models.scene import Element, Revision, Scene, ScenePreview, SceneScan, 
 from app.schemas import scene as s
 from app.services import phone_access, scan_build
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
+from app.services.phone_device import device_hash
 from app.services.place_transfer import belongs, rebase, without_visit
 from app.services.relocalize import Fit, View, apply, matrix, pose_of, solve
 from app.services.scene_history import visible_elements
@@ -430,6 +431,7 @@ def start_phone(
 ) -> s.Grant:
     lock_scan(db, value.scan_id)
     phone = request.state.api_credential == "phone"
+    digest = device_hash(request)
     if existing := db.get(SceneScan, value.scan_id):
         scan_build.authorize(scene(db, existing.scene_id), phone=phone)
         if value.place_id is not None and existing.scene_id != value.place_id:
@@ -450,7 +452,12 @@ def start_phone(
         else:
             source = Scene(id=uuid4(), name=value.name, phone_owned=phone)
         device = Sensor(
-            id=uuid4(), scene_id=source.id, name="iPhone", kind="phone", simulated=value.simulated
+            id=uuid4(),
+            scene_id=source.id,
+            name="iPhone",
+            kind="phone",
+            simulated=value.simulated,
+            device_hash=digest,
         )
         db.add_all([source, device])
         db.flush()
@@ -460,6 +467,7 @@ def start_phone(
             sensor_id=device.id,
             result="pending",
             joined=value.place_id is not None,
+            device_hash=digest,
         )
         db.add(scan)
         db.flush()
@@ -499,6 +507,9 @@ def match_scan(
     device = db.get(Sensor, scan.sensor_id) if scan.sensor_id else None
     if not device or device.retired or device.scene_id != head.id or device.kind != "phone":
         raise ConflictError("Phone sensor unavailable")
+    if (digest := device_hash(request)) and scan.device_hash is None:
+        # Older builds sent the header only on match. Bind once, never rebind.
+        scan.device_hash = device.device_hash = digest
     if scan.result != "pending" or scan.stopped_at:
         return grant_for(settings, scan, device)
     with db.begin_nested():
@@ -591,6 +602,7 @@ def transfer(
             name=device.name,
             kind=device.kind,
             simulated=device.simulated,
+            device_hash=device.device_hash,
         )
         db.add(new)
         db.flush()

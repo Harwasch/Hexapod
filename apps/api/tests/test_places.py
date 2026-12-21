@@ -3,7 +3,7 @@ import io
 import secrets
 import struct
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import numpy as np
 import pytest
@@ -399,3 +399,47 @@ def test_joining_a_place_is_not_charged_to_the_new_place_budget(
     assert create(keyframes=[observation(3)]).status_code == 201
     assert create(keyframes=[observation(5)]).status_code == 409
     assert create(placeId=place, keyframes=[observation(offset=1)]).status_code == 201
+
+
+def test_one_phone_is_one_sensor_across_scans(rooms: TestClient, db: Any) -> None:
+    from app.models import CaptureDevice
+
+    instance = str(uuid4())
+    phone = {"X-Hex-Phone-Instance": instance}
+    other = {"X-Hex-Phone-Instance": str(uuid4())}
+
+    def scan(headers: dict[str, str], **extra: Any) -> Any:
+        body = {"name": "Room", "scanId": str(uuid4()), "location": HERE, **extra}
+        reply = rooms.post(ROOT + "/phone", json=body, headers=headers)
+        assert reply.status_code == 201
+        return reply
+
+    first = scan(phone, keyframes=[observation()])
+    place = first.json()["sceneId"]
+    texts = [first.text]
+    for headers in (phone, phone, other, {}):
+        reply = scan(headers, keyframes=[observation(offset=1)])
+        assert reply.json()["sceneId"] == place
+        texts.append(reply.text)
+    snapshot = rooms.get(f"{ROOT}/{place}/snapshot")
+    roster = snapshot.json()["sensors"]
+    assert len(roster) == 3
+    (mine,) = [r for r in roster if len(r["aliases"]) == 2]
+    assert mine["deviceId"] and len({r["deviceId"] for r in roster}) == 3
+    texts.append(snapshot.text)
+    assert len(rooms.get(f"{ROOT}/{place}/sensors").json()) == 5
+    assert not any(instance in text for text in texts)
+    bundle = rooms.put(
+        f"/api/v1/captures/bundles/{uuid4()}",
+        json={"name": "Visit", "kind": "video"},
+        headers=phone,
+    )
+    assert bundle.status_code == 200 and instance not in bundle.text
+    stored = db.get(CaptureDevice, UUID(bundle.json()["id"]))
+    assert stored and len(stored.device_hash) == 64 and instance not in stored.device_hash
+    bad = rooms.post(
+        ROOT + "/phone",
+        json={"name": "Room", "scanId": str(uuid4())},
+        headers={"X-Hex-Phone-Instance": "not-a-uuid"},
+    )
+    assert bad.status_code == 422 and "not-a-uuid" not in bad.text

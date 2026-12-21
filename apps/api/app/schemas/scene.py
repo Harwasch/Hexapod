@@ -79,6 +79,12 @@ class CalibrationRead(CalibrationCreate):
 class SensorRead(SensorCreate):
     id: UUID
     calibration: CalibrationRead | None
+    # Snapshot roster only: one row per physical device. `deviceId` is an
+    # opaque per-place label (never the phone's instance value) and `aliases`
+    # are the device's earlier per-scan sensor ids in this place, so trails,
+    # keyframes and participants keyed by those ids resolve to this row.
+    device_id: str | None = None
+    aliases: list[UUID] = Field(default_factory=list)
 
 
 class TilePart(CamelModel):

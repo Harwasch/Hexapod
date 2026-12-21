@@ -35,6 +35,7 @@ from app.schemas.job import JobCreate, JobRead
 from app.services import capture_bundles, phone_access, scan_build, worker_wake
 from app.services import captures as capture_service
 from app.services import jobs as job_service
+from app.services.phone_device import device_hash
 
 logger = logging.getLogger(__name__)
 
@@ -240,6 +241,7 @@ def begin_bundle(
             bundle_id,
             payload,
             phone_settings=settings if request.state.api_credential == "phone" else None,
+            device=device_hash(request),
         )
     )
 
