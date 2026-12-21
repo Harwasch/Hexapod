@@ -81,7 +81,9 @@ def scene(db: DbSession, scene_id: UUID, *, lock: bool = False, deleted: bool = 
 
 
 def sensor(db: DbSession, scene_id: UUID, sensor_id: UUID, *, lock: bool = False) -> Sensor:
-    row = db.get(Sensor, sensor_id, with_for_update=lock)
+    scene(db, scene_id)
+    stmt = select(Sensor).where(Sensor.id == sensor_id, Sensor.id.not_in(deleted_sensors(scene_id)))
+    row = db.scalar(stmt.with_for_update() if lock else stmt)
     if not row or row.retired or row.scene_id != scene_id:
         raise NotFoundError("sensor", sensor_id)
     return row
@@ -100,6 +102,7 @@ def read(db: DbSession, row: Sensor) -> s.SensorRead:
         kind=row.kind,
         name=row.name,
         simulated=row.simulated,
+        device_id=device_id(row.scene_id, row.device_hash) if row.device_hash else None,
         calibration=calibration_read(cal) if cal else None,
     )
 
@@ -176,7 +179,9 @@ def scenes(
         return rows
     stmt = select(Scene).where(Scene.deleted_at.is_(None)).order_by(Scene.created_at.desc())
     if capture_id:
-        stmt = stmt.join(SceneScan).where(SceneScan.capture_id == capture_id)
+        stmt = stmt.join(SceneScan).where(
+            SceneScan.capture_id == capture_id, SceneScan.deleted_at.is_(None)
+        )
     # Resolve tombstones before checking for elements or choosing a cover.
     # Do not load preview blobs here.
     heads = (
@@ -307,7 +312,14 @@ def active_scenes(
         return []
     stmt = (
         select(Sensor.scene_id)
-        .where(~Sensor.retired, tuple_(Sensor.scene_id, Sensor.id).in_(present))
+        .join(Scene, Scene.id == Sensor.scene_id)
+        .outerjoin(SceneScan, SceneScan.sensor_id == Sensor.id)
+        .where(
+            Scene.deleted_at.is_(None),
+            SceneScan.deleted_at.is_(None),
+            ~Sensor.retired,
+            tuple_(Sensor.scene_id, Sensor.id).in_(present),
+        )
         .group_by(Sensor.scene_id)
         .order_by(func.min(Sensor.registered_at), Sensor.scene_id)
     )
@@ -342,7 +354,15 @@ def create_sensor(scene_id: UUID, value: s.SensorCreate, db: DbSession) -> s.Sen
 @router.get("/{scene_id}/sensors", dependencies=operator)
 def sensors(scene_id: UUID, db: DbSession) -> list[s.SensorRead]:
     scene(db, scene_id)
-    stmt = select(Sensor).where(Sensor.scene_id == scene_id, ~Sensor.retired).order_by(Sensor.name)
+    stmt = (
+        select(Sensor)
+        .where(
+            Sensor.scene_id == scene_id,
+            ~Sensor.retired,
+            Sensor.id.not_in(deleted_sensors(scene_id)),
+        )
+        .order_by(Sensor.name)
+    )
     return [read(db, row) for row in db.scalars(stmt)]
 
 
@@ -694,6 +714,19 @@ def room_grant(
     return mint(settings, scene_id, value.role, participant)
 
 
+def visible_preview(db: Session, scene_id: UUID, version: int) -> ScenePreview:
+    scene(db, scene_id)
+    row = db.get(ScenePreview, (scene_id, version))
+    owner = db.scalar(
+        select(Revision.element_id).where(
+            Revision.scene_id == scene_id, Revision.version == version
+        )
+    )
+    if row is None or (owner and publisher(owner) in deleted_publishers(db, scene_id)):
+        raise NotFoundError("scene preview", version)
+    return row
+
+
 @router.get(
     "/{scene_id}/previews/{version}",
     dependencies=operator,
@@ -706,20 +739,12 @@ def preview(
     db: DbSession,
     max: Annotated[int | None, Query(ge=32, le=place_lod.PHOTO_MAX)] = None,
 ) -> Response:
-    scene(db, scene_id)
-    row = db.get(ScenePreview, (scene_id, version))
-    owner = db.scalar(
-        select(Revision.element_id).where(
-            Revision.scene_id == scene_id, Revision.version == version
-        )
-    )
-    if row is None or (owner and publisher(owner) in deleted_publishers(db, scene_id)):
-        raise NotFoundError("scene preview", version)
+    row = visible_preview(db, scene_id, version)
     return Response(
         place_lod.small_keyframe(row.content, max) if max else row.content,
         media_type="application/octet-stream",
         headers={
-            "Cache-Control": "private, max-age=3600, immutable",
+            "Cache-Control": "private, no-store",
             "X-Content-Type-Options": "nosniff",
         },
     )

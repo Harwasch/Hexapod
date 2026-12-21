@@ -54,6 +54,8 @@ def test_deleting_a_visit_hides_its_evidence_until_restored(rooms: TestClient) -
     hidden = [e for e in before["elements"] if e not in after["elements"]]
     for element in hidden:
         assert rooms.get(f"{ROOT}/{place}/previews/{element['version']}").status_code == 404
+        assert rooms.get(f"{ROOT}/{place}/thumbnail/{element['version']}").status_code == 404
+    assert len(rooms.get(f"{ROOT}/{place}/sensors").json()) == 1
     assert rooms.get(f"{ROOT}/{place}").json()["visitCount"] == 1
     assert rooms.post(f"{ROOT}/phone/{second}/stop").status_code == 404
     # Late live writes from the deleted visit are refused.
@@ -69,6 +71,9 @@ def test_deleting_a_place_hides_it_everywhere(rooms: TestClient) -> None:
     assert rooms.delete(f"{PLACES}/{place}").status_code == 204
     assert rooms.get(f"{ROOT}/{place}/snapshot").status_code == 404
     assert rooms.get(ROOT).json() == []
+    assert rooms.get(f"{ROOT}/{place}/thumbnail/1").status_code == 404
+    sensor = before["sensors"][0]["id"]
+    assert rooms.get(f"{ROOT}/{place}/sensors/{sensor}").status_code == 404
     # It no longer attracts matches or direct joins.
     assert start(rooms, [observation(offset=1)])[1] != place
     body = {"name": "Visit", "scanId": str(uuid4()), "placeId": place}

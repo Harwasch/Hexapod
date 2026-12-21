@@ -427,7 +427,9 @@ def test_one_phone_is_one_sensor_across_scans(rooms: TestClient, db: Any) -> Non
     (mine,) = [r for r in roster if len(r["aliases"]) == 2]
     assert mine["deviceId"] and len({r["deviceId"] for r in roster}) == 3
     texts.append(snapshot.text)
-    assert len(rooms.get(f"{ROOT}/{place}/sensors").json()) == 5
+    poll = rooms.get(f"{ROOT}/{place}/sensors").json()
+    assert len(poll) == 5
+    assert {r["deviceId"] for r in poll} == {r["deviceId"] for r in roster}
     assert not any(instance in text for text in texts)
     bundle = rooms.put(
         f"/api/v1/captures/bundles/{uuid4()}",

@@ -15,7 +15,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession, RequireWriteOrPhoneKey, SettingsDep
-from app.api.v1.scenes import append, mint, operator, save, scene, stop_scan
+from app.api.v1.scenes import append, mint, operator, save, scene, stop_scan, visible_preview
 from app.models.base import utcnow
 from app.models.scene import Element, Revision, Scene, ScenePreview, SceneScan, Sensor
 from app.schemas import scene as s
@@ -568,13 +568,9 @@ def suggestion_thumbnail(scan_id: UUID, request: Request, db: DbSession) -> Resp
 
 @router.get("/{scene_id}/thumbnail/{version}", dependencies=operator, response_class=Response)
 def cover(scene_id: UUID, version: int, db: DbSession) -> Response:
-    preview = db.get(ScenePreview, (scene_id, version))
-    if not preview:
-        raise NotFoundError("thumbnail", version)
+    preview = visible_preview(db, scene_id, version)
     data = thumbnail(preview.content)
-    return Response(
-        data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"}
-    )
+    return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
 
 
 @router.post("/{scene_id}/scans/{scan_id}/move", dependencies=operator)
