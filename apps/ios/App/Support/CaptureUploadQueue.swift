@@ -225,12 +225,19 @@ import Upload
       if let existing = uploaders[id] {
         uploader = existing
       } else {
-        let prepared = try await Task.detached(priority: .utility) {
+        // Live first: leave out what the server already holds from this scan's stream.
+        var omitting: Set<String> = []
+        if let scan = UUID(uuidString: capture.id), !FileManager.default.fileExists(
+          atPath: capture.uploadDirectory.appendingPathComponent("upload.json").path) {
+          omitting = await UploadDiff.omitted(bundle: capture.directory, uploads: capture.uploadDirectory,
+            api: api, bundleID: scan, token: APICredentials.token, transport: PhoneHistory.UploadTransport())
+        }
+        let prepared = try await Task.detached(priority: .utility) { [omitting] in
           let directory = capture.uploadDirectory
           let archive = directory.appendingPathComponent("capture.hexcap")
           try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
           if !FileManager.default.fileExists(atPath: directory.appendingPathComponent("upload.json").path) {
-            try PreparedArchive.ensure(bundle: capture.directory, archive: archive)
+            try PreparedArchive.ensure(bundle: capture.directory, archive: archive, omitting: omitting)
           }
           return try BundleUploader(
             directory: directory, archive: archive,
@@ -415,7 +422,7 @@ import Upload
 /// The upload state owns an archive once it exists. Before that point a blocked
 /// sign-in or site retry can reuse a complete file without staging another copy.
 enum PreparedArchive {
-  static func ensure(bundle: URL, archive: URL) throws {
+  static func ensure(bundle: URL, archive: URL, omitting: Set<String> = []) throws {
     // The archived manifest omits the mutable lifecycle tail, even for old scans.
     let (metadata, manifest) = try CaptureArchive.transportManifest(bundle: bundle)
     guard manifest.supported else { throw CaptureError.invalidFile }
@@ -423,7 +430,7 @@ enum PreparedArchive {
     var expected = memberSize(UInt64(metadata.count)) + 1024
     for file in manifest.files {
       guard file.bytes < 8_589_934_592 else { throw CaptureError.invalidFile }
-      expected += memberSize(file.bytes)
+      if !omitting.contains(file.path) { expected += memberSize(file.bytes) }
     }
     let fm = FileManager.default
     let partial = archive.appendingPathExtension("partial")
@@ -443,7 +450,7 @@ enum PreparedArchive {
         throw CocoaError(.fileWriteOutOfSpace)
       }
     #endif
-    try CaptureArchive.write(bundle: bundle, to: partial)
+    try CaptureArchive.write(bundle: bundle, to: partial, omitting: omitting)
     try fm.moveItem(at: partial, to: archive)
   }
 }

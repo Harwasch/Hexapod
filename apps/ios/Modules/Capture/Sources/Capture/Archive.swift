@@ -56,14 +56,17 @@ public enum CaptureArchive {
     return manifest == stored ? (data, stored) : (try JSONEncoder().encode(manifest), manifest)
   }
 
-  public static func write(bundle: URL, to destination: URL) throws {
+  /// `omitting` leaves out members the server already holds from the live stream
+  /// (upload diff). The manifest still lists the whole recording.
+  public static func write(bundle: URL, to destination: URL, omitting: Set<String> = []) throws {
     let (manifestData, manifest) = try transportManifest(bundle: bundle)
     guard manifest.supported,
       !FileManager.default.fileExists(atPath: destination.path),
       !destination.standardizedFileURL.path.hasPrefix(bundle.standardizedFileURL.path + "/")
     else { throw CaptureError.invalidFile }
-    let names = ["manifest.json"] + manifest.files.map(\.path)
-    guard Set(names).count == names.count else { throw CaptureError.invalidFile }
+    let names = ["manifest.json"] + manifest.files.map(\.path).filter { !omitting.contains($0) }
+    guard Set(names).count == names.count,
+      Set(manifest.files.map(\.path)).count == manifest.files.count else { throw CaptureError.invalidFile }
     guard FileManager.default.createFile(atPath: destination.path, contents: nil) else {
       throw CaptureError.invalidFile
     }

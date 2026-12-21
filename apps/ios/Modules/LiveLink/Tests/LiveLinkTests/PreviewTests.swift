@@ -118,3 +118,16 @@ import Testing
   await fresh.decide(sceneID: place) { prompts += 1; return true }
   #expect(fresh.choice == "new" && prompts == 1)
 }
+
+// A continuous sensor sends only what the link carries: one frame per request from
+// the publisher, which waits on each send. A slow link drops frames, never queues them.
+@Test func streamNeverQueuesFramesAheadOfTheLink() {
+  var gate = PreviewAdmission()
+  gate.request(.stream(.scan))
+  #expect(gate.take(at: 0, recording: true) != nil)
+  // The publisher is still sending: thirty camera frames pass without a backlog.
+  for i in 1...30 { #expect(gate.take(at: Double(i) / 30, recording: true) == nil) }
+  gate.request(.stream(.scan))
+  let next = gate.take(at: 1.04, recording: true)
+  #expect(next?.video == true && next?.depth == true)
+}
