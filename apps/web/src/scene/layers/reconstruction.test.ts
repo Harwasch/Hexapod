@@ -186,7 +186,7 @@ test("removing a covered chunk drops the stale whole-place mesh", async () => {
   push(1, "mesh:a:1", "mesh");
   const layer = mesh({
     ...context,
-    bytes: async () => triangle(1, 0).slice().buffer,
+    bytes: () => Promise.resolve(triangle(1, 0).slice().buffer),
     lod: Promise.resolve({ version: 1, mesh: [{ level: 0, triangles: 1, path: "/lod/mesh/0" }] }),
   });
   await vi.waitFor(() => expect(layer.group.userData.lod).toBe(1));
