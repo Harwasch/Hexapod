@@ -55,7 +55,8 @@ def test_direct_place(path: str, monkeypatch: pytest.MonkeyPatch) -> None:
     assert r.json()["sceneId"] == str(head.id)
     assert not r.json()["suggestion"]
     assert r.json()["pose"][0] == pytest.approx(-1)
-    budget.assert_called_once()
+    # R13: naming an existing place is not a new room, so no budget charge.
+    budget.assert_not_called()
     head.phone_owned = False
     assert client.post(path, json=body).status_code == 401
     assert client.post(path, json={**body, "placeId": str(uuid4())}).status_code == 404
