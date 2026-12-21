@@ -71,3 +71,20 @@ extension PlaceTests {
     XCTAssertNil(initial["choice"])
   }
 }
+
+extension PlaceTests {
+  @MainActor func testOfferCarriesOverlayAndClearsOnAnswer() async {
+    let prompt = PlacePrompt()
+    let scan = UUID()
+    let offer = PlaceOffer(thumbnail: Data([1]), overlay: Data([2]), autoJoin: 2)
+    prompt.begin(scan)
+    let pending = Task { await prompt.ask(offer, for: scan) }
+    while prompt.offer == nil { await Task.yield() }
+    XCTAssertEqual(prompt.offer, offer)
+    XCTAssertEqual(prompt.thumbnail, Data([1]))
+    prompt.choose(true)
+    let joined = await pending.value
+    XCTAssertTrue(joined)
+    XCTAssertNil(prompt.offer)
+  }
+}

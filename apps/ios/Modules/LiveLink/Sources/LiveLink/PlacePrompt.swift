@@ -8,9 +8,23 @@ import Foundation
 #if os(iOS)
   @Observable
 #endif
+/// What the Join / New prompt shows: the matched place, the new scan drawn over it,
+/// and, for a strong fit, how many seconds until it joins on its own.
+public struct PlaceOffer: Sendable, Equatable {
+  public let thumbnail: Data
+  public let overlay: Data?
+  public let autoJoin: Double?
+  public init(thumbnail: Data, overlay: Data? = nil, autoJoin: Double? = nil) {
+    self.thumbnail = thumbnail
+    self.overlay = overlay
+    self.autoJoin = autoJoin
+  }
+}
+
 @MainActor public final class PlacePrompt {
   public static let shared = PlacePrompt()
-  public private(set) var thumbnail: Data?
+  public private(set) var offer: PlaceOffer?
+  public var thumbnail: Data? { offer?.thumbnail }
   private var active: UUID?
   private var response: AsyncStream<Bool>.Continuation?
 
@@ -28,15 +42,19 @@ import Foundation
     response?.yield(existing)
     response?.finish()
     response = nil
-    thumbnail = nil
+    offer = nil
   }
 
   public func ask(_ data: Data, for scanID: UUID) async -> Bool {
+    await ask(PlaceOffer(thumbnail: data), for: scanID)
+  }
+
+  public func ask(_ next: PlaceOffer, for scanID: UUID) async -> Bool {
     guard active == scanID, !Task.isCancelled else { return false }
     choose(false)
     let (stream, reply) = AsyncStream<Bool>.makeStream()
     response = reply
-    thumbnail = data
+    offer = next
     for await answer in stream { return answer }
     if active == scanID { choose(false) }
     return false

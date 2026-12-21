@@ -93,3 +93,15 @@ extension SceneHTTP {
     return try JSONDecoder().decode(Set<UUID>.self, from: try await APIClient().data(for: get))
   }
 }
+
+/// Where a quality choice goes. Fast without cloud improvement is accepted locally
+/// first and never waits for Stop or a grant; the room is reconciled afterwards.
+enum QualityRoute: Equatable {
+  case fixture, local(reconcile: Bool), cloud
+
+  static func of(_ build: ScanBuild, fixture: Bool, simulated: Bool, uiTest: Bool) -> QualityRoute {
+    if fixture { return .fixture }
+    if build == ScanBuild() { return .local(reconcile: !simulated && !uiTest) }
+    return .cloud
+  }
+}

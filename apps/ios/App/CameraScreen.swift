@@ -331,7 +331,10 @@ private typealias CameraStyle = HexStyle
           timer(date)
           Spacer()
           PlaceChoice(thumbnail: PlacePrompt.shared.thumbnail.flatMap { UIImage(data: $0) } ?? fixtureBackground,
-            name: RoomActivity.shared.suggestionName ?? model.siteName ?? "Places") { existing in
+            overlay: PlacePrompt.shared.offer?.overlay.flatMap { UIImage(data: $0) },
+            name: RoomActivity.shared.suggestionName ?? model.siteName ?? "Places",
+            autoJoin: PlacePrompt.shared.offer?.autoJoin
+              ?? (LaunchMode.current.showPlace ? PlaceAdmission.autoJoinSeconds : nil)) { existing in
               fixtureAnswered = true
               PlacePrompt.shared.choose(existing)
             }

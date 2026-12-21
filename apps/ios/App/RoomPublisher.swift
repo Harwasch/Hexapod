@@ -47,23 +47,7 @@
 
   // One consumer per scan. Dropping a preview never backpressures the archive writer.
   enum RoomPublisher {
-    private struct Suggestion: Decodable { let sceneId: UUID, thumbnail: Data }
-    private struct Grant: Decodable {
-      let url, token, identity: String
-      let sceneId: UUID
-      let pose: [Float]?
-      let result: String?
-      let suggestion: Suggestion?
-
-      var alignment: simd_float4x4 {
-        guard let p = pose, p.count == 7 else { return matrix_identity_float4x4 }
-        var m = simd_float4x4(simd_quatf(ix: p[3], iy: p[4], iz: p[5], r: p[6]).normalized)
-        m.columns.3 = SIMD4(p[0], p[1], p[2], 1)
-        return m
-      }
-    }
-
-    private static func sample(_ frame: RoomFrame, context: CIContext) -> PlaceFrame? {
+    private static func sample(_ frame: RoomFrame, context: CIContext) -> (frame: PlaceFrame, jpeg: Data)? {
       let quality = CIImageRepresentationOption(
         rawValue: kCGImageDestinationLossyCompressionQuality as String)
       guard let packet = frame.depth, let image = frame.image,
@@ -72,32 +56,9 @@
           colorSpace: space, options: [quality: 0.88]) else { return nil }
       let p = frame.transform.columns.3
       let q = simd_quatf(frame.transform).vector
-      return PlaceFrame(pose: [p.x, p.y, p.z, q.x, q.y, q.z, q.w], timing: frame.timing,
-        depth: packet, jpeg: jpeg)
-    }
-
-    private static func grant(_ request: URLRequest, expected: Int) async throws -> Grant {
-      let body = try await SceneHTTP.grant(request, expected: expected)
-      return try JSONDecoder().decode(Grant.self, from: body)
-    }
-
-    private static func match(
-      _ initial: URLRequest, scanID: UUID, evidence: inout PlaceRequest
-    ) async throws -> Grant {
-      var request = initial
-      request.url = initial.url?.appendingPathComponent(scanID.uuidString + "/match")
-      for _ in 0..<2 {
-        try Task.checkCancellation()
-        request.httpBody = try JSONEncoder().encode(evidence)
-        let reply = try await grant(request, expected: 200)
-        guard let choice = reply.suggestion else { return reply }
-        try Task.checkCancellation()
-        await RoomActivity.shared.suggest(scanID, scene: choice.sceneId)
-        await evidence.decide(sceneID: choice.sceneId) {
-          await PlacePrompt.shared.ask(choice.thumbnail, for: scanID)
-        }
-      }
-      throw URLError(.cannotParseResponse)
+      guard let view = PlaceFrame(pose: [p.x, p.y, p.z, q.x, q.y, q.z, q.w], timing: frame.timing,
+        depth: packet, jpeg: jpeg) else { return nil }
+      return (view, jpeg)
     }
 
     @MainActor static func start(
@@ -116,13 +77,17 @@
         defer { preview.finish() }
         var request = SceneHTTP.admission(root: root, target: target, token: config.writeToken)
         let context = CIContext(options: [.cacheIntermediates: false])
+        // Matching always runs; a weak fit always asks. Auto-join only shortens a strong fit.
         var burst = PlaceRequest(location: await location())
-        burst.choice = automatic ? nil : "new"
         let began: Double
+        var local: Data?
         do {
           guard let first = await preview.next(.place(after: 0)) else { return }
           began = first.timestamp
-          if let view = sample(first, context: context) { burst.keyframes.append(view) }
+          if let view = sample(first, context: context) {
+            burst.keyframes.append(view.frame)
+            local = view.jpeg
+          }
         }
         var collected = false
         await RoomStartRetry.run(sleep: { delay in
@@ -132,19 +97,16 @@
           if request.httpBody == nil { request.httpBody = try burst.start(scanID, placeID: target) }
           // Re-admission with the same UUID recovers a committed grant after
           // a lost reply, even if the failure occurred after publication.
-          var final = try await grant(request, expected: 201)
-          guard config.acceptsRoom(final.url) else { throw RoomLocalError.invalidGrant }
-          if let target {
-            // A stale server must never publish this scan to a different room.
-            guard final.sceneId == target, final.result != "pending", final.suggestion == nil
-            else { throw RoomLocalError.invalidGrant }
-          } else if final.result == "pending" {
+          var final = try JSONDecoder().decode(RoomGrant.self,
+            from: try await SceneHTTP.grant(request, expected: 201))
+          // A stale server must never publish a targeted scan to a different room.
+          if try PlaceAdmission.afterAdmission(final, target: target, acceptsRoom: config.acceptsRoom) == .match {
             if !collected {
               var next = began + Double(burst.keyframes.count) * 1.3
               while burst.keyframes.count < 3, let frame = await preview.next(.place(after: next)) {
                 guard frame.recording else { break }
                 if let view = sample(frame, context: context) {
-                  burst.keyframes.append(view)
+                  burst.keyframes.append(view.frame)
                   next = frame.timestamp + 1.3
                 } else { next = frame.timestamp + 0.2 }
                 if frame.timestamp >= began + 2.6 { break }
@@ -152,12 +114,15 @@
               burst.location = await location() ?? burst.location
               collected = true
             }
-            final = try await match(request, scanID: scanID, evidence: &burst)
+            let overlay = local
+            final = try await PlaceAdmission.match(request, scanID: scanID, evidence: &burst) { suggestion in
+              await RoomActivity.shared.suggest(scanID, scene: suggestion.sceneId)
+              return await PlacePrompt.shared.ask(
+                PlaceAdmission.offer(suggestion, automatic: automatic, local: overlay), for: scanID)
+            }
           }
           try Task.checkCancellation()
-          guard config.acceptsRoom(final.url), final.result != "pending" else {
-            throw RoomLocalError.invalidGrant
-          }
+          final = try PlaceAdmission.publishable(final, acceptsRoom: config.acceptsRoom)
           try? ScanVisit(sceneID: final.sceneId).save(directory)
           return final
         }, stopped: { error in
@@ -173,7 +138,7 @@
       }
     }
 
-    private static func join(_ grant: Grant, scanID: UUID, preview: RoomPreview, context: CIContext,
+    private static func join(_ grant: RoomGrant, scanID: UUID, preview: RoomPreview, context: CIContext,
       healthy: (Duration) -> Void) async throws {
       // Room.init prepares AudioManager. Fail closed on the live side before
       // constructing a room if WebRTC cannot disable both audio paths.
@@ -347,6 +312,14 @@
         let row = (i / 32) * h / 18
         return base.load(fromByteOffset: row * stride + (i % 32) * w / 32, as: UInt8.self)
       }
+    }
+  }
+  extension RoomGrant {
+    var alignment: simd_float4x4 {
+      guard let p = pose, p.count == 7, p.allSatisfy(\.isFinite) else { return matrix_identity_float4x4 }
+      var m = simd_float4x4(simd_quatf(ix: p[3], iy: p[4], iz: p[5], r: p[6]).normalized)
+      m.columns.3 = SIMD4(p[0], p[1], p[2], 1)
+      return m
     }
   }
 #endif

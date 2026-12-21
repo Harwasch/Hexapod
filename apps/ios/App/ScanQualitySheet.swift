@@ -54,19 +54,21 @@
       let build = choice
       guard flow.submit(build) else { return }
       failed = false
-      if LaunchMode.current.usesFixtureProviders {
+      switch QualityRoute.of(build, fixture: LaunchMode.current.usesFixtureProviders,
+        simulated: capture.isSimulated, uiTest: LaunchMode.current.isUITest) {
+      case .fixture:
         sceneID = ScanVisit.read(capture.directory)?.sceneID ?? UUID()
         accept(build)
         return
-      }
-      // Fast without cloud improvement is local. Never hold its UI on Stop or a grant.
-      if build == ScanBuild() {
+      case .local(let reconcile):
+        // Never hold Fast's UI on Stop or a grant.
         accept(build)
-        guard !capture.isSimulated, !LaunchMode.current.isUITest else { return }
+        guard reconcile else { return }
         Task.detached(priority: .utility) { [capture, configuration] in
           await SceneHTTP.finishRoom(capture.directory, configuration: configuration, fast: true)
         }
         return
+      case .cloud: break
       }
       do {
         if sceneID == nil && !capture.isSimulated && !LaunchMode.current.isUITest {
