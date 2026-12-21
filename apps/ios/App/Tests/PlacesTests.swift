@@ -129,5 +129,13 @@ import Testing
     #expect(places.map(\.name) == ["Living room", "Back garden", "Garage", "Workshop"])
     #expect(places.map { $0.scans.count } == [6, 3, 1, 2])
     #expect(places.first?.latest.id == "latest")
+    var room = try #require(places.first)
+    #expect(room.olderBuilds.count == 5)
+    var older = try #require(room.olderBuilds.first)
+    older.remote = try await InProcessFixtureCaptureAPI.shared.status(older.local)
+    room.refreshOlder(older)
+    #expect(room.olderBuilds.count == 4)
+    #expect(room.scans[1].cloudReady)
+    #expect(room.latest.id == "latest")
   }
 #endif

@@ -68,7 +68,24 @@ struct ScanPlace: Identifiable, Sendable {
   enum ID: Hashable, Sendable { case scene(UUID), single(String) }
   let id: ID
   let latest: CaptureRow
-  let scans: [CaptureRow]
+  private(set) var scans: [CaptureRow]
+
+  // Visible tiles already poll the newest visit. A previous visit can still be
+  // training after its place has been scanned again.
+  var olderBuilds: [CaptureRow] {
+    scans.dropFirst().filter { row in
+      guard !row.local.interrupted, !row.cloudReady, row.local.upload?.uploadComplete == true,
+        row.remote?.label.hasPrefix("Failed") != true else { return false }
+      return row.local.upload?.jobID != nil || row.visit?.quality == .high || row.visit?.quality == .max
+    }
+  }
+
+  mutating func refreshOlder(_ row: CaptureRow) {
+    guard row.placeID == id, row.id != latest.id,
+      let index = scans.firstIndex(where: { $0.id == row.id }) else { return }
+    scans[index] = row
+  }
+
   var name: String { latest.placeName }
   static func grouped(_ captures: [CaptureRow]) -> [Self] {
     let ordered = captures.sorted { $0.date == $1.date ? $0.id < $1.id : $0.date > $1.date }

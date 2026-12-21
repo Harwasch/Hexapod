@@ -48,6 +48,7 @@ enum HexStyle {
   @State private var activeScenes: Set<UUID> = []
   @State private var unavailable = false
   @State private var loaded = false
+  @State private var revision = 0
   @Environment(\.scenePhase) private var phase
   @Environment(\.dismiss) private var dismiss
   private var columns: [GridItem] { Array(repeating: GridItem(.flexible(), spacing: 14), count: 2) }
@@ -71,6 +72,22 @@ enum HexStyle {
     .toolbar(.hidden, for: .navigationBar).statusBarHidden()
     .task(id: phase == .active ? CaptureUploadQueue.shared.uploadRevision : nil) {
       if phase == .active { await reload() }
+    }
+    .task(id: phase == .active ? revision : nil) {
+      guard phase == .active, !LaunchMode.current.isUITest else { return }
+      // Serialize older catalog reads and stop polling as soon as all builds finish.
+      while !Task.isCancelled {
+        let pending = places.flatMap(\.olderBuilds)
+        if pending.isEmpty { return }
+        for var row in pending {
+          await row.refresh(configuration: registry.configuration)
+          guard !Task.isCancelled else { return }
+          if let index = places.firstIndex(where: { $0.id == row.placeID }) {
+            places[index].refreshOlder(row)
+          }
+        }
+        do { try await Task.sleep(for: .seconds(12)) } catch { return }
+      }
     }
     .task(id: phase) {
       guard phase == .active else { return }
@@ -151,6 +168,7 @@ enum HexStyle {
       }
       ModelQueue.shared.restore(next.map(\.local))
       places = ScanPlace.grouped(next)
+      revision += 1
       if !loaded, let initialScan {
         selected = next.first { $0.id == initialScan }?.placeID
       }
