@@ -59,11 +59,13 @@ import simd
   }
 
   func requestScan(_ row: CaptureRow?) {
-    placeName = row?.visit?.name
+    placeName = row?.placeName
     if let row {
       siteName = row.details?.siteName
       siteID = row.details?.siteID
+      // Area owns a different camera and cannot publish to an existing room.
       modelMode = usesLiveCapture && row.isModel && !row.local.interrupted
+        && (row.visit?.sceneID == nil || ModelEngine.selected() != .area)
     }
     recorder.targetScene = row?.visit?.sceneID
     scanRequested = true

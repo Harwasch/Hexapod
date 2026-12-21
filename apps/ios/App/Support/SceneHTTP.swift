@@ -6,6 +6,11 @@ import Networking
 #endif
 
 enum SceneHTTP {
+  static func admission(root: URL, target: UUID?, token: String) -> URLRequest {
+    let base = target == nil ? root : root.deletingLastPathComponent().appendingPathComponent("places")
+    return request(base.appendingPathComponent("phone"), token: token)
+  }
+
   static func request(_ url: URL, token: String, method: String = "POST") -> URLRequest {
     var request = URLRequest(url: url)
     request.httpMethod = method

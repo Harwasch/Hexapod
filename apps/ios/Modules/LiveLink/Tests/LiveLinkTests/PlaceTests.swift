@@ -25,6 +25,8 @@ final class PlaceTests: XCTestCase {
     XCTAssertEqual(initial["scanId"] as? String, id.uuidString)
     XCTAssertEqual((initial["keyframes"] as? [Any])?.count, 1)
     XCTAssertNil(initial["location"])
+    XCTAssertNil(initial["placeId"])
+    XCTAssertEqual(initial["provisional"] as? Bool, true)
     XCTAssertEqual(PlaceLocation(latitude: 0.00012, longitude: 0).latitude, 0.0001)
     request.choice = "new"
     let match = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any])
@@ -55,5 +57,17 @@ extension PlaceTests {
     let accepted = await choice.value
     XCTAssertTrue(accepted)
     XCTAssertNil(prompt.thumbnail)
+  }
+}
+
+extension PlaceTests {
+  func testExistingPlaceIsExplicitAtAdmission() throws {
+    let request = PlaceRequest(location: nil)
+    let scene = UUID(), scan = UUID()
+    let initial = try XCTUnwrap(JSONSerialization.jsonObject(with: request.start(scan, placeID: scene)) as? [String: Any])
+    XCTAssertEqual(initial["placeId"] as? String, scene.uuidString)
+    XCTAssertEqual(initial["scanId"] as? String, scan.uuidString)
+    XCTAssertEqual(initial["provisional"] as? Bool, false)
+    XCTAssertNil(initial["choice"])
   }
 }

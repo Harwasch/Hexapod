@@ -110,14 +110,14 @@
       let stream = ScanPreferences.enabled(ScanPreferences.stream)
       let automatic = ScanPreferences.enabled(ScanPreferences.join)
       RoomActivity.shared.begin(scanID)
-      PlacePrompt.shared.begin(scanID)
+      if target == nil { PlacePrompt.shared.begin(scanID) }
       ingress.attachPreview(preview)
       return Task.detached(priority: .utility) {
         defer { preview.finish() }
-        var request = SceneHTTP.request(root.appendingPathComponent("phone"), token: config.writeToken)
+        var request = SceneHTTP.admission(root: root, target: target, token: config.writeToken)
         let context = CIContext(options: [.cacheIntermediates: false])
         var burst = PlaceRequest(location: await location())
-        burst.choice = target?.uuidString ?? (automatic ? nil : "new")
+        burst.choice = automatic ? nil : "new"
         let began: Double
         do {
           guard let first = await preview.next(.place(after: 0)) else { return }
@@ -129,12 +129,16 @@
           if stream { await RoomActivity.shared.update(scanID, streaming: false) }
           try await Task.sleep(for: delay)
         }, resolve: {
-          if request.httpBody == nil { request.httpBody = try burst.start(scanID) }
+          if request.httpBody == nil { request.httpBody = try burst.start(scanID, placeID: target) }
           // Re-admission with the same UUID recovers a committed grant after
           // a lost reply, even if the failure occurred after publication.
           var final = try await grant(request, expected: 201)
           guard config.acceptsRoom(final.url) else { throw RoomLocalError.invalidGrant }
-          if final.result == "pending" {
+          if let target {
+            // A stale server must never publish this scan to a different room.
+            guard final.sceneId == target, final.result != "pending", final.suggestion == nil
+            else { throw RoomLocalError.invalidGrant }
+          } else if final.result == "pending" {
             if !collected {
               var next = began + Double(burst.keyframes.count) * 1.3
               while burst.keyframes.count < 3, let frame = await preview.next(.place(after: next)) {

@@ -68,7 +68,7 @@
           RecordingDirectories.shared.begin(directory)
           defer { if self.directory != directory { RecordingDirectories.shared.end(directory) } }
           let worker = try await ScanRecordingWorker.create(directory: directory, device: device,
-            model: model, recordVideo: video)
+            model: model, recordVideo: video, target: target)
           worker.journal.record(.meshEnabled(ingress.camera.usesMesh))
           await ingress.camera.holdExposure(model: model)
           guard generation == id, !Task.isCancelled else {

@@ -43,15 +43,17 @@ public struct PlaceRequest: Encodable, Sendable {
     choice = await ask() ? sceneID.uuidString : "new"
   }
 
-  public func start(_ id: UUID) throws -> Data {
+  public func start(_ id: UUID, placeID: UUID? = nil) throws -> Data {
     struct Start: Encodable {
       let scanId: UUID
       let name = "iPhone scan"
-      let provisional = true
+      let placeId: UUID?
+      let provisional: Bool
       let location: PlaceLocation?
       let keyframes: [PlaceFrame]
     }
     return try JSONEncoder().encode(
-      Start(scanId: id, location: location, keyframes: Array(keyframes.prefix(1))))
+      Start(scanId: id, placeId: placeID, provisional: placeID == nil,
+        location: location, keyframes: Array(keyframes.prefix(1))))
   }
 }

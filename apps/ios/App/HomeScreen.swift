@@ -313,7 +313,7 @@ private struct ScanShares: View {
           }.panelAction()
         }.accessibilityIdentifier("place.open")
         Button(action: scan) { RecordMark(size: 56) }
-          .accessibilityLabel("Scan again").accessibilityIdentifier("place.record").disabled(!canScan)
+          .accessibilityLabel("Scan here").accessibilityIdentifier("place.record").disabled(!canScan)
       }.padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 40)
     }.ignoresSafeArea().buttonStyle(.plain)
       .task(id: phase == .active ? CaptureUploadQueue.shared.uploadRevision : nil) {

@@ -45,3 +45,16 @@ private actor ColdRoom: APITransport {
   #expect(publisher.contains("return Task.detached"))
   #expect(publisher.contains("SceneHTTP.grant("))
 }
+
+@Test func targetedAdmissionBypassesMatching() throws {
+  let root = URL(string: "https://example.invalid/api/v1/scenes")!
+  let direct = SceneHTTP.admission(root: root, target: UUID(), token: "")
+  #expect(direct.url?.path == "/api/v1/places/phone")
+  #expect(direct.httpMethod == "POST")
+  #expect(SceneHTTP.admission(root: root, target: nil, token: "").url?.path == "/api/v1/scenes/phone")
+  let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+  let publisher = try String(contentsOf: app.appendingPathComponent("RoomPublisher.swift"), encoding: .utf8)
+  #expect(publisher.contains("burst.start(scanID, placeID: target)"))
+  #expect(publisher.contains("guard final.sceneId == target"))
+  #expect(publisher.contains("else if final.result == \"pending\""))
+}

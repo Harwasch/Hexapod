@@ -196,11 +196,17 @@ enum ScanDepthPolicy {
       journal = try SessionJournal(directory, device: device, model: model, video: recordVideo)
     }
     static func create(
-      directory: URL, device: String, model: Bool = false, recordVideo: Bool = true
+      directory: URL, device: String, model: Bool = false, recordVideo: Bool = true,
+      target: UUID? = nil
     ) async throws -> ScanRecordingWorker {
       try await Task.detached {
-        try ScanRecordingWorker(
+        let worker = try ScanRecordingWorker(
           directory: directory, device: device, model: model, recordVideo: recordVideo)
+        if let target {
+          do { try ScanVisit(sceneID: target).save(directory) }
+          catch { worker.journal.record(.error(stage: "place", code: ModelDiagnostics.reason(error))) }
+        }
+        return worker
       }
       .value
     }
