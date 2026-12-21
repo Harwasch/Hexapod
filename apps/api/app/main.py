@@ -121,7 +121,9 @@ def warm_admission() -> None:
     read_view([0, 0, 0, 0, 0, 0, 1], patch)
     try:
         with get_session_factory()() as db:
-            db.execute(text("SELECT 1"))
+            db.execute(
+                text("SELECT ST_DWithin('POINT(0 0)'::geography, 'POINT(0 0)'::geography, 150)")
+            )
     except SQLAlchemyError:
         logger.warning("Admission database warm-up unavailable")
 

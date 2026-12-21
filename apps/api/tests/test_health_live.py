@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import nullcontext
 from unittest.mock import Mock
 
 import httpx
@@ -57,8 +58,8 @@ def test_warmup_initializes_codecs_and_pool(monkeypatch: pytest.MonkeyPatch) -> 
     factory = Mock()
     monkeypatch.setattr("app.main.get_session_factory", lambda: factory)
     db = Mock()
-    from contextlib import nullcontext
 
     factory.return_value = nullcontext(db)
     warm_admission()
     db.execute.assert_called_once()
+    assert "ST_DWithin" in str(db.execute.call_args.args[0])
