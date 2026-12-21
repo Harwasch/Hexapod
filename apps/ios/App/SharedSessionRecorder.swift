@@ -68,7 +68,7 @@
           RecordingDirectories.shared.begin(directory)
           defer { if self.directory != directory { RecordingDirectories.shared.end(directory) } }
           let worker = try await ScanRecordingWorker.create(directory: directory, device: device,
-            model: model, recordVideo: video)
+            model: model, recordVideo: video, target: target)
           worker.journal.record(.meshEnabled(ingress.camera.usesMesh))
           await ingress.camera.holdExposure(model: model)
           guard generation == id, !Task.isCancelled else {
@@ -89,6 +89,14 @@
           self.writer = writer
           self.directory = directory
           ingress.start(writer, video: video, model: model, journal: worker.journal)
+          finishing = false
+          isRecording = true
+          location.delegate = self
+          if [.authorizedAlways, .authorizedWhenInUse].contains(location.authorizationStatus) {
+            location.startUpdatingLocation()
+          }
+          onChange?(true, false)
+          onPhase?(.recording(Date()))
           #if canImport(LiveKit)
             if let scanID = UUID(uuidString: directory.lastPathComponent) {
               previewTask = RoomPublisher.start(scanID: scanID, ingress: ingress, directory: directory, target: target) { [weak self] in
@@ -100,14 +108,6 @@
               }
             }
           #endif
-          finishing = false
-          isRecording = true
-          location.delegate = self
-          if [.authorizedAlways, .authorizedWhenInUse].contains(location.authorizationStatus) {
-            location.startUpdatingLocation()
-          }
-          onChange?(true, false)
-          onPhase?(.recording(Date()))
         } catch {
           if generation == id {
             ModelDiagnostics.failure(error, stage: "start", directory: directory)
@@ -127,6 +127,7 @@
       #if canImport(LiveKit)
         PlacePrompt.shared.end()
       #endif
+      let finishRoom = model && previewTask != nil
       if observe { ingress.stop(keepPreview: true) }
       else { endPreview() }
       if starting != nil {
@@ -153,7 +154,9 @@
       onPhase?(.stopping)
       let details = captureDetails?()
       let interrupted = ingress.wasInterrupted
+      let background = CaptureBackgroundTask("Save local scan")
       Task {
+        defer { background.end() }
         // Do not reconfigure the camera under an outstanding shutter.
         if let scan { await scan.drainShutter() }
         else { worker.journal.record(.finish) }
@@ -169,6 +172,12 @@
           if !saved { endPreview() }
           reset()
           onPhase?(saved ? .saved(directory) : .idle)
+          // Model bypasses the quality sheet. Its Stop still belongs to this scan.
+          if finishRoom {
+            Task.detached(priority: .utility) {
+              await SceneHTTP.finishRoom(directory, configuration: ServiceConfiguration(defaults: .standard))
+            }
+          }
         } catch {
           ModelDiagnostics.failure(error, stage: stage, directory: directory)
           await worker.preservePartialVideo()

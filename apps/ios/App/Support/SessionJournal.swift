@@ -52,11 +52,13 @@ final class SessionJournal: @unchecked Sendable {
   static let meshLimit = 256 << 20
   static let surfaceLimit = 256 << 20
   private let lock = NSLock()
-  private let log, binary: FileHandle
+  private let log, binary: FileHandle?
+  private let required: Bool
   private let shutters: FileHandle?
   private var total = 0, meshBytes = 0, surfaceBytes = 0
   private var limited = Set<String>()
   private var failure: (any Error)?
+  private var surfaced = false
   private let budget: Int
   private let directory: URL
 
@@ -69,23 +71,34 @@ final class SessionJournal: @unchecked Sendable {
       try Data().write(to: url, options: .withoutOverwriting)
       return try FileHandle(forWritingTo: url)
     }
-    log = try open("session.jsonl")
-    binary = try open("session.bin")
-    shutters = model ? try open("shutters.bin") : nil
+    // The pipeline requires the journal pair only for Area originals.
+    required = engine == .area
+    var openFailure: (any Error)?
+    func optionalFile(_ name: String) -> FileHandle? {
+      do { return try open(name) }
+      catch { openFailure = error; return nil }
+    }
+    log = optionalFile("session.jsonl")
+    binary = optionalFile("session.bin")
+    if required, let openFailure { throw openFailure }
+    failure = openFailure
+    shutters = model ? optionalFile("shutters.bin") : nil
     self.budget = budget
     record(.start(device: device, model: model, video: video, date: Date()))
     if model { record(.engine(engine)) }
-    try check()
+    if model && shutters == nil, let openFailure {
+      Self.note(.error(stage: "shutters.bin", code: ModelDiagnostics.reason(openFailure)), in: directory)
+    }
+    if required { try check() }
   }
 
-  func check() throws { try lock.withLock { if let failure { throw failure } } }
+  private func check() throws { try lock.withLock { if let failure { throw failure } } }
 
   func discardInterruptedEmpty(interrupted: Bool, frames: Int, stills: Int,
     cancelVideo: () -> Void = {}) throws -> Bool {
     guard interrupted, frames == 0, stills == 0 else { return false }
-    try check()
     record(.skipped(time: ProcessInfo.processInfo.systemUptime, reason: "interrupted, nothing recorded"))
-    try seal()
+    try? seal()
     cancelVideo()
     let discarded = directory.deletingLastPathComponent().deletingLastPathComponent()
       .appendingPathComponent("DiscardedScans/\(directory.lastPathComponent)")
@@ -97,6 +110,7 @@ final class SessionJournal: @unchecked Sendable {
   private func append(_ event: SessionEvent) throws {
     let data = try SessionRecord.line(event)
     guard total + data.count <= budget else { return }
+    guard let log else { throw CaptureError.invalidFile }
     try log.write(contentsOf: data)
     total += data.count
   }
@@ -106,20 +120,25 @@ final class SessionJournal: @unchecked Sendable {
   }
 
   func record(_ event: SessionEvent) {
-    lock.withLock {
+    let first: (any Error)? = lock.withLock {
       do {
         switch event {
         case .frame, .skipped, .anchors, .mesh:
-          if total >= budget * 3 / 4 { try limit("samples"); return }
+          if total >= budget * 3 / 4 { try limit("samples"); return nil }
         default: break
         }
         try append(event)
       } catch { failure = error }
+      guard let failure, !surfaced else { return nil }
+      surfaced = true
+      return failure
     }
+    // Capture continues without replay data; the continuation says why, once.
+    if let first { Self.note(.error(stage: "journal", code: ModelDiagnostics.reason(first)), in: directory) }
   }
 
   var canSnapshot: Bool {
-    lock.withLock { !limited.contains("mesh") && !limited.contains("samples") }
+    lock.withLock { failure == nil && !limited.contains("mesh") && !limited.contains("samples") }
   }
 
   func snapshot(time: Double, anchor: UUID, mesh: ScanMesh) {
@@ -129,6 +148,7 @@ final class SessionJournal: @unchecked Sendable {
       do {
         guard meshBytes + data.count <= Self.meshLimit else { try limit("mesh"); return }
         let span = SessionSpan(offset: meshBytes + surfaceBytes, bytes: data.count)
+        guard let binary else { throw CaptureError.invalidFile }
         try binary.write(contentsOf: data)
         meshBytes += data.count
         try append(.mesh(time: time, anchor: anchor, ply: span))
@@ -139,7 +159,7 @@ final class SessionJournal: @unchecked Sendable {
   func request(_ request: StillRequest, cells: Int, surfaces: [ScanSurface]) {
     // UUID bytes, then six little-endian Float32s, with no SIMD padding.
     var data = Data()
-    if lock.withLock({ !limited.contains("surfaces") }) {
+    if lock.withLock({ failure == nil && !limited.contains("surfaces") }) {
       data.reserveCapacity(surfaces.count * 40)
       for hit in surfaces {
         withUnsafeBytes(of: hit.anchor.uuid) { data.append(contentsOf: $0) }
@@ -153,7 +173,7 @@ final class SessionJournal: @unchecked Sendable {
     lock.withLock {
       do {
         var span: SessionSpan?
-        if surfaceBytes + data.count <= Self.surfaceLimit && !limited.contains("surfaces") {
+        if let binary, surfaceBytes + data.count <= Self.surfaceLimit && !limited.contains("surfaces") {
           span = SessionSpan(offset: meshBytes + surfaceBytes, bytes: data.count)
           try binary.write(contentsOf: data)
           surfaceBytes += data.count
@@ -182,28 +202,71 @@ final class SessionJournal: @unchecked Sendable {
     }
   }
 
+  func optional(_ stage: String, _ write: () throws -> Void) {
+    do { try write() }
+    catch {
+      let code = ModelDiagnostics.reason(error)
+      record(.error(stage: stage, code: code))
+      // Without a working log, keep the omission visible in the local continuation.
+      if lock.withLock({ failure != nil }) { Self.note(.error(stage: stage, code: code), in: directory) }
+    }
+  }
+
+  func saveDetails(_ details: CaptureDetails, bundle: CaptureBundleWriter) {
+    optional("capture-info.json") {
+      do {
+        let data = try JSONEncoder().encode(details)
+        guard data.count <= 64 << 10 else { throw CaptureError.invalidFile }
+        try data.write(to: directory.appendingPathComponent("capture-info.json"), options: .atomic)
+      } catch { bundle.omit(.details); throw error }
+    }
+  }
+
+  func location(_ fix: CaptureLocation, bundle: CaptureBundleWriter) {
+    guard fix.isValid else { record(.error(stage: "location", code: "invalid")); return }
+    optional("location") {
+      do { try bundle.appendLocation(fix) }
+      catch { bundle.omit(.location); throw error }
+    }
+  }
+
   /// The manifest is the commit point. Failures remain local and retain
   /// the entire folder, including payloads outside the last complete row.
   @discardableResult func publish(_ bundle: CaptureBundleWriter, model: Bool, video: Bool,
     failure: (any Error)? = nil) throws -> CaptureManifest
   {
-    try seal()
+    if model && shutters == nil { bundle.omit(.shutters) }
+    do { try seal() }
+    catch {
+      if required { throw error }
+      bundle.omit(.session)
+      bundle.omit(.binary)
+      bundle.omit(.shutters)
+      Self.note(.error(stage: "replayOmitted", code: ModelDiagnostics.reason(error)), in: directory)
+    }
     if let failure { throw failure }
-    let manifest = try bundle.finish(model: model, video: video)
+    let manifest = try bundle.finish(model: model, video: video) { error in
+      Self.note(.error(stage: "location", code: ModelDiagnostics.reason(error)), in: self.directory)
+    }
     Self.note(.saved, in: bundle.directory)
     return manifest
   }
 
   func seal() throws {
     try lock.withLock {
-      if let failure { throw failure }
-      try append(.saving)
-      try shutters?.synchronize()
-      try shutters?.close()
-      try binary.synchronize()
-      try log.synchronize()
-      try binary.close()
-      try log.close()
+      do {
+        if let failure { throw failure }
+        try append(.saving)
+        for file in [shutters, binary, log].compactMap({ $0 }) {
+          try file.synchronize()
+          try file.close()
+        }
+      } catch {
+        try? shutters?.close()
+        try? binary?.close()
+        try? log?.close()
+        throw error
+      }
     }
   }
 
@@ -211,8 +274,7 @@ final class SessionJournal: @unchecked Sendable {
   // must never invalidate manifest sizes or alter a resumable archive.
   private static let tailLock = NSLock()
   static func note(_ event: SessionEvent, in directory: URL) {
-    guard FileManager.default.fileExists(atPath: directory.appendingPathComponent("session.jsonl").path)
-    else { return }
+    guard FileManager.default.fileExists(atPath: directory.path) else { return }
     do { try appendTail(event, in: directory, durable: false) }
     catch { NSLog("Could not append scan lifecycle") }
   }
@@ -258,6 +320,16 @@ final class SessionJournal: @unchecked Sendable {
       try file.seek(toOffset: end)
       try file.write(contentsOf: line)
       if durable { try file.synchronize() }
+    }
+  }
+
+  static func replayOmitted(in directory: URL) -> Bool {
+    let url = directory.appendingPathComponent("lifecycle.jsonl")
+    guard let data = tailLock.withLock({ try? ScanMetadata.read(url, limit: tailLimit) }) else { return false }
+    return data.split(separator: 10).contains { line in
+      guard let record = try? JSONDecoder().decode(SessionRecord.self, from: line),
+        case .error("replayOmitted", _) = record.event else { return false }
+      return true
     }
   }
 

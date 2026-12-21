@@ -56,6 +56,11 @@ private struct Complete: Encodable { var parts: [CompletedPart] }
 protocol PartSession: Sendable {
   func activeParts() async throws -> Set<Int>
   func submit(_ request: URLRequest, file: URL, part: Int)
+  func cancelAll()
+}
+
+extension PartSession {
+  func cancelAll() {}
 }
 
 extension URLSession: PartSession {
@@ -74,6 +79,8 @@ extension URLSession: PartSession {
     task.taskDescription = String(part)
     task.resume()
   }
+
+  func cancelAll() { invalidateAndCancel() }
 }
 
 /// One durable archive per instance. Recreate with the same directory/base URL and
@@ -194,6 +201,7 @@ public actor BundleUploader {
       // Linux tests compile the protocol/state; only iOS has durable background PUTs.
       config = .default
     #endif
+    config.timeoutIntervalForRequest = 90
     config.httpMaximumConnectionsPerHost = 1
     let delegate = TransferDelegate(
       sent: { [weak self] part, bytes in await self?.sent(part: part, bytes: bytes) },
@@ -227,6 +235,16 @@ public actor BundleUploader {
     return try JSONDecoder().decode(Response.self, from: data)
   }
 
+  /// Stop this upload's part PUTs so a dead upload cannot hold the link or wake
+  /// the app again. The durable state and archive stay for a manual retry.
+  public func abandon() {
+    background?.cancelAll()
+    background = nil
+    outstanding = []
+    inFlight = [:]
+    changes.continuation.yield()
+  }
+
   public func resume() async throws {
     if state.uploadComplete {
       // The old single-part uploader left its final body behind.
@@ -245,6 +263,7 @@ public actor BundleUploader {
     }
     pumping = true
     defer { pumping = false }
+    var retries = 0
     repeat {
       pumpAgain = false
       phase = state.captureID == nil ? .begin : .parts
@@ -279,6 +298,18 @@ public actor BundleUploader {
         await finish?()
       } catch {
         if !logged { log(error, phase: phase) }
+        // Reconcile from the durable identifiers, even after a lost /complete reply.
+        // Never replay a paid refinement or extend the part-window retry budget.
+        let transient: Bool
+        if case UploadError.http(let status, _) = error { transient = RetryPolicy.retryable(status: status) }
+        else { transient = RetryPolicy.retryable(error) }
+        if !logged, transient, retries < RetryPolicy.maximumRetries, !Task.isCancelled {
+          await finish?()
+          try await Task.sleep(for: RetryPolicy.delay(attempt: retries))
+          retries += 1
+          pumpAgain = true
+          continue
+        }
         state.record(error)
         try? save()
         await finish?()
@@ -388,6 +419,7 @@ public actor BundleUploader {
     }
     for part in parts {
       var put = URLRequest(url: part.url)
+      put.timeoutInterval = 90
       put.httpMethod = "PUT"
       // Never send the API bearer token to the signed object-storage URL.
       outstanding.insert(part.partNumber)

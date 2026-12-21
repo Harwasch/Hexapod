@@ -93,7 +93,8 @@ struct ModelSamples: Sendable {
         }
       }
     }
-    guard FileManager.default.fileExists(atPath: directory.appendingPathComponent("session.jsonl").path)
+    guard FileManager.default.fileExists(atPath: directory.appendingPathComponent("session.jsonl").path),
+      !SessionJournal.replayOmitted(in: directory)
     else { return }
     // Match the exact shutter timestamp to its decision, never the nearest preview.
     var pending: (Double, Depth)?

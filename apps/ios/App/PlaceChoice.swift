@@ -2,44 +2,41 @@ import Combine
 import UIKit
 import SwiftUI
 
+/// The matched place with the new scan drawn over it. A weak fit waits for
+/// Join or New; a strong fit (`autoJoin`) joins on its own after a short beat.
 struct PlaceChoice: View {
   let thumbnail: UIImage?
+  let overlay: UIImage?
   let name: String
+  let autoJoin: Double?
   let choose: (Bool) -> Void
-  @AppStorage(ScanPreferences.join) private var autoJoin = true
   @State private var fraction = LaunchMode.current.isUITest ? 0.62 : 1.0
   @State private var voiceOver = UIAccessibility.isVoiceOverRunning
 
   var body: some View {
     VStack(spacing: 16) {
-      HStack(alignment: .top, spacing: 12) {
+      HexStyle.panel.aspectRatio(4 / 3, contentMode: .fit)
+        .overlay {
+          if let thumbnail { Image(uiImage: thumbnail).resizable().scaledToFill() }
+        }
+        .overlay {
+          if let overlay { Image(uiImage: overlay).resizable().scaledToFill().opacity(0.5) }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 20))
+        .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(HexStyle.teal, lineWidth: 3))
+        .accessibilityLabel(name)
+      HStack(spacing: 12) {
         Button { choose(true) } label: {
-          VStack(spacing: 10) {
-            HexStyle.panel.aspectRatio(1, contentMode: .fit)
-              .overlay {
-                if let thumbnail { Image(uiImage: thumbnail).resizable().scaledToFill() }
-              }.clipShape(RoundedRectangle(cornerRadius: 20))
-              .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(HexStyle.teal, lineWidth: 3))
-              .overlay(alignment: .topTrailing) {
-                Image(systemName: "checkmark").font(.system(size: 13, weight: .bold))
-                  .foregroundStyle(HexStyle.background).frame(width: 28, height: 28)
-                  .background(HexStyle.teal, in: Circle()).padding(13)
-              }
-            Text(name).lineLimit(1).minimumScaleFactor(0.65)
-          }
-        }.accessibilityLabel("Use \(name)").accessibilityIdentifier("place.join")
+          Label("Join", systemImage: "checkmark").frame(maxWidth: .infinity, minHeight: 48)
+            .foregroundStyle(HexStyle.background)
+            .background(HexStyle.teal, in: Capsule())
+        }.accessibilityLabel("Join \(name)").accessibilityIdentifier("place.join")
         Button { choose(false) } label: {
-          VStack(spacing: 10) {
-            RoundedRectangle(cornerRadius: 20)
-              .strokeBorder(.white.opacity(0.35), style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
-              .aspectRatio(1, contentMode: .fit)
-              .overlay { Image(systemName: "plus").font(.system(size: 26, weight: .medium)) }
-              .contentShape(Rectangle())
-            Text("New")
-          }
+          Label("New", systemImage: "plus").frame(maxWidth: .infinity, minHeight: 48)
+            .background(Capsule().strokeBorder(.white.opacity(0.35), lineWidth: 2))
         }.accessibilityIdentifier("place.new")
       }.font(.inter(16))
-      if autoJoin && !voiceOver {
+      if let autoJoin, !voiceOver {
         Capsule().fill(.white.opacity(0.12)).frame(height: 4)
           .overlay(alignment: .leading) {
             GeometryReader { proxy in
@@ -50,7 +47,7 @@ struct PlaceChoice: View {
             guard !LaunchMode.current.isUITest else { return }
             let start = Date()
             while !Task.isCancelled {
-              fraction = max(0, 1 - Date().timeIntervalSince(start) / 6)
+              fraction = max(0, 1 - Date().timeIntervalSince(start) / autoJoin)
               if fraction == 0 { choose(true); return }
               do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
             }

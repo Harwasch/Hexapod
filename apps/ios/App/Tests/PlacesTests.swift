@@ -18,7 +18,7 @@ import Testing
   let a = try row("a", scene), b = try row("b", scene)
   let places = try ScanPlace.grouped([row("c", UUID()), a, row("d", nil), b, row("e", nil)])
   #expect(places.count == 4)
-  #expect(places.map(\.latest.date) == places.map(\.latest.date).sorted(by: >))
+  #expect(places.map(\.date) == places.map(\.date).sorted(by: >))
   let visits = try #require(places.first { $0.id == .scene(scene) })
   #expect(Set(visits.scans.map(\.id)) == ["a", "b"])
   #expect(visits.scans.first?.date == max(a.date, b.date))
@@ -128,7 +128,7 @@ import Testing
     let places = ScanPlace.grouped(try LocalCapture.list(at: latest.deletingLastPathComponent()).map(CaptureRow.init))
     #expect(places.map(\.name) == ["Living room", "Back garden", "Garage", "Workshop"])
     #expect(places.map { $0.scans.count } == [6, 3, 1, 2])
-    #expect(places.first?.latest.id == "latest")
+    #expect(places.first?.latest?.id == "latest")
     var room = try #require(places.first)
     #expect(room.olderBuilds.count == 5)
     var older = try #require(room.olderBuilds.first)
@@ -136,6 +136,58 @@ import Testing
     room.refreshOlder(older)
     #expect(room.olderBuilds.count == 4)
     #expect(room.scans[1].cloudReady)
-    #expect(room.latest.id == "latest")
+    #expect(room.latest?.id == "latest")
   }
 #endif
+
+@Test func phoneHistoryMergesLocalAndServerOnlyVisitsWithoutInventingFiles() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let local = UUID(), scene = UUID(), other = UUID(), legacy = UUID(), cloud = UUID()
+  let folder = root.appendingPathComponent("Captures/" + local.uuidString.lowercased())
+  try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+  let row = CaptureRow(LocalCapture(directory: folder, upload: nil))
+  let date = Date(timeIntervalSince1970: 1_800_000_000)
+  let visits = [
+    PhoneScan(scanId: local, placeId: scene, name: "Shed", startedAt: date),
+    PhoneScan(scanId: other, placeId: scene, name: "Shed", startedAt: date),
+    PhoneScan(scanId: legacy, placeId: legacy, name: "Barn", startedAt: date),
+    PhoneScan(captureId: cloud, startedAt: date),
+  ]
+  let places = ScanPlace.grouped([row], history: visits + visits)
+  #expect(places.count == 3)
+  let shed = try #require(places.first { $0.id == .scene(scene) })
+  #expect(shed.scans.map(\.id) == [row.id])
+  #expect(shed.timeline.count == 2)
+  #expect(shed.target.sceneID == scene)
+  let barn = try #require(places.first { $0.id == .scene(legacy) })
+  #expect(barn.scans.isEmpty && barn.target.sceneID == legacy)
+  #expect(places.filter { $0.target.sceneID == nil }.count == 1)
+  #expect(try FileManager.default.contentsOfDirectory(atPath: folder.deletingLastPathComponent().path).count == 1)
+}
+
+// Past scans stay visible at a cold launch or offline: the last device history is
+// cached per API origin and merged with local rows without duplicates.
+@Test func cachedPhoneHistoryMergesWithLocalRowsOnce() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let config = ServiceConfiguration(baseURL: URL(string: "https://api.example.invalid"), writeToken: "k")
+  let other = ServiceConfiguration(baseURL: URL(string: "https://staging.example.invalid"), writeToken: "k")
+  let local = UUID(), scene = UUID(), cloud = UUID()
+  let date = Date(timeIntervalSince1970: 1_800_000_000)
+  let visits = [
+    PhoneScan(scanId: local, placeId: scene, name: "Shed", startedAt: date),
+    PhoneScan(scanId: cloud, placeId: scene, name: "Shed", startedAt: date - 86400),
+  ]
+  PhoneHistoryCache.save(visits, in: root, for: config)
+  #expect(PhoneHistoryCache.load(in: root, for: other).isEmpty)
+  let cached = PhoneHistoryCache.load(in: root, for: config)
+  #expect(cached.map(\.scanId) == visits.map(\.scanId))
+  let folder = root.appendingPathComponent("Captures/" + local.uuidString.lowercased())
+  try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+  let places = ScanPlace.grouped([CaptureRow(LocalCapture(directory: folder, upload: nil))],
+    history: cached + cached)
+  let shed = try #require(places.first { $0.id == .scene(scene) })
+  #expect(places.count == 1)
+  #expect(shed.scans.count == 1 && shed.timeline.count == 2)
+}
