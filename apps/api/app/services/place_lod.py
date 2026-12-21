@@ -11,10 +11,12 @@ import io
 import struct
 from collections import OrderedDict
 from datetime import datetime
+from threading import Lock
 from uuid import UUID
 
 import numpy as np
 from PIL import Image
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.scene import ScenePreview
@@ -27,17 +29,22 @@ FULL_TRIANGLES = 1_000_000
 PHOTO_MAX = 320
 LEVELS = (COARSE_TRIANGLES, FULL_TRIANGLES)
 Chunk = tuple[int, int, Array, Array]  # anchor, colour, vertices (n, 3), triangles (m, 3)
-_cache: "OrderedDict[tuple[UUID, int, int], tuple[int, bytes]]" = OrderedDict()
+_cache: OrderedDict[tuple[UUID, tuple[int, ...], int], tuple[int, bytes]] = OrderedDict()
+_lock = Lock()
 
 
-def chunks(db: Session, scene_id: UUID, now: datetime) -> list[Chunk]:
+def chunks(db: Session, scene_id: UUID, elements: list[s.ElementRead]) -> list[Chunk]:
     found = []
-    for element in visible_elements(db, scene_id, now, now):
-        if element.layer != "mesh" or element.class_name != "chunk":
-            continue
-        row = db.get(ScenePreview, (scene_id, element.version))
-        if row is None:
-            continue
+    by_version = {e.version: e for e in elements}
+    if not by_version:
+        return []
+    previews = (
+        select(ScenePreview)
+        .where(ScenePreview.scene_id == scene_id, ScenePreview.version.in_(by_version.keys()))
+        .order_by(ScenePreview.version)
+    )
+    for row in db.scalars(previews):
+        element = by_version[row.version]
         try:
             version, kind, _ = struct.unpack_from("<BBQ", row.content)
             anchor, colour, n, count = struct.unpack_from("<IIHH", row.content, 10)
@@ -98,26 +105,40 @@ def packets(parts: list[Chunk]) -> bytes:
     return bytes(body)
 
 
-def level(
-    db: Session, scene_id: UUID, version: int, index: int, now: datetime
-) -> tuple[int, bytes]:
-    key = (scene_id, version, index)
-    if key in _cache:
-        _cache.move_to_end(key)
-        return _cache[key]
-    parts = decimate(chunks(db, scene_id, now), LEVELS[index])
-    result = (sum(len(p[3]) for p in parts), packets(parts))
-    _cache[key] = result
-    while len(_cache) > 16:
-        _cache.popitem(last=False)
-    return result
+def levels(db: Session, scene_id: UUID, indices: range, now: datetime) -> list[tuple[int, bytes]]:
+    # Deletion, restoration and validity boundaries can change membership
+    # without a new scene version. Cache by the actual immutable inputs.
+    elements = [
+        e
+        for e in visible_elements(db, scene_id, now, now)
+        if e.layer == "mesh" and e.class_name == "chunk"
+    ]
+    versions = tuple(e.version for e in elements)
+    source = None
+    results = []
+    for index in indices:
+        key = (scene_id, versions, index)
+        with _lock:
+            result = _cache.get(key)
+            if result is not None:
+                _cache.move_to_end(key)
+        if result is None:
+            if source is None:
+                source = chunks(db, scene_id, elements)
+            parts = decimate(source, LEVELS[index])
+            result = (sum(len(p[3]) for p in parts), packets(parts))
+            with _lock:
+                _cache[key] = result
+                while len(_cache) > 16:
+                    _cache.popitem(last=False)
+        results.append(result)
+    return results
 
 
 def manifest(db: Session, scene_id: UUID, version: int, now: datetime) -> s.LodManifest:
     mesh = []
     previous = -1
-    for index in range(len(LEVELS)):
-        triangles, _ = level(db, scene_id, version, index, now)
+    for index, (triangles, _) in enumerate(levels(db, scene_id, range(len(LEVELS)), now)):
         if triangles and triangles != previous:
             mesh.append(s.LodLevel(level=index, triangles=triangles, path=f"/lod/mesh/{index}"))
         previous = triangles

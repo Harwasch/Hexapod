@@ -126,3 +126,20 @@ def test_every_element_carries_server_receipt_and_device_time(rooms: TestClient)
     assert rows["stamped"]["receivedMs"] == 1234
     # The validity clock is unchanged by the new fields.
     assert rows["panel"]["createdAt"] and rows["panel"]["supersededAt"] is None
+
+
+def test_cached_level_tracks_visibility_even_without_a_new_revision(monkeypatch: Any) -> None:
+    from unittest.mock import MagicMock
+    from uuid import uuid4
+
+    from app.models.base import utcnow
+    from app.models.scene import ScenePreview
+
+    db = MagicMock()
+    scene_id = uuid4()
+    row = MagicMock(layer="mesh", class_name="chunk", version=1, pose=[0, 0, 0, 0, 0, 0, 1])
+    blob = ScenePreview(version=1, content=grid_packet(1, 2, 0))
+    db.scalars.return_value = [blob]
+    monkeypatch.setattr(place_lod, "visible_elements", MagicMock(side_effect=[[row], [], [row]]))
+    for expected in (2, 0, 2):
+        assert place_lod.levels(db, scene_id, range(1), utcnow())[0][0] == expected

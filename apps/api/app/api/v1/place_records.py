@@ -6,7 +6,7 @@ from fastapi import APIRouter, Request, Response
 from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession, RequireWriteOrPhoneKey, RequireWriteToken
-from app.api.v1.scenes import save, scene
+from app.api.v1.scenes import SnapshotReader, save, scene
 from app.models.base import utcnow
 from app.models.scene import SceneScan
 from app.schemas import scene as s
@@ -79,7 +79,7 @@ scene_router.post("/{place_id}/scans/{scan_id}/restore", dependencies=operator)(
 
 @scene_router.get("/{scene_id}/lod", dependencies=operator)
 @router.get("/{scene_id}/lod", dependencies=operator)
-def lod(scene_id: UUID, db: DbSession) -> s.LodManifest:
+def lod(scene_id: UUID, db: SnapshotReader) -> s.LodManifest:
     """Whole-place mesh levels, coarse first, and the photo thumbnail size."""
     head = scene(db, scene_id)
     return place_lod.manifest(db, head.id, head.version, utcnow())
@@ -91,19 +91,18 @@ def lod(scene_id: UUID, db: DbSession) -> s.LodManifest:
     response_class=Response,
     responses={200: {"content": {"application/octet-stream": {}}}},
 )
-def lod_mesh(scene_id: UUID, level: int, db: DbSession) -> Response:
+def lod_mesh(scene_id: UUID, level: int, db: SnapshotReader) -> Response:
     head = scene(db, scene_id)
     if not 0 <= level < len(place_lod.LEVELS):
         raise NotFoundError("level", level)
-    triangles, body = place_lod.level(db, head.id, head.version, level, utcnow())
+    [(triangles, body)] = place_lod.levels(db, head.id, range(level, level + 1), utcnow())
     if not triangles:
         raise NotFoundError("level", level)
     return Response(
         body,
         media_type="application/octet-stream",
         headers={
-            "Cache-Control": "private, max-age=3600",
-            "ETag": f'"{head.id}-{head.version}-{level}"',
+            "Cache-Control": "private, no-store",
             "X-Triangles": str(triangles),
         },
     )
