@@ -455,9 +455,10 @@ private typealias CameraStyle = HexStyle
             stills
           }
         } else if !model.capturePhase.isBusy && voiceEnabled {
-          if model.failed && model.failureText == "Voice unavailable" {
+          if model.failed && model.failureText == "Voice unavailable"
+            && AVAudioApplication.shared.recordPermission == .denied {
             Button(action: openSettings) { RoundIcon(symbol: "mic.slash") }
-              .accessibilityLabel("Voice unavailable")
+              .accessibilityLabel("Microphone settings")
           } else {
             microphone(size: 56).scaleEffect(model.isTalking && !reduced ? 1.25 : 1)
           }
@@ -541,7 +542,8 @@ private typealias CameraStyle = HexStyle
   }
 
   private func microphone(size: CGFloat) -> some View {
-    Image(systemName: "mic").font(.system(size: 21, weight: .medium))
+    let unavailable = model.failed && model.failureText == "Voice unavailable"
+    return Image(systemName: unavailable ? "mic.slash" : "mic").font(.system(size: 21, weight: .medium))
       .foregroundStyle(.white).frame(width: size, height: size).cameraGlass()
       .overlay(Circle().strokeBorder(model.isTalking ? HexStyle.amber : .white.opacity(0.35), lineWidth: 1.5))
       .contentShape(Circle())
@@ -549,10 +551,11 @@ private typealias CameraStyle = HexStyle
         DragGesture(minimumDistance: 0).onChanged { _ in setPressing(true) }
           .onEnded { _ in setPressing(false) }
       )
-      .accessibilityLabel(model.isTalking ? "Release to ask" : "Hold to ask")
+      .accessibilityLabel(model.isTalking ? "Release to ask" : unavailable ? "Retry voice" : "Hold to ask")
       .accessibilityIdentifier("ask.microphone")
       .accessibilityAddTraits(.isButton)
       .accessibilityAction { setPressing(!isPressing) }
+      .accessibilityAction(named: "Microphone settings") { openSettings() }
       .allowsHitTesting((model.cameraReady || needsCameraEntry) && scenePhase == .active)
   }
 

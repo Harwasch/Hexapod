@@ -54,7 +54,8 @@ import simd
   func resumeScan(scene: UUID?) {
     recorder.targetScene = scene
     dismissCapture()
-    toggleRecording()
+    scanRequested = !cameraReady
+    if cameraReady { toggleRecording() }
   }
 
   func requestScan(_ row: CaptureRow?) {

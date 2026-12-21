@@ -34,7 +34,7 @@ enum HexStyle {
 }
 
 @MainActor private var interruptedIcon: some View {
-  Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.red)
+  Image(systemName: "exclamationmark.circle.fill").foregroundStyle(HexStyle.red)
     .accessibilityLabel("Incomplete local scan").accessibilityIdentifier("capture.interrupted")
 }
 
@@ -556,7 +556,7 @@ private struct CaptureQualityBadge: View {
               upload: capture.local.upload, remote: capture.remote,
               unavailable: capture.serverUnavailable))
         }
-        if refineFailed { Image(systemName: "exclamationmark.icloud").foregroundStyle(.red).accessibilityLabel("Refinement failed") }
+        if refineFailed { Image(systemName: "exclamationmark.icloud").foregroundStyle(HexStyle.muted).accessibilityLabel("Refinement failed") }
         if capture.serverUnavailable {
           Button { connectionRetry += 1 } label: {
             Image(systemName: "wifi.exclamationmark").instrument()
@@ -832,7 +832,7 @@ struct UploadIndicator: View {
           .font(.subheadline.monospacedDigit())
           .foregroundStyle(HexStyle.amber).accessibilityLabel("Paused \(upload.percent)")
       case .failed:
-        Image(systemName: "exclamationmark.icloud").foregroundStyle(.red)
+        Image(systemName: "exclamationmark.icloud").foregroundStyle(HexStyle.muted)
           .accessibilityLabel("Upload failed")
       case .stored:
         Image(systemName: "checkmark.icloud").foregroundStyle(HexStyle.teal)
