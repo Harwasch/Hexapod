@@ -601,6 +601,12 @@ import simd
           let directory = try await FixtureCaptureRecording.save(
             source: source.appendingPathComponent("bundle"),
             destination: destination, details: details)
+          #if DEBUG
+            if LaunchMode.current.showBuild {
+              try await FixtureCaptureRecording.history(source: source.appendingPathComponent("bundle"),
+                latest: directory, siteID: siteID)
+            }
+          #endif
           capturePhase = .saved(directory)
           latestCapture = directory
           savedCapture = directory

@@ -106,3 +106,21 @@ import Testing
   }
   #expect(ScanStorage.bytes(at: root) == 6)
 }
+
+#if DEBUG
+  @Test func boardFixtureHasMultipleVisitsAndSeparatePlaces() async throws {
+    let ios = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let source = ios.appendingPathComponent("Fixtures/bundles/yard-small/bundle")
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let latest = root.appendingPathComponent("Captures/latest")
+    let details = CaptureDetails(siteName: "Living room", siteID: UUID(), duration: 102)
+    _ = try await FixtureCaptureRecording.save(source: source, destination: latest, details: details)
+    try await FixtureCaptureRecording.history(source: source, latest: latest, siteID: details.siteID)
+    let places = ScanPlace.grouped(try LocalCapture.list(at: latest.deletingLastPathComponent()).map(CaptureRow.init))
+    #expect(places.map(\.name) == ["Living room", "Back garden", "Garage", "Workshop"])
+    #expect(places.map { $0.scans.count } == [6, 3, 1, 2])
+    #expect(places.first?.latest.id == "latest")
+  }
+#endif

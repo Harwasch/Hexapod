@@ -16,8 +16,9 @@ import XCTest
     app.terminate()
   }
 
-  private func launch(_ fixture: String, emptyGlobe: Bool = false, resetCaptures: Bool = true) {
-    app.launchArguments = ["-uiTestFixture", fixture]
+  private func launch(_ fixture: String, emptyGlobe: Bool = false, resetCaptures: Bool = true,
+    boards: [String] = []) {
+    app.launchArguments = ["-uiTestFixture", fixture] + boards
     if emptyGlobe { app.launchArguments.append("-uiTestGlobeEmpty") }
     if resetCaptures { app.launchArguments.append("-uiTestResetCaptures") }
     app.launch()
@@ -72,7 +73,67 @@ import XCTest
     add(attachment)
   }
 
+  private func openLatestScan() {
+    tap("places.hero", shot: "Latest place")
+    visible("place.open")
+    let rows = app.descendants(matching: .any).matching(
+      NSPredicate(format: "identifier BEGINSWITH %@", "capture.row."))
+    waitUntilReady(rows.firstMatch)
+    rows.firstMatch.tap()
+    visible("capture.detail")
+  }
+
+  // The smoke run exports all nine boards. Freeze the prompt and catalog at the
+  // fixture boundary so XCTest can wait on content instead of racing animations.
+  private func reviewBoards() {
+    launch("yard-small", boards: ["-uiTestPlace", "-uiTestBuilding"])
+    visible("fixture.still")
+    waitUntilReady(app.buttons["home.record"])
+    screenshot("Main")
+    tap("home.record", shot: "Matching")
+    visible("scan.mesh")
+    visible("place.join")
+    screenshot("Place")
+    tap("place.join", shot: "Match accepted")
+    visible("scan.live")
+    visible("scan.tip")
+    screenshot("Scanning")
+    tap("scan.stop", shot: "Stopping")
+    visible("upload.complete")
+    waitUntilReady(app.buttons["quality.build"])
+    waitFor(NSPredicate(format: "selected == true"), on: app.buttons["quality.high"])
+    screenshot("Quality")
+    tap("quality.build", shot: "Submitted")
+    let progress = app.descendants(matching: .any)["train.progress"].firstMatch
+    waitFor(NSPredicate(format: "value == %@", "46%"), on: progress)
+    screenshot("Building")
+    tap("building.place", shot: "Opening place")
+    visible("place.open")
+    visible("viewer.canvas")
+    screenshot("PlaceDetail")
+    tap("place.back", shot: "All places")
+    visible("places.hero")
+    visible("places.new")
+    screenshot("Places")
+    app.terminate()
+
+    launch("yard-small", boards: ["-uiTestReconnecting"])
+    visible("fixture.still")
+    tap("home.record", shot: "Network drop")
+    visible("scan.mesh")
+    visible("scan.reconnecting")
+    waitUntilReady(app.buttons["scan.stop"])
+    XCTAssertFalse(app.descendants(matching: .any)["scan.live"].exists)
+    screenshot("Reconnecting")
+    tap("scan.stop", shot: "Saved despite disconnect")
+    visible("quality.resume")
+    tap("quality.resume", shot: "Recording resumed")
+    visible("scan.stop")
+    app.terminate()
+  }
+
   func testRecordUploadAndOpenCapture() {
+    reviewBoards()
     launchFixture()
     tap("home.record", shot: "Recording")
     visible("scan.stop")
@@ -84,17 +145,12 @@ import XCTest
     visible("upload.complete")
     XCTAssertTrue(app.switches["Keep improving"].exists)
     XCTAssertFalse(app.descendants(matching: .any)["result.share"].exists)
-    screenshot("Quality")
+    tap("quality.fast", shot: "Fast selected")
     tap("quality.build", shot: "Fast")
     visible("result.share", timeout: 60)
     tap("result.close", shot: "Done")
     tap("home.captures", shot: "Captures")
-    let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "capture.row.")).firstMatch
-    XCTAssertTrue(row.waitForExistence(timeout: 30))
-    screenshot("Capture list")
-    waitUntilReady(row)
-    row.tap()
-    visible("capture.detail")
+    openLatestScan()
     screenshot("Capture detail")
     tap("capture.viewer", shot: "Opening native viewer")
     visible("viewer.screen")
@@ -129,6 +185,7 @@ import XCTest
     tap("home.record", shot: "Training scan started")
     tap("scan.stop", shot: "Training scan saved")
     visible("upload.complete")
+    tap("quality.fast", shot: "On-device quality")
     tap("quality.build", shot: "Fast training started")
     visible("result.share", timeout: 60)
     visible("result.orbit")
@@ -154,17 +211,15 @@ import XCTest
     tap("result.phone", shot: "Phone fallback")
     tap("result.close", shot: "Result closed")
     tap("home.captures", shot: "Trained capture list")
+    openLatestScan()
     visible("captures.badge.phone", timeout: 45)
     visible("captures.badge.cloud", timeout: 45)
     screenshot("Both quality badges")
     app.terminate()
     launch("yard-small", resetCaptures: false)
     tap("home.captures", shot: "Saved training after relaunch")
+    openLatestScan()
     visible("captures.badge.phone")
-    let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "capture.row.")).firstMatch
-    XCTAssertTrue(row.waitForExistence(timeout: 30))
-    waitUntilReady(row)
-    row.tap()
     tap("train.start", shot: "Saved phone result opened")
     visible("result.share")
     visible("result.orbit")
@@ -226,6 +281,8 @@ import XCTest
   func testSettingsLiveSplatToggle() throws {
     launchFixture()
     tap("home.settings", shot: "Settings before toggle")
+    visible("settings.account")
+    screenshot("Settings")
     let row = app.switches["settings.liveSplat"].firstMatch
     XCTAssertTrue(row.waitForExistence(timeout: 30))
     // A SwiftUI Form can expose the row and the nested UISwitch as switches.
@@ -250,8 +307,7 @@ import XCTest
   // at "Sign in". The in-process fixture API needs no credential for other flows.
   func testSettingsAndKeychainSignIn() {
     launchFixture()
-    tap("home.settings", shot: "Settings")
-    visible("settings.server")
+    tap("home.settings", shot: "Account settings")
     XCTAssertFalse(app.secureTextFields["settings.token"].exists)
     tap("settings.account", shot: "Account")
     tap("settings.token", shot: "Token field")
@@ -282,6 +338,9 @@ import XCTest
     XCTAssertTrue(app.staticTexts["Simulated"].exists)
     // Settings exposes the resolved production selection as an accessibility value.
     tap("home.settings", shot: "Production settings")
+    visible("settings.title")
+    app.descendants(matching: .any)["settings.title"].firstMatch.press(forDuration: 1)
+    visible("settings.server")
     visible("settings.providers")
     let providers = app.descendants(matching: .any)["settings.providers"].firstMatch.value as? String ?? ""
     for selection in ["capture:live", "voice:real", "planner:real", "perception:real",

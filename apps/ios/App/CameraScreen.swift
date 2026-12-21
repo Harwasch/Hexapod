@@ -262,7 +262,7 @@ private typealias CameraStyle = HexStyle
         }
       }.ignoresSafeArea()
         .accessibilityElement(children: .ignore).accessibilityLabel("Fixture camera still")
-        .accessibilityIdentifier("fixture.still")
+        .accessibilityIdentifier(fixtureBackground == nil ? "fixture.loading" : "fixture.still")
       if model.recording, model.previewGeneration > 0,
         let renderer = model.liveSplat as? DefaultLiveSplatRenderer
       {

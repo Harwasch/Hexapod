@@ -53,6 +53,7 @@ enum HexStyle {
   private var columns: [GridItem] { Array(repeating: GridItem(.flexible(), spacing: 14), count: 2) }
   private func live(_ place: ScanPlace) -> Bool {
     guard let id = place.latest.visit?.sceneID else { return false }
+    if LaunchMode.current.showBuild { return place.name == "Living room" }
     return activeScenes.contains(id) || RoomActivity.shared.liveScene == id
   }
 
@@ -141,10 +142,13 @@ enum HexStyle {
   private func reload() async {
     do {
       let root = CaptureRow.root
-      let next = try await Task.detached(priority: .utility) {
+      var next = try await Task.detached(priority: .utility) {
         try LocalCapture.list(at: root).map(CaptureRow.init)
       }.value
       guard !Task.isCancelled else { return }
+      if LaunchMode.current.showBuild {
+        for index in next.indices { await next[index].refresh(configuration: registry.configuration) }
+      }
       ModelQueue.shared.restore(next.map(\.local))
       places = ScanPlace.grouped(next)
       if !loaded, let initialScan {

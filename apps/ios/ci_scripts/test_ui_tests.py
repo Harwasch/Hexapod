@@ -485,17 +485,33 @@ esac
         for name in ('TrainingID.confirm', 'TrainingID.decline', '"capture.confirmDelete"', '"capture.cancelDelete"'):
             self.assertIn(name, dialog)
 
-    def test_gallery_shares_and_collapsed_account_have_only_icons(self):
+    def test_gallery_shares_stay_icon_only_and_account_keeps_credentials_collapsed(self):
         home = (ROOT / 'apps/ios/App/HomeScreen.swift').read_text()
         for label, icon in [('Phone PLY', 'iphone'), ('Cloud scan', 'cloud'), ('Share cloud scan', 'cloud')]:
             self.assertNotIn(f'Label("{label}", systemImage:', home)
             self.assertRegex(home, rf'ShareLink\(item: [^\n]+\) \{{ Image\(systemName: "{icon}"\) \}}\s*\.accessibilityLabel\("{label}"\)')
         toggle, expanded = home.split('Button { account.toggle() } label: {', 1)[1].split('if account {', 1)
-        self.assertEqual(toggle.count('Image('), 1)
-        self.assertIn('person.crop.circle', toggle)
-        controls = expanded[:swift_group_end('{' + expanded, 0) - 1]
+        self.assertIn('row("Account", "plus", HexStyle.lilac)', toggle)
+        self.assertIn('credentials', expanded[:swift_group_end('{' + expanded, 0) - 1])
+        start = home.index('{', home.index('private var credentials: some View'))
+        controls = home[start:swift_group_end(home, start)]
         self.assertIn('SecureField("Token"', controls)
         self.assertIn('Button("Sign out")', controls)
+
+    def test_smoke_exports_the_nine_approved_boards(self):
+        source = (ROOT / 'apps/ios/UITests/HexUITests.swift').read_text()
+
+        def body(name):
+            start = source.index('{', source.index(f'func {name}()'))
+            return source[start:swift_group_end(source, start)]
+
+        self.assertIn('reviewBoards()', body('testRecordUploadAndOpenCapture'))
+        shots = body('reviewBoards') + body('testSettingsLiveSplatToggle')
+        boards = (ROOT / 'apps/ios/design/redesign/reference').glob('*.png')
+        expected = {board.stem for board in boards}
+        self.assertEqual(len(expected), 9)
+        for name in expected:
+            self.assertIn(f'screenshot("{name}")', shots)
 
     def test_ui_actions_wait_for_state_and_scroll_to_capture_actions(self):
         source = (ROOT / 'apps/ios/UITests/HexUITests.swift').read_text()

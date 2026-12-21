@@ -30,6 +30,7 @@ import SwiftUI
               .accessibilityIdentifier(paused ? TrainingID.resume : TrainingID.pause)
           } else { ring }
           Text("\(percent)%").font(.counter(34)).accessibilityIdentifier(TrainingID.progress)
+            .accessibilityValue(poster == nil ? "" : "\(percent)%")
           Text(remaining).font(.counter(15)).foregroundStyle(HexStyle.muted)
         }.position(x: geometry.size.width / 2, y: geometry.size.height / 2 - 18)
         VStack {
@@ -92,7 +93,7 @@ import SwiftUI
   @Environment(\.scenePhase) private var phase
   private var state: BuildState { BuildState(capture: row, job: nil) }
   private var fraction: Double {
-    if LaunchMode.current.showBuild { return 0.46 }
+
     if state == .ready { return 1 }
     return min(0.99, state.progress ?? 0)
   }
@@ -102,7 +103,14 @@ import SwiftUI
       remaining: state == .failed ? "—" : quality.remaining(fraction: fraction),
       close: close, open: open, failed: state == .failed)
       .task(id: phase) {
-        guard phase == .active, !LaunchMode.current.isUITest, !row.local.isSimulated else { return }
+        guard phase == .active else { return }
+        if LaunchMode.current.showBuild {
+          var updated = row
+          await updated.refresh(configuration: ServiceConfiguration(defaults: .standard))
+          row = updated
+          return
+        }
+        guard !LaunchMode.current.isUITest, !row.local.isSimulated else { return }
         let config = ServiceConfiguration(defaults: .standard)
         while !Task.isCancelled {
           var updated = row

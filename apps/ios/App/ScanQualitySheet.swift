@@ -55,12 +55,13 @@
 
     private func receive(_ decision: Decision) {
       guard !Task.isCancelled else { return }
+      let firstDecision = sceneID != decision.id
       sceneID = decision.id
       if let name = decision.name, !name.isEmpty && name != "iPhone scan" { placeName = name }
       if let name = placeName ?? siteName {
         UserDefaults.standard.set(name, forKey: "hex.place." + decision.id.uuidString)
       }
-      if row?.visit?.sceneID != decision.id {
+      if firstDecision {
         try? ScanVisit(sceneID: decision.id, name: placeName ?? siteName).save(capture.directory)
       }
       if let quality = decision.quality {
@@ -81,7 +82,7 @@
       guard flow.submit(build) else { return }
       failed = false
       if LaunchMode.current.usesFixtureProviders {
-        sceneID = row?.visit?.sceneID ?? UUID()
+        sceneID = ScanVisit.read(capture.directory)?.sceneID ?? UUID()
         accept(build)
         return
       }
