@@ -174,7 +174,8 @@ public struct RoomResponseError: Error {
 public enum RoomLocalError: String, Error { case audioSetup, noBufferCapturer, invalidGrant }
 
 /// Admission, matching, connect and publication share one retry boundary.
-/// A resolved grant survives publication retries; permanent preview errors stop locally.
+/// Each retry asks for a fresh grant (room tokens expire after 10 minutes); the place answer lives in
+/// PlaceRequest, so a retry never asks again. Permanent preview errors stop locally.
 public struct RoomStartRetry: Sendable {
   private var failures = 0
   private var unknownFailures = 0
@@ -215,6 +216,7 @@ public struct RoomStartRetry: Sendable {
       } catch {
         guard !Task.isCancelled, !(error is CancellationError) else { return }
         guard let delay = retry.next(error: error) else { stopped(error); return }
+        resolved = nil
         do { try await sleep(delay) } catch { return }
       }
     }

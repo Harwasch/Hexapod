@@ -75,7 +75,7 @@ import Testing
   #expect(attempts == 2 && waits == [.milliseconds(500)])
 }
 
-@Test func roomRetriesReuseResolvedPlaceAndStopOnLocalFailure() async {
+@Test func roomRetriesRefreshTheGrantAndStopOnLocalFailure() async {
   var resolutions = 0, attempts = 0, failures = 0, waits = 0
   await RoomStartRetry.run(sleep: { _ in
     waits += 1
@@ -90,7 +90,7 @@ import Testing
     healthy(.seconds(30))
     throw RoomLocalError.noBufferCapturer
   }
-  #expect(resolutions == 1 && attempts == 2 && failures == 1)
+  #expect(resolutions == 2 && attempts == 2 && failures == 1)
   var retry = RoomStartRetry()
   for _ in 0..<5 { _ = retry.next(status: nil) }
   retry.connected(for: .seconds(29))
