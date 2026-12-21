@@ -40,3 +40,8 @@ export function devices<S extends Row>(sensors: S[]): { primary: S; members: S[]
   }
   return result;
 }
+
+/** A grouped snapshot still admits each per-visit LiveKit identity. */
+export function expandRoster<S extends { id: string; aliases?: string[] }>(rows: S[]): S[] {
+  return rows.flatMap((row) => [row, ...(row.aliases ?? []).map((id) => ({ ...row, id }))]);
+}

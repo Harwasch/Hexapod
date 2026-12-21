@@ -119,7 +119,7 @@ function Scans({
                   <ArrowRightLeft />
                 </button>
               )}
-              {!history && (
+              {!history && scan.stoppedAt && (
                 <button
                   aria-label={"Delete scan " + String(index + 1)}
                   title="Delete scan"

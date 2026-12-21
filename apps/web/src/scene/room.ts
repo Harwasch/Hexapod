@@ -6,6 +6,7 @@ import { memory, type Delta, type Snapshot } from "./store";
 import { stage } from "./stage";
 import { previewCache } from "./previews";
 import { upright, type Rotation } from "./orientation";
+import { expandRoster } from "./devices";
 import { trash } from "./trash";
 import { isManifest, type LodManifest } from "./lod";
 
@@ -160,6 +161,7 @@ export function join(
     updateSensors(data.sensors);
   }
   function updateSensors(list: Snapshot["sensors"]) {
+    list = expandRoster(list);
     const current = new Set(list.map((info) => info.id));
     for (const id of sensors.keys()) {
       if (current.has(id)) continue;
@@ -173,7 +175,7 @@ export function join(
     }
     admitted = current;
     for (const info of list) {
-      if (retired.has(info.id)) continue;
+      retired.delete(info.id);
       const item = sensor(info.id);
       item.name = info.name;
       item.simulated = info.simulated ?? false;
@@ -382,6 +384,10 @@ export function join(
         api<Snapshot["sensors"]>("/sensors"),
       ]);
       if (!closed && generation === before) {
+        if (head.visitCount !== scene.visitCount) {
+          await reload();
+          return;
+        }
         const changed = head.scanId !== scene.scanId || head.stoppedAt !== scene.stoppedAt;
         scene = head;
         updateSensors(list);

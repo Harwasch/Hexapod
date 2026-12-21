@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { devices } from "./devices";
+import { devices, expandRoster } from "./devices";
 
 const phone = (id: string, extra: object = {}) => ({ id, name: "iPhone", kind: "phone", ...extra });
 
@@ -28,4 +28,10 @@ test("server device ids win over names, and two streaming phones stay apart", ()
       { id: "t2", name: "Door", kind: "tapo" },
     ]),
   ).toHaveLength(2);
+});
+
+test("a live alias keeps the physical device when the snapshot groups visits", () => {
+  const rows = expandRoster([{ ...phone("latest"), deviceId: "x", aliases: ["previous"] }]);
+  expect(rows.map((s) => s.id)).toEqual(["latest", "previous"]);
+  expect(devices(rows)).toHaveLength(1);
 });
