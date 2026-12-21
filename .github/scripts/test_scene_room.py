@@ -1,8 +1,10 @@
 """No network, Fly CLI, or credentials needed."""
 
+import importlib.util
 import io
 import json
 import os
+import socket
 from contextlib import redirect_stdout
 from pathlib import Path
 import tempfile
@@ -29,9 +31,7 @@ class RoomDeployTests(unittest.TestCase):
         self.output = Path(folder.name) / "output"
         self.token = uuid4().hex
         self.enterContext(
-            patch.dict(
-                os.environ, API_WRITE_TOKEN=self.token, GITHUB_OUTPUT=str(self.output)
-            )
+            patch.dict(os.environ, API_WRITE_TOKEN=self.token, GITHUB_OUTPUT=str(self.output))
         )
         self.enterContext(patch.object(deploy, "fly", self.fake))
 
@@ -90,7 +90,9 @@ class RoomDeployTests(unittest.TestCase):
 
     def test_dispatch_and_ports(self):
         flow = yaml.safe_load((ROOT / ".github/workflows/scene-room.yml").read_text())
-        self.assertEqual(list(flow.get("on", flow.get(True))), ["workflow_dispatch", "workflow_call"])
+        self.assertEqual(
+            list(flow.get("on", flow.get(True))), ["workflow_dispatch", "workflow_call"]
+        )
         caller = yaml.safe_load((ROOT / ".github/workflows/deploy.yml").read_text())
         self.assertEqual(caller["jobs"]["scene-room"]["uses"], "./.github/workflows/scene-room.yml")
         steps = flow["jobs"]["deploy"]["steps"]
@@ -104,13 +106,78 @@ class RoomDeployTests(unittest.TestCase):
         self.assertEqual(services["env"]["API_BASE_URL"], deploy.BASE)
         room = tomllib.loads((ROOT / "infra/livekit/fly.toml").read_text())
         self.assertEqual(
-            [
-                (s["protocol"], s["internal_port"], s["ports"][0]["port"])
-                for s in room["services"]
-            ],
+            [(s["protocol"], s["internal_port"], s["ports"][0]["port"]) for s in room["services"]],
             [("tcp", 7880, 443), ("tcp", 7881, 7881), ("udp", 7882, 7882)],
         )
         cfg = yaml.safe_load(room["env"]["LIVEKIT_CONFIG"])
         self.assertFalse(cfg["rtc"]["use_external_ip"])
-        self.assertEqual(cfg["rtc"]["ips"]["includes"], ["@LOCAL@/32"])
+        self.assertEqual(cfg["rtc"]["ips"]["includes"], ["@LOCAL@/32", "@PRIVATE@/128"])
+        # IPv4 only: the 6PN host candidate must match no rewrite rule.
         self.assertEqual(cfg["rtc"]["node_ip"], "@PUBLIC@")
+
+
+class RoomStartTests(unittest.TestCase):
+    """infra/livekit/start.py renders the boot-time addresses into the config."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("room_start", ROOT / "infra/livekit/start.py")
+        self.start = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.start)
+        room = tomllib.loads((ROOT / "infra/livekit/fly.toml").read_text())
+        self.template = room["env"]["LIVEKIT_CONFIG"]
+        self.bound = []
+        test = self
+
+        class Probe:
+            def __init__(self, family, kind):
+                self.family = family
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def bind(self, address):
+                test.bound.append((self.family, address))
+
+        self.enterContext(patch.object(self.start.socket, "socket", Probe))
+        self.enterContext(
+            patch.object(self.start.socket, "gethostbyname", return_value="172.19.0.5")
+        )
+
+    def test_renders_public_local_and_6pn(self):
+        out = self.start.configure(self.template, "188.93.149.225", "fdaa:0:1:a7b:4e9:b5b4:79c5:2")
+        rtc = yaml.safe_load(out)["rtc"]
+        self.assertNotIn("@", out)
+        self.assertEqual(rtc["node_ip"], "188.93.149.225")
+        self.assertEqual(
+            rtc["ips"]["includes"], ["172.19.0.5/32", "fdaa:0:1:a7b:4e9:b5b4:79c5:2/128"]
+        )
+        self.assertEqual(
+            self.bound,
+            [
+                (socket.AF_INET, ("172.19.0.5", 7882)),
+                (socket.AF_INET6, ("fdaa:0:1:a7b:4e9:b5b4:79c5:2", 7882)),
+            ],
+        )
+
+    def test_bad_6pn_address_keeps_the_public_room_up(self):
+        for bad in (
+            "2001:4860::1",
+            "fe80::1",
+            "10.0.0.1",
+            "::1",
+            "::",
+            "::ffff:10.0.0.1",
+            "fd00::1",
+            "",
+            None,
+        ):
+            with self.subTest(bad=bad):
+                self.bound.clear()
+                out = self.start.configure(self.template, "188.93.149.225", bad)
+                rtc = yaml.safe_load(out)["rtc"]
+                self.assertNotIn("@", out)
+                self.assertEqual(rtc["ips"]["includes"], ["172.19.0.5/32"])
+                self.assertEqual(self.bound, [(socket.AF_INET, ("172.19.0.5", 7882))])
