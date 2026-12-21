@@ -168,7 +168,12 @@ private typealias CameraStyle = HexStyle
             capture: capture,
             siteName: model.siteName, siteID: model.siteID, duration: model.captureDuration,
             train: { trainCapture = capture },
-            onSettings: onSettings, onSite: { showSites = true }, done: model.dismissCapture)
+            onSettings: onSettings, onSite: { showSites = true }, done: model.dismissCapture,
+            leave: {
+              model.requestedPlace = capture.id
+              model.dismissCapture()
+              onCaptures?()
+            })
         }
       }
     }
@@ -589,6 +594,7 @@ private typealias CameraStyle = HexStyle
   let onSettings: (() -> Void)?
   let onSite: () -> Void
   let done: () -> Void
+  let leave: () -> Void
   @State private var replay = false
   @State private var queue = CaptureUploadQueue.shared
   @Environment(\.scenePhase) private var scenePhase
@@ -661,6 +667,11 @@ private typealias CameraStyle = HexStyle
         do { try await Task.sleep(for: .seconds(1)) } catch { return }
         await queue.refresh(capture, reconcile: true)
       }
+    }
+    .task(id: PostScanExit.leaves(transfer.phase, replaying: replay)) {
+      guard !LaunchMode.current.isUITest, PostScanExit.leaves(transfer.phase, replaying: replay) else { return }
+      do { try await Task.sleep(for: PostScanExit.beat) } catch { return }
+      if PostScanExit.leaves(transfer.phase, replaying: replay) { leave() }
     }
     .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await upload() } } }
     .onChange(of: siteID) { _, _ in Task { await upload() } }
