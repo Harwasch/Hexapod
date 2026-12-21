@@ -21,7 +21,7 @@ def main(argv: list[str] | None = None) -> None:
         counts = place_retention.purge(db, write=args.apply)
         if args.apply:
             db.commit()
-            # Commits per file. Needs the configured bucket to abort multiparts.
+            # Commits one locked batch. Needs the configured bucket to abort multiparts.
             counts["expiredUploads"] = captures.expire_stale_uploads(
                 db, get_storage(), limit=10_000
             )

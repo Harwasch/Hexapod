@@ -238,7 +238,7 @@ def create_handoff(db: Session, settings: Settings, capture_id: uuid.UUID) -> Ca
 
 
 def get_file(db: Session, capture_id: uuid.UUID, file_id: uuid.UUID) -> CaptureFile:
-    file = db.get(CaptureFile, file_id)
+    file = db.get(CaptureFile, file_id, with_for_update=True)
     if file is None or file.capture_id != capture_id:
         raise NotFoundError("capture file", file_id)
     return file
@@ -332,16 +332,15 @@ def drop_upload(storage: ObjectStorage, file: CaptureFile) -> None:
     file.parts_completed = 0
 
 
-def expire_if_stale(
-    db: Session, storage: ObjectStorage, file: CaptureFile, now: datetime | None = None
-) -> bool:
+def expire_if_stale(storage: ObjectStorage, file: CaptureFile, now: datetime | None = None) -> bool:
     now = now or datetime.now(tz=UTC)
     if file.status is not UploadStatus.IN_PROGRESS or now - file.updated_at < STALE_UPLOAD:
+        return False
+    if not file.capture.metadata_.get("bundleFormat"):
         return False
     drop_upload(storage, file)
     file.status = UploadStatus.ABORTED
     _refresh_capture_status(file.capture)
-    db.commit()
     return True
 
 
@@ -352,14 +351,22 @@ def expire_stale_uploads(
     now = now or datetime.now(tz=UTC)
     stale = db.scalars(
         select(CaptureFile)
+        .join(Capture)
         .where(
+            Capture.metadata_["bundleFormat"].as_string().is_not(None),
             CaptureFile.status == UploadStatus.IN_PROGRESS,
             CaptureFile.updated_at < now - STALE_UPLOAD,
         )
+        .with_for_update(skip_locked=True)
+        .execution_options(populate_existing=True)
         .order_by(CaptureFile.updated_at)
         .limit(limit)
     ).all()
-    return sum(expire_if_stale(db, storage, file, now) for file in stale)
+    # Keep every lock until all selected handles have been checked.
+    count = sum(expire_if_stale(storage, file, now) for file in stale)
+    if stale:
+        db.commit()
+    return count
 
 
 def expired(file: CaptureFile) -> GoneError:
@@ -378,7 +385,10 @@ def presign_parts(
 ) -> UploadWindow:
     """The next window, or the same one again — this is also how a resume works."""
     file = get_file(db, capture_id, file_id)
-    if expire_if_stale(db, storage, file) or file.status is UploadStatus.ABORTED:
+    if expire_if_stale(storage, file):
+        db.commit()
+        raise expired(file)
+    if file.status is UploadStatus.ABORTED:
         # Terminal for this upload id. The phone stops retrying and registers again.
         raise expired(file)
     if file.status is not UploadStatus.IN_PROGRESS or file.upload_id is None:
@@ -408,7 +418,10 @@ def complete_file(
     payload: CaptureFileComplete,
 ) -> CaptureFile:
     file = get_file(db, capture_id, file_id)
-    if expire_if_stale(db, storage, file) or file.status is UploadStatus.ABORTED:
+    if expire_if_stale(storage, file):
+        db.commit()
+        raise expired(file)
+    if file.status is UploadStatus.ABORTED:
         raise expired(file)
     if file.status is not UploadStatus.IN_PROGRESS or file.upload_id is None:
         raise ConflictError(

@@ -83,3 +83,17 @@ def test_a_rebuilt_archive_of_another_size_restarts_the_upload(
     again = capture_bundles.register(db, storage, capture, smaller)
     assert again.id == file.id and again.bytes == 120_000_000
     assert again.status is UploadStatus.IN_PROGRESS
+
+
+def test_sweep_locks_only_bundle_uploads_until_the_batch_finishes() -> None:
+    from unittest.mock import MagicMock
+
+    from sqlalchemy.dialects import postgresql
+
+    session = MagicMock()
+    session.scalars.return_value.all.return_value = []
+    captures.expire_stale_uploads(session, MagicMock())
+    stmt = session.scalars.call_args.args[0]
+    sql = str(stmt.compile(dialect=postgresql.dialect()))
+    assert "FOR UPDATE SKIP LOCKED" in sql and "JOIN captures" in sql
+    assert "bundleFormat" in stmt.compile().params.values()

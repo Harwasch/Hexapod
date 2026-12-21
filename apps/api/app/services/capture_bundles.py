@@ -87,7 +87,6 @@ def locked_capture(db: Session, capture_id: uuid.UUID) -> Capture:
 def register(
     db: Session, storage: ObjectStorage, capture_id: uuid.UUID, payload: CaptureFileCreate
 ) -> CaptureFileRead:
-    capture = locked_capture(db, capture_id)
     if (
         payload.filename != "capture.hexcap"
         or payload.content_type != CONTENT_TYPE
@@ -100,11 +99,13 @@ def register(
     # Any bundle registration also abandons other phones' silent uploads, so one
     # expired archive cannot hold a capture queue (or its storage) forever.
     captures.expire_stale_uploads(db, storage)
+    # The sweep can commit. Acquire the registration lock only afterwards.
+    capture = locked_capture(db, capture_id)
     if capture.files:
         if len(capture.files) != 1:
             raise ConflictError("bundle requires exactly one archive")
         file = capture.files[0]
-        captures.expire_if_stale(db, storage, file)
+        db.refresh(file, with_for_update=True)
         if file.filename != payload.filename or file.content_type != CONTENT_TYPE:
             raise ConflictError("bundle upload differs from the existing upload")
         if file.status is UploadStatus.COMPLETE:
@@ -112,7 +113,10 @@ def register(
                 raise ConflictError("bundle upload differs from the existing upload")
             return captures.file_to_read(file)
         if file.status is UploadStatus.IN_PROGRESS and file.bytes == payload.bytes:
-            return captures.file_to_read(file)  # resume
+            if not captures.expire_if_stale(storage, file):
+                file.updated_at = datetime.now(tz=UTC)
+                db.commit()
+                return captures.file_to_read(file)  # resume
         # A manual retry after an expired, aborted or failed upload, or a rebuilt
         # archive of another size, restarts the same bundle on the same row.
         return restart(db, storage, capture, file, payload)
