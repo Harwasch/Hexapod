@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.orm import Session
 
 from app.models.scene import Element, Revision, SceneEvent, SceneScan
@@ -28,7 +28,7 @@ def hidden_publishers(
     db: Session, scene_id: UUID, *, include_unregistered: bool = False
 ) -> set[str]:
     """An unaligned scan has no place coordinates until an explicit move registers it."""
-    hidden = SceneScan.deleted_at.is_not(None)
+    hidden: ColumnElement[bool] = SceneScan.deleted_at.is_not(None)
     if not include_unregistered:
         hidden = hidden | (SceneScan.result == "unregistered")
     return {

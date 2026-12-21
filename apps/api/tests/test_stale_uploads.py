@@ -88,12 +88,13 @@ def test_a_rebuilt_archive_of_another_size_restarts_the_upload(
 def test_sweep_locks_only_bundle_uploads_until_the_batch_finishes() -> None:
     from unittest.mock import MagicMock
 
-    from sqlalchemy.dialects import postgresql
+    from sqlalchemy import create_engine
 
     session = MagicMock()
     session.scalars.return_value.all.return_value = []
     captures.expire_stale_uploads(session, MagicMock())
     stmt = session.scalars.call_args.args[0]
-    sql = str(stmt.compile(dialect=postgresql.dialect()))
+    dialect = create_engine("postgresql+psycopg://").dialect
+    sql = str(stmt.compile(dialect=dialect))
     assert "FOR UPDATE SKIP LOCKED" in sql and "JOIN captures" in sql
     assert "bundleFormat" in stmt.compile().params.values()

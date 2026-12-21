@@ -195,14 +195,12 @@ def test_unregistered_evidence_is_excluded_from_place_geometry() -> None:
     from unittest.mock import MagicMock
     from uuid import uuid4
 
-    from sqlalchemy.dialects import postgresql
-
     from app.models.base import utcnow
     from app.services.scene_history import visible_elements
 
     db = MagicMock()
     visible_elements(db, uuid4(), utcnow(), utcnow())
-    filters = db.scalars.call_args.args[0].compile(dialect=postgresql.dialect())
+    filters = db.scalars.call_args.args[0].compile()
     assert "unregistered" in filters.params.values()
 
 

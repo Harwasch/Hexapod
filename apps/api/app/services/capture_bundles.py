@@ -112,11 +112,14 @@ def register(
             if file.bytes != payload.bytes:
                 raise ConflictError("bundle upload differs from the existing upload")
             return captures.file_to_read(file)
-        if file.status is UploadStatus.IN_PROGRESS and file.bytes == payload.bytes:
-            if not captures.expire_if_stale(storage, file):
-                file.updated_at = datetime.now(tz=UTC)
-                db.commit()
-                return captures.file_to_read(file)  # resume
+        if (
+            file.status is UploadStatus.IN_PROGRESS
+            and file.bytes == payload.bytes
+            and not captures.expire_if_stale(storage, file)
+        ):
+            file.updated_at = datetime.now(tz=UTC)
+            db.commit()
+            return captures.file_to_read(file)  # resume
         # A manual retry after an expired, aborted or failed upload, or a rebuilt
         # archive of another size, restarts the same bundle on the same row.
         return restart(db, storage, capture, file, payload)
