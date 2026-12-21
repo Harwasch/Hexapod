@@ -179,3 +179,55 @@ test("only a displayed tile fades its own supporting photo", async () => {
     await layer.dispose?.();
   }
 });
+
+test("with a manifest, coarse photos load everywhere first, then full frames replace them", async () => {
+  const state = memory();
+  vi.stubGlobal("createImageBitmap", () => Promise.resolve({ close: vi.fn() }));
+  const requests: string[] = [];
+  const renderer = { domElement: document.createElement("canvas") } as WebGLRenderer;
+  const layer = photo({
+    read: vi.fn(),
+    state,
+    renderer,
+    camera: new PerspectiveCamera(),
+    invalidate: vi.fn(),
+    lod: Promise.resolve({ version: 3, mesh: [], photoMax: 256 }),
+    preview: (version, _signal, max) => {
+      requests.push(String(version) + (max ? "@" + String(max) : ""));
+      return Promise.resolve(patchBytes());
+    },
+  });
+  for (const version of [1, 2, 3])
+    state.apply({
+      op: "upsert",
+      ms: version,
+      version,
+      element: {
+        id: "kf:p:" + String(version),
+        version,
+        createdAt: new Date(version).toISOString(),
+        supersededAt: null,
+        layer: "photo",
+        class: version === 3 ? "spz" : "keyframe",
+        pose: [0, 0, 0, 0, 0, 0, 1],
+        bounds: [],
+        // The tile covers keyframe 2, but has not drawn yet.
+        evidenceRefs: version === 3 ? ["kf:p:2"] : [],
+        provenance: "observed",
+      },
+    });
+  try {
+    await Promise.resolve();
+    await vi.waitFor(() => {
+      layer.frame?.(Infinity);
+      expect(requests).toContain("1");
+    });
+    expect(requests.slice(0, 2).sort()).toEqual(["1@256", "2@256"]);
+    // Keyframe 2 is covered by a tile, so it never fetches a full frame.
+    expect(requests).not.toContain("2");
+    expect(renderer.domElement.dataset.patches).toBe("2");
+  } finally {
+    vi.unstubAllGlobals();
+    await layer.dispose?.();
+  }
+});

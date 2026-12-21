@@ -97,3 +97,86 @@ test("Mesh recovers triangles from a full-size saved LiDAR grid in camera coordi
   await vi.waitFor(() => expect(layer.group.children[0]?.position.x).toBe(1));
   void layer.dispose?.();
 });
+
+const triangle = (anchor: number, z: number) =>
+  encode({
+    kind: "add",
+    anchor,
+    color: 0,
+    ms: 1,
+    values: [0, 0, z, 1, 0, z, 0, 1, z],
+    indices: [0, 1, 2],
+  });
+
+test("a coarse whole-place level draws first and covers chunks committed before it", async () => {
+  const { context, push } = fixture();
+  const level = (n: number) => {
+    const out = new Uint8Array(triangle(1, 0).length * n);
+    for (let i = 0; i < n; i++) out.set(triangle(i, i), i * triangle(1, 0).length);
+    return out.buffer;
+  };
+  const bytes = vi.fn((path: string) => Promise.resolve(level(path.endsWith("/0") ? 1 : 3)));
+  const layer = mesh({
+    ...context,
+    bytes,
+    lod: Promise.resolve({
+      version: 2,
+      mesh: [
+        { level: 1, triangles: 3, path: "/lod/mesh/1" },
+        { level: 0, triangles: 1, path: "/lod/mesh/0" },
+      ],
+    }),
+  });
+  push(1, "mesh:a:1", "mesh");
+  push(2, "mesh:a:2", "mesh");
+  await vi.waitFor(() => expect(layer.group.userData.lod).toBe(2));
+  expect(bytes.mock.calls.map((call) => call[0])).toEqual(["/lod/mesh/0", "/lod/mesh/1"]);
+  const coarse = layer.group.getObjectByName("lod");
+  expect(coarse?.children).toHaveLength(3);
+  layer.frame?.(Infinity);
+  expect(context.preview).not.toHaveBeenCalled();
+  push(3, "mesh:a:3", "mesh");
+  layer.frame?.(Infinity);
+  await vi.waitFor(() => expect(layer.group.children).toHaveLength(2));
+  expect(context.preview).toHaveBeenCalledTimes(1);
+  void layer.dispose?.();
+});
+
+test("a live room anchor replaces its saved revision", async () => {
+  const { context, push } = fixture();
+  const layer = mesh(context);
+  push(1, "mesh:phone:4", "mesh");
+  layer.frame?.(1);
+  await vi.waitFor(() => expect(layer.group.children).toHaveLength(1));
+  layer.packet?.(
+    "phone",
+    {
+      kind: "add",
+      anchor: 4,
+      color: 0,
+      ms: 2,
+      values: [0, 0, 0, 1, 0, 0, 0, 1, 0],
+      indices: [0, 1, 2],
+    },
+    0,
+  );
+  layer.frame?.(1);
+  expect(layer.group.children).toHaveLength(1);
+  layer.packet?.("phone", { kind: "remove", anchor: 4, ms: 3 }, 0);
+  layer.frame?.(1);
+  await vi.waitFor(() => expect(layer.group.children).toHaveLength(1));
+  void layer.dispose?.();
+});
+
+test("loads up to six chunks at once, nearest the camera first", () => {
+  const { context, push } = fixture();
+  context.preview.mockReturnValue(new Promise(() => undefined));
+  context.camera.position.set(9, 0, 0);
+  const layer = mesh(context);
+  for (let v = 1; v <= 9; v++) push(v, "mesh:a:" + String(v), "mesh");
+  layer.frame?.(Infinity);
+  expect(context.preview.mock.calls.map((call) => (call as unknown[])[0])).toEqual([
+    9, 8, 7, 6, 5, 4,
+  ]);
+  void layer.dispose?.();
+});

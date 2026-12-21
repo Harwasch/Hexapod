@@ -1,5 +1,5 @@
 import type * as LiveSpark from "../../view/liveSpark";
-import { Group } from "three";
+import { Group, Vector3 } from "three";
 import type { SparkRenderer, SplatMesh } from "@sparkjsdev/spark";
 import type { Snapshot } from "../store";
 import type { Factory } from "./layer";
@@ -9,18 +9,37 @@ type Element = Snapshot["elements"][number];
 type Patch = Awaited<ReturnType<typeof projection>>;
 interface Item {
   version: number;
+  /** Longest edge requested, 0 for the full-resolution keyframe. */
+  max: number;
   dispose: () => void;
   patch?: Patch;
   tile?: SplatMesh;
   fade?: number;
 }
 
-export const photo: Factory = ({ state, preview, renderer, invalidate }) => {
+// Thumbnails are small, so fetch many at once. Full frames refine slowly.
+const COARSE = 6;
+const FINE = 2;
+
+export const photo: Factory = ({ state, preview, renderer, invalidate, camera, lod, cutaway }) => {
   const group = new Group();
+  // Wait for the manifest before choosing a size, so nothing is read twice.
+  let photoMax: number | undefined;
+  let ready = !lod;
+  void lod
+    ?.then((manifest) => {
+      photoMax = manifest?.photoMax ?? undefined;
+    })
+    .catch(() => undefined)
+    .finally(() => {
+      ready = true;
+      invalidate();
+    });
   const stats = renderer.domElement.dataset;
   const loaded = new Map<string, Item>();
-  const loading = new Map<string, { version: number; abort: AbortController }>();
-  const failed = new Map<number, number>();
+  const loading = new Map<string, { version: number; max: number; abort: AbortController }>();
+  const failed = new Map<string, number>();
+  const where = new Vector3();
   let library: Promise<typeof LiveSpark> | undefined;
   const streaming = () => (library ??= import("../../view/liveSpark"));
   let spark: SparkRenderer | undefined;
@@ -44,17 +63,21 @@ export const photo: Factory = ({ state, preview, renderer, invalidate }) => {
     }
   }
 
-  async function load(e: Element, signal: AbortSignal): Promise<Item> {
-    const data = await preview(e.version, signal);
+  async function load(e: Element, signal: AbortSignal, max: number): Promise<Item> {
+    const data = await (max ? preview(e.version, signal, max) : preview(e.version, signal));
     signal.throwIfAborted();
     const version = e.version;
     if (e.class === "keyframe") {
       const patch = await projection(data, e.pose);
+      cutaway?.apply(patch.mesh.material);
+      group.userData.thumbnails = Number(group.userData.thumbnails ?? 0) + (max ? 1 : 0);
+      stats.photoLevel = max ? "coarse" : "full";
       patch.mesh.onAfterRender = () => {
         if (!stats.photoAt && patch.mesh.geometry.index?.count) stats.photoAt = String(Date.now());
       };
       return {
         version,
+        max,
         patch,
         dispose() {
           group.remove(patch.mesh);
@@ -79,6 +102,7 @@ export const photo: Factory = ({ state, preview, renderer, invalidate }) => {
     }
     return {
       version,
+      max: 0,
       tile,
       dispose() {
         group.remove(tile);
@@ -87,10 +111,11 @@ export const photo: Factory = ({ state, preview, renderer, invalidate }) => {
     };
   }
 
-  function start(e: Element) {
+  const key = (e: Element, max: number) => String(e.version) + "@" + String(max);
+  function start(e: Element, max: number) {
     const abort = new AbortController();
-    loading.set(e.id, { version: e.version, abort });
-    void load(e, abort.signal)
+    loading.set(e.id, { version: e.version, max, abort });
+    void load(e, abort.signal, max)
       .then((item) => {
         if (abort.signal.aborted) {
           item.dispose();
@@ -100,12 +125,12 @@ export const photo: Factory = ({ state, preview, renderer, invalidate }) => {
         loaded.set(e.id, item);
         if (item.patch) group.add(item.patch.mesh);
         if (item.tile) group.add(item.tile);
-        failed.delete(e.version);
+        failed.delete(key(e, max));
       })
       .catch(() => {
         if (abort.signal.aborted) return;
         // Keep the previous revision on screen during a transient fetch failure.
-        failed.set(e.version, Date.now() + 3000);
+        failed.set(key(e, max), Date.now() + 3000);
         retry ??= setTimeout(() => {
           retry = undefined;
           invalidate();
@@ -133,9 +158,10 @@ export const photo: Factory = ({ state, preview, renderer, invalidate }) => {
       for (const row of rows) {
         if (row.class !== "keyframe") continue;
         const item = loaded.get(row.id);
-        // Late joiners only need the SPZ for completed batches.
-        if (covered.has(row.id) && !item && !loading.has(row.id)) continue;
         const fade = covered.get(row.id);
+        // Late joiners skip photos whose tile is already on screen. Until a
+        // tile draws, its photos stay, so a slow or failed tile hides nothing.
+        if (fade !== undefined && !item && !loading.has(row.id)) continue;
         const opacity =
           fade === undefined
             ? 1
@@ -160,11 +186,34 @@ export const photo: Factory = ({ state, preview, renderer, invalidate }) => {
       for (const [id, request] of loading) {
         if (wanted.get(id)?.version !== request.version) request.abort.abort();
       }
-      for (const e of wanted.values()) {
-        if (loading.size >= 2) break;
-        if (loaded.get(e.id)?.version === e.version || loading.has(e.id)) continue;
-        if ((failed.get(e.version) ?? 0) > Date.now()) continue;
-        start(e);
+      if (ready) {
+        // Coarse photos everywhere first, then tiles, then full frames for
+        // photos no tile replaces. Nearest the camera first within each pass.
+        const coarse = photoMax ?? 0;
+        const distance = (e: Element) =>
+          where.fromArray(e.pose).distanceToSquared(camera.position) || 0;
+        const passes: [Element[], number, number][] = [];
+        const missing: Element[] = [];
+        const sharpen: Element[] = [];
+        const splats: Element[] = [];
+        for (const e of wanted.values()) {
+          if (loading.has(e.id)) continue;
+          const item = loaded.get(e.id);
+          if (e.class === "spz") {
+            if (item?.version !== e.version) splats.push(e);
+          } else if (item?.version !== e.version) missing.push(e);
+          else if (item.max && !covered.has(e.id)) sharpen.push(e);
+        }
+        passes.push([missing, coarse, COARSE], [splats, 0, FINE]);
+        if (!missing.length) passes.push([sharpen, 0, FINE]);
+        for (const [list, max, limit] of passes) {
+          list.sort((a, b) => distance(a) - distance(b));
+          for (const e of list) {
+            if (loading.size >= limit) break;
+            if ((failed.get(key(e, max)) ?? 0) > Date.now()) continue;
+            start(e, max);
+          }
+        }
       }
       if (!tiles.length) {
         stats.splats = "0";
