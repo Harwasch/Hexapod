@@ -165,7 +165,15 @@ enum HexStyle {
         for index in next.indices { await next[index].refresh(configuration: registry.configuration) }
       }
       ModelQueue.shared.restore(next.map(\.local))
-      // Display local evidence immediately, including while the API is cold or offline.
+      let base = root.deletingLastPathComponent()
+      if history.isEmpty && !LaunchMode.current.isUITest {
+        let configuration = registry.configuration
+        history = await Task.detached(priority: .utility) {
+          PhoneHistoryCache.load(in: base, for: configuration)
+        }.value
+      }
+      // Display local evidence and the last known device history immediately,
+      // including while the API is cold or offline.
       places = history.isEmpty ? ScanPlace.grouped(next) : ScanPlace.grouped(next, history: history)
       revision += 1
       if !loaded, let initialScan {
@@ -178,6 +186,8 @@ enum HexStyle {
         !Task.isCancelled, reading == read else { return }
       let openID = places.first { $0.id == selected }?.latest?.id
       history = remote
+      let configuration = registry.configuration
+      Task.detached(priority: .utility) { PhoneHistoryCache.save(remote, in: base, for: configuration) }
       places = ScanPlace.grouped(next, history: remote)
       if let openID { selected = places.first { $0.scans.contains { $0.id == openID } }?.id }
       revision += 1

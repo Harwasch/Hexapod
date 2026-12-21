@@ -165,3 +165,29 @@ import Testing
   #expect(places.filter { $0.target.sceneID == nil }.count == 1)
   #expect(try FileManager.default.contentsOfDirectory(atPath: folder.deletingLastPathComponent().path).count == 1)
 }
+
+// Past scans stay visible at a cold launch or offline: the last device history is
+// cached per API origin and merged with local rows without duplicates.
+@Test func cachedPhoneHistoryMergesWithLocalRowsOnce() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let config = ServiceConfiguration(baseURL: URL(string: "https://api.example.invalid"), writeToken: "k")
+  let other = ServiceConfiguration(baseURL: URL(string: "https://staging.example.invalid"), writeToken: "k")
+  let local = UUID(), scene = UUID(), cloud = UUID()
+  let date = Date(timeIntervalSince1970: 1_800_000_000)
+  let visits = [
+    PhoneScan(scanId: local, placeId: scene, name: "Shed", startedAt: date),
+    PhoneScan(scanId: cloud, placeId: scene, name: "Shed", startedAt: date - 86400),
+  ]
+  PhoneHistoryCache.save(visits, in: root, for: config)
+  #expect(PhoneHistoryCache.load(in: root, for: other).isEmpty)
+  let cached = PhoneHistoryCache.load(in: root, for: config)
+  #expect(cached.map(\.scanId) == visits.map(\.scanId))
+  let folder = root.appendingPathComponent("Captures/" + local.uuidString.lowercased())
+  try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+  let places = ScanPlace.grouped([CaptureRow(LocalCapture(directory: folder, upload: nil))],
+    history: cached + cached)
+  let shed = try #require(places.first { $0.id == .scene(scene) })
+  #expect(places.count == 1)
+  #expect(shed.scans.count == 1 && shed.timeline.count == 2)
+}

@@ -107,6 +107,8 @@ enum PhoneHistory {
     let nextCursor: String?
   }
 
+  static let maximumPages = 50
+
   static func fetch(configuration: ServiceConfiguration, local: [CaptureRow],
     client: APIClient = APIClient(), instanceID: String? = nil) async throws -> [PhoneScan] {
     guard let root = configuration.sceneRoot, !configuration.writeToken.isEmpty,
@@ -129,7 +131,10 @@ enum PhoneHistory {
     }
     var seen = Set<String>(), scans = [PhoneScan]()
     var cursor: String?
+    var pages = 0
     repeat {
+      pages += 1
+      guard pages <= maximumPages else { break }
       request.httpBody = try JSONEncoder().encode(Query(scanIds: ids.sorted { $0.uuidString < $1.uuidString },
         captureIds: captures, cursor: cursor))
       let page = try decoder.decode(Page.self, from: try await client.data(for: request))
@@ -144,7 +149,32 @@ enum PhoneHistory {
   }
 }
 
-struct PhoneScan: Decodable, Sendable {
+/// The last device history the server returned, so past visits still show at a
+/// cold launch or offline. Read-only evidence: it never creates files or jobs.
+struct PhoneHistoryCache: Codable, Sendable {
+  let origin: String
+  let scans: [PhoneScan]
+
+  static func url(in base: URL) -> URL { base.appendingPathComponent("PhoneHistory.json") }
+
+  static func load(in base: URL, for configuration: ServiceConfiguration) -> [PhoneScan] {
+    guard let origin = configuration.sceneRoot?.absoluteString,
+      let data = try? ScanMetadata.read(url(in: base), limit: 8 << 20),
+      let cache = try? JSONDecoder().decode(Self.self, from: data), cache.origin == origin
+    else { return [] }
+    return cache.scans
+  }
+
+  static func save(_ scans: [PhoneScan], in base: URL, for configuration: ServiceConfiguration) {
+    guard let origin = configuration.sceneRoot?.absoluteString else { return }
+    do {
+      try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+      try JSONEncoder().encode(Self(origin: origin, scans: scans)).write(to: url(in: base), options: .atomic)
+    } catch { NSLog("Phone history not cached") }
+  }
+}
+
+struct PhoneScan: Codable, Sendable {
   var scanId, captureId, placeId: UUID?
   var name: String?
   let startedAt: Date
