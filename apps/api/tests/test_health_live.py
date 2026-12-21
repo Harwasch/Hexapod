@@ -41,6 +41,7 @@ def test_phone_lock_retries_only_a_dropped_first_statement() -> None:
     from app.api.v1.places import lock_scan
 
     db = Mock()
+    db.in_transaction.return_value = False
     dropped = OperationalError("lock", {}, Exception(), connection_invalidated=True)
     db.execute.side_effect = [dropped, None]
     lock_scan(db, uuid4())
@@ -63,3 +64,14 @@ def test_warmup_initializes_codecs_and_pool(monkeypatch: pytest.MonkeyPatch) -> 
     warm_admission()
     db.execute.assert_called_once()
     assert "ST_DWithin" in str(db.execute.call_args.args[0])
+
+
+def test_database_connections_have_a_connect_timeout() -> None:
+    """A cold or unreachable database must not hang startup warm-up forever."""
+    from app.config import get_settings
+    from app.db import get_engine
+
+    engine = get_engine("postgresql+psycopg://user@db.invalid/twin", pool_size=1)
+    assert engine.url.query["connect_timeout"] == str(get_settings().database_connect_timeout_s)
+    explicit = get_engine("postgresql+psycopg://user@db.invalid/twin?connect_timeout=3")
+    assert explicit.url.query["connect_timeout"] == "3"
