@@ -40,6 +40,8 @@ class ScanBuild(CamelModel):
 
 
 class SceneRead(SceneCreate):
+    visit_count: int | None = None
+    merged_into: UUID | None = None
     updated_at: AwareDatetime | None = None
     thumbnail_version: int | None = None
     stopped_at: AwareDatetime | None = None

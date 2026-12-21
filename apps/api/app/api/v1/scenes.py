@@ -187,6 +187,21 @@ def scenes(
         .tuples()
         .all()
     )
+    counts = dict(
+        db.execute(select(SceneScan.scene_id, func.count()).group_by(SceneScan.scene_id))
+        .tuples()
+        .all()
+    )
+    aliases = dict(
+        db.execute(
+            select(SceneEvent.scene_id, SceneEvent.payload["mergedInto"].as_string())
+            .where(SceneEvent.kind == "departed", SceneEvent.payload.has_key("mergedInto"))
+            .distinct(SceneEvent.scene_id)
+            .order_by(SceneEvent.scene_id, SceneEvent.version.desc())
+        )
+        .tuples()
+        .all()
+    )
     rows = []
     for row in db.scalars(stmt):
         selected = (
@@ -196,6 +211,9 @@ def scenes(
         )
         item = describe(db, row, selected)
         item.thumbnail_version = covers.get(row.id)
+        item.visit_count = counts.get(row.id, 0)
+        if not item.visit_count and row.id in aliases:
+            item.merged_into = UUID(aliases[row.id])
         rows.append(item)
     return rows
 

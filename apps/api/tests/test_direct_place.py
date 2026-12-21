@@ -11,7 +11,8 @@ from app.api.v1 import places
 from app.config import Settings
 from app.main import create_app
 from app.models.scene import Scene
-from app.services import phone_key
+from app.schemas.scene import MatchScan
+from app.services import phone_access, phone_key
 from tests.test_places import observation
 
 
@@ -35,14 +36,12 @@ def test_direct_place(path: str, monkeypatch: pytest.MonkeyPatch) -> None:
     )
     app.dependency_overrides[_db] = lambda: db
     budget = Mock()
-    monkeypatch.setattr(places.phone_access, "creation_budget", budget)
+    monkeypatch.setattr(phone_access, "creation_budget", budget)
     monkeypatch.setattr(places, "nearby", Mock(side_effect=AssertionError))
     monkeypatch.setattr(
         places,
         "baseline",
-        lambda *args: places.observations(
-            places.s.MatchScan.model_validate({"keyframes": [observation()]})
-        ),
+        lambda *args: places.observations(MatchScan.model_validate({"keyframes": [observation()]})),
     )
     body = {
         "name": "Revisit",

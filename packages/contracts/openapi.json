@@ -23626,6 +23626,18 @@
             "title": "Keepimproving",
             "type": "boolean"
           },
+          "mergedInto": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mergedinto"
+          },
           "name": {
             "maxLength": 160,
             "minLength": 1,
@@ -23698,6 +23710,17 @@
           "version": {
             "title": "Version",
             "type": "integer"
+          },
+          "visitCount": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Visitcount"
           }
         },
         "required": [

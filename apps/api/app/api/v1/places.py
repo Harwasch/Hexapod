@@ -125,7 +125,10 @@ def nearby(
         return []
     # A shared phone key must never become a path into operator rooms.
     eligible = select(Sensor.id).where(
-        Sensor.scene_id == Scene.id, Sensor.simulated == simulated, Sensor.kind == "phone"
+        Sensor.scene_id == Scene.id,
+        ~Sensor.retired,
+        Sensor.simulated == simulated,
+        Sensor.kind == "phone",
     )
     stmt = (
         select(Scene)
@@ -417,6 +420,14 @@ def cover(scene_id: UUID, version: int, db: DbSession) -> Response:
 @router.post("/{scene_id}/scans/{scan_id}/move", dependencies=operator)
 def move_scan(scene_id: UUID, scan_id: UUID, value: s.MoveScan, db: DbSession) -> s.ScanRead:
     """Serialize both heads in UUID order and commit both sides or neither."""
+    result, _ = transfer(db, scene_id, scan_id, value, archive=False)
+    save(db)
+    return result
+
+
+def transfer(
+    db: Session, scene_id: UUID, scan_id: UUID, value: s.MoveScan, *, archive: bool
+) -> tuple[s.ScanRead, UUID]:
     if value.scene_id == scene_id:
         raise ConflictError("Same place")
     lock_scan(db, scan_id)
@@ -461,8 +472,13 @@ def move_scan(scene_id: UUID, scan_id: UUID, value: s.MoveScan, db: DbSession) -
         scan.result = "moved"
         scan.method = "sift-rgbd-icp"
         scan.residuals = fit.stats
-        existing = visible_elements(db, dest.id, now, now)
+        copied: dict[str, int] = {}
+        existing = [] if archive else visible_elements(db, dest.id, now, now)
         for row in visible_elements(db, source.id, now, now):
+            # A bulk fold leaves the original room intact. Only copy the
+            # independent RGB-D evidence, never overwrite shared models.
+            if archive and (row.layer != "photo" or row.class_name != "keyframe"):
+                continue
             if row.id == "tile:place" and any(
                 ref.startswith(f"kf:{device.id}:") for ref in row.evidence_refs
             ):
@@ -478,8 +494,13 @@ def move_scan(scene_id: UUID, scan_id: UUID, value: s.MoveScan, db: DbSession) -
             if not belongs(row, device.id):
                 continue
             write = rebase(db, source.id, dest.id, device.id, new.id, fit.transform, row, existing)
-            append(db, dest, write, now)
-            append(db, source, without_visit(db, source.id, device.id, row), now)
+            revision = append(db, dest, write, now)
+            if archive and revision.element_id:
+                copied[revision.element_id] = revision.version
+            else:
+                append(db, source, without_visit(db, source.id, device.id, row), now)
+        if archive and not copied:
+            raise ConflictError("Missing portable keyframes")
         result = s.ScanRead.model_validate(scan)
         for place, kind, record in ((source, "departed", old), (dest, "arrived", result)):
             event = s.EventCreate(
@@ -492,6 +513,12 @@ def move_scan(scene_id: UUID, scan_id: UUID, value: s.MoveScan, db: DbSession) -
                     "scan": record.model_dump(mode="json", by_alias=True),
                 },
             )
-            append(db, place, s.RevisionCreate(op="event", event=event), now)
-    save(db)
-    return result
+            if archive and kind == "departed":
+                event.payload.update(
+                    mergedInto=str(dest.id), copied=copied, replacement=str(new.id)
+                )
+            revision = append(db, place, s.RevisionCreate(op="event", event=event), now)
+            if kind == "departed":
+                departure = revision.event_id
+    assert departure is not None
+    return result, departure

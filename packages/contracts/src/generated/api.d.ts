@@ -12479,6 +12479,8 @@ export interface components {
              * @default false
              */
             keepImproving?: boolean;
+            /** Mergedinto */
+            mergedInto?: string | null;
             /** Name */
             name: string;
             /** Quality */
@@ -12493,6 +12495,8 @@ export interface components {
             updatedAt?: string | null;
             /** Version */
             version: number;
+            /** Visitcount */
+            visitCount?: number | null;
         };
         /** ScoutCapture */
         ScoutCapture: {

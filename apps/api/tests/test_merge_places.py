@@ -1,0 +1,128 @@
+from typing import Any
+from unittest.mock import MagicMock
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from app.api.v1.places import observations
+from app.schemas.scene import MatchScan
+from app.scripts import merge_places as merge
+from app.services.errors import ConflictError
+from tests.test_places import ROOT, observation, start
+from tests.test_places import rooms as rooms
+
+
+def test_groups_need_gps_and_unique_visual_support() -> None:
+    views = observations(MatchScan.model_validate({"keyframes": [observation()]}))
+    unrelated = observations(MatchScan.model_validate({"keyframes": [observation(4)]}))
+    a, b, c = uuid4(), uuid4(), uuid4()
+    result = merge.choose(views, [(a, views), (b, unrelated)])
+    assert result and result[0] == a
+    assert merge.choose(views, [(a, views), (c, views)]) is None
+    assert merge.choose(views, [(b, unrelated)]) is None
+    assert merge.choose([], [(a, views)]) is None
+    assert merge.capture_fix({"lat": 0, "lon": 0, "locationAccuracyM": 151}) is None
+    assert merge.capture_fix({"lat": 0, "lon": 0, "locationAccuracyM": 12}) is not None
+    assert not merge.arguments([]).apply
+    assert not merge.arguments(["--undo", str(a)]).apply
+
+
+def test_merge_then_undo(rooms: TestClient, db: Session) -> None:
+    first, place = start(rooms, [observation()])
+    second, old = start(rooms, [observation(offset=1)], choice="new")
+    for scan in [first, second]:
+        assert rooms.post(f"{ROOT}/phone/{scan}/stop").status_code == 200
+
+    def snapshot(key: str) -> dict[str, Any]:
+        return dict(rooms.get(f"{ROOT}/{key}/snapshot").json())
+
+    before = snapshot(old)
+    plans = list(merge.plan(db))
+    assert len(plans) == 1
+    assert snapshot(old) == before
+    event = merge.apply(db, *plans[0])
+    db.commit()
+    assert len(snapshot(place)["scans"]) == 2
+    assert len(snapshot(place)["elements"]) == 2
+    index = {row["id"]: row for row in rooms.get(ROOT).json()}
+    assert index[old]["mergedInto"] == place and index[place]["visitCount"] == 2
+    assert not list(merge.plan(db))
+    merge.undo(db, event)
+    db.commit()
+    for key in ["scans", "sensors", "elements"]:
+        assert snapshot(old)[key] == before[key]
+    assert len(snapshot(place)["elements"]) == len(snapshot(place)["scans"]) == 1
+
+
+def test_archived_visit_round_trip(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercise the real fit, keyframe rebase and reversal without a DB server."""
+    from app.api.v1 import places
+    from app.models.base import utcnow
+    from app.models.scene import Element, Scene, SceneEvent, ScenePreview, SceneScan, Sensor
+    from app.schemas import scene as s
+
+    now = utcnow()
+    source = Scene(id=uuid4(), version=1, phone_owned=True)
+    target = Scene(id=uuid4(), version=1, phone_owned=True)
+    device = Sensor(
+        id=uuid4(), scene_id=source.id, kind="phone", simulated=False, name="Phone", retired=False
+    )
+    scan = SceneScan(
+        id=uuid4(),
+        scene_id=source.id,
+        sensor_id=device.id,
+        pose=[0, 0, 0, 0, 0, 0, 1],
+        result="new",
+        method="origin",
+        residuals={},
+        started_at=now,
+        stopped_at=now,
+    )
+    views = observations(MatchScan.model_validate({"keyframes": [observation(offset=1)]}))
+    refs = observations(MatchScan.model_validate({"keyframes": [observation()]}))
+    frame = s.ElementRead(
+        id=f"kf:{device.id}:0",
+        version=1,
+        created_at=now,
+        superseded_at=None,
+        layer="photo",
+        class_name="keyframe",
+        pose=views[0].pose,
+        bounds=[0] * 6,
+        provenance="observed",
+        evidence_refs=[str(device.id)],
+    )
+    monkeypatch.setattr(
+        places, "baseline", lambda db, key, *args: views if key == source.id else refs
+    )
+    monkeypatch.setattr(places, "visible_elements", lambda *args: [frame])
+    db = MagicMock()
+    db.scalar.return_value = None
+    rows: dict[tuple[Any, Any], Any] = {
+        (Scene, source.id): source,
+        (Scene, target.id): target,
+        (Sensor, device.id): device,
+        (SceneScan, scan.id): scan,
+        (ScenePreview, (source.id, 1)): ScenePreview(content=views[0].patch),
+    }
+
+    def add(row: Any) -> None:
+        if isinstance(row, Element):
+            rows[Element, (row.scene_id, row.id, row.version)] = row
+        elif isinstance(row, (Sensor, SceneEvent)):
+            rows[type(row), row.id] = row
+
+    db.get.side_effect = lambda model, key, **kwargs: rows.get((model, key))
+    db.add.side_effect = add
+    event = merge.apply(db, source.id, scan.id, target.id)
+    assert scan.scene_id == target.id and device.retired
+    assert scan.pose[0] == pytest.approx(-1)
+    assert rows[SceneEvent, event].payload["copied"] == {f"kf:{scan.sensor_id}:0": 2}
+    db.scalar.side_effect = [None, None, MagicMock(op="upsert", version=2)]
+    merge.undo(db, event)
+    assert scan.scene_id == source.id and scan.sensor_id == device.id and not device.retired
+    assert scan.pose[0] == 0
+    with pytest.raises(ConflictError):
+        merge.undo(db, event)
