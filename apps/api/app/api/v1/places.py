@@ -23,7 +23,7 @@ from app.services import phone_access, scan_build
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.phone_device import device_hash
 from app.services.place_transfer import belongs, rebase, without_visit
-from app.services.relocalize import Fit, View, apply, matrix, pose_of, solve
+from app.services.relocalize import Array, Fit, View, apply, matrix, pose_of, solve
 from app.services.scene_history import visible_elements
 
 place_router = APIRouter(prefix="/places", tags=["places"])
@@ -200,45 +200,64 @@ def decisive(candidates: list[tuple[Scene, Fit, list[View]]]) -> bool:
     return not rest or max(rest) < 0.8 * candidates[0][1].stats["inliers"]
 
 
-def overlay(view: View, refs: list[View], fit: Fit) -> tuple[bytes, list[float]]:
-    """The place drawn into the phone's first view, and its points in scan space.
-
-    The JPEG lets the phone show the proposed alignment without a renderer.
-    The points (x, y, z triples, metres, the phone's own ARKit frame) let it
-    draw the same thing live over its camera.
-    """
+def coloured(view: View) -> tuple[Array, Array]:
+    """The view's measured surface (its pose frame) with sRGB colours from its JPEG."""
     w, h = struct.unpack_from("<HH", view.patch, 4)
-    fx, fy, cx, cy = struct.unpack_from("<4f", view.patch, 8)
-    surface = np.concatenate([r.surface for r in refs])
-    rng = np.random.default_rng(0)
-    if len(surface) > 20000:
-        surface = surface[rng.choice(len(surface), 20000, replace=False)]
-    camera = fit.transform @ matrix(view.pose)
-    local = (surface - camera[:3, 3]) @ camera[:3, :3]
+    depth = np.frombuffer(view.patch, "<u2", w * h, 24).reshape(h, w) * 0.001
+    with Image.open(io.BytesIO(view.patch[24 + 2 * w * h :]), formats=["JPEG"]) as source:
+        rgb = np.asarray(source.convert("RGB"))
+    y, x = np.nonzero((depth >= 0.15) & (depth <= 10))
+    u, v = (x + 0.5) / w, (y + 0.5) / h
+    colours = rgb[(v * rgb.shape[0]).astype(int), (u * rgb.shape[1]).astype(int)]
+    return view.surface, colours
+
+
+def overlay(
+    cover: View, views: list[View], refs: list[View], fit: Fit
+) -> tuple[bytes, list[float]]:
+    """The new scan drawn from the cover's camera, and the place in scan space.
+
+    The JPEG has the thumbnail's exact size so the phone can draw it over the
+    thumbnail at half opacity: if the fit is right the two pictures line up.
+    Unobserved pixels stay black. The points (x, y, z triples in metres, the
+    phone's own ARKit frame) let it draw the place live over its camera.
+    """
+    w, h, fx, fy, cx, cy = struct.unpack_from("<HH4f", cover.patch, 4)
+    with Image.open(io.BytesIO(cover.patch[24 + 2 * w * h :]), formats=["JPEG"]) as source:
+        frame = source.convert("RGB")
+    frame.thumbnail((480, 320))
+    width, height = frame.size
+    pixels = np.zeros((height, width, 3), np.uint8)
+    parts = [coloured(view) for view in views]
+    points = apply(fit.transform, np.concatenate([p for p, _ in parts]))
+    colours = np.concatenate([c for _, c in parts])
+    camera = matrix(cover.pose)
+    local = (points - camera[:3, 3]) @ camera[:3, :3]
     z = -local[:, 2]
     ahead = z > 0.15
-    u = cx + fx * local[ahead, 0] / z[ahead]
-    v = cy - fy * local[ahead, 1] / z[ahead]
-    with Image.open(io.BytesIO(view.patch[24 + 2 * w * h :]), formats=["JPEG"]) as source:
-        image = source.convert("RGB")
-    image.thumbnail((480, 360))
-    pixels = np.asarray(image).copy()
-    height, width = pixels.shape[:2]
-    x, y = (u * width).astype(int), (v * height).astype(int)
-    inside = (x >= 0) & (y >= 0) & (x < width - 1) & (y < height - 1)
-    for dx, dy in ((0, 0), (1, 0), (0, 1), (1, 1)):
-        pixels[y[inside] + dy, x[inside] + dx] = (0, 229, 255)
+    x = ((cx + fx * local[ahead, 0] / z[ahead]) * width).astype(int)
+    y = ((cy - fy * local[ahead, 1] / z[ahead]) * height).astype(int)
+    paint, depth = colours[ahead], z[ahead]
+    order = np.argsort(-depth)  # far first, so nearer points win
+    x, y, paint = x[order], y[order], paint[order]
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            inside = (x + dx >= 0) & (y + dy >= 0) & (x + dx < width) & (y + dy < height)
+            pixels[y[inside] + dy, x[inside] + dx] = paint[inside]
     buffer = io.BytesIO()
     Image.fromarray(pixels).save(buffer, "JPEG", quality=80)
-    sample = surface if len(surface) <= 1500 else surface[rng.choice(len(surface), 1500, False)]
-    scan_space = apply(np.linalg.inv(fit.transform), sample)
+    surface = np.concatenate([r.surface for r in refs])
+    rng = np.random.default_rng(0)
+    if len(surface) > 1500:
+        surface = surface[rng.choice(len(surface), 1500, replace=False)]
+    scan_space = apply(np.linalg.inv(fit.transform), surface)
     return buffer.getvalue(), np.round(scan_space, 3).ravel().tolist()
 
 
 def suggest(
     scan: SceneScan, target: Scene, fit: Fit, refs: list[View], views: list[View]
 ) -> s.Suggestion:
-    picture, points = overlay(views[0], refs, fit)
+    picture, points = overlay(refs[0], views, refs, fit)
     return s.Suggestion(
         scene_id=target.id,
         thumbnail=base64.b64encode(thumbnail(refs[0].patch)).decode(),
@@ -247,6 +266,7 @@ def suggest(
         points=points,
         pose=pose_of(fit.transform),
         confidence=round(fit.confidence, 3),
+        outcome="ask",
     )
 
 

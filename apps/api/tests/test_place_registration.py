@@ -148,9 +148,16 @@ def test_weak_match_asks_with_a_visual_prompt(
     assert suggestion["sceneId"] == place
     assert 0 < suggestion["confidence"] < 1
     assert suggestion["pose"] == pytest.approx(walks()["truth"], abs=1e-6)
+    assert suggestion["outcome"] == "ask"
+    sizes = []
     for key in ("thumbnail", "overlay"):
         with Image.open(io.BytesIO(base64.b64decode(suggestion[key]))) as image:
             assert image.format == "JPEG" and max(image.size) <= 480
+            sizes.append(image.size)
+            pixels = np.asarray(image.convert("L"))
+    assert sizes[0] == sizes[1]
+    # The revisit covers part of the cover view, not all of it.
+    assert 0.05 < (pixels > 8).mean() < 0.95
     points = np.reshape(suggestion["points"], (-1, 3))
     assert 100 < len(points) <= 1500
     # Points are in the phone's own scan frame: in front of its first camera.

@@ -164,8 +164,9 @@ class Suggestion(CamelModel):
     thumbnail: str
     # Phone-auth GET for the same cover at <= 320 px.
     thumbnail_url: str | None = None
-    # Base64 JPEG (<= 480 x 360): the phone's first match view with the place's
-    # measured surface projected through the proposed fit, in cyan.
+    # Base64 JPEG, the same size as `thumbnail`: the new scan's coloured depth
+    # seen from the cover's camera through the proposed fit, black elsewhere.
+    # Drawn over the thumbnail at half opacity it lines up when the fit is right.
     overlay: str | None = None
     # Up to 1500 place surface points as flat x, y, z triples in the phone's own
     # scan (ARKit) frame, metres, mapped through the inverse of `pose`.
@@ -174,6 +175,10 @@ class Suggestion(CamelModel):
     pose: Pose | None = None
     # 0-1 display score. A heuristic for the prompt, not a probability.
     confidence: FiniteFloat | None = None
+    # "ask": wait for Join or New. "join" is reserved for a strong fit the phone
+    # may accept after a countdown. This server merges strong fits itself and
+    # never sends a suggestion for them, so it sends "ask" only.
+    outcome: Literal["ask", "join"] | None = None
 
 
 class Grant(CamelModel):
