@@ -58,10 +58,10 @@
       let firstDecision = sceneID != decision.id
       sceneID = decision.id
       if let name = decision.name, !name.isEmpty && name != "iPhone scan" { placeName = name }
-      if let name = placeName ?? siteName {
-        UserDefaults.standard.set(name, forKey: "hex.place." + decision.id.uuidString)
-      }
       if firstDecision {
+        if let name = placeName ?? siteName {
+          UserDefaults.standard.set(name, forKey: "hex.place." + decision.id.uuidString)
+        }
         try? ScanVisit(sceneID: decision.id, name: placeName ?? siteName).save(capture.directory)
       }
       if let quality = decision.quality {
@@ -109,7 +109,7 @@
       await queue.enqueue(capture, siteName: siteName, siteID: siteID)
     }
 
-    private var title: String { placeName ?? siteName ?? row?.name ?? "Places" }
+    private var title: String { placeName ?? siteName ?? row?.placeName ?? "Places" }
 
     private var header: some View {
       HStack(spacing: 12) {
@@ -160,7 +160,7 @@
 
     private var actions: some View {
       HStack(spacing: 10) {
-        Button { resume(sceneID) } label: {
+        Button { resume(sceneID ?? row?.visit?.sceneID) } label: {
           Image(systemName: "arrow.counterclockwise").font(.system(size: 21))
             .frame(width: 56, height: 56)
             .background(HexStyle.panel, in: RoundedRectangle(cornerRadius: 18))

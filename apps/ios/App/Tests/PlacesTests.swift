@@ -52,6 +52,13 @@ import Testing
   #expect(room.streaming == nil && room.liveScene == nil)
 }
 
+@Test func timelineTimesHandleInvalidCaptureMetadata() {
+  #expect(CapturePhase.time(102.8) == "01:42")
+  #expect(CapturePhase.time(-3) == "00:00")
+  #expect(CapturePhase.time(.nan) == "—")
+  #expect(CapturePhase.time(.greatestFiniteMagnitude) == "—")
+}
+
 @Test func buildDefaultsKeepOfflineFastAvailableAndUseOneEstimate() throws {
   let id = UUID().uuidString
   let defaults = try #require(UserDefaults(suiteName: id))

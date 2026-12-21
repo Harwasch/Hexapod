@@ -16,7 +16,7 @@ struct LaunchMode: Equatable, Sendable {
   let reconnecting, showPlace, showBuild: Bool
   var fixtureSeconds: Int {
     guard usesFixtureProviders else { return 0 }
-    return showPlace ? 3 : reconnecting ? 77 : 42
+    return reconnecting ? 77 : 42
   }
   var isUITest: Bool { fixtureName != nil }
   // The provider-defaults flow needs quiet rendering while resolving real providers.

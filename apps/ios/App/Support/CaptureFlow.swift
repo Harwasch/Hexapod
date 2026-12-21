@@ -47,7 +47,8 @@ enum CapturePhase: Equatable, Sendable {
     }
   }
   static func time(_ seconds: TimeInterval) -> String {
-    let value = max(0, Int(seconds))
+    guard seconds.isFinite, seconds <= Double(Int32.max) else { return "—" }
+    let value = Int(max(0, seconds))
     return String(format: "%02d:%02d", value / 60, value % 60)
   }
 }

@@ -157,6 +157,7 @@ private typealias CameraStyle = HexStyle
         if capture.canTrainSplat {
           ScanQualitySheet(capture: capture, siteName: model.siteName, siteID: model.siteID,
             onSettings: onSettings, onSite: { showSites = true }, resume: model.resumeScan) { build in
+            model.placeName = ScanVisit.read(directory)?.name
             model.observing = model.usesLiveCapture
             model.dismissCapture()
             if build.quality == .fast { trainCapture = capture }
@@ -381,7 +382,7 @@ private typealias CameraStyle = HexStyle
       Button { onCaptures?() } label: {
         HStack(spacing: 8) {
           Image(systemName: "mappin").foregroundStyle(HexStyle.teal)
-          Text(model.siteName ?? "Places").font(.inter(15)).lineLimit(1).minimumScaleFactor(0.75)
+          Text(model.placeName ?? model.siteName ?? "Places").font(.inter(15)).lineLimit(1).minimumScaleFactor(0.75)
         }.padding(.horizontal, 16).frame(minHeight: 44).cameraGlass(0.5)
       }.accessibilityIdentifier("home.place")
         .contextMenu { Button("Choose site", systemImage: "map") { showSites = true } }
@@ -394,7 +395,8 @@ private typealias CameraStyle = HexStyle
   private func timer(_ date: Date) -> some View {
     HStack(spacing: 8) {
       Circle().fill(HexStyle.red).frame(width: 9, height: 9)
-      Text(CapturePhase.time(model.capturePhase.elapsed(at: date))).font(.counter(16))
+      let elapsed = showPrompt && LaunchMode.current.showPlace ? 3 : model.capturePhase.elapsed(at: date)
+      Text(CapturePhase.time(elapsed)).font(.counter(16))
     }.padding(.horizontal, 16).frame(minHeight: 44).cameraGlass(0.6)
       .accessibilityElement(children: .combine).accessibilityIdentifier("scan.timer")
   }
@@ -484,10 +486,9 @@ private typealias CameraStyle = HexStyle
         || (model.modelMode && model.usesLiveCapture && !ModelCapabilities.available(engine))))
   }
 
-  private var stills: some View {
+  @ViewBuilder private var stills: some View {
     let count = LaunchMode.current.usesFixtureProviders ? 214 : model.stillCount
-    return Button { model.shutter() } label: {
-      RoundedRectangle(cornerRadius: 16).fill(HexStyle.shade.opacity(0.55))
+    let tile = RoundedRectangle(cornerRadius: 16).fill(HexStyle.shade.opacity(0.55))
         .frame(width: 56, height: 56)
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.3), lineWidth: 1.5))
         .overlay {
@@ -497,8 +498,12 @@ private typealias CameraStyle = HexStyle
           Text("\(count)").font(.counter(11)).padding(.vertical, 2).padding(.horizontal, 6)
             .background(HexStyle.background, in: RoundedRectangle(cornerRadius: 6)).padding(4)
         }
-    }.accessibilityLabel(model.modelMode ? "Shutter, \(count) stills" : "\(count) frames")
-      .disabled(!model.modelMode || model.capturePhase.isPaused)
+    if model.modelMode {
+      Button { model.shutter() } label: { tile }
+        .accessibilityLabel("Shutter, \(count) stills").disabled(model.capturePhase.isPaused)
+    } else {
+      tile.accessibilityElement(children: .ignore).accessibilityLabel("\(count) frames")
+    }
   }
 
   private var listening: some View {

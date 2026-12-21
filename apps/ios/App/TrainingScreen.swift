@@ -95,14 +95,14 @@
           if quickBuild && model.experience.stage.busy {
             progressScreen
           } else {
-          VStack(spacing: 16) {
-            header
-            Spacer()
-            if model.experience.stage == .choosing { choices }
-            else if model.experience.stage == .failed { failure }
-            else if isResult { resultControls }
-            else { trainingControls }
-          }.padding(24)
+            VStack(spacing: 16) {
+              header
+              Spacer()
+              if model.experience.stage == .choosing { choices }
+              else if model.experience.stage == .failed { failure }
+              else if isResult { resultControls }
+              else { trainingControls }
+            }.padding(24)
           }
         }
         .animation(reduced || LaunchMode.current.isUITest ? nil : .easeInOut(duration: 0.7), value: selection.source)

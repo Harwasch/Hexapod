@@ -186,7 +186,7 @@ enum HexStyle {
   var body: some View {
     Button(action: open) {
       Rectangle().fill(HexStyle.panel).frame(height: hero ? 230 : 200)
-        .overlay { CaptureThumbnail(video: latest.video) }
+        .overlay { if !latest.local.quarantined { CaptureThumbnail(video: latest.video) } }
         .overlay {
           LinearGradient(stops: [.init(color: .clear, location: 0.45),
             .init(color: HexStyle.shade.opacity(0.85), location: 1)],
@@ -335,8 +335,10 @@ private struct ScanShares: View {
           Spacer(minLength: 0)
           ScanModePill(mesh: Binding(get: { showMesh }, set: { mesh = $0 }), compact: true)
           Spacer(minLength: 0)
-          ShareLink(item: shareItem) { RoundIcon(symbol: "square.and.arrow.up") }
-            .accessibilityLabel("Share").accessibilityIdentifier("place.share")
+          if !capture.local.interrupted {
+            ShareLink(item: shareItem) { RoundIcon(symbol: "square.and.arrow.up") }
+              .accessibilityLabel("Share").accessibilityIdentifier("place.share")
+          } else { Color.clear.frame(width: 44, height: 44) }
         }.padding(.horizontal, 20).padding(.top, 58)
       }
       .overlay(alignment: .bottom) {
@@ -372,7 +374,7 @@ private struct ScanShares: View {
     if ModelQueue.shared.jobs[capture.id]?.phase == .ready {
       return ScanSidecars(capture: capture.local.directory).model
     }
-    return capture.local.interrupted ? capture.local.directory : capture.video
+    return capture.video
   }
 
   private func timeline(_ row: CaptureRow) -> some View {
@@ -385,7 +387,11 @@ private struct ScanShares: View {
     } label: {
       HStack(spacing: 14) {
         Circle().fill(latest ? HexStyle.teal : .white.opacity(0.3)).frame(width: 10, height: 10)
-        CaptureThumbnail(video: row.video).frame(width: 64, height: 48)
+        HexStyle.panel.frame(width: 64, height: 48)
+          .overlay {
+            if row.local.quarantined { interruptedIcon }
+            else { CaptureThumbnail(video: row.video) }
+          }
           .clipShape(RoundedRectangle(cornerRadius: 12))
         VStack(alignment: .leading, spacing: 2) {
           Text(date).font(.inter(15))

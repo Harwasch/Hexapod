@@ -45,6 +45,7 @@ import simd
   var observing = false
   var captureDuration: TimeInterval = 0
   var siteName: String?
+  var placeName: String?
   var siteID: UUID?
   private var recordingStarted: Date?
   var modelMode = false
@@ -57,6 +58,7 @@ import simd
   }
 
   func requestScan(_ row: CaptureRow?) {
+    placeName = row?.visit?.name
     if let row {
       siteName = row.details?.siteName
       siteID = row.details?.siteID
@@ -648,6 +650,7 @@ import simd
   }
 
   func chooseSite(id: UUID?, name: String?) {
+    placeName = nil
     siteID = id
     siteName = name
     UserDefaults.standard.set(id?.uuidString, forKey: "hex.currentSite.id")

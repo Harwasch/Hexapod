@@ -1,4 +1,5 @@
-import LiveLink
+import Combine
+import UIKit
 import SwiftUI
 
 struct PlaceChoice: View {
@@ -7,7 +8,7 @@ struct PlaceChoice: View {
   let choose: (Bool) -> Void
   @AppStorage(ScanPreferences.join) private var autoJoin = true
   @State private var fraction = LaunchMode.current.isUITest ? 0.62 : 1.0
-  @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+  @State private var voiceOver = UIAccessibility.isVoiceOverRunning
 
   var body: some View {
     VStack(spacing: 16) {
@@ -56,5 +57,8 @@ struct PlaceChoice: View {
           }
       }
     }.scanSheet(0.94)
+      .onReceive(NotificationCenter.default.publisher(for: UIAccessibility.voiceOverStatusDidChangeNotification)) { _ in
+        voiceOver = UIAccessibility.isVoiceOverRunning
+      }
   }
 }

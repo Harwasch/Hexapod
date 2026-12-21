@@ -93,7 +93,6 @@ import SwiftUI
   @Environment(\.scenePhase) private var phase
   private var state: BuildState { BuildState(capture: row, job: nil) }
   private var fraction: Double {
-
     if state == .ready { return 1 }
     return min(0.99, state.progress ?? 0)
   }

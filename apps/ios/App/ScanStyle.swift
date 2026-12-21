@@ -31,7 +31,7 @@ extension View {
   }
   func cameraGlass(_ alpha: Double = 0.55) -> some View {
     background(HexStyle.shade.opacity(alpha), in: Capsule())
-      .background(.ultraThinMaterial.opacity(0.35), in: Capsule())
+      .background { Capsule().fill(.ultraThinMaterial).opacity(0.35) }
   }
   func scanSheet(_ opacity: Double) -> some View {
     padding(20).background(HexStyle.sheet.opacity(opacity), in: RoundedRectangle(cornerRadius: 32))
