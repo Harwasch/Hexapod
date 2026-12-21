@@ -7,7 +7,7 @@ import Networking
 
 /// A candidate place for a provisional scan. `overlay` (optional) is the new scan
 /// reprojected into the thumbnail's view, same size, drawn over it. `outcome` is
-/// "ask" for a weak fit and "join" for a strong one; older servers send neither.
+/// "ask" in v1.7. Strong fits resolve without a suggestion. "join" is reserved.
 struct PlaceSuggestion: Decodable, Sendable, Equatable {
   let sceneId: UUID
   let thumbnail: Data
@@ -23,6 +23,9 @@ struct RoomGrant: Decodable, Sendable {
   let pose: [Float]?
   let result: String?
   let suggestion: PlaceSuggestion?
+
+  // A named place can accept a video feed without a scan-to-place transform.
+  var publishesGeometry: Bool { result != "unregistered" && result != "pending" }
 }
 
 enum PlaceAdmission {
@@ -37,16 +40,15 @@ enum PlaceAdmission {
     acceptsRoom: (String) -> Bool) throws -> Next {
     guard acceptsRoom(grant.url) else { throw RoomLocalError.invalidGrant }
     if let target {
-      guard grant.sceneId == target, grant.result != "pending", grant.suggestion == nil
+      guard grant.sceneId == target, grant.suggestion == nil
       else { throw RoomLocalError.invalidGrant }
-      return .publish
     }
     return grant.result == "pending" ? .match : .publish
   }
 
   /// The grant used to connect must be resolved and point at an accepted room.
-  static func publishable(_ grant: RoomGrant, acceptsRoom: (String) -> Bool) throws -> RoomGrant {
-    guard acceptsRoom(grant.url), grant.result != "pending" else { throw RoomLocalError.invalidGrant }
+  static func publishable(_ grant: RoomGrant, target: UUID? = nil, acceptsRoom: (String) -> Bool) throws -> RoomGrant {
+    guard acceptsRoom(grant.url), grant.result != "pending", target == nil || target == grant.sceneId else { throw RoomLocalError.invalidGrant }
     return grant
   }
 

@@ -54,8 +54,13 @@ private func grant(scene: UUID, result: String? = "matched", url: String = "wss:
   let target = UUID(), other = UUID()
   let accepts: (String) -> Bool = { $0.hasPrefix("wss://") }
   #expect(try PlaceAdmission.afterAdmission(grant(scene: target), target: target, acceptsRoom: accepts) == .publish)
+  #expect(try PlaceAdmission.afterAdmission(grant(scene: target, result: "pending"),
+    target: target, acceptsRoom: accepts) == .match)
+  #expect(throws: RoomLocalError.self) {
+    try PlaceAdmission.publishable(grant(scene: other), target: target, acceptsRoom: accepts)
+  }
   let wrong = [
-    try grant(scene: other), try grant(scene: target, result: "pending"),
+    try grant(scene: other),
     try grant(scene: target, suggestion: #"{"sceneId":"\#(other)","thumbnail":"AQ=="}"#),
     try grant(scene: target, url: "ws://room.invalid"),
   ]
@@ -258,4 +263,11 @@ private actor Recorder: APITransport {
   let memoryOnly = PhoneInstance(store: locked)
   #expect(memoryOnly.id(for: root) == memoryOnly.id(for: root))
   #expect(PhoneInstance(store: store).id(for: URL(string: "http://api.example.invalid")!) == nil)
+}
+
+@Test func unregisteredVisitKeepsVideoWithoutPublishingLocalGeometry() throws {
+  let place = UUID()
+  #expect(try !grant(scene: place, result: "unregistered").publishesGeometry)
+  #expect(try grant(scene: place, result: "confirmed").publishesGeometry)
+  #expect(try grant(scene: place, result: "new").publishesGeometry)
 }

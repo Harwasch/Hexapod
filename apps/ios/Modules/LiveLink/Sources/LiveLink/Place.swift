@@ -53,7 +53,7 @@ public struct PlaceRequest: Encodable, Sendable {
       let keyframes: [PlaceFrame]
     }
     return try JSONEncoder().encode(
-      Start(scanId: id, placeId: placeID, provisional: placeID == nil,
+      Start(scanId: id, placeId: placeID, provisional: true,
         location: location, keyframes: Array(keyframes.prefix(1))))
   }
 }

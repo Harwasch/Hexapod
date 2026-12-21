@@ -122,7 +122,7 @@
             }
           }
           try Task.checkCancellation()
-          final = try PlaceAdmission.publishable(final, acceptsRoom: config.acceptsRoom)
+          final = try PlaceAdmission.publishable(final, target: target, acceptsRoom: config.acceptsRoom)
           try? ScanVisit(sceneID: final.sceneId).save(directory)
           return final
         }, stopped: { error in
@@ -153,7 +153,7 @@
           url: grant.url, token: grant.token,
           connectOptions: ConnectOptions(autoSubscribe: false, enableMicrophone: false))
         try await publish(preview, scanID: scanID, sceneID: grant.sceneId, room: room, controls: controls, alignment: grant.alignment,
-          context: context, healthy: healthy)
+          geometry: grant.publishesGeometry, context: context, healthy: healthy)
       } catch {
         await room.disconnect()
         throw error
@@ -163,7 +163,7 @@
 
     private static func publish(
       _ preview: RoomPreview, scanID: UUID, sceneID: UUID, room: Room, controls: Controls, alignment: simd_float4x4,
-      context: CIContext, healthy: (Duration) -> Void
+      geometry: Bool, context: CIContext, healthy: (Duration) -> Void
     ) async throws {
       var dial = ObserveDial()
       var lastPosition: SIMD3<Float>?
@@ -257,23 +257,25 @@
             options: DataPublishOptions(topic: "budget", reliable: true))
           report = ms + 1000
         }
-        let pos = transform.columns.3
-        let q = simd_quatf(transform).vector
-        var pose = Packet(.pose, ms: ms)
-        pose.values = [pos.x, pos.y, pos.z, q.x, q.y, q.z, q.w]
-        try await send(pose)
-        if let packet = frame.depth {
-          try await send(packet)
-          if level == .scan, stills < 2, t >= nextStill, let image = frame.image {
-            stills += 1
-            nextStill = t + 0.4
-            if let data = still(image.pixels, timing: frame.timing, context: context, transform: transform) {
-              try await local.publish(
-                data: data, options: DataPublishOptions(topic: "still", reliable: true))
+        if geometry {
+          let pos = transform.columns.3
+          let q = simd_quatf(transform).vector
+          var pose = Packet(.pose, ms: ms)
+          pose.values = [pos.x, pos.y, pos.z, q.x, q.y, q.z, q.w]
+          try await send(pose)
+          if let packet = frame.depth {
+            try await send(packet)
+            if level == .scan, stills < 2, t >= nextStill, let image = frame.image {
+              stills += 1
+              nextStill = t + 0.4
+              if let data = still(image.pixels, timing: frame.timing, context: context, transform: transform) {
+                try await local.publish(
+                  data: data, options: DataPublishOptions(topic: "still", reliable: true))
+              }
             }
           }
+          for packet in frame.mesh { try await send(packet) }
         }
-        for packet in frame.mesh { try await send(packet) }
         if room.connectionState == .connected {
           if !streaming, capturer != nil {
             streaming = true

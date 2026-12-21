@@ -67,7 +67,7 @@ extension PlaceTests {
     let initial = try XCTUnwrap(JSONSerialization.jsonObject(with: request.start(scan, placeID: scene)) as? [String: Any])
     XCTAssertEqual(initial["placeId"] as? String, scene.uuidString)
     XCTAssertEqual(initial["scanId"] as? String, scan.uuidString)
-    XCTAssertEqual(initial["provisional"] as? Bool, false)
+    XCTAssertEqual(initial["provisional"] as? Bool, true)
     XCTAssertNil(initial["choice"])
   }
 }
