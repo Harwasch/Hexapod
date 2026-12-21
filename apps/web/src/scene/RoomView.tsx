@@ -331,7 +331,7 @@ export default function RoomView({
         {session &&
           model.sensors.map((s) => (
             <Tile
-              hidden={!!past && !past.some((row) => row.id === s.id)}
+              hidden={!on.includes("Live") || (!!past && !past.some((row) => row.id === s.id))}
               key={s.id}
               sensor={s}
               session={session}

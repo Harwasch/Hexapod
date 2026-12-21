@@ -7,7 +7,7 @@ export function depthPatch(data: ArrayBuffer) {
   const w = view.getUint16(4, true),
     h = view.getUint16(6, true);
   const end = 24 + 2 * w * h;
-  if (!w || !h || end >= data.byteLength || w * h > 7680) throw Error("Invalid depth grid");
+  if (!w || !h || end >= data.byteLength || w > 160 || h > 120) throw Error("Invalid depth grid");
   const fx = view.getFloat32(8, true),
     fy = view.getFloat32(12, true);
   const cx = view.getFloat32(16, true),

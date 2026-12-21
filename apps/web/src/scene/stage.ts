@@ -84,8 +84,7 @@ export function stage(
       const active = review ?? layersByName;
       Object.values(active).forEach((l) => l.frame?.(time));
       baseline.frame?.(time);
-      // Once observed tiles arrive they replace transient scan mesh at this instant.
-      active.Mesh.group.visible = baseline.group.visible && !baseline.group.children.length;
+
       renderer.render(scene, camera);
       fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       const drawn = Date.now();
@@ -117,9 +116,9 @@ export function stage(
       }
       if (samples.length > 12000) samples.splice(0, 6000);
       queue.length = 0;
-      host.dataset.cameras = String(active.Cameras.group.userData.active ?? 0);
+      host.dataset.cameras = String(active.Live.group.userData.active ?? 0);
       host.dataset.keyframes = String(active.Cameras.group.userData.keyframes ?? 0);
-      host.dataset.trail = String(active.Cameras.group.userData.trail ?? 0);
+      host.dataset.trail = String(active.Live.group.userData.trail ?? 0);
       host.dataset.mesh = String(active.Mesh.group.children.length);
     });
   }
@@ -135,7 +134,7 @@ export function stage(
   let review: ReturnType<typeof createLayers> | null = null;
   function clearReview() {
     if (review)
-      for (const layer of [review.Mesh, review.Cameras]) {
+      for (const layer of [review.Mesh, review.Cameras, review.Live]) {
         scene.remove(layer.group);
         void layer.dispose?.();
       }
@@ -167,16 +166,24 @@ export function stage(
       clearReview();
       at = ms;
       host.dataset.at = ms === null ? "now" : String(ms);
-      if (ms === null) scene.add(layersByName.Mesh.group, layersByName.Cameras.group);
+      if (ms === null)
+        scene.add(layersByName.Mesh.group, layersByName.Cameras.group, layersByName.Live.group);
       else {
         // Durable layers share state.at(ms), including the belief cutoff. Only
         // ephemeral packets need independent replay buffers. Keep Spark alive.
-        scene.remove(layersByName.Mesh.group, layersByName.Cameras.group);
-        review = { ...layersByName, Mesh: mesh(context), Cameras: cameras(context) };
+        scene.remove(layersByName.Mesh.group, layersByName.Cameras.group, layersByName.Live.group);
+        review = {
+          ...layersByName,
+          Mesh: mesh(context),
+          Cameras: cameras(context),
+          Live: live(context),
+        };
         review.Cameras.group.visible = layersByName.Cameras.group.visible;
-        scene.add(review.Mesh.group, review.Cameras.group);
+        review.Live.group.visible = layersByName.Live.group.visible;
+        review.Mesh.group.visible = layersByName.Mesh.group.visible;
+        scene.add(review.Mesh.group, review.Cameras.group, review.Live.group);
         for (const { id, packet, color } of packets.replay(ms, sensors)) {
-          for (const layer of [review.Cameras, review.Mesh]) layer.packet?.(id, packet, color);
+          for (const layer of [review.Live, review.Mesh]) layer.packet?.(id, packet, color);
         }
       }
       invalidate();
