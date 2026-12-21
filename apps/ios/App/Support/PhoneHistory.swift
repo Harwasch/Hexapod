@@ -7,42 +7,94 @@ import Networking
   import Security
 #endif
 
-/// The bundled phone credential is shared. Keep a separate opaque receipt per API origin.
-enum PhoneHistory {
-  static let header = "X-Hex-Phone-Instance"
-  private static let lock = NSLock()
-  static func instance(for url: URL) -> String? {
+/// Where the per-install phone id lives. The app uses the Keychain; tests use memory.
+protocol PhoneInstanceStore: Sendable {
+  func read(_ account: String) -> String?
+  func write(_ value: String, for account: String) -> Bool
+}
+
+/// One random UUID per install and API origin, never synced or restored to another
+/// device. Sent on admission, match, bundle upload, history and the upload diff, so
+/// one iPhone is one sensor. If the Keychain refuses, the id still holds for this run.
+final class PhoneInstance: @unchecked Sendable {
+  static let shared = PhoneInstance(store: KeychainInstanceStore())
+  private let store: any PhoneInstanceStore
+  private let lock = NSLock()
+  private var cache: [String: String] = [:]
+  init(store: any PhoneInstanceStore) { self.store = store }
+
+  static func account(for url: URL) -> String? {
+    guard let host = url.host else { return nil }
+    #if DEBUG
+      if url.scheme == "http", ["localhost", "127.0.0.1", "::1"].contains(host) { return host + "-" + String(url.port ?? 80) }
+    #endif
+    guard url.scheme == "https" else { return nil }
+    return host + "-" + String(url.port ?? 443)
+  }
+
+  func id(for url: URL) -> String? {
+    guard let account = Self.account(for: url) else { return nil }
+    return lock.withLock {
+      if let known = cache[account] { return known }
+      let id = store.read(account).flatMap { UUID(uuidString: $0)?.uuidString } ?? {
+        let fresh = UUID().uuidString
+        if !store.write(fresh, for: account) { NSLog("Phone id kept in memory only") }
+        return fresh
+      }()
+      cache[account] = id
+      return id
+    }
+  }
+}
+
+struct KeychainInstanceStore: PhoneInstanceStore {
+  func read(_ account: String) -> String? {
     #if canImport(Security)
-      guard url.scheme == "https", let host = url.host, !LaunchMode.current.isUITest else { return nil }
-      return lock.withLock {
-        let key: [CFString: Any] = [
-          kSecClass: kSecClassGenericPassword, kSecAttrService: "hex.phone.history",
-          kSecAttrAccount: host + "-" + String(url.port ?? 443),
-        ]
-        var result: CFTypeRef?
-        let query = key.merging([kSecReturnData: true]) { _, value in value }
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        if status == errSecSuccess, let data = result as? Data { return String(data: data, encoding: .utf8) }
-        guard status == errSecItemNotFound else { return nil }
-        let id = UUID().uuidString
-        var item = key
-        item[kSecValueData] = Data(id.utf8)
-        item[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess ? id : nil
-      }
+      var result: CFTypeRef?
+      let query: [CFString: Any] = [
+        kSecClass: kSecClassGenericPassword, kSecAttrService: "hex.phone.history",
+        kSecAttrAccount: account, kSecReturnData: true,
+      ]
+      guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+        let data = result as? Data else { return nil }
+      return String(data: data, encoding: .utf8)
     #else
       return nil
     #endif
   }
+  func write(_ value: String, for account: String) -> Bool {
+    #if canImport(Security)
+      let item: [CFString: Any] = [
+        kSecClass: kSecClassGenericPassword, kSecAttrService: "hex.phone.history",
+        kSecAttrAccount: account, kSecValueData: Data(value.utf8),
+        kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+      ]
+      return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+    #else
+      return false
+    #endif
+  }
+}
 
+/// The bundled phone credential is shared. Keep a separate opaque receipt per API origin.
+enum PhoneHistory {
+  static let header = "X-Hex-Phone-Instance"
+  static func instance(for url: URL, using phone: PhoneInstance = .shared) -> String? {
+    guard !LaunchMode.current.isUITest else { return nil }
+    return phone.id(for: url)
+  }
+
+  /// Adds the phone id to the bundle PUT that creates or resumes an upload.
   struct UploadTransport: APITransport {
+    var inner: any APITransport = URLSessionAPITransport()
+    var phone: PhoneInstance = .shared
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
       var request = request
       if let url = request.url, request.httpMethod == "PUT",
         url.deletingLastPathComponent().lastPathComponent == "bundles" {
-        request.setValue(instance(for: url), forHTTPHeaderField: header)
+        request.setValue(instance(for: url, using: phone), forHTTPHeaderField: header)
       }
-      return try await URLSessionAPITransport().data(for: request)
+      return try await inner.data(for: request)
     }
   }
 

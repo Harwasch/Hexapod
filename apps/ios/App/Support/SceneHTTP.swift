@@ -6,10 +6,12 @@ import Networking
 #endif
 
 enum SceneHTTP {
-  static func admission(root: URL, target: UUID?, token: String) -> URLRequest {
+  /// Match requests copy this request, so they carry the same phone id.
+  static func admission(root: URL, target: UUID?, token: String,
+    phone: PhoneInstance = .shared) -> URLRequest {
     let base = target == nil ? root : root.deletingLastPathComponent().appendingPathComponent("places")
     var post = request(base.appendingPathComponent("phone"), token: token)
-    post.setValue(PhoneHistory.instance(for: root), forHTTPHeaderField: PhoneHistory.header)
+    post.setValue(PhoneHistory.instance(for: root, using: phone), forHTTPHeaderField: PhoneHistory.header)
     return post
   }
 

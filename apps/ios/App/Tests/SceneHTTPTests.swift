@@ -205,3 +205,57 @@ private actor StopBeforeAdmission: APITransport {
     uiTest: false) == .cloud)
   #expect(QualityRoute.of(ScanBuild(), fixture: true, simulated: false, uiTest: false) == .fixture)
 }
+
+final class MemoryInstances: PhoneInstanceStore, @unchecked Sendable {
+  private let lock = NSLock()
+  var values: [String: String] = [:]
+  var writable = true
+  func read(_ account: String) -> String? { lock.withLock { values[account] } }
+  func write(_ value: String, for account: String) -> Bool {
+    lock.withLock {
+      guard writable else { return false }
+      values[account] = value
+      return true
+    }
+  }
+}
+
+private actor Recorder: APITransport {
+  var requests: [URLRequest] = []
+  func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    requests.append(request)
+    return (Data(), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+  }
+}
+
+@Test func onePhoneIsOneStableSensorAcrossAdmissionAndUpload() async throws {
+  let store = MemoryInstances()
+  let phone = PhoneInstance(store: store)
+  let root = URL(string: "https://api.example.invalid/api/v1/scenes")!
+  let first = SceneHTTP.admission(root: root, target: nil, token: "k", phone: phone)
+  let id = try #require(first.value(forHTTPHeaderField: PhoneHistory.header))
+  #expect(UUID(uuidString: id) != nil)
+  #expect(store.values.values.contains(id))
+  // A relaunch reads the same Keychain value.
+  let relaunched = PhoneInstance(store: store)
+  #expect(SceneHTTP.admission(root: root, target: UUID(), token: "k", phone: relaunched)
+    .value(forHTTPHeaderField: PhoneHistory.header) == id)
+  let recorder = Recorder()
+  let upload = PhoneHistory.UploadTransport(inner: recorder, phone: relaunched)
+  var put = URLRequest(url: URL(string: "https://api.example.invalid/api/v1/captures/bundles/\(UUID())")!)
+  put.httpMethod = "PUT"
+  _ = try await upload.data(for: put)
+  var part = URLRequest(url: URL(string: "https://storage.example.invalid/part?sig=1")!)
+  part.httpMethod = "PUT"
+  _ = try await upload.data(for: part)
+  let sent = await recorder.requests
+  #expect(sent[0].value(forHTTPHeaderField: PhoneHistory.header) == id)
+  // Signed storage parts never carry the phone id.
+  #expect(sent[1].value(forHTTPHeaderField: PhoneHistory.header) == nil)
+  // A refused Keychain still yields one id for the whole run, never one per request.
+  let locked = MemoryInstances()
+  locked.writable = false
+  let memoryOnly = PhoneInstance(store: locked)
+  #expect(memoryOnly.id(for: root) == memoryOnly.id(for: root))
+  #expect(PhoneInstance(store: store).id(for: URL(string: "http://api.example.invalid")!) == nil)
+}
