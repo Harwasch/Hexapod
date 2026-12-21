@@ -445,3 +445,35 @@ def test_one_phone_is_one_sensor_across_scans(rooms: TestClient, db: Any) -> Non
         headers={"X-Hex-Phone-Instance": "not-a-uuid"},
     )
     assert bad.status_code == 422 and "not-a-uuid" not in bad.text
+
+
+def test_moving_a_visit_rebases_its_mesh_packet_without_changing_the_bytes() -> None:
+    from unittest.mock import Mock
+
+    from app.models.base import utcnow
+    from app.models.scene import ScenePreview
+    from app.schemas.scene import ElementRead
+    from app.services.place_transfer import belongs, rebase
+    from app.services.relocalize import matrix
+
+    sensor, replacement = uuid4(), uuid4()
+    packet = b"mesh packet"
+    db = Mock()
+    db.get.return_value = ScenePreview(content=packet)
+    row = ElementRead(
+        id=f"mesh:{sensor}:7",
+        layer="mesh",
+        class_name="chunk",
+        pose=IDENTITY,
+        bounds=[0, 0, 0, 1, 1, 1],
+        provenance="observed",
+        evidence_refs=[str(sensor)],
+        version=3,
+        created_at=utcnow(),
+        superseded_at=None,
+    )
+    assert belongs(row, sensor) and not belongs(row, replacement)
+    write = rebase(db, uuid4(), uuid4(), sensor, replacement, matrix([1, *IDENTITY[1:]]), row, [])
+    assert write.element and write.element.id == f"mesh:{replacement}:7"
+    assert write.element.pose == [1, *IDENTITY[1:]]
+    assert write.preview_base64 and base64.b64decode(write.preview_base64) == packet

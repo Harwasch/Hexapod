@@ -638,8 +638,11 @@ def transfer(
         existing = [] if archive else visible_elements(db, dest.id, now, now)
         for row in visible_elements(db, source.id, now, now, include_unregistered=True):
             # A bulk fold leaves the original room intact. Only copy the
-            # independent RGB-D evidence, never overwrite shared models.
-            if archive and (row.layer != "photo" or row.class_name != "keyframe"):
+            # independent RGB-D and mesh evidence, never overwrite shared models.
+            if archive and (row.layer, row.class_name) not in {
+                ("photo", "keyframe"),
+                ("mesh", "chunk"),
+            }:
                 continue
             if row.id == "tile:place" and any(
                 ref.startswith(f"kf:{device.id}:") for ref in row.evidence_refs
