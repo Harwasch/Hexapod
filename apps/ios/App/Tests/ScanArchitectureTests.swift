@@ -114,7 +114,9 @@ import Testing
   let screen = try read("CameraScreen")
   #expect(screen.contains("visible && !building") && screen.contains("CaptureThumbnail("))
   let gallery = try read("HomeScreen")
-  #expect(gallery.contains("live && !capture.isModel"))
+  #expect(gallery.contains("ScanPlace.grouped(next)"))
+  #expect(gallery.contains("ScanViewer(capture: row.local, source: selected, embedded: true"))
+  #expect(gallery.contains("if ModelQueue.shared.active != nil { CaptureThumbnail("))
   #expect(gallery.contains(#".accessibilityLabel("On-phone model")"#))
   #expect(try read("Support/CapturePreview").contains("CGImageSourceCreateThumbnailAtIndex"))
 }

@@ -41,6 +41,7 @@ struct CatalogStateTests {
       job["steps"] = [step]
       json["jobs"] = [job]
       #expect(try state(json).label == expected)
+      #expect(try state(json).trainingPercent == (expected == "Training 37%" ? 37 : nil))
       step["metrics"] = ["progress": progress, "preparing": true]
       job["steps"] = [step]
       json["jobs"] = [job]

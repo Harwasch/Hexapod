@@ -48,6 +48,7 @@ import simd
   var siteID: UUID?
   private var recordingStarted: Date?
   var modelMode = false
+  var requestedPlace: String?
   var scanRequested = false
   func requestScan(_ row: CaptureRow?) {
     if let row {

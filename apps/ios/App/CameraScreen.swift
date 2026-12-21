@@ -211,6 +211,7 @@ private typealias CameraStyle = HexStyle
     }
     .onAppear {
       visible = true
+      model.requestedPlace = nil
       permission = AVCaptureDevice.authorizationStatus(for: .video)
       if model.scanRequested && (needsCameraEntry || usesArea || model.cameraReady || !allowed) { record() }
     }

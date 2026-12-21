@@ -31,6 +31,7 @@
     let source: ViewerSource?
     var embedded = false
     var poster = false
+    var preferSplat = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var choice: Layer?
     @State private var focus = 0
@@ -155,6 +156,16 @@
             let loaded = try await Task.detached { try SceneAsset(url: model) }.value
             try Task.checkCancellation()
             textured = loaded.scene
+            return
+          }
+          if preferSplat, source == nil, let result = capture.phoneSplat, !LaunchMode.current.isUITest {
+            let file = result.url(for: capture)
+            let cache = files.directory.appendingPathComponent("phone.lod")
+            let local = try await Task.detached(priority: .userInitiated) {
+              try ViewerScene.phone(file, cache: cache)
+            }.value
+            try Task.checkCancellation()
+            scene = local
             return
           }
           guard layer == .cloud, let source else {
@@ -344,6 +355,12 @@
       center = splat.center
       radius = splat.radius
       room = alignedRoom ?? RoomCutaway(mesh: ScanMesh())
+    }
+
+    static func phone(_ file: URL, cache: URL) throws -> ViewerScene {
+      let data = try Data(contentsOf: file, options: .alwaysMapped)
+      let tree = try SplatTree.open(data: data, cloud: nil, cache: cache)
+      return try ViewerScene(splat: tree, alignedRoom: nil)
     }
 
     // Published PLY may be gigabytes. Download to disk and map only for ingestion.

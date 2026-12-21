@@ -61,10 +61,6 @@ struct CaptureRow: Identifiable, Sendable {
     if let name = local.upload?.name, name != "Capture", !name.isEmpty { return name }
     return date.formatted(date: .abbreviated, time: .omitted)
   }
-  var group: String {
-    let dateLabel = date.formatted(date: .abbreviated, time: .omitted)
-    return name == dateLabel ? dateLabel : "\(name)  ·  \(dateLabel)"
-  }
   var symbol: String {
     guard isModel else { return "circle.hexagongrid.fill" }
     return local.frozenArea || manifest?.engine == "area" ? ModelEngine.area.symbol : ModelEngine.triangles.symbol

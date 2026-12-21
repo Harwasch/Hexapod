@@ -125,3 +125,32 @@ enum RecordingChip: Equatable {
     self.streaming = streaming
   }
 }
+
+enum BuildState: Equatable, Sendable {
+  case pending, running(Double), ready, failed
+
+  init(capture: CaptureRow, job: ModelJob?) {
+    if capture.local.interrupted { self = .failed; return }
+    if let job, job.phase == .running || job.phase == .queued {
+      self = .running(job.progress)
+    } else if capture.cloudReady {
+      self = .ready
+    } else if let progress = capture.modelProgress {
+      self = progress.failure == nil ? .running(Double(progress.percent) / 100) : .failed
+    } else if capture.remote?.label.hasPrefix("Failed") == true || job?.phase == .failed {
+      self = .failed
+    } else if let remote = capture.remote, remote.jobs?.isEmpty == false {
+      self = .running(Double(remote.trainingPercent ?? 0) / 100)
+    } else if job?.phase == .ready || capture.local.phoneSplat != nil {
+      self = .ready
+    } else if let quality = capture.visit?.quality, quality != .fast {
+      self = .running(0)
+    } else {
+      self = .pending
+    }
+  }
+  var progress: Double? {
+    if case .running(let fraction) = self { return fraction }
+    return nil
+  }
+}

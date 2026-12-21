@@ -58,6 +58,10 @@ public struct CatalogCaptureState: Decodable, Sendable {
     guard let job = latestJob, job.status == "in-progress" else { return nil }
     return job.steps.filter { $0.status == "in-progress" }.min { $0.ordinal < $1.ordinal }
   }
+  public var trainingPercent: Int? {
+    guard let step = activeStep, step.stageId == "train", !step.metrics.preparing else { return nil }
+    return step.metrics.progress?.percent
+  }
   public var label: String {
     if latestJob?.status == "cancelled" { return "Failed · Processing cancelled" }
     if status == "error" || latestJob?.status == "error" {
@@ -75,7 +79,7 @@ public struct CatalogCaptureState: Decodable, Sendable {
     switch status {
     case "awaiting-files", "not-started", "in-progress":
       guard let step = activeStep, step.stageId == "train", !step.metrics.preparing else { return "Processing" }
-      return step.metrics.progress?.percent.map { "Training \($0)%" } ?? "Training"
+      return trainingPercent.map { "Training \($0)%" } ?? "Training"
     case "complete": return "Ready"
     default: return "Connecting…"
     }

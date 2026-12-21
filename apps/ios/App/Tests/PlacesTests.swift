@@ -77,3 +77,21 @@ import Testing
   let mode = LaunchMode(arguments: ["-uiTestFixture", "yard-small"] + flags)
   #expect(mode.showPlace && mode.reconnecting && mode.showBuild)
 }
+
+@Test func galleryShowsOnlyRealReconstructionProgress() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let capture = LocalCapture(directory: root.appendingPathComponent("Captures/scan"), upload: nil)
+  #expect(BuildState(capture: CaptureRow(capture), job: nil) == .pending)
+  try ScanVisit(sceneID: UUID(), quality: .high).save(capture.directory)
+  let row = CaptureRow(capture)
+  #expect(BuildState(capture: row, job: nil) == .running(0))
+  var job = ModelJob(id: row.id, engine: .area, startedAt: "", output: "")
+  job.phase = .running
+  job.progress = 0.46
+  #expect(BuildState(capture: row, job: job).progress == 0.46)
+  job.phase = .failed
+  #expect(BuildState(capture: row, job: job) == .failed)
+  job.phase = .ready
+  #expect(BuildState(capture: row, job: job) == .ready)
+}

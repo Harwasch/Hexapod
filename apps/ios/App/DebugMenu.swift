@@ -50,7 +50,12 @@ import Voice
     .onChange(of: providers) { _, _ in apply() }
     .onChange(of: testFlightDebug) { _, _ in apply() }
     .navigationDestination(isPresented: $showSettings) { SettingsScreen(registry: registry) }
-    .navigationDestination(isPresented: $showCaptures) { CapturesScreen(registry: registry) }
+    .navigationDestination(isPresented: $showCaptures) {
+      CapturesScreen(registry: registry, initialScan: model?.requestedPlace) { row in
+        model?.requestScan(row)
+        showCaptures = false
+      }
+    }
     .navigationDestination(isPresented: $showGlobe) { GlobeScreen(registry: registry) }
   }
   private func apply() {

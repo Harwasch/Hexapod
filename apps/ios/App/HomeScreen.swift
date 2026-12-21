@@ -39,136 +39,368 @@ enum HexStyle {
 
 @MainActor struct CapturesScreen: View {
   let registry: PieceRegistry
-  @State private var captures: [CaptureRow] = []
-  @State private var queue = CaptureUploadQueue.shared
+  var initialScan: String? = nil
+  let scan: (CaptureRow?) -> Void
+  @State private var places: [ScanPlace] = []
+  @State private var selected: ScanPlace.ID?
+  @State private var activeScenes: Set<UUID> = []
   @State private var unavailable = false
+  @State private var loaded = false
   @Environment(\.scenePhase) private var phase
   @Environment(\.dismiss) private var dismiss
-  @AppStorage("hex.selectedCapture") private var selected = ""
-  private var columns: [GridItem] { Array(repeating: GridItem(.flexible(), spacing: 12), count: 2) }
-  private var sections: [String] {
-    var seen = Set<String>()
-    return captures.map(\.group).filter { seen.insert($0).inserted }
+  private var columns: [GridItem] { Array(repeating: GridItem(.flexible(), spacing: 14), count: 2) }
+  private func live(_ place: ScanPlace) -> Bool {
+    guard let id = place.latest.visit?.sceneID else { return false }
+    return activeScenes.contains(id) || RoomActivity.shared.liveScene == id
   }
-  private var live: String? {
-    if captures.contains(where: { $0.id == selected && !$0.local.interrupted }) { return selected }
-    return captures.first(where: { $0.isModel && !$0.local.interrupted })?.id
-  }
+
   var body: some View {
-    ScrollView {
-      if unavailable {
-        Button { Task { await reload() } } label: { Image(systemName: "arrow.clockwise").instrument() }
-          .accessibilityLabel("Reload captures")
-      } else if captures.isEmpty {
-        Button { dismiss() } label: { Image(systemName: "viewfinder").font(.system(size: 60, weight: .light)) }
-          .accessibilityLabel("Scan").accessibilityIdentifier("captures.empty").padding(.top, 160)
+    Group {
+      if let selected, let place = places.first(where: { $0.id == selected }) {
+        PlaceDetailScreen(registry: registry, place: place, live: live(place),
+          back: { self.selected = nil }, scan: { scan(place.latest) })
+          .id(place.latest.id)
+      } else {
+        library
       }
-      LazyVGrid(columns: columns, spacing: 12) {
-        ForEach(sections, id: \.self) { key in
-          Section {
-            ForEach(captures.filter { $0.group == key }) { row in
-              CaptureTile(registry: registry, capture: row, live: live == row.id,
-                upload: queue.presentation(for: row.local, backgrounded: phase == .background))
-            }
-          } header: {
-            Text(key).font(.subheadline.weight(.semibold)).foregroundStyle(HexStyle.muted)
-              .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 14)
-          }
-        }
-      }.padding(.horizontal, 16)
     }
-    .background(HexStyle.background).foregroundStyle(HexStyle.text)
-    .navigationBarBackButtonHidden().toolbar(.hidden, for: .navigationBar)
-    .safeAreaInset(edge: .top, spacing: 0) { CapturePageHeader() }
-    .refreshable { await reload() }
-    .task(id: phase == .active ? queue.uploadRevision : nil) {
+    .background(HexStyle.background.ignoresSafeArea()).foregroundStyle(.white)
+    .toolbar(.hidden, for: .navigationBar).statusBarHidden()
+    .task(id: phase == .active ? CaptureUploadQueue.shared.uploadRevision : nil) {
       if phase == .active { await reload() }
     }
+    .task(id: phase) {
+      guard phase == .active else { return }
+      if LaunchMode.current.isUITest { return }
+      let config = registry.configuration
+      guard let root = config.sceneRoot else { return }
+      while !Task.isCancelled {
+        var request = URLRequest(url: root.appendingPathComponent("active"))
+        if !config.writeToken.isEmpty {
+          request.setValue("Bearer " + config.writeToken, forHTTPHeaderField: "Authorization")
+        }
+        request.timeoutInterval = 8
+        do {
+          let (data, response) = try await URLSession.shared.data(for: request)
+          guard !Task.isCancelled else { return }
+          guard (response as? HTTPURLResponse)?.statusCode == 200 else { activeScenes = []; return }
+          activeScenes = try JSONDecoder().decode(Set<UUID>.self, from: data)
+        } catch { activeScenes = [] }
+        do { try await Task.sleep(for: .seconds(12)) } catch { return }
+      }
+    }
   }
+
+  private var library: some View {
+    VStack(spacing: 20) {
+      HStack {
+        Button { dismiss() } label: { RoundIcon(symbol: "chevron.left", solid: true, size: 15) }
+          .accessibilityLabel("Camera").accessibilityIdentifier("captures.back")
+        Spacer()
+        Text("Places").placeTitle(22)
+        Spacer()
+        NavigationLink { GlobeScreen(registry: registry) } label: {
+          RoundIcon(symbol: "map", solid: true)
+        }.accessibilityLabel("Map").accessibilityIdentifier("places.map")
+      }.padding(.horizontal, 20)
+      ScrollView {
+        VStack(spacing: 14) {
+          if unavailable {
+            Button { Task { await reload() } } label: { RoundIcon(symbol: "arrow.clockwise") }
+              .accessibilityLabel("Reload captures")
+          }
+          if let hero = places.first {
+            PlaceTile(registry: registry, place: hero, hero: true, live: live(hero)) {
+              selected = hero.id
+            }.id(hero.latest.id).accessibilityIdentifier("places.hero")
+          }
+          LazyVGrid(columns: columns, spacing: 14) {
+            ForEach(places.dropFirst()) { place in
+              PlaceTile(registry: registry, place: place, hero: false, live: live(place)) {
+                selected = place.id
+              }
+            }
+            Button { scan(nil) } label: {
+              RoundedRectangle(cornerRadius: 24)
+                .strokeBorder(.white.opacity(0.22), style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                .frame(height: 200).overlay { RecordMark(size: 46) }.contentShape(Rectangle())
+            }.accessibilityLabel("New scan").accessibilityIdentifier("places.new")
+          }
+        }.padding(.horizontal, 16).padding(.bottom, 40)
+      }.scrollIndicators(.hidden).refreshable { await reload() }
+    }.padding(.top, 58).ignoresSafeArea().buttonStyle(.plain)
+      .overlay(alignment: .topLeading) {
+        if places.contains(where: { $0.scans.contains { $0.manifest?.simulated == true } }) {
+          SimulatedTag().padding(.leading, 20).padding(.top, 22).ignoresSafeArea()
+        }
+      }
+  }
+
   private func reload() async {
     do {
       let root = CaptureRow.root
       let next = try await Task.detached(priority: .utility) {
-        try LocalCapture.list(at: root).map(CaptureRow.init).sorted { $0.date > $1.date }
+        try LocalCapture.list(at: root).map(CaptureRow.init)
       }.value
       guard !Task.isCancelled else { return }
       ModelQueue.shared.restore(next.map(\.local))
-      captures = next
+      places = ScanPlace.grouped(next)
+      if !loaded, let initialScan {
+        selected = next.first { $0.id == initialScan }?.placeID
+      }
+      loaded = true
       unavailable = false
     } catch { unavailable = true }
   }
 }
 
-@MainActor private struct CaptureTile: View {
+@MainActor private struct PlaceTile: View {
   let registry: PieceRegistry
-  @State var capture: CaptureRow
+  let place: ScanPlace
+  let hero: Bool
   let live: Bool
-  let upload: UploadPresentation
+  let open: () -> Void
   @Environment(\.scenePhase) private var phase
+  @State private var refreshed: CaptureRow?
+  private var latest: CaptureRow { refreshed ?? place.latest }
+  private var building: Double? {
+    for item in place.scans {
+      let row = item.id == latest.id ? latest : item
+      if let fraction = BuildState(capture: row, job: ModelQueue.shared.jobs[row.id]).progress {
+        return fraction
+      }
+    }
+    return nil
+  }
+  private var count: some View {
+    Text("\(place.scans.count) \(place.scans.count == 1 ? "scan" : "scans")")
+      .font(.counter(hero ? 13 : 12)).foregroundStyle(HexStyle.soft).fixedSize()
+  }
 
   var body: some View {
-    NavigationLink {
-      CaptureDetailScreen(registry: registry, capture: capture)
-    } label: {
-      Rectangle().fill(HexStyle.panel).aspectRatio(0.79, contentMode: .fit)
+    Button(action: open) {
+      Rectangle().fill(HexStyle.panel).frame(height: hero ? 230 : 200)
+        .overlay { CaptureThumbnail(video: latest.video) }
         .overlay {
-          if capture.local.quarantined {
-            Image(systemName: "folder.badge.questionmark").font(.largeTitle)
-          } else if live && !capture.isModel && ModelQueue.shared.active == nil && !LaunchMode.current.isUITest {
-            ScanViewer(capture: capture.local, source: nil, embedded: true, poster: true)
-              .allowsHitTesting(false).accessibilityHidden(true)
-          } else { CaptureThumbnail(video: capture.video) }
-        }
-        .overlay {
-          LinearGradient(colors: [.black.opacity(0.34), .clear, .black.opacity(0.75)],
+          LinearGradient(stops: [.init(color: .clear, location: 0.45),
+            .init(color: HexStyle.shade.opacity(0.85), location: 1)],
             startPoint: .top, endPoint: .bottom)
         }
-        .overlay(alignment: .top) {
-          HStack {
-            Image(systemName: capture.symbol)
-            Spacer()
-            if capture.manifest?.simulated == true { Text("Simulated").font(.caption2.bold()) }
-            if capture.local.interrupted { interruptedIcon }
-            else { UploadIndicator(upload: upload) }
-          }.padding(12)
+        .overlay(alignment: .topLeading) {
+          if live { LiveBadge(compact: true).padding(14) }
         }
-        .overlay(alignment: .bottom) {
-          HStack(spacing: 5) {
-            ModelRing(id: capture.id, interactive: false)
-            CaptureQualityBadge(quality: CaptureQuality(phone: capture.local.phoneSplat != nil,
-              cloud: capture.cloudReady), model: capture.isModel)
-            Spacer(minLength: 0)
-            ReconstructionStatus(capture: capture, compact: true)
-          }.padding(10)
+        .overlay(alignment: .topTrailing) {
+          if let building {
+            BuildRing(fraction: building).frame(width: 32, height: 32).cameraGlass(0.6).padding(12)
+          } else if latest.local.interrupted { interruptedIcon.padding(14) }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 23, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 23).stroke(live ? HexStyle.amber : .white.opacity(0.13)))
+        .overlay(alignment: .bottomLeading) {
+          if hero {
+            HStack(alignment: .bottom) {
+              Text(place.name).placeTitle(24)
+              Spacer(minLength: 4)
+              count
+            }.padding(.horizontal, 18).padding(.bottom, 16)
+          } else {
+            VStack(alignment: .leading, spacing: 2) {
+              Text(place.name).placeTitle(17)
+              count
+            }.padding(.horizontal, 14).padding(.bottom, 12)
+          }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: hero ? 26 : 24))
     }
-    .buttonStyle(.plain).accessibilityElement(children: .contain)
-    .accessibilityIdentifier("capture.row.\(capture.id)")
-    .contextMenu {
-      if let record = capture.local.phoneSplat {
-        ShareLink(item: record.url(for: capture.local)) { Image(systemName: "iphone") }
-          .accessibilityLabel("Phone PLY")
-          .accessibilityIdentifier(TrainingID.share)
-      }
-      if let url = capture.local.cloudSplat?.shareURL(webBaseURL: registry.configuration.webBaseURL) {
-        ShareLink(item: url) { Image(systemName: "cloud") }
-          .accessibilityLabel("Cloud scan")
-          .accessibilityIdentifier(TrainingID.shareCloud)
-      }
-    }
+    .contextMenu { ScanShares(row: latest, registry: registry) }
     .task(id: phase == .active ? CaptureUploadQueue.shared.uploadRevision : nil) {
-      guard phase == .active, !capture.local.interrupted else { return }
+      guard phase == .active, !place.latest.local.interrupted else { return }
+      var capture = place.latest
       while !Task.isCancelled {
-        var next = capture
-        await next.refresh(configuration: registry.configuration)
+        await capture.refresh(configuration: registry.configuration)
         guard !Task.isCancelled else { return }
-        capture = next
+        refreshed = capture
         if LaunchMode.current.isUITest || capture.cloudReady || capture.local.upload?.uploadComplete != true { return }
-        do { try await Task.sleep(for: .seconds(next.serverUnavailable ? 12 : 4)) } catch { return }
+        do { try await Task.sleep(for: .seconds(capture.serverUnavailable ? 12 : 4)) } catch { return }
       }
     }
+  }
+}
+
+private struct BuildRing: View {
+  let fraction: Double
+  var body: some View {
+    ScanArc(fraction: fraction).frame(width: 22, height: 22)
+      .overlay {
+        if fraction == 0 {
+          Circle().fill(HexStyle.amber).frame(width: 3, height: 3).offset(y: -8)
+        }
+      }.accessibilityElement(children: .ignore).accessibilityLabel("Building")
+  }
+}
+
+private struct ScanShares: View {
+  let row: CaptureRow
+  let registry: PieceRegistry
+  var body: some View {
+    if let record = row.local.phoneSplat {
+      ShareLink(item: record.url(for: row.local)) { Image(systemName: "iphone") }
+        .accessibilityLabel("Phone PLY").accessibilityIdentifier(TrainingID.share)
+    }
+    if let url = row.local.cloudSplat?.shareURL(webBaseURL: registry.configuration.webBaseURL) {
+      ShareLink(item: url) { Image(systemName: "cloud") }
+        .accessibilityLabel("Cloud scan").accessibilityIdentifier(TrainingID.shareCloud)
+    }
+  }
+}
+
+@MainActor private struct PlaceDetailScreen: View {
+  let registry: PieceRegistry
+  let place: ScanPlace
+  let live: Bool
+  let back: () -> Void
+  let scan: () -> Void
+  @State private var mesh: Bool?
+  @State private var refreshed: CaptureRow?
+  @Environment(\.scenePhase) private var phase
+  private var capture: CaptureRow { refreshed ?? place.latest }
+  private var source: ViewerSource? {
+    ViewerSource(capture: capture.local, api: registry.configuration.apiRoot,
+      remote: capture.remote, fixture: LaunchMode.current.isUITest)
+  }
+  private var splat: CaptureRow? {
+    place.scans.first { row in
+      !row.isModel && (row.local.phoneSplat != nil || row.cloudReady ||
+        (row.id == capture.id && source?.format == .splat))
+    }
+  }
+  private var showMesh: Bool { mesh ?? (splat == nil) }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      ScrollView {
+        VStack(spacing: 0) {
+          hero
+          ForEach(place.scans) { row in
+            timeline(row.id == capture.id ? capture : row)
+          }
+        }
+      }.scrollIndicators(.hidden)
+      HStack(spacing: 10) {
+        NavigationLink {
+          GlobeScreen(registry: registry, route: capture.route)
+        } label: {
+          HStack(spacing: 8) {
+            Image(systemName: "globe").foregroundStyle(HexStyle.teal)
+            Text("Open")
+          }.panelAction()
+        }.accessibilityIdentifier("place.open")
+        Button(action: scan) { RecordMark(size: 56) }
+          .accessibilityLabel("Scan again").accessibilityIdentifier("place.record")
+      }.padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 40)
+    }.ignoresSafeArea().buttonStyle(.plain)
+      .task(id: phase == .active ? CaptureUploadQueue.shared.uploadRevision : nil) {
+        guard phase == .active, !capture.local.interrupted else { return }
+        var row = place.latest
+        while !Task.isCancelled {
+          await row.refresh(configuration: registry.configuration)
+          guard !Task.isCancelled else { return }
+          refreshed = row
+          if LaunchMode.current.isUITest || row.cloudReady || row.local.upload?.uploadComplete != true { return }
+          do { try await Task.sleep(for: .seconds(4)) } catch { return }
+        }
+      }
+  }
+
+  private var hero: some View {
+    HexStyle.panel.frame(height: 470)
+      .overlay { viewer }
+      .clipped()
+      .overlay {
+        LinearGradient(stops: [
+          .init(color: HexStyle.shade.opacity(0.65), location: 0),
+          .init(color: .clear, location: 0.3), .init(color: .clear, location: 0.7),
+          .init(color: HexStyle.background, location: 1)
+        ], startPoint: .top, endPoint: .bottom).allowsHitTesting(false)
+      }
+      .overlay(alignment: .top) {
+        HStack(spacing: 8) {
+          Button(action: back) { RoundIcon(symbol: "chevron.left", solid: true, size: 15) }
+            .accessibilityLabel("Places").accessibilityIdentifier("place.back")
+          Spacer(minLength: 0)
+          ScanModePill(mesh: Binding(get: { showMesh }, set: { mesh = $0 }), compact: true)
+          Spacer(minLength: 0)
+          ShareLink(item: shareItem) { RoundIcon(symbol: "square.and.arrow.up") }
+            .accessibilityLabel("Share").accessibilityIdentifier("place.share")
+        }.padding(.horizontal, 20).padding(.top, 58)
+      }
+      .overlay(alignment: .bottom) {
+        HStack(alignment: .bottom) {
+          Text(place.name).placeTitle(28)
+          Spacer()
+          if live { LiveBadge(compact: true, tinted: true) }
+        }.padding(.horizontal, 20).padding(.bottom, 36)
+      }
+      .overlay(alignment: .top) {
+        if place.scans.contains(where: { $0.manifest?.simulated == true }) {
+          SimulatedTag().padding(.top, 112)
+        }
+      }
+  }
+
+  @ViewBuilder private var viewer: some View {
+    let row = showMesh ? capture : (splat ?? capture)
+    if row.local.quarantined { interruptedIcon }
+    else if ModelQueue.shared.active != nil { CaptureThumbnail(video: row.video) }
+    else {
+      let remote = row.id == capture.id ? source : ViewerSource(capture: row.local,
+        api: registry.configuration.apiRoot, remote: row.remote, fixture: LaunchMode.current.isUITest)
+      let selected = showMesh && remote?.format == .splat ? nil : remote
+      ScanViewer(capture: row.local, source: selected, embedded: true, preferSplat: !showMesh)
+        .id(row.id + (showMesh ? "-mesh" : "-splat"))
+    }
+  }
+
+  private var shareItem: URL {
+    if let url = capture.local.cloudSplat?.shareURL(webBaseURL: registry.configuration.webBaseURL) { return url }
+    if let result = capture.local.phoneSplat { return result.url(for: capture.local) }
+    if ModelQueue.shared.jobs[capture.id]?.phase == .ready {
+      return ScanSidecars(capture: capture.local.directory).model
+    }
+    return capture.local.interrupted ? capture.local.directory : capture.video
+  }
+
+  private func timeline(_ row: CaptureRow) -> some View {
+    let latest = row.id == capture.id
+    let duration = CapturePhase.time(row.details?.duration ?? 0)
+    let quality = row.visit?.quality?.rawValue.capitalized
+    let date = Calendar.current.isDateInToday(row.date) ? "Today" : row.date.formatted(.dateTime.month(.abbreviated).day())
+    return NavigationLink {
+      CaptureDetailScreen(registry: registry, capture: row)
+    } label: {
+      HStack(spacing: 14) {
+        Circle().fill(latest ? HexStyle.teal : .white.opacity(0.3)).frame(width: 10, height: 10)
+        CaptureThumbnail(video: row.video).frame(width: 64, height: 48)
+          .clipShape(RoundedRectangle(cornerRadius: 12))
+        VStack(alignment: .leading, spacing: 2) {
+          Text(date).font(.inter(15))
+          Text(quality.map { duration + " · " + $0 } ?? duration)
+            .font(.counter(12)).foregroundStyle(HexStyle.muted)
+        }
+        Spacer(minLength: 0)
+        switch BuildState(capture: row, job: ModelQueue.shared.jobs[row.id]) {
+        case .running(let value): BuildRing(fraction: value)
+        case .ready:
+          Image(systemName: "checkmark").font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(HexStyle.teal).accessibilityLabel("Ready")
+        case .failed: Image(systemName: "exclamationmark.circle").foregroundStyle(HexStyle.muted)
+            .accessibilityLabel("Unavailable")
+        case .pending: UploadIndicator(upload: CaptureUploadQueue.shared.presentation(for: row.local,
+          backgrounded: phase == .background))
+        }
+      }.padding(.vertical, 12).contentShape(Rectangle())
+        .overlay(alignment: .bottom) { Color.white.opacity(0.06).frame(height: 1) }
+        .padding(.horizontal, 20)
+    }.accessibilityElement(children: .contain).accessibilityIdentifier("capture.row.\(row.id)")
+      .contextMenu { ScanShares(row: row, registry: registry) }
   }
 }
 
@@ -191,24 +423,6 @@ private struct CaptureQualityBadge: View {
         }
       }
     }.font(.system(size: 12)).foregroundStyle(HexStyle.teal)
-  }
-}
-
-@MainActor private struct CapturePageHeader: View {
-  @Environment(\.dismiss) private var dismiss
-  var body: some View {
-    HStack(spacing: 12) {
-      Button {
-        dismiss()
-      } label: {
-        Image(systemName: "chevron.left").font(.system(size: 20, weight: .medium))
-          .foregroundStyle(HexStyle.text).frame(width: 44, height: 44)
-          .background(HexStyle.panel, in: Circle())
-      }.accessibilityLabel("Back").accessibilityIdentifier("captures.back")
-      Image(systemName: "square.grid.2x2").foregroundStyle(HexStyle.amber).accessibilityLabel("Captures")
-      Spacer()
-    }.padding(.horizontal, 20).padding(.top, 16)
-      .background(HexStyle.background)
   }
 }
 
@@ -288,6 +502,9 @@ private struct CaptureQualityBadge: View {
             .accessibilityIdentifier(TrainingID.start)
         }
 
+        if capture.local.isSimulated { SimulatedTag() }
+        CaptureQualityBadge(quality: CaptureQuality(phone: capture.local.phoneSplat != nil,
+          cloud: capture.cloudReady), model: capture.isModel)
         ReconstructionStatus(capture: capture, compact: false)
         if capture.isModel && refining { ProgressView() }
         if capture.showRefine {
@@ -496,12 +713,13 @@ private struct CaptureQualityBadge: View {
     ZStack {
       HexStyle.panel
       if let thumbnail {
-        Image(uiImage: thumbnail).resizable().scaledToFill()
+        Color.clear.overlay { Image(uiImage: thumbnail).resizable().scaledToFill() }
       } else {
         Image(systemName: "video").foregroundStyle(HexStyle.muted)
       }
     }.clipped().accessibilityHidden(true)
       .task(id: video) {
+        thumbnail = nil
         thumbnail = await CapturePreview.image(directory: video.deletingLastPathComponent())
       }
   }
