@@ -33,14 +33,37 @@ struct ModelDiagnostics: Codable, Sendable {
     let reason: String
     if let stage = error as? ScanReadiness { reason = stage.rawValue }
     else if let capture = error as? CaptureError { reason = String(describing: capture) }
-    else { reason = "\(type(of: error)) (\((error as NSError).code))" }
+    else if let video = error as? VideoFailure { reason = video.rawValue }
+    else {
+      // Never serialize localized descriptions, file paths or arbitrary userInfo.
+      func code(_ value: NSError) -> String {
+        let domains = ["AVFoundationErrorDomain", "ARErrorDomain", NSOSStatusErrorDomain,
+          NSCocoaErrorDomain, NSPOSIXErrorDomain]
+        let name = domains.contains(value.domain) ? value.domain : "Error"
+        return "\(name)(\(value.code))"
+      }
+      let value = error as NSError
+      let underlying = value.userInfo[NSUnderlyingErrorKey] as? NSError
+      reason = code(value) + (underlying.map { " " + code($0) } ?? "")
+    }
     return reason
   }
 
-  static func failure(_ error: any Error, defaults: UserDefaults = .standard) {
-    let reason = reason(error)
-    NSLog("Scan failure %@", reason)
-    defaults.set(reason, forKey: key)
+  enum VideoFailure: String, Error {
+    case addInput, startWriting, writerStatus, appendPixel, finishWriting
+    case addOutput, startReading, sampleCount
+  }
+
+  static func failure(_ error: any Error, stage: String? = nil, directory: URL? = nil,
+    defaults: UserDefaults = .standard)
+  {
+    let code = reason(error)
+    let summary = (stage.map { $0 + " " } ?? "") + code
+    NSLog("Scan failure %@", summary)
+    defaults.set(summary, forKey: key)
+    if let directory, let stage {
+      SessionJournal.note(.error(stage: stage, code: code), in: directory)
+    }
   }
 
   // A failed scan has no shareable manifest. Carry the failure into the next

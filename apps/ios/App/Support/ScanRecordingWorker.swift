@@ -113,6 +113,12 @@ enum ScanDepthPolicy {
     private var model = false
     private var missingDepth = 0, backpressure = 0
     private var journal: SessionJournal?
+    var hasWriter: Bool { lock.withLock { writer != nil } }
+    func noteInterruption(_ began: Bool) {
+      let current = lock.withLock { journal }
+      current?.record(.skipped(time: ProcessInfo.processInfo.systemUptime,
+        reason: began ? "sessionInterrupted" : "sessionResumed"))
+    }
     var readyForStill: Bool { lock.withLock { writer != nil && timelineStarted } }
     func beganTimeline() { lock.withLock { timelineStarted = true } }
     func start(_ writer: BackgroundWriter<ScanPacket>, video: Bool = true, model: Bool = false,
@@ -261,12 +267,12 @@ enum ScanDepthPolicy {
           input.transform = CGAffineTransform(rotationAngle: .pi / 2)
           input.expectsMediaDataInRealTime = true
           input.mediaTimeScale = 1_000_000_000
-          guard writer.canAdd(input) else { throw CaptureError.recordingFailed }
+          guard writer.canAdd(input) else { throw writer.error ?? ModelDiagnostics.VideoFailure.addInput }
           writer.add(input)
           writer.movieFragmentInterval = CMTime(seconds: 1, preferredTimescale: 600)
           pixels = AVAssetWriterInputPixelBufferAdaptor(
             assetWriterInput: input, sourcePixelBufferAttributes: nil)
-          guard writer.startWriting() else { throw CaptureError.recordingFailed }
+          guard writer.startWriting() else { throw writer.error ?? ModelDiagnostics.VideoFailure.startWriting }
           writer.startSession(atSourceTime: .zero)
           video = writer
           self.input = input
@@ -274,7 +280,7 @@ enum ScanDepthPolicy {
       }
       if recordVideo {
         guard let video, video.status == .writing, let input, pixels != nil else {
-          throw CaptureError.recordingFailed
+          throw video?.error ?? ModelDiagnostics.VideoFailure.writerStatus
         }
         // Drop the WHOLE packet before converting or appending either stream.
         guard input.isReadyForMoreMediaData else {
@@ -302,7 +308,7 @@ enum ScanDepthPolicy {
             withPresentationTime: CMTime(
               value: Int64((timestamp * 1e9).rounded()), timescale: 1_000_000_000)) == true
       else {
-        throw CaptureError.recordingFailed
+        throw video?.error ?? ModelDiagnostics.VideoFailure.appendPixel
       }
       for file in files { try file.data.write(to: directory.appendingPathComponent(file.name)) }
       try bundle.append(metadata)
@@ -364,7 +370,8 @@ enum ScanDepthPolicy {
     }
     func finish(
       details: CaptureDetails?,
-      settings: (CaptureVideoFormat?, CaptureExposureControl)? = nil
+      settings: (CaptureVideoFormat?, CaptureExposureControl)? = nil,
+      diagnostics: ModelDiagnostics? = nil
     ) async throws {
       if recordVideo { try await finishVideo() }
       if let details {
@@ -379,14 +386,17 @@ enum ScanDepthPolicy {
         bundle.exposureControl = control
       }
       try journal.publish(bundle, model: model, video: recordVideo, failure: stillError)
+      try? diagnostics?.export(for: directory)
     }
     private func finishVideo() async throws {
-      guard let video, index > 0 else { throw CaptureError.incomplete }
+      guard let video else { throw CaptureError.incomplete }
+      guard video.status == .writing else { throw video.error ?? ModelDiagnostics.VideoFailure.writerStatus }
+      guard index > 0 else { throw CaptureError.incomplete }
       input?.markAsFinished()
       await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
         video.finishWriting { c.resume() }
       }
-      guard video.status == .completed else { throw CaptureError.recordingFailed }
+      guard video.status == .completed else { throw video.error ?? ModelDiagnostics.VideoFailure.finishWriting }
       // Count finalized samples without decoding/copying pixels. A codec-side drop must
       // never publish a bundle that normalize would reject. The simulator test also decodes.
       let asset = AVURLAsset(url: directory.appendingPathComponent("rgb.mov"))
@@ -396,9 +406,9 @@ enum ScanDepthPolicy {
       let reader = try AVAssetReader(asset: asset)
       let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
       output.alwaysCopiesSampleData = false
-      guard reader.canAdd(output) else { throw CaptureError.recordingFailed }
+      guard reader.canAdd(output) else { throw reader.error ?? ModelDiagnostics.VideoFailure.addOutput }
       reader.add(output)
-      guard reader.startReading() else { throw CaptureError.recordingFailed }
+      guard reader.startReading() else { throw reader.error ?? ModelDiagnostics.VideoFailure.startReading }
       var samples = 0
       while let count = autoreleasepool(invoking: {
         output.copyNextSampleBuffer().map { CMSampleBufferGetNumSamples($0) }
@@ -406,7 +416,7 @@ enum ScanDepthPolicy {
         samples += count
       }
       guard reader.status == .completed, samples == index else {
-        throw CaptureError.recordingFailed
+        throw reader.error ?? ModelDiagnostics.VideoFailure.sampleCount
       }
     }
     func preservePartialVideo() async {

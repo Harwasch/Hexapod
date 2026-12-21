@@ -169,15 +169,19 @@ private typealias CameraStyle = HexStyle
             }
             if building, let id = ModelQueue.shared.active {
               ModelRing(id: id).padding(8).background(.regularMaterial, in: Circle())
+            } else if model.capturePhase.archiveFailed {
+              Button { onCaptures?() } label: {
+                Image(systemName: "doc.badge.ellipsis").instrument().foregroundStyle(.red)
+              }.accessibilityLabel("Scan failed")
             } else if !allowed || (model.failed && !model.cameraReady) {
               Button(action: record) {
                 Image(systemName: permission == .denied ? "camera.fill" : "camera").instrument()
                   .foregroundStyle(permission == .denied ? Color.red : HexStyle.amber)
               }.accessibilityLabel(allowed ? "Camera unavailable" : "Allow camera")
-            } else if model.failed {
+            } else if model.failed && !model.capturePhase.isBusy {
               Button { if model.failureText == "Voice unavailable" { openSettings() } else { onCaptures?() } } label: {
-                Image(systemName: model.failureText == "Voice unavailable" ? "mic.slash" : "doc.badge.ellipsis")
-                  .instrument().foregroundStyle(.red)
+                Image(systemName: model.failureText == "Voice unavailable" ? "mic.slash" : "exclamationmark.triangle")
+                  .instrument().foregroundStyle(HexStyle.amber)
               }.accessibilityLabel(model.failureText)
             }
             if let entity = model.card {
@@ -268,7 +272,7 @@ private typealias CameraStyle = HexStyle
       if phase == .active { permission = AVCaptureDevice.authorizationStatus(for: .video) }
       if phase == .background {
         setPressing(false)
-        model.suspend()
+        if !model.usesLiveCapture || !model.capturePhase.preservesSession { model.suspend() }
       }
     }
     .onDisappear {
@@ -312,7 +316,10 @@ private typealias CameraStyle = HexStyle
       if allowed && !needsCameraEntry && !busyArea && !usesArea &&
         visible && !building && !(model.modelMode && model.savedCapture != nil) &&
         (!model.usesLiveCapture || ARCameraView.supportsDevice) {
-        ARCameraView(isActive: scenePhase == .active, model: model).id(cameraAttempt).ignoresSafeArea()
+        // ARKit suspends camera access itself. Keep the same session and writer
+        // through transient inactivity. Explicit dismissal still tears down both.
+        ARCameraView(isActive: scenePhase == .active || (model.usesLiveCapture && model.capturePhase.preservesSession),
+          model: model).id(cameraAttempt).ignoresSafeArea()
       }
       if (!allowed || building || !model.cameraReady), let latestThumbnail {
         Image(uiImage: latestThumbnail).resizable().scaledToFill().blur(radius: 28)
@@ -330,7 +337,10 @@ private typealias CameraStyle = HexStyle
         if !model.capturePhase.isBusy { showSites = true }
       } label: {
         HStack(spacing: 8) {
-          if model.recording {
+          if model.capturePhase.isPaused {
+            Image(systemName: "pause.fill").foregroundStyle(HexStyle.amber)
+            Text("Paused")
+          } else if model.recording {
             Circle().fill(CameraStyle.red).frame(width: 9, height: 9)
             Text(CapturePhase.time(model.capturePhase.elapsed(at: date))).monospacedDigit()
           } else if model.observing {
@@ -348,7 +358,7 @@ private typealias CameraStyle = HexStyle
       }
       .disabled(model.capturePhase.isBusy)
       .accessibilityLabel(
-        model.recording
+        model.capturePhase.isPaused ? "Scan paused" : model.recording
           ? "Recording, \(CapturePhase.time(model.capturePhase.elapsed(at: date)))"
           : model.siteName ?? "Choose site")
       Spacer()
@@ -421,6 +431,7 @@ private typealias CameraStyle = HexStyle
         }
         if model.modelMode && model.recording {
           icon("camera.shutter.button.fill", label: "Shutter", action: model.shutter)
+            .disabled(model.capturePhase.isPaused)
             .symbolEffect(.bounce, value: model.stillCount)
             .position(x: geometry.size.width - 36, y: 42)
         }

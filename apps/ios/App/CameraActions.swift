@@ -130,6 +130,9 @@ import simd
     perceptionDriver?.setEnabled(perceptionEnabled)
     if !busy { trainingNeedsInPlace = false }
   }
+  func setSessionInterrupted(_ paused: Bool) {
+    capturePhase.setInterrupted(paused)
+  }
   func invalidateSplatOrigin() {
     splatWorld.invalidate()
     trainingNeedsInPlace = false
@@ -171,6 +174,7 @@ import simd
     }
     let hadBanner = selectionFeedback.banner != nil
     selectionFeedback.receive(result)
+    guard !capturePhase.isBusy, !capturePhase.archiveFailed else { return }
     if let banner = selectionFeedback.banner {
       failureText = banner
       failed = true
@@ -231,6 +235,7 @@ import simd
           frameFeed.setMesh(recorder.mesh)
         }
         if !modelMode && (splatEnabled || recorder.mesh == nil) { installPreview() }
+      case .paused: break
       case .stopping:
         captureDuration = LaunchMode.current.date().timeIntervalSince(
           recordingStarted ?? LaunchMode.current.date())
@@ -262,7 +267,10 @@ import simd
     }
     recorder.onChange = { [weak self] active, failure in
       self?.recording = active
-      if failure { self?.failed = true }
+      if failure {
+        self?.failed = true
+        self?.failureText = "Camera unavailable"
+      }
     }
   }
 
@@ -392,8 +400,7 @@ import simd
       frameFeed.setPreview(processor)
       view.renderCallbacks.postProcess = { @Sendable context in processor.render(context) }
     } catch {
-      failed = true
-      failureText = "Preview unavailable"
+      CameraDiagnostics.record("Preview unavailable")
     }
   }
 
@@ -401,6 +408,7 @@ import simd
   func tick() {
     guard !LaunchMode.current.isUITest else { return }
     recorder.pollFailure()
+    guard !capturePhase.isPaused else { return }
     let level = recording && usesLiveCapture ? frameFeed.camera.motionLevel : .steady
     if level != motionLevel { motionLevel = level }
     if let driver = perceptionDriver {
@@ -455,12 +463,6 @@ import simd
           now: ProcessInfo.processInfo.systemUptime)
         if completed != 0 {
           UIImpactFeedbackGenerator(style: .soft).impactOccurred(intensity: 0.45)
-        }
-        if renderer.processor?.unavailable == true {
-          failed = true
-          failureText = "Preview unavailable"
-        } else if failureText == "Preview unavailable" {
-          failed = false
         }
       }
       return
@@ -577,6 +579,7 @@ import simd
           published(directory)
         } catch {
           capturePhase = .failed
+          failureText = "Scan failed"
           failed = true
         }
       }

@@ -213,10 +213,10 @@
       }
     }
 
-    func save(for directory: URL) async {
-      await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+    func save(for directory: URL) async -> ModelDiagnostics {
+      await withCheckedContinuation { continuation in
         queue.async { [self] in
-          defer { continuation.resume() }
+          defer { continuation.resume(returning: diagnostics) }
           // The shutter and mesh queue have drained. Free GPU buffers before flattening.
           cache.removeAll()
           local.removeAll()
@@ -226,7 +226,6 @@
             renderState.buffers = []
             cells = nil
           }
-          if session != nil { try? diagnostics.export(for: directory) }
           var combined = ScanMesh()
           for anchor in latest {
             guard anchor.geometry.vertices.count <= 2_000_000 - combined.vertices.count,

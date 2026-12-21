@@ -44,14 +44,13 @@
       generation = id
       starting = Task {
         defer { if generation == id { starting = nil } }
+        let directory = LaunchMode.current.captureRoot.appendingPathComponent(UUID().uuidString)
         do {
-          let root = LaunchMode.current.captureRoot
           var system = utsname()
           uname(&system)
           let device = withUnsafeBytes(of: &system.machine) {
             String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self)
           }
-          let directory = root.appendingPathComponent(UUID().uuidString)
           let video = recordVideo
           // The initial phase callback may precede session.configuration.
           // Retry that missed request and wait for depth on the new stream.
@@ -76,7 +75,12 @@
           let status = ingress.camera.readiness(model: model)
           guard status == .ready else { throw status }
           let writer = BackgroundWriter<ScanPacket>(capacity: 4) { [ingress] packet in
-            if try await worker.write(packet) { ingress.beganTimeline() }
+            do {
+              if try await worker.write(packet) { ingress.beganTimeline() }
+            } catch {
+              worker.journal.record(.error(stage: "write", code: ModelDiagnostics.reason(error)))
+              throw error
+            }
           }
           self.worker = worker
           self.writer = writer
@@ -101,7 +105,12 @@
           }
           onChange?(true, false)
           onPhase?(.recording(Date()))
-        } catch { if generation == id { fail(error) } }
+        } catch {
+          if generation == id {
+            ModelDiagnostics.failure(error, stage: "start", directory: directory)
+            fail(error)
+          }
+        }
       }
     }
     func pollFailure() { if writer?.hasFailed == true { stop() } }
@@ -132,6 +141,7 @@
       mesh = nil
       onChange?(false, false)
       guard let worker, let writer, let directory else {
+        ModelDiagnostics.failure(CaptureError.recordingFailed, stage: "stop", directory: self.directory)
         fail(CaptureError.recordingFailed)
         return
       }
@@ -144,21 +154,22 @@
         else { worker.journal.record(.finish) }
         ingress.camera.releaseExposure()
         if model { pauseModelCamera?() }
-        await scan?.save(for: directory)
+        let diagnostics = await scan?.save(for: directory) ?? ModelDiagnostics()
+        var stage = "write"
         do {
           try await writer.close()
-          try await worker.finish(details: details, settings: settings)
+          stage = "finish"
+          try await worker.finish(details: details, settings: settings, diagnostics: diagnostics)
           reset()
           onPhase?(.saved(directory))
         } catch {
+          ModelDiagnostics.failure(error, stage: stage, directory: directory)
           await worker.preservePartialVideo()
-          SessionJournal.note(.error(stage: "finish", code: ModelDiagnostics.reason(error)), in: directory)
           fail(error)
         }
       }
     }
     private func fail(_ error: any Error) {
-      ModelDiagnostics.failure(error)
       previewTask?.cancel()
       previewTask = nil
       ingress.stop()
@@ -166,7 +177,7 @@
       location.stopUpdatingLocation()
       reset()
       onChange?(false, true)
-      onPhase?(.failed)
+      onPhase?(.recorderFailure(error))
     }
     private func reset() {
       generation = UUID()

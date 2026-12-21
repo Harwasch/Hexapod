@@ -97,17 +97,21 @@
           Task { @MainActor [weak self] in self?.restartWithoutFourK() }
         }
         model.frameFeed.onEvent = { [weak self] event in
-          Task { @MainActor [weak self] in
+          // Preserve the serial delegate's interruption/resume ordering.
+          DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             switch event {
             case .interrupted:
               self.model.invalidateSplatOrigin()
               self.interrupted = true
-              self.stop()
+              if self.model.recording { self.model.setSessionInterrupted(true) }
+              else { self.stop() }
             case .resumed:
               self.interrupted = false
+              self.model.setSessionInterrupted(false)
               self.startIfNeeded()
             case .failed:
+              self.interrupted = false
               if self.model.frameFeed.camera.usesMesh && !self.model.recording {
                 self.retryWithoutMesh()
                 return
@@ -233,7 +237,7 @@
     }
   }
 
-  /// Serial delegate ingress: fixed-cost admission and two bounded retained-frame mailboxes.
+  /// Serial delegate ingress. The room may borrow a frame only during offer().
   final class CameraFrameFeed: NSObject, ARSessionDelegate, @unchecked Sendable {
     enum Event: Sendable { case interrupted, resumed, failed }
     let queue = DispatchQueue(label: "hex.scan.admission", qos: .userInitiated)
@@ -274,7 +278,15 @@
       lock.withLock { trainingBusy = busy }
     }
     var camera: CaptureCamera { ingress.camera }
+    // Only accessed on the serial delegate queue.
+    private var recovering = false
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
+      if recovering {
+        guard case .normal = frame.camera.trackingState else { return }
+        recovering = false
+        ingress.noteInterruption(false)
+        onEvent?(.resumed)
+      }
       guard !lock.withLock({ trainingBusy }) else {
         // The bounded observe mailbox remains live during local training.
         ingress.offer(frame)
@@ -289,12 +301,20 @@
       consumers.3?.offer(frame)
     }
     func sessionWasInterrupted(_ session: ARSession) {
-      ingress.stop(error: "interrupted")
+      ingress.noteInterruption(true)
       onEvent?(.interrupted)
     }
-    func sessionInterruptionEnded(_ session: ARSession) { onEvent?(.resumed) }
+    func sessionShouldAttemptRelocalization(_ session: ARSession) -> Bool {
+      ingress.readyForStill
+    }
+    func sessionInterruptionEnded(_ session: ARSession) {
+      // ARKit resumes automatically. Don't reset tracking or re-run the format probe.
+      recovering = ingress.hasWriter
+      if !recovering { onEvent?(.resumed) }
+    }
     func session(_ session: ARSession, didFailWithError error: Error) {
-      ModelDiagnostics.failure(error)
+      recovering = false
+      if ingress.hasWriter { ModelDiagnostics.failure(error, stage: "session") }
       ingress.stop(error: ModelDiagnostics.reason(error))
       onEvent?(.failed)
     }
