@@ -1,0 +1,81 @@
+"""Members uploaded live (segments) are put back beside a shorter archive."""
+
+from __future__ import annotations
+
+import io
+import json
+import tarfile
+from pathlib import Path
+
+import pytest
+
+import capture_bundle
+
+SOURCE = Path(__file__).resolve().parents[3] / "apps/ios/Fixtures/bundles/yard-small/bundle"
+
+
+def tar(target: Path, members: dict[str, bytes]) -> Path:
+    with tarfile.open(target, "w", format=tarfile.USTAR_FORMAT) as archive:
+        for name, data in members.items():
+            entry = tarfile.TarInfo(name)
+            entry.size = len(data)
+            archive.addfile(entry, io.BytesIO(data))
+    return target
+
+
+def split(upload: Path) -> tuple[dict[str, bytes], list[str]]:
+    """The fixture's archive minus half its depth members, which go to two segments."""
+    files = {p.name: p.read_bytes() for p in SOURCE.iterdir()}
+    depth = sorted(n for n in files if n.startswith("depth_"))
+    live = depth[: len(depth) // 2]
+    upload.mkdir()
+    tar(upload / "capture.hexcap", {n: d for n, d in files.items() if n not in live})
+    (upload / capture_bundle.LIVE_DIR).mkdir()
+    half = len(live) // 2
+    tar(upload / "live/a.hexseg", {n: files[n] for n in live[:half]})
+    tar(upload / "live/b.hexseg", {n: files[n] for n in live[half:]})
+    return files, live
+
+
+def test_assembled_bundle_has_every_member(tmp_path: Path) -> None:
+    files, live = split(tmp_path / "upload")
+    archive, segments = capture_bundle.bundle_input(tmp_path / "upload")
+    assert archive.name == "capture.hexcap" and len(segments) == 2
+    unpacked = capture_bundle.unpack(archive, tmp_path / "out", segments)
+    assert live and {p.name for p in unpacked.directory.iterdir()} == set(files)
+    for name in live:
+        assert (unpacked.directory / name).read_bytes() == files[name]
+
+
+def test_missing_segment_fails_like_a_short_archive(tmp_path: Path) -> None:
+    split(tmp_path / "upload")
+    (tmp_path / "upload/live/b.hexseg").unlink()
+    archive, segments = capture_bundle.bundle_input(tmp_path / "upload")
+    with pytest.raises(ValueError, match="inventoried file missing"):
+        capture_bundle.unpack(archive, tmp_path / "out", segments)
+
+
+def test_segments_never_add_or_replace_members(tmp_path: Path) -> None:
+    files, live = split(tmp_path / "upload")
+    # A wrong-size copy, an undeclared file and a member the archive already carries.
+    tar(
+        tmp_path / "upload/live/0.hexseg",
+        {live[0]: b"x", "extra.bin": b"y", "frames.jsonl": b"z"},
+    )
+    archive, segments = capture_bundle.bundle_input(tmp_path / "upload")
+    unpacked = capture_bundle.unpack(archive, tmp_path / "out", segments)
+    assert (unpacked.directory / live[0]).read_bytes() == files[live[0]]
+    assert (unpacked.directory / "frames.jsonl").read_bytes() == files["frames.jsonl"]
+    assert not (unpacked.directory / "extra.bin").exists()
+    manifest = json.loads((unpacked.directory / "manifest.json").read_text())
+    assert len(manifest["files"]) == len(files) - 1
+
+
+def test_input_without_segments_is_unchanged(tmp_path: Path) -> None:
+    upload = tmp_path / "upload"
+    upload.mkdir()
+    tar(upload / "capture.hexcap", {})
+    assert capture_bundle.bundle_input(upload) == (upload / "capture.hexcap", [])
+    (upload / "other.hexcap").write_bytes(b"")
+    with pytest.raises(ValueError, match="exactly one"):
+        capture_bundle.bundle_input(upload)
