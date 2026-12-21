@@ -30,7 +30,7 @@ struct CaptureRow: Identifiable, Sendable {
   let manifest: CaptureSummary?
   let details: CaptureDetails?
   let date: Date
-  let visit: ScanVisit?
+  var visit: ScanVisit?
   var remote: CatalogCaptureState?
   var serverUnavailable = false
   var id: String {

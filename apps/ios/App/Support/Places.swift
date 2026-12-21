@@ -84,7 +84,23 @@ struct ScanVisit: Codable, Sendable {
 struct ScanPlace: Identifiable, Sendable {
   enum ID: Hashable, Sendable { case scene(UUID), single(String) }
   let id: ID
-  let latest: CaptureRow
+  var latest: CaptureRow? { scans.first }
+  private(set) var server: [PhoneScan] = []
+  var timeline: [PlaceEntry] {
+    (scans.map(PlaceEntry.local) + server.map(PlaceEntry.server)).sorted {
+      $0.date == $1.date ? $0.id < $1.id : $0.date > $1.date
+    }
+  }
+  var target: ScanTarget {
+    let scene: UUID?
+    if case .scene(let value) = id { scene = value } else { scene = nil }
+    return ScanTarget(sceneID: scene, name: name, details: latest?.details,
+      model: latest?.isModel == true && latest?.local.interrupted == false)
+  }
+  var simulated: Bool {
+    scans.contains { $0.manifest?.simulated == true } || server.contains { $0.simulated == true }
+  }
+  var date: Date { max(latest?.date ?? .distantPast, server.first?.startedAt ?? .distantPast) }
   private(set) var scans: [CaptureRow]
 
   // Visible tiles already poll the newest visit. A previous visit can still be
@@ -98,18 +114,45 @@ struct ScanPlace: Identifiable, Sendable {
   }
 
   mutating func refreshOlder(_ row: CaptureRow) {
-    guard row.placeID == id, row.id != latest.id,
+    guard row.placeID == id, row.id != latest?.id,
       let index = scans.firstIndex(where: { $0.id == row.id }) else { return }
     scans[index] = row
   }
 
-  var name: String { latest.placeName }
-  static func grouped(_ captures: [CaptureRow]) -> [Self] {
-    let ordered = captures.sorted { $0.date == $1.date ? $0.id < $1.id : $0.date > $1.date }
-    let groups = Dictionary(grouping: ordered, by: \.placeID)
-    return ordered.compactMap { row in
-      guard let scans = groups[row.placeID], scans.first?.id == row.id else { return nil }
-      return Self(id: row.placeID, latest: row, scans: scans)
+  var name: String {
+    for name in scans.compactMap({ $0.visit?.name }) + server.compactMap(\.name)
+      where !name.isEmpty && name != "iPhone scan" { return name }
+    return latest?.name ?? date.formatted(date: .abbreviated, time: .omitted)
+  }
+
+  static func grouped(_ captures: [CaptureRow], history: [PhoneScan] = []) -> [Self] {
+    var local = captures
+    var byScan = [UUID: Int](), byCapture = [UUID: Int]()
+    for i in local.indices.sorted(by: { !local[$0].local.quarantined && local[$1].local.quarantined }) {
+      let capture = local[i].local
+      for id in [UUID(uuidString: capture.id), capture.upload?.bundleID].compactMap({ $0 }) {
+        if byScan[id] == nil { byScan[id] = i }
+      }
+      if let id = capture.upload?.captureID.flatMap(UUID.init(uuidString:)) { byCapture[id] = i }
+    }
+    var seen = Set<String>(), serverOnly = [PhoneScan]()
+    for scan in history where seen.insert(scan.id).inserted {
+      if let i = scan.scanId.flatMap({ byScan[$0] }) ?? scan.captureId.flatMap({ byCapture[$0] }) {
+        let old = local[i].visit
+        local[i].visit = ScanVisit(sceneID: scan.placeId ?? old?.sceneID,
+          name: scan.name ?? old?.name, quality: old?.quality)
+      } else { serverOnly.append(scan) }
+    }
+    var groups = [ID: Self]()
+    for row in local.sorted(by: { $0.date == $1.date ? $0.id < $1.id : $0.date > $1.date }) {
+      groups[row.placeID, default: Self(id: row.placeID, scans: [])].scans.append(row)
+    }
+    for scan in serverOnly.sorted(by: { $0.startedAt > $1.startedAt }) {
+      let id = scan.placeId.map(ID.scene) ?? .single(scan.id)
+      groups[id, default: Self(id: id, scans: [])].server.append(scan)
+    }
+    return groups.values.sorted {
+      $0.date == $1.date ? ($0.latest?.id ?? $0.server.first?.id ?? "") < ($1.latest?.id ?? $1.server.first?.id ?? "") : $0.date > $1.date
     }
   }
 }

@@ -42,8 +42,10 @@ enum HexStyle {
   let registry: PieceRegistry
   var initialScan: String? = nil
   var canScan = true
-  let scan: (CaptureRow?) -> Void
+  let scan: (ScanTarget?) -> Void
   @State private var places: [ScanPlace] = []
+  @State private var history: [PhoneScan] = []
+  @State private var reading = UUID()
   @State private var selected: ScanPlace.ID?
   @State private var activeScenes: Set<UUID> = []
   @State private var unavailable = false
@@ -53,7 +55,7 @@ enum HexStyle {
   @Environment(\.dismiss) private var dismiss
   private var columns: [GridItem] { Array(repeating: GridItem(.flexible(), spacing: 14), count: 2) }
   private func live(_ place: ScanPlace) -> Bool {
-    guard let id = place.latest.visit?.sceneID else { return false }
+    guard case .scene(let id) = place.id else { return false }
     if LaunchMode.current.showBuild { return place.name == "Living room" }
     return activeScenes.contains(id) || RoomActivity.shared.liveScene == id
   }
@@ -62,8 +64,8 @@ enum HexStyle {
     Group {
       if let selected, let place = places.first(where: { $0.id == selected }) {
         PlaceDetailScreen(registry: registry, place: place, live: live(place), canScan: canScan,
-          back: { self.selected = nil }, scan: { scan(place.latest) })
-          .id(place.latest.id)
+          back: { self.selected = nil }, scan: { scan(place.target) })
+          .id(place.latest?.id ?? place.server.first?.id)
       } else {
         library
       }
@@ -126,7 +128,7 @@ enum HexStyle {
           if let hero = places.first {
             PlaceTile(registry: registry, place: hero, hero: true, live: live(hero)) {
               selected = hero.id
-            }.id(hero.latest.id).accessibilityIdentifier("places.hero")
+            }.id(hero.latest?.id ?? hero.server.first?.id).accessibilityIdentifier("places.hero")
           }
           LazyVGrid(columns: columns, spacing: 14) {
             ForEach(places.dropFirst()) { place in
@@ -144,31 +146,42 @@ enum HexStyle {
       }.scrollIndicators(.hidden).refreshable { await reload() }
     }.padding(.top, 58).ignoresSafeArea().buttonStyle(.plain)
       .overlay(alignment: .topLeading) {
-        if places.contains(where: { $0.scans.contains { $0.manifest?.simulated == true } }) {
+        if places.contains(where: \.simulated) {
           SimulatedTag().padding(.leading, 20).padding(.top, 22).ignoresSafeArea()
         }
       }
   }
 
   private func reload() async {
+    let read = UUID()
+    reading = read
     do {
       let root = CaptureRow.root
       var next = try await Task.detached(priority: .utility) {
         try CaptureInventory.list(at: root, forPlaces: true).map(CaptureRow.init)
       }.value
-      guard !Task.isCancelled else { return }
+      guard !Task.isCancelled, reading == read else { return }
       if LaunchMode.current.showBuild {
         for index in next.indices { await next[index].refresh(configuration: registry.configuration) }
       }
       ModelQueue.shared.restore(next.map(\.local))
-      places = ScanPlace.grouped(next)
+      // Display local evidence immediately, including while the API is cold or offline.
+      places = history.isEmpty ? ScanPlace.grouped(next) : ScanPlace.grouped(next, history: history)
       revision += 1
       if !loaded, let initialScan {
-        selected = next.first { $0.id == initialScan }?.placeID
+        selected = places.first { $0.scans.contains { $0.id == initialScan } }?.id
       }
       loaded = true
       unavailable = false
-    } catch { unavailable = true }
+      guard !LaunchMode.current.isUITest,
+        let remote = try? await PhoneHistory.fetch(configuration: registry.configuration, local: next),
+        !Task.isCancelled, reading == read else { return }
+      let openID = places.first { $0.id == selected }?.latest?.id
+      history = remote
+      places = ScanPlace.grouped(next, history: remote)
+      if let openID { selected = places.first { $0.scans.contains { $0.id == openID } }?.id }
+      revision += 1
+    } catch { if reading == read { unavailable = true } }
   }
 }
 
@@ -180,10 +193,10 @@ enum HexStyle {
   let open: () -> Void
   @Environment(\.scenePhase) private var phase
   @State private var refreshed: CaptureRow?
-  private var latest: CaptureRow { refreshed ?? place.latest }
+  private var latest: CaptureRow? { refreshed?.id == place.latest?.id ? refreshed ?? place.latest : place.latest }
   private var building: Double? {
     for item in place.scans {
-      let row = item.id == latest.id ? latest : item
+      let row = item.id == latest?.id ? (latest ?? item) : item
       if let fraction = BuildState(capture: row, job: ModelQueue.shared.jobs[row.id]).progress {
         return fraction
       }
@@ -191,14 +204,18 @@ enum HexStyle {
     return nil
   }
   private var count: some View {
-    Text("\(place.scans.count) \(place.scans.count == 1 ? "scan" : "scans")")
+    let count = place.scans.count + place.server.count
+    return Text("\(count) \(count == 1 ? "scan" : "scans")")
       .font(.counter(hero ? 13 : 12)).foregroundStyle(HexStyle.soft).fixedSize()
   }
 
   var body: some View {
     Button(action: open) {
       Rectangle().fill(HexStyle.panel).frame(height: hero ? 230 : 200)
-        .overlay { if !latest.local.quarantined { CaptureThumbnail(video: latest.video) } }
+        .overlay {
+          if let latest, !latest.local.quarantined { CaptureThumbnail(video: latest.video) }
+          else if latest == nil { Image(systemName: "icloud").foregroundStyle(HexStyle.muted) }
+        }
         .overlay {
           LinearGradient(stops: [.init(color: .clear, location: 0.45),
             .init(color: HexStyle.shade.opacity(0.85), location: 1)],
@@ -210,7 +227,7 @@ enum HexStyle {
         .overlay(alignment: .topTrailing) {
           if let building {
             BuildRing(fraction: building).frame(width: 32, height: 32).cameraGlass(0.6).padding(12)
-          } else if latest.local.interrupted { interruptedIcon.padding(14) }
+          } else if latest?.local.interrupted == true { interruptedIcon.padding(14) }
         }
         .overlay(alignment: .bottomLeading) {
           if hero {
@@ -228,10 +245,9 @@ enum HexStyle {
         }
         .clipShape(RoundedRectangle(cornerRadius: hero ? 26 : 24))
     }
-    .contextMenu { ScanShares(row: latest, registry: registry) }
+    .contextMenu { if let latest { ScanShares(row: latest, registry: registry) } }
     .task(id: phase == .active ? CaptureUploadQueue.shared.uploadRevision : nil) {
-      guard phase == .active, !place.latest.local.interrupted else { return }
-      var capture = place.latest
+      guard phase == .active, var capture = place.latest, !capture.local.interrupted else { return }
       while !Task.isCancelled {
         await capture.refresh(configuration: registry.configuration)
         guard !Task.isCancelled else { return }
@@ -280,15 +296,16 @@ private struct ScanShares: View {
   @State private var mesh: Bool?
   @State private var refreshed: CaptureRow?
   @Environment(\.scenePhase) private var phase
-  private var capture: CaptureRow { refreshed ?? place.latest }
+  private var capture: CaptureRow? { refreshed ?? place.latest }
   private var source: ViewerSource? {
-    ViewerSource(capture: capture.local, api: registry.configuration.apiRoot,
+    guard let capture else { return nil }
+    return ViewerSource(capture: capture.local, api: registry.configuration.apiRoot,
       remote: capture.remote, fixture: LaunchMode.current.isUITest)
   }
   private var splat: CaptureRow? {
     place.scans.first { row in
       !row.isModel && (row.local.phoneSplat != nil || row.cloudReady ||
-        (row.id == capture.id && source?.format == .splat))
+        (row.id == capture?.id && source?.format == .splat))
     }
   }
   private var showMesh: Bool { mesh ?? (splat == nil) }
@@ -298,14 +315,24 @@ private struct ScanShares: View {
       ScrollView {
         VStack(spacing: 0) {
           hero
-          ForEach(place.scans) { row in
-            timeline(row.id == capture.id ? capture : row)
+          ForEach(place.timeline) { entry in
+            switch entry {
+            case .local(let row):
+              timeline(row.id == capture?.id ? (capture ?? row) : row)
+            case .server(let visit):
+              HStack(spacing: 14) {
+                Image(systemName: "icloud")
+                Text(visit.startedAt.formatted(date: .abbreviated, time: .shortened))
+                Spacer()
+                Text("Cloud")
+              }.font(.inter(15)).padding(20).foregroundStyle(HexStyle.muted)
+            }
           }
         }
       }.scrollIndicators(.hidden)
       HStack(spacing: 10) {
         NavigationLink {
-          GlobeScreen(registry: registry, route: capture.route)
+          GlobeScreen(registry: registry, route: capture?.route)
         } label: {
           HStack(spacing: 8) {
             Image(systemName: "globe").foregroundStyle(HexStyle.teal)
@@ -317,8 +344,7 @@ private struct ScanShares: View {
       }.padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 40)
     }.ignoresSafeArea().buttonStyle(.plain)
       .task(id: phase == .active ? CaptureUploadQueue.shared.uploadRevision : nil) {
-        guard phase == .active, !capture.local.interrupted else { return }
-        var row = place.latest
+        guard phase == .active, var row = place.latest, !row.local.interrupted else { return }
         while !Task.isCancelled {
           await row.refresh(configuration: registry.configuration)
           guard !Task.isCancelled else { return }
@@ -345,10 +371,10 @@ private struct ScanShares: View {
           Button(action: back) { RoundIcon(symbol: "chevron.left", solid: true, size: 15) }
             .accessibilityLabel("Places").accessibilityIdentifier("place.back")
           Spacer(minLength: 0)
-          ScanModePill(mesh: Binding(get: { showMesh }, set: { mesh = $0 }), compact: true)
+          if capture != nil { ScanModePill(mesh: Binding(get: { showMesh }, set: { mesh = $0 }), compact: true) }
           Spacer(minLength: 0)
-          if !capture.local.interrupted {
-            ShareLink(item: shareItem) { RoundIcon(symbol: "square.and.arrow.up") }
+          if let capture, !capture.local.interrupted {
+            ShareLink(item: shareItem(capture)) { RoundIcon(symbol: "square.and.arrow.up") }
               .accessibilityLabel("Share").accessibilityIdentifier("place.share")
           } else { Color.clear.frame(width: 44, height: 44) }
         }.padding(.horizontal, 20).padding(.top, 58)
@@ -361,13 +387,18 @@ private struct ScanShares: View {
         }.padding(.horizontal, 20).padding(.bottom, 36)
       }
       .overlay(alignment: .top) {
-        if place.scans.contains(where: { $0.manifest?.simulated == true }) {
+        if place.simulated {
           SimulatedTag().padding(.top, 112)
         }
       }
   }
 
   @ViewBuilder private var viewer: some View {
+    if let capture { localViewer(capture) }
+    else { Image(systemName: "icloud").font(.largeTitle).foregroundStyle(HexStyle.muted) }
+  }
+
+  @ViewBuilder private func localViewer(_ capture: CaptureRow) -> some View {
     let row = showMesh ? capture : (splat ?? capture)
     if row.local.quarantined { interruptedIcon }
     else if ModelQueue.shared.active != nil { CaptureThumbnail(video: row.video) }
@@ -380,7 +411,7 @@ private struct ScanShares: View {
     }
   }
 
-  private var shareItem: URL {
+  private func shareItem(_ capture: CaptureRow) -> URL {
     if let url = capture.local.cloudSplat?.shareURL(webBaseURL: registry.configuration.webBaseURL) { return url }
     if let result = capture.local.phoneSplat { return result.url(for: capture.local) }
     if ModelQueue.shared.jobs[capture.id]?.phase == .ready {
@@ -390,7 +421,7 @@ private struct ScanShares: View {
   }
 
   private func timeline(_ row: CaptureRow) -> some View {
-    let latest = row.id == capture.id
+    let latest = row.id == capture?.id
     let duration = CapturePhase.time(row.details?.duration ?? 0)
     let quality = row.visit?.quality?.rawValue.capitalized
     let date = Calendar.current.isDateInToday(row.date) ? "Today" : row.date.formatted(.dateTime.month(.abbreviated).day())
@@ -1029,7 +1060,7 @@ private struct ReconstructionStatus: View {
     }
   }
 
-  private let scanFromStorage: ((CaptureRow?) -> Void)?
+  private let scanFromStorage: ((ScanTarget?) -> Void)?
   @ObservedObject private var splat: LiveSplatPreference
   @AppStorage(ScanPreferences.quality) private var qualityName = ScanQuality.fast.rawValue
   @AppStorage(ScanPreferences.improve) private var improving = false
@@ -1040,7 +1071,7 @@ private struct ReconstructionStatus: View {
   @State private var storage = ""
   @State private var showStorage = false
 
-  init(registry: PieceRegistry, scanFromStorage: ((CaptureRow?) -> Void)? = nil) {
+  init(registry: PieceRegistry, scanFromStorage: ((ScanTarget?) -> Void)? = nil) {
     self.scanFromStorage = scanFromStorage
     self.registry = registry
     _splat = ObservedObject(wrappedValue: registry.liveSplatPreference)

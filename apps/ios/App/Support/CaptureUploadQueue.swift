@@ -163,7 +163,8 @@ import Upload
             directory: directory, archive: archive,
             name: chosenName ?? "Capture", scanID: UUID(uuidString: capture.directory.lastPathComponent),
             siteID: chosenSiteID, apiBase: api,
-            token: { APICredentials.token }, beginBackgroundTask: Self.beginBackgroundTask)
+            token: { APICredentials.token }, transport: PhoneHistory.UploadTransport(),
+            beginBackgroundTask: Self.beginBackgroundTask)
         }.value
         // A background wake may have reattached while the archive was being prepared.
         uploader = uploaders[id] ?? prepared
@@ -276,7 +277,8 @@ import Upload
     } else {
       uploader = try BundleUploader(
         directory: capture.uploadDirectory, apiBase: base,
-        token: { APICredentials.token }, beginBackgroundTask: Self.beginBackgroundTask)
+        token: { APICredentials.token }, transport: PhoneHistory.UploadTransport(),
+            beginBackgroundTask: Self.beginBackgroundTask)
       attach(uploader, to: capture)
     }
     try await uploader.refineInCloud()
@@ -301,7 +303,8 @@ import Upload
         } else {
           uploader = try BundleUploader(
             directory: capture.uploadDirectory, apiBase: base,
-            token: { APICredentials.token }, beginBackgroundTask: Self.beginBackgroundTask)
+            token: { APICredentials.token }, transport: PhoneHistory.UploadTransport(),
+            beginBackgroundTask: Self.beginBackgroundTask)
           attach(uploader, to: capture)
         }
         await uploader.onBackgroundEventsFinished { [weak self] in

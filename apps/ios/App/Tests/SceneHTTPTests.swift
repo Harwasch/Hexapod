@@ -58,3 +58,37 @@ private actor ColdRoom: APITransport {
   #expect(publisher.contains("guard final.sceneId == target"))
   #expect(publisher.contains("else if final.result == \"pending\""))
 }
+
+private actor HistoryPages: APITransport {
+  let scan = UUID(), scene = UUID()
+  var pages = 0
+  func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    let url = try #require(request.url)
+    #expect(url.path == "/api/v1/places/phone/history")
+    #expect(request.value(forHTTPHeaderField: PhoneHistory.header) != nil)
+    let body = try #require(try JSONSerialization.jsonObject(with: request.httpBody!) as? [String: Any])
+    #expect(body["scanIds"] as? [String] == [scan.uuidString])
+    let json: String
+    if pages == 0 {
+      #expect(body["cursor"] == nil)
+      json = #"{"scans":[{"scanId":"\#(scan)","placeId":"\#(scene)","startedAt":"2026-12-20T13:10:33.521Z"}],"nextCursor":"next"}"#
+    } else {
+      #expect(body["cursor"] as? String == "next")
+      json = #"{"scans":[{"captureId":"\#(UUID())","startedAt":"2026-12-19T12:00:00Z"}],"nextCursor":null}"#
+    }
+    pages += 1
+    return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+  }
+}
+
+@Test func phoneHistoryIsScopedAndFollowsEveryPage() async throws {
+  let transport = HistoryPages()
+  let config = ServiceConfiguration(baseURL: URL(string: "https://example.invalid"), writeToken: UUID().uuidString)
+  let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Captures/" + transport.scan.uuidString)
+  let rows = [CaptureRow(LocalCapture(directory: folder, upload: nil))]
+  let visits = try await PhoneHistory.fetch(configuration: config, local: rows,
+    client: APIClient(transport: transport), instanceID: UUID().uuidString)
+  #expect(visits.count == 2)
+  #expect(visits.first?.placeId == transport.scene)
+  #expect(visits.last?.captureId != nil)
+}
