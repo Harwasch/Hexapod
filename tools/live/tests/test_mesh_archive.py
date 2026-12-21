@@ -9,8 +9,8 @@ def chunk(anchor: int, x: float, kind: str = "add") -> bytes:
     p = Packet(kind, 100)
     p.anchor = anchor
     p.color = 0
-    p.values = [x, 0, 0, x + 1, 0, 0, x, 1, 0]
-    p.indices = [0, 1, 2]
+    p.values = (x, 0, 0, x + 1, 0, 0, x, 1, 0)
+    p.indices = (0, 1, 2)
     return p.encode()
 
 
