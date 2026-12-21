@@ -19,3 +19,23 @@ The phone showed a red document icon. No new capture reached the API. Neither ob
 ## Evidence to collect
 
 Compare the same walk offline and connected. Correlate ARKit retention warnings, interruption and relocalization times, memory and thermal pressure, negotiated codec and writer errors with `session.jsonl` and its local `lifecycle.jsonl` continuation. The next successful scan's diagnostics carry the previous failure stage and codes. Only device logs can establish which event came first, whether the badge was incidental, or whether the process was killed. A killed process may leave no final error row.
+
+## Follow-up: delegate queue contention (investigation only)
+
+`CameraFrameFeed` calls archive ingress before its other consumers on the serial
+`hex.scan.admission` queue. Inside ingress, `RoomPreview.offer` synchronously scales
+both NV12 planes to 640 pixels wide, samples 80 × 60 depth values, and extracts a
+mesh packet before returning. Demand limits video/depth to 15 Hz and mesh to 10 Hz;
+one mesh packet covers at most 300 triangles. Scheduling still enumerates all
+anchors and constructs the full batch list each tick. These bounds establish no
+timing bound or cause for build 42's failure. They can delay archive admission.
+`MeshScan` processes geometry separately on `hex.mesh` after bounded admission.
+
+Scaling stays synchronous in this follow-up. Moving it safely requires copying
+both full-resolution camera planes before handing off, with a bounded private
+pool and no queued ARFrame, camera buffer, lazy CIImage or GPU read of the source.
+A 4K NV12 copy adds about 12 MB per admitted image; its cost is unmeasured.
+The existing three-buffer preview pool avoids that copy. Archive quality is
+unchanged. Measure scaling, depth sampling, mesh scheduling/extraction and total
+delegate time on device alongside writer drops, thermal state and pool pressure,
+with preview off/on and growing mesh size.
