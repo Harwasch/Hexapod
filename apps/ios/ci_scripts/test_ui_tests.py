@@ -589,6 +589,16 @@ esac
         self.assertIn('.accessibilityElement(children: .ignore)', status)
         self.assertIn('.accessibilityLabel(cloudLabel)', status)
 
+    def test_new_place_opens_the_authorized_camera_without_starting_a_recording(self):
+        # The simulator fixture bypasses the real camera-entry gate.
+        app = ROOT / 'apps/ios/App'
+        host = (app / 'DebugMenu.swift').read_text()
+        self.assertIn('open(row, start: row != nil)', host)
+        camera = (app / 'CameraScreen.swift').read_text()
+        appear = camera.split('.onAppear {', 1)[1].split('.onChange(', 1)[0]
+        self.assertIn('if !model.scanRequested && allowed && needsCameraEntry && !building', appear)
+        self.assertIn('openCamera()', appear)
+
     def test_fixture_preview_task_has_content_before_image_loads(self):
         source = (ROOT / 'apps/ios/App/CameraScreen.swift').read_text()
         preview = source.split('@ViewBuilder private var cameraSurface:', 1)[1]
@@ -625,7 +635,7 @@ esac
                         pattern += '.*'
                     declared.append(pattern)
         used = set(re.findall(
-            r'"((?:home|scan|fixture|splat|upload|capture|captures|viewer|globe|ask|answer|entity|settings|train|result|inplace|refine)\.[^"\\]+)"',
+            r'"((?:home|place|places|pair|quality|scan|fixture|splat|upload|capture|captures|viewer|globe|ask|answer|entity|settings|train|result|inplace|refine)\.[^"\\]+)"',
             tests,
         ))
         self.assertGreater(len(used), 25)

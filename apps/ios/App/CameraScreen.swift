@@ -13,7 +13,7 @@ import Upload
 
 private typealias CameraStyle = HexStyle
 
-/// Navigation belongs to HomeScreen; the camera remains the full-bleed home surface.
+/// Places opens the camera for a preview or an immediate scan.
 @MainActor struct CameraScreen: View {
   @Environment(\.scenePhase) private var scenePhase
   @State private var model: CameraModel
@@ -87,17 +87,15 @@ private typealias CameraStyle = HexStyle
   @State private var fixtureBackground: UIImage?
   private let onCaptures: (() -> Void)?
   private let onSettings: (() -> Void)?
-  private let onGlobe: (() -> Void)?
 
   init(
     model: CameraModel, registry: PieceRegistry? = nil, onCaptures: (() -> Void)? = nil,
-    onSettings: (() -> Void)? = nil, onGlobe: (() -> Void)? = nil
+    onSettings: (() -> Void)? = nil
   ) {
     _model = State(initialValue: model)
     self.registry = registry
     self.onCaptures = onCaptures
     self.onSettings = onSettings
-    self.onGlobe = onGlobe
   }
 
   var body: some View {
@@ -241,6 +239,9 @@ private typealias CameraStyle = HexStyle
       visible = true
       model.requestedPlace = nil
       permission = AVCaptureDevice.authorizationStatus(for: .video)
+      if !model.scanRequested && allowed && needsCameraEntry && !building && model.savedCapture == nil {
+        openCamera()
+      }
       if model.scanRequested && (building || needsCameraEntry || usesArea || model.cameraReady || !allowed) { record() }
     }
     .onChange(of: scenePhase) { _, phase in
@@ -577,15 +578,6 @@ private typealias CameraStyle = HexStyle
       .accessibilityAction { setPressing(!isPressing) }
       .accessibilityAction(named: "Microphone settings") { openSettings() }
       .allowsHitTesting((model.cameraReady || needsCameraEntry) && scenePhase == .active)
-  }
-
-  private func icon(_ symbol: String, label: String, action: (() -> Void)?) -> some View {
-    Button {
-      action?()
-    } label: {
-      RoundIcon(symbol: symbol, size: 19)
-    }.accessibilityLabel(label).accessibilityIdentifier("home.\(label.lowercased())").disabled(
-      action == nil)
   }
 
   private func setPressing(_ value: Bool) {
