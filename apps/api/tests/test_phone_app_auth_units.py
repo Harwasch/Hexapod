@@ -159,3 +159,12 @@ def test_existing_write_token_surface_contracts() -> None:
     contracts.test_no_mutating_route_is_left_ungated(surface)
     contracts.test_only_the_upload_endpoints_accept_anything_but_the_write_token(surface)
     contracts.test_the_phone_key_opens_the_phone_routes_and_nothing_else(surface)
+
+
+def test_legacy_phone_routes_set_the_credential_for_capture_scope() -> None:
+    from app.api.v1.phone import require_phone_key
+
+    config = settings()
+    req = request(config, KEY)
+    require_phone_key(req, config, credential(KEY))
+    assert getattr(req.state, "api_credential", None) == "phone"

@@ -350,6 +350,9 @@ def test_bound_bundle_refuses_every_other_installation(app_client: TestClient, d
         ("POST", f"/api/v1/captures/{cid}/files/{file['id']}/parts", {"firstPartNumber": 1}),
         ("POST", f"/api/v1/captures/{cid}/files/{file['id']}/complete", {"parts": []}),
         ("POST", f"/api/v1/captures/{cid}/process-bundle", None),
+        ("POST", f"/api/v1/phone/captures/{cid}/process", {"recipe": "photo-reconstruct"}),
+        ("POST", f"/api/v1/phone/captures/{cid}/refine", {}),
+        ("POST", f"/api/v1/phone/captures/{cid}/stop", None),
         ("POST", f"/api/v1/captures/{cid}/files/{file['id']}/abort", None),
     ]
     for headers in (theirs, PHONE):
