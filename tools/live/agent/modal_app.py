@@ -10,7 +10,7 @@ root = Path(__file__).resolve().parents[1]
 app = modal.App("scene-modeling")
 image = (
     modal.Image.debian_slim(python_version="3.12")
-    .apt_install("libegl1", "libegl-mesa0", "libgl1-mesa-dri")
+    .apt_install("libegl1", "libegl-mesa0", "libgl1-mesa-dri", "libgl1", "libgl-dev", "libegl-dev")
     .pip_install(
         "numpy",
         "scipy",
