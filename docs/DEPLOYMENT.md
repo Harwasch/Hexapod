@@ -593,8 +593,15 @@ Independent archived captures and their R2 objects survive scene deletion.
   and cellular. Repeat with UDP blocked and check ICE TCP 7881. A successful
   HTTPS probe covers only signaling. There is no TURN relay for networks
   blocking both media ports.
-- `hex-scene-services` runs in `iad` beside `twin-api` for the frequent preview
-  and revision writes. It has no public listener. Keep one machine per app.
+- `hex-scene-services` runs in `sjc` beside the room (moved from `iad`,
+  2026-12): phone video reaches the workers in-region, and each preview and
+  revision write now crosses to `twin-api` in `iad`. The supervisor logs
+  `api_latency` (p50 and max of its `/scenes/active` round trips) every two
+  minutes; compare it and the smoke's `firstLiveElementSeconds` with the `iad`
+  figures, and set `primary_region = "iad"` again if the writes cost more than
+  the media path saves. The bootstrap destroys a services machine outside
+  `primary_region` so the deploy recreates it there; it is stateless. It has no
+  public listener. Keep one machine per app.
   The supervisor polls `GET /api/v1/scenes/active` every two seconds. Only
   connected, non-retired sensors count. Stop ends recording while observation
   may continue. Empty scenes retain a slot for 30 seconds. `MAX_SCENES` defaults
@@ -607,11 +614,51 @@ Independent archived captures and their R2 objects survive scene deletion.
   uses the CPU SPZ path. The separate Modal release handles pipeline jobs.
   See [device preflight](../apps/ios/SDK_PREFLIGHT.md#production-scene-preflight--2026-12-20).
 
+### Idle stop, pre-wake and the GPU budget
+
+Both apps stop when nobody needs them, and are started again before a scan:
+
+- **Room.** Fly's proxy stops `hex-scene-room` once no proxied TCP connection is
+  open (`auto_stop_machines = "stop"`, `min_machines_running = 0`). Phones,
+  viewers and workers all hold a signaling WebSocket on 443 for their whole
+  session, so a live room is never stopped under a scan; UDP media neither keeps
+  it up nor starts it. Any request on 443 starts it.
+- **Services.** The supervisor exits 0 after `SERVICES_IDLE_EXIT_S` (600 s) with
+  no active scene, no worker group and no wake reported by the API
+  (`X-Live-Wanted-Age` on `/scenes/active`), logging `services_idle_exit`.
+  Restart is `on-failure`, so the machine stays stopped. While it runs, its
+  discovery keeps the room up.
+- **Pre-wake.** The iPhone app calls `POST /api/v1/live/wake` (phone key) when it
+  comes to the foreground, and the web viewer (write token) when a place opens.
+  The API GETs the room's origin (the proxy starts it) and starts the stopped
+  services machine through the Machines API with `LIVE_SERVICES_FLY_TOKEN`, a
+  deploy token scoped to `hex-scene-services` that the bootstrap stages on
+  `twin-api` (deploy the API after the first services release to activate it;
+  until then the route answers `unmanaged`). A phone grant also wakes them off
+  the request path. Answers are shared for 15 s (3 s while starting) and bucketed
+  per client, so repeated wakes start nothing twice.
+- **GPU budget.** The live-preview L4 (`buildup --gpu`, infra/modal/live_preview.py,
+  `max_containers=1`, `scaledown_window=30`) asks `POST /api/v1/live/gpu` before
+  every call and charges the container time it metered. `LIVE_GPU_DAILY_SECONDS`
+  on `twin-api` (default 7200, two L4 hours per UTC day; 0 = CPU only) caps it;
+  capped, tiles keep their CPU preview and the worker logs `gpu_budget`. Phones
+  qualify always, fixed cameras only for 60 s after the change worker commits a
+  `moved`, `removed` or `added` event. The supervisor does not pass `--gpu` today,
+  so the scene image runs CPU only until that is turned on.
+
+Measure scan start from cold with `scene-room.yml` and `full_smoke=true`,
+`cold_smoke=true`: the smoke stops both apps with flyctl, waits until they are
+stopped, wakes them as the app does, starts the scan at once and reports
+`wake`, `roomJoinedSeconds`, `firstLiveElementSeconds`, `firstSplatSeconds` and
+`firstShellSeconds`. A run without `cold_smoke` gives the warm figures.
+
 ### Cost and rollback
 
 For planning, allow approximately $2/month for one dedicated IPv4, $10–15/month
-for the always-on `shared-cpu-2x` room with 2 GB and $20–30/month for the
-always-on `shared-cpu-4x` supervisor with 4 GB. These are budget assumptions.
+for the `shared-cpu-2x` room with 2 GB and $20–30/month for the
+`shared-cpu-4x` supervisor with 4 GB if they ran around the clock; with idle
+stop they bill only while scanning, observing or within the idle windows above
+(not yet measured). These are budget assumptions.
 Confirm current regional prices before dispatch. Add inter-region media
 traffic, public egress, Neon compute and preview storage, and any Modal runs.
 The address incurs charges while allocated, even when machines are stopped.
@@ -628,6 +675,8 @@ A rerun preserves existing room keys. If Fly has the room key map but has lost
 the API pair, first drain sessions. Recover the pair from an authorized backup
 or intentionally unset `LIVEKIT_KEYS` on the room with `--stage` and repeat
 steps 1 and 2 to rotate both sides. Old grants will expire or fail to reconnect.
+To turn idle stop off, set `SERVICES_IDLE_EXIT_S = "0"` and the room's services
+back to `auto_stop_machines = "off"`, `min_machines_running = 1`, and redeploy.
 To retire the feature, stop the services and room machines, remove the LiveKit
 settings on the API and redeploy it. Release the dedicated address only after
 confirming it is no longer needed for rollback.
