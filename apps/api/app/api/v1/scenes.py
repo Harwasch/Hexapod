@@ -73,7 +73,9 @@ def deleted_sensors(scene_id: UUID) -> Any:
 
 
 def scene(db: DbSession, scene_id: UUID, *, lock: bool = False, deleted: bool = False) -> Scene:
-    row = db.get(Scene, scene_id, with_for_update=lock)
+    # populate_existing: a row already in the session keeps stale columns otherwise,
+    # so a locked head would hand out a version another writer already took.
+    row = db.get(Scene, scene_id, with_for_update=lock, populate_existing=lock)
     # A soft-deleted place is hidden from every route except restore.
     if row is None or (row.deleted_at is not None and not deleted):
         raise NotFoundError("scene", scene_id)
