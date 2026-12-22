@@ -2,6 +2,7 @@ import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import * as T from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
+import { agentPhoto } from "./agentPhoto";
 import { provenance } from "../store";
 import { AgentPanel, type Entry, type Instance, type Item } from "./AgentPanel";
 import type { Factory } from "./layer";
@@ -135,7 +136,7 @@ function draw(item: Item) {
   return group;
 }
 
-function release(node: T.Group) {
+function release(node: T.Object3D) {
   node.removeFromParent();
   node.traverse((child) => {
     if (child instanceof T.Mesh || child instanceof T.Line) {
@@ -268,12 +269,16 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read, prev
       return;
     }
     const ref = element.evidenceRefs[0];
-    if (ref === "agent/triangles-v1") {
+    if (ref === "agent/triangles-v1" || ref === "agent/photo-v1") {
       row.abort = new AbortController();
       void preview(element.version, row.abort.signal)
-        .then((data) => {
+        .then(async (data) => {
           if (items.get(element.id) !== row) return;
-          const surface = triangles(data);
+          const surface = ref === "agent/photo-v1" ? await agentPhoto(data) : triangles(data);
+          if (items.get(element.id) !== row) {
+            release(surface);
+            return;
+          }
           release(row.node);
           row.node = new T.Group();
           row.node.name = element.id;
