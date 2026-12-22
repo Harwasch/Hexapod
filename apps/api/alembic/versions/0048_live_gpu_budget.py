@@ -2,7 +2,7 @@
 
 from alembic import op
 
-revision = "0046_live_gpu_budget"
+revision = "0048_live_gpu_budget"
 down_revision = "0045_bundle_segments"
 branch_labels = None
 depends_on = None
