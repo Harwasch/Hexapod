@@ -1,4 +1,19 @@
-"""Retain scene IDs, rooms, baselines and clocks. Separate the recording lifetime."""
+"""Retain scene IDs, rooms, baselines and clocks. Separate the recording lifetime.
+
+A rolling deploy keeps older machines writing the pre-0043 visit columns on
+`scenes` after this backfill. New code never writes them, so a write there is
+an older machine: `scenes_legacy_sync` mirrors it into `scene_scans` as it
+happens. `hex_reconcile_legacy_scans()` re-applies every identifiable legacy
+visit idempotently (fills only what is missing) and may be re-run at any time:
+`python -m app.scripts.reconcile_legacy_scans`.
+
+The downgrade cannot express a shared room, a registration or a place centre.
+It refuses when any exist unless HEX_ALLOW_LOSSY_DOWNGRADE=1.
+"""
+
+import os
+
+import sqlalchemy as sa
 
 from alembic import op
 
@@ -37,9 +52,139 @@ def upgrade() -> None:
     FROM scenes s;
     SET CONSTRAINTS ALL IMMEDIATE;
     """)
+    op.execute(SYNC)
+
+
+# One legacy scene row onto its visit. `changed` flags say which legacy fields
+# to copy; `fill` copies only into empty visit fields (the idempotent repair).
+# Returns 1 when it created the visit row. Never raises into an old writer.
+SYNC = """
+CREATE FUNCTION hex_legacy_apply(
+  s scenes, ch_stop boolean, ch_quality boolean, ch_job boolean, ch_capture boolean,
+  fill boolean, may_insert boolean
+) RETURNS integer LANGUAGE plpgsql AS $$
+DECLARE
+  target uuid;
+  made integer := 0;
+BEGIN
+  IF s.scan_id IS NOT NULL THEN
+    SELECT id INTO target FROM scene_scans WHERE id = s.scan_id;
+  END IF;
+  IF target IS NULL AND s.capture_id IS NOT NULL THEN
+    SELECT id INTO target FROM scene_scans WHERE capture_id = s.capture_id;
+  END IF;
+  IF target IS NULL AND s.scan_id IS NULL THEN
+    SELECT id INTO target FROM scene_scans
+      WHERE scene_id = s.id AND anonymous ORDER BY started_at, id LIMIT 1;
+  END IF;
+  IF target IS NULL THEN
+    IF NOT may_insert THEN
+      RETURN 0;
+    END IF;
+    target := coalesce(s.scan_id, gen_random_uuid());
+    INSERT INTO scene_scans (id, scene_id, started_at, anonymous)
+      VALUES (target, s.id, s.created_at, s.scan_id IS NULL)
+      ON CONFLICT (id) DO NOTHING;
+    made := 1;
+  END IF;
+  UPDATE scene_scans v SET
+    stopped_at = CASE WHEN ch_stop AND (NOT fill OR v.stopped_at IS NULL)
+      THEN s.stopped_at ELSE v.stopped_at END,
+    quality = CASE WHEN ch_quality AND (NOT fill OR v.quality IS NULL)
+      THEN s.quality ELSE v.quality END,
+    build_job_id = CASE WHEN ch_job AND (NOT fill OR v.build_job_id IS NULL)
+      THEN s.build_job_id ELSE v.build_job_id END
+  WHERE v.id = target;
+  IF ch_capture THEN
+    -- The archive may already belong to another visit. Keep that link.
+    UPDATE scene_scans v SET capture_id = s.capture_id
+      WHERE v.id = target AND (NOT fill OR v.capture_id IS NULL)
+        AND NOT EXISTS (SELECT FROM scene_scans o WHERE o.capture_id = s.capture_id);
+  END IF;
+  RETURN made;
+EXCEPTION WHEN OTHERS THEN
+  RAISE WARNING 'legacy scene % not mirrored (%)', s.id, SQLSTATE;
+  RETURN 0;
+END $$;
+
+CREATE FUNCTION hex_sync_legacy_scan() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  ch_stop boolean := NEW.stopped_at IS NOT NULL;
+  ch_quality boolean := NEW.quality IS NOT NULL;
+  ch_job boolean := NEW.build_job_id IS NOT NULL;
+  ch_capture boolean := NEW.capture_id IS NOT NULL;
+  ch_scan boolean := NEW.scan_id IS NOT NULL;
+BEGIN
+  IF TG_OP = 'UPDATE' THEN
+    -- Only what this statement changed to a value. ON DELETE SET NULL is not a write.
+    ch_stop := ch_stop AND NEW.stopped_at IS DISTINCT FROM OLD.stopped_at;
+    ch_quality := ch_quality AND NEW.quality IS DISTINCT FROM OLD.quality;
+    ch_job := ch_job AND NEW.build_job_id IS DISTINCT FROM OLD.build_job_id;
+    ch_capture := ch_capture AND NEW.capture_id IS DISTINCT FROM OLD.capture_id;
+    ch_scan := ch_scan AND NEW.scan_id IS DISTINCT FROM OLD.scan_id;
+  END IF;
+  IF ch_stop OR ch_quality OR ch_job OR ch_capture OR ch_scan THEN
+    PERFORM hex_legacy_apply(NEW, ch_stop, ch_quality, ch_job, ch_capture, false, true);
+  END IF;
+  RETURN NULL;
+END $$;
+
+CREATE TRIGGER scenes_legacy_sync
+  AFTER INSERT OR UPDATE OF scan_id, stopped_at, quality, build_job_id, capture_id ON scenes
+  FOR EACH ROW EXECUTE FUNCTION hex_sync_legacy_scan();
+
+-- Idempotent repair. Creates rows only for visits with a known id, so a visit
+-- new code moved out of an anonymous room is never recreated as a ghost.
+CREATE FUNCTION hex_reconcile_legacy_scans() RETURNS integer LANGUAGE plpgsql AS $$
+DECLARE
+  s scenes;
+  made integer := 0;
+BEGIN
+  FOR s IN SELECT * FROM scenes WHERE scan_id IS NOT NULL OR capture_id IS NOT NULL
+      OR stopped_at IS NOT NULL OR quality IS NOT NULL OR build_job_id IS NOT NULL LOOP
+    made := made + hex_legacy_apply(s, s.stopped_at IS NOT NULL, s.quality IS NOT NULL,
+      s.build_job_id IS NOT NULL, s.capture_id IS NOT NULL, true, s.scan_id IS NOT NULL);
+  END LOOP;
+  RETURN made;
+END $$;
+"""
+
+DROP_SYNC = """
+DROP TRIGGER IF EXISTS scenes_legacy_sync ON scenes;
+DROP FUNCTION IF EXISTS hex_reconcile_legacy_scans();
+DROP FUNCTION IF EXISTS hex_sync_legacy_scan();
+DROP FUNCTION IF EXISTS hex_legacy_apply(scenes, boolean, boolean, boolean, boolean, boolean, boolean);
+"""
+
+# What the pre-0043 schema has no column for.
+LOSSY = {
+    "a place with more than one visit": (
+        "SELECT EXISTS (SELECT FROM scene_scans GROUP BY scene_id HAVING count(*) > 1)"
+    ),
+    "a registered or moved visit": (
+        "SELECT EXISTS (SELECT FROM scene_scans WHERE pose <> '[0,0,0,0,0,0,1]'::jsonb"
+        " OR result <> 'new' OR method <> 'origin' OR seed IS NOT NULL"
+        " OR residuals <> '{}'::jsonb)"
+    ),
+    "a place centre": "SELECT EXISTS (SELECT FROM scenes WHERE centre IS NOT NULL)",
+}
+
+
+def refuse_lossy() -> None:
+    if os.environ.get("HEX_ALLOW_LOSSY_DOWNGRADE") == "1":
+        return
+    bind = op.get_bind()
+    lost = [what for what, query in LOSSY.items() if bind.execute(sa.text(query)).scalar()]
+    if lost:
+        raise RuntimeError(
+            "0043 downgrade would discard " + ", ".join(lost) + ". Restore from a backup, "
+            "or set HEX_ALLOW_LOSSY_DOWNGRADE=1 to accept the loss."
+        )
 
 
 def downgrade() -> None:
+    refuse_lossy()
+    op.execute(DROP_SYNC)
     # The old schema cannot express a shared room. Keep the history on its
     # original UUID and give additional archives their own old-style scenes.
     op.execute("""

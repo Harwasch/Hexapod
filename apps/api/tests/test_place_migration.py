@@ -3,6 +3,7 @@
 from importlib.util import module_from_spec, spec_from_file_location
 from uuid import uuid4
 
+import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import Engine, insert, text
@@ -10,7 +11,8 @@ from sqlalchemy import Engine, insert, text
 from app.models import Capture, CaptureKind, Job
 
 
-def test_place_round_trip(engine: Engine) -> None:
+def test_place_round_trip(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HEX_ALLOW_LOSSY_DOWNGRADE", raising=False)
     spec = spec_from_file_location("places", "alembic/versions/0043_places.py")
     assert spec and spec.loader
     migration = module_from_spec(spec)
@@ -102,6 +104,10 @@ def test_place_round_trip(engine: Engine) -> None:
         """),
             keys,
         )
+        # A shared room cannot be expressed before 0043. Refuse unless accepted.
+        with pytest.raises(RuntimeError, match="more than one visit"):
+            migration.downgrade()
+        monkeypatch.setenv("HEX_ALLOW_LOSSY_DOWNGRADE", "1")
         migration.downgrade()
         assert db.execute(before, keys).mappings().all() == old
         assert (
@@ -130,6 +136,13 @@ def test_place_round_trip(engine: Engine) -> None:
             VALUES (:late,'During rollout',:late_scan,now(),0)
             """),
             keys,
+        )
+        # The trigger mirrored the old writer's visit as it happened.
+        assert (
+            db.execute(
+                text("SELECT scene_id FROM scene_scans WHERE id=:late_scan"), keys
+            ).scalar_one()
+            == keys["late"]
         )
         migration.downgrade()
         assert (

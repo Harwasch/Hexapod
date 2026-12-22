@@ -1,4 +1,13 @@
-"""Device identity, soft deletion, direct joins for live places."""
+"""Device identity, soft deletion, direct joins for live places.
+
+The downgrade would drop installation bindings and deletion times, which
+also makes trash visible again. It refuses while any exist unless
+HEX_ALLOW_LOSSY_DOWNGRADE=1.
+"""
+
+import os
+
+import sqlalchemy as sa
 
 from alembic import op
 
@@ -26,7 +35,29 @@ def upgrade() -> None:
     """)
 
 
+LOSSY = {
+    "soft-deleted places or visits": (
+        "SELECT EXISTS (SELECT FROM scenes WHERE deleted_at IS NOT NULL)"
+        " OR EXISTS (SELECT FROM scene_scans WHERE deleted_at IS NOT NULL)"
+    ),
+    "installation bindings": (
+        "SELECT EXISTS (SELECT FROM scene_scans WHERE device_hash IS NOT NULL)"
+        " OR EXISTS (SELECT FROM scene_sensors WHERE device_hash IS NOT NULL)"
+        " OR EXISTS (SELECT FROM capture_devices)"
+    ),
+    "direct joins": "SELECT EXISTS (SELECT FROM scene_scans WHERE joined)",
+}
+
+
 def downgrade() -> None:
+    if os.environ.get("HEX_ALLOW_LOSSY_DOWNGRADE") != "1":
+        bind = op.get_bind()
+        lost = [what for what, query in LOSSY.items() if bind.execute(sa.text(query)).scalar()]
+        if lost:
+            raise RuntimeError(
+                "0044 downgrade would discard " + ", ".join(lost) + " (deleted items would "
+                "reappear). Restore from a backup, or set HEX_ALLOW_LOSSY_DOWNGRADE=1."
+            )
     op.execute("""
     DROP TABLE capture_devices;
     ALTER TABLE scene_sensors DROP COLUMN device_hash;
