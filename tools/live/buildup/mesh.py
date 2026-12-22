@@ -57,31 +57,51 @@ class MeshArchive:
 
     async def flush(self) -> None:
         batch, self.pending = self.pending, {}
-        for key, (item, data) in batch.items():
-            try:
-                if item is None:
-                    # A restarted worker may never have seen the persisted add.
-                    await self.writer.remove(key)  # type: ignore[attr-defined]
-                    self.versions.pop(key, None)
-                    continue
-                self.versions[key] = await self.writer.commit(  # type: ignore[attr-defined]
-                    item, data, self.versions.get(key, 0)
-                )
-            except aiohttp.ClientResponseError as exc:
-                if exc.status == 409:
-                    # Another worker or an earlier run wrote this chunk. Learn its
-                    # version and retry with the newest bytes on the next tick.
-                    await self.resync()
-                    self.pending.setdefault(key, (item, data))
-                else:
-                    logger.warning("Mesh chunk unavailable (%s)", exc.status)
-            except (aiohttp.ClientError, PublishDataError, TimeoutError):
-                logger.warning("Mesh chunk unavailable, retrying")
+        items = list(batch.items())
+        done = 0
+        try:
+            for key, (item, data) in items:
+                await self.write(key, item, data)
+                done += 1
+        except asyncio.CancelledError:
+            # A disconnect cancels the periodic flush mid-batch. Keep what was
+            # not confirmed (newer offers win) so the final drain writes it.
+            for key, value in items[done:]:
+                self.pending.setdefault(key, value)
+            raise
+
+    async def write(self, key: str, item: dict | None, data: bytes) -> None:
+        try:
+            if item is None:
+                # A restarted worker may never have seen the persisted add.
+                await self.writer.remove(key)  # type: ignore[attr-defined]
+                self.versions.pop(key, None)
+                return
+            self.versions[key] = await self.writer.commit(  # type: ignore[attr-defined]
+                item, data, self.versions.get(key, 0)
+            )
+        except aiohttp.ClientResponseError as exc:
+            if exc.status == 409:
+                # Another worker or an earlier run wrote this chunk. Learn its
+                # version and retry with the newest bytes on the next tick.
+                await self.resync()
                 self.pending.setdefault(key, (item, data))
+            else:
+                logger.warning("Mesh chunk unavailable (%s)", exc.status)
+        except (aiohttp.ClientError, PublishDataError, TimeoutError):
+            logger.warning("Mesh chunk unavailable, retrying")
+            self.pending.setdefault(key, (item, data))
 
     async def resync(self) -> None:
         rows = await self.writer.elements()  # type: ignore[attr-defined]
         self.versions = {row["id"]: row["version"] for row in rows if row["id"].startswith("mesh:")}
+
+    async def drain(self, pause: float = 0.2) -> None:
+        """Flush until nothing is pending. Retryable failures try again."""
+        while self.pending:
+            await self.flush()
+            if self.pending:
+                await asyncio.sleep(pause)
 
     async def run(self) -> None:
         while True:

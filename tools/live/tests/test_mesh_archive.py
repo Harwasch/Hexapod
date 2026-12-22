@@ -1,3 +1,5 @@
+import asyncio
+
 import aiohttp
 import pytest
 
@@ -94,3 +96,61 @@ async def test_first_packet_after_restart_can_remove_a_persisted_anchor() -> Non
     archive.offer("phone", remove.encode())
     await archive.flush()
     assert not writer.stored
+
+
+class Room:
+    def __init__(self) -> None:
+        self.connected = True
+        self.disconnected = False
+
+    def isconnected(self) -> bool:
+        return self.connected
+
+    async def disconnect(self) -> None:
+        self.disconnected = True
+
+
+@pytest.mark.asyncio
+async def test_disconnect_flushes_pending_mesh_changes() -> None:
+    from buildup.worker import serve
+
+    writer = FakeWriter()
+    # The periodic write is far away: only the final drain can persist these.
+    archive = MeshArchive(writer, interval=60)
+    room = Room()
+
+    async def phone() -> None:
+        archive.offer("phone", chunk(7, 0))
+        archive.offer("phone", chunk(8, 0))
+        await asyncio.sleep(0.01)
+        room.connected = False
+        await asyncio.Event().wait()
+
+    with pytest.raises(ExceptionGroup):
+        await serve(room, archive, [phone()], set(), poll=0.005)  # type: ignore[arg-type]
+    assert sorted(key for key, _, _ in writer.writes) == ["mesh:phone:7", "mesh:phone:8"]
+    assert not archive.pending and room.disconnected
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_flush_keeps_unwritten_chunks() -> None:
+    gate = asyncio.Event()
+
+    class Slow(FakeWriter):
+        async def commit(self, element: dict, blob: bytes, expected: int = 0) -> int:
+            await gate.wait()
+            return await super().commit(element, blob, expected)
+
+    writer = Slow()
+    archive = MeshArchive(writer)
+    archive.offer("phone", chunk(7, 0))
+    archive.offer("phone", chunk(8, 0))
+    task = asyncio.create_task(archive.flush())
+    await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert set(archive.pending) == {"mesh:phone:7", "mesh:phone:8"}
+    gate.set()
+    await archive.drain()
+    assert sorted(key for key, _, _ in writer.writes) == ["mesh:phone:7", "mesh:phone:8"]

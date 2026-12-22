@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import io
 import json
 import logging
+import signal
 import struct
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -161,9 +163,7 @@ class Writer:
                 "ms": int(datetime.fromisoformat(created).timestamp() * 1000),
                 "element": dict(element, version=version, createdAt=created, supersededAt=None),
             }
-            await self.room.local_participant.publish_data(
-                json.dumps(delta), topic="state", reliable=True
-            )
+            await self.announce(delta)
             return version
 
     async def remove(self, key: str) -> int:
@@ -176,10 +176,17 @@ class Writer:
                 "version": result["version"],
                 "ms": int(datetime.fromisoformat(created).timestamp() * 1000),
             }
-            await self.room.local_participant.publish_data(
-                json.dumps(delta), topic="state", reliable=True
-            )
+            await self.announce(delta)
             return int(result["version"])
+
+    async def announce(self, delta: dict[str, Any]) -> None:
+        # The write is already persisted. With the room gone (a final drain),
+        # nobody is listening here; viewers read it from the snapshot.
+        if not self.room.isconnected():
+            return
+        await self.room.local_participant.publish_data(
+            json.dumps(delta), topic="state", reliable=True
+        )
 
     async def elements(self) -> list[dict[str, Any]]:
         async with (
@@ -365,19 +372,49 @@ async def run(scene: str, ready: Path | None = None, refine: Refine | None = Non
     if ready:
         ready.touch()
 
+    # SIGTERM (a supervisor restart or machine stop) cancels like Ctrl-C, so
+    # the final mesh drain below still runs.
+    with contextlib.suppress(NotImplementedError, RuntimeError):
+        main = asyncio.current_task()
+        if main is not None:
+            asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, main.cancel)
+    await serve(
+        room, archive, [builder.publish(), builder.improve(), follow(builder.writer)], tasks
+    )
+
+
+async def serve(
+    room: rtc.Room,
+    archive: MeshArchive,
+    jobs: list[Coroutine[Any, Any, None]],
+    tasks: set[asyncio.Future[None]],
+    poll: float = 2.0,
+    drain: float = 10.0,
+) -> None:
+    """Run until the room drops, then persist mesh changes still pending.
+
+    The archive writes every `interval` seconds over HTTP, not the room, so a
+    disconnect or shutdown inside that window would otherwise lose them.
+    """
+
     async def watch_room() -> None:
         while room.isconnected():
-            await asyncio.sleep(2)
+            await asyncio.sleep(poll)
         raise ConnectionError("Room disconnected")
 
     try:
         async with asyncio.TaskGroup() as group:
-            group.create_task(builder.publish())
-            group.create_task(builder.improve())
-            group.create_task(follow(builder.writer))
+            for job in jobs:
+                group.create_task(job)
             group.create_task(archive.run())
             group.create_task(watch_room())
     finally:
         for task in tasks:
             task.cancel()
+        try:
+            await asyncio.wait_for(archive.drain(), drain)
+        except Exception as exc:  # noqa: BLE001 - shutdown must still disconnect
+            logger.warning("Final mesh drain failed (%s)", type(exc).__name__)
+        if archive.pending:
+            logger.warning("Mesh changes not persisted: %d chunks", len(archive.pending))
         await room.disconnect()
