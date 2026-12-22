@@ -21,7 +21,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session, selectinload
 
 from app.config import Settings
-from app.models import Artifact, Capture, CaptureFile, Job, JobStep, Site
+from app.models import Artifact, Capture, CaptureDevice, CaptureFile, Job, JobStep, Site
 from app.models.enums import ArtifactKind, CaptureStatus, RunStatus, UploadStatus
 from app.models.scene import SceneScan
 from app.schemas.capture import (
@@ -118,7 +118,11 @@ def _unique_slug(db: Session, base: str) -> str:
 
 
 def create_capture(
-    db: Session, payload: CaptureCreate, *, scan_id: uuid.UUID | None = None
+    db: Session,
+    payload: CaptureCreate,
+    *,
+    scan_id: uuid.UUID | None = None,
+    device: str | None = None,
 ) -> Capture:
     """A new capture, awaiting its files.
 
@@ -161,6 +165,11 @@ def create_capture(
             .where(SceneScan.id == scan_id, SceneScan.capture_id.is_(None))
             .values(capture_id=capture.id)
         )
+    if device:
+        # The installation binding commits with the row, so no window exists in
+        # which another phone could claim a just-created bundle.
+        db.flush()
+        db.add(CaptureDevice(capture_id=capture.id, device_hash=device))
     db.commit()
     db.refresh(capture)
     return capture

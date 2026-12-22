@@ -84,14 +84,17 @@ enum PhoneHistory {
     return phone.id(for: url)
   }
 
-  /// Adds the phone id to the bundle PUT that creates or resumes an upload.
+  /// Adds the phone id to every authenticated bundle control request (begin,
+  /// register, parts, complete, process, status). The API refuses those from
+  /// any other installation once the bundle is bound. Signed storage part
+  /// uploads carry no bearer and never get the id.
   struct UploadTransport: APITransport {
     var inner: any APITransport = URLSessionAPITransport()
     var phone: PhoneInstance = .shared
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
       var request = request
-      if let url = request.url, request.httpMethod == "PUT",
-        url.deletingLastPathComponent().lastPathComponent == "bundles" {
+      if let url = request.url, url.pathComponents.contains("captures"),
+        request.value(forHTTPHeaderField: "Authorization")?.hasPrefix("Bearer ") == true {
         request.setValue(instance(for: url, using: phone), forHTTPHeaderField: header)
       }
       return try await inner.data(for: request)

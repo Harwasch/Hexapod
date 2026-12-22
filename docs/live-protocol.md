@@ -254,9 +254,17 @@ HTTP and element fields only. Binary packets and the golden vectors stay v1.
 **Device identity.** The phone sends `X-Hex-Phone-Instance` (a random UUID
 per install and API origin, from its Keychain) on `POST /scenes/phone` and
 `/places/phone`, `/match`, `/stop`, `/build`, the suggestion thumbnail,
-`PUT /captures/bundles/{id}`, history and the
-upload diff, never on signed part uploads. The API stores only a salted
-SHA-256 and never echoes or logs the value. Sensor ids stay per scan. In the
+every bundle control request (`PUT /captures/bundles/{id}`, `bundle-upload`,
+`parts`, `complete`, `process-bundle`, `GET /captures/{id}` with the key),
+history and the upload diff, never on signed part uploads. The API stores
+only a salted SHA-256 and never echoes or logs the value. A bundle is bound
+to the installation that created it, in the same transaction. Every other
+installation, and a phone-key request with no header, gets 404 on its
+control routes, so the shared key and a known UUID cannot restart or
+complete another phone's upload. A bundle created without the header stays
+unbound (today's origin-only rule) until the first request that names an
+installation claims it; that binding never changes. The write token is not
+bound. Sensor ids stay per scan. In the
 snapshot roster one row stands for one device: `deviceId` is an opaque
 per-place label and `aliases` lists that device's earlier sensor ids in the
 place. Map trails, keyframes and participants through `aliases`.

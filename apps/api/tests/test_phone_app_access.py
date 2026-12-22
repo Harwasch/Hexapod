@@ -16,7 +16,7 @@ from app.api.deps import _db
 from app.api.v1.ask import reasoner
 from app.config import Settings
 from app.main import create_app
-from app.models import Capture, Scene
+from app.models import Capture, CaptureDevice, Scene
 from app.models.scene import SceneScan
 from app.schemas.ask import SpeechEvent
 from app.services import phone_key
@@ -301,3 +301,82 @@ def test_bundle_daily_cap_counts_both_entry_points_and_allows_resume(
         ).status_code
         == 200
     )
+
+
+def test_bound_bundle_refuses_every_other_installation(app_client: TestClient, db: Session) -> None:
+    """The shared key plus a known UUID cannot restart, complete or queue another
+    phone's upload. Binding commits with creation, and a missing header is foreign."""
+    client = app_client
+    mine = {**PHONE, "X-Hex-Phone-Instance": str(uuid.uuid4())}
+    theirs = {**PHONE, "X-Hex-Phone-Instance": str(uuid.uuid4())}
+    bid = str(uuid.uuid4())
+    capture = client.put(f"/api/v1/captures/bundles/{bid}", headers=mine, json=BUNDLE)
+    assert capture.status_code == 200
+    cid = capture.json()["id"]
+    assert db.get(CaptureDevice, uuid.UUID(cid)) is not None
+    file = client.put(f"/api/v1/captures/{cid}/bundle-upload", headers=mine, json=FILE).json()
+    upload_id = file["uploadId"]
+    bigger = {**FILE, "bytes": 9}
+    rows: list[tuple[str, str, Any]] = [
+        ("PUT", f"/api/v1/captures/bundles/{bid}", BUNDLE),
+        ("GET", f"/api/v1/captures/{cid}", None),
+        ("PUT", f"/api/v1/captures/{cid}/bundle-upload", bigger),
+        ("POST", f"/api/v1/captures/{cid}/files/{file['id']}/parts", {"firstPartNumber": 1}),
+        ("POST", f"/api/v1/captures/{cid}/files/{file['id']}/complete", {"parts": []}),
+        ("POST", f"/api/v1/captures/{cid}/process-bundle", None),
+        ("POST", f"/api/v1/captures/{cid}/files/{file['id']}/abort", None),
+    ]
+    for headers in (theirs, PHONE):
+        for method, path, payload in rows:
+            response = client.request(method, path, headers=headers, json=payload)
+            assert response.status_code in (401, 403, 404), (method, path, response.text)
+    # The owner's multipart upload survived every attempt and still resumes.
+    again = client.put(f"/api/v1/captures/{cid}/bundle-upload", headers=mine, json=FILE).json()
+    assert again["uploadId"] == upload_id
+    parts = client.post(
+        f"/api/v1/captures/{cid}/files/{file['id']}/parts",
+        headers=mine,
+        json={"firstPartNumber": 1},
+    )
+    assert parts.status_code == 200
+    # A different archive size from the owner still restarts its own upload.
+    restarted = client.put(f"/api/v1/captures/{cid}/bundle-upload", headers=mine, json=bigger)
+    assert restarted.status_code == 200 and restarted.json()["uploadId"] != upload_id
+    # The owner credential is unaffected by any binding.
+    assert client.get(f"/api/v1/captures/{cid}", headers=ADMIN).status_code == 200
+
+
+def test_unbound_legacy_bundle_is_claimed_once(app_client: TestClient, db: Session) -> None:
+    client = app_client
+    bid = str(uuid.uuid4())
+    # An old client sends no installation header, so the bundle starts unbound.
+    cid = client.put(f"/api/v1/captures/bundles/{bid}", headers=PHONE, json=BUNDLE).json()["id"]
+    assert client.put(f"/api/v1/captures/{cid}/bundle-upload", headers=PHONE, json=FILE).is_success
+    assert db.get(CaptureDevice, uuid.UUID(cid)) is None
+    mine = {**PHONE, "X-Hex-Phone-Instance": str(uuid.uuid4())}
+    theirs = {**PHONE, "X-Hex-Phone-Instance": str(uuid.uuid4())}
+    # The updated app's first resume claims it. Nobody can cross that binding after.
+    assert client.put(f"/api/v1/captures/bundles/{bid}", headers=mine, json=BUNDLE).is_success
+    assert (
+        client.put(f"/api/v1/captures/bundles/{bid}", headers=theirs, json=BUNDLE).status_code
+        == 404
+    )
+    bigger = {**FILE, "bytes": 9}
+    for headers in (theirs, PHONE):
+        url = f"/api/v1/captures/{cid}/bundle-upload"
+        assert client.put(url, headers=headers, json=bigger).status_code == 404
+
+
+def test_phone_cannot_attach_an_archive_to_another_installations_scan(
+    app_client: TestClient, db: Session
+) -> None:
+    place = Scene(name="Room", phone_owned=True)
+    db.add(place)
+    db.flush()
+    scan = uuid.uuid4()
+    db.add(SceneScan(id=scan, scene_id=place.id, device_hash="a" * 64))
+    db.commit()
+    theirs = {**PHONE, "X-Hex-Phone-Instance": str(uuid.uuid4())}
+    reply = app_client.put(f"/api/v1/captures/bundles/{scan}", headers=theirs, json=BUNDLE)
+    assert reply.status_code == 404
+    assert db.query(Capture).filter(Capture.slug == f"hex-{scan}").count() == 0

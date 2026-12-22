@@ -8,7 +8,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.models import Capture, Site
+from app.models import Capture, CaptureDevice, Site
 from app.models.scene import Scene, SceneScan
 from app.services import epochs
 from app.services.errors import ConflictError, NotFoundError, UnauthorizedError
@@ -27,6 +27,27 @@ def capture(db: Session, capture_id: uuid.UUID) -> Capture:
     if row is None or (row.metadata_ or {}).get("origin") != ORIGIN:
         raise UnauthorizedError("That phone key is not right.")
     return row
+
+
+def controlled_capture(db: Session, capture_id: uuid.UUID, device: str | None) -> Capture:
+    """A phone-origin capture this installation may control.
+
+    A bundle bound to an installation (`capture_devices`) answers 404 to every
+    other one, including a request with no `X-Hex-Phone-Instance`: the shared
+    key plus a known capture UUID must not resume, restart, complete or queue
+    another phone's upload. Unbound (legacy) bundles keep the origin-only rule.
+    """
+    row = capture(db, capture_id)
+    check_bound(db, row.id, device)
+    return row
+
+
+def check_bound(db: Session, capture_id: uuid.UUID, device: str | None) -> None:
+    bound = db.scalar(
+        select(CaptureDevice.device_hash).where(CaptureDevice.capture_id == capture_id)
+    )
+    if bound is not None and bound != device:
+        raise NotFoundError("capture", capture_id)
 
 
 def site(db: Session, site_id: uuid.UUID) -> None:

@@ -247,16 +247,31 @@ private actor Recorder: APITransport {
     .value(forHTTPHeaderField: PhoneHistory.header) == id)
   let recorder = Recorder()
   let upload = PhoneHistory.UploadTransport(inner: recorder, phone: relaunched)
-  var put = URLRequest(url: URL(string: "https://api.example.invalid/api/v1/captures/bundles/\(UUID())")!)
-  put.httpMethod = "PUT"
-  _ = try await upload.data(for: put)
-  var part = URLRequest(url: URL(string: "https://storage.example.invalid/part?sig=1")!)
+  let capture = UUID(), file = UUID()
+  let api = "https://api.example.invalid/api/v1/captures/"
+  // Every bundle control request carries the id: the API refuses them from
+  // any other installation once the bundle is bound.
+  let controls: [(String, String)] = [
+    ("PUT", "bundles/\(UUID())"), ("PUT", "\(capture)/bundle-upload"),
+    ("POST", "\(capture)/files/\(file)/parts"), ("POST", "\(capture)/files/\(file)/complete"),
+    ("POST", "\(capture)/process-bundle"), ("GET", "\(capture)"),
+  ]
+  for (method, path) in controls {
+    var control = URLRequest(url: URL(string: api + path)!)
+    control.httpMethod = method
+    control.setValue("Bearer k", forHTTPHeaderField: "Authorization")
+    _ = try await upload.data(for: control)
+  }
+  // A signed part URL can share the captures/ prefix; it never has a bearer.
+  var part = URLRequest(url: URL(string: "https://storage.example.invalid/captures/\(capture)/capture.hexcap?sig=1")!)
   part.httpMethod = "PUT"
   _ = try await upload.data(for: part)
   let sent = await recorder.requests
-  #expect(sent[0].value(forHTTPHeaderField: PhoneHistory.header) == id)
+  for request in sent.prefix(controls.count) {
+    #expect(request.value(forHTTPHeaderField: PhoneHistory.header) == id)
+  }
   // Signed storage parts never carry the phone id.
-  #expect(sent[1].value(forHTTPHeaderField: PhoneHistory.header) == nil)
+  #expect(sent.last?.value(forHTTPHeaderField: PhoneHistory.header) == nil)
   // A refused Keychain still yields one id for the whole run, never one per request.
   let locked = MemoryInstances()
   locked.writable = false

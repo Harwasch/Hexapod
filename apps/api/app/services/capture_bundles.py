@@ -6,15 +6,17 @@ import uuid
 from datetime import UTC, datetime
 
 from sqlalchemy import select, text
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.models import Capture, CaptureDevice, CaptureFile, Job
 from app.models.enums import CaptureKind, CaptureStatus, UploadStatus
+from app.models.scene import SceneScan
 from app.schemas.capture import CaptureCreate, CaptureFileCreate, CaptureFileRead
 from app.schemas.job import JobCreate
 from app.services import captures, jobs, phone_access
-from app.services.errors import ConflictError, InvalidInputError
+from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.storage import ObjectStorage
 
 FORMAT = "hex-capture-v1"
@@ -46,7 +48,8 @@ def begin(
     existing = db.scalar(select(Capture).where(Capture.slug == slug))
     if existing is not None:
         if phone_settings is not None:
-            phone_access.capture(db, existing.id)
+            # Another installation's bundle answers 404, never its capture.
+            phone_access.controlled_capture(db, existing.id, device)
         if existing.metadata_.get("bundleFormat") != requested:
             raise ConflictError("bundle identifier belongs to another capture")
         bind(db, existing, device)
@@ -54,6 +57,11 @@ def begin(
     if payload.kind != CaptureKind.VIDEO:
         raise InvalidInputError("a capture bundle must have kind video")
     if phone_settings is not None:
+        # The bundle UUID is the scan UUID. A phone must not attach an archive
+        # to a live visit another installation is bound to.
+        scan = db.get(SceneScan, bundle_id)
+        if scan is not None and scan.device_hash is not None and scan.device_hash != device:
+            raise NotFoundError("scan", bundle_id)
         phone_access.creation_budget(db, phone_settings)
         if payload.site_id is not None:
             phone_access.check_join_site(db, payload.site_id)
@@ -63,15 +71,21 @@ def begin(
     value = payload.model_copy(
         update={"slug": slug, "metadata": {**payload.metadata, "bundleFormat": requested}}
     )
-    created = captures.create_capture(db, value, scan_id=bundle_id)
-    bind(db, created, device)
-    return created
+    return captures.create_capture(db, value, scan_id=bundle_id, device=device)
 
 
 def bind(db: Session, capture: Capture, device: str | None) -> None:
-    """Record the first installation that began this bundle. Never rebind."""
+    """Claim an unbound (legacy) bundle for the first installation to name it.
+
+    Never rebinds. `begin` holds the bundle's advisory lock, and a racing
+    claim from elsewhere loses on the primary key.
+    """
     if device and db.get(CaptureDevice, capture.id) is None:
-        db.add(CaptureDevice(capture_id=capture.id, device_hash=device))
+        db.execute(
+            insert(CaptureDevice)
+            .values(capture_id=capture.id, device_hash=device)
+            .on_conflict_do_nothing(index_elements=[CaptureDevice.capture_id])
+        )
         db.commit()
 
 
