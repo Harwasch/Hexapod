@@ -53,11 +53,32 @@ def test_assembled_bundle_has_every_member(tmp_path: Path) -> None:
         assert (unpacked.directory / name).read_bytes() == files[name]
 
 
-def test_missing_segment_fails_like_a_short_archive(tmp_path: Path) -> None:
+def test_missing_segment_asks_for_the_full_archive(tmp_path: Path) -> None:
     split(tmp_path / "upload")
     (tmp_path / "upload/live/b.hexseg").unlink()
     archive, segments = capture_bundle.bundle_input(tmp_path / "upload")
-    with pytest.raises(ValueError, match="inventoried file missing"):
+    with pytest.raises(capture_bundle.ArchiveIncompleteError, match=r"^archive_incomplete: "):
+        capture_bundle.unpack(archive, tmp_path / "out", segments)
+    assert not (tmp_path / "out").exists()
+
+
+def test_every_segment_lost_still_asks_for_the_full_archive(tmp_path: Path) -> None:
+    split(tmp_path / "upload")
+    for segment in (tmp_path / "upload/live").iterdir():
+        segment.unlink()
+    archive, segments = capture_bundle.bundle_input(tmp_path / "upload")
+    assert segments == []
+    with pytest.raises(capture_bundle.ArchiveIncompleteError):
+        capture_bundle.unpack(archive, tmp_path / "out", segments)
+
+
+def test_a_corrupt_only_copy_asks_for_the_full_archive(tmp_path: Path) -> None:
+    split(tmp_path / "upload")
+    segment = tmp_path / "upload/live/a.hexseg"
+    members = capture_bundle.segment_members(segment.read_bytes())
+    tar(segment, {name: b"x" * len(data) for name, data in members.items()})
+    archive, segments = capture_bundle.bundle_input(tmp_path / "upload")
+    with pytest.raises(capture_bundle.ArchiveIncompleteError, match=sorted(members)[0]):
         capture_bundle.unpack(archive, tmp_path / "out", segments)
 
 

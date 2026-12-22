@@ -23,6 +23,7 @@ import numpy.typing as npt
 from PIL import Image
 
 import video
+from errors import ArchiveIncompleteError as ArchiveIncompleteError
 
 F64 = npt.NDArray[np.float64]
 NAME = re.compile(r"[A-Za-z0-9_.-]{1,99}\Z")
@@ -707,8 +708,8 @@ def unpack(archive: Path, destination: Path, segments: Sequence[Path] = ()) -> B
                     raise ValueError("missing archive member")
                 with source, (destination / name).open("xb") as target:
                     shutil.copyfileobj(source, target, length=1024 * 1024)
-        if segments:
-            total += fill_from_segments(destination, seen, segments, MAX_BYTES - total)
+        # Always: a shortened archive whose segments were all lost has none.
+        total += fill_from_segments(destination, seen, segments, MAX_BYTES - total)
         return read_bundle(destination)
     except Exception:
         shutil.rmtree(destination)
@@ -755,7 +756,11 @@ def segment_members(data: bytes) -> dict[str, bytes]:
 def fill_from_segments(
     destination: Path, seen: set[str], segments: Sequence[Path], budget: int
 ) -> int:
-    """Restore only absent files matching the archive's own size and SHA-256."""
+    """Restore only absent files matching the archive's own size and SHA-256.
+
+    The manifest gives a digest only to members the archive left out. Any of them
+    still absent afterwards raises ArchiveIncompleteError.
+    """
     manifest_path = destination / "manifest.json"
     if "manifest.json" not in seen or manifest_path.stat().st_size > MAX_MANIFEST:
         return 0
@@ -795,4 +800,9 @@ def fill_from_segments(
                 target.write(payload)
             seen.add(name)
             del wanted[name]
+    if wanted:
+        raise ArchiveIncompleteError(
+            f"{len(wanted)} promised members are in no live segment: "
+            + diagnostic_names(set(wanted))
+        )
     return added

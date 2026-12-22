@@ -365,6 +365,15 @@ class JobSupervisor:
                 return self._dead_letter(db, job, state.error or "the run failed before any stage")
             job.error = state.error
             db.commit()
+            if bundle_segments.archive_incomplete(state.error_type, state.error):
+                # The same bytes fail the same way. Only the phone can help now, and
+                # its next run must fetch the new archive, never a kept short copy.
+                terminal = self._dead_letter(
+                    db, job, f"the phone must upload its full archive again: {state.error}"
+                )
+                bundle_segments.require_full_archive(db, job.capture_id)
+                shutil.rmtree(Workdir(workdir_root).input_path("upload"), ignore_errors=True)
+                return terminal
             if not state.preempted:
                 decision = self._read_failure(state, attempts, workdir_root)
                 if not decision.retry:

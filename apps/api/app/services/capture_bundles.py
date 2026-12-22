@@ -14,7 +14,7 @@ from app.models.enums import CaptureKind, CaptureStatus, UploadStatus
 from app.models.scene import Scene, SceneScan
 from app.schemas.capture import CaptureCreate, CaptureFileCreate, CaptureFileRead
 from app.schemas.job import JobCreate
-from app.services import captures, jobs, phone_access, phone_history
+from app.services import bundle_segments, captures, jobs, phone_access, phone_history
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.storage import ObjectStorage
 
@@ -115,6 +115,7 @@ def register(
     captures.expire_stale_uploads(db, storage)
     # The sweep can commit. Acquire the registration lock only afterwards.
     capture = locked_capture(db, capture_id)
+    bundle_segments.refuse_incomplete(capture, registering=payload.bytes)
     if capture.files:
         if len(capture.files) != 1:
             raise ConflictError("bundle requires exactly one archive")
@@ -167,6 +168,7 @@ def restart(
 def completed_capture(db: Session, capture_id: uuid.UUID) -> Capture:
     """Lock and validate the single completed archive for processing or correction."""
     capture = locked_capture(db, capture_id)
+    bundle_segments.refuse_incomplete(capture)
     if (
         len(capture.files) != 1
         or capture.files[0].status != UploadStatus.COMPLETE

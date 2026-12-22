@@ -5,6 +5,12 @@ asks (`upload_diff.held`) and leaves out what a complete segment holds. The work
 puts those members back beside the archive before the pipeline reads the bundle
 (`members_for`). A segment that never completes holds nothing, so the member travels
 in the archive as before: nothing depends on the live upload succeeding.
+
+If storage later loses or damages a promised segment, normalize raises
+`ArchiveIncompleteError`. The worker then marks the bundle (`require_full_archive`):
+its promises are dropped, the diff never vouches again, and the phone's next
+archive registration or process call is a 409 `archive_incomplete`. The phone
+discards its upload state and sends a full archive under the same bundle id.
 """
 
 from __future__ import annotations
@@ -22,7 +28,7 @@ from sqlalchemy.orm import Session
 
 from app.models import BundleSegment, Capture, CaptureDevice
 from app.models.base import utcnow
-from app.models.enums import UploadStatus
+from app.models.enums import CaptureStatus, UploadStatus
 from app.schemas.capture import CaptureFileComplete, PresignedPart, UploadWindow
 from app.schemas.scene import SegmentCreate, SegmentMember, SegmentRead, SegmentUpload
 from app.services import captures, upload_diff
@@ -37,6 +43,13 @@ MAX_SEGMENTS = 4096
 RESERVED = {".", "..", "manifest.json"}
 #: The upload input's subfolder for segments, next to capture.hexcap.
 LIVE_DIR = "live"
+#: `capture_bundle.ArchiveIncompleteError` by the name it crosses the worker's line
+#: protocol with, and the Problem code the phone branches on.
+ARCHIVE_INCOMPLETE_ERROR = "ArchiveIncompleteError"
+ARCHIVE_INCOMPLETE = "archive_incomplete"
+#: Capture metadata, set once and never cleared: this bundle takes full archives only.
+#: `rejectedBytes` is the size of the shortened archive that cannot be completed.
+FULL_ARCHIVE = "fullArchive"
 
 
 def ustar_size_of(sizes: Sequence[int]) -> int:
@@ -256,18 +269,24 @@ def verified(storage: ObjectStorage, segment: BundleSegment) -> set[tuple[str, i
     return result
 
 
+def bundle_of(capture: Capture) -> uuid.UUID | None:
+    slug = capture.slug or ""
+    if not slug.startswith("hex-"):
+        return None
+    try:
+        return uuid.UUID(slug[4:])
+    except ValueError:
+        return None
+
+
 def members_for(db: Session, capture: Capture) -> list[tuple[uuid.UUID, str]]:
     """The live segments the worker places beside a bundle capture's archive.
 
     Only the installation that began the bundle: the same scope as the diff that told
     that phone it could leave these members out.
     """
-    slug = capture.slug or ""
-    if not slug.startswith("hex-"):
-        return []
-    try:
-        bundle_id = uuid.UUID(slug[4:])
-    except ValueError:
+    bundle_id = bundle_of(capture)
+    if bundle_id is None:
         return []
     bound = db.get(CaptureDevice, capture.id)
     return [
@@ -275,3 +294,65 @@ def members_for(db: Session, capture: Capture) -> list[tuple[uuid.UUID, str]]:
         for segment in complete(db, bundle_id, bound.device_hash if bound else None)
         if segment.promised
     ]
+
+
+def archive_incomplete(error_type: str, error: str) -> bool:
+    """Whether a stage failed because the archive's promised members are gone."""
+    if error_type == ARCHIVE_INCOMPLETE_ERROR:
+        return True
+    return error_type == "RemoteStageError" and f": {ARCHIVE_INCOMPLETE_ERROR}:" in error
+
+
+def full_archive_required(capture: Capture) -> bool:
+    return FULL_ARCHIVE in (capture.metadata_ or {})
+
+
+def refuse_incomplete(capture: Capture, registering: int | None = None) -> None:
+    """409 `archive_incomplete` while the offered or current archive is the short one.
+
+    `registering`: the size the phone offers to upload. Otherwise a process call,
+    refused while no archive other than the short one has been registered.
+    """
+    marker = (capture.metadata_ or {}).get(FULL_ARCHIVE)
+    if not isinstance(marker, dict):
+        return
+    short = marker.get("rejectedBytes")
+    current = capture.files[0].bytes if len(capture.files) == 1 else None
+    if (registering if registering is not None else current) not in (short, None):
+        return
+    raise ConflictError(
+        "storage lost members this archive left out; upload the full archive again",
+        code=ARCHIVE_INCOMPLETE,
+    )
+
+
+def require_full_archive(db: Session, capture_id: uuid.UUID) -> None:
+    """Storage lost bytes a diff promised. Only the phone still has them.
+
+    Idempotent. Drops every promise for the bundle (the sweep reclaims the objects),
+    stops the diff from vouching again, and sets the short archive aside so that only
+    a different, full archive can be registered next.
+    """
+    capture = db.get(Capture, capture_id, with_for_update=True, populate_existing=True)
+    bundle_id = bundle_of(capture) if capture is not None else None
+    if capture is None or bundle_id is None:
+        return
+    file = capture.files[0] if len(capture.files) == 1 else None
+    if file is not None and file.status is UploadStatus.COMPLETE:
+        # Set the short archive aside: only another size can be registered next.
+        capture.metadata_ = {
+            **(capture.metadata_ or {}),
+            FULL_ARCHIVE: {"rejectedBytes": file.bytes},
+        }
+        file.status = UploadStatus.ERROR
+        capture.status = CaptureStatus.AWAITING_FILES
+    elif not full_archive_required(capture):
+        capture.metadata_ = {**(capture.metadata_ or {}), FULL_ARCHIVE: {"rejectedBytes": None}}
+    for segment in db.scalars(
+        select(BundleSegment)
+        .where(BundleSegment.bundle_id == bundle_id, BundleSegment.promised)
+        .with_for_update()
+    ):
+        segment.promised = False
+        segment.updated_at = utcnow()
+    db.commit()

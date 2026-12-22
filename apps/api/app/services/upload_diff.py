@@ -49,9 +49,11 @@ def owns_segments(db: Session, bundle_id: UUID, device: str | None, *, phone: bo
         .outerjoin(CaptureDevice)
         .where(or_(Capture.slug == f"hex-{bundle_id}", Capture.id == scan.capture_id))
     )
+    # A bundle whose promised segments were lost takes full archives only.
     return all(
         (not phone or (capture.metadata_ or {}).get("origin") == phone_access.ORIGIN)
         and bound == device
+        and not bundle_segments.full_archive_required(capture)
         for capture, bound in db.execute(archives).tuples()
     )
 

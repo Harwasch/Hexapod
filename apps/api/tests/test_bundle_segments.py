@@ -15,7 +15,7 @@ from unittest.mock import Mock
 import pytest
 import requests
 from fastapi.testclient import TestClient
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.api.deps import _db
 from app.config import get_settings
@@ -351,3 +351,97 @@ def test_segment_cleanup_index_and_downgrade_guard(monkeypatch: pytest.MonkeyPat
     with pytest.raises(RuntimeError, match="live segment references"):
         migration.downgrade()
     operations.execute.assert_not_called()
+
+
+def store_archive(api: TestClient, headers: dict[str, str], cid: str, body: bytes) -> Any:
+    base = f"/api/v1/captures/{cid}"
+    offer = {"filename": "capture.hexcap", "contentType": "application/x-hex-capture"}
+    file = api.put(base + "/bundle-upload", json={**offer, "bytes": len(body)}, headers=headers)
+    if file.status_code != 200:
+        return file
+    files = f"{base}/files/{file.json()['id']}"
+    window = api.post(files + "/parts", json={"firstPartNumber": 1}, headers=headers).json()
+    put = requests.put(window["parts"][0]["url"], data=body, timeout=30)
+    assert put.status_code == 200
+    parts = [{"partNumber": 1, "etag": put.headers["ETag"]}]
+    done = api.post(files + "/complete", json={"parts": parts}, headers=headers)
+    assert done.status_code == 200, done.text
+    return done
+
+
+def test_lost_promised_segment_asks_the_phone_for_a_full_archive(
+    api: TestClient,
+    db: Session,
+    storage: S3Storage,
+    sessions: sessionmaker[Session],
+    tmp_path: Path,
+) -> None:
+    from app.models import BundleSegment, CaptureFile
+    from app.models.enums import UploadStatus
+    from tests.test_worker import config
+    from tests.test_worker_stops import claimed
+
+    mine = phone()
+    scan_id = scan(api, mine)
+    upload(api, mine, scan_id, DEPTH[:4])
+    assert diff(api, mine, scan_id) == DEPTH[:4]
+    begin = {"name": "Room", "kind": "video"}
+    cid = api.put(f"/api/v1/captures/bundles/{scan_id}", json=begin, headers=mine).json()["id"]
+    short, full = b"short", b"the full archive"
+    assert store_archive(api, mine, cid, short).status_code == 200
+    process = f"/api/v1/captures/{cid}/process-bundle"
+    queued = api.post(process, headers=mine)
+    assert queued.status_code == 202, queued.text
+
+    # Storage lost a promised segment: normalize cannot complete the archive.
+    job = db.get(Job, uuid.UUID(queued.json()["id"]))
+    assert job is not None
+    planned = job.recipe, job.recipe_version, job.params
+    job.recipe, job.recipe_version, job.params = "t-archive-incomplete", "1", {}
+    db.commit()
+    claimed(sessions, job)
+    assert JobSupervisor(sessions, storage, config(tmp_path)).run(job.id) == "error"
+    db.expire_all()
+    failed = db.get(Job, job.id)
+    assert failed is not None and "full archive" in (failed.error or "")
+    failed.recipe, failed.recipe_version, failed.params = planned
+    db.commit()
+    db.expire_all()
+    capture = db.get(Capture, uuid.UUID(cid))
+    assert capture is not None
+    assert capture.metadata_[bundle_segments.FULL_ARCHIVE] == {"rejectedBytes": len(short)}
+    assert capture.files[0].status is UploadStatus.ERROR
+    assert not any(s.promised for s in db.query(BundleSegment).all())
+    assert bundle_segments.members_for(db, capture) == []
+
+    # The diff never vouches again, and the short archive is a clear terminal answer.
+    assert diff(api, mine, scan_id) == []
+    for refused in (api.post(process, headers=mine), store_archive(api, mine, cid, short)):
+        assert refused.status_code == 409
+        assert refused.json()["code"] == bundle_segments.ARCHIVE_INCOMPLETE
+    # The phone rebuilds without omissions and re-uploads under the same bundle id.
+    again = api.put(f"/api/v1/captures/bundles/{scan_id}", json=begin, headers=mine)
+    assert again.json()["id"] == cid
+    stored = store_archive(api, mine, cid, full)
+    assert stored.json()["bytes"] == len(full) and stored.json()["status"] == "complete"
+    db.expire_all()
+    assert db.query(CaptureFile).filter_by(capture_id=uuid.UUID(cid)).count() == 1
+    rerun = api.post(process, headers=mine)
+    assert rerun.status_code == 202, rerun.text
+    assert rerun.json()["id"] == str(job.id) and rerun.json()["status"] == "not-started"
+    assert bundle_segments.members_for(db, capture) == []
+
+
+@pytest.mark.parametrize(
+    ("error_type", "error", "expected"),
+    [
+        ("ArchiveIncompleteError", "archive_incomplete: 1 promised members", True),
+        ("RemoteStageError", "failed on 'modal': ArchiveIncompleteError: archive_incomplete", True),
+        ("ValueError", "archive_incomplete: spoofed in a message", False),
+        ("RemoteStageError", "failed on 'modal': ValueError: inventoried file missing", False),
+    ],
+)
+def test_only_the_normalizers_own_error_asks_for_a_full_archive(
+    error_type: str, error: str, expected: bool
+) -> None:
+    assert bundle_segments.archive_incomplete(error_type, error) is expected
