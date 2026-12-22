@@ -172,3 +172,80 @@ def test_worker_stdout_relays_only_structured_events(tmp_path, capsys, monkeypat
     service.spawn("agent", url, tmp_path)
     assert launch.call_args.kwargs["stdout"] is subprocess.PIPE
     assert launch.call_args.kwargs["stderr"] is not None
+
+
+def idle_supervisor(tmp_path, poll, idle_exit=600.0):
+    start = MagicMock(side_effect=lambda *a: MagicMock(pid=1, poll=MagicMock(return_value=None)))
+    return service.Supervisor(
+        "api", tmp_path, poll=poll, start=start, idle_exit=idle_exit, grace=30, now=0
+    )
+
+
+def test_idle_exit_waits_for_no_scene_no_group_and_no_recent_wake(tmp_path):
+    seen = service.Active()
+    sup = idle_supervisor(tmp_path, MagicMock(return_value=seen))
+    sup.tick(0)
+    # Booting counts as wanted: an empty room for 599 s keeps the machine up.
+    assert not sup.idle(599)
+    assert sup.idle(600)
+    # A scene keeps it up for as long as it is active, then the group's grace, then 600 s.
+    sup = idle_supervisor(tmp_path, MagicMock(return_value=["a"]))
+    sup.tick(1000)
+    assert not sup.idle(5000)
+    sup.poll.return_value = service.Active()
+    sup.tick(5000)
+    sup.tick(5031)
+    assert not sup.groups
+    assert not sup.idle(5030 + 599)
+    assert sup.idle(5031 + 600)
+
+
+def test_a_recent_wake_reported_by_the_api_holds_the_machine(tmp_path):
+    seen = service.Active()
+    sup = idle_supervisor(tmp_path, MagicMock(return_value=seen))
+    seen.wanted_age = 10
+    sup.tick(900)
+    # The app foregrounded 10 s before this poll: wanted until 890 + 600.
+    assert not sup.idle(1489)
+    assert sup.idle(1490)
+
+
+def test_an_api_outage_does_not_hold_an_idle_machine_forever(tmp_path):
+    sup = idle_supervisor(tmp_path, MagicMock(side_effect=OSError()))
+    sup.tick(0)
+    sup.tick(700)
+    assert sup.idle(700)
+
+
+def test_zero_idle_exit_never_stops_and_negative_is_rejected(tmp_path):
+    sup = idle_supervisor(tmp_path, MagicMock(return_value=[]), idle_exit=0)
+    sup.tick(0)
+    assert not sup.idle(10**9)
+    try:
+        idle_supervisor(tmp_path, MagicMock(return_value=[]), idle_exit=-1)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("negative idle exit accepted")
+
+
+def test_discovery_reads_the_wanted_age_header(monkeypatch):
+    monkeypatch.setenv("API_WRITE_TOKEN", "t" * 20)
+    call = MagicMock()
+    response = call.return_value.__enter__.return_value
+    response.read.return_value = "[]"
+    response.headers = {"X-Live-Wanted-Age": "42"}
+    monkeypatch.setattr(service, "urlopen", call)
+    assert service.discover("https://api").wanted_age == 42
+    for bad in ("", "nan", "-1", "x", None):
+        response.headers = {"X-Live-Wanted-Age": bad} if bad is not None else {}
+        assert service.discover("https://api").wanted_age is None
+
+
+def test_api_latency_is_logged_without_identifiers(tmp_path, capsys):
+    sup = idle_supervisor(tmp_path, MagicMock(return_value=[]))
+    for i in range(60):
+        sup.tick(i)
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    latency = [line for line in lines if line["event"] == "api_latency"]
+    assert len(latency) == 1 and set(latency[0]) == {"event", "p50_ms", "max_ms", "samples"}

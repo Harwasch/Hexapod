@@ -26,6 +26,8 @@ class RoomDeployTests(unittest.TestCase):
         self.apps = {deploy.API}
         self.keys = {}
         self.ips = [{"Type": "shared_v4", "Address": "192.0.2.2"}]
+        self.machines = [{"ID": "iad1", "Region": "iad"}, {"ID": "sjc1", "Region": "sjc"}]
+        self.fly_token = "FlyV1 fm2_" + uuid4().hex
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.output = Path(folder.name) / "output"
@@ -43,6 +45,17 @@ class RoomDeployTests(unittest.TestCase):
             self.apps.add(args[0])
             return
         app = args[args.index("--app") + 1]
+        if family == "machines":
+            self.assertEqual(app, deploy.SERVICES)
+            return json.dumps(self.machines)
+        if family == "machine":
+            self.assertEqual((command, app), ("destroy", deploy.SERVICES))
+            self.assertIn("--force", args)
+            self.machines = [m for m in self.machines if m["ID"] != args[0]]
+            return ""
+        if family == "tokens":
+            self.assertEqual((command, args[0], app), ("create", "deploy", deploy.SERVICES))
+            return self.fly_token + "\n"
         if family == "ips":
             self.assertEqual(app, deploy.ROOM)
             if command == "list":
@@ -55,7 +68,8 @@ class RoomDeployTests(unittest.TestCase):
         if command == "list":
             return json.dumps([{"name": n} for n in self.keys.get(app, {})])
         self.assertIn("--stage", args)
-        self.keys[app] = dict(arg.split("=", 1) for arg in args if "=" in arg)
+        # Fly merges staged secrets into the app's existing ones.
+        self.keys.setdefault(app, {}).update(arg.split("=", 1) for arg in args if "=" in arg)
 
     def test_bootstrap_and_repeat(self):
         log = io.StringIO()
@@ -64,7 +78,15 @@ class RoomDeployTests(unittest.TestCase):
             deploy.provision("both")
         self.assertEqual(self.calls.count(("ips", "allocate-v4")), 1)
         self.assertEqual(self.calls.count(("apps", "create")), 2)
-        self.assertEqual(self.calls.count(("secrets", "set")), 4)
+        # Room keys to API and room, write token to services twice, wake token once.
+        self.assertEqual(self.calls.count(("secrets", "set")), 5)
+        self.assertEqual(self.calls.count(("tokens", "create")), 1)
+        self.assertEqual(self.keys[deploy.API]["LIVE_SERVICES_FLY_TOKEN"], self.fly_token)
+        self.assertEqual(
+            [line for line in log.getvalue().splitlines() if self.fly_token in line],
+            ["::add-mask::" + self.fly_token],
+        )
+        self.assertEqual(self.machines, [{"ID": "sjc1", "Region": "sjc"}])
         self.assertEqual(self.output.read_text(), "ipv4=192.0.2.1\n" * 2)
         api = self.keys[deploy.API]
         key, secret = api["LIVEKIT_API_KEY"], api["LIVEKIT_API_SECRET"]
@@ -78,9 +100,24 @@ class RoomDeployTests(unittest.TestCase):
             )
 
     def test_services_does_not_allocate_or_rotate(self):
-        deploy.provision("services")
-        self.assertEqual(set(self.keys), {deploy.SERVICES})
+        self.keys[deploy.API] = {"LIVE_SERVICES_FLY_TOKEN": "kept"}
+        with redirect_stdout(io.StringIO()):
+            deploy.provision("services")
+        self.assertEqual(set(self.keys), {deploy.API, deploy.SERVICES})
+        self.assertEqual(self.keys[deploy.API], {"LIVE_SERVICES_FLY_TOKEN": "kept"})
         self.assertNotIn(("ips", "allocate-v4"), self.calls)
+        self.assertNotIn(("tokens", "create"), self.calls)
+
+    def test_room_only_release_leaves_services_where_they_are(self):
+        self.keys[deploy.ROOM] = {"LIVEKIT_KEYS": "k: s"}
+        self.keys[deploy.API] = {
+            "LIVEKIT_URL": "u",
+            "LIVEKIT_API_KEY": "k",
+            "LIVEKIT_API_SECRET": "s",
+        }
+        with redirect_stdout(io.StringIO()):
+            deploy.provision("room")
+        self.assertNotIn(("machine", "destroy"), self.calls)
 
     def test_incomplete_existing_install_does_not_rotate(self):
         self.keys[deploy.ROOM] = {"LIVEKIT_KEYS": uuid4().hex}
@@ -105,6 +142,7 @@ class RoomDeployTests(unittest.TestCase):
         self.assertFalse({"services", "http_service"} & services.keys())
         self.assertEqual(services["env"]["API_BASE_URL"], deploy.BASE)
         room = tomllib.loads((ROOT / "infra/livekit/fly.toml").read_text())
+        self.assertEqual(services["primary_region"], room["primary_region"])
         self.assertEqual(
             [(s["protocol"], s["internal_port"], s["ports"][0]["port"]) for s in room["services"]],
             [("tcp", 7880, 443), ("tcp", 7881, 7881), ("udp", 7882, 7882)],
@@ -114,6 +152,27 @@ class RoomDeployTests(unittest.TestCase):
         self.assertEqual(cfg["rtc"]["ips"]["includes"], ["@LOCAL@/32", "@PRIVATE@/128"])
         # IPv4 only: the 6PN host candidate must match no rewrite rule.
         self.assertEqual(cfg["rtc"]["node_ip"], "@PUBLIC@")
+
+
+class IdleStopTests(unittest.TestCase):
+    """Cost cap: both apps stop when idle and something defined starts them again."""
+
+    def test_room_is_stopped_and_started_by_the_proxy(self):
+        room = tomllib.loads((ROOT / "infra/livekit/fly.toml").read_text())
+        tcp = [s for s in room["services"] if s["protocol"] == "tcp"]
+        self.assertEqual(len(tcp), 2)
+        for service in tcp:
+            self.assertEqual(service["auto_stop_machines"], "stop")
+            self.assertIs(service["auto_start_machines"], True)
+            self.assertEqual(service["min_machines_running"], 0)
+        # An auto-stop must not be undone by the restart policy.
+        self.assertEqual([r["policy"] for r in room["restart"]], ["on-failure"])
+
+    def test_services_exit_when_idle_and_stay_stopped(self):
+        services = tomllib.loads((ROOT / "infra/scene-services/fly.toml").read_text())
+        self.assertEqual(services["env"]["SERVICES_IDLE_EXIT_S"], "600")
+        self.assertEqual([r["policy"] for r in services["restart"]], ["on-failure"])
+        self.assertEqual(services["primary_region"], "sjc")
 
 
 class RoomStartTests(unittest.TestCase):

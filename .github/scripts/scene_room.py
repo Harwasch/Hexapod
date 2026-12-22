@@ -4,12 +4,18 @@ import json
 import os
 import secrets
 import subprocess
+import tomllib
 from ipaddress import IPv4Address
+from pathlib import Path
 
 ROOM = "hex-scene-room"
 SERVICES = "hex-scene-services"
 API = "twin-api"
 BASE = "https://twin-api.fly.dev/api/v1"
+SERVICES_CONFIG = Path(__file__).resolve().parents[2] / "infra/scene-services/fly.toml"
+# The API starts the stopped services machine with this (apps/api/app/services/live_wake.py).
+# A deploy token scoped to hex-scene-services only, never to twin-api or the room.
+WAKE_SECRET = "LIVE_SERVICES_FLY_TOKEN"
 
 
 def fly(*args):
@@ -53,6 +59,36 @@ def stage(app, **values):
         app,
         *(f"{k}={v}" for k, v in values.items()),
     )
+
+
+def services_region():
+    return tomllib.loads(SERVICES_CONFIG.read_text())["primary_region"]
+
+
+def relocate():
+    """Destroy services machines outside primary_region; the deploy recreates one there.
+
+    The supervisor is stateless (a temporary folder), so a region move loses nothing but
+    the workers of a scene that is live at that moment, which reconnect on the new one.
+    """
+    region = services_region()
+    for machine in rows("machines", "list", "--app", SERVICES):
+        if machine.get("region") and machine["region"] != region:
+            fly("machine", "destroy", str(machine["id"]), "--app", SERVICES, "--force")
+            print(f"Destroyed services machine in {machine['region']}; deploy creates {region}")
+
+
+def wake_token():
+    """Give the API a token that may start the services machine, once."""
+    names = {row["name"] for row in rows("secrets", "list", "--app", API)}
+    if WAKE_SECRET in names:
+        return
+    token = fly("tokens", "create", "deploy", "--app", SERVICES).strip()
+    if not token:
+        raise SystemExit("Empty services token")
+    print(f"::add-mask::{token}", flush=True)
+    stage(API, **{WAKE_SECRET: token})
+    print("Services wake token staged. Deploy twin-api to activate pre-wake.")
 
 
 def provision(target):
@@ -105,6 +141,8 @@ def provision(target):
         stage(
             SERVICES, API_WRITE_TOKEN=os.environ["API_WRITE_TOKEN"], API_BASE_URL=BASE
         )
+        relocate()
+        wake_token()
 
 
 if __name__ == "__main__":
