@@ -30,7 +30,8 @@ def visit(db: Session, place_id: UUID, scan_id: UUID, *, lock: bool = True) -> S
 
 @router.post("/phone/history", dependencies=[RequireWriteOrPhoneKey])
 def phone_history(value: s.HistoryQuery, request: Request, db: DbSession) -> s.HistoryPage:
-    """This installation's visits, newest first. Read-only and retry-safe."""
+    """This installation's visits, newest first. Retry-safe. An offered legacy id
+    is claimed for this installation on its first lookup (docs/live-protocol.md)."""
     phone = request.state.api_credential == "phone"
     found = phone_history_service.rows(db, device_hash(request), value, phone=phone)
     return phone_history_service.page(found, value.cursor)

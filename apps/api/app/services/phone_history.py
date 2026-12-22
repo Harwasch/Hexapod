@@ -3,6 +3,12 @@
 Never a global list. Rows come only from the caller's X-Hex-Phone-Instance
 binding or from scan and capture IDs the phone offers, each authorized on its
 own (a phone key reaches only phone-owned places and phone-origin captures).
+
+Legacy rows made before installation binding carry no device. An offered id
+recovers one only for a phone key that names an installation, and that first
+lookup claims the row for it (claim-once, trust on first use). The phone
+offers only ids from its own local records. Once claimed, a replay of the
+same UUID from any other installation answers nothing, like any bound row.
 """
 
 import base64
@@ -12,8 +18,10 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, or_, select
+from sqlalchemy import ColumnElement, or_, select, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import set_committed_value
 
 from app.models import Capture, CaptureDevice
 from app.models.scene import Scene, SceneScan, Sensor
@@ -69,10 +77,13 @@ def rows(
             linked.update(x for x in (bundle, scan.id) if x)
             continue
         linked.update(x for x in (bundle, scan.id) if x)
-        # Offered ids recover legacy rows only. They never override a binding.
-        if scan.device_hash is not None and scan.device_hash != device:
-            continue
         if phone and not place.phone_owned:
+            continue
+        # Offered ids recover legacy rows only. They never override a binding.
+        if scan.device_hash is None and phone:
+            if not device or not claim_scan(db, scan, device):
+                continue
+        elif scan.device_hash is not None and scan.device_hash != device:
             continue
         found.append(
             s.HistoryRow(
@@ -97,9 +108,12 @@ def rows(
         # A bundle's slug is hex-<bundle UUID>, and the bundle UUID is the scan UUID.
         if capture.id in linked or capture.slug in slugs:
             continue
-        if bound is not None and bound != device:
-            continue
         if phone and (capture.metadata_ or {}).get("origin") != phone_access.ORIGIN:
+            continue
+        if bound is None and phone:
+            if not device or not claim_capture(db, capture.id, device):
+                continue
+        elif bound is not None and bound != device:
             continue
         found.append(
             s.HistoryRow(
@@ -108,7 +122,40 @@ def rows(
                 started_at=capture.captured_at or capture.created_at,
             )
         )
+    # Claims commit before the reply, so a lost response cannot leave a row
+    # shown to this phone yet still open to another.
+    db.commit()
     return found
+
+
+def claim_scan(db: Session, scan: SceneScan, device: str) -> bool:
+    """Bind an unbound legacy visit, and its archive, to this installation once."""
+    won = db.execute(
+        update(SceneScan)
+        .where(SceneScan.id == scan.id, SceneScan.device_hash.is_(None))
+        .values(device_hash=device)
+        .returning(SceneScan.id)
+    ).first()
+    if won is None:
+        # Another installation claimed it first.
+        db.refresh(scan)
+        return scan.device_hash == device
+    set_committed_value(scan, "device_hash", device)
+    if scan.capture_id is not None:
+        claim_capture(db, scan.capture_id, device)
+    return True
+
+
+def claim_capture(db: Session, capture_id: UUID, device: str) -> bool:
+    db.execute(
+        insert(CaptureDevice)
+        .values(capture_id=capture_id, device_hash=device)
+        .on_conflict_do_nothing(index_elements=[CaptureDevice.capture_id])
+    )
+    bound = db.scalar(
+        select(CaptureDevice.device_hash).where(CaptureDevice.capture_id == capture_id)
+    )
+    return bound == device
 
 
 def page(rows: list[s.HistoryRow], cursor: str | None) -> s.HistoryPage:

@@ -327,7 +327,14 @@ installation's scan answers empty.
 cursor?}` returns `{scans: [{scanId?, captureId?, placeId?, name?,
 startedAt, simulated?}], nextCursor}`, newest first, 50 per page. Rows come
 from the installation binding and from offered ids, each authorized on its
-own. A shared key with neither gets an empty page.
+own. A shared key with neither gets an empty page. A row from before
+binding (no device) is returned for an offered id only to a phone key that
+names an installation, and only if no other installation holds it. That
+first lookup claims the visit and its archive for the installation
+(claim-once): afterwards the same UUID from any other installation, or with
+no header, answers nothing. The app offers only ids from its own local
+records, so the claim is trust on first use; a UUID that leaked before the
+owner's first lookup cannot be told apart.
 
 **Deletion.** Owner only (write token). `DELETE /scenes/{id}` and
 `/places/{id}` soft-delete a place with its visits. `DELETE

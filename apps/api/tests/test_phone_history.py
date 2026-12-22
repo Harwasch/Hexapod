@@ -1,8 +1,9 @@
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.services import phone_history
@@ -163,3 +164,40 @@ def test_offered_ids_cannot_override_installation_or_phone_origin() -> None:
             [(foreign, "other"), (private, None)],
         ]
         assert phone_history.rows(db, device, query, phone=True) == []
+
+
+def test_legacy_offered_id_is_claimed_once_and_never_replayed(
+    rooms: TestClient, phone: dict[str, str], db: Session
+) -> None:
+    from app.models import CaptureDevice
+    from app.models.scene import SceneScan
+
+    mine = {**phone, "X-Hex-Phone-Instance": str(uuid4())}
+    theirs = {**phone, "X-Hex-Phone-Instance": str(uuid4())}
+    # Made before installation binding: the shared key with no header.
+    legacy = visit(rooms, phone, keyframes=[observation(3)])
+    archive = rooms.put(
+        f"/api/v1/captures/bundles/{legacy}", json={"name": "Room", "kind": "video"}, headers=phone
+    ).json()["id"]
+    lone = rooms.put(
+        f"/api/v1/captures/bundles/{uuid4()}", json={"name": "Walk", "kind": "video"}, headers=phone
+    ).json()["id"]
+    offer = {"scanIds": [legacy], "captureIds": [lone]}
+    # No installation named: an offered UUID alone proves nothing.
+    assert rooms.post(URL, json=offer, headers=phone).json()["scans"] == []
+    first = rooms.post(URL, json=offer, headers=mine).json()["scans"]
+    assert {r.get("scanId") or r.get("captureId") for r in first} == {legacy, lone}
+    db.expire_all()
+    scan = db.get(SceneScan, UUID(legacy))
+    assert scan is not None and scan.device_hash is not None
+    for capture in (archive, lone):
+        bound = db.get(CaptureDevice, UUID(capture))
+        assert bound is not None and bound.device_hash == scan.device_hash
+    # A second phone replaying the same UUIDs after the claim gets nothing.
+    assert rooms.post(URL, json=offer, headers=theirs).json()["scans"] == []
+    assert rooms.post(URL, json=offer, headers=phone).json()["scans"] == []
+    # The claimant keeps it without offering anything, and its upload too.
+    again = rooms.post(URL, json={}, headers=mine).json()["scans"]
+    assert {r.get("scanId") or r.get("captureId") for r in again} == {legacy, lone}
+    url = f"/api/v1/captures/bundles/{legacy}"
+    assert rooms.put(url, json={"name": "Room", "kind": "video"}, headers=theirs).status_code == 404
