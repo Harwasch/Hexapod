@@ -41,6 +41,8 @@ ALLOW = {
     ("POST", "/api/v1/places/phone/{scan_id}/match"),
     ("POST", "/api/v1/places/phone/history"),
     ("POST", "/api/v1/captures/bundles/{bundle_id}/diff"),
+    ("PUT", "/api/v1/captures/bundles/{bundle_id}/segments/{segment_id}"),
+    ("POST", "/api/v1/captures/bundles/{bundle_id}/segments/{segment_id}/complete"),
     ("POST", "/api/v1/scenes/phone"),
     ("POST", "/api/v1/scenes/phone/{scan_id}/stop"),
     ("POST", "/api/v1/scenes/phone/{scan_id}/match"),
@@ -221,6 +223,30 @@ def test_every_allowed_route_accepts_phone_key(app_client: TestClient, db: Sessi
         file_id=file["id"],
     )
     call("POST", "/api/v1/captures/{capture_id}/process-bundle", 202, capture_id=cid)
+    segment_id = str(uuid.uuid4())
+    segment = call(
+        "PUT",
+        "/api/v1/captures/bundles/{bundle_id}/segments/{segment_id}",
+        200,
+        {"members": [{"path": "depth_00000000.f16", "bytes": 3}], "bytes": 2048},
+        bundle_id=str(scan_id),
+        segment_id=segment_id,
+    )["upload"]
+    etag = s3.upload_part(
+        Bucket=WORKER_BUCKET,
+        Key=segment["storageKey"],
+        UploadId=segment["uploadId"],
+        PartNumber=1,
+        Body=b"\0" * 2048,
+    )["ETag"]
+    call(
+        "POST",
+        "/api/v1/captures/bundles/{bundle_id}/segments/{segment_id}/complete",
+        200,
+        {"parts": [{"partNumber": 1, "etag": etag}]},
+        bundle_id=str(scan_id),
+        segment_id=segment_id,
+    )
 
     site = client.post("/api/v1/sites", headers=ADMIN, json=site_payload()).json()
     owned = db.get(Capture, uuid.UUID(cid))

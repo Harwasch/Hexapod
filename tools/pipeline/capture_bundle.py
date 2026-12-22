@@ -11,6 +11,7 @@ import math
 import re
 import shutil
 import tarfile
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -668,7 +669,25 @@ def read_bundle(directory: Path) -> Bundle:
     return Bundle(directory, manifest, frames, locations, location, stills)
 
 
-def unpack(archive: Path, destination: Path) -> Bundle:
+#: Where the worker puts live segments beside the archive (apps/api bundle_segments).
+LIVE_DIR = "live"
+
+
+def bundle_input(upload: Path) -> tuple[Path, list[Path]]:
+    """The one `.hexcap` archive of an upload input, and its live segments, if any.
+
+    Segments are small USTARs of whole members the phone uploaded while it was still
+    recording, and so left out of the archive. The manifest still lists them.
+    """
+    files = [p for p in upload.iterdir() if p.is_file()] if upload.is_dir() else [upload]
+    if len(files) != 1 or files[0].suffix != ".hexcap":
+        raise ValueError("bundle input must be exactly one .hexcap archive")
+    live = upload / LIVE_DIR if upload.is_dir() else None
+    segments = sorted(live.glob("*.hexseg")) if live is not None and live.is_dir() else []
+    return files[0], segments
+
+
+def unpack(archive: Path, destination: Path, segments: Sequence[Path] = ()) -> Bundle:
     destination.mkdir(parents=True, exist_ok=False)
     try:
         total = 0
@@ -687,7 +706,59 @@ def unpack(archive: Path, destination: Path) -> Bundle:
                     raise ValueError("missing archive member")
                 with source, (destination / name).open("xb") as target:
                     shutil.copyfileobj(source, target, length=1024 * 1024)
+        if segments:
+            total += fill_from_segments(destination, seen, segments, MAX_BYTES - total)
         return read_bundle(destination)
     except Exception:
         shutil.rmtree(destination)
         raise
+
+
+def fill_from_segments(
+    destination: Path, seen: set[str], segments: Sequence[Path], budget: int
+) -> int:
+    """Put back members the manifest lists but the archive left out, from segments.
+
+    Only a listed, absent member at its listed size is taken; anything else in a
+    segment is skipped, so a segment can never add a file the manifest does not
+    declare or replace one the archive carried. What is still missing afterwards is
+    reported by `read_bundle` exactly as a short archive is.
+    """
+    manifest_path = destination / "manifest.json"
+    if "manifest.json" not in seen or manifest_path.stat().st_size > MAX_MANIFEST:
+        return 0
+    manifest = json.loads(manifest_path.read_text())
+    entries = manifest.get("files") if isinstance(manifest, dict) else None
+    if not isinstance(entries, list):
+        return 0
+    wanted: dict[str, int] = {}
+    for entry in entries:
+        if isinstance(entry, dict) and isinstance(entry.get("path"), str):
+            size = entry.get("bytes")
+            if type(size) is int and entry["path"] not in seen:
+                wanted[entry["path"]] = size
+    added = 0
+    for segment in segments:
+        if not wanted:
+            break
+        with tarfile.open(segment, mode="r|") as tar:
+            for member in tar:
+                name = safe_name(member.name)
+                if (
+                    not member.isfile()
+                    or member.issparse()
+                    or wanted.get(name) != member.size
+                    or name in seen
+                ):
+                    continue
+                added += member.size
+                if added > budget:
+                    raise ValueError("bundle exceeds resource limits")
+                source = tar.extractfile(member)
+                if source is None:
+                    raise ValueError("missing segment member")
+                with source, (destination / name).open("xb") as target:
+                    shutil.copyfileobj(source, target, length=1024 * 1024)
+                seen.add(name)
+                del wanted[name]
+    return added

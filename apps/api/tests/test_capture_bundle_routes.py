@@ -33,7 +33,7 @@ def test_bundle_routes_require_write_or_phone_key_not_handoff() -> None:
     routes = [
         route for route in router.routes if isinstance(route, APIRoute) and "bundle" in route.path
     ]
-    assert len(routes) == 4
+    assert len(routes) == 6
     for route in routes:
         assert any(dep.dependency is require_write_or_phone_key for dep in route.dependencies)
     settings = Settings(_env_file=None, api_write_token="test-only-write-token")

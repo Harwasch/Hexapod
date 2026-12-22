@@ -497,6 +497,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/captures/bundles/{bundle_id}/segments/{segment_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Begin or recover one live segment of finished members while the scan records */
+        put: operations["begin_segment_api_v1_captures_bundles__bundle_id__segments__segment_id__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/captures/bundles/{bundle_id}/segments/{segment_id}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Finish one live segment; its members then count as held in the upload diff */
+        post: operations["complete_segment_api_v1_captures_bundles__bundle_id__segments__segment_id__complete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/health": {
         parameters: {
             query?: never;
@@ -12945,6 +12979,49 @@ export interface components {
              */
             siteId: string;
         };
+        /**
+         * SegmentCreate
+         * @description PUT /captures/bundles/{bundleId}/segments/{segmentId}. Whole finished members,
+         *     sent while the scan is recording, as one USTAR: each member's 512-byte header and
+         *     padded bytes in order, then two zero blocks. `bytes` is that archive's size.
+         */
+        SegmentCreate: {
+            /** Bytes */
+            bytes: number;
+            /** Members */
+            members: components["schemas"]["SegmentMember"][];
+        };
+        /** SegmentMember */
+        SegmentMember: {
+            /** Bytes */
+            bytes: number;
+            /** Path */
+            path: string;
+        };
+        /** SegmentRead */
+        SegmentRead: {
+            /**
+             * Bundleid
+             * Format: uuid
+             */
+            bundleId: string;
+            /** Bytes */
+            bytes: number;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Members */
+            members: components["schemas"]["SegmentMember"][];
+            /** Status */
+            status: string;
+        };
+        /** SegmentUpload */
+        SegmentUpload: {
+            segment: components["schemas"]["SegmentRead"];
+            upload: components["schemas"]["UploadWindow"] | null;
+        };
         /** Select */
         Select: {
             /** Artifactid */
@@ -15340,6 +15417,10 @@ export type SchemaSceneEventRead = components['schemas']['SceneEventRead'];
 export type SchemaSceneRead = components['schemas']['SceneRead'];
 export type SchemaScoutCapture = components['schemas']['ScoutCapture'];
 export type SchemaScoutRescanRef = components['schemas']['ScoutRescanRef'];
+export type SchemaSegmentCreate = components['schemas']['SegmentCreate'];
+export type SchemaSegmentMember = components['schemas']['SegmentMember'];
+export type SchemaSegmentRead = components['schemas']['SegmentRead'];
+export type SchemaSegmentUpload = components['schemas']['SegmentUpload'];
 export type SchemaSelect = components['schemas']['Select'];
 export type SchemaSelectionInstruction = components['schemas']['SelectionInstruction'];
 export type SchemaSelectionInterpretation = components['schemas']['SelectionInterpretation'];
@@ -17544,6 +17625,150 @@ export interface operations {
             };
             /** @description Validation error */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    begin_segment_api_v1_captures_bundles__bundle_id__segments__segment_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                bundle_id: string;
+                segment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SegmentCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SegmentUpload"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Object storage is not configured */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    complete_segment_api_v1_captures_bundles__bundle_id__segments__segment_id__complete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                bundle_id: string;
+                segment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CaptureFileComplete"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SegmentRead"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Object storage is not configured */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

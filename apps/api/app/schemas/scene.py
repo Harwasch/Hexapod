@@ -4,6 +4,7 @@ from uuid import UUID
 from pydantic import AwareDatetime, Field, FiniteFloat
 
 from app.schemas.base import CamelModel
+from app.schemas.capture import UploadWindow
 
 Name = Annotated[str, Field(min_length=1, max_length=160)]
 Pose = Annotated[list[FiniteFloat], Field(min_length=7, max_length=7)]
@@ -300,6 +301,35 @@ class BundleDiff(CamelModel):
     # Archive members the server already holds byte for byte at that size.
     have: list[BundleMember]
     live: LiveReceived
+
+
+class SegmentMember(CamelModel):
+    # A flat archive member name, the same safe names the bundle writer uses.
+    path: str = Field(min_length=1, max_length=99, pattern=r"^[A-Za-z0-9._-]+$")
+    bytes: int = Field(ge=1)
+
+
+class SegmentCreate(CamelModel):
+    """PUT /captures/bundles/{bundleId}/segments/{segmentId}. Whole finished members,
+    sent while the scan is recording, as one USTAR: each member's 512-byte header and
+    padded bytes in order, then two zero blocks. `bytes` is that archive's size."""
+
+    members: list[SegmentMember] = Field(min_length=1, max_length=512)
+    bytes: int = Field(ge=1)
+
+
+class SegmentRead(CamelModel):
+    id: UUID
+    bundle_id: UUID
+    bytes: int
+    status: str
+    members: list[SegmentMember]
+
+
+class SegmentUpload(CamelModel):
+    segment: SegmentRead
+    # One presigned part: a segment is never larger than one part.
+    upload: UploadWindow | None
 
 
 class LodLevel(CamelModel):

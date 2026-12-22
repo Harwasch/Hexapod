@@ -426,7 +426,7 @@ import Upload
 enum PreparedArchive {
   static func ensure(bundle: URL, archive: URL, omitting: Set<String> = []) throws {
     // The archived manifest omits the mutable lifecycle tail, even for old scans.
-    let (metadata, manifest) = try CaptureArchive.transportManifest(bundle: bundle)
+    let (metadata, manifest) = try CaptureArchive.transportManifest(bundle: bundle, omitting: omitting)
     guard manifest.supported else { throw CaptureError.invalidFile }
     func memberSize(_ bytes: UInt64) -> UInt64 { 512 + (bytes + 511) / 512 * 512 }
     var expected = memberSize(UInt64(metadata.count)) + 1024

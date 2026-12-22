@@ -1,0 +1,207 @@
+import Capture
+import Foundation
+import Networking
+#if canImport(FoundationNetworking)
+  import FoundationNetworking
+#endif
+
+/// No double streaming. While the scan records, finished archive members (raw and
+/// smoothed depth with confidence, model stills) go up as small USTAR segments through
+/// a one-part multipart upload, so after Stop the upload diff reports them held and the
+/// archive leaves them out. Video, the frame log and anything still growing wait for Stop.
+///
+/// The live preview has priority: one upload in flight at most, then an idle gap as long
+/// as the upload took, so a slow link leaves more for after Stop rather than starving the
+/// preview. Bytes are read from the files on disk per segment, never queued in memory.
+/// Any failure only means a member travels in the archive as before.
+///
+/// `PUT /captures/bundles/{bundleId}/segments/{segmentId}` with `{members, bytes}`,
+/// then the part PUT, then `POST .../complete` with `{parts: [{partNumber, etag}]}`.
+actor LiveSegments {
+  struct Policy: Sendable {
+    /// One part, well under the server's 8 MiB segment cap.
+    var maxBytes: UInt64 = 4 << 20
+    /// Wait this long after the first pending member, so a segment carries several.
+    var batchDelay: Duration = .seconds(1)
+    /// Share of time spent uploading. 0.5 idles as long as each upload took.
+    var duty = 0.5
+    /// Consecutive failures before giving up for this scan.
+    var maxFailures = 5
+  }
+
+  /// Written once and never changed after the frame or still that names them lands.
+  static func eligible(_ name: String) -> Bool {
+    guard CaptureBundleWriter.safeName(name) else { return false }
+    if name.hasPrefix("depth_") || name.hasPrefix("smooth_") {
+      return name.hasSuffix(".f16") || name.hasSuffix(".u8")
+    }
+    return name.hasPrefix("still_") && name.hasSuffix(".jpg")
+  }
+
+  private let bundle: URL
+  private let base: URL
+  private let token: @Sendable () -> String
+  private let transport: any APITransport
+  private let device: String?
+  private let policy: Policy
+  private let sleep: @Sendable (Duration) async throws -> Void
+  private var pending: [String] = []
+  private var worker: Task<Void, Never>?
+  private var stopped = false
+  private var failures = 0
+  private(set) var sent: [String] = []
+
+  init(bundle: URL, bundleID: UUID, api: URL, token: @escaping @Sendable () -> String,
+    transport: any APITransport = URLSessionAPITransport(), phone: PhoneInstance = .shared,
+    policy: Policy = Policy(),
+    sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
+    self.bundle = bundle
+    base = api.appendingPathComponent("captures/bundles/" + bundleID.uuidString.lowercased() + "/segments")
+    self.token = token
+    self.transport = transport
+    device = PhoneHistory.instance(for: api, using: phone)
+    self.policy = policy
+    self.sleep = sleep
+  }
+
+  /// The recorder names files once they are complete on disk.
+  nonisolated func closed(_ names: [String]) {
+    let names = names.filter(Self.eligible)
+    guard !names.isEmpty else { return }
+    Task { await self.enqueue(names) }
+  }
+
+  func enqueue(_ names: [String]) {
+    guard !stopped else { return }
+    pending += names
+    if worker == nil { worker = Task { await self.run() } }
+  }
+
+  /// Stop. An unfinished segment is simply not held, so its members travel in the archive.
+  func stop() async {
+    stopped = true
+    pending.removeAll()
+    let running = worker
+    running?.cancel()
+    await running?.value
+  }
+
+  private func run() async {
+    defer { worker = nil }
+    while !stopped, !pending.isEmpty {
+      do { try await sleep(policy.batchDelay) } catch { return }
+      let batch = take()
+      guard !batch.isEmpty, !stopped else { continue }
+      let began = ContinuousClock.now
+      do {
+        try await send(batch)
+        failures = 0
+        sent += batch.map(\.name)
+        let took = began.duration(to: .now)
+        try await sleep(took * ((1 - policy.duty) / policy.duty))
+      } catch is CancellationError {
+        return
+      } catch is Refused {
+        // The server will never take this exact segment. Those members travel at Stop.
+      } catch {
+        if Task.isCancelled || stopped { return }
+        failures += 1
+        guard failures < policy.maxFailures else {
+          stopped = true
+          pending.removeAll()
+          return
+        }
+        pending.insert(contentsOf: batch.map(\.name), at: 0)
+        do { try await sleep(.seconds(1 << min(failures, 5))) } catch { return }
+      }
+    }
+  }
+
+  private struct Item {
+    let name: String
+    let bytes: UInt64
+  }
+
+  /// The longest prefix of pending members that fits one segment. A file that is gone
+  /// or too large for any segment is dropped here and travels in the archive.
+  private func take() -> [Item] {
+    var batch: [Item] = []
+    var total: UInt64 = 1024
+    while let name = pending.first {
+      guard let size = (try? FileManager.default.attributesOfItem(
+        atPath: bundle.appendingPathComponent(name).path)[.size] as? NSNumber)?.uint64Value, size > 0
+      else { pending.removeFirst(); continue }
+      let member = 512 + (size + 511) / 512 * 512
+      if total + member > policy.maxBytes {
+        if batch.isEmpty { pending.removeFirst(); continue }
+        break
+      }
+      total += member
+      batch.append(Item(name: name, bytes: size))
+      pending.removeFirst()
+    }
+    return batch
+  }
+
+  struct Refused: Error { let status: Int }
+  private struct Member: Codable { let path: String; let bytes: UInt64 }
+  private struct Begin: Encodable { let members: [Member]; let bytes: UInt64 }
+  private struct Part: Decodable { let partNumber: Int; let url: String? }
+  private struct Window: Decodable { let parts: [Part] }
+  private struct Segment: Decodable { let status: String }
+  private struct Started: Decodable { let segment: Segment; let upload: Window? }
+  private struct Done: Encodable { let parts: [Finished] }
+  private struct Finished: Encodable { let partNumber: Int; let etag: String }
+
+  static func body(_ names: [(String, UInt64)], in bundle: URL) throws -> Data {
+    var data = Data()
+    for (name, bytes) in names {
+      let file = try Data(contentsOf: bundle.appendingPathComponent(name), options: .mappedIfSafe)
+      guard UInt64(file.count) == bytes else { throw CaptureError.invalidFile }
+      data += CaptureArchive.header(name: name, size: bytes)
+      data += file
+      data += Data(count: CaptureArchive.padding(bytes))
+    }
+    data += Data(count: 1024)
+    return data
+  }
+
+  private func send(_ batch: [Item]) async throws {
+    let payload = try Self.body(batch.map { ($0.name, $0.bytes) }, in: bundle)
+    let url = base.appendingPathComponent(UUID().uuidString.lowercased())
+    var begin = SceneHTTP.request(url, token: token(), method: "PUT")
+    begin.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    begin.setValue(device, forHTTPHeaderField: PhoneHistory.header)
+    begin.httpBody = try JSONEncoder().encode(Begin(
+      members: batch.map { Member(path: $0.name, bytes: $0.bytes) }, bytes: UInt64(payload.count)))
+    let (started, beginReply) = try await transport.data(for: begin)
+    try Self.check(beginReply.statusCode)
+    let reply = try JSONDecoder().decode(Started.self, from: started)
+    if reply.segment.status == "complete" { return }
+    guard let part = reply.upload?.parts.first, reply.upload?.parts.count == 1,
+      let target = part.url.flatMap(URL.init(string:)) else { throw URLError(.badServerResponse) }
+    try Task.checkCancellation()
+    // A presigned URL: no bearer and no phone id.
+    var put = URLRequest(url: target)
+    put.httpMethod = "PUT"
+    put.timeoutInterval = 60
+    put.httpBody = payload
+    let (_, putReply) = try await transport.data(for: put)
+    guard (200..<300).contains(putReply.statusCode),
+      let etag = putReply.value(forHTTPHeaderField: "ETag"), !etag.isEmpty
+    else { throw URLError(.badServerResponse) }
+    try Task.checkCancellation()
+    var done = SceneHTTP.request(url.appendingPathComponent("complete"), token: token())
+    done.setValue(device, forHTTPHeaderField: PhoneHistory.header)
+    done.httpBody = try JSONEncoder().encode(Done(parts: [Finished(partNumber: part.partNumber, etag: etag)]))
+    let (_, doneReply) = try await transport.data(for: done)
+    try Self.check(doneReply.statusCode)
+  }
+
+  private static func check(_ status: Int) throws {
+    if (200..<300).contains(status) { return }
+    // A malformed or conflicting segment never succeeds; anything else may.
+    if [400, 409, 413, 422].contains(status) { throw Refused(status: status) }
+    throw URLError(.badServerResponse)
+  }
+}

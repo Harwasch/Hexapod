@@ -44,7 +44,10 @@ public enum CaptureArchive {
   /// The manifest exactly as it travels. Builds 41–44 listed the append-only
   /// lifecycle.jsonl continuation with its Stop-time size; it never travels, so
   /// those manifests are re-encoded without it. Other manifests keep their bytes.
-  public static func transportManifest(bundle: URL, limit: Int = 64 << 20) throws
+  ///
+  /// An omitted `liveOnly` member is unlisted and named in `fromLive` instead: the
+  /// server never holds its bytes, only the live stream's own copy.
+  public static func transportManifest(bundle: URL, omitting: Set<String> = [], limit: Int = 64 << 20) throws
     -> (data: Data, manifest: CaptureManifest) {
     let url = bundle.appendingPathComponent("manifest.json")
     let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
@@ -52,14 +55,51 @@ public enum CaptureArchive {
       let size = values.fileSize, size > 0, size <= limit else { throw CaptureError.invalidFile }
     let data = try Data(contentsOf: url)
     let stored = try JSONDecoder().decode(CaptureManifest.self, from: data)
-    let manifest = stored.transported
+    var manifest = stored.transported
+    let live = Set(manifest.files.map(\.path)).intersection(omitting.intersection(liveOnly))
+    if !live.isEmpty {
+      manifest.files.removeAll { live.contains($0.path) }
+      manifest.fromLive = live.sorted()
+    }
     return manifest == stored ? (data, stored) : (try JSONEncoder().encode(manifest), manifest)
   }
+
+  /// Members the pipeline never reads and the live stream already carried in its own
+  /// form (the ARKit mesh as chunks). Leaving one out unlists it rather than asking the
+  /// server to fill it in.
+  public static let liveOnly: Set<String> = ["mesh.ply"]
+
+  /// One USTAR member header, the same bytes for the archive and live segments.
+  public static func header(name: String, size: UInt64) -> Data {
+    var header = [UInt8](repeating: 0, count: 512)
+    func put(_ text: String, _ offset: Int) {
+      for (i, byte) in text.utf8.enumerated() { header[offset + i] = byte }
+    }
+    func octal(_ n: UInt64, _ width: Int) -> String {
+      let digits = String(n, radix: 8)
+      return String(repeating: "0", count: width - 1 - digits.count) + digits + "\0"
+    }
+    put(name, 0)
+    put("0000600\0", 100)
+    put("0000000\0", 108)
+    put("0000000\0", 116)
+    put(octal(size, 12), 124)
+    put("00000000000\0", 136)
+    put("        ", 148)
+    header[156] = 48
+    put("ustar\0", 257)
+    put("00", 263)
+    put(octal(UInt64(header.reduce(0) { $0 + Int($1) }), 7) + " ", 148)
+    return Data(header)
+  }
+
+  /// Zero bytes after a member of `size`, up to the next 512-byte block.
+  public static func padding(_ size: UInt64) -> Int { Int((512 - size % 512) % 512) }
 
   /// `omitting` leaves out members the server already holds from the live stream
   /// (upload diff). The manifest still lists the whole recording.
   public static func write(bundle: URL, to destination: URL, omitting: Set<String> = []) throws {
-    let (manifestData, manifest) = try transportManifest(bundle: bundle)
+    let (manifestData, manifest) = try transportManifest(bundle: bundle, omitting: omitting)
     guard manifest.supported,
       !FileManager.default.fileExists(atPath: destination.path),
       !destination.standardizedFileURL.path.hasPrefix(bundle.standardizedFileURL.path + "/")
@@ -90,26 +130,7 @@ public enum CaptureArchive {
             manifest.files.first(where: { $0.path == name })?.bytes == size
           else { throw CaptureError.invalidFile }
         }
-        var header = [UInt8](repeating: 0, count: 512)
-        func put(_ text: String, _ offset: Int) {
-          for (i, byte) in text.utf8.enumerated() { header[offset + i] = byte }
-        }
-        func octal(_ n: UInt64, _ width: Int) -> String {
-          let digits = String(n, radix: 8)
-          return String(repeating: "0", count: width - 1 - digits.count) + digits + "\0"
-        }
-        put(name, 0)
-        put("0000600\0", 100)
-        put("0000000\0", 108)
-        put("0000000\0", 116)
-        put(octal(size, 12), 124)
-        put("00000000000\0", 136)
-        put("        ", 148)
-        header[156] = 48
-        put("ustar\0", 257)
-        put("00", 263)
-        put(octal(UInt64(header.reduce(0) { $0 + Int($1) }), 7) + " ", 148)
-        try output.write(contentsOf: Data(header))
+        try output.write(contentsOf: header(name: name, size: size))
         if name == "manifest.json" {
           try output.write(contentsOf: manifestData)
           try output.write(contentsOf: Data(repeating: 0, count: Int((512 - size % 512) % 512)))

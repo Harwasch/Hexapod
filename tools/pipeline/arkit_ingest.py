@@ -26,14 +26,11 @@ MIN_TRACKED_FRAMES = 10
 
 
 def normalize(ctx: StageContext) -> StageOutcome:
-    upload = ctx.input("upload")
-    archives = list(upload.iterdir()) if upload.is_dir() else [upload]
-    if len(archives) != 1 or archives[0].suffix != ".hexcap":
-        raise ValueError("bundle input must be exactly one .hexcap archive")
+    archive, segments = bundle.bundle_input(ctx.input("upload"))
     directory = ctx.work_dir / "capture-bundle"
     if directory.exists():
         shutil.rmtree(directory)
-    capture = bundle.unpack(archives[0], directory)
+    capture = bundle.unpack(archive, directory, segments)
     if not capture.manifest.get("video"):
         raise ValueError("this capture has no video stream")
     frames = ctx.output("frames")

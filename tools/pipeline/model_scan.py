@@ -46,14 +46,11 @@ def partition(capture: bundle.Bundle, frames: Path, held: Path) -> dict[str, Any
 
 
 def normalize(ctx: StageContext) -> StageOutcome:
-    upload = ctx.input("upload")
-    files = list(upload.iterdir()) if upload.is_dir() else [upload]
-    if len(files) != 1 or files[0].suffix != ".hexcap":
-        raise ValueError("expected one capture archive")
+    archive, segments = bundle.bundle_input(ctx.input("upload"))
     directory = ctx.work_dir / "capture-bundle"
     if directory.exists():
         shutil.rmtree(directory)
-    capture = bundle.unpack(files[0], directory)
+    capture = bundle.unpack(archive, directory, segments)
     meta = partition(capture, ctx.output("frames"), ctx.output("holdout"))
     ctx.output("frames_meta.json").write_text(json.dumps(meta))
     return StageOutcome(
