@@ -104,6 +104,7 @@ def read(db: DbSession, row: Sensor) -> s.SensorRead:
         kind=row.kind,
         name=row.name,
         simulated=row.simulated,
+        bridge=row.bridge_slot is not None,
         device_id=device_id(row.scene_id, row.device_hash) if row.device_hash else None,
         calibration=calibration_read(cal) if cal else None,
     )
@@ -419,6 +420,8 @@ def update_sensor(
     scene_id: UUID, sensor_id: UUID, value: s.SensorCreate, db: DbSession
 ) -> s.SensorRead:
     row = sensor(db, scene_id, sensor_id, lock=True)
+    if row.bridge_slot is not None:
+        raise ConflictError("Managed by Tapo bridge")
     row.name, row.kind, row.simulated = value.name, value.kind, value.simulated
     db.commit()
     return read(db, row)
@@ -427,6 +430,8 @@ def update_sensor(
 @router.delete("/{scene_id}/sensors/{sensor_id}", dependencies=operator, status_code=204)
 def retire(scene_id: UUID, sensor_id: UUID, db: DbSession) -> None:
     row = sensor(db, scene_id, sensor_id, lock=True)
+    if row.bridge_slot is not None:
+        raise ConflictError("Managed by Tapo bridge")
     row.retired = True
     row.retired_at = utcnow()
     db.commit()
@@ -664,6 +669,7 @@ def snapshot(
             name=row.name,
             kind=row.kind,
             simulated=row.simulated,
+            bridge=row.bridge_slot is not None,
             calibration=calibration_read(cal) if cal else None,
             device_id=device_id(scene_id, row.device_hash) if row.device_hash else None,
         )

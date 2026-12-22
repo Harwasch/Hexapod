@@ -1,13 +1,13 @@
-"""Pairing a phone with a place the laptop shows.
+"""Single-use place codes for phones and bridges.
 
 The operator asks for a code for one place. The laptop draws it as a QR code
 (`hex://pair?code=...`) and as text. A phone that scans or types it redeems it
 with its phone key and installation header and learns the place id, which it
 then names on `POST /places/phone` like any revisit ("Scan here").
 
-Codes are random, eight characters from a 32-letter alphabet (40 bits), valid
+Phone codes are random, eight characters from a 32-letter alphabet (40 bits), valid
 for ten minutes and good for one redemption. A new code for a place retires the
-place's earlier unused ones. Only a SHA-256 of a code is stored; the code is in
+place's earlier unused phone codes. Only a SHA-256 of a code is stored; the code is in
 no URL the API serves, so it never reaches an access log, and error messages
 never repeat it. Redemption is rate limited per client (`ratelimit.PAIRING`).
 """
@@ -15,6 +15,7 @@ never repeat it. Redemption is rate limited per client (`ratelimit.PAIRING`).
 import hashlib
 import secrets
 from datetime import datetime, timedelta
+from typing import Literal
 from uuid import UUID
 
 import segno
@@ -72,42 +73,65 @@ def check_place(place: Scene) -> None:
         raise ConflictError("Only a phone place can pair a phone", code="place_not_phone")
 
 
-def issue(db: Session, place: Scene, now: datetime | None = None) -> tuple[str, datetime]:
-    """A fresh code for `place`. Earlier unused codes for it stop working."""
-    check_place(place)
-    now = now or utcnow()
-    # 0049: add PlacePairing.kind == "phone" before bridge codes can be issued.
+Kind = Literal["phone", "bridge"]
+
+
+def cancel(db: Session, scene_id: UUID, kind: Kind) -> None:
     db.execute(
         delete(PlacePairing).where(
-            PlacePairing.scene_id == place.id, PlacePairing.redeemed_at.is_(None)
+            PlacePairing.scene_id == scene_id,
+            PlacePairing.kind == kind,
+            PlacePairing.redeemed_at.is_(None),
         )
     )
-    # 0049: restrict this sweep to kind = 'phone' so bridge retention is independent.
-    db.execute(delete(PlacePairing).where(PlacePairing.expires_at < now - LIFETIME))
-    code = new_code()
-    expires = now + LIFETIME
-    db.add(PlacePairing(scene_id=place.id, code_hash=digest(code), expires_at=expires))
+
+
+def replace(
+    db: Session, scene_id: UUID, kind: Kind, code_hash: str, now: datetime, lifetime: timedelta
+) -> datetime:
+    """The caller holds the place lock. Replace only this kind's unused codes."""
+    cancel(db, scene_id, kind)
+    db.execute(
+        delete(PlacePairing).where(
+            PlacePairing.kind == kind, PlacePairing.expires_at < now - lifetime
+        )
+    )
+    expires = now + lifetime
+    db.add(PlacePairing(scene_id=scene_id, kind=kind, code_hash=code_hash, expires_at=expires))
     db.flush()
-    return code, expires
+    return expires
 
 
-def redeem(db: Session, code: str, device: str | None, now: datetime | None = None) -> UUID:
-    """Spend a code once and return its place. Unknown, used and expired codes look alike."""
-    if device is None:
-        raise InvalidInputError("X-Hex-Phone-Instance is required to pair")
-    now = now or utcnow()
-    # 0049: require kind = 'phone' in the atomic UPDATE, before spending the code.
-    stmt = (
+def spend(
+    db: Session, kind: Kind, code_hash: str, now: datetime, device: str | None = None
+) -> UUID | None:
+    # UPDATE locks the matching row and rechecks the predicates after a concurrent spend.
+    return db.scalar(
         update(PlacePairing)
         .where(
-            PlacePairing.code_hash == digest(code),
+            PlacePairing.kind == kind,
+            PlacePairing.code_hash == code_hash,
             PlacePairing.redeemed_at.is_(None),
             PlacePairing.expires_at > now,
         )
         .values(redeemed_at=now, device_hash=device)
         .returning(PlacePairing.scene_id)
     )
-    place = db.scalar(stmt)
+
+
+def issue(db: Session, place: Scene, now: datetime | None = None) -> tuple[str, datetime]:
+    """A fresh phone code for `place`. Earlier unused phone codes stop working."""
+    check_place(place)
+    code = new_code()
+    expires = replace(db, place.id, "phone", digest(code), now or utcnow(), LIFETIME)
+    return code, expires
+
+
+def redeem(db: Session, code: str, device: str | None, now: datetime | None = None) -> UUID:
+    """Spend a phone code once. Unknown, used and expired codes look alike."""
+    if device is None:
+        raise InvalidInputError("X-Hex-Phone-Instance is required to pair")
+    place = spend(db, "phone", digest(code), now or utcnow(), device)
     if place is None:
         raise NotFoundError("pairing", "code")
     return place

@@ -41,6 +41,7 @@ from app.api.v1 import (
     sites,
     storage,
     system,
+    tapo,
     text,
     workspace_missions,
     workspaces,
@@ -111,6 +112,7 @@ api_v1.include_router(ask.router)
 
 api_v1.include_router(property_router)
 api_v1.include_router(scenes.router)
+api_v1.include_router(tapo.router)
 api_v1.include_router(scene_library.router)
 api_v1.include_router(places.router)
 api_v1.include_router(places.place_router)

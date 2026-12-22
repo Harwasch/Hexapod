@@ -295,7 +295,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(UnauthorizedError)
     async def unauthorized_handler(_: Request, exc: UnauthorizedError) -> JSONResponse:
-        response = _problem(status.HTTP_401_UNAUTHORIZED, "Unauthorized", str(exc))
+        response = _problem(status.HTTP_401_UNAUTHORIZED, "Unauthorized", str(exc), code=exc.code)
         # RFC 9110 requires this on a 401, and it tells a client which scheme to use.
         response.headers["WWW-Authenticate"] = "Bearer"
         return response

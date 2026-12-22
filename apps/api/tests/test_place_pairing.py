@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
-from app.api.v1 import scenes
+from app.api.v1 import scenes, tapo
 from app.config import get_settings
 from app.models.scene import PlacePairing, Scene
 from app.services import place_pairing
@@ -244,3 +244,57 @@ def test_a_paired_place_can_be_found_by_a_later_automatic_visit(keys: TestClient
     }
     grant = keys.post(PLACES + "/phone", json=later, headers=me).json()
     assert grant["result"] == "matched" and grant["sceneId"] == place
+
+
+def test_pairing_kinds_are_independent(keys: TestClient, db: Session) -> None:
+    body = pair(keys)
+    place = body["placeId"]
+    manage = f"{ROOT}/{place}/tapo"
+    exchange = "/api/v1/tapo/exchange"
+
+    def bridge(code: str) -> int:
+        return keys.post(exchange, headers={"Authorization": "Bearer " + code}).status_code
+
+    first = keys.post(manage, headers=ADMIN).json()["code"]
+    assert bridge(body["code"]) == 401
+    assert keys.post(REDEEM, json={"code": first}, headers=phone()).status_code == 422
+    assert keys.post(REDEEM, json={"code": body["code"]}, headers=phone()).status_code == 200
+    second = keys.post(manage, headers=ADMIN).json()["code"]
+    assert bridge(first) == 401
+    assert keys.delete(manage, headers=ADMIN).status_code == 204
+    assert bridge(second) == 401
+    third = keys.post(manage, headers=ADMIN).json()["code"]
+    code = keys.post(f"{PLACES}/{place}/pairing", headers=ADMIN).json()["code"]
+    assert bridge(third) == 200
+    assert keys.delete(manage, headers=ADMIN).status_code == 204
+    assert issued_row(db, code).kind == "phone"
+    assert keys.post(REDEEM, json={"code": code}, headers=phone()).status_code == 200
+
+
+def test_a_matching_hash_cannot_bypass_kind(keys: TestClient, db: Session) -> None:
+    # Even if the input formats and hash domains ever coincide, neither endpoint
+    # may spend a code of the other kind.
+    body = pair(keys)
+    row = issued_row(db, body["code"])
+    row.kind = "bridge"
+    db.commit()
+    assert keys.post(REDEEM, json={"code": body["code"]}, headers=phone()).status_code == 404
+    row.kind = "phone"
+    row.code_hash = tapo.digest(body["code"])
+    db.commit()
+    auth = {"Authorization": "Bearer " + body["code"]}
+    assert keys.post("/api/v1/tapo/exchange", headers=auth).status_code == 401
+    db.refresh(row)
+    assert row.redeemed_at is None
+
+
+def test_phone_sweep_leaves_expired_bridge_codes_alone(keys: TestClient, db: Session) -> None:
+    body = pair(keys)
+    place = body["placeId"]
+    code = keys.post(f"{ROOT}/{place}/tapo", headers=ADMIN).json()["code"]
+    hashed = tapo.digest(code)
+    bridge = db.scalars(select(PlacePairing).where(PlacePairing.code_hash == hashed)).one()
+    bridge.expires_at = bridge.created_at - timedelta(hours=1)
+    db.commit()
+    assert keys.post(f"{PLACES}/{place}/pairing", headers=ADMIN).status_code == 201
+    assert db.scalar(select(PlacePairing.kind).where(PlacePairing.code_hash == hashed)) == "bridge"

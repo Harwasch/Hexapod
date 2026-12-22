@@ -81,6 +81,7 @@ class CalibrationRead(CalibrationCreate):
 
 
 class SensorRead(SensorCreate):
+    bridge: bool = False
     id: UUID
     calibration: CalibrationRead | None
     # Snapshot roster only: one row per physical device. `deviceId` is an

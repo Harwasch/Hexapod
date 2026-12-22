@@ -35,11 +35,11 @@ class GoneError(Exception):
 
 
 class UnauthorizedError(Exception):
-    """A write was attempted without the shared write token.
+    """Missing or rejected credentials. Clients may act on an explicit reason code."""
 
-    Only raised when a token is configured: an unset `API_WRITE_TOKEN` leaves writes
-    open, and `create_app` refuses to start in production without one.
-    """
+    def __init__(self, message: str, *, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class InvalidInputError(ValueError):
