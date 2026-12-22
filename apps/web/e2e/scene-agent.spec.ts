@@ -43,6 +43,11 @@ test("agent builds shell, furniture and small objects, then restores checked evi
     const button = (name: string) => page.locator("nav").getByRole("button", { name, exact: true });
     await button("Cameras").click();
     await button("Agent model").click();
+    await page.locator("summary").filter({ hasText: "Agent" }).click();
+    await page.getByLabel("Nudge", { exact: true }).fill("Refine the chair");
+    await page.getByRole("button", { name: "Queue nudge" }).click();
+    await expect(page.getByText("Queued · 1")).toBeVisible();
+    await page.locator("summary").filter({ hasText: "Agent" }).click();
     await expect(button("Mesh")).toHaveAttribute("aria-pressed", "false");
     const stage = page.locator(".stage");
     await stage.evaluate((host) => {
@@ -62,7 +67,7 @@ test("agent builds shell, furniture and small objects, then restores checked evi
     });
     const worker = promisify(execFile)(
       resolve(live, ".venv/bin/python"),
-      ["-m", "agent", api + "/scenes/" + scene, "--local", "--once", "--window", "10"],
+      ["-m", "sim.legacy_agent", api + "/scenes/" + scene, "--once", "--window", "10"],
       { cwd: live, env, timeout: 80000 },
     );
     const { stdout } = await worker;
