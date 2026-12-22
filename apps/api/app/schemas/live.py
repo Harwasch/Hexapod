@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 
 from pydantic import ConfigDict, Field, model_validator
@@ -301,3 +301,20 @@ class LiveWakeRead(CamelModel):
 
     room: LiveMachineState
     services: LiveMachineState
+
+
+class LiveGpuCharge(CamelModel):
+    """GPU wall time a scene worker spent since its last report (0 to only ask)."""
+
+    seconds: float = Field(default=0, ge=0, le=3600)
+    calls: int = Field(default=0, ge=0, le=1000)
+
+
+class LiveGpuBudget(CamelModel):
+    """Today's live-preview GPU budget (UTC). `gpu`: another call may start. `capped`:
+    today's budget is spent, CPU preview only until midnight UTC. `off`: no GPU budget."""
+
+    day: date
+    used_seconds: float
+    budget_seconds: float
+    state: Literal["gpu", "capped", "off"]

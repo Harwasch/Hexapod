@@ -6,6 +6,7 @@ import asyncio
 import importlib.util
 import io
 import sys
+import time
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from pathlib import Path
@@ -14,6 +15,7 @@ from typing import Any
 import cv2
 import numpy as np
 
+from buildup.budget import Budget, Gate, GpuMeter, Policy, sensor_kind
 from buildup.geometry import Cloud, splat_tiles
 from buildup.worker import Tile, Writer, run
 
@@ -70,11 +72,16 @@ def improved(result: bytes, seed: Cloud) -> Cloud | None:
 
 
 class Refiner:
-    def __init__(self, remote: Callable[[bytes], Awaitable[bytes]]):
+    def __init__(self, remote: Callable[[bytes], Awaitable[bytes]], gate: Gate | None = None):
         self.remote = remote
+        self.gate = gate
         self.previous: Cloud | None = None
 
     async def __call__(self, tile: Tile, version: int, writer: Writer) -> None:
+        # Not admitted (always-on camera outside a burst, or today's budget spent): the
+        # CPU tile already committed stays as it is.
+        if self.gate is not None and not await self.gate.admit(tile.frames[0].sensor):
+            return
         prior, self.previous = self.previous, tile.cloud
         result = await self.remote(await asyncio.to_thread(pack, tile, prior))
         cloud = improved(result, tile.cloud)
@@ -96,6 +103,9 @@ def load_app() -> Any:
 
 async def gpu(scene: str, ready: Path | None) -> None:
     module = load_app()
+    meter = GpuMeter()
+    budget = Budget(scene)
+    policy = Policy(sensor_kind(scene))
     async with AsyncExitStack() as lifetime:
         active = False
 
@@ -103,6 +113,7 @@ async def gpu(scene: str, ready: Path | None) -> None:
             nonlocal active
             # Start lazily, after publishing CPU coverage. Cold image builds,
             # network failures and superseded versions never block the next batch.
+            meter.start(time.monotonic())
             try:
                 if not active:
                     await lifetime.enter_async_context(module.app.run.aio())
@@ -110,5 +121,13 @@ async def gpu(scene: str, ready: Path | None) -> None:
                 return await module.refine.remote.aio(payload)
             except Exception as error:
                 raise RuntimeError("Preview accelerator unavailable") from error
+            finally:
+                meter.finish(time.monotonic())
 
-        await run(scene, ready, Refiner(remote))
+        try:
+            await run(scene, ready, Refiner(remote, Gate(policy, budget, meter)), policy.observe)
+        finally:
+            # Charge the container's last warm idle too (best effort on shutdown).
+            if active:
+                meter.close(time.monotonic() + meter.scaledown)
+                await budget.allowed(meter)

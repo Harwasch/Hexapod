@@ -71,6 +71,7 @@ _EVENT_FIELDS = {
     "room_joined": {"worker", "scene", "path"},
     "room_join_failed": {"worker", "scene", "stage", "reason"},
     "agent_checked": {"checked", "committed"},
+    "gpu_budget": {"state"},
 }
 STDERR_LIMIT = 1 << 20  # bytes kept per worker; older diagnostics are discarded
 

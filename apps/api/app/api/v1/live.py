@@ -9,12 +9,13 @@ from app.api.deps import (
     DbSession,
     LimitLiveWake,
     RequireWriteOrPhoneKey,
+    RequireWriteToken,
     SettingsDep,
     Storage,
 )
-from app.schemas.live import LiveState, LiveWakeRead
+from app.schemas.live import LiveGpuBudget, LiveGpuCharge, LiveState, LiveWakeRead
 from app.services import live as live_service
-from app.services import live_wake
+from app.services import live_gpu, live_wake
 
 router = APIRouter(tags=["live"])
 
@@ -134,3 +135,23 @@ def wake_live(settings: SettingsDep, response: Response) -> LiveWakeRead:
     response.headers["Cache-Control"] = "no-store"
     state = live_wake.WAKER.wake(settings)
     return LiveWakeRead(room=state.room, services=state.services)
+
+
+@router.post(
+    "/live/gpu",
+    response_model=LiveGpuBudget,
+    dependencies=[RequireWriteToken],
+    summary="Charge and check the live-preview GPU's daily budget",
+    description=(
+        "Scene workers report the GPU wall time they spent since their last report and "
+        "learn whether another call may start today (UTC). Write token only."
+    ),
+)
+def charge_live_gpu(value: LiveGpuCharge, db: DbSession, settings: SettingsDep) -> LiveGpuBudget:
+    budget = live_gpu.charge(db, settings, value.seconds, value.calls)
+    return LiveGpuBudget(
+        day=budget.day,
+        used_seconds=round(budget.used_seconds, 1),
+        budget_seconds=budget.budget_seconds,
+        state=budget.state,
+    )

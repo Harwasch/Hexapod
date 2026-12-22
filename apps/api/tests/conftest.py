@@ -26,6 +26,7 @@ TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL") or get_settings().test_d
 os.environ["PGAPPNAME"] = f"twin-tests-{os.getpid()}"
 TABLES = (
     "scenes",
+    "live_gpu_days",
     "scan_entities",
     "ask_runs",
     "scan_requests",

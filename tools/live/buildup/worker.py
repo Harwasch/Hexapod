@@ -277,7 +277,12 @@ class Builder:
                 logger.warning("Refinement unavailable or superseded, keeping local preview")
 
 
-async def run(scene: str, ready: Path | None = None, refine: Refine | None = None) -> None:
+async def run(
+    scene: str,
+    ready: Path | None = None,
+    refine: Refine | None = None,
+    listen: Callable[[rtc.DataPacket], None] | None = None,
+) -> None:
     from buildup.places import follow
 
     cv2.setNumThreads(1)
@@ -300,6 +305,8 @@ async def run(scene: str, ready: Path | None = None, refine: Refine | None = Non
         task.add_done_callback(tasks.discard)
 
     def packet(p: rtc.DataPacket) -> None:
+        if listen is not None:
+            listen(p)  # the GPU policy's change bursts (buildup/budget.py)
         if not p.participant or not p.participant.identity.startswith("sensor:") or not p.topic:
             return
         sid = p.participant.identity[7:]

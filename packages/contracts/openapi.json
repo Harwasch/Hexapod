@@ -15350,6 +15350,64 @@
         "title": "LiveChunk",
         "type": "object"
       },
+      "LiveGpuBudget": {
+        "additionalProperties": false,
+        "description": "Today's live-preview GPU budget (UTC). `gpu`: another call may start. `capped`:\ntoday's budget is spent, CPU preview only until midnight UTC. `off`: no GPU budget.",
+        "properties": {
+          "budgetSeconds": {
+            "title": "Budgetseconds",
+            "type": "number"
+          },
+          "day": {
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "gpu",
+              "capped",
+              "off"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "usedSeconds": {
+            "title": "Usedseconds",
+            "type": "number"
+          }
+        },
+        "required": [
+          "day",
+          "usedSeconds",
+          "budgetSeconds",
+          "state"
+        ],
+        "title": "LiveGpuBudget",
+        "type": "object"
+      },
+      "LiveGpuCharge": {
+        "additionalProperties": false,
+        "description": "GPU wall time a scene worker spent since its last report (0 to only ask).",
+        "properties": {
+          "calls": {
+            "default": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "title": "Calls",
+            "type": "integer"
+          },
+          "seconds": {
+            "default": 0,
+            "maximum": 3600.0,
+            "minimum": 0.0,
+            "title": "Seconds",
+            "type": "number"
+          }
+        },
+        "title": "LiveGpuCharge",
+        "type": "object"
+      },
       "LiveKeyframe": {
         "additionalProperties": false,
         "properties": {
@@ -44430,6 +44488,83 @@
         "summary": "Update a layer",
         "tags": [
           "layers"
+        ]
+      }
+    },
+    "/api/v1/live/gpu": {
+      "post": {
+        "description": "Scene workers report the GPU wall time they spent since their last report and learn whether another call may start today (UTC). Write token only.",
+        "operationId": "charge_live_gpu_api_v1_live_gpu_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LiveGpuCharge"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveGpuBudget"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Charge and check the live-preview GPU's daily budget",
+        "tags": [
+          "live"
         ]
       }
     },
