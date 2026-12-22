@@ -125,6 +125,11 @@ targets:
         UIRequiredDeviceCapabilities:
           - arkit
         UILaunchScreen: {}
+        # The laptop's pairing QR code (hex://pair?code=...) opens the app from the Camera app.
+        CFBundleURLTypes:
+          - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER).pair
+            CFBundleURLSchemes:
+              - hex
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         # Standard HTTPS only: exempt, so builds skip the export-compliance question.

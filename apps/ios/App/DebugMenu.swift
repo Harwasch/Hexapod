@@ -13,8 +13,11 @@ import Voice
   @AppStorage("hex.camera.revision") private var providers = ""
   @State private var revision = UUID()
   @State private var showSettings = false
-  @State private var showCaptures = false
-  @State private var showGlobe = false
+  /// Places is home. The camera opens from New place, a Place's Scan or a pairing code.
+  @State private var camera = false
+  @State private var showPair = false
+  @State private var pairing = false
+  @State private var pairFailed = false
   @AppStorage("hex.testflight.debugEnabled") private var testFlightDebug = false
   private var menuEnabled: Bool {
     #if DEBUG
@@ -28,16 +31,18 @@ import Voice
   }
   var body: some View {
     Group {
-      if let model {
-        CameraScreen(model: model, registry: registry, onCaptures: { showCaptures = true },
-          onSettings: { showSettings = true }, onGlobe: { showGlobe = true }).id(revision)
+      if !camera {
+        CapturesScreen(registry: registry, initialScan: model?.requestedPlace,
+          scan: { row in open(row, start: row != nil) }, home: true,
+          settings: { showSettings = true }, pair: { showPair = true })
+      } else if let model {
+        CameraScreen(model: model, registry: registry, onCaptures: { camera = false },
+          onSettings: { showSettings = true }).id(revision)
       } else {
         ZStack(alignment: .bottom) {
           HexStyle.background.ignoresSafeArea()
           HStack {
-            Button("Globe", systemImage: "globe.americas") { showGlobe = true }
-              .instrument().accessibilityIdentifier("home.globe")
-            Button("Captures", systemImage: "square.grid.2x2") { showCaptures = true }
+            Button("Captures", systemImage: "square.grid.2x2") { camera = false }
               .instrument().accessibilityIdentifier("home.captures")
             Button("Retry", systemImage: "camera") { apply() }.instrument().foregroundStyle(HexStyle.amber)
             Button("Settings", systemImage: "gearshape") { showSettings = true }
@@ -49,19 +54,43 @@ import Voice
     .onAppear { if model == nil { apply() } }
     .onChange(of: providers) { _, _ in apply() }
     .onChange(of: testFlightDebug) { _, _ in apply() }
+    .onOpenURL { url in
+      if let code = PairingLink.code(from: url) { pair(code) }
+    }
+    .sheet(isPresented: $showPair) {
+      PairSheet(busy: pairing, failed: pairFailed) { pair($0) }
+    }
     .navigationDestination(isPresented: $showSettings) {
       SettingsScreen(registry: registry, scanFromStorage: model?.savedCapture == nil ? { row in
-        model?.requestScan(row)
         showSettings = false
+        open(row, start: true)
       } : nil)
     }
-    .navigationDestination(isPresented: $showCaptures) {
-      CapturesScreen(registry: registry, initialScan: model?.requestedPlace) { row in
-        model?.requestScan(row)
-        showCaptures = false
+  }
+  private func open(_ row: ScanTarget?, start: Bool) {
+    model?.requestScan(row, start: start)
+    camera = true
+  }
+  /// Spend a laptop code, then record straight into that place.
+  private func pair(_ code: String) {
+    guard !pairing else { return }
+    pairing = true
+    pairFailed = false
+    let configuration = registry.configuration
+    Task {
+      do {
+        let place = try await PairingHTTP.redeem(code, configuration: configuration)
+        PairingHTTP.remember(place)
+        pairing = false
+        showPair = false
+        showSettings = false
+        open(place.target, start: true)
+      } catch {
+        pairing = false
+        pairFailed = true
+        showPair = true
       }
     }
-    .navigationDestination(isPresented: $showGlobe) { GlobeScreen(registry: registry) }
   }
   private func apply() {
     let pendingCapture = model?.savedCapture

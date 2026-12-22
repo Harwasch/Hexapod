@@ -43,6 +43,10 @@ enum HexStyle {
   var initialScan: String? = nil
   var canScan = true
   let scan: (ScanTarget?) -> Void
+  /// Places as the app's home: Settings and pairing take Back's and Map's places.
+  var home = false
+  var settings: (() -> Void)? = nil
+  var pair: (() -> Void)? = nil
   @State private var places: [ScanPlace] = []
   @State private var history: [PhoneScan] = []
   @State private var reading = UUID()
@@ -110,14 +114,24 @@ enum HexStyle {
   private var library: some View {
     VStack(spacing: 20) {
       HStack {
-        Button { dismiss() } label: { RoundIcon(symbol: "chevron.left", solid: true, size: 15) }
-          .accessibilityLabel("Camera").accessibilityIdentifier("captures.back")
+        if home {
+          Button { settings?() } label: { RoundIcon(symbol: "gearshape", solid: true, size: 17) }
+            .accessibilityLabel("Settings").accessibilityIdentifier("home.settings")
+        } else {
+          Button { dismiss() } label: { RoundIcon(symbol: "chevron.left", solid: true, size: 15) }
+            .accessibilityLabel("Camera").accessibilityIdentifier("captures.back")
+        }
         Spacer()
         Text("Places").placeTitle(22)
         Spacer()
-        NavigationLink { GlobeScreen(registry: registry) } label: {
-          RoundIcon(symbol: "map", solid: true)
-        }.accessibilityLabel("Map").accessibilityIdentifier("places.map")
+        if home {
+          Button { pair?() } label: { RoundIcon(symbol: "qrcode.viewfinder", solid: true) }
+            .accessibilityLabel("Pair").accessibilityIdentifier("places.pair")
+        } else {
+          NavigationLink { GlobeScreen(registry: registry) } label: {
+            RoundIcon(symbol: "map", solid: true)
+          }.accessibilityLabel("Map").accessibilityIdentifier("places.map")
+        }
       }.padding(.horizontal, 20)
       ScrollView {
         VStack(spacing: 14) {
@@ -139,8 +153,11 @@ enum HexStyle {
             Button { scan(nil) } label: {
               RoundedRectangle(cornerRadius: 24)
                 .strokeBorder(.white.opacity(0.22), style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
-                .frame(height: 200).overlay { RecordMark(size: 46) }.contentShape(Rectangle())
-            }.accessibilityLabel("New scan").accessibilityIdentifier("places.new").disabled(!canScan)
+                .frame(height: 200).overlay {
+                  if home { RoundIcon(symbol: "plus", solid: true, size: 22) } else { RecordMark(size: 46) }
+                }.contentShape(Rectangle())
+            }.accessibilityLabel(home ? "New place" : "New scan").accessibilityIdentifier("places.new")
+              .disabled(!canScan)
           }
         }.padding(.horizontal, 16).padding(.bottom, 40)
       }.scrollIndicators(.hidden).refreshable { await reload() }
@@ -305,6 +322,11 @@ private struct ScanShares: View {
   let scan: () -> Void
   @State private var mesh: Bool?
   @State private var refreshed: CaptureRow?
+  // The next scan's choices, remembered across places (the quality sheet's defaults).
+  @AppStorage(ScanPreferences.quality) private var qualityName = ScanQuality.fast.rawValue
+  @AppStorage(ScanPreferences.improve) private var improving = false
+  @AppStorage(ScanPreferences.stream) private var stream = true
+  private var quality: ScanQuality { ScanQuality(rawValue: qualityName) ?? .fast }
   @Environment(\.scenePhase) private var phase
   private var capture: CaptureRow? { refreshed ?? place.latest }
   private var source: ViewerSource? {
@@ -341,14 +363,33 @@ private struct ScanShares: View {
         }
       }.scrollIndicators(.hidden)
       HStack(spacing: 10) {
-        NavigationLink {
-          GlobeScreen(registry: registry, route: capture?.route)
+        Menu {
+          Picker("Quality", selection: $qualityName) {
+            ForEach(ScanQuality.allCases, id: \.self) { item in
+              Text(item.rawValue.capitalized).tag(item.rawValue)
+            }
+          }
         } label: {
-          HStack(spacing: 8) {
-            Image(systemName: "globe").foregroundStyle(HexStyle.teal)
-            Text("Open")
-          }.panelAction()
-        }.accessibilityIdentifier("place.open")
+          chip(on: true) {
+            QualityGlyph(quality: quality).frame(width: 18, height: 18).foregroundStyle(HexStyle.amber)
+            Text(quality.rawValue.capitalized)
+          }
+        }.accessibilityLabel("Quality").accessibilityValue(quality.rawValue.capitalized)
+          .accessibilityIdentifier("place.quality")
+        Button { improving.toggle() } label: {
+          chip(on: improving) {
+            ScanSymbol.improving.icon(18).foregroundStyle(improving ? HexStyle.teal : HexStyle.muted)
+          }
+        }.accessibilityLabel("Keep improving").accessibilityAddTraits(improving ? .isSelected : [])
+          .accessibilityIdentifier("place.improve")
+        Button { stream.toggle() } label: {
+          chip(on: stream) {
+            Image(systemName: "dot.radiowaves.left.and.right")
+              .foregroundStyle(stream ? HexStyle.teal : HexStyle.muted)
+          }
+        }.accessibilityLabel("Live").accessibilityAddTraits(stream ? .isSelected : [])
+          .accessibilityIdentifier("place.live")
+        Spacer(minLength: 0)
         Button(action: scan) { RecordMark(size: 56) }
           .accessibilityLabel("Scan here").accessibilityIdentifier("place.record").disabled(!canScan)
       }.padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 40)
@@ -363,6 +404,14 @@ private struct ScanShares: View {
           do { try await Task.sleep(for: .seconds(4)) } catch { return }
         }
       }
+  }
+
+  private func chip<Content: View>(on: Bool, @ViewBuilder label: () -> Content) -> some View {
+    HStack(spacing: 6, content: label).font(.inter(15)).lineLimit(1)
+      .padding(.horizontal, 14).frame(minWidth: 52, minHeight: 52)
+      .background(HexStyle.panel, in: Capsule())
+      .overlay(Capsule().strokeBorder(on ? HexStyle.teal.opacity(0.5) : .white.opacity(0.08), lineWidth: 1.5))
+      .contentShape(Capsule())
   }
 
   private var hero: some View {
@@ -1076,7 +1125,9 @@ private struct ReconstructionStatus: View {
   @AppStorage(ScanPreferences.improve) private var improving = false
   @AppStorage(ScanPreferences.stream) private var stream = true
   @AppStorage(ScanPreferences.join) private var join = true
-  @AppStorage(ScanPreferences.voice) private var voice = true
+  @AppStorage(ScanPreferences.voice) private var voice = false
+  @AppStorage(CameraExtras.mode) private var modeSwitch = false
+  @AppStorage(CameraExtras.qualitySheet) private var askQuality = false
   @State private var diagnostics = false
   @State private var storage = ""
   @State private var showStorage = false
@@ -1145,6 +1196,10 @@ private struct ReconstructionStatus: View {
 
   private var location: some View {
     group {
+      NavigationLink { GlobeScreen(registry: registry) } label: {
+        row("Globe", "globe", HexStyle.teal)
+      }.accessibilityIdentifier("settings.globe")
+      divider
       toggle("Auto-join places", "mappin", HexStyle.muted, $join)
         .accessibilityIdentifier("settings.join")
       divider
@@ -1184,6 +1239,12 @@ private struct ReconstructionStatus: View {
         divider
         toggle("Coverage", "paintpalette", HexStyle.teal, $splat.coverageColoursEnabled)
       }
+      divider
+      toggle("Scan mode", "square.split.2x1", HexStyle.teal, $modeSwitch)
+        .accessibilityIdentifier("settings.scanMode")
+      divider
+      toggle("Quality after Stop", "pentagon", HexStyle.amber, $askQuality)
+        .accessibilityIdentifier("settings.qualitySheet")
       divider
       Menu {
         ForEach(ModelEngine.allCases, id: \.self) { item in

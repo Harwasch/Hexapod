@@ -10,6 +10,9 @@
     let onSettings: (() -> Void)?
     let onSite: () -> Void
     let resume: (UUID?) -> Void
+    /// Build with the remembered choice (the Place's chips) without showing the sheet.
+    /// A failed cloud submission shows the sheet so the choice can be retried.
+    var automatic = false
     let complete: (ScanBuild) -> Void
     @State private var queue = CaptureUploadQueue.shared
     @Environment(\.scenePhase) private var scenePhase
@@ -159,27 +162,8 @@
 
     var body: some View {
       ZStack(alignment: .bottom) {
-        HexStyle.shade.opacity(0.5)
-        VStack(spacing: 14) {
-          header
-          HStack(spacing: 10) {
-            ForEach(ScanQuality.allCases, id: \.self) { card($0) }
-          }.sensoryFeedback(.selection, trigger: choice.quality)
-          Toggle(isOn: $choice.keepImproving) {
-            HStack(spacing: 10) {
-              ScanSymbol.improving.icon(20).foregroundStyle(HexStyle.teal)
-              Text("Keep improving").font(.inter(15, .medium))
-            }
-          }.tint(HexStyle.teal).padding(.horizontal, 14).frame(minHeight: 52)
-            .background(HexStyle.panel, in: RoundedRectangle(cornerRadius: 16))
-            .accessibilityLabel("Keep improving")
-          actions
-        }.disabled(flow.phase != .choosing).scanSheet(0.96)
-          .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        if automatic && !failed { saving } else { sheet }
       }.ignoresSafeArea()
-      .overlay(alignment: .top) {
-        if row?.manifest?.simulated == true { SimulatedTag().padding(.top, 58) }
-      }
       .task {
         let local = capture
         row = await Task.detached(priority: .utility) { CaptureRow(local) }.value
@@ -189,6 +173,7 @@
       .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await upload() } } }
       .task {
         flow.stop()
+        if automatic { await submit() }
         guard !capture.isSimulated && !LaunchMode.current.isUITest else { return }
         while !Task.isCancelled {
           if flow.phase == .choosing,
@@ -206,6 +191,39 @@
           do { try await Task.sleep(for: .seconds(1)) } catch { return }
           await queue.refresh(capture, reconcile: true)
         }
+      }
+    }
+
+    @ViewBuilder private var saving: some View {
+      if LaunchMode.current.isUITest {
+        Color.clear
+      } else {
+        HexStyle.shade.opacity(0.5).overlay { ProgressView().tint(HexStyle.teal) }
+      }
+    }
+
+    private var sheet: some View {
+      ZStack(alignment: .bottom) {
+        HexStyle.shade.opacity(0.5)
+        VStack(spacing: 14) {
+          header
+          HStack(spacing: 10) {
+            ForEach(ScanQuality.allCases, id: \.self) { card($0) }
+          }.sensoryFeedback(.selection, trigger: choice.quality)
+          Toggle(isOn: $choice.keepImproving) {
+            HStack(spacing: 10) {
+              ScanSymbol.improving.icon(20).foregroundStyle(HexStyle.teal)
+              Text("Keep improving").font(.inter(15, .medium))
+            }
+          }.tint(HexStyle.teal).padding(.horizontal, 14).frame(minHeight: 52)
+            .background(HexStyle.panel, in: RoundedRectangle(cornerRadius: 16))
+            .accessibilityLabel("Keep improving")
+          actions
+        }.disabled(flow.phase != .choosing).scanSheet(0.96)
+          .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+      }
+      .overlay(alignment: .top) {
+        if row?.manifest?.simulated == true { SimulatedTag().padding(.top, 58) }
       }
     }
   }

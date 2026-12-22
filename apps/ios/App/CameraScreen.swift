@@ -74,7 +74,10 @@ private typealias CameraStyle = HexStyle
   }
   @State private var isPressing = false
   @State private var fixtureAnswered = false
-  @AppStorage(ScanPreferences.voice) private var voiceEnabled = true
+  // Voice, the Splat/Mesh switch and the per-Stop quality sheet live in Settings, off by default.
+  @AppStorage(ScanPreferences.voice) private var voiceEnabled = false
+  @AppStorage(CameraExtras.mode) private var modeSwitch = false
+  @AppStorage(CameraExtras.qualitySheet) private var askQuality = false
   @AppStorage(ScanPreferences.stream) private var streamEnabled = true
   @State private var showSites = false
   @State private var cloudBuild: CaptureRow?
@@ -156,7 +159,8 @@ private typealias CameraStyle = HexStyle
         let capture = LocalCapture(directory: directory, upload: nil)
         if capture.canTrainSplat {
           ScanQualitySheet(capture: capture, siteName: model.siteName, siteID: model.siteID,
-            onSettings: onSettings, onSite: { showSites = true }, resume: model.resumeScan) { build in
+            onSettings: onSettings, onSite: { showSites = true }, resume: model.resumeScan,
+            automatic: !askQuality) { build in
             model.placeName = ScanVisit.read(directory)?.name
             model.observing = model.usesLiveCapture
             model.dismissCapture()
@@ -360,7 +364,7 @@ private typealias CameraStyle = HexStyle
             }) { model.card = nil }.padding(.horizontal, 20)
           } else {
             if model.isTalking { listening }
-            if !model.capturePhase.isBusy && !model.isTalking && model.question.isEmpty {
+            if modeSwitch && !model.capturePhase.isBusy && !model.isTalking && model.question.isEmpty {
               ScanModePill(mesh: $model.modelMode)
                 .accessibilityElement(children: .contain).accessibilityIdentifier("scan.mode")
                 .padding(.bottom, 22)
@@ -398,7 +402,8 @@ private typealias CameraStyle = HexStyle
         .contextMenu { Button("Choose site", systemImage: "map") { showSites = true } }
         .accessibilityAction(named: "Choose site") { showSites = true }
       Spacer(minLength: 0)
-      icon("globe", label: "Globe", action: onGlobe)
+      // The globe moved to Settings. Keep the place chip centred.
+      Color.clear.frame(width: 44, height: 44)
     }.padding(.horizontal, 20)
   }
 

@@ -1,0 +1,97 @@
+import Foundation
+import LiveLink
+import Networking
+import Testing
+@testable import AppSupport
+#if canImport(FoundationNetworking)
+  import FoundationNetworking
+#endif
+
+private actor Laptop: APITransport {
+  let status: Int
+  let body: String
+  var requests: [URLRequest] = []
+  init(status: Int, body: String = "") {
+    self.status = status
+    self.body = body
+  }
+  func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    requests.append(request)
+    return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
+      headerFields: nil)!)
+  }
+}
+
+private func defaults() -> UserDefaults {
+  let name = "simple-flow-" + UUID().uuidString
+  let store = UserDefaults(suiteName: name)!
+  store.removePersistentDomain(forName: name)
+  return store
+}
+
+@Test func pairingLinkReadsTheLaptopsQRCode() {
+  #expect(PairingLink.code(from: URL(string: "hex://pair?code=ABCDEFGH")!) == "ABCDEFGH")
+  #expect(PairingLink.code(from: URL(string: "HEX://PAIR?code=abcd-efgo")!) == "ABCDEFG0")
+  #expect(PairingLink.code(from: URL(string: "hex://pair?code=short")!) == nil)
+  #expect(PairingLink.code(from: URL(string: "hex://other?code=ABCDEFGH")!) == nil)
+  #expect(PairingLink.code(from: URL(string: "https://pair?code=ABCDEFGH")!) == nil)
+  #expect(PairingLink.normalize(" 1l1i 2345 ") == "11112345")
+  #expect(PairingLink.normalize("ABCD-EFGU") == nil)
+}
+
+@Test func redeemingSendsTheCodeInTheBodyWithThePhoneID() async throws {
+  let place = UUID()
+  let laptop = Laptop(status: 200, body: #"{"placeId":"\#(place)","name":"Kitchen"}"#)
+  let phone = PhoneInstance(store: MemoryInstances())
+  let configuration = ServiceConfiguration(baseURL: URL(string: "https://api.example.invalid"),
+    writeToken: "key")
+  let paired = try await PairingHTTP.redeem("abcd-efgh", configuration: configuration, phone: phone,
+    transport: laptop)
+  #expect(paired == PairedPlace(placeId: place, name: "Kitchen"))
+  #expect(paired.target.sceneID == place && paired.target.name == "Kitchen" && !paired.target.model)
+  let request = try #require(await laptop.requests.first)
+  #expect(request.url?.path == "/api/v1/places/pairing/redeem")
+  #expect(request.url?.query == nil)
+  #expect(request.httpMethod == "POST")
+  #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer key")
+  #expect(UUID(uuidString: request.value(forHTTPHeaderField: PhoneHistory.header) ?? "") != nil)
+  let body = try #require(request.httpBody)
+  #expect(try JSONSerialization.jsonObject(with: body) as? [String: String] == ["code": "ABCDEFGH"])
+}
+
+@Test func spentAndBadCodesNeverReachTheNetworkTwice() async throws {
+  let configuration = ServiceConfiguration(baseURL: URL(string: "https://api.example.invalid"))
+  let spent = Laptop(status: 404)
+  await #expect(throws: PairingError.invalid) {
+    try await PairingHTTP.redeem("ABCDEFGH", configuration: configuration,
+      phone: PhoneInstance(store: MemoryInstances()), transport: spent)
+  }
+  let down = Laptop(status: 503)
+  await #expect(throws: PairingError.unavailable) {
+    try await PairingHTTP.redeem("ABCDEFGH", configuration: configuration,
+      phone: PhoneInstance(store: MemoryInstances()), transport: down)
+  }
+  let unused = Laptop(status: 200)
+  await #expect(throws: PairingError.invalid) {
+    try await PairingHTTP.redeem("bad", configuration: configuration, transport: unused)
+  }
+  #expect(await unused.requests.isEmpty)
+}
+
+@Test func stopBuildsWithThePlacesChipsUnlessTheSheetIsBack() {
+  let store = defaults()
+  #expect(AfterStop.of(defaults: store) == .build(ScanBuild()))
+  store.set(ScanQuality.high.rawValue, forKey: ScanPreferences.quality)
+  store.set(true, forKey: ScanPreferences.improve)
+  #expect(AfterStop.of(defaults: store) == .build(ScanBuild(quality: .high, keepImproving: true)))
+  store.set(true, forKey: CameraExtras.qualitySheet)
+  #expect(AfterStop.of(defaults: store) == .ask)
+  #expect(!CameraExtras.enabled(CameraExtras.mode, in: store))
+}
+
+@Test func pairedPlaceNamesItsCard() {
+  let store = defaults()
+  let place = PairedPlace(placeId: UUID(), name: "Kitchen")
+  PairingHTTP.remember(place, in: store)
+  #expect(store.string(forKey: "hex.place." + place.placeId.uuidString) == "Kitchen")
+}
