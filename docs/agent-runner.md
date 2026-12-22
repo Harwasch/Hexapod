@@ -4,6 +4,8 @@
 
 ## Runtime
 
+The HWGeekom service sets `LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless` so Mesa can render without access to the greeter's `/dev/dri` device. Outside the service the renderer tries the configured EGL device first. If `eglInitialize` fails, it retries once with those software settings and restores the caller's environment. A failed software initialization propagates to the caller.
+
 The user service in `tools/live/agent/scene-modeling.service` is a template for HWGeekom. It is not installed or enabled by the repository. The cloud room supervisor runs fusion, change detection and refinement. A single local worker polls the authenticated scene index, joins as a worker, and claims a place for ten minutes. The API serializes claims and versions under the place lock. Stopping cancels the active job on the next two-second poll, and the API checks the switch again at publication. A stopped scan needs Keep improving, including for a queued nudge.
 
 Run `pnpm install` at the root and `uv sync` in `tools/live`. The service expects the checked-out paths in the unit, the two signed-in CLIs, `/usr/bin/bwrap`, and the unpacked portable Blender 4.2.23 LTS directory at `~/.local/opt/blender-4.2.23-linux-x64`. Its operator-only environment file is `~/.config/hexapod/modeling.env`. Set `API_BASE_URL` to the trusted HTTPS API including `/api/v1`, and provide `API_WRITE_TOKEN`. No server configuration belongs in the browser. The direct entry point is `uv run python -m agent`. Supplying a scene URL and `--once` runs one poll. This is a **writing** worker.

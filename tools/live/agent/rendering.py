@@ -1,7 +1,9 @@
 """Shared camera projection for the training tools, classical mesh and blind judge."""
 
 import base64
+import os
 from dataclasses import dataclass
+from threading import Lock
 from typing import Any
 
 import cv2
@@ -46,9 +48,33 @@ def boxes(parts: list[Part]) -> Geometry:
     return Geometry(np.array(vertices), np.array(faces))
 
 
+_context_lock = Lock()
+_software = {"LIBGL_ALWAYS_SOFTWARE": "1", "EGL_PLATFORM": "surfaceless"}
+
+
+def _context() -> gl.Context:
+    # Mesa reads process-wide settings at initialization. Serialize only that step.
+    with _context_lock:
+        try:
+            return gl.create_context(standalone=True, backend="egl")  # type: ignore[arg-type]
+        except Exception as exc:  # glcontext raises plain Exception on eglInitialize failure.
+            previous = {key: os.getenv(key) for key in _software}
+            if "eglInitialize failed" not in str(exc) or previous == _software:
+                raise
+            try:
+                os.environ.update(_software)
+                return gl.create_context(standalone=True, backend="egl")  # type: ignore[arg-type]
+            finally:
+                for key, value in previous.items():
+                    if value is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = value
+
+
 def render(scene: list[Geometry], camera: Frame) -> tuple[np.ndarray, np.ndarray]:
     """Use a real z-buffer and perspective interpolation. Output RGB8 and axial mm."""
-    ctx = gl.create_context(standalone=True, backend="egl")  # type: ignore[arg-type]
+    ctx = _context()
     try:
         w, h = camera.image.shape[1::-1]
         fb = ctx.simple_framebuffer((w, h), components=4, dtype="f4")

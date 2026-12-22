@@ -45,6 +45,53 @@ def test_trigger_and_isolation():
     assert split.next_job(snap, state)
 
 
+def test_service_uses_headless_software_rendering():
+    from pathlib import Path
+
+    unit = Path(__file__).resolve().parents[1] / "agent" / "scene-modeling.service"
+    assert "Environment=LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless" in unit.read_text()
+
+
+def test_egl_init_failure_retries_with_software(monkeypatch):
+    import os
+
+    from agent import rendering
+
+    create = rendering.gl.create_context
+    attempts = []
+    monkeypatch.delenv("LIBGL_ALWAYS_SOFTWARE", raising=False)
+    monkeypatch.setenv("EGL_PLATFORM", "x11")
+
+    def unavailable_device(**kwargs):
+        attempts.append((os.getenv("LIBGL_ALWAYS_SOFTWARE"), os.getenv("EGL_PLATFORM")))
+        if len(attempts) == 1:
+            raise Exception("eglInitialize failed (0x3001)")  # noqa: TRY002 - glcontext's error
+        return create(**kwargs)
+
+    monkeypatch.setattr(rendering.gl, "create_context", unavailable_device)
+    image, depth = render([photo(view(85))], view(85))
+    assert attempts == [(None, "x11"), ("1", "surfaceless")]
+    assert image[32, 32, 0] == 85 and depth[32, 32] == pytest.approx(2000)
+    assert "LIBGL_ALWAYS_SOFTWARE" not in os.environ
+    assert os.environ["EGL_PLATFORM"] == "x11"
+
+
+@pytest.mark.parametrize("error", ["eglInitialize failed (0x3001)", "unsupported version"])
+def test_egl_failure_does_not_loop_or_hide_unrelated_errors(monkeypatch, error):
+    from unittest.mock import Mock
+
+    from agent import rendering
+
+    monkeypatch.setenv("LIBGL_ALWAYS_SOFTWARE", "1" if error.startswith("egl") else "0")
+    monkeypatch.setenv("EGL_PLATFORM", "surfaceless")
+    create = Mock(side_effect=RuntimeError(error))
+    monkeypatch.setattr(rendering.gl, "create_context", create)
+    with pytest.raises(RuntimeError) as exc:
+        render([], view())
+    assert str(exc.value) == error
+    create.assert_called_once()
+
+
 def test_z_buffer_and_paired_scoring():
     f = view(85)
     wall = Part(np.array([1.5, 0, -2.5]), np.array([4, 4, 1]), np.eye(3), 0x555555)
