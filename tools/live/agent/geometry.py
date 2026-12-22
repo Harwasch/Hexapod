@@ -34,6 +34,7 @@ class Frame:
     image: np.ndarray
     depth: np.ndarray | None = None
     simulated: bool = False
+    created_at: str = ""
 
     @property
     def rotation(self) -> np.ndarray:

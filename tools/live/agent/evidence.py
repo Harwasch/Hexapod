@@ -17,7 +17,13 @@ def decode(row: Row, blob: bytes, simulated: bool = False) -> Frame:
     raw = unpack(row, blob)
     w, h = raw.rgb.shape[1::-1]
     return Frame(
-        row["id"], tuple(raw.pose), tuple(raw.k * [w, h, w, h]), raw.rgb, raw.depth, simulated
+        row["id"],
+        tuple(raw.pose),
+        tuple(raw.k * [w, h, w, h]),
+        raw.rgb,
+        raw.depth,
+        simulated,
+        row.get("createdAt", ""),
     )
 
 

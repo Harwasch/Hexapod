@@ -77,3 +77,68 @@ def test_z_buffer_and_paired_scoring():
 
 def test_legacy_mover_cannot_rewrite_reviewed_parts():
     assert move_instance([{"layer": "agent/big", "id": "agent:model:lamp"}], None, None, []) is None
+
+
+def wall():
+    p = Part(np.array([1.5, 0, -2.5]), np.array([4, 4, 1]), np.eye(3), 0x555555)
+    return dict(key="wall", name="wall", stage="shell", parts=[p.data()])
+
+
+def test_fit_and_perception():
+    from agent.analysis_tools import perceive, solve, check_motion, validate
+
+    f = view(85)
+    assert validate([wall()])[0]["bounds"] == [-0.5, -2, -3, 3.5, 2, -2]
+    with pytest.raises(ValueError):
+        validate([wall(), wall()])
+    assert perceive("normals", f)["normals"][10][10] == [0, 0, 1]  # Faces the sensor.
+    assert perceive("match", f, f) == dict(matches=[])
+    assert solve("material", f, {"pixels": [[1, 2], [2, 2]]})["color"] == 0x555555
+    assert check_motion([dict(frame=f.ref, xyz=[1.5, 0, -2])], {f.ref: f})["meanMm"] == 0
+
+
+async def test_scope_and_mcp(tmp_path):
+    import json
+    from unittest.mock import AsyncMock
+    from agent.workspace import Workspace, download
+    from agent.tools import Studio, studio_tools, endpoint, review_tools
+    from agent.vision import jpeg
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+
+    work = Workspace(tmp_path)
+    command = work.command("pwd")
+    assert "--unshare-all" in command and "--clearenv" in command and "--share-net" not in command
+    assert "/home" not in command and "--new-session" in command
+    work.write("scene.json", json.dumps([wall()]).encode())
+    work.write("notes.md", b"test")
+    (tmp_path / "bad.py").symlink_to(tmp_path / "notes.md")
+    with pytest.raises(ValueError):
+        work.snapshot()
+    (tmp_path / "bad.py").unlink()
+    with pytest.raises(ValueError):
+        work.write("../outside", b"x")
+    for bad in ("https://127.0.0.1/", "http://example.com", "https://[::1]/"):
+        with pytest.raises(ValueError):
+            await download(bad)
+    f = view(85)
+    job = Studio(work, "here", {f.ref: f}, [], [], [], {}, AsyncMock(), AsyncMock())
+    async with (
+        endpoint(studio_tools(job)) as url,
+        streamable_http_client(url) as (reader, writer, _),
+        ClientSession(reader, writer) as client,
+    ):
+        await client.initialize()
+        tools = {t.name for t in (await client.list_tools()).tools}
+        assert {"shell", "act", "fit", "check", "see", "perception", "build", "dynamics"} <= tools
+        frames = await client.call_tool("see", {})
+        assert frames.structuredContent["frames"][0]["ref"] == f.ref
+        assert (await client.call_tool("image", dict(ref="held"))).isError
+        assert not (await client.call_tool("check", dict(ref=f.ref))).isError
+        assert not (await client.call_tool("act", dict(action="propose"))).isError
+        assert job.proposed and job.source
+        assert (await client.call_tool("act", dict(action="propose"))).isError
+    reviewer, seen = review_tools([jpeg(f.image)])
+    assert [t.name for t in await reviewer.list_tools()] == ["compare"]
+    await reviewer.call_tool("compare", {"index": 0})
+    assert seen == {0}

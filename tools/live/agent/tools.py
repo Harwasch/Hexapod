@@ -1,0 +1,254 @@
+"""A capability-scoped MCP server per model context. No scene credential crosses it."""
+
+import asyncio
+import base64
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from dataclasses import asdict, dataclass, field
+import json
+import secrets
+import socket
+from typing import Any
+
+from mcp.server.fastmcp import FastMCP, Image
+import uvicorn
+
+from agent.analysis_tools import check_motion, mesh, perceive, png, solve, splat, validate
+from agent.evidence import Row, region
+from agent.geometry import Frame
+from agent.judge import parts
+from agent.rendering import boxes, overlays, render
+from agent.shell import extract
+from agent.spot import spot
+from agent.vision import jpeg
+from agent.workspace import Blocked, Workspace, download
+from protocol import Packet
+
+Remote = Callable[[str, Row], Awaitable[Row]]
+
+
+@dataclass
+class Studio:
+    work: Workspace
+    place: str
+    frames: dict[str, Frame]
+    chunks: list[Packet]
+    tracks: list[Row]
+    physics: list[Row]
+    library: Row
+    hint: Callable[[str], Awaitable[None]]
+    remote: Remote
+    proposed: list[Row] | None = None
+    source: str = ""
+    schedule: int | None = None
+    remaining: int = 24
+    calls: list[str] = field(default_factory=list)
+
+    def step(self, tool: str) -> None:
+        if self.remaining <= 0:
+            raise Blocked("turn cap")
+        self.remaining -= 1
+        self.calls.append(tool)
+
+
+def server() -> FastMCP:
+    return FastMCP(
+        "scene",
+        stateless_http=True,
+        json_response=True,
+        log_level="ERROR",
+        streamable_http_path="/" + secrets.token_hex(24),
+    )
+
+
+def studio_tools(job: Studio) -> FastMCP:
+    mcp = server()
+
+    @mcp.tool()
+    async def shell(command: str) -> str:
+        """Full bash in /job. Python, git, node (three), blender -b -t 4. Each step commits.
+        Write scene.json as an array of {key,name,stage:shell|big|small|movers,parts:[{pose:[x,y,z,qx,qy,qz,qw],size:[x,y,z],color:RGB_integer}]}.
+        Open code and assets live beside notes.md and tasks.json. Use fetch for packages."""
+        job.step("shell")
+        async with job.work.lock:
+            output = await job.work.execute(command)
+            await job.work.checkpoint()
+            return output
+
+    @mcp.tool()
+    async def fetch(url: str, filename: str) -> int:
+        """Fetch public HTTPS docs or a package to /job/filename. Use direct URLs."""
+        job.step("fetch")
+        raw = await download(url)
+        async with job.work.lock:
+            job.work.write(filename, raw)
+            await job.work.checkpoint()
+        return len(raw)
+
+    @mcp.tool()
+    async def see(
+        kind: str = "frames", ref: str = "", cell: str = "", since: str = "", index: int = 0
+    ) -> Row:
+        """Place-local frames (pose, pixel intrinsics, time), rgbd, lidar chunk by index,
+        photo mesh, training splat, library. cell is a horizontal region. since is ISO time."""
+        job.step("see")
+        frames = [
+            f
+            for f in job.frames.values()
+            if (not cell or region(f) == cell) and (not since or f.created_at >= since)
+        ]
+        if kind == "frames":
+            return dict(
+                place=job.place,
+                frames=[
+                    dict(
+                        ref=f.ref,
+                        pose=f.pose,
+                        k=f.k,
+                        region=region(f),
+                        at=f.created_at,
+                        simulated=f.simulated,
+                    )
+                    for f in frames
+                ],
+            )
+        if kind == "lidar":
+            return dict(
+                count=len(job.chunks), chunk=asdict(job.chunks[index]) if job.chunks else None
+            )
+        if kind == "library":
+            return job.library
+        if kind == "splat":
+            return dict(spz=base64.b64encode(await asyncio.to_thread(splat, frames)).decode())
+        f = job.frames[ref]
+        if kind == "mesh":
+            return mesh(f)
+        if kind == "rgbd" and f.depth is not None:
+            return dict(jpeg=jpeg(f.image), depthMm=png(f.depth))
+        raise ValueError("unknown observation")
+
+    @mcp.tool()
+    async def image(ref: str) -> Image:
+        """Inspect an RGB observation at a training camera."""
+        job.step("image")
+        return Image(data=base64.b64decode(jpeg(job.frames[ref].image)), format="jpeg")
+
+    @mcp.tool()
+    async def perception(kind: str, ref: str, second: str = "", gpu: bool = False) -> Row:
+        """segment, detect, match (second frame), depth or normals. Local detection is geometric."""
+        job.step("perception")
+        f, other = job.frames[ref], job.frames.get(second)
+        if gpu:
+            return await job.remote("perceive", dict(kind=kind, f=f, other=other))
+        return perceive(kind, f, other)
+
+    @mcp.tool()
+    async def build(kind: str = "planes", ref: str = "") -> Row:
+        """Plane and furniture seeds (planes), RGB-D image-to-3D (mesh) or Modal image3d."""
+        job.step("build")
+        if kind == "image3d":
+            return await job.remote("image3d", dict(f=job.frames[ref]))
+        if kind == "mesh":
+            return mesh(job.frames[ref])
+        views = list(job.frames.values())
+        surfaces = await asyncio.to_thread(extract, job.chunks, views)
+        items = await asyncio.to_thread(spot, job.chunks, surfaces, views, [[] for f in views])
+        return dict(
+            planes=[dict(name=s.name, part=s.part.data()) for s in surfaces],
+            objects=[
+                dict(name=i.name, stage=i.stage, parts=[p.data() for p in i.parts]) for i in items
+            ],
+        )
+
+    @mcp.tool()
+    async def fit(kind: str, ref: str, observations: Row, gpu: bool = False) -> Row:
+        """pose (xyz and pixels), material (pixels), light (pixels and normals), or differentiable (xyz, colors)."""
+        job.step("fit")
+        f = job.frames[ref]
+        if gpu or kind == "differentiable":
+            return await job.remote("fit", dict(kind=kind, f=f, observations=observations))
+        return solve(kind, f, observations)
+
+    @mcp.tool()
+    async def check(ref: str) -> Row:
+        """Render scene.json at a training camera. Return RGB, depth and edge overlays and worst regions."""
+        job.step("check")
+        async with job.work.lock:
+            objects = validate(json.loads(job.work.read("scene.json")))
+        f = job.frames[ref]
+        color, z = await asyncio.to_thread(render, [boxes(parts(objects))], f)
+        depth, edges, worst = overlays(f, color, z)
+        return dict(render=jpeg(color), depth=jpeg(depth), edges=jpeg(edges), worst=worst)
+
+    @mcp.tool()
+    async def dynamics(predictions: list[Row] | None = None) -> Row:
+        """Observed movers and physics, or check script samples [{frame,xyz}] against live depth."""
+        job.step("dynamics")
+        if predictions is not None:
+            return check_motion(predictions, job.frames)
+        return dict(tracks=job.tracks, physics=job.physics)
+
+    @mcp.tool()
+    async def act(action: str, text: str = "", seconds: int = 0) -> str:
+        """hint requests a phone view, schedule queues a revisit, note appends notes.md.
+        propose freezes scene.json, code and assets for blind review."""
+        job.step("act")
+        async with job.work.lock:
+            if action == "hint" and 0 < len(text) <= 240:
+                await job.hint(text)
+            elif action == "schedule" and 60 <= seconds <= 86400:
+                job.schedule = seconds
+            elif action == "note" and 0 < len(text) <= 4096:
+                job.work.write("notes.md", job.work.read("notes.md") + text.encode() + b"\n")
+                await job.work.checkpoint()
+            elif action == "propose" and job.proposed is None:
+                model = validate(json.loads(job.work.read("scene.json")))
+                job.source = job.work.snapshot()
+                job.proposed = model
+            else:
+                raise ValueError("invalid action or proposal already sealed")
+        return "recorded"
+
+    return mcp
+
+
+def review_tools(worst: list[str]) -> tuple[FastMCP, set[int]]:
+    mcp = server()
+    seen: set[int] = set()
+
+    @mcp.tool()
+    async def compare(index: int) -> Image:
+        """Reference on left, candidate on right. Inspect every pair before deciding."""
+        if not 0 <= index < len(worst):
+            raise ValueError("no such pair")
+        seen.add(index)
+        return Image(data=base64.b64decode(worst[index]), format="jpeg")
+
+    return mcp, seen
+
+
+@asynccontextmanager
+async def endpoint(mcp: FastMCP) -> AsyncIterator[str]:
+    """A private loopback capability. No logs of paths, prompts or tool payloads."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        config = uvicorn.Config(
+            mcp.streamable_http_app(),
+            access_log=False,
+            log_config=None,
+            log_level="critical",
+            ws="none",
+            timeout_graceful_shutdown=2,
+        )
+        web = uvicorn.Server(config)
+        task = asyncio.create_task(web.serve(sockets=[sock]))
+        try:
+            while not web.started:
+                if task.done():
+                    raise Blocked("MCP startup failed")
+                await asyncio.sleep(0.01)
+            yield f"http://127.0.0.1:{port}" + mcp.settings.streamable_http_path
+        finally:
+            web.should_exit = True
+            await task
