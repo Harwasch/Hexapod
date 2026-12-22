@@ -44581,7 +44581,7 @@
     },
     "/api/v1/places/phone/history": {
       "post": {
-        "description": "This installation's visits, newest first. Read-only and retry-safe.",
+        "description": "This installation's visits, newest first. Retry-safe. An offered legacy id\nis claimed for this installation on its first lookup (docs/live-protocol.md).",
         "operationId": "phone_history_api_v1_places_phone_history_post",
         "requestBody": {
           "content": {

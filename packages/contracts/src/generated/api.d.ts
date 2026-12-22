@@ -2247,7 +2247,8 @@ export interface paths {
         put?: never;
         /**
          * Phone History
-         * @description This installation's visits, newest first. Read-only and retry-safe.
+         * @description This installation's visits, newest first. Retry-safe. An offered legacy id
+         *     is claimed for this installation on its first lookup (docs/live-protocol.md).
          */
         post: operations["phone_history_api_v1_places_phone_history_post"];
         delete?: never;
