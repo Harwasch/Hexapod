@@ -109,3 +109,35 @@ private func size(_ url: URL) throws -> Int {
   #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("upload.json").path))
   #expect(!FullArchive.mayOmit(in: root))
 }
+
+@Test @MainActor func refineAnswerIncompleteStartsTheFullUploadAndKeepsTheIntent() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let folder = try recording(root)
+  let scan = try #require(UUID(uuidString: folder.lastPathComponent))
+  let capture = LocalCapture(directory: folder, upload: nil)
+  let uploads = capture.uploadDirectory
+  try FileManager.default.createDirectory(at: uploads, withIntermediateDirectories: true)
+  let api = URL(string: "https://api.example.invalid/api/v1")!
+  // A short archive the server stored before storage lost its live segment.
+  var state = try UploadState(bundleID: scan, name: "Room", totalBytes: 5)
+  state.apiBase = api.absoluteString
+  state.captureID = "capture-1"
+  state.storedInCloud = true
+  try state.save(to: uploads.appendingPathComponent("upload.json"))
+  try Data("short".utf8).write(to: uploads.appendingPathComponent("capture.hexcap"))
+  let server = LostSegmentServer()
+  let uploader = try BundleUploader(directory: uploads, apiBase: api, token: { "k" }, transport: server)
+  let queue = CaptureUploadQueue(fixtureAPI: nil)
+  queue.apiRoot = { api }
+  queue.attach(uploader, to: capture)
+
+  var refused = false
+  do { try await queue.refineInCloud(capture) } catch UploadError.archiveIncomplete { refused = true }
+  #expect(refused)
+  #expect(await server.paths == ["/api/v1/captures/capture-1/process-bundle"])
+  let left = Set(try FileManager.default.contentsOfDirectory(atPath: uploads.path))
+  #expect(left.contains(FullArchive.marker))
+  #expect(left.isDisjoint(with: ["upload.json", "capture.hexcap"]))
+  #expect(!FullArchive.mayOmit(in: uploads))
+}

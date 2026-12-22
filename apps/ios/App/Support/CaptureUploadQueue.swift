@@ -375,9 +375,8 @@ import Upload
             try CloudRefineIntent.complete(for: capture)
             issues[capture.id] = nil
           } catch UploadError.archiveIncomplete {
-            // The confirmed intent stays. Refine again once the full archive is stored.
-            await requireFullArchive(capture)
-            await start(capture, siteName: nil, siteID: nil)
+            // refineInCloud started the full upload. The confirmed intent stays:
+            // refine again once that archive is stored.
             continue
           } catch { issues[capture.id] = "Retry cloud" }
           return
@@ -388,13 +387,14 @@ import Upload
     }
   }
 
+  var apiRoot: @MainActor () -> URL? = { ServiceConfiguration(defaults: .standard).apiRoot }
+
   func refineInCloud(_ capture: LocalCapture) async throws {
     if let fixtureAPI {
       states[capture.id] = try await fixtureAPI.refine(capture)
       return
     }
-    let config = ServiceConfiguration(defaults: .standard)
-    guard let base = config.apiRoot else { throw UploadError.invalidURL }
+    guard let base = apiRoot() else { throw UploadError.invalidURL }
     let uploader: BundleUploader
     if let existing = uploaders[capture.id] {
       uploader = existing
@@ -405,7 +405,14 @@ import Upload
         beginBackgroundTask: Self.beginBackgroundTask)
       attach(uploader, to: capture)
     }
-    try await uploader.refineInCloud()
+    do {
+      try await uploader.refineInCloud()
+    } catch UploadError.archiveIncomplete {
+      // Every caller, the Refine button included, gets the full upload going.
+      await requireFullArchive(capture)
+      await start(capture, siteName: nil, siteID: nil)
+      throw UploadError.archiveIncomplete
+    }
     states[capture.id] = await uploader.snapshot
   }
 
