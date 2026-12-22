@@ -200,3 +200,17 @@ def test_place_round_trip(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> No
             db.execute(text("SELECT quality FROM scenes WHERE id=:place"), keys).scalar_one()
             is None
         )
+
+
+def test_pairing_downgrade_excludes_issuers_before_checking_expiry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("HEX_ALLOW_LOSSY_DOWNGRADE", raising=False)
+    migration = load("alembic/versions/0047_place_pairings.py")
+    operations = Mock()
+    monkeypatch.setattr(migration, "op", operations)
+    operations.get_bind.return_value.scalar.return_value = True
+    with pytest.raises(RuntimeError, match="live pairing codes"):
+        migration.downgrade()
+    assert operations.mock_calls[0].args == ("LOCK TABLE place_pairings IN ACCESS EXCLUSIVE MODE",)
+    operations.execute.assert_called_once()
