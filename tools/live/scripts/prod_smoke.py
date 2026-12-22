@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import signal
 import time
 from contextlib import AsyncExitStack
@@ -356,6 +357,10 @@ async def main() -> int:
     except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 - redact all SDK errors at CLI boundary
         # Never print JWTs, bearer headers, ICE credentials or exception bodies.
         report["error"] = type(exc).__name__
+        if isinstance(exc, aiohttp.ClientResponseError):
+            # Status and route shape only: ids are replaced and the query dropped.
+            route = re.sub(r"[0-9a-f]{8}-[0-9a-f-]{27}", "{id}", exc.request_info.url.path)
+            report["failed"] = f"{exc.request_info.method} {route} {exc.status}"
     print(json.dumps(report))
     return 0 if report["ok"] else 1
 
