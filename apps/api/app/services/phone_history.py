@@ -130,6 +130,13 @@ def rows(
 
 def claim_scan(db: Session, scan: SceneScan, device: str) -> bool:
     """Bind an unbound legacy visit, and its archive, to this installation once."""
+    if scan.capture_id is not None:
+        archive = db.scalar(
+            select(CaptureDevice.device_hash).where(CaptureDevice.capture_id == scan.capture_id)
+        )
+        if archive is not None and archive != device:
+            # Its archive already belongs to another installation.
+            return False
     won = db.execute(
         update(SceneScan)
         .where(SceneScan.id == scan.id, SceneScan.device_hash.is_(None))
