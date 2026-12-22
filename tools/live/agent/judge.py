@@ -40,9 +40,16 @@ def improves(old: dict[str, float], new: dict[str, float]) -> bool:
     )
 
 
-def score(scene: list[Geometry], held: list[Frame], distance: Distance) -> dict[str, Any]:
-    views = []
-    for f in held:
+class _Scores:
+    """Aggregate all cameras, keeping only the three highest-LPIPS comparisons."""
+
+    def __init__(self) -> None:
+        self.samples: list[dict[str, float]] = []
+        self.worst: list[tuple[float, str]] = []
+
+    def measure(
+        self, scene: list[Geometry], f: Frame, distance: Distance, current: np.ndarray | None = None
+    ) -> np.ndarray:
         rendered, depth = render(scene, f)
         if rendered.shape != f.image.shape:
             raise ValueError("render and sensor dimensions differ")
@@ -55,13 +62,29 @@ def score(scene: list[Geometry], held: list[Frame], distance: Distance) -> dict[
         }
         if not np.isfinite(list(metrics.values())).all():
             raise ValueError("nonfinite evaluation")
-        views.append((metrics, jpeg(np.hstack((f.image, rendered)))))
-    if not views:
-        raise ValueError("no evaluation")
-    return {
-        "metrics": {k: float(np.mean([m[k] for m, _ in views])) for k in views[0][0]},
-        "worst": [img for _, img in sorted(views, key=lambda v: -v[0]["lpips"])[:3]],
-    }
+        self.samples.append(metrics)
+        error = metrics["lpips"]
+        if len(self.worst) < 3 or error > self.worst[-1][0]:
+            panels = (f.image, rendered) if current is None else (f.image, current, rendered)
+            self.worst.append((error, jpeg(np.hstack(panels))))
+            self.worst.sort(key=lambda entry: -entry[0])
+            del self.worst[3:]
+        return rendered
+
+    def result(self) -> dict[str, Any]:
+        if not self.samples:
+            raise ValueError("no evaluation")
+        return {
+            "metrics": {k: float(np.mean([m[k] for m in self.samples])) for k in self.samples[0]},
+            "worst": [image for _, image in self.worst],
+        }
+
+
+def score(scene: list[Geometry], held: list[Frame], distance: Distance) -> dict[str, Any]:
+    scores = _Scores()
+    for frame in held:
+        scores.measure(scene, frame, distance)
+    return scores.result()
 
 
 def evaluate(
@@ -75,8 +98,14 @@ def evaluate(
         raise ValueError("invalid partition")
     distance = distance or perceptual()
     baseline = geometry(old) if old else [photo(f) for f in train]
-    before = score(baseline, held, distance)
-    after = score(geometry(new), held, distance)
+    candidate = geometry(new)
+    previous, proposal = _Scores(), _Scores()
+    for frame in held:
+        # Rank by candidate LPIPS to inspect the largest remaining discrepancies.
+        # Reuse this exact camera's full-resolution render before JPEG encoding.
+        current = previous.measure(baseline, frame, distance)
+        proposal.measure(candidate, frame, distance, current)
+    before, after = previous.result(), proposal.result()
     return {
         "before": before["metrics"],
         "score": after["metrics"],
