@@ -231,6 +231,13 @@ def refuse_lossy() -> None:
     if os.environ.get("HEX_ALLOW_LOSSY_DOWNGRADE") == "1":
         return
     bind = op.get_bind()
+    # Take the DDL locks before checking. A phone could otherwise commit a
+    # deletion or binding after the SELECT and lose it when the columns drop.
+    bind.execute(
+        sa.text(
+            "LOCK TABLE scenes, scene_scans, scene_sensors, capture_devices IN ACCESS EXCLUSIVE MODE"
+        )
+    )
     lost = [what for what, query in LOSSY.items() if bind.execute(sa.text(query)).scalar()]
     if lost:
         raise RuntimeError(

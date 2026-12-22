@@ -2,6 +2,7 @@
 
 from importlib.util import module_from_spec, spec_from_file_location
 from types import ModuleType
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
@@ -34,6 +35,24 @@ class Places:
     def downgrade(self) -> None:
         self.live.downgrade()
         self.places.downgrade()
+
+
+def test_downgrade_excludes_writers_before_reading_lossy_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("HEX_ALLOW_LOSSY_DOWNGRADE", raising=False)
+    live = Places().live
+    bind = Mock()
+    monkeypatch.setattr(live.op, "get_bind", lambda: bind)
+    bind.execute.return_value.scalar.return_value = True
+    with pytest.raises(RuntimeError, match="soft-deleted"):
+        live.downgrade()
+    statements = [" ".join(str(call.args[0]).split()) for call in bind.execute.call_args_list]
+    assert statements[0] == (
+        "LOCK TABLE scenes, scene_scans, scene_sensors, capture_devices IN ACCESS EXCLUSIVE MODE"
+    )
+    assert statements[1].startswith("SELECT EXISTS")
+    assert not any("DROP" in statement for statement in statements)
 
 
 def test_place_round_trip(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
