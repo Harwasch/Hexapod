@@ -22,6 +22,10 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class RoomDeployTests(unittest.TestCase):
     def setUp(self):
+        # Tests read stdout for leaks, so keep Actions' masking lines out of it.
+        env = patch.dict(deploy.os.environ, {"GITHUB_ACTIONS": ""})
+        env.start()
+        self.addCleanup(env.stop)
         self.calls = []
         self.apps = {deploy.API}
         self.keys = {}
@@ -92,6 +96,14 @@ class RoomDeployTests(unittest.TestCase):
             self.assertIn(self.fly_token, fly.call_args.kwargs["stdin"])
             with self.assertRaises(SystemExit):
                 deploy.stage(deploy.API, LIVE_ROOM_FLY_TOKEN="invalid\nOTHER=x")
+
+    def test_mask_only_inside_actions(self):
+        for env, shown in (({"GITHUB_ACTIONS": "true"}, True), ({"GITHUB_ACTIONS": ""}, False)):
+            log = io.StringIO()
+            with patch.dict(deploy.os.environ, env), redirect_stdout(log):
+                deploy.mask("s3cret")
+            self.assertEqual("::add-mask::s3cret" in log.getvalue(), shown)
+            self.assertEqual(log.getvalue().count("s3cret"), int(shown))
 
     def test_bootstrap_and_repeat(self):
         log = io.StringIO()

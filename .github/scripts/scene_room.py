@@ -49,6 +49,14 @@ def dedicated():
     return None
 
 
+def mask(*values):
+    # GitHub hides a value from all later log lines once told about it. Only inside
+    # Actions: anywhere else this line would print the value itself.
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        for value in values:
+            print(f"::add-mask::{value}", flush=True)
+
+
 def stage(app, **values):
     # Single-quoted dotenv values preserve spaces in FlyV1 credentials. Keep secrets
     # out of process arguments, step output and workflow commands.
@@ -88,6 +96,7 @@ def wake_tokens():
         token = fly("tokens", "create", "deploy", "--app", app).strip()
         if not token:
             raise SystemExit(f"Empty {app} token")
+        mask(token)
         stage(API, **{secret: token})
         print(f"{secret} staged. Deploy twin-api to activate pre-wake.")
 
@@ -116,6 +125,7 @@ def provision(target):
         if "LIVEKIT_KEYS" not in names:
             bootstrap = True
             key, secret = secrets.token_hex(16), secrets.token_hex(32)
+            mask(key, secret)
             # Write the room last. An interrupted first bootstrap can safely start over.
             stage(
                 API,
