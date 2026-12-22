@@ -17,9 +17,26 @@ private func frame(_ time: Double) -> CaptureFrame {
 /// lost a promised live segment.
 private actor LostSegmentServer: APITransport {
   var paths: [String] = []
+  let acceptsReplacement: Bool
+  init(acceptsReplacement: Bool = false) { self.acceptsReplacement = acceptsReplacement }
   func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
     let path = request.url!.path
     paths.append(path)
+    if acceptsReplacement && path.hasSuffix("/bundle-upload") {
+      struct Offer: Decodable { let bytes: Int }
+      let bytes = try JSONDecoder().decode(Offer.self, from: request.httpBody!).bytes
+      #expect(bytes > 5)
+      let reply = #"{"id":"file","bytes":\#(bytes),"status":"complete"}"#
+      return (Data(reply.utf8),
+        HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+    }
+    if acceptsReplacement && path.hasSuffix("/process-bundle") {
+      if paths.contains(where: { $0.hasSuffix("/bundle-upload") }) {
+        return (Data(#"{"id":"retry-job"}"#.utf8),
+          HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
+      }
+      try await Task.sleep(for: .milliseconds(30))
+    }
     let refused = path.hasSuffix("/bundle-upload") || path.hasSuffix("/process-bundle")
     let body = refused
       ? #"{"title":"Conflict","status":409,"detail":"upload the full archive","code":"archive_incomplete"}"#
@@ -130,6 +147,7 @@ private func size(_ url: URL) throws -> Int {
   let uploader = try BundleUploader(directory: uploads, apiBase: api, token: { "k" }, transport: server)
   let queue = CaptureUploadQueue(fixtureAPI: nil)
   queue.apiRoot = { api }
+  queue.credential = { "" }
   queue.attach(uploader, to: capture)
 
   var refused = false
@@ -184,4 +202,61 @@ private func size(_ url: URL) throws -> Int {
   await queue.requireFullArchive(row)
   #expect(FileManager.default.fileExists(atPath: file.path))
   #expect(FileManager.default.fileExists(atPath: archive.path))
+}
+
+@Test(arguments: [true, false]) @MainActor
+func fullArchiveRefineAndMonitorShareOneResetAndResumeAfterRelaunch(relaunch: Bool) async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let folder = try recording(root)
+  let scan = try #require(UUID(uuidString: folder.lastPathComponent))
+  let api = URL(string: "https://api.example.invalid/api/v1")!
+  var state = try UploadState(bundleID: scan, name: "Room", totalBytes: 5)
+  state.siteID = UUID()
+  state.apiBase = api.absoluteString
+  state.captureID = "capture-1"
+  state.storedInCloud = true
+  let capture = LocalCapture(directory: folder, upload: state)
+  let uploads = capture.uploadDirectory
+  try FileManager.default.createDirectory(at: uploads, withIntermediateDirectories: true)
+  let file = uploads.appendingPathComponent("upload.json")
+  try state.save(to: file)
+  let server = LostSegmentServer(acceptsReplacement: true)
+  let queue = CaptureUploadQueue(fixtureAPI: nil)
+  queue.apiRoot = { api }
+  queue.credential = { relaunch ? "" : "k" }
+  queue.uploadTransport = server
+  queue.attach(try BundleUploader(directory: uploads, apiBase: api, token: { "k" }, transport: server), to: capture)
+  // Two callers arrive before the first 409. Simulate a restart before rebuilding, too.
+  async let button: Void? = try? queue.refineInCloud(capture)
+  async let monitor: Void? = try? queue.refineInCloud(capture)
+  _ = await (button, monitor)
+  let active: CaptureUploadQueue
+  if relaunch {
+    #expect(await server.paths.count == 1)
+    #expect(CloudRefineIntent.pending(for: capture))
+    #expect(!FileManager.default.fileExists(atPath: file.path))
+    active = CaptureUploadQueue(fixtureAPI: nil)
+    active.apiRoot = { api }
+    active.credential = { "k" }
+    active.uploadTransport = server
+    await active.resumeQueued(root: folder.deletingLastPathComponent(), models: ModelQueue(renderer: NoBuild()))
+  } else {
+    active = queue
+  }
+  for _ in 0..<200 where active.pendingRefinements.contains(capture.id) {
+    try await Task.sleep(for: .milliseconds(10))
+  }
+  let stored = try UploadState.load(from: file)
+  #expect(stored.bundleID == scan && stored.siteID == state.siteID && stored.jobID == "retry-job")
+  #expect(!CloudRefineIntent.pending(for: capture))
+  #expect(await server.paths.map { $0.split(separator: "/").last! } ==
+    ["process-bundle", Substring(scan.uuidString), "bundle-upload", "process-bundle"])
+}
+
+private struct NoBuild: ModelRebuilding {
+  func build(_ directory: URL, engine: ModelEngine,
+    update: @escaping @Sendable (ModelUpdate) async -> Void) async throws {
+    throw CaptureError.unsupported
+  }
 }
