@@ -15,7 +15,15 @@ import aiohttp
 from aiohttp.abc import AbstractResolver
 
 BLENDER = Path.home() / ".local/opt/blender-4.2.23-linux-x64"
-THREE = (Path(__file__).resolve().parents[3] / "apps/web/node_modules/three").resolve()
+
+
+def repo_root(module: Path) -> Path:
+    """Repo root four levels up; shallow copies (the Modal image's /root/agent) clamp at /."""
+    parents = module.resolve().parents
+    return parents[min(3, len(parents) - 1)]
+
+
+THREE = (repo_root(Path(__file__)) / "apps/web/node_modules/three").resolve()
 LIMIT = 1_000_000
 FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}")
 
