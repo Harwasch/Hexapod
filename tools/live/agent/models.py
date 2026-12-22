@@ -29,7 +29,41 @@ def environment(author: str) -> dict[str, str]:
 
 
 def codex(url: str) -> list[str]:
-    disabled = ["shell_tool", "unified_exec", "apps", "plugins", "multi_agent", "in_app_browser"]
+    # Astra on 0.177.3 needs code_mode_host to dispatch even mcp__scene__compare.
+    # Its JS transport has no shell_tool. Only the builder's MCP server offers
+    # a shell, and that shell runs inside the job namespace.
+    disabled = (
+        "shell_tool",
+        "shell_snapshot",
+        "unified_exec",
+        "unified_exec_tty",
+        "code_mode",
+        "computer_use",
+        "browser_use",
+        "browser_use_external",
+        "browser_use_full_cdp_access",
+        "browser_annotation_api",
+        "in_app_browser",
+        "in_app_local_automation",
+        "view_image",
+        "image_generation",
+        "apps",
+        "plugins",
+        "remote_plugin",
+        "plugin_sharing",
+        "hooks",
+        "mcp_connection_sharing",
+        "skill_mcp_dependency_install",
+        "multi_agent",
+        "multi_agent_v2",
+        "goals",
+        "sleep_tool",
+        "pets",
+        "pets_creation",
+        "tool_suggest",
+        "model_catalog_lookup",
+        "workspace_dependencies",
+    )
     return [
         "codex",
         "exec",
@@ -43,6 +77,14 @@ def codex(url: str) -> list[str]:
         ASTRA,
         "--json",
         *(arg for flag in disabled for arg in ("--disable", flag)),
+        "-c",
+        'approval_policy="never"',
+        "-c",
+        "agents.max_depth=0",
+        "-c",
+        "agents.max_threads=1",
+        "-c",
+        'web_search="disabled"',
         "-c",
         "mcp_servers.scene.url=" + json.dumps(url),
         "-c",
@@ -97,6 +139,23 @@ class Models:
                     proc.stdin.close()
                     async for raw in proc.stdout:
                         event = json.loads(raw)
+                        if author == "astra" and event.get("type") in {
+                            "item.started",
+                            "item.updated",
+                            "item.completed",
+                        }:
+                            # A CLI may ignore a feature flag. Discard the entire
+                            # response if it reports a tool outside this context.
+                            item = event["item"]
+                            if item["type"] not in {
+                                "reasoning",
+                                "agent_message",
+                                "todo_list",
+                                "error",
+                            } and not (
+                                item["type"] == "mcp_tool_call" and item.get("server") == "scene"
+                            ):
+                                raise Blocked("unexpected tool")
                         if event.get("type") in {"error", "turn.failed"} or event.get("blocked"):
                             quota = any(
                                 key in raw.lower()
