@@ -158,6 +158,7 @@ public struct CaptureExposureControl: Codable, Equatable, Sendable {
 public struct BundleFile: Codable, Equatable, Sendable {
   public var path: String
   public var bytes: UInt64
+  public var sha256: String?
   public init(path: String, bytes: UInt64) {
     self.path = path
     self.bytes = bytes
@@ -204,8 +205,7 @@ public struct CaptureManifest: Codable, Equatable, Sendable {
   public var exposureControl: CaptureExposureControl?
   /// Every payload file, excluding manifest.json itself.
   public var files: [BundleFile]
-  /// Members left out because only the live stream carried them (`CaptureArchive.liveOnly`),
-  /// so a missing `mesh.ply` is recorded rather than silent. Absent in a local manifest.
+  /// Older transport manifests may name a preview-only mesh here.
   public var fromLive: [String]?
 
   /// Append-only local continuations. They grow after Stop, so their size is never

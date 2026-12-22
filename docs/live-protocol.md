@@ -317,10 +317,10 @@ packets in place coordinates. Levels cover chunks up to `version`. Load
 later chunks individually. `GET /previews/{version}?max=N` (N ≤ `photoMax`, 320) returns the same T2KF keyframe with a smaller JPEG.
 
 **Upload diff.** After a scan, `POST /captures/bundles/{bundleId}/diff` with
-`{scanId, files: [{path, bytes}]}` answers `{have, live}`. `have` lists offered
-archive members the server holds at that size from the scan's live segments
-(below). The phone leaves those out of the archive. The manifest still lists them
-and the worker puts them back beside the archive before the pipeline reads it.
+`{scanId, files: [{path, bytes, sha256?}]}` answers `{have, live}`. `have` lists offered
+archive members whose name, size and lowercase SHA-256 match bytes read from
+storage. Unhashed entries always travel. The phone records each omitted digest
+in the archive inventory. The pipeline checks it again before filling a hole.
 The preview stream's own evidence is derived and lossy (80 × 60 mm depth,
 640 px video), so it never counts as a member. `live` itemizes that evidence:
 `keyframes` `[{id, ms, version}]` (`ms` is the phone frame clock, null for

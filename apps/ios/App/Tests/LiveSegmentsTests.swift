@@ -35,6 +35,7 @@ private actor SegmentServer: APITransport {
     let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
     if url.host == "bucket.example.invalid" {
       #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+      #expect(request.value(forHTTPHeaderField: PhoneHistory.header) == nil)
       payloads += 1
       return try reply(200, headers: ["ETag": "\"e\""])
     }
@@ -147,16 +148,20 @@ private func drain(_ live: LiveSegments, until count: Int) async throws {
   #expect(Set(await server.held.keys) == Set(half))
 
   let uploads = root.appendingPathComponent("Uploads/" + folder.lastPathComponent)
-  let omit = await UploadDiff.omitted(bundle: folder, uploads: uploads, api: api,
+  let omit = await UploadDiff.omitted(bundle: folder, api: api,
     bundleID: UUID(uuidString: folder.lastPathComponent)!, token: "k", transport: server,
     phone: PhoneInstance(store: MemoryInstances()))
-  #expect(omit == Set(half))
+  #expect(Set(omit.keys) == Set(half))
+  #expect(omit.values.allSatisfy { $0.count == 64 })
+  try FileManager.default.createDirectory(at: uploads, withIntermediateDirectories: true)
   let archive = uploads.appendingPathComponent("capture.hexcap")
   try PreparedArchive.ensure(bundle: folder, archive: archive, omitting: omit)
   let sent = try members(archive)
   #expect(Set(sent) == Set(manifest.files.map(\.path)).subtracting(half).union(["manifest.json"]))
   // The manifest still lists every member, so the server knows what to put back.
-  #expect(try CaptureArchive.readManifest(from: archive) == manifest)
+  let sentManifest = try CaptureArchive.readManifest(from: archive)
+  #expect(sentManifest.files.count == manifest.files.count)
+  for file in sentManifest.files { #expect(file.sha256 == omit[file.path]) }
 }
 
 @Test func failedDiffUploadsEverythingEvenAfterLiveSegments() async throws {
@@ -169,7 +174,7 @@ private func drain(_ live: LiveSegments, until count: Int) async throws {
   try await drain(live, until: names.count)
   await live.stop()
   let uploads = root.appendingPathComponent("Uploads/x")
-  let omit = await UploadDiff.omitted(bundle: folder, uploads: uploads, api: api,
+  let omit = await UploadDiff.omitted(bundle: folder, api: api,
     bundleID: UUID(uuidString: folder.lastPathComponent)!, token: "k", transport: server,
     phone: PhoneInstance(store: MemoryInstances()))
   #expect(omit.isEmpty)
@@ -184,9 +189,10 @@ private func drain(_ live: LiveSegments, until count: Int) async throws {
   defer { try? FileManager.default.removeItem(at: root) }
   let (folder, manifest, _) = try recording(root, frames: 2, mesh: true)
   let uploads = root.appendingPathComponent("Uploads/" + folder.lastPathComponent)
-  let omit = await UploadDiff.omitted(bundle: folder, uploads: uploads, api: api,
+  let omit = await UploadDiff.omitted(bundle: folder, api: api,
     bundleID: UUID(uuidString: folder.lastPathComponent)!, token: "k",
     transport: SegmentServer(meshChunks: chunks), phone: PhoneInstance(store: MemoryInstances()))
+  try FileManager.default.createDirectory(at: uploads, withIntermediateDirectories: true)
   let archive = uploads.appendingPathComponent("capture.hexcap")
   try PreparedArchive.ensure(bundle: folder, archive: archive, omitting: omit)
   let sent = try CaptureArchive.readManifest(from: archive)

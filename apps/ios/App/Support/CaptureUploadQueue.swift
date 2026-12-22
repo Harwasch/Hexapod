@@ -226,10 +226,10 @@ import Upload
         uploader = existing
       } else {
         // Live first: leave out what the server already holds from this scan's stream.
-        var omitting: Set<String> = []
+        var omitting: [String: String] = [:]
         if let scan = UUID(uuidString: capture.id), !FileManager.default.fileExists(
           atPath: capture.uploadDirectory.appendingPathComponent("upload.json").path) {
-          omitting = await UploadDiff.omitted(bundle: capture.directory, uploads: capture.uploadDirectory,
+          omitting = await UploadDiff.omitted(bundle: capture.directory,
             api: api, bundleID: scan, token: APICredentials.token, transport: PhoneHistory.UploadTransport())
         }
         let prepared = try await Task.detached(priority: .utility) { [omitting] in
@@ -424,7 +424,7 @@ import Upload
 /// The upload state owns an archive once it exists. Before that point a blocked
 /// sign-in or site retry can reuse a complete file without staging another copy.
 enum PreparedArchive {
-  static func ensure(bundle: URL, archive: URL, omitting: Set<String> = []) throws {
+  static func ensure(bundle: URL, archive: URL, omitting: [String: String] = [:]) throws {
     // The archived manifest omits the mutable lifecycle tail, even for old scans.
     let (metadata, manifest) = try CaptureArchive.transportManifest(bundle: bundle, omitting: omitting)
     guard manifest.supported else { throw CaptureError.invalidFile }
@@ -432,7 +432,7 @@ enum PreparedArchive {
     var expected = memberSize(UInt64(metadata.count)) + 1024
     for file in manifest.files {
       guard file.bytes < 8_589_934_592 else { throw CaptureError.invalidFile }
-      if !omitting.contains(file.path) { expected += memberSize(file.bytes) }
+      if omitting[file.path] == nil { expected += memberSize(file.bytes) }
     }
     let fm = FileManager.default
     let partial = archive.appendingPathExtension("partial")

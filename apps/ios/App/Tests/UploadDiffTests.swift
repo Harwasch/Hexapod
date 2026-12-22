@@ -37,7 +37,7 @@ private func recording(_ root: URL) throws -> (URL, CaptureManifest) {
 }
 
 // Live first, no double streaming: what the server holds from the stream is not sent again.
-@Test func uploadLeavesOutOnlyWhatTheServerAlreadyHolds() async throws {
+@Test func sizeOnlyRepliesCannotOmitArchiveMembers() async throws {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   defer { try? FileManager.default.removeItem(at: root) }
   let (folder, manifest) = try recording(root)
@@ -46,20 +46,21 @@ private func recording(_ root: URL) throws -> (URL, CaptureManifest) {
   let server = DiffServer(have: #"[{"path":"rgb.mov","bytes":2000},{"path":"depth_00000000.bin","bytes":9},{"path":"frames.jsonl","bytes":\#(manifest.files.first { $0.path == "frames.jsonl" }!.bytes)}]"#)
   let phone = PhoneInstance(store: MemoryInstances())
   let api = URL(string: "https://api.example.invalid/api/v1")!
-  let omit = await UploadDiff.omitted(bundle: folder, uploads: uploads, api: api, bundleID: scan,
+  let omit = await UploadDiff.omitted(bundle: folder, api: api, bundleID: scan,
     token: "k", transport: server, phone: phone)
   // Wrong size and essential metadata always travel.
-  #expect(omit == ["rgb.mov"])
+  #expect(omit.isEmpty)
   let sent = try #require(await server.requests.first)
   #expect(sent.url?.path == "/api/v1/captures/bundles/\(scan.uuidString.lowercased())/diff")
   #expect(sent.value(forHTTPHeaderField: PhoneHistory.header) == phone.id(for: api))
   let body = try #require(try JSONSerialization.jsonObject(with: sent.httpBody!) as? [String: Any])
   #expect((body["files"] as? [[String: Any]])?.count == manifest.files.count)
-  // The decision is kept, so a retry builds the same archive without asking again.
-  let again = await UploadDiff.omitted(bundle: folder, uploads: uploads, api: api, bundleID: scan,
+  // Before multipart state exists, a previous answer can go stale.
+  let again = await UploadDiff.omitted(bundle: folder, api: api, bundleID: scan,
     token: "k", transport: server, phone: phone)
   let asked = await server.requests.count
-  #expect(again == omit && asked == 1)
+  #expect(again == omit && asked == 2)
+  try FileManager.default.createDirectory(at: uploads, withIntermediateDirectories: true)
   let archive = uploads.appendingPathComponent("capture.hexcap")
   try PreparedArchive.ensure(bundle: folder, archive: archive, omitting: omit)
   #expect(try CaptureArchive.readManifest(from: archive) == manifest)
@@ -67,7 +68,7 @@ private func recording(_ root: URL) throws -> (URL, CaptureManifest) {
   try CaptureArchive.write(bundle: folder, to: full)
   let small = try #require(try archive.resourceValues(forKeys: [.fileSizeKey]).fileSize)
   let large = try #require(try full.resourceValues(forKeys: [.fileSizeKey]).fileSize)
-  #expect(large - small == 512 + 2048)
+  #expect(large == small)
   try PreparedArchive.ensure(bundle: folder, archive: archive, omitting: omit)
 }
 
@@ -76,10 +77,10 @@ private func recording(_ root: URL) throws -> (URL, CaptureManifest) {
   defer { try? FileManager.default.removeItem(at: root) }
   let (folder, _) = try recording(root)
   let uploads = root.appendingPathComponent("Uploads/x")
-  let omit = await UploadDiff.omitted(bundle: folder, uploads: uploads,
+  let omit = await UploadDiff.omitted(bundle: folder,
     api: URL(string: "https://api.example.invalid/api/v1")!, bundleID: UUID(), token: "k",
     transport: DiffServer(status: status, have: #"[{"path":"rgb.mov","bytes":2000}]"#),
     phone: PhoneInstance(store: MemoryInstances()))
   #expect(omit.isEmpty)
-  #expect(!FileManager.default.fileExists(atPath: uploads.appendingPathComponent(UploadDiff.file).path))
+  #expect(!FileManager.default.fileExists(atPath: uploads.appendingPathComponent("diff.json").path))
 }

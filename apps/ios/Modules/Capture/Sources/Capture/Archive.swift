@@ -45,9 +45,8 @@ public enum CaptureArchive {
   /// lifecycle.jsonl continuation with its Stop-time size; it never travels, so
   /// those manifests are re-encoded without it. Other manifests keep their bytes.
   ///
-  /// An omitted `liveOnly` member is unlisted and named in `fromLive` instead: the
-  /// server never holds its bytes, only the live stream's own copy.
-  public static func transportManifest(bundle: URL, omitting: Set<String> = [], limit: Int = 64 << 20) throws
+  /// Omitted members remain inventoried with their required SHA-256.
+  public static func transportManifest(bundle: URL, omitting: [String: String] = [:], limit: Int = 64 << 20) throws
     -> (data: Data, manifest: CaptureManifest) {
     let url = bundle.appendingPathComponent("manifest.json")
     let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
@@ -56,18 +55,15 @@ public enum CaptureArchive {
     let data = try Data(contentsOf: url)
     let stored = try JSONDecoder().decode(CaptureManifest.self, from: data)
     var manifest = stored.transported
-    let live = Set(manifest.files.map(\.path)).intersection(omitting.intersection(liveOnly))
-    if !live.isEmpty {
-      manifest.files.removeAll { live.contains($0.path) }
-      manifest.fromLive = live.sorted()
+    for i in manifest.files.indices {
+      let path = manifest.files[i].path
+      if let hash = omitting[path] { manifest.files[i].sha256 = hash }
     }
-    return manifest == stored ? (data, stored) : (try JSONEncoder().encode(manifest), manifest)
+    if manifest == stored { return (data, stored) }
+    let encoded = try JSONEncoder().encode(manifest)
+    guard encoded.count <= limit else { throw CaptureError.invalidFile }
+    return (encoded, manifest)
   }
-
-  /// Members the pipeline never reads and the live stream already carried in its own
-  /// form (the ARKit mesh as chunks). Leaving one out unlists it rather than asking the
-  /// server to fill it in.
-  public static let liveOnly: Set<String> = ["mesh.ply"]
 
   /// One USTAR member header, the same bytes for the archive and live segments.
   public static func header(name: String, size: UInt64) -> Data {
@@ -98,13 +94,13 @@ public enum CaptureArchive {
 
   /// `omitting` leaves out members the server already holds from the live stream
   /// (upload diff). The manifest still lists the whole recording.
-  public static func write(bundle: URL, to destination: URL, omitting: Set<String> = []) throws {
+  public static func write(bundle: URL, to destination: URL, omitting: [String: String] = [:]) throws {
     let (manifestData, manifest) = try transportManifest(bundle: bundle, omitting: omitting)
     guard manifest.supported,
       !FileManager.default.fileExists(atPath: destination.path),
       !destination.standardizedFileURL.path.hasPrefix(bundle.standardizedFileURL.path + "/")
     else { throw CaptureError.invalidFile }
-    let names = ["manifest.json"] + manifest.files.map(\.path).filter { !omitting.contains($0) }
+    let names = ["manifest.json"] + manifest.files.map(\.path).filter { omitting[$0] == nil }
     guard Set(names).count == names.count,
       Set(manifest.files.map(\.path)).count == manifest.files.count else { throw CaptureError.invalidFile }
     guard FileManager.default.createFile(atPath: destination.path, contents: nil) else {
