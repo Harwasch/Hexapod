@@ -52,6 +52,14 @@ class Settings(BaseSettings):
     livekit_url: str | None = None
     livekit_api_key: str | None = Field(default=None, repr=False)
     livekit_api_secret: str | None = Field(default=None, repr=False)
+    # --- Live pre-wake and GPU budget (app/services/live_wake.py, live_gpu.py) -------------
+    # A Fly deploy token scoped to the scene services app, which may start its stopped
+    # supervisor machine (scene_room.py stages it). Unset, POST /live/wake reports
+    # "unmanaged" and calls nothing: development, and production until it is staged.
+    live_services_fly_token: str | None = Field(default=None, repr=False)
+    live_services_app: str = "hex-scene-services"
+    # Live-preview L4 seconds per UTC day across all scenes (POST /live/gpu). 0: CPU only.
+    live_gpu_daily_seconds: float = Field(default=7200.0, ge=0)
     app_name: str = "Digital Twin API"
     environment: str = Field(default="development", alias="APP_ENV")
     database_url: str = "postgresql+psycopg://twin:twin@localhost:5432/twin"

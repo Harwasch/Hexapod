@@ -38,7 +38,7 @@ from app.models.scene import (
     Sensor,
 )
 from app.schemas import scene as s
-from app.services import place_lod, place_retention, scan_build
+from app.services import live_wake, place_lod, place_retention, scan_build
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.phone_device import check_scan, device_id
 from app.services.scene_history import (
@@ -307,8 +307,14 @@ async def room_sensors(settings: SettingsDep) -> list[tuple[UUID, UUID]]:
 
 @router.get("/active", dependencies=operator)
 def active_scenes(
-    db: DbSession, present: Annotated[list[tuple[UUID, UUID]], Depends(room_sensors)]
+    db: DbSession,
+    present: Annotated[list[tuple[UUID, UUID]], Depends(room_sensors)],
+    response: Response,
 ) -> list[UUID]:
+    # The supervisor stays up for its idle window after the last wake (live_wake).
+    age = live_wake.WAKER.wanted_age()
+    if age is not None:
+        response.headers["X-Live-Wanted-Age"] = str(int(age))
     # stopped_at ends recording only. A parked phone or fixed camera may still observe.
     if not present:
         return []

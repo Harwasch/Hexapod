@@ -1992,6 +1992,26 @@ export interface paths {
         patch: operations["update_layer_api_v1_layers__layer_id__patch"];
         trace?: never;
     };
+    "/api/v1/live/wake": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start the live room and scene services before a scan
+         * @description Both stop when idle. The phone app calls this when it comes to the foreground and the web viewer when a place opens; the answer is shared between callers for a few seconds, so calling it again is cheap and starts nothing twice. Write token or phone key.
+         */
+        post: operations["wake_live_api_v1_live_wake_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/phone/captures": {
         parameters: {
             query?: never;
@@ -10390,6 +10410,26 @@ export interface components {
             /** Url */
             url: string;
         };
+        /**
+         * LiveWakeRead
+         * @description `POST /live/wake`: the room and scene services, as this call left them.
+         *
+         *     `starting` means a start is under way (poll again in a few seconds, or just scan: the
+         *     phone's room join retries until the room answers). `unmanaged` means this deployment
+         *     does not stop them (development), so there is nothing to wake.
+         */
+        LiveWakeRead: {
+            /**
+             * Room
+             * @enum {string}
+             */
+            room: "up" | "starting" | "unavailable" | "unmanaged";
+            /**
+             * Services
+             * @enum {string}
+             */
+            services: "up" | "starting" | "unavailable" | "unmanaged";
+        };
         /** LodLevel */
         LodLevel: {
             /** Level */
@@ -15290,6 +15330,7 @@ export type SchemaLiveTrainSeries = components['schemas']['LiveTrainSeries'];
 export type SchemaLiveTrainSnapshot = components['schemas']['LiveTrainSnapshot'];
 export type SchemaLiveTrainStop = components['schemas']['LiveTrainStop'];
 export type SchemaLiveTrainTiles = components['schemas']['LiveTrainTiles'];
+export type SchemaLiveWakeRead = components['schemas']['LiveWakeRead'];
 export type SchemaLodLevel = components['schemas']['LodLevel'];
 export type SchemaLodManifest = components['schemas']['LodManifest'];
 export type SchemaLonLatGrid = components['schemas']['LonLatGrid'];
@@ -24315,6 +24356,62 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LayerRead"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    wake_live_api_v1_live_wake_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LiveWakeRead"];
                 };
             };
             /** @description Missing or wrong write token */

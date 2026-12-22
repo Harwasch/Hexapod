@@ -16821,6 +16821,38 @@
         "title": "LiveTrainTiles",
         "type": "object"
       },
+      "LiveWakeRead": {
+        "additionalProperties": false,
+        "description": "`POST /live/wake`: the room and scene services, as this call left them.\n\n`starting` means a start is under way (poll again in a few seconds, or just scan: the\nphone's room join retries until the room answers). `unmanaged` means this deployment\ndoes not stop them (development), so there is nothing to wake.",
+        "properties": {
+          "room": {
+            "enum": [
+              "up",
+              "starting",
+              "unavailable",
+              "unmanaged"
+            ],
+            "title": "Room",
+            "type": "string"
+          },
+          "services": {
+            "enum": [
+              "up",
+              "starting",
+              "unavailable",
+              "unmanaged"
+            ],
+            "title": "Services",
+            "type": "string"
+          }
+        },
+        "required": [
+          "room",
+          "services"
+        ],
+        "title": "LiveWakeRead",
+        "type": "object"
+      },
       "LivenessStatus": {
         "additionalProperties": false,
         "properties": {
@@ -44398,6 +44430,73 @@
         "summary": "Update a layer",
         "tags": [
           "layers"
+        ]
+      }
+    },
+    "/api/v1/live/wake": {
+      "post": {
+        "description": "Both stop when idle. The phone app calls this when it comes to the foreground and the web viewer when a place opens; the answer is shared between callers for a few seconds, so calling it again is cheap and starts nothing twice. Write token or phone key.",
+        "operationId": "wake_live_api_v1_live_wake_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveWakeRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeOrPhoneKey": []
+          }
+        ],
+        "summary": "Start the live room and scene services before a scan",
+        "tags": [
+          "live"
         ]
       }
     },

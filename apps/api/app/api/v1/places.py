@@ -19,7 +19,7 @@ from app.api.v1.scenes import append, mint, operator, save, scene, stop_scan, vi
 from app.models.base import utcnow
 from app.models.scene import Element, Revision, Scene, ScenePreview, SceneScan, Sensor
 from app.schemas import scene as s
-from app.services import phone_access, scan_build
+from app.services import live_wake, phone_access, scan_build
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.phone_device import check_scan, device_hash
 from app.services.place_transfer import belongs, rebase, without_visit
@@ -302,6 +302,9 @@ def grant_for(settings: SettingsDep, scan: SceneScan, device: Sensor) -> s.Grant
         raise ConflictError("Phone sensor unavailable")
     grant = mint(settings, scan.scene_id, "sensor", device.id)
     grant.pose, grant.result = scan.pose, scan.result
+    # Safety net for a scan that starts long after the app's pre-wake: off the request
+    # path, so a scan never waits on it (the phone's join retries while the room starts).
+    live_wake.WAKER.nudge(settings)
     return grant
 
 

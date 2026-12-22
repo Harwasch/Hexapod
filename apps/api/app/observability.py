@@ -103,6 +103,7 @@ class Redactor:
                 settings.sentry_dsn,
                 *_worlds_secrets(),
                 *_token_parts(settings.fly_api_token),
+                *_token_parts(settings.live_services_fly_token),
                 *_database_password(settings.database_url),
                 *_url_secrets(settings.worker_heartbeat_url),
                 *_url_secrets(settings.queue_check_url),

@@ -1,0 +1,289 @@
+"""Pre-waking the live room and scene services (app/services/live_wake.py, POST /live/wake).
+
+Fly's Machines API and the room's signaling origin are an `httpx.MockTransport`: what is
+asserted is which calls are made, how often, and that no credential reaches a log.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+import uuid
+from collections.abc import Callable, Iterator
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from app.api.deps import _db
+from app.api.v1 import places, scenes
+from app.config import Settings
+from app.main import create_app
+from app.services import live_wake, phone_key
+from app.services.live_wake import FRESH_S, PENDING_S, LiveState, LiveWaker, room_origin
+from app.services.ratelimit import LIVE_WAKE, RateLimits
+
+SERVICES = "hex-scene-services"
+TOKEN = "FlyV1 fm2_livewakesecret0123456789"
+WRITE = "the-write-token-for-wake"
+KEY = "abcd-efgh-jkmn"
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class Fake:
+    """The room's origin and the services app's machines."""
+
+    def __init__(self, state: str = "stopped", room: int | None = 200) -> None:
+        self.machines: list[dict[str, Any]] = [{"id": "m1", "state": state}]
+        self.room = room
+        self.requests: list[httpx.Request] = []
+        self.list_status = 200
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if request.url.host == "room.example":
+            if self.room is None:
+                raise httpx.ConnectTimeout("timed out", request=request)
+            return httpx.Response(self.room, text="OK")
+        assert request.headers["Authorization"] == TOKEN
+        if request.method == "GET" and request.url.path == f"/v1/apps/{SERVICES}/machines":
+            if self.list_status != 200:
+                return httpx.Response(self.list_status, text=TOKEN)
+            return httpx.Response(200, json=self.machines)
+        if request.method == "POST" and request.url.path.endswith("/start"):
+            self.machines[0]["state"] = "starting"
+            return httpx.Response(200, json={})
+        return httpx.Response(404)
+
+    def calls(self, kind: str) -> int:
+        if kind == "room":
+            return sum(r.url.host == "room.example" for r in self.requests)
+        if kind == "start":
+            return sum(r.url.path.endswith("/start") for r in self.requests)
+        return sum(r.method == "GET" and r.url.host != "room.example" for r in self.requests)
+
+
+def settings(**overrides: object) -> Settings:
+    values: dict[str, object] = {
+        "live_services_fly_token": TOKEN,
+        "fly_app_name": "twin-api",
+        "livekit_url": "wss://room.example",
+    }
+    values.update(overrides)
+    return Settings(**values)  # type: ignore[arg-type]
+
+
+def waker(fake: Fake, clock: Clock, later: list[Callable[[], object]] | None = None) -> LiveWaker:
+    pending = later if later is not None else []
+    return LiveWaker(
+        clock=clock,
+        transport=httpx.MockTransport(fake),
+        later=lambda _delay, call: pending.append(call),
+    )
+
+
+def test_wake_starts_stopped_services_and_pings_the_room() -> None:
+    fake, clock = Fake(), Clock()
+    state = waker(fake, clock).wake(settings())
+    assert state == LiveState(room="up", services="starting")
+    assert fake.calls("start") == 1 and fake.calls("room") == 1
+
+
+def test_repeated_wakes_are_one_fly_call_and_start_nothing_twice() -> None:
+    fake, clock = Fake(), Clock()
+    live = waker(fake, clock)
+    first = live.wake(settings())
+    for _ in range(20):
+        assert live.wake(settings()) == first
+    assert fake.calls("start") == 1 and fake.calls("list") == 1
+    # Still starting: asked again after PENDING_S, and a started machine is not restarted.
+    fake.machines[0]["state"] = "started"
+    clock.now += PENDING_S
+    assert live.wake(settings()) == LiveState("up", "up")
+    assert fake.calls("start") == 1 and fake.calls("list") == 2
+    # Up: the answer holds for FRESH_S.
+    clock.now += FRESH_S - 1
+    live.wake(settings())
+    assert fake.calls("list") == 2
+    clock.now += 1
+    live.wake(settings())
+    assert fake.calls("list") == 3
+
+
+def test_a_cold_room_is_starting_not_failed() -> None:
+    for room in (None, 502):
+        fake = Fake(state="started", room=room)
+        assert waker(fake, Clock()).wake(settings()).room == "starting"
+
+
+def test_a_machine_on_its_way_down_is_started_again_later() -> None:
+    fake, clock = Fake(state="stopping"), Clock()
+    later: list[Callable[[], object]] = []
+    live = waker(fake, clock, later)
+    assert live.wake(settings()).services == "starting"
+    assert fake.calls("start") == 0 and len(later) == 1
+    live.wake(settings())
+    assert len(later) == 1  # one recheck at a time
+    fake.machines[0]["state"] = "stopped"
+    later.pop()()
+    assert fake.calls("start") == 1
+
+
+def test_development_calls_nothing() -> None:
+    fake, clock = Fake(), Clock()
+    live = waker(fake, clock)
+    for config in (settings(live_services_fly_token=None), settings(fly_app_name=None)):
+        assert live.wake(config) == LiveState("unmanaged", "unmanaged")
+        live.nudge(config)
+    assert fake.requests == []
+    # Still a mark: a local supervisor sees the wake.
+    clock.now += 5
+    assert live.wanted_age() == 5
+
+
+def test_failures_are_states_and_never_log_the_token(caplog: pytest.LogCaptureFixture) -> None:
+    fake = Fake()
+    fake.list_status = 401
+    with caplog.at_level(logging.INFO, logger=live_wake.log.name):
+        assert waker(fake, Clock()).wake(settings()).services == "unavailable"
+    assert "HTTP 401" in caplog.text
+    assert "fm2_" not in caplog.text and TOKEN not in caplog.text
+
+    def broken(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(f"cannot reach {request.url} with {TOKEN}", request=request)
+
+    caplog.clear()
+    live = LiveWaker(clock=Clock(), transport=httpx.MockTransport(broken))
+    with caplog.at_level(logging.INFO, logger=live_wake.log.name):
+        state = live.wake(settings())
+    assert state == LiveState("starting", "unavailable")
+    assert "ConnectError" in caplog.text and "fm2_" not in caplog.text
+
+
+def test_no_machines_is_unavailable() -> None:
+    fake = Fake()
+    fake.machines = [{"id": "gone", "state": "destroyed"}]
+    assert waker(fake, Clock()).wake(settings()).services == "unavailable"
+
+
+def test_room_origin() -> None:
+    assert room_origin("wss://hex-scene-room.fly.dev") == "https://hex-scene-room.fly.dev/"
+    assert room_origin("ws://127.0.0.1:7880") == "http://127.0.0.1:7880/"
+    for bad in (None, "", "ftp://x", "wss://"):
+        assert room_origin(bad) is None
+
+
+def test_nudge_skips_a_fresh_up_answer() -> None:
+    fake = Fake(state="started")
+    clock = Clock()
+    live = waker(fake, clock)
+    live.wake(settings())
+    live.nudge(settings())
+    assert fake.calls("list") == 1
+
+
+# --- The route ------------------------------------------------------------------------
+
+
+@pytest.fixture
+def fake() -> Fake:
+    return Fake()
+
+
+@pytest.fixture
+def client(db: Session, fake: Fake, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    config = settings(
+        api_write_token=WRITE,
+        api_phone_key_hash=phone_key.hash_key(KEY, salt=b"0123456789abcdef", iterations=1000),
+    )
+    monkeypatch.setattr(live_wake, "WAKER", waker(fake, Clock()))
+    app = create_app(config)
+    app.state.rate_limits = RateLimits(clock=Clock())
+
+    def override_db() -> Iterator[Session]:
+        yield db
+
+    app.dependency_overrides[_db] = override_db
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+def headers(token: str, ip: str = "203.0.113.9") -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}", "Fly-Client-IP": ip}
+
+
+def test_route_accepts_the_phone_key_and_the_write_token(client: TestClient) -> None:
+    for token in (KEY, WRITE):
+        response = client.post("/api/v1/live/wake", headers=headers(token))
+        assert response.status_code == 200
+        assert response.json() == {"room": "up", "services": "starting"}
+        assert response.headers["Cache-Control"] == "no-store"
+
+
+def test_route_refuses_anyone_else(client: TestClient, fake: Fake) -> None:
+    assert client.post("/api/v1/live/wake").status_code == 401
+    assert client.post("/api/v1/live/wake", headers=headers("wrong")).status_code == 401
+    assert fake.requests == []
+
+
+def test_route_is_rate_limited_per_client(client: TestClient, fake: Fake) -> None:
+    codes = [
+        client.post("/api/v1/live/wake", headers=headers(WRITE)).status_code
+        for _ in range(LIVE_WAKE.burst + 1)
+    ]
+    assert codes[:-1] == [200] * LIVE_WAKE.burst and codes[-1] == 429
+    other = client.post("/api/v1/live/wake", headers=headers(WRITE, ip="198.51.100.4"))
+    assert other.status_code == 200
+    assert fake.calls("list") == 1
+
+
+def test_active_scenes_reports_the_wanted_age(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def nobody() -> list[object]:
+        return []
+
+    client.app.dependency_overrides[scenes.room_sensors] = nobody  # type: ignore[attr-defined]
+    response = client.get("/api/v1/scenes/active", headers=headers(WRITE))
+    assert response.status_code == 200 and "X-Live-Wanted-Age" not in response.headers
+    client.post("/api/v1/live/wake", headers=headers(WRITE))
+    response = client.get("/api/v1/scenes/active", headers=headers(WRITE))
+    assert response.headers["X-Live-Wanted-Age"] == "0"
+
+
+def test_a_phone_grant_nudges_the_live_stack(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A scan that starts long after the app's pre-wake still wakes the services."""
+    clock = Clock()
+    live = waker(Fake(state="started"), clock)
+    monkeypatch.setattr(live_wake, "WAKER", live)
+    woke: list[Settings] = []
+    monkeypatch.setattr(live, "wake", woke.append)
+    scene = uuid.uuid4()
+    device = SimpleNamespace(retired=False, kind="phone", scene_id=scene, id=uuid.uuid4())
+    scan = SimpleNamespace(scene_id=scene, pose=None, result="new")
+    config = settings(livekit_api_key="key", livekit_api_secret="s" * 32)
+    grant = places.grant_for(config, scan, device)  # type: ignore[arg-type]
+    assert grant.token
+    assert live.wanted_age() == 0
+    deadline = time.monotonic() + 2
+    while not woke and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert woke == [config]
+
+
+def test_the_services_token_is_redacted_from_every_log() -> None:
+    from app.observability import Redactor
+
+    redact = Redactor.for_settings(settings())
+    line = f"header {TOKEN} bare {TOKEN.removeprefix('FlyV1 ')}"
+    assert "fm2_" not in redact(line)

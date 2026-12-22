@@ -286,3 +286,18 @@ class LiveState(CamelModel):
     cameras: LiveCameras | None
     splat: LiveSplat | None
     train: LiveTrain | None = None
+
+
+LiveMachineState = Literal["up", "starting", "unavailable", "unmanaged"]
+
+
+class LiveWakeRead(CamelModel):
+    """`POST /live/wake`: the room and scene services, as this call left them.
+
+    `starting` means a start is under way (poll again in a few seconds, or just scan: the
+    phone's room join retries until the room answers). `unmanaged` means this deployment
+    does not stop them (development), so there is nothing to wake.
+    """
+
+    room: LiveMachineState
+    services: LiveMachineState
