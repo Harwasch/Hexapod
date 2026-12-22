@@ -11017,6 +11017,12 @@ export interface components {
             key: string;
             /** Meshbase64 */
             meshBase64?: string | null;
+            /**
+             * Meshformat
+             * @default triangles-v1
+             * @enum {string}
+             */
+            meshFormat?: "triangles-v1" | "photo-v1";
             /** Name */
             name: string;
             /** Parts */

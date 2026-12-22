@@ -18272,6 +18272,15 @@
             ],
             "title": "Meshbase64"
           },
+          "meshFormat": {
+            "default": "triangles-v1",
+            "enum": [
+              "triangles-v1",
+              "photo-v1"
+            ],
+            "title": "Meshformat",
+            "type": "string"
+          },
           "name": {
             "maxLength": 160,
             "minLength": 1,

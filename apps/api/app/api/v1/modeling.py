@@ -184,7 +184,7 @@ def publish(
                     bounds=obj.bounds,
                     parts=obj.parts,
                     provenance="inferred",
-                    evidence_refs=["agent/triangles-v1", *draft.evidence]
+                    evidence_refs=[f"agent/{obj.mesh_format}", *draft.evidence]
                     if obj.mesh_base64
                     else draft.evidence,
                 ),

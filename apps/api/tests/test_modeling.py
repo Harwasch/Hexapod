@@ -1,5 +1,7 @@
 import base64
 import math
+import struct
+import zlib
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -35,6 +37,7 @@ def test_leased_review_and_history(client: TestClient, monkeypatch: MonkeyPatch)
         assert client.post(scene + "/versions", json=dict(op="upsert", element=frame)).is_success
     part = dict(pose=pose, size=[2] * 3, color=17)
     box = dict(
+        meshFormat="triangles-v1",
         meshBase64=base64.b64encode(bytes(48)).decode(),
         name="floor",
         key="floor",
@@ -42,7 +45,17 @@ def test_leased_review_and_history(client: TestClient, monkeypatch: MonkeyPatch)
         bounds=bounds,
         parts=[part],
     )
-    lamp = dict(box, key="lamp", stage="small", name="lamp")
+    header = struct.pack("<4s4H11d", b"ATX1", 2, 2, 2, 2, *pose, 2, 2, 1, 1)
+    grid = header + struct.pack("<4HB", 1000, 1000, 1000, 1000, 3)
+    patch = grid + zlib.compress(bytes(range(12)))
+    lamp = dict(
+        box,
+        key="lamp",
+        stage="small",
+        name="lamp",
+        meshFormat="photo-v1",
+        meshBase64=base64.b64encode(patch).decode(),
+    )
     before = dict(psnr=9, lpips=0.5, depthMm=20)
     score = dict(before, psnr=10)
     draft = dict(
@@ -68,7 +81,18 @@ def test_leased_review_and_history(client: TestClient, monkeypatch: MonkeyPatch)
         dict(score=dict(score, depthMm=21)),
     ):
         assert client.post(versions, json={**draft, **update}).status_code == 409
-    first = client.post(versions, json=draft).json()
+    for bad in (
+        patch[:-1],
+        patch + b"x",
+        grid + zlib.compress(bytes(100_000)),
+        grid[:-1] + b"\x04" + patch[len(grid) :],
+        bytes(48),
+    ):
+        invalid = dict(lamp, meshBase64=base64.b64encode(bad).decode())
+        assert client.post(versions, json=dict(draft, objects=[invalid])).status_code == 422
+    response = client.post(versions, json=draft)
+    assert response.is_success
+    first = response.json()
     revision = first["revisions"][0]["version"]
     assert client.get(f"{scene}/previews/{revision}").content == bytes(48)
     assert first["version"]["changed"] == ["floor", "lamp"]
@@ -115,7 +139,10 @@ def test_leased_review_and_history(client: TestClient, monkeypatch: MonkeyPatch)
     lamp_id = "agent:model:lamp"
     assert client.post(scene + "/versions", json={"op": "remove", "id": lamp_id}).status_code == 422
     items = client.get(scene + "/snapshot").json()["elements"]
-    assert any(e["id"] == lamp_id and e["parts"] == [part] for e in items)
+    restored = next(e for e in items if e["id"] == lamp_id)
+    assert restored["parts"] == [part]
+    assert restored["evidenceRefs"] == ["agent/photo-v1", "kf:1"]
+    assert client.get(f"{scene}/previews/{restored['version']}").content == patch
     assert client.delete(scene).is_success
     assert client.get(versions + "/1").status_code == 404
     assert client.post(scene + "/restore").is_success

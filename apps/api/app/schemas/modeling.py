@@ -3,10 +3,11 @@
 import base64
 import math
 import struct
+import zlib
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, Field, FiniteFloat, field_validator, model_validator
+from pydantic import AwareDatetime, Field, FiniteFloat, model_validator
 
 from app.schemas.base import CamelModel
 from app.schemas.scene import Name, RevisionRead, TilePart
@@ -29,23 +30,62 @@ class Metrics(CamelModel):
         )
 
 
+def validate_photo(raw: bytes) -> None:
+    """ATX1 has fixed-size grid data and exactly one bounded zlib RGB stream."""
+    header = struct.Struct("<4s4H11d")
+    if len(raw) < header.size:
+        raise ValueError("Truncated photo")
+    magic, w, h, width, height, *camera = header.unpack_from(raw)
+    if (
+        magic != b"ATX1"
+        or not (2 <= w <= 160 and 2 <= h <= 120)
+        or not (1 <= width <= 1920 and 1 <= height <= 1920 and width * height <= 2073600)
+        or not all(math.isfinite(x) and abs(x) <= 1e7 for x in camera)
+        or not any(camera[3:7])
+        or min(camera[7:9]) < 1
+    ):
+        raise ValueError("Invalid photo camera")
+    start = header.size + 2 * w * h
+    end = start + (w - 1) * (h - 1)
+    mask = raw[start:end]
+    if end >= len(raw) or not any(mask) or max(mask) > 3:
+        raise ValueError("Invalid face mask")
+    depth = struct.unpack_from(f"<{w * h}H", raw, header.size)
+    for i, flags in enumerate(mask):
+        a = i + i // (w - 1)
+        for bit, corner in ((1, a), (2, a + w + 1)):
+            if flags & bit and not all(150 <= depth[j] <= 10000 for j in (corner, a + 1, a + w)):
+                raise ValueError("Invalid face depth")
+    size = width * height * 3
+    stream = zlib.decompressobj()
+    try:
+        rgb = stream.decompress(raw[end:], size + 1)
+    except zlib.error as exc:
+        raise ValueError("Invalid texture") from exc
+    if len(rgb) != size or not stream.eof or stream.unused_data:
+        raise ValueError("Invalid texture length")
+
+
 class ObjectModel(CamelModel):
+    mesh_format: Literal["triangles-v1", "photo-v1"] = "triangles-v1"
     mesh_base64: str | None = Field(default=None, max_length=1_400_000)
 
-    @field_validator("mesh_base64")
-    @classmethod
-    def triangles(cls, value: str | None) -> str | None:
-        if value is not None:
-            raw = base64.b64decode(value, validate=True)
-            if (
-                not raw
-                or len(raw) % 48
-                or not all(
-                    math.isfinite(v) for xyz in struct.iter_unpack("<3f4x", raw) for v in xyz
-                )
-            ):
-                raise ValueError("Invalid triangle preview")
-        return value
+    @model_validator(mode="after")
+    def check_mesh(self) -> "ObjectModel":
+        if self.mesh_base64 is None:
+            if self.mesh_format == "photo-v1":
+                raise ValueError("Missing photo")
+            return self
+        raw = base64.b64decode(self.mesh_base64, validate=True)
+        if not raw or len(raw) > 1_000_000:
+            raise ValueError("Invalid mesh size")
+        if self.mesh_format == "photo-v1":
+            validate_photo(raw)
+        elif len(raw) % 48 or not all(
+            math.isfinite(v) for xyz in struct.iter_unpack("<3f4x", raw) for v in xyz
+        ):
+            raise ValueError("Invalid triangle preview")
+        return self
 
     key: Key
     stage: Literal["shell", "big", "small", "movers"]
