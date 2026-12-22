@@ -491,8 +491,10 @@ def pair_place(place_id: UUID, db: DbSession, response: Response) -> s.PairingRe
 def redeem_pairing(value: s.PairingRedeem, request: Request, db: DbSession) -> s.PairedPlace:
     """Spend a code once. The phone then names `placeId` on `POST /places/phone`."""
     place_id = place_pairing.redeem(db, value.code, device_hash(request))
-    place = scene(db, place_id)
-    place_pairing.check_place(place)
+    # A hidden place must not disclose its UUID through a scene lookup error.
+    place = db.get(Scene, place_id, populate_existing=True)
+    if place is None or place.deleted_at is not None or not place.phone_owned:
+        raise NotFoundError("pairing", "code")
     result = s.PairedPlace(place_id=place.id, name=place.name)
     save(db)
     return result

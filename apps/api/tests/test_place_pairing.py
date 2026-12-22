@@ -136,7 +136,10 @@ def test_operator_places_cannot_be_paired(keys: TestClient) -> None:
 def test_a_deleted_place_stops_redeeming(keys: TestClient) -> None:
     body = pair(keys)
     assert keys.delete(f"{ROOT}/{body['placeId']}", headers=ADMIN).status_code == 204
-    assert keys.post(REDEEM, json={"code": body["code"]}, headers=phone()).status_code == 404
+    response = keys.post(REDEEM, json={"code": body["code"]}, headers=phone())
+    assert response.status_code == 404
+    assert body["placeId"] not in response.text
+    assert response.json()["detail"] == "pairing code not found"
 
 
 def test_an_unmatched_first_visit_stopped_in_a_paired_place_sets_the_frame(
