@@ -1351,13 +1351,28 @@ class JobSupervisor:
                 path = target / filename
                 if not path.is_file():
                     path.parent.mkdir(parents=True, exist_ok=True)
-                    self._storage.download_file(key, path)
+                    try:
+                        self._storage.download_file(key, path)
+                    except Exception:
+                        # A lost diff reply can leave a full archive plus a
+                        # redundant promise. Only normalize knows which members
+                        # are missing. Keep ordinary and transient errors fatal.
+                        if (
+                            path.parent != target / bundle_segments.LIVE_DIR
+                            or self._storage.head_object(key) is not None
+                        ):
+                            raise
+                        log.warning("worker: live segment %s is missing", path.name)
                 progress(downloaded, len(wanted))
             log.info(
                 "worker: job %s upload ready (%d files, %d bytes), preparation %.1f s",
                 job.id,
                 len(wanted),
-                sum((target / filename).stat().st_size for _, filename in wanted),
+                sum(
+                    (target / filename).stat().st_size
+                    for _, filename in wanted
+                    if (target / filename).is_file()
+                ),
                 time.monotonic() - began,
             )
 

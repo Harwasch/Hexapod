@@ -300,3 +300,33 @@ def test_worker_ignores_segments_never_offered_by_diff() -> None:
     db.scalars.return_value = [BundleSegment(id=uuid.uuid4(), storage_key="unused")]
     capture = Capture(id=uuid.uuid4(), slug=f"hex-{uuid.uuid4()}")
     assert bundle_segments.members_for(db, capture) == []
+
+
+def test_missing_segment_does_not_block_full_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.models import CaptureFile, UploadStatus
+
+    db = Mock(spec=Session)
+    storage = Mock()
+    capture = Capture(
+        id=uuid.uuid4(),
+        files=[
+            CaptureFile(
+                filename="capture.hexcap", storage_key="archive", status=UploadStatus.COMPLETE
+            )
+        ],
+    )
+    db.get.return_value = capture
+    monkeypatch.setattr(bundle_segments, "members_for", lambda *_: [(uuid.uuid4(), "missing")])
+
+    def download(key: str, target: Path) -> int:
+        if key == "missing":
+            raise FileNotFoundError()
+        return target.write_bytes(b"full")
+
+    storage.download_file.side_effect = download
+    storage.head_object.return_value = None
+    supervisor = JobSupervisor(Mock(), storage, WorkerConfig(workdir_root=tmp_path))
+    supervisor._seed(db, Job(id=uuid.uuid4(), capture_id=capture.id), ("upload",), tmp_path / "run")
+    assert next(tmp_path.rglob("capture.hexcap")).read_bytes() == b"full"
