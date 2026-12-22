@@ -4,12 +4,10 @@ import { test, expect, vi } from "vitest";
 import { AgentPanel } from "./AgentPanel";
 
 test("shows the ratchet and queues a nudge through the authenticated room client", async () => {
-  const read = vi
-    .fn()
-    .mockResolvedValue({
-      steps: [{ action: "blocked", reason: "quota" }],
-      versions: [{ version: 3, score: { psnr: 24, lpips: 0.31, depthMm: 22 } }],
-    });
+  const read = vi.fn().mockResolvedValue({
+    steps: [{ action: "blocked", reason: "quota" }],
+    versions: [{ version: 3, score: { psnr: 24, lpips: 0.31, depthMm: 22 } }],
+  });
   render(<AgentPanel read={read} items={[]} close={vi.fn()} />);
   fireEvent.click(screen.getByText("Agent"));
   expect(await screen.findByText("blocked quota")).toBeTruthy();
