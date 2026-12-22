@@ -9,12 +9,14 @@ depends_on = None
 
 
 def upgrade() -> None:
-    # Additive. One row per day, charged by the scene workers after each GPU call.
+    # Additive. One row per day, including one outstanding GPU reservation.
     op.execute("""
     CREATE TABLE live_gpu_days (
       day date PRIMARY KEY,
       seconds double precision NOT NULL DEFAULT 0 CHECK (seconds >= 0),
       calls integer NOT NULL DEFAULT 0,
+      reservation uuid,
+      reserved_until timestamptz,
       updated_at timestamptz NOT NULL DEFAULT now());
     """)
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+from uuid import UUID
 
 from sqlalchemy import CheckConstraint, Date, DateTime, Integer, func, text
 from sqlalchemy.dialects.postgresql import DOUBLE_PRECISION
@@ -20,6 +21,8 @@ class LiveGpuDay(Base):
         DOUBLE_PRECISION, nullable=False, server_default=text("0")
     )
     calls: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    reservation: Mapped[UUID | None]
+    reserved_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

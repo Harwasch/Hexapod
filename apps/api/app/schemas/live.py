@@ -304,17 +304,24 @@ class LiveWakeRead(CamelModel):
 
 
 class LiveGpuCharge(CamelModel):
-    """GPU wall time a scene worker spent since its last report (0 to only ask)."""
+    """Reserve with reserveId before dispatch. Report seconds once with the same settleId."""
 
     seconds: float = Field(default=0, ge=0, le=3600)
     calls: int = Field(default=0, ge=0, le=1000)
+    reserve_id: uuid.UUID | None = None
+    settle_id: uuid.UUID | None = None
+
+    @model_validator(mode="after")
+    def single_operation(self) -> LiveGpuCharge:
+        if self.reserve_id and (self.settle_id or self.seconds or self.calls):
+            raise ValueError("Reserve separately from reporting GPU time")
+        return self
 
 
 class LiveGpuBudget(CamelModel):
-    """Today's live-preview GPU budget (UTC). `gpu`: another call may start. `capped`:
-    today's budget is spent, CPU preview only until midnight UTC. `off`: no GPU budget."""
+    """A reserveId request grants one call only on gpu. Otherwise keep the CPU tile."""
 
     day: date
     used_seconds: float
     budget_seconds: float
-    state: Literal["gpu", "capped", "off"]
+    state: Literal["gpu", "capped", "off", "busy"]

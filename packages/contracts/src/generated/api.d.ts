@@ -2003,7 +2003,7 @@ export interface paths {
         put?: never;
         /**
          * Charge and check the live-preview GPU's daily budget
-         * @description Scene workers report the GPU wall time they spent since their last report and learn whether another call may start today (UTC). Write token only.
+         * @description Scene workers reserve GPU time before dispatch and settle by ID after success. Only a reservation authorizes work. UTC day, write token only.
          */
         post: operations["charge_live_gpu_api_v1_live_gpu_post"];
         delete?: never;
@@ -10070,8 +10070,7 @@ export interface components {
         };
         /**
          * LiveGpuBudget
-         * @description Today's live-preview GPU budget (UTC). `gpu`: another call may start. `capped`:
-         *     today's budget is spent, CPU preview only until midnight UTC. `off`: no GPU budget.
+         * @description A reserveId request grants one call only on gpu. Otherwise keep the CPU tile.
          */
         LiveGpuBudget: {
             /** Budgetseconds */
@@ -10085,13 +10084,13 @@ export interface components {
              * State
              * @enum {string}
              */
-            state: "gpu" | "capped" | "off";
+            state: "gpu" | "capped" | "off" | "busy";
             /** Usedseconds */
             usedSeconds: number;
         };
         /**
          * LiveGpuCharge
-         * @description GPU wall time a scene worker spent since its last report (0 to only ask).
+         * @description Reserve with reserveId before dispatch. Report seconds once with the same settleId.
          */
         LiveGpuCharge: {
             /**
@@ -10099,11 +10098,15 @@ export interface components {
              * @default 0
              */
             calls?: number;
+            /** Reserveid */
+            reserveId?: string | null;
             /**
              * Seconds
              * @default 0
              */
             seconds?: number;
+            /** Settleid */
+            settleId?: string | null;
         };
         /** LiveKeyframe */
         LiveKeyframe: {

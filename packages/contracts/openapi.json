@@ -15352,7 +15352,7 @@
       },
       "LiveGpuBudget": {
         "additionalProperties": false,
-        "description": "Today's live-preview GPU budget (UTC). `gpu`: another call may start. `capped`:\ntoday's budget is spent, CPU preview only until midnight UTC. `off`: no GPU budget.",
+        "description": "A reserveId request grants one call only on gpu. Otherwise keep the CPU tile.",
         "properties": {
           "budgetSeconds": {
             "title": "Budgetseconds",
@@ -15367,7 +15367,8 @@
             "enum": [
               "gpu",
               "capped",
-              "off"
+              "off",
+              "busy"
             ],
             "title": "State",
             "type": "string"
@@ -15388,7 +15389,7 @@
       },
       "LiveGpuCharge": {
         "additionalProperties": false,
-        "description": "GPU wall time a scene worker spent since its last report (0 to only ask).",
+        "description": "Reserve with reserveId before dispatch. Report seconds once with the same settleId.",
         "properties": {
           "calls": {
             "default": 0,
@@ -15397,12 +15398,36 @@
             "title": "Calls",
             "type": "integer"
           },
+          "reserveId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reserveid"
+          },
           "seconds": {
             "default": 0,
             "maximum": 3600.0,
             "minimum": 0.0,
             "title": "Seconds",
             "type": "number"
+          },
+          "settleId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settleid"
           }
         },
         "title": "LiveGpuCharge",
@@ -44493,7 +44518,7 @@
     },
     "/api/v1/live/gpu": {
       "post": {
-        "description": "Scene workers report the GPU wall time they spent since their last report and learn whether another call may start today (UTC). Write token only.",
+        "description": "Scene workers reserve GPU time before dispatch and settle by ID after success. Only a reservation authorizes work. UTC day, write token only.",
         "operationId": "charge_live_gpu_api_v1_live_gpu_post",
         "requestBody": {
           "content": {

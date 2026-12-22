@@ -143,12 +143,19 @@ def wake_live(settings: SettingsDep, response: Response) -> LiveWakeRead:
     dependencies=[RequireWriteToken],
     summary="Charge and check the live-preview GPU's daily budget",
     description=(
-        "Scene workers report the GPU wall time they spent since their last report and "
-        "learn whether another call may start today (UTC). Write token only."
+        "Scene workers reserve GPU time before dispatch and settle by ID after success. "
+        "Only a reservation authorizes work. UTC day, write token only."
     ),
 )
 def charge_live_gpu(value: LiveGpuCharge, db: DbSession, settings: SettingsDep) -> LiveGpuBudget:
-    budget = live_gpu.charge(db, settings, value.seconds, value.calls)
+    budget = live_gpu.charge(
+        db,
+        settings,
+        value.seconds,
+        value.calls,
+        reserve_id=value.reserve_id,
+        settle_id=value.settle_id,
+    )
     return LiveGpuBudget(
         day=budget.day,
         used_seconds=round(budget.used_seconds, 1),
