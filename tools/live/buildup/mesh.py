@@ -63,8 +63,8 @@ class MeshArchive:
             for key, (item, data) in items:
                 await self.write(key, item, data)
                 done += 1
-        except asyncio.CancelledError:
-            # A disconnect cancels the periodic flush mid-batch. Keep what was
+        except (asyncio.CancelledError, Exception):
+            # A disconnect or failed resync interrupts the periodic flush mid-batch. Keep what was
             # not confirmed (newer offers win) so the final drain writes it.
             for key, value in items[done:]:
                 self.pending.setdefault(key, value)
@@ -84,7 +84,12 @@ class MeshArchive:
             if exc.status == 409:
                 # Another worker or an earlier run wrote this chunk. Learn its
                 # version and retry with the newest bytes on the next tick.
-                await self.resync()
+                self.pending.setdefault(key, (item, data))
+                try:
+                    await self.resync()
+                except (aiohttp.ClientError, TimeoutError):
+                    logger.warning("Mesh resync unavailable, retrying")
+            elif exc.status >= 500 or exc.status in (408, 429):
                 self.pending.setdefault(key, (item, data))
             else:
                 logger.warning("Mesh chunk unavailable (%s)", exc.status)

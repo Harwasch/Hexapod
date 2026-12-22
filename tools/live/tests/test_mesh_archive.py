@@ -154,3 +154,16 @@ async def test_a_cancelled_flush_keeps_unwritten_chunks() -> None:
     gate.set()
     await archive.drain()
     assert sorted(key for key, _, _ in writer.writes) == ["mesh:phone:7", "mesh:phone:8"]
+
+
+@pytest.mark.asyncio
+async def test_transient_http_failure_keeps_the_whole_mesh_batch() -> None:
+    class Unavailable(FakeWriter):
+        async def commit(self, element: dict, blob: bytes, expected: int = 0) -> int:
+            raise aiohttp.ClientResponseError(None, (), status=503)  # type: ignore[arg-type]
+
+    archive = MeshArchive(Unavailable())
+    archive.offer("phone", chunk(7, 1))
+    archive.offer("phone", chunk(8, 1))
+    await archive.flush()
+    assert len(archive.pending) == 2

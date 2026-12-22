@@ -34,6 +34,7 @@ def test_lifecycle_and_capacity(tmp_path):
     child.wait.side_effect = [subprocess.TimeoutExpired("change", 4), 0]
     sup.tick(68)
     child.kill.assert_called_once()
+    assert child.wait.call_args_list[0].kwargs["timeout"] > 10
     assert list(sup.groups) == ["b", "c"]
 
 

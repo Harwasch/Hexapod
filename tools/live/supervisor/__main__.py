@@ -182,7 +182,8 @@ class Supervisor:
         children = [c.process for c in group.children.values() if c.process is not None]
         for child in children:
             child.terminate()
-        until = time.monotonic() + 4
+        # buildup.serve allows ten seconds for its final HTTP mesh drain.
+        until = time.monotonic() + 12
         for child in children:
             try:
                 child.wait(timeout=max(0, until - time.monotonic()))
