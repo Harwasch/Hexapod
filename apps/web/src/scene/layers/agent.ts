@@ -38,7 +38,7 @@ function draw(item: Item) {
       ? e.parts
       : [{ pose: e.pose, color: isShell ? 0xafc4d7 : 0x96aec6, size: shape.size.toArray() }];
   for (const p of parts) {
-    const [x, y, z] = p.size;
+    const { x, y, z } = new T.Vector3().fromArray(p.size);
     let geometry: T.BufferGeometry;
     if (proxy && e.class === "plant")
       geometry = new T.CylinderGeometry(0.5, 0.5, 1, 20).scale(x, y, z);
