@@ -468,6 +468,13 @@ def batch(
         now = utcnow()
         if any(value.event and value.event.kind in {"departed", "arrived"} for value in values):
             raise InvalidInputError("Reserved scan event")
+        if any(
+            (
+                value.element.id if value.op == "upsert" and value.element else value.id or ""
+            ).startswith("agent:model:")
+            for value in values
+        ):
+            raise InvalidInputError("Reserved model element")
         result = [s.RevisionRead.model_validate(append(db, head, value, now)) for value in values]
     db.commit()
     return result

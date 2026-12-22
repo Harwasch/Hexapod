@@ -27,6 +27,7 @@ from app.api.v1 import (
     land_views,
     layers,
     live,
+    modeling,
     phone,
     places,
     plans,
@@ -111,4 +112,5 @@ api_v1.include_router(ask.router)
 api_v1.include_router(property_router)
 api_v1.include_router(scenes.router)
 api_v1.include_router(scene_library.router)
+api_v1.include_router(modeling.router)
 api_v1.include_router(places.router)

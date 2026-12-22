@@ -1,0 +1,102 @@
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+from pytest import MonkeyPatch
+
+from app.config import get_settings
+
+ROOT = "/api/v1/scenes"
+
+
+def test_leased_review_and_history(client: TestClient, monkeypatch: MonkeyPatch) -> None:
+    scene = ROOT + "/" + client.post(ROOT, json={"name": "Desk"}).json()["id"]
+    url = scene + "/agent"
+    task = client.post(url + "/tasks", json={"text": "Adjust lamp"}).json()["tasks"][0]["id"]
+    claim = dict(region="west", fingerprint="first", scan=None, task=task)
+    lease = client.post(url + "/claim", json=claim).json()["lease"]["id"]
+    assert client.post(url + "/claim", json=claim).status_code == 409
+    reserve = dict(lease=lease, action="reserve", reserveCents=300)
+    assert client.post(url + "/steps", json=reserve).status_code == 200
+    assert client.post(url + "/steps", json=reserve).status_code == 409
+    pose = [0, 0, 0, 0, 0, 0, 1]
+    bounds = [-1] * 3 + [1] * 3
+    for ref in ("kf:1", "kf:2"):
+        frame = {
+            "id": ref,
+            "pose": pose,
+            "bounds": bounds,
+            "layer": "photo",
+            "class": "keyframe",
+            "provenance": "observed",
+            "evidenceRefs": [],
+        }
+        assert client.post(scene + "/versions", json=dict(op="upsert", element=frame)).is_success
+    part = dict(pose=pose, size=[2] * 3, color=17)
+    box = dict(name="floor", key="floor", stage="shell", bounds=bounds, parts=[part])
+    lamp = dict(box, key="lamp", stage="small", name="lamp")
+    before = dict(psnr=9, lpips=0.5, depthMm=20)
+    score = dict(before, psnr=10)
+    draft = dict(
+        lease=lease,
+        parent=0,
+        author="opus",
+        reviewer="astra",
+        approved=True,
+        evidence=["kf:1"],
+        held=["kf:2"],
+        before=before,
+        score=score,
+        objects=[box, lamp],
+        source="code",
+    )
+    versions = url + "/versions"
+    for update in (
+        dict(reviewer="opus"),
+        dict(approved=False),
+        dict(held=["kf:1"]),
+        dict(score=before),
+        dict(score=dict(score, lpips=0.51)),
+        dict(score=dict(score, depthMm=21)),
+    ):
+        assert client.post(versions, json={**draft, **update}).status_code == 409
+    first = client.post(versions, json=draft).json()
+    assert first["version"]["changed"] == ["floor", "lamp"]
+    assert client.post(versions, json=draft).status_code == 409
+    touches = dict(
+        draft,
+        author="astra",
+        reviewer="opus",
+        objects=[box],
+        parent=1,
+        before=score,
+        score=dict(score, lpips=0.4),
+    )
+    assert client.post(versions, json=touches).json()["revisions"][0]["op"] == "remove"
+    assert client.post(url + "/steps", json=dict(lease=lease, action="done")).json()["tasks"] == []
+    assert client.post(url + "/claim", json=claim).status_code == 409
+    assert client.post(url + "/rollback/1").json()["version"]["version"] == 3
+    assert client.get(versions + "/1").json()["objects"] == [box, lamp]
+    lamp_id = "agent:model:lamp"
+    assert client.post(scene + "/versions", json={"op": "remove", "id": lamp_id}).status_code == 422
+    items = client.get(scene + "/snapshot").json()["elements"]
+    assert any(e["id"] == lamp_id and e["parts"] == [part] for e in items)
+    monkeypatch.setattr(get_settings(), "api_write_token", str(uuid4()))
+    assert client.get(url).status_code == 401
+    assert client.post(url + "/tasks", json={"text": "bad"}).status_code == 401
+
+
+def test_stop_fences_in_flight_work(client: TestClient) -> None:
+    scan = str(uuid4())
+    scene = ROOT + "/" + client.post(ROOT, json={"name": "Place", "scanId": scan}).json()["id"]
+    url = scene + "/agent"
+    claim = dict(region="east", fingerprint="first", scan=scan)
+    lease = client.post(url + "/claim", json=claim).json()["lease"]["id"]
+    assert client.post(ROOT + "/phone/" + scan + "/stop").is_success
+    step = dict(lease=lease, action="building")
+    assert client.post(url + "/steps", json=step).status_code == 409
+    assert client.post(
+        scene + "/build", json=dict(scanId=scan, quality="fast", keepImproving=True)
+    ).is_success
+    assert client.post(url + "/steps", json=step).is_success
+    blocked = client.post(url + "/steps", json=dict(step, action="blocked", reason="quota")).json()
+    assert blocked["retryAt"] and not blocked["completed"]
