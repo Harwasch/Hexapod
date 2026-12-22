@@ -37,6 +37,8 @@ interface Stats {
   kind: string;
 }
 
+// Waits of 1, 2, 4 … 32 s: about a minute in all.
+const JOIN_RETRY_MAX_MS = 32_000;
 const encoder = new TextEncoder(),
   decoder = new TextDecoder();
 export function join(
@@ -440,7 +442,19 @@ export function join(
     status = "Online";
     await snapshot();
   }
-  void connect().catch(() => {
+  // A room stopped while idle takes a few seconds to start, so keep trying for about a minute.
+  async function connectWithRetry() {
+    for (let wait = 1000; ; wait *= 2) {
+      try {
+        return await connect();
+      } catch (error) {
+        if (closed || wait > JOIN_RETRY_MAX_MS) throw error;
+        await new Promise((resolve) => setTimeout(resolve, wait));
+        if (closed) return;
+      }
+    }
+  }
+  void connectWithRetry().catch(() => {
     status = "Offline";
     pendingSeek?.abort();
     notify();
