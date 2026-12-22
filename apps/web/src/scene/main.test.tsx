@@ -219,7 +219,10 @@ test("the Add entry shows a pairing code for a phone place", async () => {
   render(<App />);
   fireEvent.click(await screen.findByText("Add"));
   expect(await screen.findByTestId("pair-code")).toHaveTextContent("ABCD-EFGH");
-  expect(screen.getByRole("img", { name: "Pairing QR code" }).innerHTML).toContain("qr-code");
+  const image = screen.getByRole("img", { name: "Pairing QR code" });
+  const svg = decodeURIComponent(image.getAttribute("src") ?? "");
+  expect(svg).toContain('xmlns="http://www.w3.org/2000/svg"');
+  expect(svg).toContain("qr-code");
   expect(screen.getByLabelText("Observations")).toBeInTheDocument();
 });
 
@@ -297,4 +300,18 @@ test("a spent code can be replaced before expiry in both views of a place", asyn
   act(() => vi.advanceTimersByTime(600_000));
   expect(screen.queryByTestId("pair-qr")).toBeNull();
   expect(request).toHaveBeenCalledTimes(1);
+});
+
+test("cached QR markup only renders as an image", () => {
+  keep({
+    placeId: "one",
+    name: "Studio",
+    code: "ABCD-EFGH",
+    link: "hex://pair?code=ABCDEFGH",
+    expiresAt: new Date(Date.now() + 600_000).toISOString(),
+    qrSvg: "<svg><foreignObject><button>Injected</button></foreignObject></svg>",
+  });
+  render(<PairCode placeId="one" />);
+  expect(screen.queryByText("Injected")).toBeNull();
+  expect(screen.getByRole("img", { name: "Pairing QR code" })).toHaveAttribute("src");
 });

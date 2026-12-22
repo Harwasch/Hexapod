@@ -247,10 +247,6 @@
   border-radius: 12px;
   background: white;
 }
-.pair-qr svg {
-  width: 100%;
-  height: auto;
-}
 .pair-qr.empty {
   background: #191e26;
   color: #7c8796;

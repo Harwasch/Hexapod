@@ -2,6 +2,13 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Plus, QrCode, RotateCw, Smartphone, X } from "lucide-react";
 import { clock, kept, left, PAIRED, pairing, PairingError, type Pairing } from "./pairing";
 
+// Segno omits the namespace for inline HTML. Restore it for a standalone
+// image so cached markup never becomes active content in the operator page.
+function qrImage(svg: string) {
+  const document = svg.replace(/^<svg(?![^>]*\sxmlns=)/, '<svg xmlns="http://www.w3.org/2000/svg"');
+  return "data:image/svg+xml," + encodeURIComponent(document);
+}
+
 /** The QR code a phone scans to stream into this place. `fallback` for operator places. */
 export function PairCode({
   placeId,
@@ -55,12 +62,11 @@ export function PairCode({
   return (
     <section className={"pair-code" + (large ? " large" : "")} aria-label="Pair phone">
       {live ? (
-        <div
+        <img
           className="pair-qr"
-          role="img"
-          aria-label="Pairing QR code"
+          alt="Pairing QR code"
           data-testid="pair-qr"
-          dangerouslySetInnerHTML={{ __html: value.qrSvg }}
+          src={qrImage(value.qrSvg)}
         />
       ) : (
         <div className="pair-qr empty">

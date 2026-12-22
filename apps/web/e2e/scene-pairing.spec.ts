@@ -49,7 +49,9 @@ test("New place shows a code, the phone redeems it and streams into that place",
     place = decodeURIComponent(new URL(page.url()).hash.slice(1));
     const code = page.locator(".scene-status").getByTestId("pair-code");
     await expect(code).toHaveText(/^[0-9A-Z]{4}-[0-9A-Z]{4}$/);
-    await expect(page.locator(".scene-status").getByTestId("pair-qr").locator("svg")).toBeVisible();
+    const qr = page.locator(".scene-status").getByTestId("pair-qr");
+    await expect(qr).toBeVisible();
+    await qr.evaluate((image) => (image as HTMLImageElement).decode());
     await expect(page.locator(".scene-status").getByTestId("pair-left")).toHaveText(/^\d+:\d\d$/);
     await shot("pairing");
 
