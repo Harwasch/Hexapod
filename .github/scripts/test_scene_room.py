@@ -26,7 +26,7 @@ class RoomDeployTests(unittest.TestCase):
         self.apps = {deploy.API}
         self.keys = {}
         self.ips = [{"Type": "shared_v4", "Address": "192.0.2.2"}]
-        self.machines = [{"ID": "iad1", "Region": "iad"}, {"ID": "sjc1", "Region": "sjc"}]
+        self.machines = [{"ID": "iad1", "Region": "iad", "State": "stopped"}, {"ID": "sjc1", "Region": "sjc"}]
         self.fly_token = "FlyV1 fm2_" + uuid4().hex
         self.tokens_for = []
         folder = tempfile.TemporaryDirectory()
@@ -51,7 +51,7 @@ class RoomDeployTests(unittest.TestCase):
             return json.dumps(self.machines)
         if family == "machine":
             self.assertEqual((command, app), ("destroy", deploy.SERVICES))
-            self.assertIn("--force", args)
+            self.assertNotIn("--force", args)
             self.machines = [m for m in self.machines if m["ID"] != args[0]]
             return ""
         if family == "tokens":
@@ -73,6 +73,13 @@ class RoomDeployTests(unittest.TestCase):
         self.assertIn("--stage", args)
         # Fly merges staged secrets into the app's existing ones.
         self.keys.setdefault(app, {}).update(arg.split("=", 1) for arg in args if "=" in arg)
+
+    def test_relocation_requires_a_drained_services_machine(self):
+        for state in ("started", "starting", "stopping", None):
+            self.machines = [{"ID": "iad1", "Region": "iad", "State": state}]
+            with self.assertRaises(SystemExit):
+                deploy.relocate()
+            self.assertNotIn(("machine", "destroy"), self.calls)
 
     def test_bootstrap_and_repeat(self):
         log = io.StringIO()

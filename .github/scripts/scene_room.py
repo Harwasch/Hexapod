@@ -62,20 +62,24 @@ def stage(app, **values):
 
 
 def services_region():
-    return tomllib.loads(SERVICES_CONFIG.read_text())["primary_region"]
+    config = tomllib.loads(SERVICES_CONFIG.read_text())
+    if config.get("app") != SERVICES or not config.get("primary_region"):
+        raise SystemExit("Invalid scene services deployment target")
+    return config["primary_region"]
 
 
 def relocate():
-    """Destroy services machines outside primary_region; the deploy recreates one there.
-
-    The supervisor is stateless (a temporary folder), so a region move loses nothing but
-    the workers of a scene that is live at that moment, which reconnect on the new one.
-    """
+    """Move only drained services machines. A concurrent wake must veto destruction."""
     region = services_region()
-    for machine in rows("machines", "list", "--app", SERVICES):
-        if machine.get("region") and machine["region"] != region:
-            fly("machine", "destroy", str(machine["id"]), "--app", SERVICES, "--force")
-            print(f"Destroyed services machine in {machine['region']}; deploy creates {region}")
+    moving = [
+        machine for machine in rows("machines", "list", "--app", SERVICES)
+        if machine.get("region") and machine["region"] != region
+    ]
+    if any(machine.get("state") != "stopped" for machine in moving):
+        raise SystemExit("Drain and stop out-of-region scene services before relocating")
+    for machine in moving:
+        fly("machine", "destroy", str(machine["id"]), "--app", SERVICES)
+        print(f"Destroyed stopped services machine in {machine['region']}; deploy creates {region}")
 
 
 def wake_tokens():
@@ -142,8 +146,9 @@ def provision(target):
         stage(
             SERVICES, API_WRITE_TOKEN=os.environ["API_WRITE_TOKEN"], API_BASE_URL=BASE
         )
-        relocate()
         wake_tokens()
+        if target != "room":
+            relocate()
 
 
 if __name__ == "__main__":

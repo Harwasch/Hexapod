@@ -599,8 +599,9 @@ Independent archived captures and their R2 objects survive scene deletion.
   `api_latency` (p50 and max of its `/scenes/active` round trips) every two
   minutes; compare it and the smoke's `firstLiveElementSeconds` with the `iad`
   figures, and set `primary_region = "iad"` again if the writes cost more than
-  the media path saves. The bootstrap destroys a services machine outside
-  `primary_region` so the deploy recreates it there; it is stateless. It has no
+  the media path saves. Drain sessions and stop the old supervisor before
+  relocating. The bootstrap only destroys stopped services machines outside
+  `primary_region` so the deploy can recreate one there. It has no
   public listener. Keep one machine per app.
   The supervisor polls `GET /api/v1/scenes/active` every two seconds. Only
   connected, non-retired sensors count. Stop ends recording while observation
