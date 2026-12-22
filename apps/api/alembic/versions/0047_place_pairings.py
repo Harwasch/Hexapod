@@ -6,7 +6,7 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision = "0046_place_pairings"
+revision = "0047_place_pairings"
 down_revision = "0045_bundle_segments"
 branch_labels = None
 depends_on = None
@@ -31,5 +31,5 @@ def downgrade() -> None:
     if os.environ.get("HEX_ALLOW_LOSSY_DOWNGRADE") != "1" and op.get_bind().scalar(
         sa.text("SELECT EXISTS (SELECT FROM place_pairings WHERE expires_at > now())")
     ):
-        raise RuntimeError("0046 downgrade would drop live pairing codes")
+        raise RuntimeError("0047 downgrade would drop live pairing codes")
     op.execute("DROP TABLE place_pairings;")
