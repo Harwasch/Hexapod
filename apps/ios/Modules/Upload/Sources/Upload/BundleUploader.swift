@@ -231,6 +231,9 @@ public actor BundleUploader {
     let (data, response) = try await transport.data(for: request)
     let status = response.statusCode
     guard (200..<300).contains(status) else {
+      if status == 409, UploadDiagnostics.code(data) == "archive_incomplete" {
+        throw UploadError.archiveIncomplete
+      }
       throw UploadError.http(status, detail: UploadDiagnostics.detail(data, credential: credential))
     }
     return try JSONDecoder().decode(Response.self, from: data)

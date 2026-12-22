@@ -19,6 +19,11 @@ public enum UploadDiagnostics {
     let detail: String?
   }
 
+  /// The Problem's machine-readable `code`, if the body is a Problem.
+  static func code(_ data: Data) -> String? {
+    (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? String
+  }
+
   /// Keep only problem messages, never raw response bodies, signed URLs, request
   /// headers, validation inputs or NSError descriptions (which can contain URLs).
   static func detail(_ data: Data, credential: String? = nil) -> String? {

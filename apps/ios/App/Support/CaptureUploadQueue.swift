@@ -193,6 +193,27 @@ import Upload
       SessionJournal.note(.upload(status), in: capture.directory)
     }
     defer { starting.remove(id) }
+    guard await attempt(capture, siteName: siteName, siteID: siteID) else { return }
+    await requireFullArchive(capture)
+    // The server refuses only the short archive's size, so this rebuild goes through.
+    if await attempt(capture, siteName: siteName, siteID: siteID) { issues[id] = "Retry upload" }
+  }
+
+  /// The server lost members the archive left out. Only this phone still has them:
+  /// forget the upload state and the short archive, and never omit again for this scan.
+  func requireFullArchive(_ capture: LocalCapture) async {
+    await stop(capture)
+    let directory = capture.uploadDirectory
+    await Task.detached(priority: .utility) { FullArchive.require(in: directory) }.value
+    UploadRetryBook.clear(directory)
+    states[capture.id] = nil
+    issues[capture.id] = nil
+    preparationFailures.remove(capture.id)
+  }
+
+  /// One pass of preparation and upload. True when the server asked for a full archive.
+  private func attempt(_ capture: LocalCapture, siteName: String?, siteID: UUID?) async -> Bool {
+    let id = capture.id
     if states[id] == nil, FileManager.default.fileExists(
       atPath: capture.uploadDirectory.appendingPathComponent("upload.json").path) { states[id] = capture.upload }
     issues[id] = nil
@@ -206,16 +227,16 @@ import Upload
         issues[id] = "Retry upload"
         await record(error, for: capture)
       }
-      return
+      return false
     }
     let config = ServiceConfiguration(defaults: .standard)
     guard !config.writeToken.isEmpty || capture.upload != nil || uploaders[id] != nil else {
       issues[id] = "Sign in"
-      return
+      return false
     }
     guard let api = config.apiRoot else {
       issues[id] = "API unavailable"
-      return
+      return false
     }
     do {
       let details = await Task.detached { capture.details }.value
@@ -227,8 +248,7 @@ import Upload
       } else {
         // Live first: leave out what the server already holds from this scan's stream.
         var omitting: [String: String] = [:]
-        if let scan = UUID(uuidString: capture.id), !FileManager.default.fileExists(
-          atPath: capture.uploadDirectory.appendingPathComponent("upload.json").path) {
+        if let scan = UUID(uuidString: capture.id), FullArchive.mayOmit(in: capture.uploadDirectory) {
           omitting = await UploadDiff.omitted(bundle: capture.directory,
             api: api, bundleID: scan, token: APICredentials.token, transport: PhoneHistory.UploadTransport())
         }
@@ -253,6 +273,8 @@ import Upload
       issues[id] = nil
       do {
         try await uploader.resume()
+      } catch UploadError.archiveIncomplete {
+        return true
       } catch UploadError.missingCredentials {
         issues[id] = "Sign in"
       } catch {
@@ -271,6 +293,7 @@ import Upload
         await record(error, for: capture)
       }
     }
+    return false
   }
 
   func refresh(_ capture: LocalCapture, reconcile: Bool = false) async {
@@ -351,6 +374,11 @@ import Upload
             try await refineInCloud(capture)
             try CloudRefineIntent.complete(for: capture)
             issues[capture.id] = nil
+          } catch UploadError.archiveIncomplete {
+            // The confirmed intent stays. Refine again once the full archive is stored.
+            await requireFullArchive(capture)
+            await start(capture, siteName: nil, siteID: nil)
+            continue
           } catch { issues[capture.id] = "Retry cloud" }
           return
         }
@@ -454,5 +482,31 @@ enum PreparedArchive {
     #endif
     try CaptureArchive.write(bundle: bundle, to: partial, omitting: omitting)
     try fm.moveItem(at: partial, to: archive)
+  }
+}
+
+/// Set when the server lost members a shortened archive left out. Durable, and never
+/// cleared: every later preparation of this scan sends the full archive.
+enum FullArchive {
+  static let marker = "full-archive.required"
+
+  /// Only a first preparation asks the diff. Once upload.json exists its multipart
+  /// state owns a fixed archive.
+  static func mayOmit(in directory: URL) -> Bool {
+    let fm = FileManager.default
+    return !fm.fileExists(atPath: directory.appendingPathComponent(marker).path)
+      && !fm.fileExists(atPath: directory.appendingPathComponent("upload.json").path)
+  }
+
+  /// Marker first, so a crash part way can only leave a full rebuild to do.
+  static func require(in directory: URL) {
+    let fm = FileManager.default
+    try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
+    fm.createFile(atPath: directory.appendingPathComponent(marker).path, contents: Data())
+    for name in (try? fm.contentsOfDirectory(atPath: directory.path)) ?? []
+    where name == "upload.json" || name.hasPrefix("capture.hexcap")
+      || (name.hasPrefix("part") && name.hasSuffix(".body")) {
+      try? fm.removeItem(at: directory.appendingPathComponent(name))
+    }
   }
 }

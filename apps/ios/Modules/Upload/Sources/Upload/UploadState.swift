@@ -6,6 +6,9 @@ public enum UploadError: Error {
   case invalidPlan, invalidState, changedArchive, missingLocation
   case http(Int, detail: String? = nil)
   case missingETag, invalidURL, missingCredentials
+  /// The server lost members this archive left out (a 409 `archive_incomplete`).
+  /// Only a rebuilt archive with no omissions can finish this bundle.
+  case archiveIncomplete
 
   public static func isPermanent(_ error: any Error) -> Bool {
     (error as? UploadError)?.permanent ?? (error is DecodingError || error is CaptureError)
@@ -15,7 +18,8 @@ public enum UploadError: Error {
     switch self {
     case .http(let status, _): return (400...499).contains(status) && !RetryPolicy.retryable(status: status)
     case .missingCredentials, .missingETag: return false
-    case .invalidPlan, .invalidState, .changedArchive, .missingLocation, .invalidURL: return true
+    case .invalidPlan, .invalidState, .changedArchive, .missingLocation, .invalidURL, .archiveIncomplete:
+      return true
     }
   }
 }
