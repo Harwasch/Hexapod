@@ -201,3 +201,16 @@ def test_legacy_offered_id_is_claimed_once_and_never_replayed(
     assert {r.get("scanId") or r.get("captureId") for r in again} == {legacy, lone}
     url = f"/api/v1/captures/bundles/{legacy}"
     assert rooms.put(url, json={"name": "Room", "kind": "video"}, headers=theirs).status_code == 404
+
+
+def test_losing_archive_claim_cannot_bind_legacy_visit(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import MagicMock
+
+    from app.models.scene import SceneScan
+
+    db = MagicMock()
+    db.scalar.return_value = None
+    scan = SceneScan(id=uuid4(), capture_id=uuid4())
+    monkeypatch.setattr(phone_history, "claim_capture", lambda *_: False)
+    assert not phone_history.claim_scan(db, scan, "mine")
+    assert scan.device_hash is None

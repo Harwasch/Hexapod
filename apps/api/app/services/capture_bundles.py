@@ -6,16 +6,15 @@ import uuid
 from datetime import UTC, datetime
 
 from sqlalchemy import select, text
-from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.models import Capture, CaptureDevice, CaptureFile, Job
+from app.models import Capture, CaptureFile, Job
 from app.models.enums import CaptureKind, CaptureStatus, UploadStatus
 from app.models.scene import SceneScan
 from app.schemas.capture import CaptureCreate, CaptureFileCreate, CaptureFileRead
 from app.schemas.job import JobCreate
-from app.services import captures, jobs, phone_access
+from app.services import captures, jobs, phone_access, phone_history
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.storage import ObjectStorage
 
@@ -46,6 +45,13 @@ def begin(
     requested = MODEL_FORMAT if version == 2 else FORMAT
     slug = f"hex-{bundle_id}"
     existing = db.scalar(select(Capture).where(Capture.slug == slug))
+    if phone_settings is not None:
+        scan = db.get(SceneScan, bundle_id, with_for_update=True)
+        if scan is not None:
+            if scan.device_hash is not None and scan.device_hash != device:
+                raise NotFoundError("scan", bundle_id)
+            if device and scan.device_hash is None:
+                scan.device_hash = device
     if existing is not None:
         if phone_settings is not None:
             # Another installation's bundle answers 404, never its capture.
@@ -57,11 +63,6 @@ def begin(
     if payload.kind != CaptureKind.VIDEO:
         raise InvalidInputError("a capture bundle must have kind video")
     if phone_settings is not None:
-        # The bundle UUID is the scan UUID. A phone must not attach an archive
-        # to a live visit another installation is bound to.
-        scan = db.get(SceneScan, bundle_id)
-        if scan is not None and scan.device_hash is not None and scan.device_hash != device:
-            raise NotFoundError("scan", bundle_id)
         phone_access.creation_budget(db, phone_settings)
         if payload.site_id is not None:
             phone_access.check_join_site(db, payload.site_id)
@@ -80,12 +81,9 @@ def bind(db: Session, capture: Capture, device: str | None) -> None:
     Never rebinds. `begin` holds the bundle's advisory lock, and a racing
     claim from elsewhere loses on the primary key.
     """
-    if device and db.get(CaptureDevice, capture.id) is None:
-        db.execute(
-            insert(CaptureDevice)
-            .values(capture_id=capture.id, device_hash=device)
-            .on_conflict_do_nothing(index_elements=[CaptureDevice.capture_id])
-        )
+    if device:
+        if not phone_history.claim_capture(db, capture.id, device):
+            raise NotFoundError("capture", capture.id)
         db.commit()
 
 

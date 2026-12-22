@@ -18,10 +18,9 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, or_, select, update
+from sqlalchemy import ColumnElement, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
-from sqlalchemy.orm.attributes import set_committed_value
 
 from app.models import Capture, CaptureDevice
 from app.models.scene import Scene, SceneScan, Sensor
@@ -69,6 +68,7 @@ def rows(
         .join(Scene, Scene.id == SceneScan.scene_id)
         .outerjoin(Sensor, Sensor.id == SceneScan.sensor_id)
         .where(or_(*claims))
+        .order_by(SceneScan.id)
     )
     for scan, place, simulated in db.execute(stmt).tuples():
         bundle = scan.capture_id
@@ -83,6 +83,9 @@ def rows(
         if scan.device_hash is None and phone:
             if not device or not claim_scan(db, scan, device):
                 continue
+            bundle = scan.capture_id
+            if bundle:
+                linked.add(bundle)
         elif scan.device_hash is not None and scan.device_hash != device:
             continue
         found.append(
@@ -130,26 +133,14 @@ def rows(
 
 def claim_scan(db: Session, scan: SceneScan, device: str) -> bool:
     """Bind an unbound legacy visit, and its archive, to this installation once."""
-    if scan.capture_id is not None:
-        archive = db.scalar(
-            select(CaptureDevice.device_hash).where(CaptureDevice.capture_id == scan.capture_id)
-        )
-        if archive is not None and archive != device:
-            # Its archive already belongs to another installation.
-            return False
-    won = db.execute(
-        update(SceneScan)
-        .where(SceneScan.id == scan.id, SceneScan.device_hash.is_(None))
-        .values(device_hash=device)
-        .returning(SceneScan.id)
-    ).first()
-    if won is None:
-        # Another installation claimed it first.
-        db.refresh(scan)
-        return scan.device_hash == device
-    set_committed_value(scan, "device_hash", device)
-    if scan.capture_id is not None:
-        claim_capture(db, scan.capture_id, device)
+    # Bundle admission and match also lock this row before binding. Refresh the
+    # archive link after waiting, then let its unique installation claim decide.
+    db.refresh(scan, with_for_update=True)
+    if scan.deleted_at or (scan.device_hash and scan.device_hash != device):
+        return False
+    if scan.capture_id is not None and not claim_capture(db, scan.capture_id, device):
+        return False
+    scan.device_hash = device
     return True
 
 
