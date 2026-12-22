@@ -91,6 +91,8 @@ def test_dead_worker_logs_only_frames_and_exception_class(tmp_path, capsys):
         "    await join(room, grant)\n"
         "Cand[:] ufrag xY89 pwd AbCdEfGhIjKlMnOpQrStUv\n"
         "livekit.rtc.ConnectError: Authorization: Bearer demo.write-1234\n"
+        "XTimeoutAbCdEfGhIjKlMnOpQrStUv\n"
+        "xY89Error\n"
     )
     tail = service.failure_tail(path)
     assert tail == ["__main__.py:9 in run", "livekit.rtc.ConnectError"]
@@ -132,3 +134,38 @@ def test_stderr_is_bounded_and_removed_with_the_scene(tmp_path, monkeypatch):
     sup.tick(1)
     sup.tick(2)
     assert not path.exists()
+
+
+def test_worker_stdout_relays_only_structured_events(tmp_path, capsys, monkeypatch):
+    """Native libraries can print ICE credentials to stdout too. Only JSON event
+    lines reach the supervisor's stdout (Fly logs); the rest stays in the
+    bounded, owner-only local file."""
+    import io
+    import os
+    import stat
+
+    sid = str(uuid4())
+    url = "https://api/api/v1/scenes/" + sid
+    path = service.stderr_path(tmp_path, "buildup", url)
+    secret = "AbCdEfGhIjKlMnOpQrStUv"
+    lines = [
+        b'{"event": "room_joined", "worker": "buildup", "path": "direct"}\n',
+        f"a=ice-pwd:{secret}\n".encode(),
+        f'{{"candidate": "ufrag {secret}"}}\n'.encode(),
+        b'["room_joined"]\n',
+        b"\xff\xfe not text\n",
+    ]
+    service.relay(io.BytesIO(b"".join(lines)), path)
+    out = capsys.readouterr().out
+    assert [json.loads(line)["event"] for line in out.splitlines()] == ["room_joined"]
+    assert secret not in out
+    kept = path.read_bytes()
+    assert kept == b"".join(lines[1:])
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    # spawn pipes stdout through the relay and never lets the child inherit it.
+    launch = MagicMock()
+    launch.return_value.stdout = io.BytesIO(b"ufrag xY89\n")
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    service.spawn("agent", url, tmp_path)
+    assert launch.call_args.kwargs["stdout"] is subprocess.PIPE
+    assert launch.call_args.kwargs["stderr"] is not None

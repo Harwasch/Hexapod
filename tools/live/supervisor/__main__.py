@@ -11,7 +11,8 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread
+from typing import IO, BinaryIO
 from urllib.request import Request, urlopen
 from uuid import UUID
 
@@ -34,7 +35,13 @@ def discover(base: str) -> list[str]:
 
 
 _FRAME = re.compile(r'^\s*File "([^"]+)", line (\d+), in (\w+)')
-_EXCEPTION = re.compile(r"^([A-Za-z_][\w.]*(?:Error|Exception|Exit|Interrupt|Timeout\w*))\b")
+# A dotted class name, ending in a conventional suffix, followed by ":" or the
+# end of the line. Nothing after it is kept.
+_EXCEPTION = re.compile(
+    r"^((?:[A-Za-z_]\w{0,40}\.){0,6}[A-Z]\w{0,60}?"
+    r"(?:Error|Exception|Exit|Interrupt|Timeout|TimeoutError|Expired))(?::|$)"
+)
+_EVENT = re.compile(r"^[a-z][a-z_]{0,40}$")
 STDERR_LIMIT = 1 << 20  # bytes kept per worker; older diagnostics are discarded
 
 
@@ -77,19 +84,51 @@ def trim(path: Path) -> None:
         return
 
 
+def local(path: Path) -> BinaryIO:
+    """Append to a machine-local diagnostics file only this user can read."""
+    return os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "ab")
+
+
+def relay(stream: IO[bytes], path: Path) -> None:
+    """Forward a worker's structured stdout events. Everything else stays local.
+
+    A line reaches stdout (Fly logs) only when it is one JSON object with an
+    `event` name, as `link.join` and the workers print. Any other text a native
+    library writes to stdout goes to the bounded local stderr file instead.
+    """
+    for raw in stream:
+        try:
+            value = json.loads(raw)
+        except ValueError:
+            value = None
+        if isinstance(value, dict) and _EVENT.match(str(value.get("event", ""))):
+            print(json.dumps(value), flush=True)
+        else:
+            with local(path) as file:
+                file.write(raw)
+    stream.close()
+
+
 def spawn(name: str, url: str, folder: Path) -> subprocess.Popen:
     args = [sys.executable, "-m", name, url]
     if name == "refine":
         args.append(str(folder / f"refine-{url.rsplit('/', 1)[1]}.sqlite"))
     # Native RTC diagnostics may contain ICE credentials: stderr stays in a
-    # machine-local file and only a filtered traceback reaches the logs.
-    with stderr_path(folder, name, url).open("ab") as err:
-        return subprocess.Popen(
+    # machine-local file (mode 0600, inside the supervisor's 0700 temporary
+    # folder, bounded by `trim`, deleted with the scene) and only a filtered
+    # traceback reaches the logs. Stdout is relayed through the same filter.
+    path = stderr_path(folder, name, url)
+    with local(path) as err:
+        child = subprocess.Popen(
             args,
             cwd=Path(__file__).resolve().parents[1],
             env=dict(os.environ, SCENE_URL=url, LIVE_STATE=str(folder)),
+            stdout=subprocess.PIPE,
             stderr=err,
         )
+    if child.stdout is not None:
+        Thread(target=relay, args=(child.stdout, path), daemon=True).start()
+    return child
 
 
 @dataclass
