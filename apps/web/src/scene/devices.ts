@@ -45,3 +45,10 @@ export function devices<S extends Row>(sensors: S[]): { primary: S; members: S[]
 export function expandRoster<S extends { id: string; aliases?: string[] }>(rows: S[]): S[] {
   return rows.flatMap((row) => [row, ...(row.aliases ?? []).map((id) => ({ ...row, id }))]);
 }
+
+export function receiving(
+  s: { track?: unknown; bridge?: boolean; lastFrame?: number },
+  now: number,
+) {
+  return !!s.track && (!s.bridge || (s.lastFrame !== undefined && now - s.lastFrame < 3500));
+}

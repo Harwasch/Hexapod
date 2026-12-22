@@ -142,6 +142,9 @@ class Room:
                 if stamp - last < 350 or sid not in self.roster:
                     continue
                 info = self.roster[sid]
+                if info.get("bridge"):
+                    # Never put domestic camera frames into modeling history or evidence.
+                    continue
                 cal = info.get("calibration")
                 frame = event.frame
                 w, h = frame.width, frame.height

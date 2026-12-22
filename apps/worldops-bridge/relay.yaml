@@ -1,0 +1,17 @@
+app:
+  modules: [api, ws, rtsp, mp4]
+api:
+  listen: "127.0.0.1:11984"
+  allow_paths: ["/", "/api/ws"]
+rtsp:
+  listen: "127.0.0.1:18554"
+log:
+  level: disabled
+  output: ""
+streams:
+  view-01: "${WORLDOPS_CAMERA_01}"
+  view-02: "${WORLDOPS_CAMERA_02}"
+  view-03: "${WORLDOPS_CAMERA_03}"
+  main-01: "${WORLDOPS_MAIN_01}"
+  main-02: "${WORLDOPS_MAIN_02}"
+  main-03: "${WORLDOPS_MAIN_03}"

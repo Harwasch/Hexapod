@@ -6,11 +6,15 @@ import { memory, type Delta, type Snapshot } from "./store";
 import { stage } from "./stage";
 import { previewCache } from "./previews";
 import { upright, type Rotation } from "./orientation";
-import { expandRoster } from "./devices";
+import { expandRoster, receiving } from "./devices";
 import { trash } from "./trash";
 import { isManifest, LOD_FALLBACK_MS, type LodManifest } from "./lod";
 
 export interface Sensor {
+  bridge?: boolean;
+  lastFrame?: number;
+  fresh?: boolean;
+  replayable?: boolean;
   calibration?: components["schemas"]["CalibrationRead"] | null;
   id: string;
   name: string;
@@ -117,9 +121,10 @@ export function join(
     if (!closed)
       update(
         name,
-        Array.from(sensors.values(), (s) => ({ ...s })).sort((a, b) =>
-          a.name.localeCompare(b.name),
-        ),
+        Array.from(sensors.values(), (s) => ({
+          ...s,
+          fresh: status === "Online" && receiving(s, Date.now()),
+        })).sort((a, b) => a.name.localeCompare(b.name)),
         status,
         scene,
       );
@@ -183,6 +188,8 @@ export function join(
       retired.delete(info.id);
       const item = sensor(info.id);
       item.name = info.name;
+      item.bridge = info.bridge;
+      item.replayable = !info.bridge;
       item.simulated = info.simulated ?? false;
       item.color = info.kind === "phone" ? 0xffb400 : 0x4389ff;
       item.deviceId = (info as { deviceId?: string | null }).deviceId ?? null;
@@ -271,6 +278,7 @@ export function join(
     track.detach();
     const s = sensors.get(person.identity.slice(7));
     if (s?.track === track) {
+      s.lastFrame = undefined;
       s.track = undefined;
       s.rate = 0;
       notify();
@@ -283,6 +291,7 @@ export function join(
     const s = sensors.get(id);
     if (s) {
       s.level = undefined;
+      s.lastFrame = undefined;
       s.track = undefined;
       s.rate = 0;
       notify();
@@ -304,12 +313,14 @@ export function join(
       if (retired.has(person.identity.slice(7))) return;
       const s = sensor(person.identity.slice(7));
       s.dataBytes += bytes.length;
+      if (topic === "frame") s.lastFrame = received;
       if (topic === "pose" || topic === "mesh" || topic === "depth") {
         if (
           topic === "pose" &&
           (s.calibration?.registration === "drift" || s.calibration?.registration === "lost")
         )
           return;
+        if (s.bridge) return;
         const p = decode(bytes);
         if ("values" in p && !p.values.every(Number.isFinite)) return;
         if (p.kind === "depth") s.depth++;

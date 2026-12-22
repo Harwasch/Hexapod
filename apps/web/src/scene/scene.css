@@ -917,3 +917,24 @@ article,
     right: 62px;
   }
 }
+
+.tapo {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 105px;
+  align-content: start;
+}
+.tapo button {
+  color: #93bcff;
+  padding: 8px 0;
+}
+.tapo input {
+  width: 100%;
+  background: #101318;
+  border: 1px solid var(--line);
+  padding: 6px;
+  border-radius: 6px;
+  font: 12px monospace;
+}

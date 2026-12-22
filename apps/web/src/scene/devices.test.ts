@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { devices, expandRoster } from "./devices";
+import { devices, expandRoster, receiving } from "./devices";
 
 const phone = (id: string, extra: object = {}) => ({ id, name: "iPhone", kind: "phone", ...extra });
 
@@ -34,4 +34,12 @@ test("a live alias keeps the physical device when the snapshot groups visits", (
   const rows = expandRoster([{ ...phone("latest"), deviceId: "x", aliases: ["previous"] }]);
   expect(rows.map((s) => s.id)).toEqual(["latest", "previous"]);
   expect(devices(rows)).toHaveLength(1);
+});
+
+test("a connected bridge track goes offline when frames stop", () => {
+  const camera = { bridge: true, track: {}, lastFrame: 10000 };
+  expect(receiving(camera, 11000)).toBe(true);
+  expect(receiving(camera, 14000)).toBe(false);
+  expect(receiving({ ...camera, track: undefined }, 11000)).toBe(false);
+  expect(receiving({ bridge: true, track: {} }, 100)).toBe(false);
 });

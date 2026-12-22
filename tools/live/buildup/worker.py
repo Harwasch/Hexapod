@@ -310,6 +310,8 @@ async def run(
         if not p.participant or not p.participant.identity.startswith("sensor:") or not p.topic:
             return
         sid = p.participant.identity[7:]
+        if p.participant.attributes.get("bridge") == "tapo":
+            return
         if sid in builder.writer.retired:
             return
         try:

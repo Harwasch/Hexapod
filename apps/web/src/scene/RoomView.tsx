@@ -32,6 +32,7 @@ import { apiBase, sceneHeaders, type Failure } from "./api";
 import { display } from "./orientation";
 import { devices } from "./devices";
 import { trash, UNDO_KEY } from "./trash";
+import { Tapo } from "./Tapo";
 import { Confirm } from "./Confirm";
 import { PairCode } from "./Pairing";
 
@@ -78,6 +79,7 @@ function Tile({
   const frames = useRef<{ ms: number; image: HTMLCanvasElement }[]>([]);
   useEffect(() => {
     const buffer = frames.current;
+    if (!s.replayable) return;
     const timer = setInterval(() => {
       const video = ref.current;
       if (!video || video.readyState < 2) return;
@@ -91,8 +93,11 @@ function Tile({
       buffer.push({ ms: Date.now(), image });
       if (buffer.length > 120) buffer.shift();
     }, 500);
-    return () => clearInterval(timer);
-  }, []);
+    return () => {
+      clearInterval(timer);
+      buffer.length = 0;
+    };
+  }, [s.replayable]);
   useEffect(() => {
     if (cursor === null) return;
     const frame = frames.current.findLast((f) => f.ms <= cursor);
@@ -105,6 +110,7 @@ function Tile({
     context?.clearRect(0, 0, canvas?.width ?? 240, canvas?.height ?? 135);
     if (frame && cursor - frame.ms < 1500) context?.drawImage(frame.image, 0, 0);
   }, [cursor]);
+  const fresh = s.fresh;
   const phone = s.color === 0xffb400;
   return (
     <article hidden={hidden} data-level={s.level} data-sensor={s.name}>
@@ -127,8 +133,14 @@ function Tile({
         />
         {cursor !== null && <canvas ref={replay} width="240" height="135" />}
         <span>
-          <i className={s.track ? "green" : ""} />
-          {cursor === null ? (s.level ?? (s.track ? "Connecting" : "Offline")) : "Replay"}
+          <i aria-label={fresh ? "Online" : "Offline"} className={fresh ? "green" : "red"} />
+          {cursor === null
+            ? fresh
+              ? (s.level ?? "Connecting")
+              : "Offline"
+            : s.bridge
+              ? "Live only"
+              : "Replay"}
         </span>
       </div>
       {cursor === null && (
@@ -399,6 +411,13 @@ export default function RoomView({
           <AddVisit
             id={model.scene.id}
             phone={online && model.sensors.some((s) => s.color === 0xffb400 && !!s.track)}
+          />
+        )}
+        {!history && (
+          <Tapo
+            key={String(model.sensors.some((s) => s.bridge))}
+            id={model.scene.id}
+            paired={model.sensors.some((s) => s.bridge)}
           />
         )}
         <h2>

@@ -157,3 +157,27 @@ def test_visit_uses_registered_phone_lens_and_skips_pre_scan_moves():
     assert receiver.pending["new"].camera.pose == pose
     assert receiver.pending["new"].camera.intrinsics == (384 * 0.8, 270, 192, 108)
     assert not predates({"createdAt": "2026-12-02T00:00Z"}, {"time": "2026-12-01T00:00Z"})
+
+
+def test_registered_bridge_is_placed_but_never_used_as_change_evidence():
+    receiver = worker.Receiver()
+    receiver.placement.active = {"bridge"}
+    cal = {
+        "pose": [0, 0, 0, 0, 0, 0, 1],
+        "intrinsics": [1] * 4,
+        "quality": 1,
+        "registration": "registered",
+    }
+    receiver.calibrate(
+        [
+            {"id": "bridge", "kind": "tapo", "bridge": True, "calibration": cal},
+            {"id": "other", "kind": "tapo", "calibration": cal},
+        ]
+    )
+    image = np.zeros((16, 16, 3), np.uint8)
+    image[:, 8:] = 255
+    for sid in ("bridge", "other"):
+        receiver.receive(sid, image, 42)
+    assert "bridge" in receiver.placement.latest
+    assert set(receiver.pending) == {"other"}
+    assert set(receiver.cameras) == {"other"}

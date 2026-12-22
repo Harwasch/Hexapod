@@ -93,3 +93,20 @@ apps/ios/Modules/Globe/Sources/Globe/Resources/GlobeWeb/*
 !apps/ios/Modules/Globe/Sources/Globe/Resources/GlobeWeb/README.txt
 .tmp-test/
 .swift-scratch/
+
+# Windows relay, local runtime and private launch state
+.codex-run/
+apps/tapo-relay/**/obj/
+apps/worldops-bridge/**/obj/
+apps/tapo-relay/**/bin/
+apps/worldops-bridge/**/bin/
+apps/tapo-relay/**/*.exe
+apps/worldops-bridge/**/*.exe
+apps/tapo-relay/**/*.dll
+apps/worldops-bridge/**/*.dll
+apps/tapo-relay/**/*.zip
+apps/worldops-bridge/**/*.zip
+camera-settings.dat*
+bridge-secrets.dat*
+worldops-settings.dat*
+/dist/

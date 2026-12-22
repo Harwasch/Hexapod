@@ -20,6 +20,9 @@ export default tseslint.config(
       "**/playwright-report/**",
       "**/test-results/**",
       "apps/api/**",
+      // Imported go2rtc resources are byte-checked by the Windows launcher.
+      "apps/tapo-relay/player/**",
+      "apps/worldops-bridge/player/**",
       "packages/contracts/src/generated/**",
       ".agents/**",
       // Local scratch scripts (screenshots, probes) that are never committed.
@@ -101,6 +104,10 @@ export default tseslint.config(
   {
     files: ["**/*.test.{ts,tsx}", "**/e2e/**", "**/vitest.setup.ts"],
     rules: { "@typescript-eslint/no-non-null-assertion": "off" },
+  },
+  {
+    files: ["apps/tapo-relay/tests/*.cjs"],
+    rules: { "@typescript-eslint/no-require-imports": "off", "no-console": "off" },
   },
   prettier,
 );
