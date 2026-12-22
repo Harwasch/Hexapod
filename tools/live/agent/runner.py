@@ -177,7 +177,7 @@ class Job:
             work,
             self.snapshot["scene"]["id"],
             {f.ref: f for f in self.views.training},
-            list(self.room.mesh.values()),
+            await asyncio.to_thread(self.views.training_chunks),
             tracks,
             physics,
             priors,

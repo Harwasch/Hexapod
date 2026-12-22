@@ -8,7 +8,9 @@ from typing import Any
 import numpy as np
 
 from agent.geometry import Frame
+from agent.rendering import photo
 from buildup.places import unpack
+from protocol import Packet
 
 Row = dict[str, Any]
 
@@ -66,6 +68,40 @@ class Window:
             seen.add(digest)
             (held if digest[0] % 4 == 0 else train).append(f)
         return cls(train, held)
+
+    def training_chunks(self) -> list[Packet]:
+        """Rebuild the preview from training rays. A fused ARKit anchor's timestamp
+        is its last transmission and says nothing about its contributing views.
+        """
+        chunks: list[Packet] = []
+        # Match the geometry helper's 16k sample budget across the window.
+        # Full resolution remains available for each frame via see(kind="mesh").
+        per_view = 16_000 // max(1, len(self.training))
+        for frame in self.training:
+            surface = photo(frame)
+            faces = surface.faces
+            if len(faces) > per_view:
+                faces = faces[np.linspace(0, len(faces) - 1, per_view, dtype=int)]
+            ms = (
+                int(datetime.fromisoformat(frame.created_at).timestamp() * 1000)
+                if frame.created_at
+                else 0
+            )
+            # Even with no shared vertices 256 triangles fit a v1 data packet.
+            for start in range(0, len(faces), 256):
+                vertices, indices = np.unique(
+                    faces[start : start + 256].ravel(), return_inverse=True
+                )
+                chunks.append(
+                    Packet(
+                        "add",
+                        ms,
+                        tuple(surface.vertices[vertices, :3].ravel().tolist()),
+                        anchor=len(chunks),
+                        indices=tuple(indices.tolist()),
+                    )
+                )
+        return chunks
 
     def next_job(self, snapshot: Row, status: Row) -> Row | None:
         now = datetime.now(UTC)
