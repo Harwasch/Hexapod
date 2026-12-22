@@ -1,8 +1,10 @@
 """Outbound, disposable scene worker. The API owns leases, proposals and the queue."""
 
 import asyncio
+import base64
 import json
-from datetime import datetime
+import os
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -16,6 +18,21 @@ from agent.models import Models
 from agent.room import Room
 from agent.tools import Studio, review_tools, studio_tools
 from agent.workspace import Blocked, Workspace
+
+
+def keep_evidence(author: str, result: Row) -> None:
+    """Operator-only: AGENT_EVIDENCE_DIR keeps each judged proposal's scores and comparison JPEGs."""
+    root = os.getenv("AGENT_EVIDENCE_DIR")
+    if not root:
+        return
+    out = Path(root) / f"{datetime.now(UTC):%Y%m%dT%H%M%S}-{author}"
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "scores.json").write_text(
+        json.dumps({"before": result["before"], "score": result["score"]}, indent=2)
+    )
+    for kind in ("worst", "baselineWorst"):
+        for i, image in enumerate(result.get(kind, [])):
+            (out / f"{kind}-{i}.jpg").write_bytes(base64.b64decode(image))
 
 
 async def observations(room: Room, snapshot: Row) -> Window:
@@ -114,6 +131,7 @@ class Job:
             json.dumps({"event": "judged", "author": author, "before": before, "score": score}),
             flush=True,
         )
+        keep_evidence(author, result)
         if not improves(before, score):
             return False
         worst = result["worst"]

@@ -77,4 +77,9 @@ def evaluate(
     baseline = geometry(old) if old else [photo(f) for f in train]
     before = score(baseline, held, distance)
     after = score(geometry(new), held, distance)
-    return {"before": before["metrics"], "score": after["metrics"], "worst": after["worst"]}
+    return {
+        "before": before["metrics"],
+        "score": after["metrics"],
+        "worst": after["worst"],
+        "baselineWorst": before["worst"],
+    }
