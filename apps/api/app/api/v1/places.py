@@ -17,13 +17,15 @@ from app.api.deps import DbSession, LimitPairing, RequireWriteOrPhoneKey, Settin
 from app.api.v1.scenes import (
     append,
     founding,
-    lock_scan,
     mint,
     operator,
     save,
     scene,
     stop_scan,
     visible_preview,
+)
+from app.api.v1.scenes import (
+    lock_scan as lock_scan,
 )
 from app.models.base import utcnow
 from app.models.scene import Element, Revision, Scene, ScenePreview, SceneScan, Sensor
