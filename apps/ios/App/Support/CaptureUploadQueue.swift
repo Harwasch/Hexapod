@@ -107,10 +107,20 @@ import Upload
     guard uploaders[capture.id] == nil else { return }
     uploaders[capture.id] = uploader
     let updates = uploader.updates
-    Task { [weak self] in
+    Task { [weak self, weak uploader] in
       for await _ in updates {
-        guard let self else { return }
+        guard let self, let uploader, self.uploaders[capture.id] === uploader else { return }
         await self.refresh(capture)
+        // A delegate's advance() has no enqueue caller to catch the 409.
+        // Give a foreground start first refusal and never reset its successor.
+        if self.states[capture.id]?.archiveIncomplete == true {
+          await self.starts[capture.id]?.value
+          guard self.uploaders[capture.id] === uploader,
+            !FileManager.default.fileExists(atPath: capture.uploadDirectory
+              .appendingPathComponent(FullArchive.marker).path) else { return }
+          await self.enqueue(capture)
+          return
+        }
       }
     }
   }
@@ -129,7 +139,9 @@ import Upload
   func enqueue(_ capture: LocalCapture, siteName: String? = nil, siteID: UUID? = nil,
     manual: Bool = false) async {
     await start(capture, siteName: siteName, siteID: siteID, manual: manual)
-    if manual && CloudRefineIntent.pending(for: capture) { monitorRefinement(capture) }
+    if (manual || replaced.contains(capture.id)) && CloudRefineIntent.pending(for: capture) {
+      monitorRefinement(capture)
+    }
     uploadRevision += 1
   }
 
@@ -140,7 +152,8 @@ import Upload
     let id = capture.id
     let directory = capture.uploadDirectory
     var book = UploadRetryBook.current(directory, now: now())
-    if (states[id] ?? saved(capture))?.uploadComplete == true {
+    let state = states[id] ?? saved(capture)
+    if state?.uploadComplete == true || state?.archiveIncomplete == true {
       UploadRetryBook.clear(directory)
       return true
     }

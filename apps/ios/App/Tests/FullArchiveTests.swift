@@ -88,6 +88,7 @@ private func size(_ url: URL) throws -> Int {
   var refused = false
   do { try await uploader.resume() } catch UploadError.archiveIncomplete { refused = true }
   #expect(refused)
+  #expect(try UploadState.load(from: uploads.appendingPathComponent("upload.json")).archiveIncomplete == true)
   #expect(await server.paths.last?.hasSuffix("/bundle-upload") == true)
 
   let queue = CaptureUploadQueue(fixtureAPI: nil)
@@ -259,4 +260,38 @@ private struct NoBuild: ModelRebuilding {
     update: @escaping @Sendable (ModelUpdate) async -> Void) async throws {
     throw CaptureError.unsupported
   }
+}
+
+@Test @MainActor func fullArchiveRegistrationOutsideEnqueueWakesTheQueue() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let folder = try recording(root)
+  let scan = try #require(UUID(uuidString: folder.lastPathComponent))
+  let api = URL(string: "https://api.example.invalid/api/v1")!
+  var state = try UploadState(bundleID: scan, name: "Room", totalBytes: 5)
+  state.siteID = UUID()
+  state.apiBase = api.absoluteString
+  state.captureID = "capture-1"
+  let capture = LocalCapture(directory: folder, upload: state)
+  let uploads = capture.uploadDirectory
+  try FileManager.default.createDirectory(at: uploads, withIntermediateDirectories: true)
+  let file = uploads.appendingPathComponent("upload.json")
+  try state.save(to: file)
+  try Data("short".utf8).write(to: uploads.appendingPathComponent("capture.hexcap"))
+  let first = LostSegmentServer()
+  let retry = LostSegmentServer(acceptsReplacement: true)
+  let uploader = try BundleUploader(directory: uploads, apiBase: api, token: { "k" }, transport: first)
+  let queue = CaptureUploadQueue(fixtureAPI: nil)
+  queue.apiRoot = { api }
+  queue.credential = { "k" }
+  queue.uploadTransport = retry
+  queue.attach(uploader, to: capture)
+  // Like a delegate-driven advance, the uploader has no enqueue caller to catch the error.
+  do { try await uploader.resume() } catch UploadError.archiveIncomplete {}
+  for _ in 0..<200 where queue.states[capture.id]?.uploadComplete != true {
+    try await Task.sleep(for: .milliseconds(10))
+  }
+  #expect(await first.paths.count == 1)
+  #expect(await retry.paths.count == 2)
+  #expect(try UploadState.load(from: file).uploadComplete)
 }

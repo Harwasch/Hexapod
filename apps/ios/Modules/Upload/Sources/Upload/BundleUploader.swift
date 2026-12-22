@@ -263,6 +263,7 @@ public actor BundleUploader {
 
   public func resume() async throws {
     guard !abandoned else { throw CancellationError() }
+    if state.archiveIncomplete == true { throw UploadError.archiveIncomplete }
     if state.uploadComplete {
       // The old single-part uploader left its final body behind.
       try removeStaleBodies(keeping: [])

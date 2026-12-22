@@ -112,11 +112,14 @@ public struct UploadState: Codable, Equatable, Sendable {
   /// Set only after the server acknowledges the completed archive. Optional for v1 files.
   public var storedInCloud: Bool?
   public var lastError: String?
+  // A background window can receive the 409 without a waiting resume() caller.
+  public private(set) var archiveIncomplete: Bool?
   public private(set) var paused: Bool?
 
   // Persist categories only. Transport errors can include the full signed URL.
   mutating func record(_ error: any Error) {
     // A malformed manifest in the immutable archive cannot recover on retry.
+    if case UploadError.archiveIncomplete = error { archiveIncomplete = true }
     let permanent = UploadError.isPermanent(error)
     lastError = permanent ? "Upload failed" : nil
     paused = permanent ? nil : true
@@ -207,6 +210,7 @@ public struct UploadState: Codable, Equatable, Sendable {
     jobID = try values.decodeIfPresent(String.self, forKey: .jobID)
     storedInCloud = try values.decodeIfPresent(Bool.self, forKey: .storedInCloud)
     lastError = try values.decodeIfPresent(String.self, forKey: .lastError)
+    archiveIncomplete = try values.decodeIfPresent(Bool.self, forKey: .archiveIncomplete)
     paused = try values.decodeIfPresent(Bool.self, forKey: .paused)
     enum Counts: CodingKey { case partsCompleted, partsTotal }
     let counts = try decoder.container(keyedBy: Counts.self)
