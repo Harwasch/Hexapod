@@ -18,6 +18,7 @@ import numpy as np
 from buildup.budget import Budget, Gate, GpuMeter, Policy, sensor_kind
 from buildup.geometry import Cloud, splat_tiles
 from buildup.worker import Tile, Writer, run
+from supervisor.jobs import scene_job
 
 MODAL = Path(__file__).resolve().parents[3] / "infra" / "modal" / "live_preview.py"
 
@@ -77,6 +78,7 @@ class Refiner:
         self.gate = gate
         self.previous: Cloud | None = None
 
+    @scene_job
     async def __call__(self, tile: Tile, version: int, writer: Writer) -> None:
         # Not admitted (always-on camera outside a burst, or today's budget spent): the
         # CPU tile already committed stays as it is.

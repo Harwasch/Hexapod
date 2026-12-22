@@ -249,3 +249,30 @@ def test_api_latency_is_logged_without_identifiers(tmp_path, capsys):
     lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     latency = [line for line in lines if line["event"] == "api_latency"]
     assert len(latency) == 1 and set(latency[0]) == {"event", "p50_ms", "max_ms", "samples"}
+
+
+async def test_idle_teardown_does_not_interrupt_an_inflight_scene_job(tmp_path, monkeypatch):
+    from supervisor.jobs import scene_job
+
+    monkeypatch.setenv("LIVE_STATE", str(tmp_path))
+    monkeypatch.setenv("SCENE_URL", "https://api/scenes/a")
+
+    active = service.Active(["a"])
+    sup = idle_supervisor(tmp_path, MagicMock(return_value=active))
+    sup.tick(0)
+    child = sup.groups["a"].children["agent"].process
+    active.clear()
+    sup.tick(1)
+
+    @scene_job
+    async def finish_write():
+        sup.tick(700)
+        child.terminate.assert_not_called()
+        assert not sup.idle(700)
+
+    await finish_write()
+    sup.tick(701)
+    child.terminate.assert_called_once()
+    assert not sup.groups
+    assert not sup.idle(1300)
+    assert sup.idle(1301)

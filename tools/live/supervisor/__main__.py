@@ -8,6 +8,7 @@ asked for the live services in the `X-Live-Wanted-Age` header of /scenes/active,
 app left open keeps the machine up for the same window after its last wake.
 """
 
+import fcntl
 import json
 import os
 import re
@@ -283,7 +284,16 @@ class Supervisor:
                 elif group.idle is None:
                     group.idle = now
                 elif now - group.idle >= self.grace:
-                    self.stop(scene)
+                    # Exclude new jobs through termination. Busy workers get another
+                    # poll, and a returning sensor can still reclaim the group.
+                    path = self.folder / f"jobs-{scene}.lock"
+                    with path.open("a") as jobs:
+                        try:
+                            fcntl.flock(jobs, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            continue
+                        self.stop(scene)
+                    path.unlink(missing_ok=True)
             for scene in active:
                 if len(self.groups) >= self.limit:
                     break
