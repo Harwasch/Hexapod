@@ -17,6 +17,7 @@ from app.models.scene import (
     Scene,
     SceneEvent,
     ScenePreview,
+    SceneScan,
     Sensor,
 )
 from app.models.scene_library import LibraryEntry
@@ -298,6 +299,11 @@ def test_presence_and_deletion(client: TestClient, monkeypatch: MonkeyPatch, db:
     db.expire_all()
     head = db.get(Scene, UUID(scene))
     assert head and head.deleted_at
+    # The place took its visits with it at the same moment. Age both: a visit
+    # still inside its own window keeps the place (place_retention.purge).
+    for visit in db.scalars(select(SceneScan).where(SceneScan.scene_id == head.id)):
+        assert visit.deleted_at == head.deleted_at
+        visit.deleted_at -= timedelta(days=8)
     head.deleted_at -= timedelta(days=8)
     db.commit()
     place_retention.purge(db, write=True)
