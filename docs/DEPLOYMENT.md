@@ -171,7 +171,7 @@ without them.
 - **two worker slots**: `WORKER_CONCURRENCY=1` general slot and `WORKER_CPU_ONLY_SLOTS=1`,
   which claims only recipes with no `gpu:` stage, so a one-minute `splat-ingest` is not
   queued behind a two-hour training run and two training runs never share the machine.
-- **a liveness check** on `GET /api/v1/health/live`, returning status and API version
+- **a liveness check** on `GET /healthz`, returning status and API version
   without opening a database session. `/api/v1/health` keeps its PostGIS check for
   humans and `deploy.yml`.
 - **`kill_signal = "SIGTERM"`, `kill_timeout = "30s"`.** The worker treats SIGTERM as a stop
@@ -336,7 +336,7 @@ automatic wake is unavailable: start `pnpm dev:research` locally or set
 **Expected quiet period:** with no active jobs or other database clients, allow about
 10 minutes from the last job finishing: five minutes until both worker groups stop
 (the capture loop can overshoot by one 30 s poll), then Neon's configured idle delay
-(five minutes for this deployment). Fly probes `/api/v1/health/live` every 15 s and
+(five minutes for this deployment). Fly probes `/healthz` every 15 s and
 no longer extend that delay. The web health hook polls the database-backed endpoint
 every 60 s while its tab is visible, so a visible Hexapod tab keeps Neon awake. A hidden
 tab never polled (TanStack Query's default, which `useHealth` now states explicitly), so
@@ -362,11 +362,10 @@ for native archives or `/phone/captures/{id}/process` for web uploads. New initi
 IDs. Existing queued/running jobs continue normally. The preview `/refine` action also returns
 its existing job while running, rather than creating another run.
 
-`PHONE_UPLOAD_AUTO_PROCESS=true` opts native phone bundles back into processing when their
-single archive completes; it does not auto-process administrative uploads or partial web
-photo sets. Keep it false for the manual-spend policy. Phone-key requests to
+The legacy `PHONE_UPLOAD_AUTO_PROCESS` override is ignored. Scene Build records an explicit
+choice and waits for the complete archive before queuing High or Max. Phone-key requests to
 `/captures/{id}/process-bundle` and `/phone/captures/{id}/process` must send
-`X-Hex-Refine: 1` while the flag is false. Missing or invalid headers receive 409,
+`X-Hex-Refine: 1` regardless of that setting. Missing or invalid headers receive 409,
 "Update the app to refine in the cloud", without creating a job. This blocks older
 clients' automatic process calls. Write-token/admin requests keep their existing behavior;
 `POST /captures/{id}/process` creates a new run with the operator's options. Explicit phone
@@ -516,6 +515,178 @@ and a full cold boot (`fly.toml` estimates about 10 seconds or more to import th
 The 10-second per-attempt timeout cuts and retries an attempt that is still waiting for
 a boot; the server's boot carries on. The site-detail deadline allows this whole budget
 plus one second for the final response or error to settle.
+
+## Live Reality
+
+### First production release
+
+Use one reviewed revision for all four dispatches. The new dispatch workflow must
+be present on the default branch for GitHub to offer it. Wait for each run to
+finish before starting the next. Check that `FLY_API_TOKEN` can create apps and
+allocate a paid IP in `FLY_ORG` (default `personal`), deploy both apps and stage
+secrets on `twin-api`. An app-only token lacks those permissions. The existing
+`API_WRITE_TOKEN` must match the operator credential on `twin-api`.
+
+| Order | Workflow         | Inputs                                                | Check before continuing                                                                                                                           |
+| ----- | ---------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1     | `scene-room.yml` | `target=both`, `skip_smoke=true`                      | Record the dedicated IPv4. Expect one running machine per app and HTTP 200 at `https://hex-scene-room.fly.dev/`. Discovery can fail until step 2. |
+| 2     | `deploy.yml`     | `target=api`, `api_base_url=https://twin-api.fly.dev` | The release command upgrades Neon and the API loads staged credentials. Check API health, then run the Simulated smoke below.                     |
+| 3     | `deploy.yml`     | `target=web`, `api_base_url=https://twin-api.fly.dev` | Open the Pages gallery with an operator session. Confirm the scene list and a live viewer join. Preserve the site's existing Land setting.        |
+| 4     | `modal.yml`      | `smoke=true`, `iterations=500`, `tier=l4`             | Check the existing pipeline deployment and paid synthetic training smoke. Set `smoke=false` for deployment alone.                                 |
+
+[The bootstrap](../.github/scripts/scene_room.py) creates missing Fly apps.
+When the room lacks `LIVEKIT_KEYS`, it generates a random pair and passes it to flyctl over stdin,
+stages `LIVEKIT_URL=wss://hex-scene-room.fly.dev`, `LIVEKIT_API_KEY` and
+`LIVEKIT_API_SECRET` on the API, then stages the matching key map on the room.
+Only the public IPv4 crosses steps. Keep the signing credentials exclusively in
+Fly. The supervisor receives the API root and operator token. For later
+releases choose `target=room`, `services` or `both` and leave `skip_smoke=false`
+to join the intended room with an API grant. The public health check always runs.
+Room deploys can interrupt sessions. Wait for scans to finish first.
+
+### Simulated smoke
+
+With the operator token in the environment, run from a machine with the Live
+Reality dependencies and a free scene slot. Keep credentials out of shell
+arguments and logs.
+
+```bash
+cd tools/live
+uv sync --frozen
+HEAVY_CPUS=8 heavy uv run python -m scripts.prod_smoke https://twin-api.fly.dev \
+  --seconds 25 --expected-room wss://hex-scene-room.fly.dev
+```
+
+Expect exit zero and one JSON report with `ok`, `joined` and `deleted` true.
+The Simulated phone and subscriber share a monotonic clock. Pose and mesh
+p50/p95 measure send → room → receive in milliseconds. The first SPZ preview
+and shell times include worker startup and API polling. After Stop, the
+fixture solves both mounts against a noisy simulated phone sweep, saves
+calibrations and publishes the two Tapos. Check both registration results.
+Use `--join-only` for the workflow's short check. Neither mode creates a capture
+or requests GPU training.
+
+The command disconnects clients, deletes only its own scene and checks for 404.
+If interrupted, locate the exact `scanId` or scene UUID reported, confirm it is
+the Simulated smoke, then use the operator-only `DELETE /api/v1/scenes/{scene_id}`.
+The scene owns its sensors, calibration histories, events, versions, elements,
+library objects and binary preview tiles in Postgres. They cascade together.
+Independent archived captures and their R2 objects survive scene deletion.
+
+### Network and worker checks
+
+- `hex-scene-room` runs LiveKit 1.14.1 in `sjc` to keep the interactive phone
+  and viewer path near West Coast users. Fly terminates HTTPS/WSS on 443 and
+  forwards HTTP to 7880. ICE uses raw TCP 7881 and UDP 7882 on a dedicated
+  IPv4. At boot `infra/livekit/start.py` resolves `fly-global-services` inside
+  the machine and checks the UDP bind. `rtc.ips.includes` selects that exact
+  local /32 for the UDP mux. `rtc.node_ip` advertises the allocated public IPv4
+  with `use_external_ip=false` so STUN cannot substitute an egress address.
+  Fly machines cannot reach that UDP port or ICE TCP through the proxy, so
+  `start.py` also adds the machine's 6PN address (`FLY_PRIVATE_IP`) as a /128.
+  It matches no `node_ip` rule and stays an unrewritten host candidate, which
+  the `hex-scene-services` workers use directly over the private network.
+  Each worker logs `room_joined` with the selected `path` (expect
+  `udp fdaa:…:7882 host`), or one `room_join_failed` line with `stage` and
+  `reason` after the SDK's three retries.
+- Verify the selected candidate pair and actual media on a phone over Wi-Fi
+  and cellular. Repeat with UDP blocked and check ICE TCP 7881. A successful
+  HTTPS probe covers only signaling. There is no TURN relay for networks
+  blocking both media ports.
+- `hex-scene-services` runs in `sjc` beside the room (moved from `iad`,
+  2026-12): phone video reaches the workers in-region, and each preview and
+  revision write now crosses to `twin-api` in `iad`. The supervisor logs
+  `api_latency` (p50 and max of its `/scenes/active` round trips) every two
+  minutes; compare it and the smoke's `firstLiveElementSeconds` with the `iad`
+  figures, and set `primary_region = "iad"` again if the writes cost more than
+  the media path saves. Drain sessions and stop the old supervisor before
+  relocating. The bootstrap only destroys stopped services machines outside
+  `primary_region` so the deploy can recreate one there. It has no
+  public listener. Keep one machine per app.
+  The supervisor polls `GET /api/v1/scenes/active` every two seconds. Only
+  connected, non-retired sensors count. Stop ends recording while observation
+  may continue. Empty scenes retain a slot for 30 seconds. `MAX_SCENES` defaults
+  to 2. Check JSON `scene_start`, `worker_start`, `worker_exit`, `scene_stop`
+  and `discovery_failed` lines. Worker retries back off to 60 seconds.
+- The change process tracks movers, checks registration and consumes the
+  refinement listener's per-scene queue. It waits for a measured floor.
+  The home hub still owns RTSP, private baseline files and image-based mount
+  solves. Cloud subscribers reject lost or drifting mounts. The scene image
+  uses the CPU SPZ path. The separate Modal release handles pipeline jobs.
+  See [device preflight](../apps/ios/SDK_PREFLIGHT.md#production-scene-preflight--2026-12-20).
+
+### Idle stop, pre-wake and the GPU budget
+
+Both apps stop when nobody needs them, and are started again before a scan:
+
+- **Room.** Fly's proxy stops `hex-scene-room` once no proxied TCP connection is
+  open (`auto_stop_machines = "stop"`, `min_machines_running = 0`). Phones,
+  viewers and workers all hold a signaling WebSocket on 443 for their whole
+  session, so a live room is never stopped under a scan; UDP media neither keeps
+  it up nor starts it. Any request on 443 starts it.
+- **Services.** The supervisor exits 0 after `SERVICES_IDLE_EXIT_S` (600 s) with
+  no active scene, no worker group and no wake reported by the API
+  (`X-Live-Wanted-Age` on `/scenes/active`), logging `services_idle_exit`.
+  Restart is `on-failure`, so the machine stays stopped. Discovery of a room Fly
+  reports stopped answers `[]` without asking it (which would start it), so
+  neither the supervisor nor an open index page keeps the room up.
+- **Pre-wake.** The iPhone app calls `POST /api/v1/live/wake` (phone key) when it
+  comes to the foreground, and the web viewer (write token) when a place opens.
+  The API starts the stopped machines through the Machines API with
+  `LIVE_ROOM_FLY_TOKEN` and `LIVE_SERVICES_FLY_TOKEN`, deploy tokens each scoped
+  to one app, which the bootstrap stages on `twin-api` (deploy the API after the
+  first services release to activate them; until then the route answers
+  `unmanaged`). A phone grant also wakes them off
+  the request path. Answers are shared for 15 s (3 s while starting) and bucketed
+  per client, so repeated wakes start nothing twice.
+- **GPU budget.** The live-preview L4 (`buildup --gpu`, infra/modal/live_preview.py,
+  `max_containers=1`, `scaledown_window=30`) asks `POST /api/v1/live/gpu` before
+  every call. One worker at a time reserves 180 seconds (120 s timeout,
+  30 s idle and 30 s startup allowance). A successful call replaces that debit
+  with estimated usage including idle. A lost reply leaves the full debit.
+  Less than 180 seconds of budget or UTC day remaining means CPU only.
+  This limits admissions. Compare actual billed time with the estimate.
+  `LIVE_GPU_DAILY_SECONDS`
+  on `twin-api` (default 7200, two L4 hours per UTC day; 0 = CPU only) caps it;
+  capped, tiles keep their CPU preview and the worker logs `gpu_budget`. Phones
+  qualify always, fixed cameras only for 60 s after the change worker commits a
+  `moved`, `removed` or `added` event. The supervisor does not pass `--gpu` today,
+  so the scene image runs CPU only until that is turned on.
+
+Measure scan start from cold with `scene-room.yml` and `full_smoke=true`,
+`cold_smoke=true`: the smoke skips deployment, waits up to 15 minutes for both
+apps to stop naturally, wakes them once as the app does, starts the scan at once and reports
+`wake`, `roomJoinedSeconds`, `firstLiveElementSeconds`, `firstSplatSeconds` and
+`firstShellSeconds`. A run without `cold_smoke` gives the warm figures.
+
+### Cost and rollback
+
+For planning, allow approximately $2/month for one dedicated IPv4, $10–15/month
+for the `shared-cpu-2x` room with 2 GB and $20–30/month for the
+`shared-cpu-4x` supervisor with 4 GB if they ran around the clock; with idle
+stop they bill only while scanning, observing or within the idle windows above
+(not yet measured). These are budget assumptions.
+Confirm current regional prices before dispatch. Add inter-region media
+traffic, public egress, Neon compute and preview storage, and any Modal runs.
+The address incurs charges while allocated, even when machines are stopped.
+
+For a worker regression, stop the services machine and redeploy the last
+known-good revision with `target=services`. For a room regression, drain sessions,
+retain the IP and key map and redeploy the last good room revision. Revert the
+Pages deployment and API image as needed, keeping the database compatible
+with both versions. Preserve the pre-release backup and avoid downgrading a
+live database. Roll Modal back by dispatching its previous revision with
+`smoke=false`. Repeat the join and full smoke after recovery.
+
+A rerun preserves existing room keys. If Fly has the room key map but has lost
+the API pair, first drain sessions. Recover the pair from an authorized backup
+or intentionally unset `LIVEKIT_KEYS` on the room with `--stage` and repeat
+steps 1 and 2 to rotate both sides. Old grants will expire or fail to reconnect.
+To turn idle stop off, set `SERVICES_IDLE_EXIT_S = "0"` and the room's services
+back to `auto_stop_machines = "off"`, `min_machines_running = 1`, and redeploy.
+To retire the feature, stop the services and room machines, remove the LiveKit
+settings on the API and redeploy it. Release the dedicated address only after
+confirming it is no longer needed for rollback.
 
 ## GPU training — Modal
 
@@ -2092,25 +2263,46 @@ Honestly, and not quietly left on the list:
 
 ### iPhone app — TestFlight (optional)
 
-`.github/workflows/ios.yml` is dispatch-only, with `testflight` (boolean, default false)
-and `bundle_id` inputs. New runs cancel superseded runs on the same ref. The `packages`
-(20-minute limit) and `app` (30-minute limit) jobs start in parallel without secrets.
-`packages` builds every local module and AppSupport for iOS Simulator, retains every
-package log, and reports all failures together. `app` builds the unsigned simulator app
-with macro validation skipped, retains its raw log alongside formatted console output,
-and lists every `error:` line in the step summary. `tests` follows `app` (45-minute limit),
-running each package with test targets on an available iPhone 17 Pro simulator, or the
-newest available iPhone/runtime. A separate `ui-tests` job also follows `app` and
-runs in parallel with `tests` (40-minute limit). It generates the `HexUITests` scheme,
-boots the simulator and waits for boot completion, then runs the app UI flows with
-per-test timeouts enabled and a 300-second default and maximum execution allowance. Screenshot attachments are retained on passing tests,
-exported with `xcresulttool export attachments`, and uploaded as `ios-ui-screenshots`
-even after a test failure. `ios-ui-result` retains the result bundle and raw UI log.
-SwiftPM and app DerivedData are cached by manifests.
+`.github/workflows/ios.yml` is dispatch-only. Set `bundle_id` to the registered
+identifier. All four switches default to false. New runs cancel superseded runs
+on the same ref. [All Linux package tests on HWGeekom](../apps/ios/TESTING.md)
+must pass before any push.
 
-With `testflight=true`, `testflight` waits for all four jobs (45-minute limit), then
-archives, signs and uploads the app. It skips with a message unless all four of these
-repository secrets exist. Make the key in App Store Connect → Users and Access →
+1. `globe` prepares web resources on Linux. Then `app` (30-minute limit) and two
+   `tests` shards (45 minutes each) start together on macOS. The shards default to
+   Apple-only simulator tests. Set `full_package_tests=true` to run
+   every module and AppSupport. Both modes report all failures and keep
+   `ios-test-logs-1` and `ios-test-logs-2`.
+2. `app` builds the unsigned Debug app and UI runner together with
+   `build-for-testing` on the `HexUITests` scheme. It skips macro validation,
+   keeps the raw log alongside formatted output and lists every `error:` line
+   in the step summary. It shares a tar of the simulator products and
+   `.xctestrun` as `ios-ui-products` for one day. Rerun `app` if it expires.
+3. After `app` passes, `ui-tests` (40-minute limit) boots the simulator while
+   downloading those products. With `testflight=true`, `archive` starts at the
+   same time (45-minute limit) and creates an ad hoc signed Release archive.
+4. Only `testflight` (15-minute limit) runs the App Store Connect export, which
+   applies the distribution signature and uploads the app and symbols. It requires
+   a successful archive, both shards and the selected UI suite. With the input
+   off, neither release job runs.
+
+The simulator jobs prefer an available iPhone 17 Pro and fall back to the newest
+available iPhone/runtime. After checking boot readiness, the UI job runs
+`test-without-building -xctestrun` with the two smoke filters or, with
+`full_ui_tests=true`, all flows. The default and maximum per-test allowances
+are 300 seconds. Even on failure, it exports screenshot attachments with
+`xcresulttool export attachments` to `ios-ui-screenshots` and retains the
+result bundle, boot log and test log in `ios-ui-result`.
+
+Set `clean_build=true` to bypass SwiftPM and compiler cache restores. Successful
+unsigned builds save fresh entries. The archive job only reuses SwiftPM downloads
+and never caches release outputs. It transfers only the encrypted `Hex.xcarchive` tar file in
+`ios-archive` for one day. The archive can contain the bundled phone key.
+GnuPG uses a passphrase derived from the full `ASC_KEY_P8` and run ID.
+Rerun the archive if the artifact expires or the key changes between jobs.
+Both jobs clean their temporary directories. Missing signing secrets skip
+archiving and upload with a notice. Configure all four repository secrets below.
+Make the key in App Store Connect → Users and Access →
 Integrations → App Store Connect API, with the **Admin** role: Apple lets only Admin keys
 use the cloud-managed distribution certificate the upload is signed with.
 
@@ -2122,14 +2314,14 @@ use the cloud-managed distribution certificate the upload is signed with.
 | `APPLE_TEAM_ID` | the 10-character team id (Membership details page) |
 
 The iOS globe bundles local Cesium resources. With dependencies already present, run
-`heavy bash apps/ios/ci_scripts/build_globe.sh` before XcodeGen. The independent `packages` and `app` jobs, plus the optional `testflight` job,
-provision Node/pnpm, install the lockfile, and run this command before their Xcode build.
-The package build needs the generated Globe resource directory even for compilation;
-`tests` and `ui-tests` download the real globe resources from `app` instead of rebuilding them.
+`heavy bash apps/ios/ci_scripts/build_globe.sh` before XcodeGen. The `globe` job provisions
+Node/pnpm, installs the lockfile and runs this command. The app, package shards
+and archive download the same `ios-globe-resources` artifact. Full UI tests get
+the globe inside the prebuilt app. The smoke transfer excludes `GlobeWeb`.
 Xcode Cloud's `ci_post_clone.sh` uses the same command and requires Node 22.12+, pnpm 10
 and the installed web dependencies in its environment. The generated approximately 11 MB
 resource tree is ignored in git; the source entry, schema and tiny splat fixture are tracked.
-All three globe builds receive the existing `VITE_CESIUM_ION_ACCESS_TOKEN` repository
+Only `globe` receives the existing `VITE_CESIUM_ION_ACCESS_TOKEN` repository
 secret, the same public read token used by the deployed web build. The embedded globe
 uses world imagery and terrain with that token. Without it, OpenStreetMap imagery
 covers bundled Natural Earth; a network failure keeps the bundled map and displays
@@ -2138,7 +2330,8 @@ Map offline. Terrain unavailability is visible. No server secret enters the glob
 The app's public `HEX_API_BASE_URL` defaults to `https://twin-api.fly.dev` (the app
 named in `fly.toml`), and `HEX_WEB_BASE_URL` to `https://twin-web-f57.pages.dev`.
 The workflow uses `vars.VITE_API_BASE_URL` when set and explicitly passes both build
-settings to app builds, UI tests and archives. These are substituted into Info.plist.
+settings to the simulator build and archive. UI tests use the values already
+substituted into the simulator app's Info.plist.
 Settings stores a pasted API credential in the Keychain and shows only that value.
 It overrides the bundled phone key; clearing it restores the bundled fallback.
 The optional GitHub secret `PHONE_API_TOKEN` is the phone key itself. Only the

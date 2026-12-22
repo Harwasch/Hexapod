@@ -1,0 +1,133 @@
+import Foundation
+import Testing
+@testable import LiveLink
+
+@Test func noPreviewWorkWhilePublishingMatchingOrBackingOff() throws {
+  var gate = PreviewAdmission()
+  #expect(gate.take(at: 0, recording: true) == nil)
+  gate.request(.place(after: 1.3))
+  #expect(gate.take(at: 1, recording: true) == nil)
+  let admitted = gate.take(at: 1.3, recording: true)
+  let sample = try #require(admitted)
+  #expect(sample.video && sample.depth && !sample.mesh)
+  for i in 2...100 { #expect(gate.take(at: Double(i), recording: true) == nil) }
+  gate.request(.place(after: 101))
+  let untracked = gate.take(at: 101, recording: true, canMatch: false)
+  #expect(untracked?.video == false && untracked?.depth == false)
+  gate.request(.place(after: 200))
+  let last = gate.take(at: 101, recording: false)
+  let stopped = try #require(last)
+  #expect(!stopped.video && !stopped.depth)
+}
+
+@Test func poseOnlyTicksDoNotCopyCameraPlanes() {
+  for (level, video, depth, mesh) in [(Level.scan, 15, 15, 10), (.watch, 10, 1, 0), (.idle, 1, 0, 0)] {
+    var gate = PreviewAdmission()
+    var plans = [PreviewAdmission.Plan]()
+    gate.request(.stream(level))
+    for tick in 0..<60 {
+      if let plan = gate.take(at: 100 + Double(tick) / 60, recording: level == .scan) {
+        plans.append(plan)
+        #expect(gate.take(at: 102, recording: true) == nil)
+        gate.request(.stream(level))
+      }
+    }
+    #expect(plans.count == level.preset.poses)
+    #expect(plans.filter(\.video).count == video)
+    #expect(plans.filter(\.depth).count == depth)
+    #expect(plans.filter(\.mesh).count == mesh)
+    gate.request(.stream(.live))
+    #expect(gate.take(at: 103, recording: true)?.video == true)
+    gate.request(.stream(.live))
+    #expect(gate.take(at: 103, recording: true) == nil)
+  }
+}
+
+@Test func roomAndMatchErrorsStayInsideThePublisher() async {
+  var attempts = 0
+  var delays = [Duration]()
+  await RoomStartRetry.run(sleep: { delays.append($0) }) {
+    attempts += 1
+    switch attempts {
+    case 1: throw URLError(.networkConnectionLost)
+    case 2: throw RoomResponseError(status: 503)
+    case 3: throw RoomResponseError(status: 403)
+    default: Issue.record("denied room retried")
+    }
+  }
+  #expect(attempts == 3)
+  #expect(delays == [.milliseconds(500), .seconds(1)])
+  await RoomStartRetry.run(sleep: { _ in throw CancellationError() }) {
+    attempts += 1
+    throw URLError(.timedOut)
+  }
+  #expect(attempts == 4)
+}
+
+@Test func brokenEncoderCanRecoverWithoutRestartingTheScan() async {
+  struct EncoderError: Error {}
+  var attempts = 0
+  var waits = [Duration]()
+  await RoomStartRetry.run(sleep: { waits.append($0) }) {
+    attempts += 1
+    if attempts == 1 { throw EncoderError() }
+  }
+  #expect(attempts == 2 && waits == [.milliseconds(500)])
+}
+
+@Test func roomRetriesRefreshTheGrantAndStopOnLocalFailure() async {
+  var resolutions = 0, attempts = 0, failures = 0, waits = 0
+  await RoomStartRetry.run(sleep: { _ in
+    waits += 1
+    if waits > 3 { throw CancellationError() }
+  }, resolve: {
+    resolutions += 1
+    return "decided place"
+  }, stopped: { _ in failures += 1 }) { place, healthy in
+    #expect(place == "decided place")
+    attempts += 1
+    if attempts == 1 { throw URLError(.networkConnectionLost) }
+    healthy(.seconds(30))
+    throw RoomLocalError.noBufferCapturer
+  }
+  #expect(resolutions == 2 && attempts == 2 && failures == 1)
+  var retry = RoomStartRetry()
+  for _ in 0..<5 { _ = retry.next(status: nil) }
+  retry.connected(for: .seconds(29))
+  #expect(retry.next(status: nil) == .seconds(8))
+  retry.connected(for: .seconds(30))
+  #expect(retry.next(status: nil) == .milliseconds(500))
+  #expect(retry.next(error: RoomLocalError.audioSetup) == nil)
+  #expect(retry.next(error: RoomLocalError.noBufferCapturer) == nil)
+  struct PersistentEncoderError: Error {}
+  var unknown = RoomStartRetry()
+  for _ in 0..<3 { #expect(unknown.next(error: PersistentEncoderError()) != nil) }
+  #expect(unknown.next(error: PersistentEncoderError()) == nil)
+  for _ in 0..<20 { #expect(unknown.next(error: URLError(.timedOut)) != nil) }
+}
+
+@Test func lostMatchReplyCannotAskAgainOrChangeTheAnsweredPlace() async {
+  var evidence = PlaceRequest(location: nil)
+  let place = UUID()
+  var prompts = 0
+  await evidence.decide(sceneID: place) { prompts += 1; return true }
+  await evidence.decide(sceneID: UUID()) { prompts += 1; return false }
+  #expect(prompts == 1 && evidence.choice == place.uuidString)
+  var fresh = PlaceRequest(location: nil)
+  await fresh.decide(sceneID: place) { false }
+  await fresh.decide(sceneID: place) { prompts += 1; return true }
+  #expect(fresh.choice == "new" && prompts == 1)
+}
+
+// A continuous sensor sends only what the link carries: one frame per request from
+// the publisher, which waits on each send. A slow link drops frames, never queues them.
+@Test func streamNeverQueuesFramesAheadOfTheLink() {
+  var gate = PreviewAdmission()
+  gate.request(.stream(.scan))
+  #expect(gate.take(at: 0, recording: true) != nil)
+  // The publisher is still sending: thirty camera frames pass without a backlog.
+  for i in 1...30 { #expect(gate.take(at: Double(i) / 30, recording: true) == nil) }
+  gate.request(.stream(.scan))
+  let next = gate.take(at: 1.04, recording: true)
+  #expect(next?.video == true && next?.depth == true)
+}

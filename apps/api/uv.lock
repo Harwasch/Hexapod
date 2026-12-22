@@ -1526,6 +1526,37 @@ wheels = [
 ]
 
 [[package]]
+name = "livekit-api"
+version = "2.1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "aiohttp" },
+    { name = "idna" },
+    { name = "livekit-protocol" },
+    { name = "multidict" },
+    { name = "protobuf" },
+    { name = "pyjwt" },
+    { name = "types-protobuf" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/ec/52/af728eda69972033e67b2356397e875ea6f576647153a7a540273101df23/livekit_api-2.1.0.tar.gz", hash = "sha256:ffdd179a66bd8d600a8095c90c83d40770f5181ae9c6b5ac9035bcbeb1342cf0", size = 26130, upload-time = "2026-12-18T16:31:01.557Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a5/5a/f30e18004b0402e56fe65886e9758eed1184d455c974efe8c1a5b2fb86c1/livekit_api-2.1.0-py3-none-any.whl", hash = "sha256:6f89b418dbc3910dc21895191ca0395c71fcf2d04f2aa5dd8407bc52c1dfb033", size = 32224, upload-time = "2026-12-18T16:31:00.395Z" },
+]
+
+[[package]]
+name = "livekit-protocol"
+version = "2.1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "protobuf" },
+    { name = "types-protobuf" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/e6/a9/515ec4e7a467d540878af6aba9dada7d783520b7d271d532825393ae9f58/livekit_protocol-2.1.0.tar.gz", hash = "sha256:06b5693e5b69dc31c9b818b05f817e9124bf715ff6caba28a059e65a16714fc6", size = 139699, upload-time = "2026-12-18T16:28:55.409Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e0/4a/c409dd09e7ed88e61c09433d2c12503c0dea807566ef43cd86bae14d30b7/livekit_protocol-2.1.0-py3-none-any.whl", hash = "sha256:d9dcbf1e9c2e9a28030291bd3f051a6e0eb8da7f6f04c6cd4116e40178eddee5", size = 169259, upload-time = "2026-12-18T16:28:54.024Z" },
+]
+
+[[package]]
 name = "mako"
 version = "1.4.1"
 source = { registry = "https://pypi.org/simple" }
@@ -2118,6 +2149,26 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/2f/db/db8e4c0cf6f70f1311060560630fd21763648e01dfbba5195a2592c052ef/onnxruntime-1.30.0-cp314-cp314-win_arm64.whl", hash = "sha256:83d543843cbd352cfa9996a6c7b92f8a480f114a18f95ff2a1acaf6921e85b6d", size = 14569360, upload-time = "2026-09-10T16:32:09.896Z" },
     { url = "https://files.pythonhosted.org/packages/24/0a/ec0a9d656e39b43887c378a5388b20c3b1e1ee43bded84580b0936466694/onnxruntime-1.30.0-cp314-cp314t-manylinux_2_28_aarch64.whl", hash = "sha256:265de607ba6f9814264e1d5d413fa7069d70f48e3049b5e460b3b04bdfcef294", size = 21348433, upload-time = "2026-09-10T16:32:12.772Z" },
     { url = "https://files.pythonhosted.org/packages/91/f0/40f74b7c00077e1e25627067ed98a70df1fef5c0e21b82849190d312554e/onnxruntime-1.30.0-cp314-cp314t-manylinux_2_28_x86_64.whl", hash = "sha256:67ad7f03433b6462c627d0f555dece80e6a26bc71e8542ced35cebd32142d1b7", size = 23579340, upload-time = "2026-09-10T16:32:15.532Z" },
+]
+
+[[package]]
+name = "opencv-python-headless"
+version = "5.1.0.95"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/6b/51/33b8c7255f3bdd920d6238aa478faf1e2136d5a51f17d826c13902ca7195/opencv_python_headless-5.1.0.95.tar.gz", hash = "sha256:9002add14b121b9a0d64dcaff48e5cac69a7987efcf2847f7db075c2d3b9633b", size = 83423991, upload-time = "2026-11-17T18:19:14.93Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a7/76/95bb6ecdb317bf839fc653d26055df7355b9290876ffebc0a8a68f0c8740/opencv_python_headless-5.1.0.95-cp37-abi3-macosx_15_0_arm64.whl", hash = "sha256:512f5c704eeedd0c550cf2daca42e4312f6d30bb047680f1563c661eb9ee7e82", size = 25824488, upload-time = "2026-11-17T17:40:36.008Z" },
+    { url = "https://files.pythonhosted.org/packages/e7/ba/e4773fad5195bbb33e4acbec6710315e90b487c23d101f8b886d8341ed7c/opencv_python_headless-5.1.0.95-cp37-abi3-macosx_15_0_x86_64.whl", hash = "sha256:1193ffb8a60d0496dbac652f052791dc0f0da6a298e215c93d1d8c9dd67b89e9", size = 47012519, upload-time = "2026-11-17T17:40:59.708Z" },
+    { url = "https://files.pythonhosted.org/packages/8c/2a/e42c34358d69a26bd5e88ba9241437c58b78876cf0d13ecc09df9042ed4f/opencv_python_headless-5.1.0.95-cp37-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:58835db7491d6564e816c4fbbedffe72afa3976dc19ccd7439916ec0e534f6c2", size = 35797194, upload-time = "2026-11-17T18:17:12.136Z" },
+    { url = "https://files.pythonhosted.org/packages/37/63/6f18cf6b25aca818c5432317f9c9db3ee87d9f03d576d1e5953910429be3/opencv_python_headless-5.1.0.95-cp37-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:93cc83677f07791a9d3284bb6b9bbf7c2ffcca05aabcee239e68ca4abaf50aa1", size = 57722171, upload-time = "2026-11-17T18:17:22.507Z" },
+    { url = "https://files.pythonhosted.org/packages/26/db/73313673e5c07eb4023c929022e6ef5f7cfd7885f7ea14019b1e1f74540a/opencv_python_headless-5.1.0.95-cp37-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:11d9753e15b8b3c56e6aa765139f722ca19ff26016d43bc81035f5d122731a81", size = 40022516, upload-time = "2026-11-17T18:17:30.669Z" },
+    { url = "https://files.pythonhosted.org/packages/c2/be/cdf44e32b580af6c0e8f237665c538e6a5a37872f865e92e08fb854d5fd9/opencv_python_headless-5.1.0.95-cp37-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:7d387d4a64abe0c737440d38b5a90822f9bbcc10c8ce06a35904d6ecf7a2fb30", size = 63704594, upload-time = "2026-11-17T18:17:50.623Z" },
+    { url = "https://files.pythonhosted.org/packages/a0/fb/2a03c688595f0c1541c31fe5a767072102f7bed82e3122e9348723c347fb/opencv_python_headless-5.1.0.95-cp37-abi3-win32.whl", hash = "sha256:3d57365e8050a968a60095fa78a108f765b094914f5ad863c45ff5cef8844069", size = 37076072, upload-time = "2026-11-17T14:37:37.864Z" },
+    { url = "https://files.pythonhosted.org/packages/26/d1/a52c8d8e1cecf86725930170dfba1c7c1f59674ac8f131e96583aa41433d/opencv_python_headless-5.1.0.95-cp37-abi3-win_amd64.whl", hash = "sha256:2fd11ce2e88feb28869ad5762a31546ce0062e7c55c130c425ccd3918a19e4fa", size = 47789463, upload-time = "2026-11-17T14:37:33.153Z" },
+    { url = "https://files.pythonhosted.org/packages/a5/72/0af4755ec5ea9fd7d478900405193f6e2d895383f26a31875e7fc7d22a12/opencv_python_headless-5.1.0.95-cp37-abi3-win_arm64.whl", hash = "sha256:a508c7c30815ccb5990d15427daf1397e33c850d8aab6efc3a5eaff035bebc80", size = 15631616, upload-time = "2026-11-17T14:37:27.735Z" },
 ]
 
 [[package]]
@@ -3767,7 +3818,9 @@ dependencies = [
     { name = "geoalchemy2" },
     { name = "httpx" },
     { name = "imageio-ffmpeg" },
+    { name = "livekit-api" },
     { name = "numpy" },
+    { name = "opencv-python-headless" },
     { name = "pandas" },
     { name = "pillow" },
     { name = "psycopg", extra = ["binary"] },
@@ -3782,6 +3835,7 @@ dependencies = [
     { name = "pyyaml" },
     { name = "rasterio" },
     { name = "rio-tiler" },
+    { name = "scipy" },
     { name = "segno" },
     { name = "sentry-sdk" },
     { name = "shapely" },
@@ -3822,9 +3876,11 @@ requires-dist = [
     { name = "geoalchemy2", specifier = ">=0.18" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "imageio-ffmpeg", specifier = ">=0.5" },
+    { name = "livekit-api", specifier = ">=1.0" },
     { name = "modal", marker = "extra == 'modal'", specifier = ">=1.5.5" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "onnxruntime", marker = "extra == 'text'", specifier = ">=1.20" },
+    { name = "opencv-python-headless", specifier = ">=4.10" },
     { name = "pandas", specifier = ">=3,<4" },
     { name = "pillow", specifier = ">=10" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },
@@ -3839,6 +3895,7 @@ requires-dist = [
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "rasterio", specifier = ">=1.4" },
     { name = "rio-tiler", specifier = ">=7" },
+    { name = "scipy", specifier = ">=1.11" },
     { name = "segno", specifier = ">=1.6" },
     { name = "sentencepiece", marker = "extra == 'text'", specifier = ">=0.2" },
     { name = "sentry-sdk", specifier = ">=2.20" },
@@ -3878,6 +3935,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/da/d2/4553c8fa9cdebfe1e84b950cf790a4d2376a97fa016e43f7c65323fa6c7d/types_defusedxml-0.7.0.20260504.tar.gz", hash = "sha256:2ab2828a3f97111ba1c16cee273ad4124a831fc9198c41bf8368ff6ea48ad300", size = 10729, upload-time = "2026-05-04T05:22:50.192Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/bf/2d/8a4b5ba1d732b8bc691f0efbb1c6f77cb5f6f473b2afe181d83d910773c5/types_defusedxml-0.7.0.20260504-py3-none-any.whl", hash = "sha256:a959e3a0a43b93e464bd625d91ec9193a2703ddc10443bdd627792485fae0b10", size = 13467, upload-time = "2026-05-04T05:22:49.319Z" },
+]
+
+[[package]]
+name = "types-protobuf"
+version = "7.37.0.20261218"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/53/de/14a83cfebc7892d3cb2ef7ce0999d17c5b2be070b3667ffffb7e3066bcfd/types_protobuf-7.37.0.20261218.tar.gz", hash = "sha256:9dcb16e91504a1ba8675e98dcb6ffb1f63e0dc763fd573b662efb215f0d0b2e5", size = 72445, upload-time = "2026-12-18T07:27:04.79Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d8/f6/3d3e03d717461b579e9c9b2b6978fff2b73ffb36f996ebc7c1f5b41ab49a/types_protobuf-7.37.0.20261218-py3-none-any.whl", hash = "sha256:cbf9833990e64b7a1127237ca5cdd64042d2abefcd6907e276ae1c24b0d09834", size = 90766, upload-time = "2026-12-18T07:27:03.96Z" },
 ]
 
 [[package]]

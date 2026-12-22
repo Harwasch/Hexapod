@@ -22,6 +22,18 @@ class ConflictError(Exception):
         self.code = code
 
 
+class GoneError(Exception):
+    """A resource that existed and cannot come back, or an upload that expired. A 410.
+
+    `code` is machine-readable (`upload_expired`, `purge_due`) so a client can stop
+    retrying and start over.
+    """
+
+    def __init__(self, message: str, *, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 class UnauthorizedError(Exception):
     """A write was attempted without the shared write token.
 

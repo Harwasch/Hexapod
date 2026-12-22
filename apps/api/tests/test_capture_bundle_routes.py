@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from datetime import UTC, datetime
 from unittest.mock import Mock
 
 import pytest
@@ -16,17 +17,23 @@ from app.api.v1.captures import router
 from app.config import Settings
 from app.models import Capture, CaptureFile, Job, JobStep
 from app.models.enums import CaptureKind, RunStatus, UploadStatus
-from app.schemas.capture import CaptureCreate
+from app.schemas.capture import (
+    CaptureCreate,
+    CaptureFileComplete,
+    CaptureFileCreate,
+    CaptureFilePartsRequest,
+)
 from app.schemas.job import JobCreate
 from app.services import capture_bundles, captures, handoff, jobs
 from app.services.errors import ConflictError, InvalidInputError, UnauthorizedError
+from app.storage import ObjectStorage
 
 
 def test_bundle_routes_require_write_or_phone_key_not_handoff() -> None:
     routes = [
         route for route in router.routes if isinstance(route, APIRoute) and "bundle" in route.path
     ]
-    assert len(routes) == 3
+    assert len(routes) == 6
     for route in routes:
         assert any(dep.dependency is require_write_or_phone_key for dep in route.dependencies)
     settings = Settings(_env_file=None, api_write_token="test-only-write-token")
@@ -151,3 +158,75 @@ def test_phone_bundle_refine_keeps_live_or_complete_job(
     assert capture_bundles.process(db, uuid.uuid4(), phone=True) is job
     assert job.status == status
     db.commit.assert_not_called()
+
+
+@pytest.mark.parametrize("version", [2, 2.0])
+def test_model_begin_recovers_numeric_version(version: float) -> None:
+    db = Mock(spec=Session)
+    capture = Capture(metadata_={"bundleFormat": capture_bundles.MODEL_FORMAT})
+    db.scalar.return_value = capture
+    payload = CaptureCreate(
+        name="Model", kind=CaptureKind.VIDEO, metadata={"bundleVersion": version}
+    )
+    assert capture_bundles.begin(db, uuid.uuid4(), payload) is capture
+    capture.metadata_ = {"bundleFormat": capture_bundles.FORMAT}
+    with pytest.raises(ConflictError):
+        capture_bundles.begin(db, uuid.uuid4(), payload)
+
+
+@pytest.mark.parametrize("version", [2.5, True, False, "2", None, 0, 3.0])
+def test_begin_rejects_invalid_versions(version: object) -> None:
+    payload = CaptureCreate(
+        name="Model", kind=CaptureKind.VIDEO, metadata={"bundleVersion": version}
+    )
+    with pytest.raises(InvalidInputError):
+        capture_bundles.begin(Mock(spec=Session), uuid.uuid4(), payload)
+
+
+def test_resume_large_model_archive_from_part_18() -> None:
+    db = Mock(spec=Session)
+    storage = Mock(spec=ObjectStorage)
+    storage.presign_part.return_value = "https://storage.example.test/part"
+    size = 1_045_093_376
+    now = datetime.now(UTC)
+    capture = Capture(
+        id=uuid.uuid4(),
+        kind=CaptureKind.VIDEO,
+        metadata_={"bundleFormat": capture_bundles.MODEL_FORMAT},
+    )
+    file = CaptureFile(
+        id=uuid.uuid4(),
+        capture=capture,
+        capture_id=capture.id,
+        filename="capture.hexcap",
+        content_type=capture_bundles.CONTENT_TYPE,
+        bytes=size,
+        storage_key="model",
+        status=UploadStatus.IN_PROGRESS,
+        upload_id="transfer",
+        parts_total=captures.count_parts(size, captures.choose_part_size(size)),
+        parts_completed=17,
+        created_at=now,
+        updated_at=now,
+    )
+    db.get.return_value = capture
+    db.scalars.return_value.all.return_value = []  # no other stale uploads to sweep
+    payload = CaptureFileCreate(
+        filename="capture.hexcap", content_type=capture_bundles.CONTENT_TYPE, bytes=size
+    )
+    recovered = capture_bundles.register(db, storage, capture.id, payload)
+    assert (recovered.id, recovered.parts_completed, recovered.parts_total) == (file.id, 17, 125)
+    storage.create_multipart.assert_not_called()
+    db.get.return_value = file
+    window = captures.presign_parts(
+        db, storage, capture.id, file.id, CaptureFilePartsRequest(first_part_number=18, count=32)
+    )
+    assert window.part_size == 8 * 1024 * 1024
+    assert [part.part_number for part in window.parts] == list(range(18, 50))
+    storage.complete_multipart.return_value = Mock(size=size, etag="stored")
+    completion = CaptureFileComplete.model_validate(
+        {"parts": [{"partNumber": n, "etag": str(n)} for n in range(1, 126)]}
+    )
+    finished = captures.complete_file(db, storage, capture.id, file.id, completion)
+    assert finished.status == UploadStatus.COMPLETE
+    assert (finished.parts_completed, finished.bytes) == (125, size)

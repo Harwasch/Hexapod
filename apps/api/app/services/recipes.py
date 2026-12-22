@@ -41,6 +41,7 @@ if TYPE_CHECKING:  # pragma: no cover - import is for typing only
 SHIPPED_RECIPE_VERSIONS: dict[str, str] = {
     "splat-ingest": "3",
     "photo-reconstruct": "18",
+    "model-reconstruct": "1",
 }
 
 
@@ -214,3 +215,22 @@ def _stage_keyed(recipe: str, params: dict[str, Any]) -> dict[str, dict[str, Any
             )
         keyed[str(stage_id)] = dict(overrides)
     return keyed
+
+
+def scan_params(quality: str) -> dict[str, Any]:
+    """v18 ARKit ingest decodes every RGB frame at native resolution."""
+    if quality not in ("high", "max") or version_of("photo-reconstruct") != "18":
+        raise InvalidInputError("Expected High or Max with photo-reconstruct v18")
+    params: dict[str, Any] = {
+        "normalize": {"capture_bundle": True},
+        "pose": {"capture_bundle": True},
+    }
+    if quality == "max":
+        params["pose"].update(max_image_size=4096, max_features=8192)
+        params["train"] = {
+            "train_max_side": None,
+            "data_factor": 1,
+            "budget_mode": "gpu-max",
+            "ship_sh_degree": 3,
+        }
+    return params

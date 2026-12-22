@@ -1,7 +1,23 @@
+enum ModelStillEncoding {
+  static let jpegQuality = 0.95
+}
+
+enum ScanDepthPolicy {
+  // Model has its own raw-depth timeline. Smoothed confidence may be
+  // absent even after the camera passed the format/depth probe.
+  static func admit(model: Bool, raw: Bool, smooth: Bool) -> Bool {
+    raw && (model || smooth)
+  }
+}
+
 #if canImport(ARKit) && os(iOS)
   @preconcurrency import ARKit
   @preconcurrency import AVFoundation
   import Accelerate
+  import CoreImage
+  import CoreMedia
+  import CoreVideo
+  import ImageIO
   import Capture
   import Foundation
 
@@ -38,12 +54,21 @@
     let timestamp: Double
     let transform: [Double], intrinsics: [Double]
     let tracking: String
+    var lens = LensMetadata()
     var exposure = CaptureExposure()
-    init(_ frame: ARFrame, exposure: CaptureExposure = CaptureExposure()) {
+    init(_ frame: ARFrame, exposure: CaptureExposure = CaptureExposure(), still: Bool = false) {
       self.exposure = exposure
+      let exif = still ? frame.exifData : [:]
+      lens = LensMetadata(
+        focalLength: (exif[kCGImagePropertyExifFocalLength as String] as? NSNumber)?.doubleValue,
+        equivalent35: (exif[kCGImagePropertyExifFocalLenIn35mmFilm as String] as? NSNumber)?.doubleValue,
+        lens: exif[kCGImagePropertyExifLensModel as String] as? String,
+        make: exif[kCGImagePropertyTIFFMake as String] as? String,
+        model: exif[kCGImagePropertyTIFFModel as String] as? String,
+        orientation: (exif[kCGImagePropertyOrientation as String] as? NSNumber)?.intValue)
       image = frame.capturedImage
       raw = frame.sceneDepth.map(ScanDepth.init)
-      smooth = frame.smoothedSceneDepth.map(ScanDepth.init)
+      smooth = frame.smoothedSceneDepth.flatMap { $0.confidenceMap == nil ? nil : ScanDepth($0) }
       timestamp = frame.timestamp
       transform = (0..<4).flatMap { row in (0..<4).map { Double(frame.camera.transform[$0][row]) } }
       intrinsics = (0..<3).flatMap { row in (0..<3).map { Double(frame.camera.intrinsics[$0][row]) }
@@ -66,27 +91,80 @@
     }
   }
 
-  /// The delegate does admission + retain only. Lock also orders stop against the last admission.
+  /// Implementations must finish borrowing the camera frame before returning.
+  protocol ScanPreviewSink: Sendable {
+    func offer(_ frame: ARFrame, recording: Bool)
+    func finish()
+  }
+
+  /// Order archive admission against Stop. Optional preview work never holds this lock.
   final class ScanIngress: @unchecked Sendable {
     let camera = CaptureCamera()
     private let lock = NSLock()
     private var writer: BackgroundWriter<ScanPacket>?
-    private var cadence = CaptureCadence()
-    func start(_ writer: BackgroundWriter<ScanPacket>) {
+    private var preview: (any ScanPreviewSink)?
+    func attachPreview(_ sink: any ScanPreviewSink) {
       lock.withLock {
-        self.writer = writer
-        cadence = CaptureCadence()
+        if writer != nil { preview = sink } else { sink.finish() }
       }
     }
-    func stop() { lock.withLock { writer = nil } }
-    func offer(_ frame: ARFrame) {
-      lock.withLock {
-        guard let writer, frame.sceneDepth?.confidenceMap != nil,
-          frame.smoothedSceneDepth?.confidenceMap != nil, cadence.admit(frame.timestamp)
-        else { return }
-        let exposure = camera.exposure(frame)
-        writer.submit { .frame(ScanFrame(frame, exposure: exposure)) }
+    private var cadence = CaptureCadence()
+    private var timelineStarted = false
+    private var model = false
+    private var missingDepth = 0, backpressure = 0
+    private var journal: SessionJournal?
+    private var interruptedDuringScan = false
+    var wasInterrupted: Bool { lock.withLock { interruptedDuringScan } }
+    var hasWriter: Bool { lock.withLock { writer != nil } }
+    func noteInterruption(_ began: Bool) {
+      let current = lock.withLock {
+        if began, writer != nil { interruptedDuringScan = true }
+        return journal
       }
+      current?.record(.skipped(time: ProcessInfo.processInfo.systemUptime,
+        reason: began ? "sessionInterrupted" : "sessionResumed"))
+    }
+    var readyForStill: Bool { lock.withLock { writer != nil && timelineStarted } }
+    func beganTimeline() { lock.withLock { timelineStarted = true } }
+    func start(_ writer: BackgroundWriter<ScanPacket>, video: Bool = true, model: Bool = false,
+      journal: SessionJournal? = nil) {
+      lock.withLock {
+        self.writer = writer
+        self.model = model
+        self.journal = journal
+        interruptedDuringScan = false
+        missingDepth = 0
+        backpressure = 0
+        timelineStarted = false
+        cadence = CaptureCadence(framesPerSecond: video ? 15 : 5)
+      }
+    }
+    func stop(error: String? = nil, keepPreview: Bool = false) {
+      let snapshot = lock.withLock {
+        let result = (journal, missingDepth, backpressure)
+        if !keepPreview { preview?.finish(); preview = nil }
+        writer = nil
+        journal = nil
+        return result
+      }
+      if let error { snapshot.0?.record(.error(stage: "session", code: error)) }
+      snapshot.0?.record(.drops(depth: snapshot.1, backpressure: snapshot.2))
+    }
+    func offer(_ frame: ARFrame) {
+      let (sink, recording): ((any ScanPreviewSink)?, Bool) = lock.withLock {
+        if let writer, cadence.admit(frame.timestamp) {
+          guard ScanDepthPolicy.admit(model: model, raw: frame.sceneDepth?.confidenceMap != nil,
+            smooth: frame.smoothedSceneDepth?.confidenceMap != nil)
+          else { missingDepth += 1; return (preview, true) }
+          let exposure = camera.exposure(frame)
+          if !writer.submit(makeJob: { .frame(ScanFrame(frame, exposure: exposure)) }) {
+            backpressure += 1
+            return (nil, true)
+          }
+        }
+        return (preview, writer != nil)
+      }
+      sink?.offer(frame, recording: recording)
     }
     func location(_ fix: CaptureLocation) {
       lock.withLock { _ = writer?.submit { .location(fix) } }
@@ -96,61 +174,162 @@
   /// All codec, conversion and disk work is serialized here, away from MainActor.
   /// Any partial I/O/codec failure prevents manifest publication. Backpressure drops before work.
   actor ScanRecordingWorker {
+    nonisolated let journal: SessionJournal
     private let bundle: CaptureBundleWriter
+    private var stillError: (any Error)?
     private let directory: URL
     private var video: AVAssetWriter?
     private var input: AVAssetWriterInput?
     private var pixels: AVAssetWriterInputPixelBufferAdaptor?
     private var origin: Double?
-    private var index = 0
+    private(set) var index = 0
     private var width = 0, height = 0
-    init(directory: URL, device: String) throws {
+    private var sizeGate = FrameSizeGate()
+    private let model, recordVideo: Bool
+    private var stillIndex = 0
+    private var depthCadence = CaptureCadence(framesPerSecond: 5)
+    private lazy var context = CIContext(options: [.cacheIntermediates: false])
+    /// Finished members go up while recording, when the scan has a live room.
+    private var segments: LiveSegments?
+    func upload(_ segments: LiveSegments?) { self.segments = segments }
+    init(directory: URL, device: String, model: Bool = false, recordVideo: Bool = true) throws {
+      self.model = model
+      self.recordVideo = recordVideo
       self.directory = directory
       bundle = try CaptureBundleWriter(directory: directory, device: device)
+      journal = try SessionJournal(directory, device: device, model: model, video: recordVideo)
     }
-    static func create(directory: URL, device: String) async throws -> ScanRecordingWorker {
-      try await Task.detached { try ScanRecordingWorker(directory: directory, device: device) }
-        .value
+    static func create(
+      directory: URL, device: String, model: Bool = false, recordVideo: Bool = true,
+      target: UUID? = nil
+    ) async throws -> ScanRecordingWorker {
+      try await Task.detached {
+        let worker = try ScanRecordingWorker(
+          directory: directory, device: device, model: model, recordVideo: recordVideo)
+        if let target {
+          do { try ScanVisit(sceneID: target).save(directory) }
+          catch { worker.journal.record(.error(stage: "place", code: ModelDiagnostics.reason(error))) }
+        }
+        return worker
+      }
+      .value
     }
-    func write(_ packet: ScanPacket) throws {
+    // A submitted preview can still be dropped by tracking or codec backpressure.
+    // Signal only the append that actually establishes the still timestamp origin.
+    func write(_ packet: ScanPacket) throws -> Bool {
+      let starting = origin == nil
       switch packet {
-      case .location(let fix): try bundle.appendLocation(fix)
+      case .location(let fix):
+        journal.location(fix, bundle: bundle)
       case .frame(let transfer): try append(ScanSample(transfer.frame, exposure: transfer.exposure))
       }
+      return starting && origin != nil
     }
+    // One reserved shutter slot independent of video backpressure. The
+    // mesh queue waits for this acknowledgement before publishing colour.
+    func store(_ sample: ScanSample, acceptedBlur: Double?) throws {
+      if let stillError { throw stillError }
+      if let acceptedBlur {
+        do { try appendStill(sample, blur: acceptedBlur) }
+        catch { stillError = error; throw error }
+      }
+      // Shutter depth and rejected JPEGs are supplementary replay data.
+      journal.optional("shutterReplay") {
+        var files: [RecordedFile] = []
+        let raw = try depth(sample.raw, prefix: "shutter", files: &files)
+        try journal.sensor(time: sample.timestamp, rejectedJPEG: acceptedBlur == nil ? jpeg(sample) : nil,
+          width: raw?.width ?? 0, height: raw?.height ?? 0,
+          depth: files.first?.data, confidence: files.count == 2 ? files.last?.data : nil)
+      }
+    }
+    func appendStill(_ sample: ScanSample, blur: Double) throws {
+      guard model, let origin, sample.timestamp >= origin else { throw CaptureError.invalidFrame }
+      let metadata = CaptureFrame(
+        index: stillIndex, timestamp: sample.timestamp - origin,
+        transform: sample.transform, intrinsics: sample.intrinsics,
+        imageWidth: CVPixelBufferGetWidth(sample.image),
+        imageHeight: CVPixelBufferGetHeight(sample.image),
+        trackingState: sample.tracking, exposure: sample.exposure)
+      try bundle.appendStill(metadata, blurPixels: blur, jpeg: jpeg(sample))
+      segments?.closed([String(format: "still_%08d.jpg", stillIndex)])
+      journal.record(.calibration(index: stillIndex, exif: sample.lens))
+      stillIndex += 1
+    }
+    private func jpeg(_ sample: ScanSample) throws -> Data {
+      let quality = CIImageRepresentationOption(
+        rawValue: kCGImageDestinationLossyCompressionQuality as String)
+      guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+        let jpeg = context.jpegRepresentation(
+          of: CIImage(cvPixelBuffer: sample.image),
+          colorSpace: colorSpace,
+          options: [quality: ModelStillEncoding.jpegQuality])
+      else { throw CaptureError.recordingFailed }
+      return jpeg
+    }
+
     func append(_ frame: ScanSample) throws {
-      if video == nil {
-        guard frame.tracking == "normal" else { return }
-        width = CVPixelBufferGetWidth(frame.image)
-        height = CVPixelBufferGetHeight(frame.image)
-        let writer = try AVAssetWriter(
-          outputURL: directory.appendingPathComponent("rgb.mov"), fileType: .mov)
-        let input = AVAssetWriterInput(
-          mediaType: .video,
-          outputSettings: CaptureVideoSettings(width: width, height: height).outputSettings)
-        input.transform = CGAffineTransform(rotationAngle: .pi / 2)
-        input.expectsMediaDataInRealTime = true
-        input.mediaTimeScale = 1_000_000_000
-        guard writer.canAdd(input) else { throw CaptureError.recordingFailed }
-        writer.add(input)
-        pixels = AVAssetWriterInputPixelBufferAdaptor(
-          assetWriterInput: input, sourcePixelBufferAttributes: nil)
-        guard writer.startWriting() else { throw CaptureError.recordingFailed }
-        writer.startSession(atSourceTime: .zero)
-        video = writer
-        self.input = input
+      let frameWidth = CVPixelBufferGetWidth(frame.image)
+      let frameHeight = CVPixelBufferGetHeight(frame.image)
+      if width == 0 {
+        guard frame.tracking == "normal" else {
+          journal.record(.skipped(time: frame.timestamp, reason: frame.tracking))
+          return
+        }
+        // Trailing frames of a session re-run must not fix the size of the scan.
+        guard sizeGate.admit(width: frameWidth, height: frameHeight) == .start else {
+          journal.record(.skipped(time: frame.timestamp, reason: "settling"))
+          return
+        }
+        width = frameWidth
+        height = frameHeight
+        if recordVideo {
+          let writer = try AVAssetWriter(
+            outputURL: directory.appendingPathComponent("rgb.mov"), fileType: .mov)
+          let input = AVAssetWriterInput(
+            mediaType: .video,
+            outputSettings: CaptureVideoSettings(width: width, height: height).outputSettings)
+          input.transform = CGAffineTransform(rotationAngle: .pi / 2)
+          input.expectsMediaDataInRealTime = true
+          input.mediaTimeScale = 1_000_000_000
+          guard writer.canAdd(input) else { throw writer.error ?? ModelDiagnostics.VideoFailure.addInput }
+          writer.add(input)
+          writer.movieFragmentInterval = CMTime(seconds: 1, preferredTimescale: 600)
+          pixels = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: input, sourcePixelBufferAttributes: nil)
+          guard writer.startWriting() else { throw writer.error ?? ModelDiagnostics.VideoFailure.startWriting }
+          writer.startSession(atSourceTime: .zero)
+          video = writer
+          self.input = input
+        }
       }
-      guard let video, video.status == .writing, let input, let pixels else {
-        throw CaptureError.recordingFailed
+      if recordVideo {
+        guard let video, video.status == .writing, let input, pixels != nil else {
+          throw video?.error ?? ModelDiagnostics.VideoFailure.writerStatus
+        }
+        // Drop the WHOLE packet before converting or appending either stream.
+        guard input.isReadyForMoreMediaData else {
+          journal.record(.skipped(time: frame.timestamp, reason: "codec"))
+          return
+        }
       }
-      // Drop the WHOLE packet before converting or appending either stream.
-      guard input.isReadyForMoreMediaData else { return }
-      guard CVPixelBufferGetWidth(frame.image) == width,
-        CVPixelBufferGetHeight(frame.image) == height
-      else { throw CaptureError.invalidFrame }
+      // A frame of another size is dropped, never fatal: capture must not fail on start.
+      guard sizeGate.admit(width: frameWidth, height: frameHeight) == .write else {
+        journal.record(.skipped(time: frame.timestamp, reason: "size \(frameWidth)x\(frameHeight)"))
+        return
+      }
       var files: [RecordedFile] = []
-      let raw = try depth(frame.raw, prefix: "depth", files: &files)
-      let smooth = try depth(frame.smooth, prefix: "smooth", files: &files)
+      let saveDepth = !model || !recordVideo || depthCadence.admit(frame.timestamp)
+      let raw = try depth(saveDepth ? frame.raw : nil, prefix: "depth", files: &files)
+      var smooth: DepthReference?
+      if model {
+        journal.optional("smoothedDepth") {
+          var pair: [RecordedFile] = []
+          smooth = try depth(saveDepth ? frame.smooth : nil, prefix: "smooth", files: &pair)
+          files += pair
+        }
+      } else {
+        smooth = try depth(frame.smooth, prefix: "smooth", files: &files)
+      }
       let timestamp = frame.timestamp - (origin ?? frame.timestamp)
       let metadata = CaptureFrame(
         index: index, timestamp: timestamp,
@@ -158,14 +337,19 @@
         imageWidth: width, imageHeight: height, trackingState: frame.tracking, depth: raw,
         smoothedDepth: smooth, exposure: frame.exposure)
       guard
-        pixels.append(
-          frame.image,
-          withPresentationTime: CMTime(value: Int64((timestamp * 1e9).rounded()), timescale: 1_000_000_000))
+        !recordVideo
+          || pixels?.append(
+            frame.image,
+            withPresentationTime: CMTime(
+              value: Int64((timestamp * 1e9).rounded()), timescale: 1_000_000_000)) == true
       else {
-        throw CaptureError.recordingFailed
+        throw video?.error ?? ModelDiagnostics.VideoFailure.appendPixel
       }
       for file in files { try file.data.write(to: directory.appendingPathComponent(file.name)) }
       try bundle.append(metadata)
+      // Named only once the frame that references them is in the log.
+      segments?.closed(files.map(\.name))
+      journal.record(.frame(index: index, time: frame.timestamp))
       origin = origin ?? frame.timestamp
       index += 1
     }
@@ -174,60 +358,89 @@
     {
       guard let depth else { return nil }
       let map = depth.map
-      guard let confidence = depth.confidence,
-        CVPixelBufferGetPixelFormatType(map) == kCVPixelFormatType_DepthFloat32,
-        CVPixelBufferGetPixelFormatType(confidence) == kCVPixelFormatType_OneComponent8
+      guard CVPixelBufferGetPixelFormatType(map) == kCVPixelFormatType_DepthFloat32
       else {
         throw CaptureError.invalidFrame
       }
       let w = CVPixelBufferGetWidth(map)
       let h = CVPixelBufferGetHeight(map)
-      guard CVPixelBufferGetWidth(confidence) == w, CVPixelBufferGetHeight(confidence) == h,
-        CVPixelBufferLockBaseAddress(map, .readOnly) == kCVReturnSuccess
+      guard CVPixelBufferLockBaseAddress(map, .readOnly) == kCVReturnSuccess
       else { throw CaptureError.invalidFrame }
       defer { CVPixelBufferUnlockBaseAddress(map, .readOnly) }
-      guard CVPixelBufferLockBaseAddress(confidence, .readOnly) == kCVReturnSuccess else {
-        throw CaptureError.invalidFrame
-      }
-      defer { CVPixelBufferUnlockBaseAddress(confidence, .readOnly) }
-      guard let base = CVPixelBufferGetBaseAddress(map),
-        let conf = CVPixelBufferGetBaseAddress(confidence)
-      else {
-        throw CaptureError.invalidFrame
-      }
+      guard let base = CVPixelBufferGetBaseAddress(map) else { throw CaptureError.invalidFrame }
       var values = Data(count: w * h * 2)
-      let error = values.withUnsafeMutableBytes { bytes in
+      let error = try values.withUnsafeMutableBytes { bytes in
+        guard let destination = bytes.baseAddress else { throw CaptureError.invalidFrame }
         var source = vImage_Buffer(
           data: base, height: vImagePixelCount(h), width: vImagePixelCount(w),
           rowBytes: CVPixelBufferGetBytesPerRow(map))
         var target = vImage_Buffer(
-          data: bytes.baseAddress!, height: vImagePixelCount(h), width: vImagePixelCount(w),
+          data: destination, height: vImagePixelCount(h), width: vImagePixelCount(w),
           rowBytes: w * 2)
         return vImageConvert_PlanarFtoPlanar16F(&source, &target, vImage_Flags(kvImageDoNotTile))
       }
       guard error == kvImageNoError else { throw CaptureError.invalidFrame }
+      let name = String(format: "%@_%08d", prefix, index)
+      files.append(.init(name: name + ".f16", data: values))
+      let reference = DepthReference(file: name + ".f16", confidence: name + ".u8", width: w, height: h)
+      guard let confidence = depth.confidence else {
+        guard prefix == "shutter" else { throw CaptureError.invalidFrame }
+        return reference
+      }
+      guard CVPixelBufferGetPixelFormatType(confidence) == kCVPixelFormatType_OneComponent8,
+        CVPixelBufferGetWidth(confidence) == w, CVPixelBufferGetHeight(confidence) == h,
+        CVPixelBufferLockBaseAddress(confidence, .readOnly) == kCVReturnSuccess
+      else { throw CaptureError.invalidFrame }
+      defer { CVPixelBufferUnlockBaseAddress(confidence, .readOnly) }
+      guard let conf = CVPixelBufferGetBaseAddress(confidence) else { throw CaptureError.invalidFrame }
       var confidences = Data(count: w * h)
-      confidences.withUnsafeMutableBytes { bytes in
+      try confidences.withUnsafeMutableBytes { bytes in
+        guard let destination = bytes.baseAddress else { throw CaptureError.invalidFrame }
         for row in 0..<h {
-          bytes.baseAddress!.advanced(by: row * w).copyMemory(
+          destination.advanced(by: row * w).copyMemory(
             from: conf.advanced(by: row * CVPixelBufferGetBytesPerRow(confidence)), byteCount: w)
         }
       }
-      let name = String(format: "%@_%08d", prefix, index)
-      files.append(.init(name: name + ".f16", data: values))
       files.append(.init(name: name + ".u8", data: confidences))
-      return DepthReference(file: name + ".f16", confidence: name + ".u8", width: w, height: h)
+      return reference
     }
-    func finish(
+    @discardableResult func finish(
       details: CaptureDetails?,
-      settings: (CaptureVideoFormat?, CaptureExposureControl)? = nil
-    ) async throws {
-      guard let video, index > 0 else { throw CaptureError.incomplete }
+      settings: (CaptureVideoFormat?, CaptureExposureControl)? = nil,
+      diagnostics: ModelDiagnostics? = nil,
+      interrupted: Bool = false
+    ) async throws -> Bool {
+      if let stillError { throw stillError }
+      if let video, video.status != .writing {
+        throw video.error ?? ModelDiagnostics.VideoFailure.writerStatus
+      }
+      if try journal.discardInterruptedEmpty(interrupted: interrupted, frames: index, stills: stillIndex,
+        cancelVideo: { video?.cancelWriting() }) {
+        return false
+      }
+      if recordVideo { try await finishVideo() }
+      if let details { journal.saveDetails(details, bundle: bundle) }
+      if let (format, control) = settings {
+        // The format is what ARKit was asked for; record it only if the frames match it.
+        if let format, format.width == width, format.height == height {
+          bundle.videoFormat = format
+        }
+        bundle.exposureControl = control
+      }
+      try journal.publish(bundle, model: model, video: recordVideo, failure: stillError)
+      do { try diagnostics?.export(for: directory) }
+      catch { SessionJournal.note(.error(stage: "diagnostics", code: ModelDiagnostics.reason(error)), in: directory) }
+      return true
+    }
+    private func finishVideo() async throws {
+      guard let video else { throw CaptureError.incomplete }
+      guard video.status == .writing else { throw video.error ?? ModelDiagnostics.VideoFailure.writerStatus }
+      guard index > 0 else { throw CaptureError.incomplete }
       input?.markAsFinished()
       await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
         video.finishWriting { c.resume() }
       }
-      guard video.status == .completed else { throw CaptureError.recordingFailed }
+      guard video.status == .completed else { throw video.error ?? ModelDiagnostics.VideoFailure.finishWriting }
       // Count finalized samples without decoding/copying pixels. A codec-side drop must
       // never publish a bundle that normalize would reject. The simulator test also decodes.
       let asset = AVURLAsset(url: directory.appendingPathComponent("rgb.mov"))
@@ -237,29 +450,22 @@
       let reader = try AVAssetReader(asset: asset)
       let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
       output.alwaysCopiesSampleData = false
-      guard reader.canAdd(output) else { throw CaptureError.recordingFailed }
+      guard reader.canAdd(output) else { throw reader.error ?? ModelDiagnostics.VideoFailure.addOutput }
       reader.add(output)
-      guard reader.startReading() else { throw CaptureError.recordingFailed }
+      guard reader.startReading() else { throw reader.error ?? ModelDiagnostics.VideoFailure.startReading }
       var samples = 0
-      while let sample = output.copyNextSampleBuffer() {
-        samples += CMSampleBufferGetNumSamples(sample)
+      while let count = autoreleasepool(invoking: {
+        output.copyNextSampleBuffer().map { CMSampleBufferGetNumSamples($0) }
+      }) {
+        samples += count
       }
       guard reader.status == .completed, samples == index else {
-        throw CaptureError.recordingFailed
+        throw reader.error ?? ModelDiagnostics.VideoFailure.sampleCount
       }
-      if let details {
-        try JSONEncoder().encode(details).write(
-          to: directory.appendingPathComponent("capture-info.json"), options: .atomic)
-      }
-      if let (format, control) = settings {
-        // The format is what ARKit was asked for; record it only if the frames match it.
-        if let format, format.width == width, format.height == height {
-          bundle.videoFormat = format
-        }
-        bundle.exposureControl = control
-      }
-      _ = try bundle.finish()
     }
-    func cancel() { video?.cancelWriting() }
+    func preservePartialVideo() async {
+      // cancelWriting can remove the output file. Keep any finalized fragments.
+      if video?.status == .writing { try? await finishVideo() }
+    }
   }
 #endif

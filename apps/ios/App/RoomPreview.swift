@@ -1,0 +1,187 @@
+#if canImport(LiveKit) && canImport(ARKit) && os(iOS)
+  @preconcurrency import ARKit
+  import Accelerate
+  import CoreVideo
+  import Foundation
+  import LiveLink
+  import Metal
+  import simd
+
+  /// Only the private pool can construct one. Immutable once handed to the consumer.
+  struct PreviewImage: @unchecked Sendable {
+    let pixels: CVPixelBuffer
+    fileprivate init(_ pixels: CVPixelBuffer) { self.pixels = pixels }
+  }
+
+  struct RoomFrame: Sendable {
+    let timestamp: Double
+    let recording: Bool
+    let transform: simd_float4x4
+    let timing: PreviewTiming
+    let image: PreviewImage?
+    let depth: Packet?
+    let mesh: [Packet]
+  }
+
+  /// The serial AR delegate owns the pool and mesh schedule. Only demand and
+  /// alignment cross back from the single consumer, together under the lock.
+  final class RoomPreview: ScanPreviewSink, @unchecked Sendable {
+    private let lock = NSLock()
+    private var admission = PreviewAdmission()
+    private var alignment = matrix_identity_float4x4
+    private let pipe = AsyncStream<RoomFrame>.makeStream(bufferingPolicy: .bufferingOldest(1))
+    private var pool: CVPixelBufferPool?
+    private var anchors = AnchorPreview()
+
+    func finish() { pipe.continuation.finish() }
+
+    func next(_ demand: PreviewAdmission.Demand, alignment: simd_float4x4 = matrix_identity_float4x4)
+      async -> RoomFrame?
+    {
+      lock.withLock {
+        self.alignment = alignment
+        admission.request(demand)
+      }
+      var iterator = pipe.stream.makeAsyncIterator()
+      return await iterator.next()
+    }
+
+    func offer(_ frame: ARFrame, recording: Bool) {
+      func canMatch() -> Bool {
+        guard case .normal = frame.camera.trackingState else { return false }
+        return frame.sceneDepth != nil
+      }
+      let (plan, alignment) = lock.withLock {
+        (admission.take(at: frame.timestamp, recording: recording, canMatch: canMatch()), self.alignment)
+      }
+      guard let plan else { return }
+      let k = frame.camera.intrinsics
+      let size = frame.camera.imageResolution
+      let ms = nowMS()
+      let timing = PreviewTiming(
+        ms: ms, fx: k.columns.0.x, fy: k.columns.1.y, cx: k.columns.2.x, cy: k.columns.2.y,
+        width: Float(size.width), height: Float(size.height))
+      pipe.continuation.yield(RoomFrame(
+        timestamp: frame.timestamp, recording: recording,
+        transform: alignment * frame.camera.transform, timing: timing,
+        image: plan.video ? copyImage(frame.capturedImage) : nil,
+        depth: plan.depth ? frame.sceneDepth.flatMap { depth($0.depthMap, ms: ms) } : nil,
+        mesh: plan.mesh ? anchors.next(frame, alignment: alignment) : []))
+    }
+
+    // Scale both NV12 planes synchronously. No lazy CIImage or GPU command
+    // can retain the camera source. WebRTC can retain at most three copies.
+    private func copyImage(_ source: CVPixelBuffer) -> PreviewImage? {
+      let format = CVPixelBufferGetPixelFormatType(source)
+      guard format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        || format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange else { return nil }
+      if pool == nil {
+        let width = 640
+        let height = width * CVPixelBufferGetHeight(source) / CVPixelBufferGetWidth(source)
+        let attributes: [CFString: Any] = [
+          kCVPixelBufferPixelFormatTypeKey: format,
+          kCVPixelBufferWidthKey: width, kCVPixelBufferHeightKey: height / 2 * 2,
+          kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any],
+        ]
+        guard CVPixelBufferPoolCreate(nil, nil, attributes as CFDictionary, &pool) == kCVReturnSuccess
+        else { return nil }
+      }
+      let limit = [kCVPixelBufferPoolAllocationThresholdKey: 3] as CFDictionary
+      var buffer: CVPixelBuffer?
+      guard let pool,
+        CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(nil, pool, limit, &buffer) == kCVReturnSuccess,
+        let buffer, CVPixelBufferGetPixelFormatType(buffer) == format,
+        CVPixelBufferLockBaseAddress(source, .readOnly) == kCVReturnSuccess else { return nil }
+      defer { CVPixelBufferUnlockBaseAddress(source, .readOnly) }
+      guard CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else { return nil }
+      defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+
+      func plane(_ image: CVPixelBuffer, _ index: Int) -> vImage_Buffer? {
+        guard let base = CVPixelBufferGetBaseAddressOfPlane(image, index) else { return nil }
+        return vImage_Buffer(data: base, height: vImagePixelCount(CVPixelBufferGetHeightOfPlane(image, index)),
+          width: vImagePixelCount(CVPixelBufferGetWidthOfPlane(image, index)),
+          rowBytes: CVPixelBufferGetBytesPerRowOfPlane(image, index))
+      }
+      let flags = vImage_Flags(kvImageDoNotTile)
+      guard var y = plane(source, 0), var uv = plane(source, 1),
+        var outY = plane(buffer, 0), var outUV = plane(buffer, 1),
+        vImageScale_Planar8(&y, &outY, nil, flags) == kvImageNoError,
+        vImageScale_CbCr8(&uv, &outUV, nil, flags) == kvImageNoError else { return nil }
+      return PreviewImage(buffer)
+    }
+    private func depth(_ image: CVPixelBuffer, ms: UInt64) -> Packet? {
+      guard CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_DepthFloat32,
+        CVPixelBufferLockBaseAddress(image, .readOnly) == kCVReturnSuccess
+      else { return nil }
+      defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
+      guard let base = CVPixelBufferGetBaseAddress(image) else { return nil }
+      let w = CVPixelBufferGetWidth(image)
+      let h = CVPixelBufferGetHeight(image)
+      let stride = CVPixelBufferGetBytesPerRow(image)
+      var result = Packet(.depth, ms: ms)
+      result.width = 80
+      result.height = 60
+      result.indices.reserveCapacity(80 * 60)
+      for y in 0..<60 {
+        let row = ((2 * y + 1) * h / 120) * stride
+        for x in 0..<80 {
+          let z = base.load(fromByteOffset: row + ((2 * x + 1) * w / 160) * 4, as: Float.self)
+          result.indices.append(z > 0 && z < 65.535 ? UInt16(z * 1000) : 0)
+        }
+      }
+      return result
+    }
+  }
+
+  // Refresh one bounded section each tick, including unchanged geometry for late subscribers.
+  private struct AnchorPreview {
+    private var schedule = MeshSchedule()
+    mutating func next(_ frame: ARFrame, alignment: simd_float4x4) -> [Packet] {
+      let anchors = frame.anchors.compactMap { $0 as? ARMeshAnchor }
+      let counts = Dictionary(
+        anchors.map { ($0.identifier, $0.geometry.faces.count) },
+        uniquingKeysWith: { _, last in last })
+      let (removed, batch) = schedule.next(counts)
+      var packets = removed.map { key in
+        var packet = Packet(.remove, ms: nowMS())
+        packet.anchor = key
+        return packet
+      }
+      guard let batch, let anchor = anchors.first(where: { $0.identifier == batch.anchor }) else {
+        return packets
+      }
+      let range = batch.faces
+      let vertices = anchor.geometry.vertices
+      let faces = anchor.geometry.faces
+      guard vertices.format == .float3, faces.indexCountPerPrimitive == 3,
+        [2, 4].contains(faces.bytesPerIndex)
+      else { return packets }
+      var packet = Packet(batch.kind, ms: nowMS())
+      packet.anchor = batch.id
+      packet.color = 0  // Uncoloured spatial geometry.
+      var local = [Int: UInt16]()
+      let indices = faces.buffer.contents()
+      for i in (range.lowerBound * 3)..<(range.upperBound * 3) {
+        let index =
+          faces.bytesPerIndex == 4
+          ? Int(indices.load(fromByteOffset: i * 4, as: UInt32.self))
+          : Int(indices.load(fromByteOffset: i * 2, as: UInt16.self))
+        guard index < vertices.count else { return packets }
+        if let existing = local[index] {
+          packet.indices.append(existing)
+          continue
+        }
+        let point = vertices.buffer.contents().advanced(
+          by: vertices.offset + index * vertices.stride)
+        let f = point.assumingMemoryBound(to: Float.self)
+        let v = alignment * anchor.transform * SIMD4<Float>(f[0], f[1], f[2], 1)
+        let next = UInt16(packet.values.count / 3)
+        local[index] = next
+        packet.indices.append(next)
+        packet.values += [v.x, v.y, v.z]
+      }
+      packets.append(packet)
+      return packets
+    }
+  }
+#endif

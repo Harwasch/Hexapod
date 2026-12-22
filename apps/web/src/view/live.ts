@@ -17,6 +17,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 
 import type { LiveCameras, LiveState, LiveTrainSeeds } from "@twin/contracts";
 
+import { listScenes } from "./scenes";
 import { fetchApi } from "@/api/coldStart";
 import { deviceSplatBudget } from "@/lib/detail";
 
@@ -292,6 +293,20 @@ export function showLive(captureId: string): { stop: () => void } {
     section.dataset.seedsVisible = String(seedPoints?.visible ?? false);
   };
   let stopped = false;
+  const sceneLinks = section.querySelectorAll<HTMLAnchorElement>(".scene-link");
+  sceneLinks.forEach((link) => {
+    link.hidden = true;
+  });
+  void listScenes(captureId)
+    .then((rows) => {
+      const id = rows[0]?.id;
+      if (!stopped && id)
+        sceneLinks.forEach((link) => {
+          link.href = "scene.html#" + encodeURIComponent(id);
+          link.hidden = false;
+        });
+    })
+    .catch(() => undefined);
   let timer = 0;
   const fades: { mesh: SplatMesh; from: number; to: number; start: number; done?: () => void }[] =
     [];

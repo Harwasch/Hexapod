@@ -1,9 +1,28 @@
 import Capture
 import Foundation
+import Networking
 import Upload
 
 #if os(iOS)
+  import Network
   import Observation
+  import UIKit
+
+  @MainActor final class CaptureBackgroundTask {
+    private var identifier = UIBackgroundTaskIdentifier.invalid
+
+    init(_ name: String) {
+      identifier = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+        self?.end()
+      }
+    }
+
+    func end() {
+      guard identifier != .invalid else { return }
+      UIApplication.shared.endBackgroundTask(identifier)
+      identifier = .invalid
+    }
+  }
 #endif
 
 /// Retained independently of the camera screen. Archives, upload state and part PUTs
@@ -13,38 +32,256 @@ import Upload
 #endif
 @MainActor final class CaptureUploadQueue {
   static let shared = CaptureUploadQueue()
+  #if os(iOS)
+    private let network = NWPathMonitor()
+  #endif
+  private(set) var offline = false
+  private var resuming = false
+  private var preparationFailures: Set<String> = []
   private let fixtureAPI: (any FixtureCaptureServing)?
   init(fixtureAPI: (any FixtureCaptureServing)? = LaunchMode.current.captureAPI) {
     self.fixtureAPI = fixtureAPI
+    #if os(iOS)
+      if fixtureAPI == nil {
+        network.pathUpdateHandler = { [weak self] path in
+          let offline = path.status != .satisfied
+          Task { @MainActor [weak self] in
+            guard let self else { return }
+            let restored = self.offline && !offline
+            self.offline = offline
+            if restored { await self.resumeQueued(models: .shared) }
+          }
+        }
+        network.start(queue: .main)
+      }
+    #endif
   }
   private var uploaders: [String: BundleUploader] = [:]
   private var refinementTasks: [String: Task<Void, Never>] = [:]
   private(set) var pendingRefinements: Set<String> = []
-  private var starting: Set<String> = []
+  // LocalCapture is an immutable UI snapshot. Ignore its pre-reset completion.
+  private var replaced: Set<String> = []
+  private var starts: [String: Task<Void, Never>] = [:]
+  private var processing: [String: Task<Void, Error>] = [:]
+  private func busy(_ id: String) -> Bool { starts[id] != nil || processing[id] != nil }
   private(set) var states: [String: UploadState] = [:]
   private(set) var issues: [String: String] = [:]
+  private(set) var uploadRevision = 0
+  static let parallelStarts = 4
+  nonisolated static func recorded(_ capture: LocalCapture) -> Date {
+    let values = try? capture.directory.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
+    return values?.creationDate ?? values?.contentModificationDate ?? .distantPast
+  }
 
-  func enqueue(_ capture: LocalCapture, siteName: String? = nil, siteID: UUID? = nil) async {
+  // A disk reload or a background wake can beat the observation task to
+  // MainActor. Never cover a newer acknowledgement with an older snapshot.
+  private func current(_ live: UploadState?, disk: UploadState?) -> UploadState? {
+    guard let live else { return disk }
+    guard let disk, disk.bundleID == live.bundleID else { return live }
+    if (disk.uploadComplete && !live.uploadComplete) || disk.progress > live.progress {
+      return disk
+    }
+    return live
+  }
+
+  private func saved(_ capture: LocalCapture) -> UploadState? {
+    replaced.contains(capture.id) ? nil : capture.upload
+  }
+
+  func presentation(for capture: LocalCapture, backgrounded: Bool) -> UploadPresentation {
     let id = capture.id
-    guard !starting.contains(id) else { return }
+    let waiting = backgrounded || offline || (!busy(id) &&
+      (issues[id] != nil || uploaders[id] == nil))
+    return UploadPresentation(current(states[id], disk: saved(capture)), starting: busy(id),
+      waiting: waiting, failed: preparationFailures.contains(id))
+  }
+
+  func canDelete(_ capture: LocalCapture) -> Bool {
+    guard !capture.quarantined, !busy(capture.id) else { return false }
+    if capture.interrupted { return !RecordingDirectories.shared.contains(capture.directory) }
+    guard let state = states[capture.id] ?? saved(capture) else { return issues[capture.id] != nil }
+    return state.uploadComplete || state.lastError != nil || state.paused == true
+  }
+
+  func attach(_ uploader: BundleUploader, to capture: LocalCapture) {
+    guard uploaders[capture.id] == nil else { return }
+    uploaders[capture.id] = uploader
+    let updates = uploader.updates
+    Task { [weak self, weak uploader] in
+      for await _ in updates {
+        guard let self, let uploader, self.uploaders[capture.id] === uploader else { return }
+        await self.refresh(capture)
+        // A delegate's advance() has no enqueue caller to catch the 409.
+        // Give a foreground start first refusal and never reset its successor.
+        if self.states[capture.id]?.archiveIncomplete == true {
+          await self.starts[capture.id]?.value
+          guard self.uploaders[capture.id] === uploader,
+            !FileManager.default.fileExists(atPath: capture.uploadDirectory
+              .appendingPathComponent(FullArchive.marker).path) else { return }
+          await self.enqueue(capture)
+          return
+        }
+      }
+    }
+  }
+
+  // Each window can start from a delegate callback long after enqueue returned.
+  private static func beginBackgroundTask() -> BundleUploader.FinishBackgroundTask {
+    #if os(iOS)
+      let task = CaptureBackgroundTask("Capture upload")
+      return { task.end() }
+    #else
+      return {}
+    #endif
+  }
+
+  /// `manual` is a person tapping retry: it clears back-off and a give-up.
+  func enqueue(_ capture: LocalCapture, siteName: String? = nil, siteID: UUID? = nil,
+    manual: Bool = false) async {
+    await start(capture, siteName: siteName, siteID: siteID, manual: manual)
+    if (manual || replaced.contains(capture.id)) && CloudRefineIntent.pending(for: capture) {
+      monitorRefinement(capture)
+    }
+    uploadRevision += 1
+  }
+
+  var now: @MainActor () -> Date = { Date() }
+
+  /// Automatic attempts obey the upload's retry book; a dead one stops and shows Failed.
+  private func admit(_ capture: LocalCapture, manual: Bool) async -> Bool {
+    let id = capture.id
+    let directory = capture.uploadDirectory
+    var book = UploadRetryBook.current(directory, now: now())
+    let state = states[id] ?? saved(capture)
+    if state?.uploadComplete == true || state?.archiveIncomplete == true {
+      UploadRetryBook.clear(directory)
+      return true
+    }
+    switch book.decide(now: now(), manual: manual) {
+    case .run:
+      if manual {
+        // A rejected upload starts again from the kept archive.
+        if book.gaveUp == "rejected" { await setAside(capture) }
+        book.restart(now: now())
+        book.save(directory)
+        preparationFailures.remove(id)
+      }
+      return true
+    case .wait:
+      if issues[id] == nil { issues[id] = "Retry upload" }
+      return false
+    case .failed(let reason):
+      if book.gaveUp == nil {
+        book.gaveUp = reason
+        book.save(directory)
+      }
+      await stop(capture)
+      preparationFailures.insert(id)
+      issues[id] = "Retry upload"
+      return false
+    }
+  }
+
+  private func record(_ error: any Error, for capture: LocalCapture) async {
+    var book = UploadRetryBook.current(capture.uploadDirectory, now: now())
+    book.failed(error, now: now())
+    book.save(capture.uploadDirectory)
+    if book.gaveUp != nil {
+      await stop(capture)
+      preparationFailures.insert(capture.id)
+    }
+  }
+
+  private func stop(_ capture: LocalCapture) async {
+    guard let uploader = uploaders.removeValue(forKey: capture.id) else { return }
+    await uploader.abandon()
+  }
+
+  private func setAside(_ capture: LocalCapture) async {
+    await stop(capture)
+    let state = capture.uploadDirectory.appendingPathComponent("upload.json")
+    let kept = capture.uploadDirectory.appendingPathComponent(
+      "upload.rejected-\(Int(now().timeIntervalSince1970)).json")
+    try? FileManager.default.moveItem(at: state, to: kept)
+    states[capture.id] = nil
+  }
+
+  private func start(_ capture: LocalCapture, siteName: String?, siteID: UUID?, manual: Bool = false) async {
+    let id = capture.id
+    guard !capture.interrupted, !busy(id) else { return }
+    let task = Task { [self] in
+      defer { starts[id] = nil }
+      guard await admit(capture, manual: manual) else { return }
+      await upload(capture, siteName: siteName, siteID: siteID)
+    }
+    starts[id] = task
+    await task.value
+  }
+
+  private func upload(_ capture: LocalCapture, siteName: String?, siteID: UUID?) async {
+    let id = capture.id
+    SessionJournal.note(.upload("queued"), in: capture.directory)
+    defer {
+      let status = states[id]?.uploadComplete == true ? "stored" : issues[id] ?? "started"
+      SessionJournal.note(.upload(status), in: capture.directory)
+    }
+    guard await attempt(capture, siteName: siteName, siteID: siteID) else { return }
+    guard await requireFullArchive(capture) else { return }
+    // The server refuses only the short archive's size, so this rebuild goes through.
+    if await attempt(capture, siteName: siteName, siteID: siteID) { issues[id] = "Retry upload" }
+  }
+
+  /// The server lost members the archive left out. Only this phone still has them:
+  /// forget the upload state and the short archive, and never omit again for this scan.
+  @discardableResult func requireFullArchive(_ capture: LocalCapture) async -> Bool {
+    guard replaced.insert(capture.id).inserted else {
+      issues[capture.id] = "Retry upload"
+      return false
+    }
+    await stop(capture)
+    do {
+      try await Task.detached(priority: .utility) {
+        try CaptureInventory.requireFullArchive(for: capture)
+      }.value
+    } catch {
+      replaced.remove(capture.id)
+      issues[capture.id] = "Retry upload"
+      return false
+    }
+    states[capture.id] = nil
+    issues[capture.id] = nil
+    preparationFailures.remove(capture.id)
+    return true
+  }
+
+  /// One pass of preparation and upload. True when the server asked for a full archive.
+  private func attempt(_ capture: LocalCapture, siteName: String?, siteID: UUID?) async -> Bool {
+    let id = capture.id
+    if states[id] == nil, FileManager.default.fileExists(
+      atPath: capture.uploadDirectory.appendingPathComponent("upload.json").path) { states[id] = saved(capture) }
+    issues[id] = nil
+    preparationFailures.remove(id)
     if let fixtureAPI {
       do {
         states[id] = try await fixtureAPI.store(capture, siteName: siteName, siteID: siteID)
         issues[id] = nil
-      } catch { issues[id] = "Retry upload" }
-      return
+        if states[id]?.uploadComplete == true { UploadRetryBook.clear(capture.uploadDirectory) }
+      } catch {
+        issues[id] = "Retry upload"
+        await record(error, for: capture)
+      }
+      return false
     }
-    let config = ServiceConfiguration(defaults: .standard)
-    guard !config.writeToken.isEmpty else {
+    let token = credential
+    let transport = uploadTransport
+    guard !token().isEmpty || saved(capture) != nil || uploaders[id] != nil else {
       issues[id] = "Sign in"
-      return
+      return false
     }
-    guard let api = config.apiRoot else {
+    guard let api = apiRoot() else {
       issues[id] = "API unavailable"
-      return
+      return false
     }
-    starting.insert(id)
-    defer { starting.remove(id) }
     do {
       let details = await Task.detached { capture.details }.value
       let chosenName = siteName ?? details?.siteName
@@ -53,61 +290,117 @@ import Upload
       if let existing = uploaders[id] {
         uploader = existing
       } else {
-        uploader = try await Task.detached(priority: .utility) {
+        // Live first: leave out what the server already holds from this scan's stream.
+        var omitting: [String: String] = [:]
+        if let scan = UUID(uuidString: capture.id), FullArchive.mayOmit(in: capture.uploadDirectory) {
+          omitting = await UploadDiff.omitted(bundle: capture.directory,
+            api: api, bundleID: scan, token: token(), transport: transport)
+        }
+        let prepared = try await Task.detached(priority: .utility) { [omitting] in
           let directory = capture.uploadDirectory
           let archive = directory.appendingPathComponent("capture.hexcap")
           try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-          if !FileManager.default.fileExists(
-            atPath: directory.appendingPathComponent("upload.json").path)
-          {
-            // Remove only an uncommitted archive left by an interrupted archive write.
-            if FileManager.default.fileExists(atPath: archive.path) {
-              try FileManager.default.removeItem(at: archive)
-            }
-            try CaptureArchive.write(bundle: capture.directory, to: archive)
+          if !FileManager.default.fileExists(atPath: directory.appendingPathComponent("upload.json").path) {
+            try PreparedArchive.ensure(bundle: capture.directory, archive: archive, omitting: omitting)
           }
+          // A site picked manually after Stop may exist only in the rejected state.
+          let prior = try? UploadState.load(from: directory.appendingPathComponent(FullArchive.marker))
+          if let original = prior?.apiBase, original != api.absoluteString { throw UploadError.invalidState }
           return try BundleUploader(
             directory: directory, archive: archive,
-            name: chosenName ?? "Capture", siteID: chosenSiteID, apiBase: api,
-            token: {
-              let token = APICredentials.token
-              guard !token.isEmpty else { throw APICredentials.CredentialError.unavailable }
-              return token
-            })
+            name: chosenName ?? prior?.name ?? "Capture", scanID: prior?.bundleID ?? UUID(uuidString: id),
+            placement: prior?.placement.map(BundlePlacementSource.explicit) ?? .bundleGPS,
+            siteID: siteID ?? prior?.siteID ?? chosenSiteID, apiBase: api,
+            token: token, transport: transport,
+            beginBackgroundTask: Self.beginBackgroundTask)
         }.value
-        uploaders[id] = uploader
+        // A background wake may have reattached while the archive was being prepared.
+        uploader = uploaders[id] ?? prepared
+        attach(uploader, to: capture)
       }
       issues[id] = nil
-      try await uploader.resume()
+      do {
+        try await uploader.resume()
+      } catch UploadError.archiveIncomplete {
+        return true
+      } catch UploadError.missingCredentials {
+        issues[id] = "Sign in"
+      } catch {
+        issues[id] = "Retry upload"
+        await record(error, for: capture)
+      }
       states[id] = await uploader.snapshot
-    } catch UploadError.missingLocation { issues[id] = "Location needed" } catch {
-      issues[id] = "Retry upload"
+      if states[id]?.uploadComplete == true { UploadRetryBook.clear(capture.uploadDirectory) }
+    } catch {
+      UploadDiagnostics.record(error, in: capture.uploadDirectory,
+        captureID: capture.upload?.captureID ?? id, phase: .begin)
+      if UploadError.isPermanent(error) { preparationFailures.insert(id) }
+      if case UploadError.missingLocation = error { issues[id] = "Location needed" }
+      else {
+        issues[id] = "Retry upload"
+        await record(error, for: capture)
+      }
+    }
+    return false
+  }
+
+  func refresh(_ capture: LocalCapture, reconcile: Bool = false) async {
+    let previous = states[capture.id]
+    let source = uploaders[capture.id]
+    if source == nil && replaced.contains(capture.id) && busy(capture.id) { return }
+    let live = await source?.snapshot
+    var disk: UploadState?
+    if live == nil || (reconcile && live?.uploadComplete != true) {
+      let file = capture.uploadDirectory.appendingPathComponent("upload.json")
+      disk = await Task.detached(priority: .utility) { try? UploadState.load(from: file) }.value
+    }
+    guard uploaders[capture.id] === source, states[capture.id] == previous else { return }
+    let next = current(live, disk: disk)
+    if previous != next {
+      if let next {
+        let status = next.uploadComplete ? "stored" : next.lastError != nil ? "failed" :
+          next.paused == true ? "paused" : "uploading"
+        SessionJournal.note(.upload(status), in: capture.directory)
+      }
+      states[capture.id] = next
+      if next?.uploadComplete == true && previous?.uploadComplete != true { uploadRevision += 1 }
+    }
+    if !busy(capture.id), let state = states[capture.id] {
+      if state.lastError != nil || state.paused == true {
+        if issues[capture.id] == nil { issues[capture.id] = "Retry upload" }
+      } else if issues[capture.id] == "Retry upload" {
+        issues[capture.id] = nil
+      }
     }
   }
 
-  func refresh(_ capture: LocalCapture) async {
-    if let uploader = uploaders[capture.id] {
-      states[capture.id] = await uploader.snapshot
-    } else {
-      states[capture.id] = try? UploadState.load(
-        from: capture.uploadDirectory.appendingPathComponent("upload.json"))
+  func resumeQueued(root: URL = LaunchMode.current.captureRoot, models: ModelQueue) async {
+    guard !resuming else { return }
+    resuming = true
+    defer { resuming = false }
+    let captures = await models.restore(root: root)
+    // Newest first and side by side (at most four control flows at a time), so an
+    // old upload can never hold the one just recorded.
+    let order = captures.filter { !$0.interrupted }.map { ($0, Self.recorded($0)) }
+      .sorted { $0.1 > $1.1 }.map(\.0)
+    // Refill whichever slot completes first, even if the first request hangs.
+    var remaining = order.makeIterator()
+    let workers = (0..<min(order.count, Self.parallelStarts)).map { _ in
+      Task { @MainActor in
+        while let capture = remaining.next() {
+          await start(capture, siteName: nil, siteID: nil)
+          if CloudRefineIntent.pending(for: capture) { monitorRefinement(capture) }
+        }
+      }
     }
-    if states[capture.id]?.lastError != nil { issues[capture.id] = "Retry upload" }
-  }
-
-  func resumeQueued() async {
-    let root = LaunchMode.current.captureRoot
-    let captures = (try? await Task.detached { try LocalCapture.list(at: root) }.value) ?? []
-    for capture in captures {
-      await enqueue(capture)
-      if CloudRefineIntent.pending(for: capture) { monitorRefinement(capture) }
-    }
+    for worker in workers { await worker.value }
+    uploadRevision += 1
   }
 
   /// Called only after the product's cost confirmation. Upload completion may be
   /// delivered by URLSession after this screen closes; the intent survives relaunch.
   func requestRefinement(_ capture: LocalCapture) async throws {
-    if fixtureAPI == nil, APICredentials.token.isEmpty { throw APICredentials.CredentialError.unavailable }
+    if fixtureAPI == nil, credential().isEmpty { throw APICredentials.CredentialError.unavailable }
     try CloudRefineIntent.confirm(for: capture)
     issues[capture.id] = nil
     await enqueue(capture)
@@ -128,9 +421,13 @@ import Upload
         await refresh(capture)
         if states[capture.id]?.uploadComplete == true {
           do {
-            try await refineInCloud(capture)
+            try await submitRefinement(capture)
             try CloudRefineIntent.complete(for: capture)
             issues[capture.id] = nil
+          } catch UploadError.archiveIncomplete {
+            // The server refused only the short archive. We started the full upload. The confirmed intent stays:
+            // refine again once that archive is stored.
+            continue
           } catch { issues[capture.id] = "Retry cloud" }
           return
         }
@@ -140,28 +437,62 @@ import Upload
     }
   }
 
+  var apiRoot: @MainActor () -> URL? = { ServiceConfiguration(defaults: .standard).apiRoot }
+
+  var credential: @Sendable () -> String = { APICredentials.token }
+  var uploadTransport: any APITransport = PhoneHistory.UploadTransport()
+
   func refineInCloud(_ capture: LocalCapture) async throws {
+    do {
+      try await submitRefinement(capture)
+    } catch UploadError.archiveIncomplete {
+      guard issues[capture.id] == nil else { throw UploadError.archiveIncomplete }
+      monitorRefinement(capture)
+    }
+  }
+
+  // A button tap and the durable intent may arrive together. Join any current
+  // start, then keep exclusive ownership through the 409 and replacement start.
+  private func submitRefinement(_ capture: LocalCapture) async throws {
+    let id = capture.id
+    if let task = processing[id] { return try await task.value }
+    let task = Task { [self] in
+      defer { processing[id] = nil }
+      await starts[id]?.value
+      try await process(capture)
+    }
+    processing[id] = task
+    try await task.value
+  }
+
+  private func process(_ capture: LocalCapture) async throws {
     if let fixtureAPI {
       states[capture.id] = try await fixtureAPI.refine(capture)
       return
     }
-    let config = ServiceConfiguration(defaults: .standard)
-    guard let base = config.apiRoot else { throw UploadError.invalidURL }
+    guard let base = apiRoot() else { throw UploadError.invalidURL }
     let uploader: BundleUploader
     if let existing = uploaders[capture.id] {
       uploader = existing
     } else {
       uploader = try BundleUploader(
         directory: capture.uploadDirectory, apiBase: base,
-        token: {
-          let token = APICredentials.token
-          guard !token.isEmpty else { throw APICredentials.CredentialError.unavailable }
-          return token
-        })
-      uploaders[capture.id] = uploader
+        token: credential, transport: uploadTransport,
+        beginBackgroundTask: Self.beginBackgroundTask)
+      attach(uploader, to: capture)
     }
-    try await uploader.refineInCloud()
+    do {
+      try await uploader.refineInCloud()
+    } catch UploadError.archiveIncomplete {
+      // Persist the button's confirmation before retiring its completed upload.
+      try CloudRefineIntent.confirm(for: capture)
+      guard await requireFullArchive(capture) else { throw UploadError.invalidState }
+      if await attempt(capture, siteName: nil, siteID: nil) { issues[capture.id] = "Retry upload" }
+      uploadRevision += 1
+      throw UploadError.archiveIncomplete
+    }
     states[capture.id] = await uploader.snapshot
+    try CloudRefineIntent.complete(for: capture)
   }
 
   func reconnect(identifier: String, completion: @escaping @MainActor @Sendable () -> Void) async {
@@ -170,40 +501,102 @@ import Upload
       return
     }
     let root = LaunchMode.current.captureRoot
-    let captures = (try? await Task.detached { try LocalCapture.list(at: root) }.value) ?? []
-    for capture in captures {
-      guard let state = capture.upload,
-        identifier == "hex.bundle." + state.bundleID.uuidString.lowercased(),
-        let base = state.apiBase.flatMap(URL.init(string:))
-      else { continue }
+    let capture = await Task.detached(priority: .utility) {
+      try? CaptureInventory.backgroundCapture(at: root, identifier: identifier)
+    }.value
+    if let capture, let state = capture.upload, let base = apiRoot(),
+      state.apiBase == base.absoluteString,
+      !replaced.contains(capture.id) || uploaders[capture.id] != nil {
       do {
         let uploader: BundleUploader
         if let existing = uploaders[capture.id] {
           uploader = existing
         } else {
-          uploader = try await Task.detached {
-            try BundleUploader(
-              directory: capture.uploadDirectory, apiBase: base,
-              token: { APICredentials.token })
-          }.value
+          uploader = try BundleUploader(
+            directory: capture.uploadDirectory, apiBase: base,
+            token: { APICredentials.token }, transport: PhoneHistory.UploadTransport(),
+            beginBackgroundTask: Self.beginBackgroundTask)
+          attach(uploader, to: capture)
         }
-        uploaders[capture.id] = uploader
-        await uploader.onBackgroundEventsFinished(completion)
-        try await uploader.resume()
+        await uploader.onBackgroundEventsFinished { [weak self] in
+          self?.uploadRevision += 1
+          completion()
+        }
         return
-      } catch { break }
+      } catch {
+        UploadDiagnostics.record(error, in: capture.uploadDirectory,
+          captureID: state.captureID ?? capture.id, phase: .parts)
+      }
     }
     completion()
   }
 
-  static func progress(_ state: UploadState?) -> Double {
-    guard let state else { return 0 }
-    if state.uploadComplete { return 1 }
-    guard let size = state.partSize, state.totalBytes > 0 else { return 0 }
-    let bytes = state.completed.reduce(UInt64(0)) { sum, part in
-      let offset = UInt64(max(0, part.partNumber - 1)) * size
-      return sum + min(size, state.totalBytes - min(offset, state.totalBytes))
+  nonisolated static func progress(_ state: UploadState?) -> Double {
+    state?.progress ?? 0
+  }
+}
+
+/// The upload state owns an archive once it exists. Before that point a blocked
+/// sign-in or site retry can reuse a complete file without staging another copy.
+enum PreparedArchive {
+  static func ensure(bundle: URL, archive: URL, omitting: [String: String] = [:]) throws {
+    // The archived manifest omits the mutable lifecycle tail, even for old scans.
+    let (metadata, manifest) = try CaptureArchive.transportManifest(bundle: bundle, omitting: omitting)
+    guard manifest.supported else { throw CaptureError.invalidFile }
+    func memberSize(_ bytes: UInt64) -> UInt64 { 512 + (bytes + 511) / 512 * 512 }
+    var expected = memberSize(UInt64(metadata.count)) + 1024
+    for file in manifest.files {
+      guard file.bytes < 8_589_934_592 else { throw CaptureError.invalidFile }
+      if omitting[file.path] == nil { expected += memberSize(file.bytes) }
     }
-    return min(1, Double(bytes) / Double(state.totalBytes))
+    let fm = FileManager.default
+    let partial = archive.appendingPathExtension("partial")
+    if fm.fileExists(atPath: partial.path) { try fm.removeItem(at: partial) }
+    if fm.fileExists(atPath: archive.path) {
+      let values = try archive.resourceValues(forKeys: [.fileSizeKey])
+      if values.fileSize == Int(expected), (try? CaptureArchive.readManifest(from: archive)) == manifest {
+        return
+      }
+      try fm.removeItem(at: archive)
+    }
+    #if os(iOS)
+      let volume = try archive.deletingLastPathComponent().resourceValues(
+        forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+      if let free = volume.volumeAvailableCapacityForImportantUsage,
+        free < Int64(expected) + (manifest.mode == "model" ? 512 << 20 : 0) {
+        throw CocoaError(.fileWriteOutOfSpace)
+      }
+    #endif
+    try CaptureArchive.write(bundle: bundle, to: partial, omitting: omitting)
+    try fm.moveItem(at: partial, to: archive)
+  }
+}
+
+/// Set when the server lost members a shortened archive left out. Durable, and never
+/// cleared: every later preparation of this scan sends the full archive.
+enum FullArchive {
+  static let marker = "full-archive.required"
+
+  /// Only a first preparation asks the diff. Once upload.json exists its multipart
+  /// state owns a fixed archive.
+  static func mayOmit(in directory: URL) -> Bool {
+    let fm = FileManager.default
+    return !fm.fileExists(atPath: directory.appendingPathComponent(marker).path)
+      && !fm.fileExists(atPath: directory.appendingPathComponent("upload.json").path)
+  }
+
+  /// One same-directory rename commits both the marker and retirement of the
+  /// short upload. A kill after it leaves no upload.json to suppress preparation.
+  static func require(in directory: URL) throws {
+    let fm = FileManager.default
+    let destination = directory.appendingPathComponent(marker)
+    guard !fm.fileExists(atPath: destination.path) else { throw UploadError.invalidState }
+    UploadRetryBook.clear(directory)
+    try fm.moveItem(at: directory.appendingPathComponent("upload.json"), to: destination)
+    for name in (try? fm.contentsOfDirectory(atPath: directory.path)) ?? []
+    where name == "capture.hexcap" || name == "capture.hexcap.partial"
+      || (name.hasPrefix("part") && name.hasSuffix(".body")) {
+      try? fm.removeItem(at: directory.appendingPathComponent(name))
+    }
   }
 }

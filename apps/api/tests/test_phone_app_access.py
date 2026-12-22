@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import uuid
 from collections.abc import Iterator
@@ -16,7 +17,8 @@ from app.api.deps import _db
 from app.api.v1.ask import reasoner
 from app.config import Settings
 from app.main import create_app
-from app.models import Capture
+from app.models import Capture, CaptureDevice, Scene
+from app.models.scene import SceneScan
 from app.schemas.ask import SpeechEvent
 from app.services import phone_key
 from app.storage import S3Storage, get_storage
@@ -35,6 +37,22 @@ QUESTION = {"id": "q", "question": "What is here?", "keyframes": [], "deviceEnti
 # Independent of production's allowlist. Every schema operation is visited, even public
 # reads and public POSTs, plus the non-schema alias. Updating this is a scope decision.
 ALLOW = {
+    # Pre-wake on app foreground. Starts machines only; reads and writes nothing.
+    ("POST", "/api/v1/live/wake"),
+    ("POST", "/api/v1/places/phone"),
+    ("POST", "/api/v1/places/phone/{scan_id}/stop"),
+    ("POST", "/api/v1/places/phone/{scan_id}/match"),
+    ("POST", "/api/v1/places/phone/history"),
+    # Pairing: a phone spends a laptop code to learn a place id (decision: simple flow).
+    ("POST", "/api/v1/places/pairing/redeem"),
+    ("POST", "/api/v1/captures/bundles/{bundle_id}/diff"),
+    ("PUT", "/api/v1/captures/bundles/{bundle_id}/segments/{segment_id}"),
+    ("POST", "/api/v1/captures/bundles/{bundle_id}/segments/{segment_id}/complete"),
+    ("POST", "/api/v1/scenes/phone"),
+    ("POST", "/api/v1/scenes/phone/{scan_id}/stop"),
+    ("POST", "/api/v1/scenes/phone/{scan_id}/match"),
+    ("POST", "/api/v1/scenes/{scene_id}/build"),
+    ("POST", "/v1/scenes/phone"),
     ("POST", "/api/v1/phone/check"),
     ("POST", "/api/v1/phone/captures"),
     ("POST", "/api/v1/phone/captures/{capture_id}/process"),
@@ -73,7 +91,7 @@ def operations() -> list[tuple[str, str]]:
         for path, methods in spec["paths"].items()
         for method in methods
         if method.upper() in {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
-    ] + [("POST", "/v1/ask")]
+    ] + [("POST", "/v1/ask"), ("POST", "/v1/scenes/phone")]
 
 
 @pytest.fixture(scope="module")
@@ -126,14 +144,47 @@ def app_client(db: Session, storage: S3Storage) -> Iterator[TestClient]:
 def test_every_allowed_route_accepts_phone_key(app_client: TestClient, db: Session) -> None:
     client = app_client
     seen = set()
+    instance = str(uuid.uuid4())
+    headers = {**PHONE, "X-Hex-Phone-Instance": instance}
 
     def call(method: str, template: str, expected: int, payload: Any = None, **ids: str) -> Any:
-        response = client.request(method, template.format(**ids), headers=PHONE, json=payload)
+        response = client.request(method, template.format(**ids), headers=headers, json=payload)
         assert response.status_code == expected, (method, template, response.text)
         seen.add((method, template))
         return response.json() if response.content else None
 
     call("POST", "/api/v1/phone/check", 204)
+    # No Fly token in these settings: answered without a network call.
+    assert call("POST", "/api/v1/live/wake", 200) == {"room": "unmanaged", "services": "unmanaged"}
+    call("POST", "/api/v1/places/phone/history", 200, {})
+    call("POST", "/api/v1/places/pairing/redeem", 404, {"code": "AAAA-AAAA"})
+    call(
+        "POST",
+        "/api/v1/captures/bundles/{bundle_id}/diff",
+        200,
+        {"scanId": str(uuid.uuid4()), "files": []},
+        bundle_id=str(uuid.uuid4()),
+    )
+    for route in ("/api/v1/places/phone", "/api/v1/scenes/phone", "/v1/scenes/phone"):
+        call("POST", route, 503, {"scanId": str(uuid.uuid4()), "name": "Phone"})
+    scan_id = uuid.uuid4()
+    place = Scene(name="Room", phone_owned=True)
+    db.add(place)
+    db.flush()
+    digest = hashlib.sha256(b"hex-phone-instance\0" + instance.encode()).hexdigest()
+    db.add(SceneScan(id=scan_id, scene_id=place.id, device_hash=digest))
+    db.commit()
+    call("POST", "/api/v1/scenes/phone/{scan_id}/match", 409, {}, scan_id=str(scan_id))
+    call("POST", "/api/v1/places/phone/{scan_id}/match", 409, {}, scan_id=str(scan_id))
+    call("POST", "/api/v1/places/phone/{scan_id}/stop", 200, scan_id=str(scan_id))
+    stopped = call("POST", "/api/v1/scenes/phone/{scan_id}/stop", 200, scan_id=str(scan_id))
+    call(
+        "POST",
+        "/api/v1/scenes/{scene_id}/build",
+        200,
+        {"quality": "fast", "keepImproving": False},
+        scene_id=stopped["id"],
+    )
     phone = call("POST", "/api/v1/phone/captures", 201, {})["capture"]
     uploaded(db, phone["id"])
     db.commit()
@@ -183,6 +234,30 @@ def test_every_allowed_route_accepts_phone_key(app_client: TestClient, db: Sessi
         file_id=file["id"],
     )
     call("POST", "/api/v1/captures/{capture_id}/process-bundle", 202, capture_id=cid)
+    segment_id = str(uuid.uuid4())
+    segment = call(
+        "PUT",
+        "/api/v1/captures/bundles/{bundle_id}/segments/{segment_id}",
+        200,
+        {"members": [{"path": "depth_00000000.f16", "bytes": 3}], "bytes": 2048},
+        bundle_id=str(scan_id),
+        segment_id=segment_id,
+    )["upload"]
+    etag = s3.upload_part(
+        Bucket=WORKER_BUCKET,
+        Key=segment["storageKey"],
+        UploadId=segment["uploadId"],
+        PartNumber=1,
+        Body=b"\0" * 2048,
+    )["ETag"]
+    call(
+        "POST",
+        "/api/v1/captures/bundles/{bundle_id}/segments/{segment_id}/complete",
+        200,
+        {"parts": [{"partNumber": 1, "etag": etag}]},
+        bundle_id=str(scan_id),
+        segment_id=segment_id,
+    )
 
     site = client.post("/api/v1/sites", headers=ADMIN, json=site_payload()).json()
     owned = db.get(Capture, uuid.UUID(cid))
@@ -263,3 +338,85 @@ def test_bundle_daily_cap_counts_both_entry_points_and_allows_resume(
         ).status_code
         == 200
     )
+
+
+def test_bound_bundle_refuses_every_other_installation(app_client: TestClient, db: Session) -> None:
+    """The shared key plus a known UUID cannot restart, complete or queue another
+    phone's upload. Binding commits with creation, and a missing header is foreign."""
+    client = app_client
+    mine = {**PHONE, "X-Hex-Phone-Instance": str(uuid.uuid4())}
+    theirs = {**PHONE, "X-Hex-Phone-Instance": str(uuid.uuid4())}
+    bid = str(uuid.uuid4())
+    capture = client.put(f"/api/v1/captures/bundles/{bid}", headers=mine, json=BUNDLE)
+    assert capture.status_code == 200
+    cid = capture.json()["id"]
+    assert db.get(CaptureDevice, uuid.UUID(cid)) is not None
+    file = client.put(f"/api/v1/captures/{cid}/bundle-upload", headers=mine, json=FILE).json()
+    upload_id = file["uploadId"]
+    bigger = {**FILE, "bytes": 9}
+    rows: list[tuple[str, str, Any]] = [
+        ("PUT", f"/api/v1/captures/bundles/{bid}", BUNDLE),
+        ("GET", f"/api/v1/captures/{cid}", None),
+        ("PUT", f"/api/v1/captures/{cid}/bundle-upload", bigger),
+        ("POST", f"/api/v1/captures/{cid}/files/{file['id']}/parts", {"firstPartNumber": 1}),
+        ("POST", f"/api/v1/captures/{cid}/files/{file['id']}/complete", {"parts": []}),
+        ("POST", f"/api/v1/captures/{cid}/process-bundle", None),
+        ("POST", f"/api/v1/phone/captures/{cid}/process", {"recipe": "photo-reconstruct"}),
+        ("POST", f"/api/v1/phone/captures/{cid}/refine", {}),
+        ("POST", f"/api/v1/phone/captures/{cid}/stop", None),
+        ("POST", f"/api/v1/captures/{cid}/files/{file['id']}/abort", None),
+    ]
+    for headers in (theirs, PHONE):
+        for method, path, payload in rows:
+            response = client.request(method, path, headers=headers, json=payload)
+            assert response.status_code in (401, 403, 404), (method, path, response.text)
+    # The owner's multipart upload survived every attempt and still resumes.
+    again = client.put(f"/api/v1/captures/{cid}/bundle-upload", headers=mine, json=FILE).json()
+    assert again["uploadId"] == upload_id
+    parts = client.post(
+        f"/api/v1/captures/{cid}/files/{file['id']}/parts",
+        headers=mine,
+        json={"firstPartNumber": 1},
+    )
+    assert parts.status_code == 200
+    # A different archive size from the owner still restarts its own upload.
+    restarted = client.put(f"/api/v1/captures/{cid}/bundle-upload", headers=mine, json=bigger)
+    assert restarted.status_code == 200 and restarted.json()["uploadId"] != upload_id
+    # The owner credential is unaffected by any binding.
+    assert client.get(f"/api/v1/captures/{cid}", headers=ADMIN).status_code == 200
+
+
+def test_unbound_legacy_bundle_is_claimed_once(app_client: TestClient, db: Session) -> None:
+    client = app_client
+    bid = str(uuid.uuid4())
+    # An old client sends no installation header, so the bundle starts unbound.
+    cid = client.put(f"/api/v1/captures/bundles/{bid}", headers=PHONE, json=BUNDLE).json()["id"]
+    assert client.put(f"/api/v1/captures/{cid}/bundle-upload", headers=PHONE, json=FILE).is_success
+    assert db.get(CaptureDevice, uuid.UUID(cid)) is None
+    mine = {**PHONE, "X-Hex-Phone-Instance": str(uuid.uuid4())}
+    theirs = {**PHONE, "X-Hex-Phone-Instance": str(uuid.uuid4())}
+    # The updated app's first resume claims it. Nobody can cross that binding after.
+    assert client.put(f"/api/v1/captures/bundles/{bid}", headers=mine, json=BUNDLE).is_success
+    assert (
+        client.put(f"/api/v1/captures/bundles/{bid}", headers=theirs, json=BUNDLE).status_code
+        == 404
+    )
+    bigger = {**FILE, "bytes": 9}
+    for headers in (theirs, PHONE):
+        url = f"/api/v1/captures/{cid}/bundle-upload"
+        assert client.put(url, headers=headers, json=bigger).status_code == 404
+
+
+def test_phone_cannot_attach_an_archive_to_another_installations_scan(
+    app_client: TestClient, db: Session
+) -> None:
+    place = Scene(name="Room", phone_owned=True)
+    db.add(place)
+    db.flush()
+    scan = uuid.uuid4()
+    db.add(SceneScan(id=scan, scene_id=place.id, device_hash="a" * 64))
+    db.commit()
+    theirs = {**PHONE, "X-Hex-Phone-Instance": str(uuid.uuid4())}
+    reply = app_client.put(f"/api/v1/captures/bundles/{scan}", headers=theirs, json=BUNDLE)
+    assert reply.status_code == 404
+    assert db.query(Capture).filter(Capture.slug == f"hex-{scan}").count() == 0

@@ -10,10 +10,14 @@ import Voice
 @MainActor struct CameraHost: View {
   let registry: PieceRegistry
   @State private var model: CameraModel?
+  @AppStorage("hex.camera.revision") private var providers = ""
   @State private var revision = UUID()
   @State private var showSettings = false
-  @State private var showCaptures = false
-  @State private var showGlobe = false
+  /// Places is home. The camera opens from New place, a Place's Scan or a pairing code.
+  @State private var camera = false
+  @State private var showPair = false
+  @State private var pairing: Task<Void, Never>?
+  @State private var pairFailed = false
   @AppStorage("hex.testflight.debugEnabled") private var testFlightDebug = false
   private var menuEnabled: Bool {
     #if DEBUG
@@ -27,27 +31,78 @@ import Voice
   }
   var body: some View {
     Group {
-      if let model {
-        CameraScreen(model: model, registry: registry, onCaptures: { showCaptures = true },
-          onSettings: { showSettings = true }, onGlobe: { showGlobe = true }).id(revision)
+      if !camera {
+        CapturesScreen(registry: registry, initialScan: model?.requestedPlace,
+          scan: { row in open(row, start: row != nil) }, home: true,
+          settings: { showSettings = true }, pair: { showPair = true })
+      } else if let model {
+        CameraScreen(model: model, registry: registry, onCaptures: { camera = false },
+          onSettings: { showSettings = true }).id(revision)
       } else {
-        VStack(spacing: 20) {
-          Label("Camera unavailable", systemImage: "camera.fill")
-          Button("Retry") { apply() }.frame(minHeight: 44)
-          Button("Captures", systemImage: "square.stack") { showCaptures = true }
-            .frame(minHeight: 44).accessibilityIdentifier("home.captures")
-          Button("Globe", systemImage: "globe.americas") { showGlobe = true }
-            .frame(minHeight: 44).accessibilityIdentifier("home.globe")
-          Button("Settings", systemImage: "gearshape") { showSettings = true }
-            .frame(minHeight: 44).accessibilityIdentifier("home.settings")
-        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        ZStack(alignment: .bottom) {
+          HexStyle.background.ignoresSafeArea()
+          HStack {
+            Button("Captures", systemImage: "square.grid.2x2") { camera = false }
+              .instrument().accessibilityIdentifier("home.captures")
+            Button("Retry", systemImage: "camera") { apply() }.instrument().foregroundStyle(HexStyle.amber)
+            Button("Settings", systemImage: "gearshape") { showSettings = true }
+              .instrument().accessibilityIdentifier("home.settings")
+          }.labelStyle(.iconOnly).padding(16).background(.regularMaterial, in: Capsule()).padding()
+        }
       }
     }
-    .onAppear { apply() }
+    .onAppear { if model == nil { apply() } }
+    .onChange(of: providers) { _, _ in apply() }
     .onChange(of: testFlightDebug) { _, _ in apply() }
-    .navigationDestination(isPresented: $showSettings) { SettingsScreen(registry: registry) }
-    .navigationDestination(isPresented: $showCaptures) { CapturesScreen(registry: registry) }
-    .navigationDestination(isPresented: $showGlobe) { GlobeScreen(registry: registry) }
+    .onOpenURL { url in
+      if let code = PairingLink.code(from: url) { pair(code) }
+    }
+    .sheet(isPresented: $showPair, onDismiss: cancelPairing) {
+      PairSheet(busy: pairing != nil, failed: pairFailed) { pair($0) }
+    }
+    .navigationDestination(isPresented: $showSettings) {
+      SettingsScreen(registry: registry, scanFromStorage: model?.savedCapture == nil ? { row in
+        showSettings = false
+        open(row, start: true)
+      } : nil)
+    }
+  }
+  private func open(_ row: ScanTarget?, start: Bool) {
+    cancelPairing()
+    model?.requestScan(row, start: start)
+    camera = true
+  }
+  private func cancelPairing() {
+    pairing?.cancel()
+    pairing = nil
+    pairFailed = false
+  }
+  /// Spend a laptop code, then record straight into that place.
+  private func pair(_ code: String) {
+    guard pairing == nil else { return }
+    if model == nil { apply() }
+    guard let model, !model.capturePhase.isBusy, model.savedCapture == nil,
+      !model.scanRequested, !model.trainingBusy else { return }
+    showPair = true
+    pairFailed = false
+    let configuration = registry.configuration
+    pairing = Task {
+      do {
+        // Fixture launches stay offline, including the failed-pair Scan path.
+        if LaunchMode.current.isUITest { throw PairingError.unavailable }
+        let place = try await PairingHTTP.redeem(code, configuration: configuration)
+        guard !Task.isCancelled, showPair else { return }
+        pairing = nil
+        PairingHTTP.remember(place)
+        showPair = false
+        showSettings = false
+        open(place.target, start: true)
+      } catch {
+        guard !Task.isCancelled, showPair else { return }
+        pairing = nil
+        pairFailed = true
+      }
+    }
   }
   private func apply() {
     let pendingCapture = model?.savedCapture
@@ -62,7 +117,7 @@ import Voice
         // The recorded replay has no device GPS. An explicit fixture site supplies
         // placement without changing the user's saved current-site preferences.
         model?.siteID = FakeGlobeDataSource.siteID
-        model?.siteName = "Simulated property"
+        model?.siteName = "Living room"
       }
       model?.savedCapture = pendingCapture
       model?.captureDuration = duration
@@ -86,7 +141,7 @@ import Voice
         if Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt" {
           Toggle("Enable testing", isOn: $testingEnabled)
         }
-        Section("Independent providers · fake data is Simulated") {
+        Section("Providers") {
           ForEach(PieceRegistry.options, id: \.key) { option in
             Picker(
               option.title,
@@ -100,9 +155,6 @@ import Voice
             ) { ForEach(option.choices, id: \.self) { Text($0).tag($0) } }
           }
           Button("Import selected fixture folder") { importFixture = true }
-          Text(
-            "For replay, select yard-small or yard-limited above, then import that folder (bundle/ and ground_truth.json)."
-          )
           Button("Apply camera providers", action: apply)
           Button("Use real providers") {
             for (key, value) in [
@@ -170,8 +222,7 @@ import Voice
           throw ProviderError.fixtureNotSelected
         }
         // Copy once; future launches do not rely on a transient security-scoped URL.
-        let destination = FileManager.default.urls(
-          for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let destination = LaunchMode.current.captureRoot.deletingLastPathComponent()
           .appendingPathComponent("DebugFixtures/\(UUID().uuidString)")
         try FileManager.default.createDirectory(
           at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)

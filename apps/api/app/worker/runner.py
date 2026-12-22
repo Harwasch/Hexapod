@@ -77,7 +77,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.models import Capture, Job, JobStep
 from app.models.enums import CaptureStatus, RunStatus, UploadStatus
-from app.services import epochs, fill_gate
+from app.services import bundle_segments, epochs, fill_gate
 from app.storage import ObjectStorage
 from app.storage.null import StorageUnavailableError
 from app.worker import (
@@ -365,6 +365,15 @@ class JobSupervisor:
                 return self._dead_letter(db, job, state.error or "the run failed before any stage")
             job.error = state.error
             db.commit()
+            if bundle_segments.archive_incomplete(state.error_type, state.error):
+                # The same bytes fail the same way. Only the phone can help now, and
+                # its next run must fetch the new archive, never a kept short copy.
+                return self._dead_letter(
+                    db,
+                    job,
+                    f"the phone must upload its full archive again: {state.error}",
+                    archive_incomplete=True,
+                )
             if not state.preempted:
                 decision = self._read_failure(state, attempts, workdir_root)
                 if not decision.retry:
@@ -571,7 +580,7 @@ class JobSupervisor:
                         self._report_calls(db, current, workdir_root)
                     return state, current, False
                 if current is not None:
-                    self._report_progress(db, current, workdir_root)
+                    self._report_running(db, current, workdir_root, state)
                     self._report_calls(db, current, workdir_root)
                 next_beat = now + self._config.poll_s
             try:
@@ -666,7 +675,7 @@ class JobSupervisor:
                 # The failed attempt's calls are struck from the book by now (cancelled,
                 # or ended); a copy left on the row would be cancelled again by id.
                 self._report_calls(db, current, workdir_root)
-                self._report_progress(db, current, workdir_root)
+                self._report_running(db, current, workdir_root, state)
                 steps.fail_step(
                     db,
                     current,
@@ -716,7 +725,8 @@ class JobSupervisor:
         ]
         # Final cameras, evaluation and stop lines land as the stage ends; read them now,
         # before a heartbeat could, so the finished step keeps it for the viewer.
-        self._report_progress(db, step, workdir_root)
+        if step.impl != "textured_mesh":
+            self._report_progress(db, step, workdir_root)
         steps.finish_step(
             db,
             step,
@@ -1029,7 +1039,13 @@ class JobSupervisor:
         return epochs.Rejection(stage_id=stage_id, gate=decision.rejected, located=located)
 
     def _dead_letter(
-        self, db: Session, job: Job, why: str, *, rejected: epochs.Rejection | None = None
+        self,
+        db: Session,
+        job: Job,
+        why: str,
+        *,
+        rejected: epochs.Rejection | None = None,
+        archive_incomplete: bool = False,
     ) -> Terminal:
         """Stop trying, and say why in the place the panel already renders.
 
@@ -1050,7 +1066,11 @@ class JobSupervisor:
         _end_transaction(db)
         self._cancel_recorded_calls(job.id, workdir_root)
         steps.stop_active_steps(db, job.id, RunStatus.ERROR)
-        db.refresh(job)
+        db.refresh(job, with_for_update=archive_incomplete)
+        if archive_incomplete and (
+            job.status is not RunStatus.IN_PROGRESS or job.claimed_by != self._config.worker_id
+        ):
+            return "lost"
         job.status = RunStatus.ERROR
         job.error = why
         self._failure = why
@@ -1058,6 +1078,10 @@ class JobSupervisor:
         capture = db.get(Capture, job.capture_id)
         if capture is not None:
             capture.status = CaptureStatus.ERROR
+        if archive_incomplete:
+            # A phone seeing the failed job can immediately request a retry. It must
+            # see the 409 in that same transaction, even if the worker dies now.
+            bundle_segments.require_full_archive(db, job.capture_id)
         if capture is not None and rejected is not None:
             try:
                 with db.begin_nested():
@@ -1149,6 +1173,27 @@ class JobSupervisor:
         env["PYTHONPATH"] = f"{_API_ROOT}:{existing}" if existing else str(_API_ROOT)
         env["PIPELINE_DIR"] = str(PIPELINE_DIR)
         return env
+
+    @staticmethod
+    def _report_running(db: Session, step: JobStep, workdir_root: Path, state: _RunState) -> None:
+        if step.impl != "textured_mesh":
+            JobSupervisor._report_progress(db, step, workdir_root)
+            return
+
+        # Only command boundaries count. A tool's own tqdm may describe a single tile.
+        # The log spans retries (including a manual reset to attempt 1) and checkpoint
+        # sync may lag the log, so use the furthest observation on this invocation.
+        work = Workdir(workdir_root)
+        offset = state.log_from.get(step.stage_id, 0)
+        text = _read_from(work.log_path(step.stage_id), offset, LIVE_TAIL_BYTES)
+        records = read_live_payload(work.work_dir(step.stage_id) / LIVE_PAYLOAD_NAME)
+        records += read_live_payload(work.checkpoint_dir(step.stage_id) / "live/telemetry.json")
+        records += live_records(text)
+        observations = [
+            data for kind, data in records if kind == "model" and data["attempt"] == step.attempt
+        ]
+        if observations:
+            steps.report_model_progress(db, step, observations)
 
     @staticmethod
     def _report_progress(db: Session, step: JobStep, workdir_root: Path) -> None:
@@ -1267,6 +1312,22 @@ class JobSupervisor:
             for source in (capture.files if capture is not None else ())
             if source.status is UploadStatus.COMPLETE
         ]
+        # A retry keeps the job id and object key. Another worker may have rejected
+        # a short archive that is still cached on this volume.
+        replacement_bytes = (
+            capture.files[0].bytes
+            if capture
+            and bundle_segments.full_archive_required(capture)
+            and len(capture.files) == 1
+            else None
+        )
+        # Members the phone uploaded while recording and so left out of the archive.
+        # Beside it under live/, where the bundle normalizer looks for them.
+        if capture is not None:
+            wanted += [
+                (key, f"{bundle_segments.LIVE_DIR}/{segment}.hexseg")
+                for segment, key in bundle_segments.members_for(db, capture)
+            ]
         _end_transaction(db)
         began = time.monotonic()
         last_report = float("-inf")
@@ -1320,14 +1381,34 @@ class JobSupervisor:
                 # the target and renames), left a directory that is not empty and not
                 # complete, and a resume that skipped it ran the recipe on half a capture.
                 path = target / filename
-                if not path.is_file():
-                    self._storage.download_file(key, path)
+                if not path.is_file() or (
+                    replacement_bytes is not None
+                    and filename == "capture.hexcap"
+                    and path.stat().st_size != replacement_bytes
+                ):
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    try:
+                        self._storage.download_file(key, path)
+                    except Exception:
+                        # A lost diff reply can leave a full archive plus a
+                        # redundant promise. Only normalize knows which members
+                        # are missing. Keep ordinary and transient errors fatal.
+                        if (
+                            path.parent != target / bundle_segments.LIVE_DIR
+                            or self._storage.head_object(key) is not None
+                        ):
+                            raise
+                        log.warning("worker: live segment %s is missing", path.name)
                 progress(downloaded, len(wanted))
             log.info(
                 "worker: job %s upload ready (%d files, %d bytes), preparation %.1f s",
                 job.id,
                 len(wanted),
-                sum((target / filename).stat().st_size for _, filename in wanted),
+                sum(
+                    (target / filename).stat().st_size
+                    for _, filename in wanted
+                    if (target / filename).is_file()
+                ),
                 time.monotonic() - began,
             )
 

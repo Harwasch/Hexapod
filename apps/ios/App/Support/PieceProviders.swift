@@ -199,7 +199,7 @@ enum ProviderError: Error, CustomStringConvertible {
         return CameraProviders(
           voice: FakeVoice(), planner: RulePlanner(), perception: FakePerception(),
           liveSplat: DefaultLiveSplatRenderer(
-            preference: LiveSplatPreference(store: DebugSplatPreferenceStore())),
+            preference: LiveSplatPreference(store: DebugSplatPreferenceStore(enabled: false))),
           deep: try FakeDeepAnswering.yardSmall(),
           capture: FixtureCaptureSource(directory: directory, singleFrame: true),
           fakeOverlay: true, simulated: true)
@@ -249,9 +249,13 @@ struct ServiceConfiguration: Sendable {
   }
   init(defaults: UserDefaults) {
     func setting(_ name: String, _ info: String) -> String {
-      let value =
-        defaults.string(forKey: name)
-        ?? (Bundle.main.object(forInfoDictionaryKey: info) as? String ?? "")
+      let bundled = Bundle.main.object(forInfoDictionaryKey: info) as? String ?? ""
+      #if os(iOS) && !DEBUG
+        // A previous debug install can leave a development API origin in preferences.
+        let value = info == "HEX_API_BASE_URL" ? bundled : defaults.string(forKey: name) ?? bundled
+      #else
+        let value = defaults.string(forKey: name) ?? bundled
+      #endif
       return value.contains("$(") ? "" : value.trimmingCharacters(in: .whitespacesAndNewlines)
     }
     baseURL = URL(string: setting("hex.api.baseURL", "HEX_API_BASE_URL"))
@@ -270,6 +274,31 @@ struct ServiceConfiguration: Sendable {
     guard let base = cloudBase else { return nil }
     return base.lastPathComponent == "api"
       ? base.appendingPathComponent("v1") : base.appendingPathComponent("api/v1")
+  }
+
+  var sceneRoot: URL? {
+    guard let root = apiRoot else { return nil }
+    if root.scheme == "https" { return root.appendingPathComponent("scenes") }
+    #if DEBUG
+      if Self.isLoopback(root) { return root.appendingPathComponent("scenes") }
+    #endif
+    return nil
+  }
+
+  func acceptsRoom(_ address: String) -> Bool {
+    guard let root = sceneRoot, let room = URL(string: address), room.host != nil else {
+      return false
+    }
+    if room.scheme == "wss" { return true }
+    #if DEBUG
+      return root.scheme == "http" && room.scheme == "ws" && Self.isLoopback(room)
+    #else
+      return false
+    #endif
+  }
+
+  private static func isLoopback(_ url: URL) -> Bool {
+    ["localhost", "127.0.0.1", "[::1]"].contains(url.host ?? "")
   }
 }
 
@@ -301,7 +330,8 @@ struct ServiceConfiguration: Sendable {
 
 /// Simulated scan preview is a developer override, independent of the persisted user setting.
 @MainActor private final class DebugSplatPreferenceStore: LiveSplatPreferenceStore {
-  private var enabled = true
+  private var enabled: Bool
+  init(enabled: Bool = true) { self.enabled = enabled }
   func bool(forKey key: String) -> Bool? { enabled }
   func set(_ value: Bool, forKey key: String) { enabled = value }
 }

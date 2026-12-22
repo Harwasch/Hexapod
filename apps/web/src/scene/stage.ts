@@ -1,0 +1,304 @@
+import type { Sample } from "./sample";
+import * as T from "three";
+import type { Packet } from "@twin/live";
+import type { Context } from "./layers/layer";
+import { cameras } from "./layers/cameras";
+import { mesh } from "./layers/mesh";
+import { agent } from "./layers/agent";
+import { live } from "./layers/live";
+import { photo } from "./layers/photo";
+import type { memory, Snapshot } from "./store";
+import { journal } from "./journal";
+import { tiles } from "./layers/tiles";
+import { cutaway as cutawayShader, hidden } from "./cutaway";
+import { orbit } from "./orbit";
+
+const factories = { Photo: photo, Mesh: mesh, "Agent model": agent, Cameras: cameras, Live: live };
+export type LayerName = keyof typeof factories;
+export function stage(
+  host: HTMLDivElement,
+  state: ReturnType<typeof memory>,
+  preview: Context["preview"],
+  read: Context["read"],
+  options: Pick<Context, "lod" | "bytes" | "lodDeadline"> = {},
+) {
+  const scene = new T.Scene();
+  // Spark filters projected footprints itself. Multisampling the full transparent
+  // framebuffer multiplies the cost of blending every overlapping depth sample.
+  const renderer = new T.WebGLRenderer({ alpha: true, antialias: false });
+  const gl = renderer.getContext() as WebGL2RenderingContext;
+  let fence: WebGLSync | null = null;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  host.append(renderer.domElement);
+  const camera = new T.PerspectiveCamera(44, 1, 0.025, 150);
+  const ray = new T.Raycaster();
+  let cut = false;
+  let floor = -0.14;
+  let ceiling = 3;
+  /** Nearest visible reconstruction surface under the cursor, skipping cut walls. */
+  function pick(ndc: T.Vector2) {
+    ray.setFromCamera(ndc, camera);
+    const surfaces: T.Object3D[] = [];
+    scene.traverseVisible((node) => {
+      if (node instanceof T.Mesh && node.userData.pick) surfaces.push(node);
+    });
+    const normal = new T.Matrix3();
+    for (const hit of ray.intersectObjects(surfaces, false)) {
+      if (cut) {
+        const n = hit.face
+          ? hit.face.normal
+              .clone()
+              .applyMatrix3(normal.getNormalMatrix(hit.object.matrixWorld))
+              .normalize()
+          : null;
+        if (hidden(hit.point, n, camera.position, controls.target, floor, ceiling)) continue;
+      }
+      return hit.point.clone();
+    }
+    // Empty space: the floor, if it is in front of us and not too far.
+    const ground = ray.ray.intersectPlane(
+      new T.Plane(new T.Vector3(0, 1, 0), -floor),
+      new T.Vector3(),
+    );
+    return ground && ground.distanceTo(camera.position) < 60 ? ground : null;
+  }
+  const controls = orbit(camera, renderer.domElement, pick, invalidate);
+  controls.target.set(0, 0.9, 0);
+  camera.position.set(6.1, 6.3, 8.2);
+  controls.update();
+  controls.saveState();
+  renderer.domElement.tabIndex = 0;
+  renderer.domElement.setAttribute("aria-label", "Scene orbit");
+  renderer.domElement.addEventListener("keydown", (event) => {
+    const key = event.key;
+    const step = event.shiftKey ? 0.22 : 0.08;
+    if (key === "Home") controls.reset();
+    else if (key === "ArrowLeft") controls.turn(-step, 0);
+    else if (key === "ArrowRight") controls.turn(step, 0);
+    else if (key === "ArrowUp") controls.turn(0, -step);
+    else if (key === "ArrowDown") controls.turn(0, step);
+    else if (key === "+" || key === "=") controls.zoom(0.9);
+    else if (key === "-") controls.zoom(1 / 0.9);
+    else return;
+    event.preventDefault();
+  });
+  const grid = new T.GridHelper(36, 72, 0x405060, 0x29323f);
+  grid.position.y = -0.14;
+  const sun = new T.DirectionalLight(0xfff3db, 1.75);
+  sun.position.set(3, 7, 4);
+  scene.add(grid, new T.HemisphereLight(0xe4edff, 0xffdecf, 1.82), sun);
+  const queue: Sample[] = [];
+  const samples: Sample[] = [];
+  const packets = journal();
+  const shown = new Map<string, number>();
+  let request = 0;
+  let at: number | null = null;
+  function invalidate() {
+    if (request) return;
+    request = requestAnimationFrame(() => {
+      request = 0;
+      // Coalesce incoming poses while the last draw is still in flight. In
+      // particular, do not queue seconds of stale draws ahead of a Spark sort.
+      if (fence) {
+        if (gl.clientWaitSync(fence, 0, 0) === gl.TIMEOUT_EXPIRED) {
+          invalidate();
+          return;
+        }
+        gl.deleteSync(fence);
+      }
+      const time = at ?? Date.now();
+      // The live head is the latest belief, whatever this laptop's clock says.
+      // A server clock ahead of ours must not hide fresh photos or chunks.
+      // Movers keep wall time so forward predictions stay in the future.
+      const head = at ?? Number.POSITIVE_INFINITY;
+      const active = review ?? layersByName;
+      for (const [name, l] of Object.entries(active)) l.frame?.(name === "Live" ? time : head);
+      baseline.frame?.(head);
+
+      if (cut) {
+        bounds();
+        cutaway.update(true, camera.position, controls.target, floor, ceiling);
+      } else cutaway.update(false, camera.position, controls.target, floor, ceiling);
+      renderer.render(scene, camera);
+      fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      const drawn = Date.now();
+      for (const s of queue) {
+        s.drawn = drawn;
+        samples.push(s);
+      }
+      const movers = state
+        .at(time)
+        .elements.filter((e) => e.layer === "live" && (e.class === "person" || e.class === "pet"));
+      host.dataset.movers = movers.map((e) => e.class).join(" ");
+      host.dataset.moved = String(active.Live.group.userData.moved ?? 0);
+      host.dataset.tiles = String(baseline.group.children.length);
+      if (at === null && active.Live.group.visible) {
+        for (const e of movers) {
+          if (shown.get(e.id) === e.version) continue;
+          shown.set(e.id, e.version);
+          samples.push({
+            topic: e.class,
+            pose: e.pose,
+            version: e.version,
+            provenance: e.provenance,
+            ms: Date.parse(e.createdAt),
+            received: time,
+            drawn,
+          });
+        }
+        for (const id of shown.keys()) if (!movers.some((e) => e.id === id)) shown.delete(id);
+      }
+      if (samples.length > 12000) samples.splice(0, 6000);
+      queue.length = 0;
+      host.dataset.cameras = String(active.Live.group.userData.active ?? 0);
+      host.dataset.keyframes = String(active.Cameras.group.userData.keyframes ?? 0);
+      host.dataset.trail = String(active.Live.group.userData.trail ?? 0);
+      host.dataset.mesh = String(active.Mesh.group.children.length);
+      host.dataset.meshLod = String(active.Mesh.group.userData.lod ?? 0);
+      host.dataset.thumbnails = String(active.Photo.group.userData.thumbnails ?? 0);
+    });
+  }
+  const cutaway = cutawayShader();
+  const context: Context = {
+    renderer,
+    camera,
+    state,
+    invalidate,
+    preview,
+    read,
+    cutaway,
+    ...options,
+  };
+  const createLayers = (source = context) =>
+    Object.fromEntries(
+      Object.entries(factories).map(([name, factory]) => [name, factory(source)]),
+    ) as Record<LayerName, ReturnType<typeof mesh>>;
+  const layersByName = createLayers();
+  let measured = "";
+  /** Floor and ceiling from the drawn reconstruction, refreshed when it changes. */
+  function bounds() {
+    const active = review ?? layersByName;
+    const sources = [active.Mesh.group, active.Photo.group, baseline.group];
+    const key =
+      sources.map((g) => String(g.children.length)).join(",") +
+      String(active.Mesh.group.userData.lod ?? 0);
+    if (key === measured) return;
+    measured = key;
+    const box = new T.Box3();
+    for (const group of sources)
+      group.traverse((node) => {
+        if (!(node instanceof T.Mesh) || !node.userData.pick) return;
+        const geometry = node.geometry as T.BufferGeometry;
+        if (!geometry.boundingBox) geometry.computeBoundingBox();
+        if (geometry.boundingBox)
+          box.union(geometry.boundingBox.clone().applyMatrix4(node.matrixWorld));
+      });
+    if (box.isEmpty()) return;
+    floor = box.min.y;
+    ceiling = box.max.y;
+    host.dataset.floor = floor.toFixed(2);
+    host.dataset.ceiling = ceiling.toFixed(2);
+  }
+  const layers = Object.values(layersByName);
+  const baseline = tiles(context);
+  scene.add(baseline.group);
+  let review: ReturnType<typeof createLayers> | null = null;
+  function clearReview() {
+    if (review)
+      for (const layer of [review.Mesh, review.Cameras, review.Live]) {
+        scene.remove(layer.group);
+        void layer.dispose?.();
+      }
+    review = null;
+  }
+  layers.forEach((l) => scene.add(l.group));
+  const resize = new ResizeObserver(() => {
+    camera.aspect = host.clientWidth / Math.max(1, host.clientHeight);
+    camera.updateProjectionMatrix();
+    renderer.setSize(host.clientWidth, host.clientHeight);
+    invalidate();
+  });
+  resize.observe(host);
+  const unsubscribe = state.store.subscribe(invalidate);
+  return {
+    samples,
+    coverage() {
+      return {
+        frames: Number((review ?? layersByName).Cameras.group.userData.keyframes ?? 0),
+        splats: Number(renderer.domElement.dataset.splats ?? 0),
+      };
+    },
+    reset() {
+      controls.reset();
+      invalidate();
+    },
+    seek(ms: number | null, sensors: Snapshot["sensors"] = []) {
+      clearReview();
+      at = ms;
+      host.dataset.at = ms === null ? "now" : String(ms);
+      if (ms === null)
+        scene.add(layersByName.Mesh.group, layersByName.Cameras.group, layersByName.Live.group);
+      else {
+        // Durable layers share state.at(ms), including the belief cutoff. Only
+        // ephemeral packets need independent replay buffers. Keep Spark alive.
+        scene.remove(layersByName.Mesh.group, layersByName.Cameras.group, layersByName.Live.group);
+        review = {
+          ...layersByName,
+          // LOD levels describe the head, never a past instant.
+          Mesh: mesh({ ...context, lod: undefined }),
+          Cameras: cameras(context),
+          Live: live(context),
+        };
+        review.Cameras.group.visible = layersByName.Cameras.group.visible;
+        review.Live.group.visible = layersByName.Live.group.visible;
+        review.Mesh.group.visible = layersByName.Mesh.group.visible;
+        scene.add(review.Mesh.group, review.Cameras.group, review.Live.group);
+        for (const { id, packet, color } of packets.replay(ms, sensors)) {
+          for (const layer of [review.Live, review.Mesh]) layer.packet?.(id, packet, color);
+        }
+      }
+      invalidate();
+    },
+    /** Hide walls facing the camera and the ceiling. */
+    cutaway(on: boolean) {
+      cut = on;
+      measured = "";
+      host.dataset.cutaway = String(on);
+      invalidate();
+    },
+    visible(name: LayerName, on: boolean) {
+      layersByName[name].group.visible = on;
+      if (review) review[name].group.visible = on;
+      if (name === "Mesh") baseline.group.visible = on;
+      host.setAttribute("data-" + name.replace(" ", "-").toLowerCase() + "-visible", String(on));
+      invalidate();
+    },
+    packet(id: string, p: Packet, color: number, received: number) {
+      packets.record(id, p, color);
+      layers.forEach((l) => l.packet?.(id, p, color));
+      if (p.kind !== "depth" && at === null) {
+        queue.push({ topic: p.kind === "pose" ? "pose" : "mesh", ms: p.ms, received, drawn: 0 });
+        invalidate();
+      }
+    },
+    video(id: string, v: HTMLVideoElement) {
+      layers.forEach((l) => l.video?.(id, v));
+    },
+    leave(id: string) {
+      layers.forEach((l) => l.leave?.(id));
+      invalidate();
+    },
+    dispose() {
+      unsubscribe();
+      resize.disconnect();
+      controls.dispose();
+      cancelAnimationFrame(request);
+      clearReview();
+      void baseline.dispose?.();
+      if (fence) gl.deleteSync(fence);
+      void Promise.all(layers.map(async (l) => l.dispose?.())).then(() => renderer.dispose());
+      grid.dispose();
+      renderer.domElement.remove();
+    },
+  };
+}

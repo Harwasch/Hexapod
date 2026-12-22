@@ -28,7 +28,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Artifact, CaptureFile, Job, JobStep
+from app.models import Artifact, BundleSegment, CaptureFile, Job, JobStep
 from app.models.enums import UploadStatus
 from app.schemas.storage import MissingObject, OrphanObject, StorageReconciliation
 from app.storage import ObjectStorage
@@ -91,6 +91,19 @@ def collect_claims(db: Session) -> _Claims:
         )
         claims.exact[file.storage_key] = row
         if file.status is UploadStatus.COMPLETE:
+            claims.checkable.append(row)
+
+    for segment in db.scalars(select(BundleSegment)):
+        row = MissingObject(
+            kind="bundle-segment",
+            id=segment.id,
+            key=segment.storage_key,
+            label=f"Live segment of {segment.bundle_id}",
+            capture_id=None,
+            job_id=None,
+        )
+        claims.exact[segment.storage_key] = row
+        if segment.status is UploadStatus.COMPLETE:
             claims.checkable.append(row)
 
     artifacts = db.execute(

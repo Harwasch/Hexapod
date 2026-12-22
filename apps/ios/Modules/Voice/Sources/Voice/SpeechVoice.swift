@@ -7,6 +7,8 @@
   /// interruption recovery and final-result latency require Xcode 26 and a physical iPhone.
   @available(iOS 26.0, *)
   @MainActor public final class SpeechVoice: VoiceInput {
+    private let meter = VoiceMeter()
+    public var waveform: [Float] { meter.snapshot() }
     private let locale: Locale
     private var engine: AVAudioEngine?
     private var analyzer: SpeechAnalyzer?
@@ -78,8 +80,13 @@
           }
         }
         // The audio thread invokes this block; it must not inherit MainActor isolation.
+        let meter = self.meter
+        meter.reset()
         engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { @Sendable buffer, _ in
           do {
+            if let channel = buffer.floatChannelData?[0] {
+              meter.receive(channel, frames: Int(buffer.frameLength), stride: buffer.stride)
+            }
             let converted = try bridge.convert(buffer)
             if case .dropped = audio.continuation.yield(AnalyzerInput(buffer: converted)) {
               // Dropped audio invalidates the utterance; never silently answer a truncated question.
@@ -156,9 +163,13 @@
 
   /// AVAudioEngine invokes its tap serially. Converter and its buffers never leave that
   /// callback; only the newly allocated, converted buffer is transferred to AnalyzerInput.
-  private final class AudioBridge: @unchecked Sendable {
+  final class AudioBridge: @unchecked Sendable {
     private let converter: AVAudioConverter
     private let target: AVAudioFormat
+    // convert is synchronous. Keep the borrowed input on this serial tap's bridge
+    // so the sendable input block captures neither a mutable local nor a PCM buffer.
+    private var pending: AVAudioPCMBuffer?
+
     init(source: AVAudioFormat, target: AVAudioFormat) throws {
       guard let converter = AVAudioConverter(from: source, to: target) else {
         throw VoiceError.unavailable
@@ -172,16 +183,17 @@
       guard let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else {
         throw VoiceError.unavailable
       }
-      var sent = false
+      pending = source
+      defer { pending = nil }
       var error: NSError?
-      let status = converter.convert(to: output, error: &error) { _, state in
-        if sent {
+      let status = converter.convert(to: output, error: &error) { @Sendable [self] _, state in
+        guard let input = pending else {
           state.pointee = .noDataNow
           return nil
         }
-        sent = true
+        pending = nil
         state.pointee = .haveData
-        return source
+        return input
       }
       if let error { throw error }
       guard status != .error else { throw VoiceError.unavailable }

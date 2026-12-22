@@ -1,0 +1,35 @@
+import type { Group, PerspectiveCamera, WebGLRenderer } from "three";
+import type { Packet } from "@twin/live";
+import type { memory } from "../store";
+import type { LodManifest } from "../lod";
+import type { Cutaway } from "../cutaway";
+export interface Context {
+  camera: PerspectiveCamera;
+  renderer: WebGLRenderer;
+  state: ReturnType<typeof memory>;
+  invalidate: () => void;
+  /** `max` requests a downscaled keyframe photo (see LodManifest.photoMax). */
+  preview: (version: number, signal: AbortSignal, max?: number) => Promise<ArrayBuffer>;
+  /** Coarse-first levels, or null when the server has none. */
+  lod?: Promise<LodManifest | null>;
+  /** Scene-relative binary read, for LOD levels. */
+  bytes?: (path: string, signal: AbortSignal) => Promise<ArrayBuffer>;
+  /**
+   * Epoch ms by which the coarse level must have arrived, shared with the
+   * manifest request so the whole coarse-first attempt falls back to
+   * per-chunk previews within LOD_FALLBACK_MS of opening the room.
+   */
+  lodDeadline?: number;
+  cutaway?: Cutaway;
+
+  read: <T>(path: string) => Promise<T>;
+}
+export interface Layer {
+  group: Group;
+  packet?: (id: string, p: Packet, color: number) => void;
+  video?: (id: string, video: HTMLVideoElement) => void;
+  frame?: (ms: number) => void;
+  leave?: (id: string) => void;
+  dispose?: () => void | Promise<void>;
+}
+export type Factory = (context: Context) => Layer;

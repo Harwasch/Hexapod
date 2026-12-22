@@ -347,3 +347,11 @@ def t_recorded_align(ctx: StageContext) -> StageOutcome:
             "observations": len(context.get("observations") or []),
         }
     )
+
+
+@stage_impl("t_archive_incomplete", produces=(TRAINED,), summary="the live segments are gone")
+def t_archive_incomplete(ctx: StageContext) -> StageOutcome:
+    """What normalize raises when storage lost a member the diff promised."""
+    from errors import ArchiveIncompleteError
+
+    raise ArchiveIncompleteError("1 promised members are in no live segment")

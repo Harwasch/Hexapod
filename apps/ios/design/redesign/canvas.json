@@ -1,0 +1,19 @@
+{"v":3,"createdOnFiles":{"v":1,"at":"2026-12-21T00:31:22Z"},"title":"Hex iPhone app redesign","launch":{"view":"canvas"},"pages":[],
+"boards":{
+"Main.dc.html":{"x":0,"y":0,"w":390,"h":844,"title":"Camera","is_interactive":true,"radius":44},
+"Scanning.dc.html":{"x":470,"y":0,"w":390,"h":844,"title":"Scanning","is_interactive":true,"radius":44},
+"Place.dc.html":{"x":940,"y":0,"w":390,"h":844,"title":"Same place?","is_interactive":true,"radius":44},
+"Reconnecting.dc.html":{"x":1410,"y":0,"w":390,"h":844,"title":"Network drop: scan keeps going","is_interactive":true,"radius":44},
+"Quality.dc.html":{"x":1880,"y":0,"w":390,"h":844,"title":"Stop: quality","is_interactive":true,"radius":44},
+"Building.dc.html":{"x":2350,"y":0,"w":390,"h":844,"title":"Building","is_interactive":true,"radius":44},
+"Places.dc.html":{"x":0,"y":1200,"w":390,"h":844,"title":"Places","is_interactive":true,"radius":44},
+"PlaceDetail.dc.html":{"x":470,"y":1200,"w":390,"h":844,"title":"Place","is_interactive":true,"radius":44},
+"Settings.dc.html":{"x":940,"y":1200,"w":390,"h":844,"title":"Settings","is_interactive":true,"radius":44},
+"Scene.dc.html":{"x":1410,"y":1200,"w":390,"h":844,"title":"Scene (shared camera view)"}
+},
+"order":["Main.dc.html","Scanning.dc.html","Place.dc.html","Reconnecting.dc.html","Quality.dc.html","Building.dc.html","Places.dc.html","PlaceDetail.dc.html","Settings.dc.html","Scene.dc.html"],
+"notes":{
+"t1":{"x":0,"y":-300,"text":"Scan flow","kind":"title1","maxW":2740},
+"t2":{"x":0,"y":930,"text":"Places and settings","kind":"title1","maxW":1800}
+},
+"designSystems":[]}

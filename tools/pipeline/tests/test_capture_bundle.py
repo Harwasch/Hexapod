@@ -794,3 +794,129 @@ def test_optional_live_splat_is_inventoried_validated_and_not_a_frame(tmp_path: 
     (root / "manifest.json").write_text(json.dumps(manifest))
     with pytest.raises(ValueError, match="referenced"):
         bundle.read_bundle(root)
+
+
+@pytest.mark.parametrize("video", [False, True])
+def test_model_bundle(tmp_path: Path, video: bool) -> None:
+    from PIL import Image
+
+    root = tmp_path / "scan"
+    data = io.BytesIO()
+    Image.new("RGB", (320, 240)).save(data, format="JPEG")
+    still = frame()
+    del still["depth"]
+    still.update(timestamp=0.3, exposureDurationS=0.001)
+    row = {"file": "still_00000000.jpg", "frame": still, "blurPixels": 1.9}
+    manifest = make_bundle(
+        root,
+        payloads={
+            str(row["file"]): data.getvalue(),
+            "stills.json": json.dumps([row]).encode(),
+            "session.jsonl": b'{"version":1}\n',
+            "session.bin": b"",
+            "shutters.bin": b"rejected still",
+        },
+    )
+    manifest.update(version=2, mode="model", stillLog="stills.json")
+    if not video:
+        del manifest["video"]
+        (root / "rgb.mov").unlink()
+        manifest["files"] = [e for e in manifest["files"] if e["path"] != "rgb.mov"]
+    (root / "manifest.json").write_text(json.dumps(manifest))
+    assert bundle.read_bundle(root).stills == (row,)
+    row["blurPixels"] = 2.0
+    (root / "stills.json").write_text(json.dumps([row]))
+    with pytest.raises(ValueError, match="still metadata"):
+        bundle.read_bundle(root)
+
+
+@pytest.mark.parametrize("area", [False, True])
+def test_model_archive_to_pose_inputs(tmp_path: Path, area: bool) -> None:
+    from PIL import Image
+
+    from conftest import make_recipe
+    from executor import execute
+    from runners import LocalRunner, RunnerSet
+    from workdir import Workdir
+
+    source = tmp_path / "capture"
+    payloads = {"mesh.ply": b"opaque lidar snapshot"}
+    rows: list[dict[str, Any]] = []
+    for i in range(11):
+        still = frame(i)
+        del still["depth"]
+        still.update(timestamp=i + 0.25, exposureDurationS=0.002)
+        name = f"still_{i:08d}.jpg"
+        rows.append({"file": name, "frame": still, "blurPixels": 1})
+        photo = io.BytesIO()
+        Image.new("RGB", (320, 240), (i * 20, 0, 0)).save(photo, format="JPEG")
+        payloads[name] = photo.getvalue()
+    if area:
+        members = []
+        for i, row in enumerate(rows):
+            original = f"area_{i:08d}.bin"
+            payloads[original] = b"heic"
+            members.append({"file": original, "bytes": 4, "path": f"images/{i}.HEIC"})
+            row.pop("blurPixels")
+            row["frame"].pop("exposureDurationS")
+            row["frame"]["timestamp"] = i
+            row["original"] = original
+        payloads["area_00000011.bin"] = b"state"
+        members.append({"file": "area_00000011.bin", "bytes": 5, "path": "checkpoints/run/a"})
+        payloads["area.json"] = json.dumps({"version": 1, "members": members}).encode()
+        payloads["session.jsonl"] = b"{}\n"
+        payloads["session.bin"] = b""
+    payloads["stills.json"] = json.dumps(rows).encode()
+    manifest = make_bundle(source, payloads=payloads)
+    (source / "rgb.mov").unlink()
+    del manifest["video"]
+    manifest.update(version=2, mode="model", stillLog="stills.json")
+    if area:
+        for name in ("depth_0.f16", "depth_0.u8"):
+            (source / name).unlink()
+        (source / "frames.jsonl").write_text("".join(json.dumps(r["frame"]) + "\n" for r in rows))
+        manifest.update(engine="area", frameCount=len(rows), depthFrameCount=0)
+        manifest["files"] = [
+            {"path": p.name, "bytes": p.stat().st_size}
+            for p in source.iterdir()
+            if p.name != "manifest.json"
+        ]
+    manifest["files"] = [f for f in manifest["files"] if f["path"] != "rgb.mov"]
+    (source / "manifest.json").write_text(json.dumps(manifest))
+    if area:
+        area_index = source / "area.json"
+        for bad in (b"images/../abc", b"images/0.HEIC"):
+            area_index.write_bytes(payloads["area.json"].replace(b"images/1.HEIC", bad))
+            with pytest.raises(ValueError, match="area path"):
+                bundle.read_bundle(source)
+        area_index.write_bytes(payloads["area.json"])
+        still_log = source / "stills.json"
+        still_log.write_bytes(payloads["stills.json"].replace(b"area_00000001", b"area_00000000"))
+        with pytest.raises(ValueError, match="area derivative"):
+            bundle.read_bundle(source)
+        still_log.write_bytes(payloads["stills.json"])
+    work = Workdir.create(tmp_path / "run")
+    upload = work.input_path("upload")
+    upload.mkdir()
+    archive(source, upload / "capture.hexcap")
+    recipe = make_recipe([{"id": "normalize", "impl": "model_stills"}], inputs=["upload"])
+    execute(recipe, work, RunnerSet(cpu=LocalRunner()))
+    out = work.stage_dir("normalize") / "out"
+    assert (out / "holdout/still_00000005.jpg").read_bytes() == payloads["still_00000005.jpg"]
+    assert (out / "frames/frame_00000005.jpg").read_bytes() == payloads["still_00000006.jpg"]
+    meta = json.loads((out / "frames_meta.json").read_text())
+    assert meta["format"] == "hex-capture-v2"
+    assert len(meta["arkit"]) == 10
+    previous = -1.0
+    for index, record in enumerate(meta["arkit"]):
+        previous = bundle.validate_frame(record, index, previous)
+
+
+def test_session_journal_is_a_bounded_pair(tmp_path: Path) -> None:
+    root = tmp_path / "journal"
+    make_bundle(root, payloads={"session.jsonl": b'{"version":1}\n', "session.bin": b""})
+    assert bundle.read_bundle(root).frames
+    half = tmp_path / "half"
+    make_bundle(half, payloads={"session.bin": b"x"})
+    with pytest.raises(ValueError, match="session journal"):
+        bundle.read_bundle(half)

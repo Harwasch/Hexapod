@@ -10,8 +10,7 @@
  * for phones, and orbit controls meant for an object rather than for the Earth.
  *
  * `view.html` lists every scan; `view.html#<siteId>` opens one; `view.html#live/<captureId>`
- * watches a capture's run as it happens (live.ts). Reads are open in this API, so the page
- * needs no key.
+ * watches a capture's run as it happens (live.ts). Public scans remain available without a scene credential.
  */
 import { ExtSplats, PackedSplats, SparkRenderer, SplatMesh } from "@sparkjsdev/spark";
 import * as THREE from "three";
@@ -20,6 +19,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import type { Capture, Site, SiteSummary } from "@twin/contracts";
 
 import { loadCollision } from "@/lib/collision";
+import { listScenes } from "./scenes";
 import { fetchApi } from "@/api/coldStart";
 import { AdaptiveSplatBudget } from "@/lib/splatBudget";
 import { deviceSplatBudget, deviceSplatCeiling } from "@/lib/detail";
@@ -67,6 +67,24 @@ async function showGallery(): Promise<void> {
   // The shared header: the product's name and the way back to the globe and the console.
   if (!gallery.querySelector(".product-bar")) gallery.prepend(productHeader("scans"));
   document.title = "Scans";
+  const scenes = el("scene-list");
+  scenes.hidden = true;
+  void listScenes()
+    .then((rows) => {
+      scenes.replaceChildren(
+        ...rows.map((row) => {
+          const link = document.createElement("a");
+          link.className = "live-final";
+          link.href = "scene.html#" + encodeURIComponent(row.id);
+          link.textContent = row.name + " · " + date(row.createdAt);
+          return link;
+        }),
+      );
+      scenes.hidden = !rows.length;
+    })
+    .catch(() => {
+      scenes.hidden = true;
+    });
   const status = el("gallery-status");
   const cards = el("cards");
   try {

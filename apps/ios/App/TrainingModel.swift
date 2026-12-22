@@ -14,14 +14,14 @@
     var experience = TrainingExperience()
     var best = false
     var progress = 0.0
-    var eta = "—"
+    var etaSeconds: Double?
+    let row: CaptureRow
     var sharpness: Int?
     var thermal = false
     var surface: MetalPreviewSurface?
     var previewImage: UIImage?
     private var previewPNG: Data?
-    var scene: SavedSplatSortData?
-    private var sortedDirection: SIMD3<Float>?
+    private var scene: (center: SIMD3<Float>, radius: Float)?
     var renderer: SavedSplatRenderer?
     var orbit = SplatOrbit()
     var shareURL: URL?
@@ -41,6 +41,7 @@
 
     init(capture: LocalCapture) {
       self.capture = capture
+      self.row = CaptureRow(capture)
       simulated = capture.isSimulated || LaunchMode.current.isUITest
     }
 
@@ -60,21 +61,20 @@
         guard experience.stage == .choosing else { return }
         sharpness = record.sharpness
         experience.showResult()
-      } catch { if experience.stage == .choosing { experience.fail() } }
+      } catch { if experience.stage == .choosing { experience.fail(error) } }
     }
     func start() {
       guard operation == nil else { return }
       stopRequested = false
       experience.begin()
       progress = 0
-      eta = "—"
+      etaSeconds = nil
       sharpness = nil
       previewPNG = nil
       previewImage = nil
       surface = nil
       scene = nil
       renderer = nil
-      sortedDirection = nil
       let config = best ? PhoneTrainingConfig.best : PhoneTrainingConfig.quick
       operation = Task { [self] in
         do {
@@ -131,7 +131,7 @@
               if let sample = event.sample {
                 self.progress = TrainingPresentation.fraction(step: sample.step, budget: budget,
                   elapsed: sample.elapsedSeconds, remaining: sample.etaSeconds)
-                self.eta = TrainingPresentation.eta(sample.etaSeconds)
+                self.etaSeconds = sample.etaSeconds
                 self.thermal = sample.thermalState >= 2
               }
               self.sharpness = TrainingPresentation.sharpness(psnr: event.psnr)
@@ -140,7 +140,7 @@
           experience.prepared()
           try await finishRun(selected)
         } catch {
-          if stopRequested { experience.cancel() } else { experience.fail() }
+          if stopRequested { experience.cancel() } else { experience.fail(error) }
         }
         if !critical {
           try? await releaseSession()
@@ -218,12 +218,12 @@
         return
       }
       let result = try await Task.detached(priority: .userInitiated) {
-        try SavedSplat(data: Data(contentsOf: url, options: .mappedIfSafe))
+        let saved = try SavedSplat(data: Data(contentsOf: url, options: .mappedIfSafe))
+        return (renderer: try SavedSplatRenderer(scene: saved), center: saved.center, radius: saved.radius)
       }.value
       if onlyWhileChoosing && experience.stage != .choosing { return }
-      renderer = try SavedSplatRenderer(scene: result)
-      scene = SavedSplatSortData(scene: result)
-      sortedDirection = nil
+      renderer = result.renderer
+      scene = (result.center, result.radius)
       shareURL = url
       orbit.center = result.center
       orbit.distance = max(0.3, result.radius * 2.4)
@@ -240,7 +240,7 @@
       if critical, operation == nil {
         critical = false
         operation = Task { [self] in
-          do { try await finishRun(selected) } catch { experience.fail() }
+          do { try await finishRun(selected) } catch { experience.fail(error) }
           if !critical {
             try? await releaseSession()
           }
@@ -281,7 +281,7 @@
       if let nativePreview, let pose = try? CameraPose(elements: orbit.pose) {
         await nativePreview.setPreviewPose(pose)
       }
-      guard let scene, let renderer else { return }
+      guard let renderer else { return }
       let view: simd_float4x4
       let projection: simd_float4x4
       var viewport = size
@@ -303,26 +303,14 @@
           SIMD4(focal/aspect,0,0,0), SIMD4(0,focal,0,0),
           SIMD4(0,0,depthScale,-1), SIMD4(0,0,depthOffset,0)))
       }
-      let rows = Self.rows(view)
-      var indices: Data?
-      if SplatSortPolicy.shouldSort(previous: sortedDirection, viewRows: rows) {
-        indices = await Task.detached(priority: .userInitiated) { scene.sortedIndices(viewRows: rows) }.value
-      }
-      guard active, renderer === self.renderer else { return }
-      let accepted = renderer.update(view: view, projection: projection,
+      renderer.update(view: view, projection: projection,
         size: SIMD2(Float(viewport.width), Float(viewport.height)),
-        opacity: inPlace ? cameraOpacity : 1, indices: indices)
-      if accepted, indices != nil { sortedDirection = SplatSortPolicy.direction(viewRows: rows) }
+        opacity: inPlace ? cameraOpacity : 1)
     }
     static func matrix(_ rows: [Float]) -> simd_float4x4 {
       simd_float4x4(columns: (SIMD4(rows[0],rows[4],rows[8],rows[12]),
         SIMD4(rows[1],rows[5],rows[9],rows[13]), SIMD4(rows[2],rows[6],rows[10],rows[14]),
         SIMD4(rows[3],rows[7],rows[11],rows[15])))
-    }
-    static func rows(_ matrix: simd_float4x4) -> [Float] {
-      var rows: [Float] = []
-      for row in 0..<4 { for column in 0..<4 { rows.append(matrix[column][row]) } }
-      return rows
     }
   }
 #endif

@@ -11,10 +11,13 @@ public struct CatalogCaptureState: Decodable, Sendable {
   public let status: String
   public let siteId: UUID?
   public let jobs: [Job]?
+  public var resultVersion: String? { jobs?.compactMap(\.finishedAt).max() }
 
   public struct Job: Decodable, Sendable {
     let status: String
+    let recipe: String?
     let createdAt: String
+    let finishedAt: String?
     let error: String?
     let steps: [Step]
   }
@@ -23,13 +26,20 @@ public struct CatalogCaptureState: Decodable, Sendable {
     let status: String
     let ordinal: Int
     let metrics: Metrics
+    let artifacts: [Artifact]?
+  }
+  struct Artifact: Decodable, Sendable {
+    let kind: String
+    let storageKey: String
   }
   public struct Metrics: Decodable, Sendable {
     let progress: Progress?
     let preparing: Bool
-    enum CodingKeys: String, CodingKey { case progress, preparing }
+    let modelPhase: String?
+    enum CodingKeys: String, CodingKey { case progress, preparing, modelPhase }
     public init(from decoder: any Decoder) throws {
       let values = try decoder.container(keyedBy: CodingKeys.self)
+      modelPhase = try? values.decode(String.self, forKey: .modelPhase)
       progress = try? values.decode(Progress.self, forKey: .progress)
       preparing = (try? values.decode(Bool.self, forKey: .preparing)) ?? false
     }
@@ -48,6 +58,10 @@ public struct CatalogCaptureState: Decodable, Sendable {
     guard let job = latestJob, job.status == "in-progress" else { return nil }
     return job.steps.filter { $0.status == "in-progress" }.min { $0.ordinal < $1.ordinal }
   }
+  public var trainingPercent: Int? {
+    guard let step = activeStep, step.stageId == "train", !step.metrics.preparing else { return nil }
+    return step.metrics.progress?.percent
+  }
   public var label: String {
     if latestJob?.status == "cancelled" { return "Failed · Processing cancelled" }
     if status == "error" || latestJob?.status == "error" {
@@ -65,7 +79,7 @@ public struct CatalogCaptureState: Decodable, Sendable {
     switch status {
     case "awaiting-files", "not-started", "in-progress":
       guard let step = activeStep, step.stageId == "train", !step.metrics.preparing else { return "Processing" }
-      return step.metrics.progress?.percent.map { "Training \($0)%" } ?? "Training"
+      return trainingPercent.map { "Training \($0)%" } ?? "Training"
     case "complete": return "Ready"
     default: return "Connecting…"
     }
@@ -77,5 +91,67 @@ public struct CatalogCaptureState: Decodable, Sendable {
     try JSONDecoder().decode(
       Self.self, from: await transport.get(
         baseURL.appendingPathComponent("captures/\(captureID.uuidString)")))
+  }
+}
+
+extension CatalogCaptureState {
+  /// The newest Model run owns both the progress display and the published mesh.
+  public var modelProgress: ModelProgress? {
+    jobs?.filter { $0.recipe == "model-reconstruct" }
+      .max { $0.createdAt < $1.createdAt }.map(ModelProgress.init)
+  }
+
+  public struct ModelProgress: Sendable {
+    public enum Phase: String, CaseIterable, Sendable {
+      case align, mesh, texture, materials, export
+    }
+    public let phase: Phase
+    public let percent: Int
+    public let ready: Bool
+    public let failure: String?
+    public let finishedAt: String?
+
+    // Five equal shares of the work, not elapsed time. Preparation downloads are
+    // not alignment, and a queued retry may still carry the previous step metrics.
+    fileprivate init(job: Job) {
+      let steps = job.steps.filter { $0.status != "not-started" }
+      let mesh = steps.first { $0.stageId == "mesh" }
+      ready = job.status == "complete" && mesh?.status == "complete"
+        && mesh?.artifacts?.contains { $0.kind == "mesh" && $0.storageKey.hasSuffix("/model.glb") } == true
+      finishedAt = job.finishedAt
+      switch job.status {
+      case "error", "cancelled": failure = job.error ?? job.status
+      case "complete" where !ready: failure = "Missing model.glb"
+      default: failure = nil
+      }
+      if ready {
+        phase = .export
+        percent = 100
+      } else if job.status == "not-started" {
+        phase = .align
+        percent = 0
+      } else if let mesh {
+        if mesh.status == "complete" {
+          phase = .export
+          percent = 99
+        } else {
+          let reported = mesh.metrics.modelPhase.flatMap(Phase.init(rawValue:))
+          phase = reported == .align ? .mesh : reported ?? .mesh
+          let within = reported == phase ? mesh.metrics.progress?.percent ?? 0 : 0
+          let index = Phase.allCases.firstIndex(of: phase) ?? 1
+          percent = min(99, index * 20 + within / 5)
+        }
+      } else {
+        let pose = steps.first { $0.stageId == "pose" }
+        let normalize = steps.first { $0.stageId == "normalize" }
+        phase = pose?.status == "complete" ? .mesh : .align
+        if pose?.status == "complete" { percent = 20 }
+        else if let pose { percent = 10 + (pose.metrics.progress?.percent ?? 0) / 10 }
+        else if normalize?.status == "complete" { percent = 10 }
+        else if let normalize, !normalize.metrics.preparing {
+          percent = (normalize.metrics.progress?.percent ?? 0) / 10
+        } else { percent = 0 }
+      }
+    }
   }
 }

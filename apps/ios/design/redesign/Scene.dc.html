@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Camera view</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; position: relative; overflow: hidden; background: #2a2723;">
+<svg width="390" height="844" viewBox="0 0 390 844" aria-hidden="true" style="position: absolute; inset: 0; display: block;">
+<defs>
+<linearGradient id="wallL" x1="0" x2="1"><stop offset="0" stop-color="#8f877b"></stop><stop offset="1" stop-color="#a79f92"></stop></linearGradient>
+<linearGradient id="wallB" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#bdb5a7"></stop><stop offset="1" stop-color="#a89f90"></stop></linearGradient>
+<linearGradient id="floor" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#7a5f45"></stop><stop offset="1" stop-color="#4a3829"></stop></linearGradient>
+<pattern id="hatch" width="12" height="12" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="5" height="12" fill="#ff3b2f" fill-opacity=".78"></rect></pattern>
+<pattern id="grid" width="22" height="22" patternUnits="userSpaceOnUse"><path d="M22 0H0V22" fill="none" stroke="#5ff2e6" stroke-opacity=".55" stroke-width="1"></path></pattern>
+</defs>
+<polygon points="0,90 120,250 120,560 0,700" fill="url(#wallL)"></polygon>
+<polygon points="120,250 390,210 390,560 120,560" fill="url(#wallB)"></polygon>
+<polygon points="0,700 120,560 390,560 390,844 0,844" fill="url(#floor)"></polygon>
+<polygon points="0,0 390,0 390,210 120,250 0,90" fill="#d2cbbf"></polygon>
+<rect x="200" y="285" width="110" height="80" rx="3" fill="#2f3b44" stroke="#1b1f22" stroke-width="5"></rect>
+<rect x="206" y="291" width="60" height="68" fill="#c9673f"></rect>
+<rect x="266" y="291" width="38" height="68" fill="#e3b449"></rect>
+<path d="M150 470 L360 458 L372 548 L140 560 Z" fill="#2f6f6c"></path>
+<path d="M150 430 L352 420 L360 470 L150 482 Z" fill="#3b8580"></path>
+<rect x="250" y="440" width="44" height="34" rx="6" fill="#e3b449"></rect>
+<path d="M70 640 L290 620 L330 690 L90 716 Z" fill="#a8774b"></path>
+<path d="M90 716 L94 760 M330 690 L326 734 M290 620 L292 650" stroke="#1d1712" stroke-width="7"></path>
+<path d="M150 650 l40 -4 l6 10 l-40 4 Z" fill="#d9844a"></path>
+<path d="M30 520 C10 470 50 420 40 380 C75 410 85 470 62 520 Z" fill="#3f8a4e"></path>
+<path d="M62 520 C80 470 120 450 112 400 C140 440 120 500 82 530 Z" fill="#4fa05c"></path>
+<rect x="34" y="520" width="44" height="56" rx="6" fill="#d9d2c4"></rect>
+<sc-if value="{{mesh}}" hint-placeholder-val="{{ false }}">
+<polygon points="120,250 390,210 390,560 120,560" fill="url(#grid)"></polygon>
+<polygon points="0,700 120,560 390,560 390,844 0,844" fill="url(#grid)"></polygon>
+<path d="M150 430 L352 420 L372 548 L140 560 Z" fill="url(#grid)"></path>
+</sc-if>
+<sc-if value="{{stripes}}" hint-placeholder-val="{{ false }}">
+<polygon points="0,90 120,250 120,560 0,700" fill="url(#hatch)"></polygon>
+<path d="M70 640 L290 620 L330 690 L90 716 Z" fill="url(#hatch)"></path>
+<polygon points="0,0 390,0 390,210 120,250 0,90" fill="url(#hatch)"></polygon>
+</sc-if>
+</svg>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"stripes":{"editor":"boolean","default":false},"mesh":{"editor":"boolean","default":false},"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+renderVals() {
+return { stripes: this.props.stripes ?? false, mesh: this.props.mesh ?? false };
+}
+}
+</script>
+</body>
+</html>

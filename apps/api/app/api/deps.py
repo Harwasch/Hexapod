@@ -13,7 +13,7 @@ from starlette.routing import compile_path
 
 from app.config import Settings
 from app.db import get_db
-from app.services import handoff, phone_access, phone_key
+from app.services import handoff, phone_access, phone_device, phone_key
 from app.services.errors import UnauthorizedError
 from app.services.ion import IonClient
 from app.services.planner import Planner, build_planner
@@ -104,7 +104,7 @@ write_or_phone_key_scheme = HTTPBearer(
     auto_error=False,
     scheme_name="writeOrPhoneKey",
     description=(
-        "The write token or a PBKDF2-checked phone key. Phone keys reach only their "
+        "The write token or a PBKDF2-checked phone key. Phone keys reach only new scan rooms, their "
         "own capture bundles and questions, and property reads for their captures' sites."
     ),
 )
@@ -148,7 +148,7 @@ RequireWriteOrPhoneKey = Depends(require_write_or_phone_key)
 
 def scoped_phone_capture(capture_id: uuid.UUID, request: Request, db: DbSession) -> None:
     if getattr(request.state, "api_credential", None) == "phone":
-        phone_access.capture(db, capture_id)
+        phone_access.controlled_capture(db, capture_id, phone_device.device_hash(request))
 
 
 PhoneCaptureScope = Depends(scoped_phone_capture)
@@ -173,6 +173,20 @@ PhoneRead = Depends(optional_phone_read)
 PHONE_OPERATIONS = frozenset(
     {
         ("POST", "/api/v1/phone/check"),
+        ("POST", "/api/v1/live/wake"),
+        ("POST", "/api/v1/places/phone"),
+        ("POST", "/api/v1/places/phone/{scan_id}/stop"),
+        ("POST", "/api/v1/places/phone/{scan_id}/match"),
+        ("POST", "/api/v1/places/phone/history"),
+        ("POST", "/api/v1/places/pairing/redeem"),
+        ("POST", "/api/v1/captures/bundles/{bundle_id}/diff"),
+        ("PUT", "/api/v1/captures/bundles/{bundle_id}/segments/{segment_id}"),
+        ("POST", "/api/v1/captures/bundles/{bundle_id}/segments/{segment_id}/complete"),
+        ("POST", "/api/v1/scenes/phone"),
+        ("POST", "/api/v1/scenes/phone/{scan_id}/stop"),
+        ("POST", "/api/v1/scenes/phone/{scan_id}/match"),
+        ("POST", "/api/v1/scenes/{scene_id}/build"),
+        ("POST", "/v1/scenes/phone"),
         ("POST", "/api/v1/phone/captures"),
         *(
             ("POST", f"/api/v1/phone/captures/{{capture_id}}/{action}")
@@ -330,8 +344,8 @@ def require_bundle_part_token(
             pass
     require_write_or_phone_key(request, settings, phone_credentials)
     if getattr(request.state, "api_credential", None) == "phone":
-        row = phone_access.capture(db, capture_id)
-        if row.metadata_.get("bundleFormat") != "hex-capture-v1" or not any(
+        row = phone_access.controlled_capture(db, capture_id, phone_device.device_hash(request))
+        if row.metadata_.get("bundleFormat") not in ("hex-capture-v1", "hex-capture-v2") or not any(
             file.id == file_id
             and file.filename == "capture.hexcap"
             and file.content_type == "application/x-hex-capture"
@@ -375,8 +389,21 @@ def limit_cell_map(request: Request, settings: SettingsDep) -> None:
     limits_of(request).cell_map.take(client_key(request, settings))
 
 
+def limit_pairing(request: Request, settings: SettingsDep) -> None:
+    """One pairing-code redemption per token: see app/services/ratelimit.py. Listed after
+    the phone key on its route, so a request without one is refused first."""
+    limits_of(request).pairing.take(client_key(request, settings))
+
+
+def limit_live_wake(request: Request, settings: SettingsDep) -> None:
+    """Limit live pre-wakes per client IP or IPv6 /64: see app/services/ratelimit.py."""
+    limits_of(request).live_wake.take(client_key(request, settings))
+
+
 LimitReconcile = Depends(limit_reconcile)
+LimitPairing = Depends(limit_pairing)
 LimitStepLog = Depends(limit_step_log)
 LimitPlace = Depends(limit_place)
 LimitTopoTile = Depends(limit_topo_tile)
 LimitCellMap = Depends(limit_cell_map)
+LimitLiveWake = Depends(limit_live_wake)

@@ -1,12 +1,22 @@
+import Testing
+@testable import AppSupport
+
+@Test func modelStillsUseHighQualityJPEG() {
+  #expect(ModelStillEncoding.jpegQuality == 0.95)
+}
+
 #if canImport(ARKit) && os(iOS)
   @preconcurrency import AVFoundation
   import Capture
+  import CoreImage
+  import CoreMedia
+  import CoreMotion
   import CoreVideo
+  @preconcurrency import RealityKit
   import Foundation
-  import Testing
-  @testable import AppSupport
+  import ImageIO
 
-  @Test func recordedHEVCFramesMatchJSONLAndDepthPackets() async throws {
+  @Test(.tags(.appleOnly)) func recordedHEVCFramesMatchJSONLAndDepthPackets() async throws {
     func buffer(_ format: OSType) throws -> CVPixelBuffer {
       var value: CVPixelBuffer?
       let status = CVPixelBufferCreate(nil, 32, 32, format, nil, &value)
@@ -35,6 +45,53 @@
     let depth = try ScanDepth(
       map: buffer(kCVPixelFormatType_DepthFloat32),
       confidence: buffer(kCVPixelFormatType_OneComponent8))
+    let modelRoot = root.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: modelRoot) }
+    let model = try await ScanRecordingWorker.create(
+      directory: modelRoot, device: "synthetic-still-test", model: true, recordVideo: false)
+    let ingress = ScanIngress()
+    ingress.start(BackgroundWriter<ScanPacket>(capacity: 1) { _ in }, video: false)
+    #expect(!ingress.readyForStill)
+    ingress.beganTimeline()
+    #expect(ingress.readyForStill)
+    ingress.stop()
+    #expect(!ingress.readyForStill)
+    // The writer locks its frame size after three matching frames.
+    for timestamp in [9.8, 9.9, 10.0] {
+      try await model.append(ScanSample(image: image, depth: depth, timestamp: timestamp))
+    }
+    var still = ScanSample(image: image, depth: depth, timestamp: 10.25)
+    still.exposure = CaptureExposure(durationS: 0.002, iso: 100)
+    try await model.store(still, acceptedBlur: 0.4)
+    let shutter = CaptureFrame(
+      index: 0, timestamp: still.timestamp, transform: still.transform, intrinsics: still.intrinsics,
+      imageWidth: 32, imageHeight: 32, trackingState: still.tracking, exposure: still.exposure)
+    model.journal.record(.result(StillResult(frame: shutter, edgePixels: 0.4, outcome: .accepted, gained: 1)))
+    try await model.finish(details: nil)
+    let rows = try JSONDecoder().decode([CaptureStill].self,
+      from: Data(contentsOf: modelRoot.appendingPathComponent("stills.json")))
+    let row = try #require(rows.first)
+    #expect(row.frame.timestamp == 0.25 && row.frame.iso == 100 && row.blurPixels == 0.4)
+    let inputs = try ModelSamples(modelRoot)
+    let heic = modelRoot.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".heic")
+    defer { try? FileManager.default.removeItem(at: heic) }
+    try inputs.encodeHEIC(0, to: heic)
+    let encoded = try #require(CGImageSourceCreateWithURL(heic as CFURL, nil))
+    let info = try #require(CGImageSourceCopyPropertiesAtIndex(encoded, 0, nil) as? [CFString: Any])
+    let exif = try #require(info[kCGImagePropertyExifDictionary] as? [CFString: Any])
+    #expect(exif[kCGImagePropertyExifISOSpeedRatings] as? [Int] == [100])
+    let aux = try #require(CGImageSourceCopyAuxiliaryDataInfoAtIndex(encoded, 0,
+      kCGImageAuxiliaryDataTypeDepth) as? [AnyHashable: Any])
+    let measured = try AVDepthData(fromDictionaryRepresentation: aux).depthDataMap
+    #expect(CVPixelBufferGetWidth(measured) == 32 && CVPixelBufferGetHeight(measured) == 32)
+    let jpeg = try Data(contentsOf: modelRoot.appendingPathComponent(row.file))
+    #expect(jpeg.starts(with: [0xff, 0xd8]))
+    let source = try #require(CGImageSourceCreateWithData(jpeg as CFData, nil))
+    let decodedStill = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+    #expect(decodedStill.width == CVPixelBufferGetWidth(image))
+    #expect(decodedStill.height == CVPixelBufferGetHeight(image))
+    #expect((decodedStill.colorSpace?.name as String?) == (CGColorSpace.sRGB as String))
+    #expect(!FileManager.default.fileExists(atPath: modelRoot.appendingPathComponent("rgb.mov").path))
     var cadence = CaptureCadence()
     for i in 0..<300 where cadence.admit(Double(i) / 60) {
       try await worker.append(ScanSample(image: image, depth: depth, timestamp: Double(i) / 60))
@@ -47,7 +104,8 @@
     #expect(!frames.isEmpty && frames.count <= 75)
     #expect(frames.map(\.index) == Array(0..<frames.count))
     let asset = AVURLAsset(url: root.appendingPathComponent("rgb.mov"))
-    let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+    let tracks = try await asset.loadTracks(withMediaType: .video)
+    let track = try #require(tracks.first)
     let reader = try AVAssetReader(asset: asset)
     let output = AVAssetReaderTrackOutput(
       track: track,

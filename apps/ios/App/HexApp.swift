@@ -1,3 +1,4 @@
+import Combine
 import Globe
 import SwiftUI
 import UIKit
@@ -25,13 +26,23 @@ struct HexApp: App {
             transaction.disablesAnimations = true
           }
         }
-        // Retain WebKit early on normal launches; fixture launches wait for the globe.
-        .task {
-          if !LaunchMode.current.isUITest { _ = CesiumGlobeSession.shared }
-          if scenePhase == .active { await CaptureUploadQueue.shared.resumeQueued() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)
+          .receive(on: DispatchQueue.main)) { _ in
+          ModelQueue.shared.pauseAll()
         }
-        .onChange(of: scenePhase) { _, phase in
-          if phase == .active { Task { await CaptureUploadQueue.shared.resumeQueued() } }
+        .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)
+          .receive(on: DispatchQueue.main)) { _ in
+          ModelQueue.shared.environment(hot: PhoneModel.tooHot)
+        }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+          ModelQueue.shared.environment(foreground: phase == .active,
+            hot: PhoneModel.tooHot)
+          guard phase == .active else { return }
+          Task { await CaptureUploadQueue.shared.resumeQueued(models: .shared) }
+          // Start the idle-stopped room and scene services before anyone presses Scan.
+          if !LaunchMode.current.isUITest {
+            Task { await LiveWake.shared.foreground(configuration: ServiceConfiguration(defaults: .standard)) }
+          }
         }
     }
   }

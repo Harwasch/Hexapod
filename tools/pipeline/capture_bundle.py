@@ -1,4 +1,4 @@
-"""Hex capture v1: strict archive parsing and ARKit camera-to-COLMAP conversion.
+"""Hex capture v1 and v2: strict archive parsing and ARKit camera-to-COLMAP conversion.
 
 No archive member is extracted with tarfile.extract: links, paths, duplicates,
 undeclared payloads, expanded sizes and malformed frame identities fail closed.
@@ -6,11 +6,13 @@ undeclared payloads, expanded sizes and malformed frame identities fail closed.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
 import shutil
 import tarfile
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -18,8 +20,10 @@ from typing import Any
 
 import numpy as np
 import numpy.typing as npt
+from PIL import Image
 
 import video
+from errors import ArchiveIncompleteError as ArchiveIncompleteError
 
 F64 = npt.NDArray[np.float64]
 NAME = re.compile(r"[A-Za-z0-9_.-]{1,99}\Z")
@@ -43,6 +47,7 @@ class Bundle:
     frames: list[dict[str, Any]]
     locations: list[dict[str, Any]]
     location: dict[str, object] | None
+    stills: tuple[dict[str, Any], ...] = ()
 
 
 def safe_name(name: object) -> str:
@@ -396,6 +401,107 @@ def validate_capture_info(path: Path) -> None:
         raise ValueError("capture-info.json must contain a JSON object")
 
 
+def area_originals(directory: Path, inventory: dict[str, int], used: set[str]) -> set[str]:
+    """Opaque Apple originals. Logical paths are metadata, never extraction targets."""
+    if not 0 < inventory.get("area.json", 0) <= MAX_MANIFEST:
+        raise ValueError("missing or oversized area index")
+    index = json.loads((directory / "area.json").read_text())
+    if not isinstance(index, dict) or integer(index.get("version"), "area version") != 1:
+        raise ValueError("unsupported area index")
+    members = index.get("members")
+    if not isinstance(members, list) or len(members) > MAX_FRAMES:
+        raise ValueError("invalid area inventory")
+    used.add("area.json")
+    paths: set[str] = set()
+    originals: set[str] = set()
+    for i, member in enumerate(members):
+        name = f"area_{i:08d}.bin"
+        if (
+            not isinstance(member, dict)
+            or member.get("file") != name
+            or inventory.get(name) != integer(member.get("bytes"), "area bytes")
+        ):
+            raise ValueError("invalid area member")
+        path = member.get("path")
+        if (
+            not isinstance(path, str)
+            or not path.startswith(("images/", "checkpoints/"))
+            or any(part in ("", ".", "..") for part in path.split("/"))
+            or "\\" in path
+            or "\0" in path
+            or path in paths
+        ):
+            raise ValueError("invalid area path")
+        paths.add(path)
+        used.add(name)
+        if path.startswith("images/") and path.lower().endswith(
+            (".heic", ".heif", ".jpg", ".jpeg")
+        ):
+            if not inventory[name]:
+                raise ValueError("empty area image")
+            originals.add(name)
+    return originals
+
+
+def read_stills(
+    directory: Path, inventory: dict[str, int], used: set[str], originals: set[str] | None = None
+) -> tuple[dict[str, Any], ...]:
+    if inventory["stills.json"] > MAX_MANIFEST:
+        raise ValueError("still log too large")
+    rows = json.loads((directory / "stills.json").read_text())
+    if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_FRAMES:
+        raise ValueError("invalid still count")
+    previous = -1.0
+    size = None
+    for i, row in enumerate(rows):
+        name = f"still_{i:08d}.jpg"
+        if not isinstance(row, dict) or row.get("file") != name or name not in inventory:
+            raise ValueError("invalid still reference")
+        used.add(name)
+        frame, blur = row.get("frame"), row.get("blurPixels")
+        if originals is not None:
+            original = safe_name(row.get("original"))
+            if original not in originals or blur is not None:
+                raise ValueError("invalid area derivative")
+            originals.remove(original)
+        elif (
+            not isinstance(frame, dict)
+            or frame.get("exposureDurationS") is None
+            or blur is None
+            or not finite_number(blur)
+            or not 0 <= blur < 2
+        ):
+            raise ValueError("invalid still metadata")
+        if (
+            not isinstance(frame, dict)
+            or frame.get("trackingState") != "normal"
+            or frame.get("depth") is not None
+            or frame.get("smoothedDepth") is not None
+        ):
+            raise ValueError("invalid still metadata")
+        # Still timestamps use the depth stream origin, so the first need not be zero.
+        timestamp = frame.get("timestamp")
+        if (
+            timestamp is None
+            or not finite_number(timestamp)
+            or timestamp < 0
+            or timestamp <= previous
+        ):
+            raise ValueError("invalid still timestamp")
+        validate_frame({**frame, "timestamp": 0 if i == 0 else timestamp}, i, previous)
+        previous = timestamp
+        with Image.open(directory / name, formats=["JPEG"]) as image:
+            if (
+                image.size != (frame["imageWidth"], frame["imageHeight"])
+                or (size and image.size != size)
+                or image.width * image.height > 16_000_000
+            ):
+                raise ValueError("incorrect still dimensions")
+            size = image.size
+            image.load()
+    return tuple(rows)
+
+
 def read_bundle(directory: Path) -> Bundle:
     manifest_path = directory / "manifest.json"
     if manifest_path.stat().st_size > MAX_MANIFEST:
@@ -404,11 +510,23 @@ def read_bundle(directory: Path) -> Bundle:
     if (
         not isinstance(manifest, dict)
         or type(manifest.get("version")) is not int
-        or manifest["version"] != 1
+        or manifest["version"] not in (1, 2)
         or manifest.get("format") != "hex-capture"
     ):
         raise ValueError("unsupported capture bundle version/format")
-    if manifest.get("video") != "rgb.mov" or manifest.get("frameLog") != "frames.jsonl":
+    model = manifest["version"] == 2
+    if model and (
+        manifest.get("mode") != "model"
+        or manifest.get("stillLog") != "stills.json"
+        or manifest.get("video") not in (None, "rgb.mov")
+        or manifest.get("frameLog") != "frames.jsonl"
+    ):
+        raise ValueError("invalid model bundle streams")
+    if not model and (
+        manifest.get("video") != "rgb.mov"
+        or manifest.get("frameLog") != "frames.jsonl"
+        or manifest.get("mode", "splat") != "splat"
+    ):
         raise ValueError("v1 requires rgb.mov and frames.jsonl")
     if not isinstance(manifest.get("device"), str) or not isinstance(
         manifest.get("startedAt"), str
@@ -443,7 +561,11 @@ def read_bundle(directory: Path) -> Bundle:
     actual = {p.name for p in directory.iterdir()}
     if sum(inventory.values()) > MAX_BYTES:
         raise ValueError("bundle too large")
-    required = {"rgb.mov", "frames.jsonl"}
+    required = {"frames.jsonl"}
+    if model:
+        required.add("stills.json")
+    if manifest.get("video"):
+        required.add("rgb.mov")
     if missing_required := required - set(inventory):
         raise ValueError(
             f"referenced files missing from inventory={diagnostic_names(missing_required)}"
@@ -451,7 +573,26 @@ def read_bundle(directory: Path) -> Bundle:
     if empty_required := {name for name in required if inventory[name] == 0}:
         raise ValueError(f"required bundle files empty={diagnostic_names(empty_required)}")
     frames: list[dict[str, Any]] = []
-    used = {"rgb.mov", "frames.jsonl"}
+    used = required.copy()
+    # Optional raw replay data. Never send it to a decoder or reconstruction tool.
+    journal = {"session.jsonl", "session.bin"}
+    if journal.intersection(inventory):
+        if (
+            not journal.issubset(inventory)
+            or not 0 < inventory["session.jsonl"] <= 32 * 1024**2
+            or inventory["session.bin"] > 512 * 1024**2
+        ):
+            raise ValueError("invalid session journal pair or size")
+        used.update(journal)
+        if model and inventory.get("shutters.bin", 2**33) < 2**33:
+            used.add("shutters.bin")
+    area = manifest.get("engine") == "area"
+    if area and (not model or manifest.get("video") or not journal.issubset(inventory)):
+        raise ValueError("invalid area streams")
+    originals = area_originals(directory, inventory, used) if area else None
+    stills = read_stills(directory, inventory, used, originals) if model else ()
+    if model and "mesh.ply" in inventory:
+        used.add("mesh.ply")  # Optional LiDAR snapshot, never fed to external tools.
     # Known optional app metadata, opaque to reconstruction. Existing inventory
     # checks still enforce a regular file, exact size and the total byte bound.
     if "capture-info.json" in inventory:
@@ -502,6 +643,8 @@ def read_bundle(directory: Path) -> Bundle:
                         )
                 counts[key] += 1
             frames.append(frame)
+    if area and frames != [row["frame"] for row in stills]:
+        raise ValueError("inconsistent area observations")
     if frames:
         validate_capture_settings(manifest, frames[0])
     unreferenced = set(inventory) - used
@@ -525,10 +668,28 @@ def read_bundle(directory: Path) -> Bundle:
     for key, actual_count in counts.items():
         if integer(manifest.get(key + "FrameCount"), key + "FrameCount") != actual_count:
             raise ValueError("depth count mismatch")
-    return Bundle(directory, manifest, frames, locations, location)
+    return Bundle(directory, manifest, frames, locations, location, stills)
 
 
-def unpack(archive: Path, destination: Path) -> Bundle:
+#: Where the worker puts live segments beside the archive (apps/api bundle_segments).
+LIVE_DIR = "live"
+
+
+def bundle_input(upload: Path) -> tuple[Path, list[Path]]:
+    """The one `.hexcap` archive of an upload input, and its live segments, if any.
+
+    Segments are small USTARs of whole members the phone uploaded while it was still
+    recording, and so left out of the archive. The manifest still lists them.
+    """
+    files = [p for p in upload.iterdir() if p.is_file()] if upload.is_dir() else [upload]
+    if len(files) != 1 or files[0].suffix != ".hexcap":
+        raise ValueError("bundle input must be exactly one .hexcap archive")
+    live = upload / LIVE_DIR if upload.is_dir() else None
+    segments = sorted(live.glob("*.hexseg")) if live is not None and live.is_dir() else []
+    return files[0], segments
+
+
+def unpack(archive: Path, destination: Path, segments: Sequence[Path] = ()) -> Bundle:
     destination.mkdir(parents=True, exist_ok=False)
     try:
         total = 0
@@ -547,7 +708,101 @@ def unpack(archive: Path, destination: Path) -> Bundle:
                     raise ValueError("missing archive member")
                 with source, (destination / name).open("xb") as target:
                     shutil.copyfileobj(source, target, length=1024 * 1024)
+        # Always: a shortened archive whose segments were all lost has none.
+        total += fill_from_segments(destination, seen, segments, MAX_BYTES - total)
         return read_bundle(destination)
     except Exception:
         shutil.rmtree(destination)
         raise
+
+
+MAX_SEGMENT = 8 << 20
+
+
+def segment_members(data: bytes) -> dict[str, bytes]:
+    """Read only the phone's bounded USTAR subset. Never interpret PAX/GNU
+    extensions, sparse maps or link targets. Validate the whole segment before
+    accepting any member, including one preceding a duplicate.
+    """
+    members: dict[str, bytes] = {}
+    offset = 0
+    if len(data) > MAX_SEGMENT or len(data) % 512:
+        raise ValueError("invalid segment length")
+    while offset + 1024 <= len(data):
+        header = data[offset : offset + 512]
+        if not any(header):
+            if any(data[offset:]):
+                raise ValueError("invalid segment trailer")
+            return members
+        if header[257:265] != b"ustar\x0000" or header[156:157] != tarfile.REGTYPE:
+            raise ValueError("expected a USTAR regular file")
+        member = tarfile.TarInfo.frombuf(header, "ascii", "strict")
+        name = safe_name(member.name)
+        offset += 512
+        end = offset + member.size
+        if (
+            name in members
+            or name == "manifest.json"
+            or len(members) >= 512
+            or member.size < 1
+            or end > len(data) - 1024
+        ):
+            raise ValueError("invalid segment member")
+        members[name] = data[offset:end]
+        offset = (end + 511) // 512 * 512
+    raise ValueError("missing segment trailer")
+
+
+def fill_from_segments(
+    destination: Path, seen: set[str], segments: Sequence[Path], budget: int
+) -> int:
+    """Restore only absent files matching the archive's own size and SHA-256.
+
+    The manifest gives a digest only to members the archive left out. Any of them
+    still absent afterwards raises ArchiveIncompleteError.
+    """
+    manifest_path = destination / "manifest.json"
+    if "manifest.json" not in seen or manifest_path.stat().st_size > MAX_MANIFEST:
+        return 0
+    manifest = json.loads(manifest_path.read_text())
+    entries = manifest.get("files") if isinstance(manifest, dict) else None
+    if not isinstance(entries, list):
+        return 0
+    wanted = {
+        safe_name(entry.get("path")): (integer(entry.get("bytes"), "bytes"), entry["sha256"])
+        for entry in entries
+        if isinstance(entry, dict) and entry.get("path") not in seen and "sha256" in entry
+    }
+    added = 0
+    if len(segments) > 4096:
+        raise ValueError("too many live segments")
+    for segment in segments:
+        if not wanted:
+            break
+        try:
+            if segment.is_symlink() or not segment.is_file():
+                continue
+            with segment.open("rb") as source:
+                members = segment_members(source.read(MAX_SEGMENT + 1))
+        except (OSError, ValueError, tarfile.TarError):
+            # Another copy may survive. read_bundle rejects any remaining hole.
+            continue
+        for name, payload in members.items():
+            if name not in wanted or wanted[name] != (
+                len(payload),
+                hashlib.sha256(payload).hexdigest(),
+            ):
+                continue
+            added += len(payload)
+            if added > budget:
+                raise ValueError("bundle exceeds resource limits")
+            with (destination / name).open("xb") as target:
+                target.write(payload)
+            seen.add(name)
+            del wanted[name]
+    if wanted:
+        raise ArchiveIncompleteError(
+            f"{len(wanted)} promised members are in no live segment: "
+            + diagnostic_names(set(wanted))
+        )
+    return added

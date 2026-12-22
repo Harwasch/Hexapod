@@ -108,13 +108,13 @@ enum RecordingPacket: Sendable {
 actor RecordingDiskWriter {
   private let bundle: CaptureBundleWriter
   let directory: URL
-  init(directory: URL, device: String) throws {
+  init(directory: URL, device: String, startedAt: Date = Date()) throws {
     self.directory = directory
-    bundle = try CaptureBundleWriter(directory: directory, device: device)
+    bundle = try CaptureBundleWriter(directory: directory, device: device, startedAt: startedAt)
   }
-  static func create(directory: URL, device: String) async throws -> RecordingDiskWriter {
+  static func create(directory: URL, device: String, startedAt: Date = Date()) async throws -> RecordingDiskWriter {
     // An actor initializer executes on its caller; detach creation as well as writes.
-    try await Task.detached { try RecordingDiskWriter(directory: directory, device: device) }.value
+    try await Task.detached { try RecordingDiskWriter(directory: directory, device: device, startedAt: startedAt) }.value
   }
   func write(_ packet: RecordingPacket) throws {
     switch packet {

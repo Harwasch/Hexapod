@@ -28,12 +28,16 @@ from app.api.v1 import (
     layers,
     live,
     phone,
+    place_records,
+    places,
     plans,
     public,
     recipes,
     research,
     scan_requests,
     scenarios,
+    scene_library,
+    scenes,
     sites,
     storage,
     system,
@@ -106,3 +110,9 @@ api_v1.include_router(text.router)
 api_v1.include_router(ask.router)
 
 api_v1.include_router(property_router)
+api_v1.include_router(scenes.router)
+api_v1.include_router(scene_library.router)
+api_v1.include_router(places.router)
+api_v1.include_router(places.place_router)
+api_v1.include_router(place_records.router)
+api_v1.include_router(place_records.scene_router)

@@ -1,0 +1,378 @@
+from typing import Annotated, Any, Literal
+from uuid import UUID
+
+from pydantic import AwareDatetime, Field, FiniteFloat
+
+from app.schemas.base import CamelModel
+from app.schemas.capture import UploadWindow
+
+Name = Annotated[str, Field(min_length=1, max_length=160)]
+Pose = Annotated[list[FiniteFloat], Field(min_length=7, max_length=7)]
+
+
+class SceneCreate(CamelModel):
+    name: Name
+    capture_id: UUID | None = None
+    scan_id: UUID | None = None
+
+
+Quality = Literal["fast", "high", "max"]
+
+
+class ScanRead(CamelModel):
+    id: UUID
+    sensor_id: UUID | None
+    started_at: AwareDatetime
+    stopped_at: AwareDatetime | None
+    capture_id: UUID | None
+    quality: Quality | None
+    build_job_id: UUID | None
+    pose: Pose
+    result: str
+    method: str
+    residuals: dict[str, FiniteFloat]
+
+
+class ScanBuild(CamelModel):
+    scan_id: UUID | None = None
+    sensor_id: UUID | None = None
+    quality: Quality
+    keep_improving: bool
+
+
+class SceneRead(SceneCreate):
+    # Only on GET /scenes?deleted=true rows. Restore until deletedAt + 7 days.
+    deleted_at: AwareDatetime | None = None
+    restore_until: AwareDatetime | None = None
+    visit_count: int | None = None
+    merged_into: UUID | None = None
+    updated_at: AwareDatetime | None = None
+    thumbnail_version: int | None = None
+    stopped_at: AwareDatetime | None = None
+    quality: Quality | None = None
+    keep_improving: bool = False
+    build_job_id: UUID | None = None
+    id: UUID
+    created_at: AwareDatetime
+    version: int
+
+
+class SensorCreate(CamelModel):
+    name: Name
+    kind: Name
+    simulated: bool = False
+
+
+class CalibrationCreate(CamelModel):
+    intrinsics: Annotated[list[FiniteFloat], Field(min_length=4, max_length=4)]
+    pose: Pose
+    quality: FiniteFloat = Field(ge=0, le=1)
+    method: Name
+    residual_px: FiniteFloat | None = Field(default=None, ge=0)
+    registration: Literal["registered", "drift", "lost"] | None = None
+    resolution: tuple[int, int] | None = None
+    inliers: int | None = Field(default=None, ge=0)
+    distortion: list[FiniteFloat] | None = None
+
+
+class CalibrationRead(CalibrationCreate):
+    version: int
+    created_at: AwareDatetime
+
+
+class SensorRead(SensorCreate):
+    id: UUID
+    calibration: CalibrationRead | None
+    # Snapshot roster only: one row per physical device. `deviceId` is an
+    # opaque per-place label (never the phone's instance value) and `aliases`
+    # are the device's earlier per-scan sensor ids in this place, so trails,
+    # keyframes and participants keyed by those ids resolve to this row.
+    device_id: str | None = None
+    aliases: list[UUID] = Field(default_factory=list)
+
+
+class TilePart(CamelModel):
+    pose: Pose
+    size: Annotated[list[Annotated[FiniteFloat, Field(gt=0)]], Field(min_length=3, max_length=3)]
+    color: int = Field(ge=0, le=0xFFFFFF)
+
+
+class ElementCreate(CamelModel):
+    parts: list[TilePart] | None = Field(default=None, max_length=100)
+    id: Name
+    class_name: Name = Field(alias="class")
+    layer: Name
+    pose: Pose
+    bounds: Annotated[list[FiniteFloat], Field(min_length=6, max_length=6)]
+    provenance: Literal["observed", "inferred", "predicted", "unknown"]
+    evidence_refs: list[str]
+    # Clocks (v1.7). deviceMs is the sensor's own frame clock, as sent. receivedMs is
+    # the server clock (Unix ms) when the evidence first reached a scene service or,
+    # if the writer omits it, the API. Neither changes createdAt or effectiveAt.
+    device_ms: int | None = Field(default=None, ge=0)
+    received_ms: int | None = Field(default=None, ge=0)
+
+
+class ElementRead(ElementCreate):
+    created_at: AwareDatetime
+    superseded_at: AwareDatetime | None
+    version: int
+
+
+class EventCreate(CamelModel):
+    revises: UUID | None = None
+    kind: Name
+    sensor_id: UUID | None = None
+    element_refs: list[str]
+    payload: dict[str, Any]
+    time: AwareDatetime
+
+
+class SceneEventRead(EventCreate):
+    id: UUID
+    version: int
+
+
+class RevisionCreate(CamelModel):
+    effective_at: AwareDatetime | None = None
+    op: Literal["upsert", "remove", "event", "version"]
+    element: ElementCreate | None = None
+    id: Name | None = None
+    event: EventCreate | None = None
+    preview_base64: str | None = Field(default=None, min_length=4, max_length=4_194_304)
+    expected_version: int | None = Field(default=None, ge=0)
+
+
+class RevisionRead(CamelModel):
+    event_id: UUID | None = None
+    effective_at: AwareDatetime
+    version: int
+    created_at: AwareDatetime
+    op: str
+    element_id: str | None
+
+
+class Snapshot(CamelModel):
+    scans: list[ScanRead] = Field(default_factory=list)
+    scene: SceneRead
+    sensors: list[SensorRead]
+    elements: list[ElementRead]
+    events: list[SceneEventRead]
+
+
+class GrantRequest(CamelModel):
+    role: Literal["viewer", "sensor", "worker"]
+    sensor_id: UUID | None = None
+
+
+class Suggestion(CamelModel):
+    """A weak or ambiguous match. The phone shows it and asks Join or New."""
+
+    scene_id: UUID
+    # Base64 JPEG (<= 480 x 320) of the place's cover, as before.
+    thumbnail: str
+    # Phone-auth GET for the same cover at <= 320 px.
+    thumbnail_url: str | None = None
+    # Base64 JPEG, the same size as `thumbnail`: the new scan's coloured depth
+    # seen from the cover's camera through the proposed fit, black elsewhere.
+    # Drawn over the thumbnail at half opacity it lines up when the fit is right.
+    overlay: str | None = None
+    # Up to 1500 place surface points as flat x, y, z triples in the phone's own
+    # scan (ARKit) frame, metres, mapped through the inverse of `pose`.
+    points: list[FiniteFloat] = Field(default_factory=list)
+    # Proposed scan-to-place transform, translation then xyzw quaternion.
+    pose: Pose | None = None
+    # 0-1 display score. A heuristic for the prompt, not a probability.
+    confidence: FiniteFloat | None = None
+    # "ask": wait for Join or New. "join" is reserved for a strong fit the phone
+    # may accept after a countdown. This server merges strong fits itself and
+    # never sends a suggestion for them, so it sends "ask" only.
+    outcome: Literal["ask", "join"] | None = None
+
+
+class Grant(CamelModel):
+    pose: Pose | None = None
+    result: str | None = None
+    suggestion: Suggestion | None = None
+    url: str
+    token: str
+    scene_id: UUID
+    identity: str
+
+
+class CoarseLocation(CamelModel):
+    latitude: FiniteFloat = Field(ge=-90, le=90)
+    longitude: FiniteFloat = Field(ge=-180, le=180)
+
+
+class Keyframe(CamelModel):
+    pose: Pose
+    patch: str = Field(min_length=32, max_length=400000)
+
+
+class MatchScan(CamelModel):
+    location: CoarseLocation | None = None
+    keyframes: list[Keyframe] = Field(default_factory=list, max_length=7)
+    choice: UUID | Literal["new"] | None = None
+
+
+class MoveScan(CamelModel):
+    scene_id: UUID
+
+
+class PlaceObservation(CamelModel):
+    """Posed RGB-D keyframes already expressed in the place frame."""
+
+    keyframes: list[Keyframe] = Field(min_length=1, max_length=7)
+
+
+class PhoneScan(MatchScan):
+    place_id: UUID | None = None
+    provisional: bool = False
+    simulated: bool = False
+    scan_id: UUID
+    name: Name
+
+
+class Deletion(CamelModel):
+    id: UUID
+    deleted_at: AwareDatetime | None
+
+
+class HistoryQuery(CamelModel):
+    """POST /places/phone/history. IDs the phone still holds locally."""
+
+    scan_ids: list[UUID] = Field(default_factory=list, max_length=1000)
+    capture_ids: list[UUID] = Field(default_factory=list, max_length=1000)
+    cursor: str | None = Field(default=None, max_length=512)
+
+
+class HistoryRow(CamelModel):
+    """One visit. At least one of scanId and captureId is present."""
+
+    scan_id: UUID | None = None
+    capture_id: UUID | None = None
+    place_id: UUID | None = None
+    name: str | None = None
+    started_at: AwareDatetime
+    simulated: bool | None = None
+
+
+class HistoryPage(CamelModel):
+    scans: list[HistoryRow]
+    next_cursor: str | None
+
+
+class BundleMember(CamelModel):
+    path: str = Field(min_length=1, max_length=1024)
+    bytes: int = Field(ge=0)
+    sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+
+class BundleDiffQuery(CamelModel):
+    """POST /captures/bundles/{bundleId}/diff. The archive's member inventory."""
+
+    scan_id: UUID
+    files: list[BundleMember] = Field(default_factory=list, max_length=100_000)
+
+
+class LiveKeyframe(CamelModel):
+    id: str
+    # Sensor-clock frame ms from the id, null for start views (kf:<sensor>:start<i>).
+    ms: int | None
+    version: int
+
+
+class LiveChunk(CamelModel):
+    id: str
+    anchor: int
+    version: int
+
+
+class LiveReceived(CamelModel):
+    """What the scene services stored from this scan's live stream."""
+
+    keyframes: list[LiveKeyframe] = Field(default_factory=list)
+    mesh_chunks: list[LiveChunk] = Field(default_factory=list)
+    # Depth is stored inside keyframes (T2KF), so these are the keyframe ms.
+    depth_frames: list[int] = Field(default_factory=list)
+
+
+class BundleDiff(CamelModel):
+    # Archive members the server already holds byte for byte at that size.
+    have: list[BundleMember]
+    live: LiveReceived
+
+
+class SegmentMember(CamelModel):
+    # A flat archive member name, the same safe names the bundle writer uses.
+    path: str = Field(min_length=1, max_length=99, pattern=r"^[A-Za-z0-9._-]+$")
+    bytes: int = Field(ge=1)
+
+
+class SegmentCreate(CamelModel):
+    """PUT /captures/bundles/{bundleId}/segments/{segmentId}. Whole finished members,
+    sent while the scan is recording, as one USTAR: each member's 512-byte header and
+    padded bytes in order, then two zero blocks. `bytes` is that archive's size."""
+
+    members: list[SegmentMember] = Field(min_length=1, max_length=512)
+    bytes: int = Field(ge=1)
+
+
+class SegmentRead(CamelModel):
+    id: UUID
+    bundle_id: UUID
+    bytes: int
+    status: str
+    members: list[SegmentMember]
+
+
+class SegmentUpload(CamelModel):
+    segment: SegmentRead
+    # One presigned part: a segment is never larger than one part.
+    upload: UploadWindow | None
+
+
+class LodLevel(CamelModel):
+    level: int
+    triangles: int
+    # Relative to the scene base: GET /scenes/{id}{path}.
+    path: str
+
+
+class LodManifest(CamelModel):
+    """GET /scenes/{id}/lod. Coarse first, then finer."""
+
+    version: int
+    mesh: list[LodLevel]
+    # Longest edge that /previews/{version}?max= honours for keyframes.
+    photo_max: int | None = None
+
+
+class PairingCreate(CamelModel):
+    """A new phone place for the laptop's pairing view."""
+
+    name: Name
+
+
+class PairingRead(CamelModel):
+    """Returned once to the operator. `code` is shown as text, `link` as a QR code."""
+
+    place_id: UUID
+    name: str
+    code: str
+    link: str
+    expires_at: AwareDatetime
+    # `link` drawn as an inline SVG QR code, as the capture handoff does.
+    qr_svg: str
+
+
+class PairingRedeem(CamelModel):
+    code: Annotated[str, Field(min_length=1, max_length=32)]
+
+
+class PairedPlace(CamelModel):
+    """What a phone learns from a code: the place to name as `placeId` on admission."""
+
+    place_id: UUID
+    name: str

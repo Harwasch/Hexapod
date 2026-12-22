@@ -1,0 +1,80 @@
+app = "hex-scene-room"
+primary_region = "sjc"
+kill_signal = "SIGTERM"
+kill_timeout = "30s"
+
+[build]
+  # Relative to this file: flyctl resolves [build] paths from the config folder.
+  dockerfile = "Dockerfile"
+
+[deploy]
+  strategy = "immediate"
+
+[env]
+  LIVEKIT_CONFIG = """
+port: 7880
+logging:
+  level: warn
+rtc:
+  tcp_port: 7881
+  allow_tcp_fallback: true
+  udp_port: 7882
+  use_external_ip: false
+  node_ip: "@PUBLIC@"
+  # Public clients use the dedicated IPv4. Fly machines reach neither its UDP
+  # port nor ICE-TCP through the proxy, so workers connect over this machine's
+  # 6PN address. That host candidate matches no node_ip rule and is advertised
+  # unchanged.
+  ips:
+    includes: ["@LOCAL@/32", "@PRIVATE@/128"]
+"""
+
+# Auto-stop (cost cap). Fly's proxy stops the machine once no proxied TCP connection is
+# open: every client keeps its signaling WebSocket on 443 for the whole session (phones,
+# viewers, and the workers, which signal through the public URL), so a live room never
+# stops under a scan. UDP 7882 media is not proxied and neither keeps it up nor starts it.
+# Any request on 443 or 7881 starts it again. The API pre-wakes it through the Machines
+# API (LIVE_ROOM_FLY_TOKEN; without it, a GET on 443) and, holding that token, answers
+# discovery for a stopped room without asking it, so polling never keeps it up
+# (apps/api/app/services/live_wake.py).
+[[services]]
+  protocol = "tcp"
+  internal_port = 7880
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+  [[services.ports]]
+    port = 443
+    handlers = ["tls", "http"]
+  [[services.http_checks]]
+    method = "GET"
+    path = "/"
+    interval = "15s"
+    timeout = "4s"
+    grace_period = "10s"
+
+[[services]]
+  protocol = "tcp"
+  internal_port = 7881
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+  [[services.ports]]
+    port = 7881
+    handlers = []
+
+[[services]]
+  protocol = "udp"
+  internal_port = 7882
+  [[services.ports]]
+    port = 7882
+    handlers = []
+
+[[vm]]
+  size = "shared-cpu-2x"
+  memory = "2gb"
+
+# `on-failure`: a crash restarts LiveKit, an auto-stop leaves the machine stopped.
+[[restart]]
+  policy = "on-failure"
+  retries = 10

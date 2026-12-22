@@ -31,6 +31,7 @@ public struct MotionBlurMeter: Sendable {
 
   private var previous: (time: Double, rotation: [Double], centre: [Double])?
   public private(set) var blurPixels = 0.0
+  public private(set) var angularOK = false
 
   public init() {}
 
@@ -44,6 +45,7 @@ public struct MotionBlurMeter: Sendable {
   public mutating func update(
     time: Double, transform: [Double], focalPx: Double, shutterS: Double?, depthM: Double?
   ) -> Level {
+    angularOK = false
     guard transform.count == 16, transform.allSatisfy(\.isFinite), focalPx > 0, time.isFinite
     else { return level }
     let rotation = [0, 1, 2, 4, 5, 6, 8, 9, 10].map { transform[$0] }
@@ -51,13 +53,18 @@ public struct MotionBlurMeter: Sendable {
     defer { previous = (time, rotation, centre) }
     guard let previous, time > previous.time else { return level }
     let dt = time - previous.time
-    // Angle of R_prevᵀ R: trace = Σ_ij Rprev_ij R_ij.
-    let trace = zip(previous.rotation, rotation).reduce(0) { $0 + $1.0 * $1.1 }
-    let omega = acos(max(-1, min(1, (trace - 1) / 2))) / dt
+    // ||R - Rprev||²_F = 8 sin²(angle / 2). Subtract before squaring so identical
+    // Float poses give zero even when the ARKit columns are slightly short of unit length.
+    let chordSquared = zip(previous.rotation, rotation).reduce(0.0) { sum, pair in
+      let delta = pair.1 - pair.0
+      return sum + delta * delta
+    }
+    let omega = 2 * asin(min(1, sqrt(chordSquared / 8))) / dt
     let speed =
       sqrt(zip(previous.centre, centre).reduce(0) { $0 + ($1.1 - $1.0) * ($1.1 - $1.0) }) / dt
     let shutter = shutterS.flatMap { $0 > 0 && $0.isFinite ? $0 : nil } ?? Self.nominalShutterS
     let depth = depthM.flatMap { $0 > 0.1 && $0.isFinite ? $0 : nil } ?? Self.nominalDepthM
+    angularOK = shutter * focalPx * omega < Self.steadyPixels
     let instant = shutter * focalPx * (omega + speed / depth)
     let alpha = 1 - exp(-dt / max(smoothingS, 1e-3))
     blurPixels += alpha * (instant - blurPixels)
@@ -72,8 +79,8 @@ public struct MotionBlurMeter: Sendable {
 /// splat then learns as view-dependent colour. But a short shutter is paid for in ISO, and
 /// the splat learns sensor noise just as readily as blur. So after about a second of
 /// metering the app holds the same exposure (shutter x ISO) with the shortest shutter, no
-/// shorter than `minimumShutterS`, that keeps ISO at or under `noiseCeilingISO`, and never a
-/// longer shutter than the camera metered. A metered shutter already at or under 1/250 s is
+/// shorter than `minimumShutterS`, using `noiseCeilingISO` for splats and the format's
+/// maximum ISO for Model. A metered shutter already at or under 1/250 s is
 /// simply locked. Only when the sensor's own ISO range cannot make up the difference do the
 /// frames come out darker, by `shortfallEV`.
 public struct ExposurePlan: Equatable, Sendable {
@@ -90,7 +97,7 @@ public struct ExposurePlan: Equatable, Sendable {
 
   public static func plan(
     meteredDurationS: Double, meteredISO: Double,
-    minDurationS: Double, maxDurationS: Double, minISO: Double, maxISO: Double
+    minDurationS: Double, maxDurationS: Double, minISO: Double, maxISO: Double, model: Bool = false
   ) -> ExposurePlan {
     let floor = min(max(Self.minimumShutterS, minDurationS), maxDurationS)
     guard meteredDurationS > floor else {
@@ -98,7 +105,7 @@ public struct ExposurePlan: Equatable, Sendable {
         mode: "locked", durationS: meteredDurationS, iso: meteredISO, shortfallEV: 0)
     }
     let exposure = meteredDurationS * meteredISO
-    let ceiling = max(min(Self.noiseCeilingISO, maxISO), meteredISO)
+    let ceiling = model ? maxISO : max(min(Self.noiseCeilingISO, maxISO), meteredISO)
     let shutter = min(max(floor, exposure / ceiling), meteredDurationS)
     guard shutter < meteredDurationS else {
       return ExposurePlan(

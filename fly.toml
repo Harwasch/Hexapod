@@ -171,7 +171,7 @@ kill_timeout = "30s"
 
   [[http_service.checks]]
     method = "GET"
-    path = "/api/v1/health/live"
+    path = "/healthz"
     interval = "15s"
     timeout = "5s"
     grace_period = "20s"

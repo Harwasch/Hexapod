@@ -158,7 +158,9 @@ def test_gpu_functions_reserve_cpu_and_size_their_thread_pools_to_it() -> None:
     cores, memory = float(str(values["GPU_CPU_CORES"])), int(str(values["GPU_MEMORY_MIB"]))
     assert cores >= 2.0 and memory >= 4096
     source = APP.read_text(encoding="utf-8")
-    assert source.count("cpu=GPU_CPU_CORES") == 2 and source.count("memory=GPU_MEMORY_MIB") == 2
+    assert source.count("cpu=GPU_CPU_CORES") == 2
+    assert source.count("cpu=(GPU_CPU_CORES, 4)") == 1
+    assert source.count("memory=GPU_MEMORY_MIB") == 3
     assert "**THREAD_ENV" in source
     for variable in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
         assert f'"{variable}": "{int(2 * cores)}"' in source
@@ -200,8 +202,8 @@ def test_source_build_is_pinned_and_gets_dedicated_compile_resources(
         "GSPLAT_COMMIT": "512d366b67073d77ca099ede742683c165dfc23b",
         "CUDA_ARCHS": "8.0",
     }
-    # Modal mounts app.py alone; both runtime images need its sibling import.
-    assert APP.read_text().count('.add_local_file(HERE / "gsplat_build.py"') == 2
+    # Modal mounts app.py alone; all three runtime images need its sibling import.
+    assert APP.read_text().count('.add_local_file(HERE / "gsplat_build.py"') == 3
     tree = ast.parse(APP.read_text())
     build = next(
         n
@@ -318,3 +320,11 @@ def test_holdout_build_check_rejects_incompatible_renderer_or_parser(
             holdout_error.main(args)
     else:
         assert holdout_error.main(args) == 0
+
+
+def test_mesh_has_a_dedicated_l4_function_and_bundled_scene_tools() -> None:
+    source = APP.read_text()
+    assert 'name="run_stage_mesh_l4"' in source
+    assert "image=mesh_image," in source
+    assert '"/opt/scan-to-scene"' in source
+    assert "OpenMVS_USE_CUDA=ON" in APP.with_name("mesh_image.py").read_text()

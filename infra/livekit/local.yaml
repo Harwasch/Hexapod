@@ -1,0 +1,7 @@
+# The launcher assigns free signaling and ICE ports and sets LIVEKIT_KEYS.
+bind_addresses: ["127.0.0.1"]
+logging:
+  level: warn
+rtc:
+  use_external_ip: false
+  enable_loopback_candidate: true

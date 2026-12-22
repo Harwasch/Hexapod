@@ -25,6 +25,8 @@ TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL") or get_settings().test_d
 # other client's on the same database (`tests/idle_transactions.py`).
 os.environ["PGAPPNAME"] = f"twin-tests-{os.getpid()}"
 TABLES = (
+    "scenes",
+    "live_gpu_days",
     "scan_entities",
     "ask_runs",
     "scan_requests",
@@ -68,6 +70,8 @@ TABLES = (
     "artifacts",
     "job_steps",
     "jobs",
+    "bundle_segments",
+    "capture_devices",
     "capture_files",
     "captures",
     "plan_revisions",

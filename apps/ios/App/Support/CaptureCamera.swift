@@ -2,7 +2,11 @@
   @preconcurrency import ARKit
   @preconcurrency import AVFoundation
   import Capture
+  import CoreMedia
+  import CoreVideo
   import Foundation
+  import OSLog
+  import ImageIO
 
   /// The camera side of a scan: which video format the session runs, the exposure lock held
   /// while recording, each frame's exposure, and the motion-blur cue.
@@ -21,11 +25,24 @@
     private var control = CaptureExposureControl(mode: "auto", whiteBalance: "auto")
     private var device: AVCaptureDevice?
     private var meter = MotionBlurMeter()
+    private let logger = Logger(subsystem: "Hex", category: "ScanMesh")
+    private var lastMotionLog = -Double.infinity
     private var probe = FourKProbe()
+    private var formatChange = ScanFormatChange(from: nil, to: .zero)
     /// This session's rejection, recorded into the default-format session that follows it.
     private var sessionFallback: CaptureFormatFallback?
     private var sessionStarted = Date.distantPast
-    /// Called once, off the main thread, when the 4K format must be abandoned.
+    private var meshEnabled = false
+    private var rejectedMeshFormat = false
+    var usesMesh: Bool { mutex.withLock { meshEnabled } }
+    func readiness(model: Bool) -> ScanReadiness {
+      mutex.withLock {
+        let ready = !rejectedMeshFormat &&
+          ((!meshEnabled && format?.kind == "default") || probe.verdict == .accepted)
+        return ScanReadiness(model: model, mesh: meshEnabled, ready: ready)
+      }
+    }
+    var onMeshRejected: (@Sendable () -> Void)?
     var onFourKRejected: (@Sendable () -> Void)?
 
     var motionLevel: MotionBlurMeter.Level { mutex.withLock { meter.level } }
@@ -51,6 +68,11 @@
       let format = configuration.videoFormat
       let persisted = Self.persistedFallback
       mutex.withLock {
+        rejectedMeshFormat = false
+        meshEnabled = configuration.sceneReconstruction == .meshWithClassification
+        formatChange = ScanFormatChange(
+          from: self.format.map { SIMD2($0.width, $0.height) },
+          to: SIMD2(Int(format.imageResolution.width), Int(format.imageResolution.height)))
         self.format = CaptureVideoFormat(
           kind: kind, width: Int(format.imageResolution.width),
           height: Int(format.imageResolution.height), framesPerSecond: format.framesPerSecond,
@@ -58,9 +80,15 @@
         if kind == "4k" { sessionFallback = nil }
         device = ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera
         meter = MotionBlurMeter()
+        lastMotionLog = -Double.infinity
         probe = FourKProbe()
         sessionStarted = Date()
       }
+    }
+
+    @MainActor func detach() {
+      releaseExposure()
+      mutex.withLock { device = nil }
     }
 
     /// What finish() writes into the manifest.
@@ -70,7 +98,7 @@
 
     /// Hold what auto-exposure metered on the shortest shutter the noise ceiling allows
     /// (ExposurePlan), and lock white balance. Waits out the first second of a fresh session so it has metered.
-    @MainActor func holdExposure() async {
+    @MainActor func holdExposure(model: Bool = false) async {
       let age = mutex.withLock { Date().timeIntervalSince(sessionStarted) }
       if age < ExposurePlan.meteringS {
         try? await Task.sleep(for: .seconds(ExposurePlan.meteringS - age))
@@ -84,7 +112,7 @@
           meteredDurationS: device.exposureDuration.seconds, meteredISO: Double(device.iso),
           minDurationS: format.minExposureDuration.seconds,
           maxDurationS: format.maxExposureDuration.seconds,
-          minISO: Double(format.minISO), maxISO: Double(format.maxISO))
+          minISO: Double(format.minISO), maxISO: Double(format.maxISO), model: model)
         var mode = "auto"
         if plan.mode == "custom", device.isExposureModeSupported(.custom) {
           device.setExposureModeCustom(
@@ -102,8 +130,10 @@
         }
         let held = mode != "auto"
         let applied = CaptureExposureControl(
-          mode: mode, whiteBalance: whiteBalance, durationS: held ? plan.durationS : nil,
-          iso: held ? plan.iso : nil, shortfallEV: held ? plan.shortfallEV : nil)
+          mode: mode, whiteBalance: whiteBalance,
+          durationS: mode == "locked" ? device.exposureDuration.seconds : held ? plan.durationS : nil,
+          iso: mode == "locked" ? Double(device.iso) : held ? plan.iso : nil,
+          shortfallEV: mode == "custom" ? plan.shortfallEV : nil)
         mutex.withLock { control = applied }
       } catch {
         mutex.withLock { control = CaptureExposureControl(mode: "auto", whiteBalance: "auto") }
@@ -125,13 +155,17 @@
     }
 
     /// One frame's exposure for the frame log. ISO and gains are the device's current values.
-    func exposure(_ frame: ARFrame) -> CaptureExposure {
+    func exposure(_ frame: ARFrame, still: Bool = false) -> CaptureExposure {
       let device = mutex.withLock { self.device }
       let gains = device?.deviceWhiteBalanceGains
+      let metadata = still ? frame.exifData : [:]
+      let shutter = (metadata[kCGImagePropertyExifExposureTime as String] as? NSNumber)?.doubleValue
+      let iso = (metadata[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber])?.first?.doubleValue
+      let duration = shutter.flatMap { $0 > 0 ? $0 : nil } ?? frame.camera.exposureDuration
       return CaptureExposure(
-        durationS: frame.camera.exposureDuration > 0 ? frame.camera.exposureDuration : nil,
+        durationS: duration > 0 ? duration : nil,
         offsetEV: Double(frame.camera.exposureOffset),
-        iso: device.map { Double($0.iso) },
+        iso: iso.flatMap { $0 > 0 ? $0 : nil } ?? device.flatMap { $0.iso > 0 ? Double($0.iso) : nil },
         whiteBalanceGains: gains.map {
           [Double($0.redGain), Double($0.greenGain), Double($0.blueGain)]
         })
@@ -143,8 +177,22 @@
       let k = frame.camera.intrinsics
       let depth = Self.centreDepth(frame)
       let image = frame.camera.imageResolution
+      if mutex.withLock({ formatChange.stale(SIMD2(Int(image.width), Int(image.height))) }) {
+        return
+      }
       let map = frame.smoothedSceneDepth != nil ? frame.sceneDepth?.depthMap : nil
       let depthSize = map.map { (CVPixelBufferGetWidth($0), CVPixelBufferGetHeight($0)) }
+      let wrongFormat = mutex.withLock {
+        guard meshEnabled, !rejectedMeshFormat, let format, probe.verdict == .pending,
+          format.width != Int(image.width) || format.height != Int(image.height) else { return false }
+        rejectedMeshFormat = true
+        return true
+      }
+      if wrongFormat {
+        onMeshRejected?()
+        return
+      }
+      var logBlur: Double?
       let rejected = mutex.withLock { () -> (CaptureFormatFallback, Bool)? in
         meter.update(
           time: frame.timestamp,
@@ -152,7 +200,11 @@
             (0..<4).map { Double(frame.camera.transform[$0][row]) }
           },
           focalPx: Double(k[0][0]), shutterS: frame.camera.exposureDuration, depthM: depth)
-        guard format?.kind == "4k", probe.verdict == .pending else { return nil }
+        if meshEnabled, frame.timestamp - lastMotionLog >= 1 {
+          lastMotionLog = frame.timestamp
+          logBlur = meter.blurPixels
+        }
+        guard meshEnabled || format?.kind == "4k", probe.verdict == .pending else { return nil }
         let verdict = probe.observe(
           time: frame.timestamp, imageWidth: Int(image.width), imageHeight: Int(image.height),
           depthWidth: depthSize?.0, depthHeight: depthSize?.1)
@@ -161,10 +213,19 @@
         let evidence = CaptureFormatFallback(
           reason: reason, imageWidth: Int(image.width), imageHeight: Int(image.height),
           depthWidth: depthSize?.0, depthHeight: depthSize?.1)
+        if meshEnabled { return (evidence, false) }
         sessionFallback = evidence
         return (evidence, persist)
       }
+      if let logBlur {
+        let focal = k[0][0], shutter = frame.camera.exposureDuration, centre = depth ?? 0
+        logger.notice("Cue blurPx=\(logBlur) fxPx=\(focal) shutterS=\(shutter) centreM=\(centre)")
+      }
       guard let (evidence, persist) = rejected else { return }
+      if usesMesh {
+        onMeshRejected?()
+        return
+      }
       if persist, let data = try? JSONEncoder().encode(evidence) {
         UserDefaults.standard.set(data, forKey: Self.fourKFallbackKey)
       }
@@ -185,7 +246,10 @@
       defer { CVPixelBufferUnlockBaseAddress(confidence, .readOnly) }
       let x = CVPixelBufferGetWidth(map) / 2
       let y = CVPixelBufferGetHeight(map) / 2
-      guard CVPixelBufferGetPixelFormatType(map) == kCVPixelFormatType_DepthFloat32,
+      guard x < CVPixelBufferGetWidth(map), y < CVPixelBufferGetHeight(map),
+        x < CVPixelBufferGetWidth(confidence), y < CVPixelBufferGetHeight(confidence),
+        CVPixelBufferGetPixelFormatType(confidence) == kCVPixelFormatType_OneComponent8,
+        CVPixelBufferGetPixelFormatType(map) == kCVPixelFormatType_DepthFloat32,
         let base = CVPixelBufferGetBaseAddress(map),
         let conf = CVPixelBufferGetBaseAddress(confidence),
         conf.advanced(by: y * CVPixelBufferGetBytesPerRow(confidence) + x)

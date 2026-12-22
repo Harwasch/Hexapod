@@ -16,33 +16,30 @@ import XCTest
     app.terminate()
   }
 
-  private func launch(_ fixture: String, emptyGlobe: Bool = false, resetCaptures: Bool = true) {
-    app.launchArguments = ["-uiTestFixture", fixture]
+  /// `settings` sets Settings keys for this launch only (argument domain), such as
+  /// the quality sheet or the talk button that the simple flow moved there.
+  private func launch(_ fixture: String, emptyGlobe: Bool = false, resetCaptures: Bool = true,
+    boards: [String] = [], settings: [String] = []) {
+    app.launchArguments = ["-uiTestFixture", fixture] + boards
+      + settings.flatMap { ["-" + $0, "YES"] }
     if emptyGlobe { app.launchArguments.append("-uiTestGlobeEmpty") }
     if resetCaptures { app.launchArguments.append("-uiTestResetCaptures") }
     app.launch()
   }
 
-  private func launchFixture(signIn: Bool = true, emptyGlobe: Bool = false) {
-    launch("yard-small", emptyGlobe: emptyGlobe)
-    visible("home.record")
-    visible("fixture.still")
+  /// Places is home. New place opens the camera ready to record.
+  private func launchFixture(emptyGlobe: Bool = false, settings: [String] = []) {
+    launch("yard-small", emptyGlobe: emptyGlobe, settings: settings)
+    visible("places.new")
+    visible("places.pair")
+    screenshot("Places home")
+    openCamera()
+  }
+  private func openCamera(file: StaticString = #filePath, line: UInt = #line) {
+    tap("places.new", shot: "New place", file: file, line: line)
+    visible("home.record", file: file, line: line)
+    visible("fixture.still", file: file, line: line)
     screenshot("Home")
-    if signIn {
-      tap("home.settings", shot: "Fixture sign-in")
-      if app.buttons["settings.signOut"].exists {
-        tap("settings.signOut", shot: "Previous credential removed")
-      }
-      tap("settings.token", shot: "Fixture token field")
-      app.secureTextFields["settings.token"].typeText("ui-test-token\n")
-      screenshot("Credential entered")
-      tap("settings.signIn", shot: "Fixture signed in")
-      waitFor(NSPredicate(format: "label == %@", "Saved"), on: app.buttons["settings.signIn"])
-      XCTAssertEqual(app.buttons["settings.signIn"].label, "Saved")
-      tap("settings.back", shot: "Back to camera")
-      visible("home.record")
-      screenshot("Fixture home")
-    }
   }
   private func visible(_ id: String, timeout: TimeInterval = 30,
     file: StaticString = #filePath, line: UInt = #line) {
@@ -58,18 +55,17 @@ import XCTest
     element.tap()
     screenshot(shot)
   }
-  /// SwiftUI may not pass `.accessibilityIdentifier` through to `.alert` buttons, so
-  /// find the button inside the presented alert by identifier, falling back to its title.
-  private func tapAlertButton(_ id: String, label: String, shot: String,
-    file: StaticString = #filePath, line: UInt = #line) {
-    let alert = app.alerts.firstMatch
-    XCTAssertTrue(alert.waitForExistence(timeout: 30), "Missing alert for \(id)",
-      file: file, line: line)
-    let byID = alert.buttons[id].firstMatch
-    let button = byID.exists ? byID : alert.buttons[label].firstMatch
-    waitUntilReady(button, file: file, line: line)
-    button.tap()
-    screenshot(shot)
+  /// A started scan renames home.record to scan.stop or covers it with the place
+  /// prompt. Run 50985322710 lost one tap while the simulator stalled (11 s to check
+  /// for interruptions, 15 s to synthesize the event) and the app never saw it, so a
+  /// Record that is still showing after 10 s gets one more tap. An app that ignores
+  /// taps still fails, and the retry cannot stop a scan: home.record is gone by then.
+  private func startRecording(shot: String, file: StaticString = #filePath, line: UInt = #line) {
+    tap("home.record", shot: shot, file: file, line: line)
+    let record = app.buttons["home.record"].firstMatch
+    let started = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: record)
+    guard XCTWaiter.wait(for: [started], timeout: 10) != .completed else { return }
+    tap("home.record", shot: shot + " retry", file: file, line: line)
   }
   private func waitFor(_ predicate: NSPredicate, on element: XCUIElement,
     timeout: TimeInterval = 30, file: StaticString = #filePath, line: UInt = #line) {
@@ -100,44 +96,118 @@ import XCTest
     add(attachment)
   }
 
-  func testRecordUploadAndOpenCapture() {
-    launchFixture()
-    tap("home.record", shot: "Recording")
-    visible("scan.stop")
-    visible("splat.staticPreview")
+  private func openLatestScan() {
+    tap("places.hero", shot: "Latest place")
+    visible("place.record")
+    visible("place.quality")
+    visible("place.improve")
+    visible("place.live")
+    let rows = app.descendants(matching: .any).matching(
+      NSPredicate(format: "identifier BEGINSWITH %@", "capture.row."))
+    waitUntilReady(rows.firstMatch)
+    rows.firstMatch.tap()
+    visible("capture.detail")
+  }
+
+  // The smoke run exports all nine boards. Freeze the prompt and catalog at the
+  // fixture boundary so XCTest can wait on content instead of racing animations.
+  private func reviewBoards() {
+    launch("yard-small", boards: ["-uiTestPlace", "-uiTestBuilding"],
+      settings: ["hex.camera.qualitySheet"])
+    visible("places.new")
+    openCamera()
+    waitUntilReady(app.buttons["home.record"])
+    screenshot("Main")
+    startRecording(shot: "Matching")
+    visible("scan.mesh")
+    visible("place.join")
+    screenshot("Place")
+    tap("place.join", shot: "Match accepted")
+    visible("scan.live")
     visible("scan.tip")
     screenshot("Scanning")
-    tap("scan.stop", shot: "Saving")
-    visible("upload.done")
+    tap("scan.stop", shot: "Stopping")
     visible("upload.complete")
-    screenshot("Upload")
-    tap("upload.done", shot: "Done")
+    waitUntilReady(app.buttons["quality.build"])
+    waitFor(NSPredicate(format: "selected == true"), on: app.buttons["quality.high"])
+    screenshot("Quality")
+    tap("quality.build", shot: "Submitted")
+    let progress = app.descendants(matching: .any)["train.progress"].firstMatch
+    waitFor(NSPredicate(format: "value == %@", "46%"), on: progress)
+    screenshot("Building")
+    tap("building.place", shot: "Opening place")
+    visible("place.record")
+    visible("viewer.canvas")
+    screenshot("PlaceDetail")
+    tap("place.back", shot: "All places")
+    visible("places.hero")
+    visible("places.new")
+    screenshot("Places")
+    app.terminate()
+
+    launch("yard-small", boards: ["-uiTestReconnecting"], settings: ["hex.camera.qualitySheet"])
+    openCamera()
+    startRecording(shot: "Network drop")
+    visible("scan.mesh")
+    visible("scan.reconnecting")
+    waitUntilReady(app.buttons["scan.stop"])
+    XCTAssertFalse(app.descendants(matching: .any)["scan.live"].exists)
+    screenshot("Reconnecting")
+    tap("scan.stop", shot: "Saved despite disconnect")
+    visible("quality.resume")
+    tap("quality.resume", shot: "Recording resumed")
+    visible("scan.stop")
+    app.terminate()
+  }
+
+  func testRecordUploadAndOpenCapture() {
+    reviewBoards()
+    launchFixture()
+    startRecording(shot: "Recording")
+    visible("scan.stop")
+    visible("scan.mesh")
+    visible("scan.tip")
+    screenshot("Mesh coverage")
+    tap("scan.stop", shot: "Saving")
+    // Stop builds with the Place's remembered choice (Fast) without a sheet.
+    visible("result.share", timeout: 60)
+    XCTAssertFalse(app.buttons["quality.build"].exists)
+    tap("result.close", shot: "Done")
     tap("home.captures", shot: "Captures")
-    let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "capture.row.")).firstMatch
-    XCTAssertTrue(row.waitForExistence(timeout: 30))
-    screenshot("Capture list")
-    waitUntilReady(row)
-    row.tap()
-    visible("capture.detail")
+    openLatestScan()
     screenshot("Capture detail")
+    tap("capture.viewer", shot: "Opening native viewer")
+    visible("viewer.screen")
+    visible("viewer.canvas")
+    let canvas = app.descendants(matching: .any)["viewer.canvas"].firstMatch
+    waitFor(NSPredicate(format: "value == %@", "Full"), on: canvas)
+    XCTAssertTrue(app.staticTexts["Simulated"].exists)
+    screenshot("LiDAR mesh")
+    tap("viewer.cutaway", shot: "Toggle cutaway")
+    waitFor(NSPredicate(format: "value == %@", "Cutaway"), on: canvas)
+    screenshot("Dollhouse")
+    canvas.doubleTap()
+    screenshot("Focus")
+    canvas.swipeLeft()
+    screenshot("Orbit")
+    tap("viewer.close", shot: "Return to capture")
+    visible("capture.detail")
     visible("capture.share")
     visible("capture.delete")
     scrollTo("capture.delete")
     XCTAssertTrue(app.buttons["capture.share"].isHittable)
     tap("capture.delete", shot: "Delete confirmation")
+    tap("capture.cancelDelete", shot: "Keep local scan")
+    tap("capture.delete", shot: "Delete again")
     tap("capture.confirmDelete", shot: "Local scan deleted")
-    visible("captures.back")
+    visible("places.new")
     screenshot("Local fixture removed")
   }
 
   func testPhoneTrainingRefinesThroughTheFixtureAPIAndPersists() {
     launchFixture()
-    tap("home.record", shot: "Training scan started")
+    startRecording(shot: "Training scan started")
     tap("scan.stop", shot: "Training scan saved")
-    visible("upload.complete")
-    tap("train.start", shot: "Training presets")
-    tap("train.quick", shot: "Quick selected")
-    tap("train.begin", shot: "Training started")
     visible("result.share", timeout: 60)
     visible("result.orbit")
     XCTAssertTrue(app.staticTexts["Simulated"].exists)
@@ -148,11 +218,12 @@ import XCTest
     XCTAssertTrue(status.label.contains("Stored in cloud"))
     screenshot("Phone result")
     tap("refine.start", shot: "Refine cost confirmation")
-    tapAlertButton("refine.cancel", label: "Cancel", shot: "Refinement declined")
+    XCTAssertTrue(app.staticTexts["≈ $1–3"].firstMatch.waitForExistence(timeout: 10))
+    tap("refine.cancel", shot: "Refinement declined")
     waitUntilReady(app.buttons["refine.start"])
     XCTAssertTrue(status.label.contains("Stored in cloud"))
     tap("refine.start", shot: "Refine confirmed cost")
-    tapAlertButton("refine.confirm", label: "Refine in cloud", shot: "Refinement requested")
+    tap("refine.confirm", shot: "Refinement requested")
     let ready = NSPredicate(format: "label CONTAINS %@", "Ready")
     waitFor(ready, on: status, timeout: 60)
     waitFor(NSPredicate(format: "selected == true"), on: app.buttons["result.cloud"])
@@ -160,19 +231,17 @@ import XCTest
     screenshot("Cloud ready")
     tap("result.phone", shot: "Phone fallback")
     tap("result.close", shot: "Result closed")
-    tap("upload.done", shot: "Capture finished")
     tap("home.captures", shot: "Trained capture list")
+    openLatestScan()
     visible("captures.badge.phone", timeout: 45)
     visible("captures.badge.cloud", timeout: 45)
     screenshot("Both quality badges")
     app.terminate()
     launch("yard-small", resetCaptures: false)
-    tap("home.captures", shot: "Saved training after relaunch")
+    visible("places.hero")
+    screenshot("Saved training after relaunch")
+    openLatestScan()
     visible("captures.badge.phone")
-    let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "capture.row.")).firstMatch
-    XCTAssertTrue(row.waitForExistence(timeout: 30))
-    waitUntilReady(row)
-    row.tap()
     tap("train.start", shot: "Saved phone result opened")
     visible("result.share")
     visible("result.orbit")
@@ -180,9 +249,26 @@ import XCTest
     screenshot("Saved simulated result")
   }
 
+  func testPairSheetOpensFromPlaces() {
+    launch("yard-small")
+    tap("places.pair", shot: "Pair")
+    visible("pair.code")
+    XCTAssertFalse(app.buttons["pair.join"].isEnabled)
+    let field = app.textFields["pair.code"]
+    field.tap()
+    field.typeText("ABCDEFGH")
+    tap("pair.join", shot: "Pair offline")
+    waitFor(NSPredicate(format: "label == %@", "Retry"), on: app.buttons["pair.join"])
+    tap("pair.close", shot: "Pair closed")
+    openCamera()
+    startRecording(shot: "Scan without pairing")
+    visible("scan.stop")
+  }
+
   func testGlobeSelectsAnotherScan() {
     launchFixture()
-    tap("home.globe", shot: "Globe")
+    tap("home.settings", shot: "Settings")
+    tap("settings.globe", shot: "Globe")
     visible("globe.scanPicker")
     screenshot("Globe loaded")
     XCTAssertEqual(app.navigationBars.count, 0)
@@ -204,17 +290,22 @@ import XCTest
 
   func testGlobeWithoutScansKeepsTheMapAndOneBackControl() {
     launchFixture(emptyGlobe: true)
-    tap("home.globe", shot: "Empty globe")
+    tap("home.settings", shot: "Settings")
+    tap("settings.globe", shot: "Empty globe")
     visible("globe.empty")
     visible("globe.scanPicker")
     XCTAssertEqual(app.navigationBars.count, 0)
-    XCTAssertEqual(app.buttons.matching(identifier: "globe.back").count, 1)
-    tap("globe.back", shot: "Home after empty globe")
-    visible("home.globe")
+    let back = app.buttons.matching(identifier: "globe.back")
+    XCTAssertEqual(back.count, 1)
+    waitUntilReady(back.element)
+    screenshot("Empty globe controls ready")
+    back.element.tap()
+    visible("settings.globe")
+    screenshot("Settings after empty globe")
   }
 
   func testAskAnswerAndEntityCard() {
-    launchFixture()
+    launchFixture(settings: ["hex.ask.enabled"])
     visible("ask.microphone")
     let mic = app.descendants(matching: .any)["ask.microphone"].firstMatch
     waitUntilReady(mic)
@@ -227,16 +318,48 @@ import XCTest
     screenshot("Entity card")
   }
 
+  func testSettingsLiveSplatToggle() throws {
+    launchFixture()
+    tap("home.settings", shot: "Settings before toggle")
+    visible("settings.account")
+    screenshot("Settings")
+    let row = app.switches["settings.liveSplat"].firstMatch
+    XCTAssertTrue(row.waitForExistence(timeout: 30))
+    // A SwiftUI Form can expose the row and the nested UISwitch as switches.
+    let toggle = row.switches.firstMatch.exists ? row.switches.firstMatch : row
+    waitUntilReady(toggle)
+    let original = try XCTUnwrap(toggle.value as? String)
+    XCTAssertTrue(["0", "1"].contains(original))
+    let changed = NSPredicate(format: "value == %@", original == "0" ? "1" : "0")
+    toggle.tap()
+    waitFor(changed, on: toggle)
+    screenshot("Live splat toggled")
+    tap("settings.back", shot: "Back to camera")
+    tap("home.settings", shot: "Reopen Settings")
+    waitUntilReady(toggle)
+    waitFor(changed, on: toggle)
+    toggle.tap()
+    waitFor(NSPredicate(format: "value == %@", original), on: toggle)
+    screenshot("Live splat restored")
+  }
+
+  // Full suite only. On Simulator the sign-in label has intermittently stayed
+  // at "Sign in". The in-process fixture API needs no credential for other flows.
   func testSettingsAndKeychainSignIn() {
-    launchFixture(signIn: false)
-    tap("home.settings", shot: "Settings")
-    visible("settings.server")
+    launchFixture()
+    tap("home.settings", shot: "Account settings")
+    XCTAssertFalse(app.secureTextFields["settings.token"].exists)
+    tap("settings.account", shot: "Account")
     tap("settings.token", shot: "Token field")
     app.secureTextFields["settings.token"].typeText("ui-test-token\n")
     screenshot("Credential entered")
     tap("settings.signIn", shot: "Signed in")
     waitFor(NSPredicate(format: "label == %@", "Saved"), on: app.buttons["settings.signIn"])
     XCTAssertEqual(app.buttons["settings.signIn"].label, "Saved")
+    tap("settings.account", shot: "Hide account")
+    waitFor(NSPredicate(format: "exists == false"), on: app.buttons["settings.signOut"])
+    XCTAssertFalse(app.secureTextFields["settings.token"].exists)
+    tap("settings.account", shot: "Reopen account")
     tap("settings.signOut", shot: "Credential removed")
     waitFor(NSPredicate(format: "label == %@ AND enabled == false", "Sign in"),
       on: app.buttons["settings.signIn"])
@@ -249,14 +372,17 @@ import XCTest
   func testProductionProviderSelectionWithQuietRendering() {
     launch("production-providers")
     visible("home.settings")
-    visible("fixture.still")
+    openCamera()
     screenshot("Production providers with quiet rendering")
     // The still image is a fixture even while all selected providers are real.
     XCTAssertTrue(app.staticTexts["Simulated"].exists)
     // Settings exposes the resolved production selection as an accessibility value.
     tap("home.settings", shot: "Production settings")
+    visible("settings.title")
+    app.descendants(matching: .any)["settings.title"].firstMatch.press(forDuration: 1)
+    visible("settings.server")
     visible("settings.providers")
-    let providers = app.staticTexts["settings.providers"].value as? String ?? ""
+    let providers = app.descendants(matching: .any)["settings.providers"].firstMatch.value as? String ?? ""
     for selection in ["capture:live", "voice:real", "planner:real", "perception:real",
       "liveSplat:real", "globe:real", "overlay:real"] {
       XCTAssertTrue(providers.split(separator: ",").contains(Substring(selection)), providers)

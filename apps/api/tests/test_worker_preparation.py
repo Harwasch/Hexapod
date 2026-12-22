@@ -369,3 +369,51 @@ def test_unreadable_reference_poses_fall_back_to_georeference(
     monkeypatch.setattr(site_context.log, "warning", warning)
     assert site_context._fetch_reference(Mock(), reference, tmp_path, frame_limit=7) is None
     assert "own georeference" in warning.call_args.args[0]
+
+
+def test_model_progress_tracks_commands_across_log_and_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.worker.child import _Reporter
+    from app.worker.pipeline_bridge import LIVE_PAYLOAD_NAME, load_recipe, plan_recipe
+    from app.worker.runner import _RunState
+
+    work = Workdir.create(tmp_path)
+    path = work.log_path("mesh")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    db = Mock()
+    step = JobStep(stage_id="mesh", impl="textured_mesh", status=RunStatus.IN_PROGRESS, attempt=2)
+    path.write_text('live-model: {"phase":"export","done":4,"total":5,"attempt":2}\n')
+    previous = work.checkpoint_dir("mesh") / "live/telemetry.json"
+    previous.parent.mkdir(parents=True)
+    previous.write_text("old")
+    reporter = _Reporter(work)
+    emitted = Mock()
+    monkeypatch.setattr(reporter, "emit", emitted)
+    reporter.stage_started(plan_recipe(load_recipe("model-reconstruct")).stages[-1], 2)
+    assert not previous.exists()
+    state = _RunState(log_from={"mesh": emitted.call_args.args[0].log_from})
+    path.write_text(
+        path.read_text() + 'live-model: {"phase":"export","done":4,"total":5,"attempt":1}\n'
+        'live-model: {"phase":"mesh","done":3,"total":5,"attempt":2}\n'
+        'live-model: {"phase":"train","done":0,"total":1,"attempt":2}\n'
+        "99/100 [00:02<00:01]\n"
+    )
+    JobSupervisor._report_running(db, step, tmp_path, state)
+    assert step.metrics["modelPhase"] == "mesh"
+    assert step.metrics["progress"]["done"] == 3
+    journal = work.work_dir("mesh") / LIVE_PAYLOAD_NAME
+    journal.parent.mkdir(exist_ok=True)
+    journal.write_text(
+        '{"v":1,"records":[["model",{"phase":"texture","done":0,"total":1,"attempt":2}]]}'
+    )
+    JobSupervisor._report_running(db, step, tmp_path, state)
+    assert step.metrics["modelPhase"] == "texture"
+    path.write_text(
+        path.read_text() + 'live-model: {"phase":"materials","done":0,"total":1,"attempt":2}\n'
+    )
+    JobSupervisor._report_running(db, step, tmp_path, state)
+    path.write_text("")
+    JobSupervisor._report_running(db, step, tmp_path, state)
+    assert step.metrics["modelPhase"] == "materials"
+    assert db.commit.call_count == 3

@@ -36,9 +36,9 @@ def app_client(db: Session, storage: S3Storage) -> Iterator[TestClient]:
         yield client
 
 
-def upload(client: TestClient) -> str:
+def upload(client: TestClient, scan: uuid.UUID | None = None) -> str:
     capture = client.put(
-        f"/api/v1/captures/bundles/{uuid.uuid4()}",
+        f"/api/v1/captures/bundles/{scan or uuid.uuid4()}",
         headers=PHONE,
         json={"name": "Stored phone scan", "kind": "video"},
     ).json()
@@ -81,9 +81,9 @@ def test_phone_upload_waits_for_refine_and_double_press_recovers_job(
     cid = upload(app_client)
     detail = app_client.get(f"/api/v1/captures/{cid}", headers=PHONE).json()
     assert detail["status"] == "not-started"  # Existing stored/unprocessed state.
-    assert len(detail["jobs"]) == int(automatic)
-    assert db.scalar(select(func.count()).select_from(Job)) == int(automatic)
-    assert wake.call_count == int(automatic)
+    assert len(detail["jobs"]) == 0
+    assert db.scalar(select(func.count()).select_from(Job)) == 0
+    assert wake.call_count == 0
 
     url = f"/api/v1/captures/{cid}/process-bundle"
     first = app_client.post(url, headers=PHONE)
@@ -102,7 +102,7 @@ def test_phone_upload_waits_for_refine_and_double_press_recovers_job(
 
 @pytest.mark.parametrize("automatic", [False, True])
 @pytest.mark.parametrize("origin", ["phone-key", "desktop"])
-def test_upload_completion_dispatches_only_when_opted_in(
+def test_upload_completion_never_dispatches_without_build(
     monkeypatch: pytest.MonkeyPatch, automatic: bool, origin: str
 ) -> None:
     capture = Capture(
@@ -128,7 +128,7 @@ def test_upload_completion_dispatches_only_when_opted_in(
         BackgroundTasks(),
     )
     assert result is read
-    assert process.call_count == wake.call_count == int(automatic and origin == "phone-key")
+    assert process.call_count == wake.call_count == 0
 
 
 def test_on_demand_locks_before_creating_and_preserves_legacy_job_ids(
@@ -294,7 +294,7 @@ def test_cloud_refine_gate_distinguishes_phone_and_admin(
         request_for_refine(credential, header),
         Settings(_env_file=None, phone_upload_auto_process=automatic),
     )
-    if credential == "phone" and not automatic and header != "1":
+    if credential == "phone" and header != "1":
         with pytest.raises(ConflictError, match="Update the app to refine in the cloud"):
             capture_routes.process_bundle(*args)
         process.assert_not_called()
@@ -358,3 +358,106 @@ def test_phone_gate_blocks_legacy_automatic_requests(
     accepted = app_client.post(url, headers={**PHONE, "X-Hex-Refine": "1"}, json=payload)
     assert accepted.status_code == 202, accepted.text
     assert db.scalar(select(func.count()).select_from(Job)) == 1
+
+
+@pytest.mark.parametrize("quality,before", [("fast", True), ("high", False), ("max", True)])
+def test_scan_build(app_client: TestClient, db: Session, quality: str, before: bool) -> None:
+    import secrets
+
+    config = app_client.app.state.settings  # type: ignore[attr-defined]
+    config.livekit_api_key = secrets.token_hex(10)
+    config.livekit_api_secret = secrets.token_hex(32)
+    config.livekit_url = "ws://localhost"
+    scan = uuid.uuid4()
+    root = "/api/v1/scenes"
+    grant = app_client.post(
+        root + "/phone", headers=PHONE, json={"name": "Room", "scanId": str(scan)}
+    )
+    path = root + "/" + grant.json()["sceneId"]
+    data = {"quality": quality, "keepImproving": True}
+    url = path + "/build"
+    assert app_client.post(url, headers=PHONE, json=data).status_code == 409
+    stop = f"{root}/phone/{scan}/stop"
+    stopped = app_client.post(stop, headers=PHONE).json()
+    assert stopped["stoppedAt"] and stopped["quality"] is None
+    assert app_client.post(stop, headers=PHONE).json() == stopped
+    if before:
+        assert app_client.post(url, headers=PHONE, json=data).status_code == 200
+    assert not db.scalar(select(Job))
+    cid = upload(app_client, scan)
+    if not before:
+        assert not db.scalar(select(Job))
+    result = app_client.post(url, headers=ADMIN, json=data)
+    assert result.status_code == 200, result.text
+    assert result.json()["keepImproving"] and result.json()["captureId"] == cid
+    assert app_client.post(url, headers=PHONE, json=data).json() == result.json()
+    assert (
+        app_client.post(
+            url, headers=ADMIN, json={**data, "quality": "max" if quality != "max" else "fast"}
+        ).status_code
+        == 409
+    )
+    if quality == "fast":
+        assert db.scalar(select(Job)) is None
+    else:
+        job = db.scalars(select(Job)).one()
+        assert str(job.id) == result.json()["buildJobId"]
+        assert job.recipe_version == "18"
+        assert job.params["normalize"]["capture_bundle"]
+        if quality == "max":
+            assert job.params["train"]["budget_mode"] == "gpu-max"
+            assert job.params["train"]["data_factor"] == 1
+    foreign = app_client.post(
+        root, headers=ADMIN, json={"name": "Other", "scanId": str(uuid.uuid4())}
+    ).json()
+    assert (
+        app_client.post(root + "/" + foreign["id"] + "/build", headers=PHONE, json=data).status_code
+        == 401
+    )
+
+
+def test_phone_room_resume_at_budget_and_ownership(app_client: TestClient) -> None:
+    import secrets
+
+    config = app_client.app.state.settings  # type: ignore[attr-defined]
+    config.livekit_api_key = secrets.token_hex(10)
+    config.livekit_api_secret = secrets.token_hex(32)
+    config.livekit_url = "ws://localhost"
+    config.api_phone_daily_captures = 1
+    root = "/api/v1/scenes"
+    scan = uuid.uuid4()
+    data = {"name": "Room", "scanId": str(scan)}
+    start = root + "/phone"
+    first = app_client.post(start, headers=PHONE, json=data)
+    assert first.status_code == 201
+    again = app_client.post(start, headers=PHONE, json=data)
+    assert again.status_code == 201
+    assert again.json()["identity"] == first.json()["identity"]
+    assert again.json()["sceneId"] == first.json()["sceneId"]
+    assert bool(again.json()["token"] != first.json()["token"])
+    another = {"name": "Other", "scanId": str(uuid.uuid4())}
+    assert app_client.post(start, headers=PHONE, json=another).status_code == 409
+    roster = root + "/" + first.json()["sceneId"] + "/sensors"
+    assert len(app_client.get(roster, headers=ADMIN).json()) == 1
+    # A room must not consume its own archive's last slot.
+    upload(app_client, scan)
+    assert app_client.post(start, headers=PHONE, json=data).status_code == 201
+    assert app_client.post(start, headers=PHONE, json=another).status_code == 409
+    assert app_client.post(start, headers=ADMIN, json=another).status_code == 201
+    assert app_client.post(start, headers=PHONE, json=another).status_code == 401
+    sid = first.json()["identity"].split(":")[1]
+    assert app_client.delete(roster + "/" + sid, headers=ADMIN).status_code == 204
+    assert app_client.post(start, headers=PHONE, json=data).status_code == 409
+
+
+def test_phone_room_creation_respects_existing_capture_budget(app_client: TestClient) -> None:
+    import secrets
+
+    config = app_client.app.state.settings  # type: ignore[attr-defined]
+    config.livekit_api_key = secrets.token_hex(10)
+    config.livekit_api_secret = secrets.token_hex(32)
+    config.livekit_url = "ws://localhost"
+    config.api_phone_daily_captures = 1
+    upload(app_client)
+    payload = {"name": "Room", "scanId": str(uuid.uuid4())}
+    assert app_client.post("/api/v1/scenes/phone", headers=PHONE, json=payload).status_code == 409

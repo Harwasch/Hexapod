@@ -301,7 +301,7 @@ private func depthTolerance(_ f: SplatFrame, x: Int, y: Int, depth: Double) -> D
 #if canImport(AVFoundation) && canImport(CoreGraphics)
   import CoreGraphics
 
-  @Test @MainActor func replayAppleRGBPreservesRowsAndIntegerPixelCentres() throws {
+  @Test(.tags(.appleOnly)) @MainActor func replayAppleRGBPreservesRowsAndIntegerPixelCentres() throws {
     // Distinct colours at the four sampled corners detect vertical flips, channel
     // swaps and half-pixel/resizing filters without any codec error tolerance.
     var pixels = [UInt8](repeating: 0, count: 4 * 4 * 4)
@@ -326,7 +326,7 @@ private func depthTolerance(_ f: SplatFrame, x: Int, y: Int, depth: Double) -> D
     #expect(try ReplayRGB.sample(image: image, width: 2, height: 2) == samples.map { $0.2 })
   }
 
-  @Test @MainActor func replayAppleRGBMatchesSyntheticColorClasses() async throws {
+  @Test(.tags(.appleOnly)) @MainActor func replayAppleRGBMatchesSyntheticColorClasses() async throws {
     let root = fixture("yard-small")
     let truth = try JSONDecoder().decode(
       GroundTruth.self, from: Data(contentsOf: root.appendingPathComponent("ground_truth.json")))

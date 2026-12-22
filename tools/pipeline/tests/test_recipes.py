@@ -1,4 +1,4 @@
-"""Both shipped recipes, end to end, on a machine with no GPU and no network."""
+"""All shipped recipes, end to end, on a machine with no GPU and no network."""
 
 from __future__ import annotations
 
@@ -13,7 +13,8 @@ from plan import plan_recipe
 from recipe import load_recipe, recipe_dir
 from runners import RunnerSet
 
-RECIPES = ["splat-ingest", "photo-reconstruct"]
+SPLAT_RECIPES = ["splat-ingest", "photo-reconstruct"]
+RECIPES = [*SPLAT_RECIPES, "model-reconstruct"]
 
 
 @pytest.mark.parametrize("name", RECIPES)
@@ -35,8 +36,8 @@ def test_recipe_runs_end_to_end_under_the_stub_runner(name: str, tmp_path: Path)
     assert json.loads(workdir.recipe_path.read_text())["recipe"]["name"] == name
 
 
-@pytest.mark.parametrize("name", RECIPES)
-def test_every_recipe_ends_in_a_registration(name: str, tmp_path: Path) -> None:
+@pytest.mark.parametrize("name", SPLAT_RECIPES)
+def test_every_splat_recipe_ends_in_a_registration(name: str, tmp_path: Path) -> None:
     workdir = seeded_workdir(tmp_path / "run")
 
     result = execute(load_recipe(name), workdir, RunnerSet.stubbed())

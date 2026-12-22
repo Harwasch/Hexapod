@@ -60,7 +60,7 @@ class SleepingApiTests(unittest.TestCase):
             self.assertEqual(committed["env"][f"{group.upper()}_IDLE_EXIT_S"], "300")
             policy = next(p for p in committed["restart"] if group in p["processes"])
             self.assertEqual(policy["policy"], "on-failure")
-        self.assertEqual(committed["http_service"]["checks"][0]["path"], "/api/v1/health/live")
+        self.assertEqual(committed["http_service"]["checks"][0]["path"], "/healthz")
 
     def test_a_sleeping_api_without_paid_provisioning_passes(self) -> None:
         self.assertEqual(problems(config()), [])

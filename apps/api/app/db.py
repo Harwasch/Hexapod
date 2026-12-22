@@ -9,6 +9,7 @@ from typing import Any
 
 from psycopg.types.datetime import TimestamptzBinaryLoader, TimestamptzLoader
 from sqlalchemy import Engine, create_engine, event
+from sqlalchemy.engine import URL, make_url
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import get_settings
@@ -32,7 +33,7 @@ def _read_timestamps_in_utc(dbapi_connection: Any, _record: object) -> None:
     adapters.register_loader("timestamptz", _UtcTimestamptzBinaryLoader)
 
 
-def make_engine(url: str, **kwargs: Any) -> Engine:
+def make_engine(url: str | URL, **kwargs: Any) -> Engine:
     """An engine whose `timestamptz` values come back in UTC, whatever the session's
     `TimeZone` (the server's setting, or the client's `PGTZ`).
 
@@ -53,7 +54,10 @@ def make_engine(url: str, **kwargs: Any) -> Engine:
 def get_engine(database_url: str | None = None, pool_size: int = 5) -> Engine:
     """One engine per URL and pool size. 5 is SQLAlchemy's own default, which is what the
     API uses; the worker asks for more when it runs more slots (`loop.pool_size_for`)."""
-    url = database_url or get_settings().database_url
+    url = make_url(database_url or get_settings().database_url)
+    if "connect_timeout" not in url.query:
+        timeout = str(get_settings().database_connect_timeout_s)
+        url = url.update_query_dict({"connect_timeout": timeout})
     # hide_parameters: a statement's parameters stay out of its errors, which reach logs and
     # Sentry. They can hold what a visitor typed (a scan request's email and notes).
     return make_engine(

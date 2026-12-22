@@ -1,0 +1,155 @@
+from datetime import datetime
+from typing import Any, Literal
+from uuid import UUID
+
+from geoalchemy2 import Geography
+from sqlalchemy import DateTime, ForeignKey, Index, String
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.models.base import Base, UUIDPrimaryKeyMixin, utcnow
+
+
+class Scene(UUIDPrimaryKeyMixin, Base):
+    __tablename__ = "scenes"
+    __table_args__ = (Index("places_nearby", "centre", postgresql_using="gist"),)
+    name: Mapped[str] = mapped_column(String(160))
+    phone_owned: Mapped[bool] = mapped_column(default=False)
+    keep_improving: Mapped[bool] = mapped_column(default=False)
+    centre: Mapped[Any | None] = mapped_column(Geography("POINT", srid=4326, spatial_index=False))
+    version: Mapped[int] = mapped_column(default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # Soft deletion. Hidden everywhere, restorable for RETENTION, then purged.
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Pre-0043 visit columns. Older Fly machines still write them during the
+    # rollout (ADR 0024), so the schema keeps them. Declared here only so the
+    # model matches the migrations. New code reads and writes `scene_scans`.
+    legacy_scan_id: Mapped[UUID | None] = mapped_column("scan_id", unique=True, deferred=True)
+    legacy_capture_id: Mapped[UUID | None] = mapped_column(
+        "capture_id", ForeignKey("captures.id", ondelete="SET NULL"), unique=True, deferred=True
+    )
+    legacy_stopped_at: Mapped[datetime | None] = mapped_column(
+        "stopped_at", DateTime(timezone=True), deferred=True
+    )
+    legacy_quality: Mapped[str | None] = mapped_column("quality", String, deferred=True)
+    legacy_build_job_id: Mapped[UUID | None] = mapped_column(
+        "build_job_id",
+        ForeignKey("jobs.id", ondelete="SET NULL", deferrable=True, initially="DEFERRED"),
+        deferred=True,
+    )
+
+
+class SceneScan(UUIDPrimaryKeyMixin, Base):
+    __tablename__ = "scene_scans"
+    __table_args__ = (Index("place_timeline", "scene_id", "started_at"),)
+    scene_id: Mapped[UUID] = mapped_column(ForeignKey("scenes.id", ondelete="CASCADE"))
+    sensor_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("scene_sensors.id", ondelete="SET NULL"), unique=True
+    )
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    anonymous: Mapped[bool] = mapped_column(default=False)
+    pose: Mapped[list[float]] = mapped_column(JSONB, default=lambda: [0, 0, 0, 0, 0, 0, 1])
+    result: Mapped[str] = mapped_column(default="new")
+    method: Mapped[str] = mapped_column(default="origin")
+    seed: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    residuals: Mapped[dict[str, float]] = mapped_column(JSONB, default=dict)
+    quality: Mapped[Literal["fast", "high", "max"] | None]
+    capture_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("captures.id", ondelete="SET NULL"), unique=True
+    )
+    build_job_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("jobs.id", ondelete="SET NULL", deferrable=True, initially="DEFERRED")
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # SHA-256 of the phone's X-Hex-Phone-Instance. Never the value itself.
+    device_hash: Mapped[str | None] = mapped_column(String(64), index=True)
+    # The phone named an existing place. Not a new room for the daily budget.
+    joined: Mapped[bool] = mapped_column(default=False)
+
+
+class Sensor(UUIDPrimaryKeyMixin, Base):
+    __tablename__ = "scene_sensors"
+    scene_id: Mapped[UUID] = mapped_column(ForeignKey("scenes.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str]
+    kind: Mapped[str]
+    simulated: Mapped[bool]
+    registered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    retired: Mapped[bool] = mapped_column(default=False)
+    calibration_version: Mapped[int] = mapped_column(default=0)
+    device_hash: Mapped[str | None] = mapped_column(String(64))
+
+
+class Calibration(Base):
+    __tablename__ = "sensor_calibrations"
+    sensor_id: Mapped[UUID] = mapped_column(
+        ForeignKey("scene_sensors.id", ondelete="CASCADE"), primary_key=True
+    )
+    version: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    data: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
+class Revision(Base):
+    __tablename__ = "scene_versions"
+    __table_args__ = (Index("scene_history", "scene_id", "element_id", "effective_at", "version"),)
+    scene_id: Mapped[UUID] = mapped_column(
+        ForeignKey("scenes.id", ondelete="CASCADE"), primary_key=True
+    )
+    version: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    effective_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    event_id: Mapped[UUID | None]
+    op: Mapped[str]
+    element_id: Mapped[str | None]
+
+
+class Element(Base):
+    __tablename__ = "scene_elements"
+    scene_id: Mapped[UUID] = mapped_column(
+        ForeignKey("scenes.id", ondelete="CASCADE"), primary_key=True
+    )
+    id: Mapped[str] = mapped_column(primary_key=True)
+    version: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    data: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
+class SceneEvent(UUIDPrimaryKeyMixin, Base):
+    __tablename__ = "scene_events"
+    scene_id: Mapped[UUID] = mapped_column(ForeignKey("scenes.id", ondelete="CASCADE"), index=True)
+    time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    kind: Mapped[str]
+    sensor_id: Mapped[UUID | None] = mapped_column(ForeignKey("scene_sensors.id"))
+    element_refs: Mapped[list[str]] = mapped_column(JSONB)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    version: Mapped[int]
+    revises: Mapped[UUID | None] = mapped_column(ForeignKey("scene_events.id"), unique=True)
+
+
+class ScenePreview(Base):
+    __tablename__ = "scene_previews"
+    scene_id: Mapped[UUID] = mapped_column(
+        ForeignKey("scenes.id", ondelete="CASCADE"), primary_key=True
+    )
+    version: Mapped[int] = mapped_column(primary_key=True)
+    content: Mapped[bytes]
+
+
+class PlacePairing(UUIDPrimaryKeyMixin, Base):
+    """A short-lived, single-use code a laptop shows so a phone can join a place.
+
+    Only a SHA-256 of the code is stored. The code itself is returned once, to
+    the operator who asked for it, and never logged or echoed again.
+    """
+
+    __tablename__ = "place_pairings"
+    scene_id: Mapped[UUID] = mapped_column(ForeignKey("scenes.id", ondelete="CASCADE"), index=True)
+    code_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    redeemed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # SHA-256 of the redeeming phone's X-Hex-Phone-Instance, never the value.
+    device_hash: Mapped[str | None] = mapped_column(String(64))

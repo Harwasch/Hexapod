@@ -15,7 +15,7 @@ enum CaptureStatus {
   }
 
   /// Display estimate per scan, not a quote; keep confirmation copy sourced here.
-  static let cloudRefineEstimatedCost = "$1-3"
+  static let cloudRefineEstimatedCost = "$1–3"
 
   private static func jobRunning(_ remote: CatalogCaptureState?) -> Bool {
     // Globe's catalog label already follows the latest job and active training step.
@@ -33,9 +33,6 @@ enum CaptureStatus {
       && (remote?.label.hasPrefix("Failed") == true
         || (remote?.status == "not-started" && upload?.jobID == nil))
   }
-  static func symbol(label: String) -> String {
-    label == "Stored in cloud" ? "checkmark.icloud" : "icloud"
-  }
   static func trainedRoute(upload: UploadState?, remote: CatalogCaptureState?) -> GlobeRoute? {
     guard remote?.status == "complete", let siteID = remote?.siteId,
       let scanID = upload?.captureID.flatMap(UUID.init(uuidString:))
@@ -52,12 +49,33 @@ enum CaptureStatus {
       }
       return remote?.label ?? "Connecting…"
     }
-    if upload.lastError != nil { return "Failed · Upload failed" }
-    guard let size = upload.partSize, upload.totalBytes > 0 else { return "Uploading 0%" }
-    let bytes = upload.completed.reduce(UInt64(0)) { result, part in
-      let offset = UInt64(max(0, part.partNumber - 1)) * size
-      return result + min(size, upload.totalBytes - min(offset, upload.totalBytes))
-    }
-    return "Uploading \(Int(min(1, Double(bytes) / Double(upload.totalBytes)) * 100))%"
+    return upload.transferLabel
+  }
+}
+
+/// Keep transfer status independent of catalog availability and reconstruction.
+struct UploadPresentation {
+  enum Phase { case uploading, paused, failed, stored }
+  let phase: Phase
+  let progress: Double
+  let percent: String
+  var canRetry: Bool { phase == .paused || phase == .failed }
+
+  init(_ upload: UploadState?, starting: Bool, waiting: Bool, failed: Bool = false) {
+    progress = CaptureUploadQueue.progress(upload)
+    percent = upload?.progressLabel ?? "0%"
+    if upload?.uploadComplete == true { phase = .stored }
+    else if !starting && (failed || upload?.lastError != nil) { phase = .failed }
+    else if waiting || (!starting && (upload == nil || upload?.paused == true)) { phase = .paused }
+    else { phase = .uploading }
+  }
+}
+
+/// The post-scan screen is not a destination. Once the archive is stored it shows the
+/// cloud check for a beat, then returns to the scan's place on its own.
+enum PostScanExit {
+  static let beat: Duration = .milliseconds(1200)
+  static func leaves(_ phase: UploadPresentation.Phase, replaying: Bool) -> Bool {
+    phase == .stored && !replaying
   }
 }

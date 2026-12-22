@@ -38,6 +38,14 @@ protocol FixtureCaptureServing: Sendable {
     func status(_ capture: LocalCapture) throws -> CatalogCaptureState {
       let state = try UploadState.load(from: stateURL(capture))
       let refined = state.jobID != nil
+      if LaunchMode.current.showBuild && !refined {
+        let training = """
+          {"status":"in-progress","jobs":[{"status":"in-progress","createdAt":"2026",
+          "steps":[{"status":"in-progress","stageId":"train","ordinal":0,
+          "metrics":{"progress":{"done":46,"total":100}}}]}]}
+          """
+        return try JSONDecoder().decode(CatalogCaptureState.self, from: Data(training.utf8))
+      }
       let payload: [String: Any] = [
         "status": refined ? "complete" : "not-started",
         "siteId": (state.siteID ?? FakeGlobeDataSource.siteID).uuidString,

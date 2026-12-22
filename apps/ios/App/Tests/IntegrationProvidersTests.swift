@@ -39,10 +39,12 @@ import Upload
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   defer { try? FileManager.default.removeItem(at: root) }
   let complete = root.appendingPathComponent("Captures/complete")
-  try FileManager.default.createDirectory(at: complete, withIntermediateDirectories: true)
+  let ios = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .deletingLastPathComponent().deletingLastPathComponent()
+
   try FileManager.default.createDirectory(
     at: root.appendingPathComponent("Captures/incomplete"), withIntermediateDirectories: true)
-  try Data("{}".utf8).write(to: complete.appendingPathComponent("manifest.json"))
+  try FileManager.default.copyItem(at: ios.appendingPathComponent("Fixtures/bundles/yard-small/bundle"), to: complete)
   var state = try UploadState(name: "Yard", totalBytes: 1)
   state.jobID = "fixture-job"
   let upload = root.appendingPathComponent("Uploads/complete")
@@ -50,4 +52,20 @@ import Upload
   try state.save(to: upload.appendingPathComponent("upload.json"))
   let captures = try LocalCapture.list(at: root.appendingPathComponent("Captures"))
   #expect(captures.count == 1 && captures[0].status == "Uploaded")
+}
+
+@Test func sceneConfigurationUsesTheUploadRootAndRoomGrant() throws {
+  for suffix in ["", "/api", "/api/v1"] {
+    let config = ServiceConfiguration(baseURL: URL(string: "https://fixture.invalid" + suffix))
+    #expect(config.sceneRoot?.absoluteString == "https://fixture.invalid/api/v1/scenes")
+    #expect(config.acceptsRoom("wss://room.invalid"))
+    #expect(!config.acceptsRoom("ws://localhost:7880"))
+    #expect(!config.acceptsRoom("https://room.invalid"))
+  }
+  #expect(ServiceConfiguration(baseURL: URL(string: "http://fixture.invalid")).sceneRoot == nil)
+  #if DEBUG
+    let local = ServiceConfiguration(baseURL: URL(string: "http://127.0.0.1:8000"))
+    #expect(local.acceptsRoom("ws://127.0.0.1:7880"))
+    #expect(!local.acceptsRoom("ws://room.invalid"))
+  #endif
 }

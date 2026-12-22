@@ -75,9 +75,12 @@ private actor Delays {
   let config = APISession.configuration()
   #expect(config.timeoutIntervalForRequest == 90)
   #expect(config.timeoutIntervalForResource == 180)
-  #if canImport(Darwin)
-    #expect(config.waitsForConnectivity)
-  #endif
   #expect(RetryPolicy.delay(attempt: 0) == .seconds(1))
   #expect(RetryPolicy.delay(attempt: 1) == .seconds(2))
 }
+
+#if canImport(Darwin)
+  @Test(.tags(.appleOnly)) func sessionWaitsForConnectivity() {
+    #expect(APISession.configuration().waitsForConnectivity)
+  }
+#endif

@@ -13,6 +13,7 @@ from typing import Literal
 
 __all__ = [
     "BAD_INPUT_ERRORS",
+    "ArchiveIncompleteError",
     "CancelRequested",
     "CostCapError",
     "DetachRequested",
@@ -251,6 +252,18 @@ class CostCapError(PipelineError):
         self.cap_usd = cap_usd
 
 
+class ArchiveIncompleteError(PipelineError, ValueError):
+    """A shortened capture archive left out members the server promised it held, and
+    no live segment still holds them byte for byte (`capture_bundle.fill_from_segments`).
+    Only the phone has them: the API reads this by name and asks it for a full archive
+    (apps/api `bundle_segments.require_full_archive`). A PipelineError, so it crosses
+    the line protocol by its own name rather than as a StageFailedError.
+    """
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(f"archive_incomplete: {detail}")
+
+
 class QualityGateError(PipelineError):
     """A measured property of the capture failed a gate the recipe turned on; another
     attempt measures the same bytes the same way.
@@ -409,6 +422,8 @@ BAD_INPUT_ERRORS: frozenset[str] = frozenset(
         # Not a mistake in the recipe, but just as deterministic: the gate measured the
         # capture's own bytes, and the next attempt measures the same bytes the same way.
         "QualityGateError",
+        # The archive's bytes are what they are until the phone sends a full one.
+        "ArchiveIncompleteError",
     }
 )
 

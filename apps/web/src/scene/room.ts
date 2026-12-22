@@ -1,0 +1,498 @@
+import { Room, RoomEvent, Track, type RemoteTrack } from "livekit-client";
+import type { components } from "@twin/contracts";
+import { decode, offset, presets, type Level } from "@twin/live";
+import { sceneBase, sceneHeaders, wakeLive, type Failure } from "./api";
+import { memory, type Delta, type Snapshot } from "./store";
+import { stage } from "./stage";
+import { previewCache } from "./previews";
+import { upright, type Rotation } from "./orientation";
+import { expandRoster } from "./devices";
+import { trash } from "./trash";
+import { isManifest, LOD_FALLBACK_MS, type LodManifest } from "./lod";
+
+export interface Sensor {
+  calibration?: components["schemas"]["CalibrationRead"] | null;
+  id: string;
+  name: string;
+  simulated: boolean;
+  level?: Level;
+  pin?: Level | null;
+  track?: RemoteTrack;
+  videoBytes: number;
+  dataBytes: number;
+  rate: number;
+  color: number;
+  offset: number;
+  rtt: number;
+  depth: number;
+  /** Clockwise turn that makes this phone's video upright. */
+  rotation: Rotation;
+  /** Proposed server field: one physical device across scans and retries. */
+  deviceId?: string | null;
+}
+interface Stats {
+  timestamp: number;
+  bytesReceived: number;
+  type: string;
+  kind: string;
+}
+
+// Waits of 1, 2, 4 … 32 s: about a minute in all.
+const JOIN_RETRY_MAX_MS = 32_000;
+const encoder = new TextEncoder(),
+  decoder = new TextDecoder();
+export function join(
+  host: HTMLDivElement,
+  initial: Snapshot,
+  update: (name: string, sensors: Sensor[], status: string, scene: Snapshot["scene"]) => void,
+  onFailure: (failure: Failure) => void,
+) {
+  void wakeLive();
+  const base = sceneBase(initial.scene.id);
+  let scene = initial.scene;
+  const state = memory();
+  const abort = new AbortController();
+  async function bytes(path: string, signal: AbortSignal) {
+    const response = await fetch(base + path, { signal, headers: sceneHeaders() });
+    if (!response.ok) throw Error("Preview unavailable");
+    return response.arrayBuffer();
+  }
+  const preview = previewCache((version, signal, max) =>
+    bytes("/previews/" + String(version) + (max ? "?max=" + String(max) : ""), signal),
+  );
+  // One budget for the manifest and the coarse level together.
+  const lodDeadline = Date.now() + LOD_FALLBACK_MS;
+  const view = stage(host, state, preview, api, { lod: manifest(), bytes, lodDeadline });
+  const room = new Room();
+  let name = "Scene",
+    status = "Connecting",
+    closed = false;
+  const sensors = new Map<string, Sensor>();
+  // Discovery may precede the roster. Suppress only previously admitted
+  // publishers whose identity has been retired by a place correction.
+  let admitted = new Set<string>();
+  const retired = new Set<string>();
+  const previous = new Map<string, { time: number; bytes: number }>();
+  async function api<T>(path: string, body?: object, signal = abort.signal): Promise<T> {
+    const result = await fetch(base + path, {
+      signal,
+      method: body ? "POST" : "GET",
+      body: body ? JSON.stringify(body) : undefined,
+      headers: {
+        ...(body ? { "Content-Type": "application/json" } : {}),
+        ...sceneHeaders(),
+      },
+    });
+    if (!result.ok) {
+      if (!closed && !signal.aborted) {
+        if (result.status === 401 || result.status === 403) onFailure("token");
+        if (result.status === 404 && ["", "/snapshot", "/token"].includes(path))
+          onFailure("missing");
+      }
+      throw Error("Scene unavailable");
+    }
+    return (await result.json()) as T;
+  }
+  /** Proposed coarse-first manifest. Never hold the first draw for long on it. */
+  async function manifest(): Promise<LodManifest | null> {
+    const request = new AbortController();
+    const timer = setTimeout(() => request.abort(), Math.max(0, lodDeadline - Date.now()));
+    abort.signal.addEventListener("abort", () => request.abort(), { once: true });
+    try {
+      const response = await fetch(base + "/lod", {
+        signal: request.signal,
+        cache: "no-store",
+        headers: sceneHeaders(),
+      });
+      if (!response.ok) return null;
+      const data: unknown = await response.json();
+      return isManifest(data) ? data : null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  function notify() {
+    if (!closed)
+      update(
+        name,
+        Array.from(sensors.values(), (s) => ({ ...s })).sort((a, b) =>
+          a.name.localeCompare(b.name),
+        ),
+        status,
+        scene,
+      );
+  }
+  function sensor(id: string) {
+    let s = sensors.get(id);
+    if (!s) {
+      s = {
+        id,
+        name: "Camera",
+        simulated: false,
+        videoBytes: 0,
+        dataBytes: 0,
+        rate: 0,
+        color: 0xffb400,
+        offset: 0,
+        rtt: Infinity,
+        depth: 0,
+        rotation: 0,
+      };
+      sensors.set(id, s);
+    }
+    return s;
+  }
+  /** Replace local memory even if the revision did not advance (a delete or restore). */
+  async function reload() {
+    const data = await api<Snapshot>("/snapshot");
+    if (closed) return;
+    generation++;
+    scene = data.scene;
+    name = data.scene.name;
+    state.store.setState({ version: -1 });
+    state.load(data);
+    updateSensors(data.sensors);
+  }
+  async function snapshot() {
+    load(await api<Snapshot>("/snapshot"));
+  }
+  function load(data: Snapshot) {
+    if (closed || data.scene.version < scene.version) return;
+    scene = data.scene;
+    name = data.scene.name;
+    state.load(data);
+    updateSensors(data.sensors);
+  }
+  function updateSensors(list: Snapshot["sensors"]) {
+    list = expandRoster(list);
+    const current = new Set(list.map((info) => info.id));
+    for (const id of sensors.keys()) {
+      if (current.has(id)) continue;
+      if (admitted.has(id)) retired.add(id);
+      if (retired.has(id) || !room.remoteParticipants.has("sensor:" + id)) {
+        pending.delete(id);
+        previous.delete(id);
+        view.leave(id);
+        sensors.delete(id);
+      }
+    }
+    admitted = current;
+    for (const info of list) {
+      retired.delete(info.id);
+      const item = sensor(info.id);
+      item.name = info.name;
+      item.simulated = info.simulated ?? false;
+      item.color = info.kind === "phone" ? 0xffb400 : 0x4389ff;
+      item.deviceId = (info as { deviceId?: string | null }).deviceId ?? null;
+      const changed = item.calibration?.version !== info.calibration?.version;
+      item.calibration = info.calibration;
+      if (info.calibration?.registration === "drift" || info.calibration?.registration === "lost") {
+        if (changed) view.leave(item.id);
+        continue;
+      }
+      if (
+        changed &&
+        info.calibration &&
+        (info.kind === "tapo" || !room.remoteParticipants.has("sensor:" + info.id))
+      ) {
+        view.packet(
+          info.id,
+          {
+            kind: "pose",
+            ms: Date.parse(info.calibration.createdAt),
+            values: info.calibration.pose,
+          },
+          item.color,
+          Date.now(),
+        );
+      }
+    }
+    notify();
+  }
+  let pendingSeek: AbortController | undefined;
+  async function seek(t: number | null, then = false) {
+    pendingSeek?.abort();
+    if (t === null) {
+      state.store.setState({ review: null });
+      view.seek(null);
+      return;
+    }
+    const request = new AbortController();
+    pendingSeek = request;
+    const at = new Date(t).toISOString();
+    const query = new URLSearchParams({ at });
+    if (then) query.set("as_believed_at", at);
+    try {
+      const data = await api<Snapshot>("/snapshot?" + query.toString(), undefined, request.signal);
+      if (!request.signal.aborted && !closed) {
+        state.store.setState({ review: data });
+        view.seek(t, data.sensors);
+      }
+    } catch {
+      if (!request.signal.aborted && !closed) {
+        state.store.setState({ review: null });
+        view.seek(t);
+      }
+    }
+  }
+  function signal(topic: string, payload: object, destination?: string) {
+    return room.localParticipant
+      .publishData(encoder.encode(JSON.stringify(payload)), {
+        topic,
+        reliable: topic !== "ping",
+        destinationIdentities: destination ? [destination] : undefined,
+      })
+      .catch((error: unknown) => {
+        // Reload can close the data channel between the Online check and
+        // publish. Pings repeat and pins stay pending for the next tick.
+        if (error instanceof Error && error.name === "UnexpectedConnectionState") return;
+        throw error;
+      });
+  }
+  // The first packets can precede participant discovery at a publisher.
+  // Retry until the publisher echoes the requested state or a newer pin replaces it.
+  const pending = new Map<string, { level: Level | null; expires: number }>();
+  function pin(id: string, level: Level | null) {
+    pending.set(id, { level, expires: Date.now() + 10000 });
+    return signal("pin", { sensorId: id, level }, "sensor:" + id);
+  }
+  room.on(RoomEvent.TrackSubscribed, (track, _, person) => {
+    if (person.identity.startsWith("sensor:") && track.kind === Track.Kind.Video) {
+      if (retired.has(person.identity.slice(7))) return;
+      const s = sensor(person.identity.slice(7));
+      s.track = track;
+      previous.delete(s.id);
+      notify();
+    }
+  });
+  room.on(RoomEvent.TrackUnsubscribed, (track, _, person) => {
+    track.detach();
+    const s = sensors.get(person.identity.slice(7));
+    if (s?.track === track) {
+      s.track = undefined;
+      s.rate = 0;
+      notify();
+    }
+  });
+  room.on(RoomEvent.ParticipantDisconnected, (person) => {
+    if (!person.identity.startsWith("sensor:")) return;
+    const id = person.identity.slice(7);
+    view.leave(id);
+    const s = sensors.get(id);
+    if (s) {
+      s.level = undefined;
+      s.track = undefined;
+      s.rate = 0;
+      notify();
+    }
+  });
+  room.on(RoomEvent.ParticipantConnected, () => {
+    void snapshot().catch(() => undefined);
+  });
+  room.on(RoomEvent.DataReceived, (bytes, person, _, topic) => {
+    const received = Date.now();
+    if (!person || !topic) return;
+    try {
+      if (topic === "state" && person.identity.startsWith("worker:")) {
+        const d = JSON.parse(decoder.decode(bytes)) as Delta;
+        if (!state.apply(d)) void snapshot().catch(() => undefined);
+        return;
+      }
+      if (!person.identity.startsWith("sensor:")) return;
+      if (retired.has(person.identity.slice(7))) return;
+      const s = sensor(person.identity.slice(7));
+      s.dataBytes += bytes.length;
+      if (topic === "pose" || topic === "mesh" || topic === "depth") {
+        if (
+          topic === "pose" &&
+          (s.calibration?.registration === "drift" || s.calibration?.registration === "lost")
+        )
+          return;
+        const p = decode(bytes);
+        if ("values" in p && !p.values.every(Number.isFinite)) return;
+        if (p.kind === "depth") s.depth++;
+        if (p.kind === "pose" && s.color === 0xffb400) {
+          const rotation = upright(p.values, s.rotation);
+          if (rotation !== s.rotation) {
+            s.rotation = rotation;
+            notify();
+          }
+        }
+        view.packet(s.id, p, s.color, received);
+      } else if (topic === "budget") {
+        const b = JSON.parse(decoder.decode(bytes)) as {
+          level: Level;
+          pin: Level | null;
+          simulated: boolean;
+        };
+        if (Object.hasOwn(presets, b.level)) {
+          s.level = b.level;
+          s.pin = b.pin;
+          if (pending.get(s.id)?.level === b.pin) pending.delete(s.id);
+          s.simulated ||= b.simulated;
+          notify();
+        }
+      } else if (topic === "pong") {
+        const { remote, sent } = JSON.parse(decoder.decode(bytes)) as {
+          remote: number;
+          sent: number;
+        };
+        if (received - sent < s.rtt) {
+          s.rtt = received - sent;
+          s.offset = offset(sent, remote, received);
+        }
+      }
+    } catch {
+      /* Discard malformed or newer packets without interrupting media. */
+    }
+  });
+  async function sample(s: Sensor) {
+    const track = s.track;
+    if (!track) return;
+    const stats = await track.getRTCStatsReport();
+    if (!stats || track !== s.track) return;
+    let bytes = 0;
+    stats.forEach((r: Stats) => {
+      if (r.type === "inbound-rtp" && r.kind === "video") bytes += r.bytesReceived;
+    });
+    const time = performance.now(),
+      before = previous.get(s.id);
+    s.videoBytes = bytes;
+    const total = bytes + s.dataBytes;
+    if (before && time > before.time)
+      s.rate = Math.max(0, ((total - before.bytes) * 8) / (time - before.time) / 1000);
+    previous.set(s.id, { time, bytes: total });
+  }
+  async function stats() {
+    await Promise.all(Array.from(sensors.values(), sample));
+    return Array.from(sensors.values(), (s) => ({
+      id: s.id,
+      name: s.name,
+      level: s.level,
+      video: s.videoBytes,
+      data: s.dataBytes,
+      depth: s.depth,
+    }));
+  }
+  // Stop, Build and sensor calibration can commit without a room packet.
+  let polling = false;
+  let generation = 0;
+  const refresh = setInterval(async () => {
+    if (polling || closed) return;
+    polling = true;
+    const before = generation;
+    try {
+      const [head, list] = await Promise.all([
+        api<Snapshot["scene"]>(""),
+        api<Snapshot["sensors"]>("/sensors"),
+      ]);
+      if (!closed && generation === before) {
+        if (head.visitCount !== scene.visitCount) {
+          await reload();
+          return;
+        }
+        const changed = head.scanId !== scene.scanId || head.stoppedAt !== scene.stoppedAt;
+        scene = head;
+        updateSensors(list);
+        if (changed || head.version > state.store.getState().version) await snapshot();
+      }
+    } catch {
+      /* Retry on the next tick. */
+    } finally {
+      polling = false;
+    }
+  }, 2000);
+  const timer = setInterval(() => {
+    if (status === "Online") {
+      for (const [id, request] of pending) {
+        if (Date.now() > request.expires) pending.delete(id);
+        else void signal("pin", { sensorId: id, level: request.level }, "sensor:" + id);
+      }
+      void stats()
+        .then(notify)
+        .catch(() => undefined);
+      void signal("ping", { sent: Date.now() });
+    }
+  }, 1000);
+  room.on(RoomEvent.Disconnected, () => {
+    status = "Offline";
+    pendingSeek?.abort();
+    notify();
+  });
+  room.on(RoomEvent.Reconnecting, () => {
+    status = "Connecting";
+    pendingSeek?.abort();
+    notify();
+  });
+  room.on(RoomEvent.Reconnected, () => {
+    status = "Online";
+    void snapshot().catch(() => undefined);
+  });
+  async function connect() {
+    load(initial);
+    const grant = await api<components["schemas"]["Grant"]>("/token", { role: "viewer" });
+    if (closed) return;
+    await room.connect(grant.url, grant.token);
+    if (closed) {
+      await room.disconnect();
+      return;
+    }
+    status = "Online";
+    await snapshot();
+  }
+  // A room stopped while idle takes a few seconds to start, so keep trying for about a minute.
+  async function connectWithRetry() {
+    for (let wait = 1000; ; wait *= 2) {
+      try {
+        return await connect();
+      } catch (error) {
+        if (closed || wait > JOIN_RETRY_MAX_MS) throw error;
+        await new Promise((resolve) => setTimeout(resolve, wait));
+        if (closed) return;
+      }
+    }
+  }
+  void connectWithRetry().catch(() => {
+    status = "Offline";
+    pendingSeek?.abort();
+    notify();
+  });
+  return {
+    view,
+    seek,
+    state,
+    stats,
+    pin,
+    async move(scanId: string, sceneId: string) {
+      await api("/scans/" + encodeURIComponent(scanId) + "/move", { sceneId });
+      generation++;
+      await snapshot();
+      notify();
+    },
+    /** Soft-delete one scan, then redraw from the server's head. */
+    async deleteScan(scanId: string) {
+      await trash.scan(initial.scene.id, scanId);
+      await reload();
+    },
+    async restoreScan(scanId: string) {
+      await trash.restoreScan(initial.scene.id, scanId);
+      await reload();
+    },
+    async build(choice: components["schemas"]["ScanBuild"]) {
+      scene = await api<Snapshot["scene"]>("/build", { ...choice, scanId: scene.scanId });
+      generation++;
+      notify();
+    },
+    dispose() {
+      clearInterval(refresh);
+      closed = true;
+      pendingSeek?.abort();
+      abort.abort();
+      clearInterval(timer);
+      void room.disconnect();
+      view.dispose();
+    },
+  };
+}

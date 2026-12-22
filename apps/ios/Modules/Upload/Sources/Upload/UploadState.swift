@@ -1,10 +1,27 @@
 import Capture
 import Foundation
+import Networking
 
 public enum UploadError: Error {
   case invalidPlan, invalidState, changedArchive, missingLocation
-  case http(Int)
-  case missingETag, invalidURL
+  case http(Int, detail: String? = nil)
+  case missingETag, invalidURL, missingCredentials
+  /// The server lost members this archive left out (a 409 `archive_incomplete`).
+  /// Only a rebuilt archive with no omissions can finish this bundle.
+  case archiveIncomplete
+
+  public static func isPermanent(_ error: any Error) -> Bool {
+    (error as? UploadError)?.permanent ?? (error is DecodingError || error is CaptureError)
+  }
+
+  var permanent: Bool {
+    switch self {
+    case .http(let status, _): return (400...499).contains(status) && !RetryPolicy.retryable(status: status)
+    case .missingCredentials, .missingETag: return false
+    case .invalidPlan, .invalidState, .changedArchive, .missingLocation, .invalidURL, .archiveIncomplete:
+      return true
+    }
+  }
 }
 
 /// Geographic capture placement. ARKit's local origin is never treated as GPS.
@@ -86,12 +103,86 @@ public struct UploadState: Codable, Equatable, Sendable {
   public var apiBase: String?
   public var captureID: String?
   public var fileID: String?
+  private var multipartID: String?
   public var partSize: UInt64?
   public var completed: [CompletedPart] = []
+  // Display only. A server count cannot replace the ETags needed for completion.
+  private var serverProgress: Double?
   public var jobID: String?
   /// Set only after the server acknowledges the completed archive. Optional for v1 files.
   public var storedInCloud: Bool?
   public var lastError: String?
+  // A background window can receive the 409 without a waiting resume() caller.
+  public private(set) var archiveIncomplete: Bool?
+  public private(set) var paused: Bool?
+
+  // Persist categories only. Transport errors can include the full signed URL.
+  mutating func record(_ error: any Error) {
+    // A malformed manifest in the immutable archive cannot recover on retry.
+    if case UploadError.archiveIncomplete = error { archiveIncomplete = true }
+    let permanent = UploadError.isPermanent(error)
+    lastError = permanent ? "Upload failed" : nil
+    paused = permanent ? nil : true
+  }
+
+  mutating func clearInterruption() {
+    lastError = nil
+    paused = nil
+  }
+
+  // A restart keeps the file UUID but replaces the provider upload. ETags
+  // from a different (or unknown legacy) multipart cannot complete this one.
+  mutating func resumeMultipart(_ id: String) {
+    guard multipartID != id else { return }
+    multipartID = id
+    completed.removeAll()
+    serverProgress = nil
+    partSize = nil
+  }
+
+  mutating func observe(completed: Int?, total: Int?) {
+    guard let completed, let total, total > 0, (0...total).contains(completed) else { return }
+    serverProgress = max(serverProgress ?? 0, Double(completed) / Double(total))
+  }
+
+  // Apply only to a presentation copy. In-flight bytes are neither ETags nor
+  // durable resume points. Keep the last percent for the final acknowledgement.
+  func displaying(sent: [Int: UInt64]) -> Self {
+    guard !sent.isEmpty, !uploadComplete else { return self }
+    var copy = self
+    let extra = sent.values.reduce(UInt64(0), +)
+    let fraction = acknowledgedFraction + Double(extra) / Double(totalBytes)
+    copy.serverProgress = max(progress, min(0.99, fraction))
+    return copy
+  }
+
+  public var progress: Double {
+    min(1, max(serverProgress ?? 0, acknowledgedFraction))
+  }
+
+  private var acknowledgedFraction: Double {
+    if uploadComplete { return 1 }
+    guard let size = partSize, size > 0, totalBytes > 0 else { return 0 }
+    let bytes = completed.reduce(UInt64(0)) { sum, part in
+      guard part.partNumber > 0, UInt64(part.partNumber - 1) <= (totalBytes - 1) / size else {
+        return sum
+      }
+      let offset = UInt64(part.partNumber - 1) * size
+      return sum + min(size, totalBytes - offset, totalBytes - sum)
+    }
+    return min(1, Double(bytes) / Double(totalBytes))
+  }
+
+  public var progressLabel: String {
+    let percent = progress >= 1 ? 100 : min(99, Int((progress * 100).rounded()))
+    return "\(percent)%"
+  }
+
+  public var transferLabel: String {
+    if lastError != nil { return "Failed · Upload failed" }
+    return paused == true ? "Paused · \(progressLabel)" : "Uploading \(progressLabel)"
+  }
+
   public var uploadComplete: Bool { storedInCloud == true || jobID != nil }
 
   public init(bundleID: UUID = UUID(), name: String, totalBytes: UInt64) throws {
@@ -101,22 +192,57 @@ public struct UploadState: Codable, Equatable, Sendable {
     self.totalBytes = totalBytes
   }
 
+  public init(from decoder: Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    version = try values.decode(Int.self, forKey: .version)
+    bundleID = try values.decode(UUID.self, forKey: .bundleID)
+    name = try values.decode(String.self, forKey: .name)
+    totalBytes = try values.decode(UInt64.self, forKey: .totalBytes)
+    placement = try values.decodeIfPresent(BundlePlacement.self, forKey: .placement)
+    siteID = try values.decodeIfPresent(UUID.self, forKey: .siteID)
+    apiBase = try values.decodeIfPresent(String.self, forKey: .apiBase)
+    captureID = try values.decodeIfPresent(String.self, forKey: .captureID)
+    multipartID = try values.decodeIfPresent(String.self, forKey: .multipartID)
+    fileID = try values.decodeIfPresent(String.self, forKey: .fileID)
+    partSize = try values.decodeIfPresent(UInt64.self, forKey: .partSize)
+    completed = try values.decodeIfPresent([CompletedPart].self, forKey: .completed) ?? []
+    serverProgress = try values.decodeIfPresent(Double.self, forKey: .serverProgress)
+    jobID = try values.decodeIfPresent(String.self, forKey: .jobID)
+    storedInCloud = try values.decodeIfPresent(Bool.self, forKey: .storedInCloud)
+    lastError = try values.decodeIfPresent(String.self, forKey: .lastError)
+    archiveIncomplete = try values.decodeIfPresent(Bool.self, forKey: .archiveIncomplete)
+    paused = try values.decodeIfPresent(Bool.self, forKey: .paused)
+    enum Counts: CodingKey { case partsCompleted, partsTotal }
+    let counts = try decoder.container(keyedBy: Counts.self)
+    observe(completed: try counts.decodeIfPresent(Int.self, forKey: .partsCompleted),
+      total: try counts.decodeIfPresent(Int.self, forKey: .partsTotal))
+  }
+
   public mutating func acknowledge(part: Int, etag: String) throws {
     guard let partSize, !etag.isEmpty, etag.count <= 128 else { throw UploadError.invalidState }
     _ = try ChunkPlan(totalBytes: totalBytes, partSize: partSize).chunk(part)
     completed.removeAll { $0.partNumber == part }
     completed.append(CompletedPart(partNumber: part, etag: etag))
     completed.sort { $0.partNumber < $1.partNumber }
+    clearInterruption()
   }
 
-  public func nextPart() throws -> Int? {
+  static let windowSize = 32
+
+  public func nextPart() throws -> Int? { try nextWindow().first }
+
+  // The server signs a contiguous range. Already acknowledged parts within
+  // that range still consume slots, but must not be uploaded again.
+  func nextWindow() throws -> [Int] {
     guard let partSize else { throw UploadError.invalidState }
     let plan = try ChunkPlan(totalBytes: totalBytes, partSize: partSize)
     let done = Set(completed.map(\.partNumber))
     guard done.count == completed.count,
       completed.allSatisfy({ (1...plan.count).contains($0.partNumber) && !$0.etag.isEmpty })
     else { throw UploadError.invalidState }
-    return (1...plan.count).first { !done.contains($0) }
+    guard let first = (1...plan.count).first(where: { !done.contains($0) }) else { return [] }
+    let last = min(plan.count, first + Self.windowSize - 1)
+    return (first...last).filter { !done.contains($0) }
   }
 
   public func save(to url: URL) throws {
@@ -124,9 +250,19 @@ public struct UploadState: Codable, Equatable, Sendable {
   }
 
   public static func load(from url: URL) throws -> UploadState {
-    let state = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
-    guard state.version == 1, state.totalBytes > 0 else { throw UploadError.invalidState }
+    let info = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
+    guard info.isRegularFile == true, info.isSymbolicLink != true,
+      let bytes = info.fileSize, bytes <= 8 << 20 else { throw UploadError.invalidState }
+    var state = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
+    guard state.version == 1, state.totalBytes > 0, !state.name.isEmpty,
+      (0...1).contains(state.serverProgress ?? 0) else { throw UploadError.invalidState }
     if state.partSize != nil { _ = try state.nextPart() }
+    else if !state.completed.isEmpty { throw UploadError.invalidState }
+    // The previous build used this single category for every interruption.
+    if state.lastError == "Upload needs retry" {
+      state.lastError = nil
+      state.paused = true
+    }
     return state
   }
 }

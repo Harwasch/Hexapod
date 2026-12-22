@@ -49,10 +49,29 @@ class Settings(BaseSettings):
         enable_decoding=False,
     )
 
+    livekit_url: str | None = None
+    livekit_api_key: str | None = Field(default=None, repr=False)
+    livekit_api_secret: str | None = Field(default=None, repr=False)
+    # --- Live pre-wake and GPU budget (app/services/live_wake.py, live_gpu.py) -------------
+    # A Fly deploy token scoped to the scene services app, which may start its stopped
+    # supervisor machine (scene_room.py stages it). Unset, POST /live/wake reports
+    # "unmanaged" and calls nothing: development, and production until it is staged.
+    live_services_fly_token: str | None = Field(default=None, repr=False)
+    live_services_app: str = "hex-scene-services"
+    # The same for the room (scoped to that app): starts it, and lets /scenes/active see a
+    # stopped room without waking it through the proxy. Optional: without it the room is
+    # woken with a GET of its origin and discovery always asks it.
+    live_room_fly_token: str | None = Field(default=None, repr=False)
+    live_room_app: str = "hex-scene-room"
+    # Live-preview L4 seconds per UTC day across all scenes (POST /live/gpu). 0: CPU only.
+    live_gpu_daily_seconds: float = Field(default=7200.0, ge=0)
     app_name: str = "Digital Twin API"
     environment: str = Field(default="development", alias="APP_ENV")
     database_url: str = "postgresql+psycopg://twin:twin@localhost:5432/twin"
     test_database_url: str = "postgresql+psycopg://twin:twin@localhost:5432/twin_test"
+    # libpq connect_timeout for every pooled connection, unless the URL sets one.
+    # Bounds the startup warm-up and a request's checkout when Neon is waking.
+    database_connect_timeout_s: int = 10
     api_cors_origins: list[str] = Field(
         default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
     )

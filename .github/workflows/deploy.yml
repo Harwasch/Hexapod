@@ -29,6 +29,7 @@ on:
           - api
           - web
           - preflight
+          - scene-room
         default: everything
       enable_land:
         description: Enable Land in the web build and back up/rehearse the database before an API release
@@ -46,6 +47,18 @@ on:
         description: The public bucket's URL, whose r2.dev host /r2/ proxies (blank = R2_PUBLIC_URL, else the catalog's host)
         type: string
         default: ""
+      scene_skip_smoke:
+        description: target=scene-room only; skip the room join until the API has the LiveKit secrets
+        type: boolean
+        default: false
+      scene_full_smoke:
+        description: target=scene-room only; run the whole Simulated scan and observe smoke, then delete it
+        type: boolean
+        default: false
+      scene_cold_smoke:
+        description: target=scene-room only; time scan start after the room and services stop on their own (no deploy)
+        type: boolean
+        default: false
   # provision.yml calls this workflow rather than repeating its steps: there is one
   # deploy, described in one place, whoever starts it. `workflow_call` cannot take a
   # `choice`, so `target` is a string here and the two `if:` comparisons below accept
@@ -90,6 +103,20 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # LiveKit room + scene services (hex-scene-room, hex-scene-services). Not part of
+  # `everything`: it is released first, on its own, before the API that mints its grants.
+  scene-room:
+    if: inputs.target == 'scene-room'
+    uses: ./.github/workflows/scene-room.yml
+    with:
+      target: both
+      skip_smoke: ${{ inputs.scene_skip_smoke || false }}
+      full_smoke: ${{ inputs.scene_full_smoke || false }}
+      cold_smoke: ${{ inputs.scene_cold_smoke || false }}
+    secrets:
+      FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+      API_WRITE_TOKEN: ${{ secrets.API_WRITE_TOKEN }}
+
   api:
     name: API and worker · Fly.io
     if: inputs.target == 'everything' || inputs.target == 'api' || inputs.target == 'preflight'

@@ -23,10 +23,11 @@ from sqlalchemy.orm import Session
 from app.api.deps import _db
 from app.main import create_app
 from app.models import Artifact, Job, JobStep
-from app.models.enums import CaptureStatus
+from app.models.enums import CaptureStatus, RunStatus
 from app.services import captures as capture_service
 from app.services import recipes as recipe_service
 from app.storage import S3Storage, get_storage
+from app.worker import outputs, steps
 
 BUCKET = "twin-test"
 REGION = "us-east-1"
@@ -334,19 +335,15 @@ def test_abort_kills_the_upload_and_marks_the_row(client: TestClient, storage: S
     assert storage.head_object(file["storageKey"]) is None
     # Nothing landed, so the capture is still waiting for bytes.
     assert client.get(f"/api/v1/captures/{capture['id']}").json()["status"] == "awaiting-files"
-    # And the dead upload cannot be presigned or completed.
-    assert (
-        client.post(
-            f"/api/v1/captures/{capture['id']}/files/{file['id']}/parts", json={}
-        ).status_code
-        == 409
-    )
+    # And the dead upload cannot be presigned (410, terminal for the client) or completed.
+    gone = client.post(f"/api/v1/captures/{capture['id']}/files/{file['id']}/parts", json={})
+    assert gone.status_code == 410 and gone.json()["code"] == "upload_expired"
     assert (
         client.post(
             f"/api/v1/captures/{capture['id']}/files/{file['id']}/complete",
             json={"parts": [{"partNumber": 1, "etag": "x"}]},
         ).status_code
-        == 409
+        == 410
     )
 
 
@@ -488,13 +485,22 @@ def test_unknown_job_is_404(client: TestClient) -> None:
     assert client.post(f"/api/v1/jobs/{missing}/cancel").status_code == 404
 
 
-def test_bundle_resume_and_queue_use_existing_ledger(client: TestClient, db: Session) -> None:
+@pytest.mark.parametrize("version", [None, 2, 2.0])
+def test_bundle_resume_and_queue_use_existing_ledger(
+    client: TestClient, db: Session, version: float | None
+) -> None:
     import uuid
 
     key = uuid.uuid4()
     url = f"/api/v1/captures/bundles/{key}"
-    capture = client.put(url, json={"name": "ARKit", "kind": "video"}).json()
-    assert client.put(url, json={"name": "ARKit", "kind": "video"}).json()["id"] == capture["id"]
+    model = version is not None
+    begin = {
+        "name": "ARKit",
+        "kind": "video",
+        "metadata": {"bundleVersion": version, "lat": 37.5, "lon": -122.2} if model else {},
+    }
+    capture = client.put(url, json=begin).json()
+    assert client.put(url, json=begin).json()["id"] == capture["id"]
     base = f"/api/v1/captures/{capture['id']}"
     payload = {
         "filename": "capture.hexcap",
@@ -506,7 +512,10 @@ def test_bundle_resume_and_queue_use_existing_ledger(client: TestClient, db: Ses
     file = response.json()
     assert client.put(base + "/bundle-upload", json=payload).json()["id"] == file["id"]
     assert client.post(base + "/process-bundle").status_code == 409
-    assert client.put(base + "/bundle-upload", json={**payload, "bytes": 1}).status_code == 409
+    # A rebuilt archive of another size restarts the same bundle's upload (R13).
+    restarted = client.put(base + "/bundle-upload", json={**payload, "bytes": 1})
+    assert restarted.status_code == 200 and restarted.json()["id"] == file["id"]
+    assert client.put(base + "/bundle-upload", json=payload).json()["bytes"] == len(BODY)
     file_base = base + f"/files/{file['id']}"
     window = client.post(file_base + "/parts", json={"firstPartNumber": 1}).json()
     completed = [
@@ -515,15 +524,96 @@ def test_bundle_resume_and_queue_use_existing_ledger(client: TestClient, db: Ses
     assert client.post(file_base + "/complete", json={"parts": completed}).status_code == 200
     job = client.post(base + "/process-bundle")
     assert job.status_code == 202, job.text
-    assert job.json()["recipe"] == "photo-reconstruct"
-    assert job.json()["params"] == {
-        "normalize": {"capture_bundle": True},
-        "pose": {"capture_bundle": True},
-    }
+    assert client.get(base + "/model.glb").status_code == 404
+    assert job.json()["recipe"] == ("model-reconstruct" if model else "photo-reconstruct")
+    assert job.json()["params"] == (
+        {}
+        if model
+        else {
+            "normalize": {"capture_bundle": True},
+            "pose": {"capture_bundle": True},
+        }
+    )
     assert client.post(base + "/process-bundle").json()["id"] == job.json()["id"]
     assert db.scalar(select(func.count()).select_from(Job)) == 1
+    if model:
+        finished = db.scalar(select(Job))
+        assert finished
+        step = JobStep(
+            job=finished,
+            stage_id="mesh",
+            impl="textured_mesh",
+            ordinal=2,
+            status=RunStatus.IN_PROGRESS,
+        )
+        db.add(step)
+        steps.report_model_progress(db, step, [{"phase": "export", "done": 2, "total": 5}])
+        running = client.get(base).json()["jobs"][0]["steps"][0]
+        assert running["stageId"] == "mesh"
+        assert running["metrics"]["modelPhase"] == "export"
+        assert running["metrics"]["progress"]["done"] == 2
+        assert running["metrics"]["progress"]["total"] == 5
+        step.status = RunStatus.COMPLETE
+        step.metrics = {}
+        db.add(
+            Artifact(
+                job_step=step,
+                kind=outputs.kind_for("model.glb"),
+                storage_key="runs/test/mesh/model.glb",
+            )
+        )
+        db.commit()
+        assert client.get(base + "/model.glb").status_code == 404
+        finished.status = RunStatus.COMPLETE
+        db.commit()
+        artifact = client.get(base).json()["jobs"][0]["steps"][0]["artifacts"][0]
+        assert artifact["kind"] == "mesh"
+        assert artifact["storageKey"] == "runs/test/mesh/model.glb"
+        result = client.get(base + "/model.glb", follow_redirects=False)
+        assert result.status_code == 307
+        assert "/mesh/model.glb?" in result.headers["location"]
 
 
 def test_bundle_endpoint_rejects_ordinary_video(client: TestClient) -> None:
     capture = make_capture(client)
     assert client.post(f"/api/v1/captures/{capture['id']}/process-bundle").status_code == 422
+
+
+@pytest.mark.parametrize("failure", ["conflict", "denied", "invalid"])
+def test_completed_bundle_survives_dispatch_failure(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failure: str,
+) -> None:
+    from uuid import uuid4
+
+    from app.api.v1.captures import logger
+    from app.services import scan_build
+    from app.services.errors import ConflictError, InvalidInputError, UnauthorizedError
+
+    error = {"conflict": ConflictError, "denied": UnauthorizedError, "invalid": InvalidInputError}[
+        failure
+    ]
+
+    def reject(*args: Any) -> None:
+        raise error("private dispatch detail")
+
+    # Alembic fileConfig disables existing module loggers during fixture setup.
+    monkeypatch.setattr(logger, "disabled", False)
+    monkeypatch.setattr(scan_build, "archive_ready", reject)
+    root = "/api/v1/captures"
+    capture = client.put(f"{root}/bundles/{uuid4()}", json={"name": "Room", "kind": "video"}).json()
+    base = f"{root}/{capture['id']}"
+    file = client.put(
+        base + "/bundle-upload",
+        json={"filename": "capture.hexcap", "contentType": "application/x-hex-capture", "bytes": 1},
+    ).json()
+    path = base + "/files/" + file["id"]
+    window = client.post(path + "/parts", json={"firstPartNumber": 1}).json()
+    result = client.post(path + "/complete", json={"parts": [put_part(window["parts"][0], b"x")]})
+    assert result.status_code == 200
+    assert result.json()["status"] == "complete"
+    assert client.get(base).json()["files"][0] == result.json()
+    assert "Scan build dispatch failed" in caplog.text
+    assert "private dispatch detail" not in caplog.text

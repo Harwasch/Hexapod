@@ -15,7 +15,7 @@ import Testing
 #if canImport(AVFoundation)
   import AVFoundation
 
-  @Test func reconstructionWriterUsesHEVCWithExplicitCompressionSettings() throws {
+  @Test(.tags(.appleOnly)) func reconstructionWriterUsesHEVCWithExplicitCompressionSettings() throws {
     let output = CaptureVideoSettings(width: 1920, height: 1440).outputSettings
     #expect(output[AVVideoCodecKey] as? AVVideoCodecType == .hevc)
     #expect(output[AVVideoWidthKey] as? Int == 1920)

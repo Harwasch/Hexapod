@@ -42,12 +42,57 @@ import simd
   private(set) var answering = false
   var latestCapture: URL?
   var savedCapture: URL?
+  var observing = false
   var captureDuration: TimeInterval = 0
   var siteName: String?
+  var placeName: String?
   var siteID: UUID?
   private var recordingStarted: Date?
+  var modelMode = false {
+    // Open the camera for the new mode now, so Record never re-runs it.
+    didSet { if modelMode != oldValue, let view = arView { applyScanMode(in: view) } }
+  }
+  @ObservationIgnored var runningPlan: ScanCameraPlan?
+  var requestedPlace: String?
+  var scanRequested = false
+  func resumeScan(scene: UUID?) {
+    recorder.targetScene = scene
+    dismissCapture()
+    scanRequested = !cameraReady
+    if cameraReady { toggleRecording() }
+  }
+
+  /// `start: false` opens the camera ready to record (Places' New place) instead of recording.
+  func requestScan(_ row: ScanTarget?, start: Bool = true) {
+    placeName = row?.name
+    if let row {
+      siteName = row.details?.siteName
+      siteID = row.details?.siteID
+      // Area owns a different camera and cannot publish to an existing room.
+      modelMode = usesLiveCapture && row.model
+        && (row.sceneID == nil || ModelEngine.selected() != .area)
+    }
+    recorder.targetScene = row?.sceneID
+    scanRequested = start
+  }
+
+  // Read the worker's committed RGB frames off the delegate path.
+  func followFrameCount() async {
+    guard !modelMode, let worker = recorder.worker else { return }
+    while recording && !Task.isCancelled {
+      let count = await worker.index
+      guard !Task.isCancelled, worker === recorder.worker else { return }
+      stillCount = count
+      do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+    }
+  }
+  private(set) var stillCount = 0
+  private(set) var surfaceCredit = 0.0
+  private(set) var blurred = false
+  func shutter() { recorder.mesh?.shutter() }
   var splatEnabled: Bool {
-    (liveSplat as? DefaultLiveSplatRenderer)?.preference.previewEnabled ?? (liveSplat != nil)
+    if modelMode { return false }
+    return (liveSplat as? DefaultLiveSplatRenderer)?.preference.previewEnabled ?? (liveSplat != nil)
   }
   var coverage: Double { usesLiveCapture ? scanCoverage : (liveSplat?.coverageFraction ?? 0) }
   var answerEntities: [EntitySchema.Entity] { presentation.entities }
@@ -56,6 +101,7 @@ import simd
   var card: EntitySchema.Entity?
   private var presentation = AnswerPresentation()
   private let voice: any VoiceInput
+  var waveform: [Float] { voice.waveform }
   let perception: ScenePerception
   private let router: any AnswerRouting
   private let recorder = SharedSessionRecorder()
@@ -109,7 +155,7 @@ import simd
   private(set) var trainingBusy = false
   private var trainingNeedsInPlace = false
   var keepsCameraSession: Bool {
-    TrainingCameraPolicy.keepSession(trainingBusy: trainingBusy, needsInPlace: trainingNeedsInPlace)
+    observing || TrainingCameraPolicy.keepSession(trainingBusy: trainingBusy, needsInPlace: trainingNeedsInPlace)
   }
   private var perceptionEnabled: Bool {
     TrainingCameraPolicy.perceptionEnabled(trainingBusy: trainingBusy,
@@ -121,6 +167,9 @@ import simd
     frameFeed.setTrainingBusy(busy)
     perceptionDriver?.setEnabled(perceptionEnabled)
     if !busy { trainingNeedsInPlace = false }
+  }
+  func setSessionInterrupted(_ paused: Bool) {
+    capturePhase.setInterrupted(paused)
   }
   func invalidateSplatOrigin() {
     splatWorld.invalidate()
@@ -163,6 +212,7 @@ import simd
     }
     let hadBanner = selectionFeedback.banner != nil
     selectionFeedback.receive(result)
+    guard !capturePhase.isBusy, !capturePhase.archiveFailed else { return }
     if let banner = selectionFeedback.banner {
       failureText = banner
       failed = true
@@ -195,39 +245,113 @@ import simd
       CaptureDetails(
         siteName: self?.siteName, siteID: self?.siteID, duration: self?.captureDuration ?? 0)
     }
+    recorder.pauseModelCamera = { [weak self] in self?.arView?.session.pause() }
+    recorder.enableMesh = { [weak self] in
+      if let self, let view = self.arView { self.setReconstruction(true, in: view) }
+    }
     recorder.onPhase = { [weak self] phase in
       guard let self else { return }
       capturePhase = phase
       switch phase {
+      case .starting:
+        observing = false
+        if let view = arView { setReconstruction(true, in: view) }
       case .recording(let start):
         perceptionDriver?.setEnabled(false)
         recordingStarted = start
+        stillCount = 0
+        surfaceCredit = 0
+        blurred = false
         (overlay as? RealityAnswerOverlay)?.setScanning(true)
         liveSplat?.start()
-        installPreview()
+        showingMesh = false
+        installedSplat = false
+        if frameFeed.camera.usesMesh, let view = arView, let worker = recorder.worker {
+          recorder.mesh = MeshScan(size: view.bounds.size, session: modelMode ? view.session : nil,
+            ingress: recorder.ingress, worker: worker)
+          if let mesh = recorder.mesh { ModelQueue.shared.trackCamera(mesh) }
+          frameFeed.setMesh(recorder.mesh)
+        }
+        if !modelMode && (splatEnabled || recorder.mesh == nil) { installPreview() }
+      case .paused: break
       case .stopping:
         captureDuration = LaunchMode.current.date().timeIntervalSince(
           recordingStarted ?? LaunchMode.current.date())
+        frameFeed.setMesh(nil)
+        frameFeed.setPreview(nil)
         liveSplat?.stop()
         arView?.renderCallbacks.postProcess = nil
         (overlay as? RealityAnswerOverlay)?.setScanning(false)
       case .saved(let directory):
+        // The camera keeps the mode's session; the next Record reuses it as is.
+        // Model pauses the camera for reconstruction and reopens clean.
+        if !modelMode, let view = arView { resetGeometry(in: view) }
         savedCapture = directory
         if usesLiveCapture, cameraReady, let view = arView {
           splatWorld.record(capture: directory, session: ObjectIdentifier(view.session))
         } else { splatWorld.invalidate() }
         latestCapture = directory
-      case .failed:
+        published(directory)
+      case .idle, .failed:
+        ModelQueue.shared.environment(camera: false)
+        guard case .failed = phase else { return }
         failureText = "Scan failed"
+        frameFeed.setMesh(nil)
+        frameFeed.setPreview(nil)
         liveSplat?.stop()
         arView?.renderCallbacks.postProcess = nil
         (overlay as? RealityAnswerOverlay)?.setScanning(false)
-      default: break
       }
     }
     recorder.onChange = { [weak self] active, failure in
       self?.recording = active
-      if failure { self?.failed = true }
+      if failure {
+        self?.failed = true
+        self?.failureText = "Camera unavailable"
+      }
+    }
+  }
+
+  func yieldCamera() {
+    arView?.session.pause()
+    suspend()
+    invalidateSplatOrigin()
+  }
+
+  func areaFailed(_ error: any Error) {
+    failed = true
+    failureText = "Area capture failed"
+    ModelDiagnostics.failure(error)
+    ModelQueue.shared.environment(camera: false)
+  }
+
+  func areaSaved(_ directory: URL, duration: Double, manifest: CaptureManifest?) {
+    captureDuration = duration
+    capturePhase = .saved(directory)
+    savedCapture = directory
+    latestCapture = directory
+    published(directory, manifest: manifest)
+  }
+
+  private func published(_ directory: URL, manifest: CaptureManifest? = nil) {
+    let capture = LocalCapture(directory: directory, upload: nil)
+    if capture.isModel { arView?.session.pause() }
+    if capture.interrupted {
+      ModelQueue.shared.enqueueFrozen(capture)
+      ModelQueue.shared.environment(camera: false)
+      return
+    }
+    Task { [siteName, siteID] in
+      await CaptureUploadQueue.shared.enqueue(capture, siteName: siteName, siteID: siteID)
+    }
+    Task {
+      if capture.isModel {
+        let input: CaptureManifest?
+        if let manifest { input = manifest }
+        else { input = await Task.detached { ModelQueue.manifest(directory) }.value }
+        if let input { ModelQueue.shared.enqueue(directory, manifest: input) }
+      }
+      ModelQueue.shared.environment(camera: false)
     }
   }
 
@@ -297,18 +421,24 @@ import simd
     }
   }
 
+  var meshUnavailable = false
+  private var showingMesh = false
+  private var installedSplat = false
   private func installPreview() {
     guard let renderer = liveSplat as? DefaultLiveSplatRenderer, let view = arView else { return }
+    installedSplat = true
     do {
       let processor = try renderer.preparePreview()
-      processor.setActive(true, enabled: splatEnabled)
+      // Coverage-only mode computes guidance but the old draw pass is gated
+      // by enabled. Show coloured depth discs if reconstruction is unavailable.
+      if !splatEnabled { processor.setStyle(splat: false, coverage: true) }
+      processor.setActive(true, enabled: true)
       processor.setViewport(
         view.bounds.size, orientation: view.window?.windowScene?.interfaceOrientation ?? .portrait)
       frameFeed.setPreview(processor)
       view.renderCallbacks.postProcess = { @Sendable context in processor.render(context) }
     } catch {
-      failed = true
-      failureText = "Preview unavailable"
+      CameraDiagnostics.record("Preview unavailable")
     }
   }
 
@@ -316,6 +446,7 @@ import simd
   func tick() {
     guard !LaunchMode.current.isUITest else { return }
     recorder.pollFailure()
+    guard !capturePhase.isPaused else { return }
     let level = recording && usesLiveCapture ? frameFeed.camera.motionLevel : .steady
     if level != motionLevel { motionLevel = level }
     if let driver = perceptionDriver {
@@ -340,6 +471,25 @@ import simd
     updatePins()
     if recording {
       if let renderer = liveSplat as? DefaultLiveSplatRenderer, let view = arView {
+        let mesh = recorder.mesh
+        if modelMode {
+          stillCount = mesh?.stillCount ?? 0
+          surfaceCredit = mesh?.credit ?? 0
+          blurred = mesh?.blurred ?? false
+        }
+        mesh?.resize(view.bounds.size, orientation: view.window?.windowScene?.interfaceOrientation ?? .portrait)
+        let useMesh = !splatEnabled && mesh?.ready == true
+        if showingMesh != useMesh || (!useMesh && !installedSplat &&
+          (splatEnabled || capturePhase.elapsed(at: Date()) > 2)) {
+          showingMesh = useMesh
+          if useMesh, let mesh {
+            frameFeed.setPreview(nil)
+            renderer.processor?.setActive(false, enabled: false)
+            view.renderCallbacks.postProcess = { @Sendable context in mesh.render(context) }
+          } else if !modelMode {
+            installPreview()
+          }
+        }
         renderer.processor?.setViewport(
           view.bounds.size, orientation: view.window?.windowScene?.interfaceOrientation ?? .portrait
         )
@@ -347,16 +497,10 @@ import simd
         scanCoverage = renderer.coverageFraction
         let blur: Double = motionLevel == .steady ? 0 : motionLevel == .slowDown ? 1 : 2
         let completed = scanGuidance.update(
-          renderer.processor?.guidanceSample, blur: blur,
+          showingMesh ? mesh?.guidance : renderer.processor?.guidanceSample, blur: blur,
           now: ProcessInfo.processInfo.systemUptime)
         if completed != 0 {
           UIImpactFeedbackGenerator(style: .soft).impactOccurred(intensity: 0.45)
-        }
-        if renderer.processor?.unavailable == true {
-          failed = true
-          failureText = "Preview unavailable"
-        } else if failureText == "Preview unavailable" {
-          failed = false
         }
       }
       return
@@ -446,6 +590,8 @@ import simd
     if !recording {
       clearAnswer()
     }
+    ModelQueue.shared.environment(camera: true)
+    recorder.model = modelMode
     recorder.toggleRecording()
   }
 
@@ -465,17 +611,25 @@ import simd
           let directory = try await FixtureCaptureRecording.save(
             source: source.appendingPathComponent("bundle"),
             destination: destination, details: details)
+          #if DEBUG
+            if LaunchMode.current.showBuild {
+              try await FixtureCaptureRecording.history(source: source.appendingPathComponent("bundle"),
+                latest: directory, siteID: siteID)
+            }
+          #endif
           capturePhase = .saved(directory)
           latestCapture = directory
           savedCapture = directory
+          published(directory)
         } catch {
           capturePhase = .failed
+          failureText = "Scan failed"
           failed = true
         }
       }
     } else if !capturePhase.isBusy {
       clearAnswer()
-      let start = LaunchMode.current.date()
+      let start = LaunchMode.current.date().addingTimeInterval(-Double(LaunchMode.current.fixtureSeconds))
       recordingStarted = start
       capturePhase = .recording(start)
       recording = true
@@ -504,6 +658,7 @@ import simd
   }
 
   func chooseSite(id: UUID?, name: String?) {
+    placeName = nil
     siteID = id
     siteName = name
     UserDefaults.standard.set(id?.uuidString, forKey: "hex.currentSite.id")
@@ -567,6 +722,7 @@ import simd
         let stream = try await voice.start()
         guard id == voiceGeneration, !Task.isCancelled else { return }
         preparingVoice = false
+        if !isTalking { await voice.stop() }
         for try await result in stream {
           try Task.checkCancellation()
           guard id == voiceGeneration else { return }
@@ -598,14 +754,8 @@ import simd
   func endTalking() {
     guard isTalking else { return }
     isTalking = false
-    if preparingVoice {
-      voiceGeneration = UUID()
-      voiceTask?.cancel()
-      voice.cancel()
-      preparingVoice = false
-      return
-    }
-    question = transcript.isEmpty ? "Listening" : transcript
+    if preparingVoice { return }
+    question = transcript
     answering = true
     let id = voiceGeneration
     Task {
@@ -697,6 +847,7 @@ import simd
     previewTask = nil
     frameFeed.setTrainedPreview(nil)
     perceptionDriver?.resetSelection(enabled: false)
+    perceptionDriver?.setRenderer(nil)
     frameFeed.setPerceptionDriver(nil)
     let stoppedDriver = perceptionDriver
     replayTask?.cancel()
@@ -717,6 +868,7 @@ import simd
       if stoppedDriver == nil { await perception.clear() }
     }
     if !usesLiveCapture && recording { toggleFixtureRecording() }
+    observing = false
     recorder.stop()
     liveSplat?.stop()
     frameFeed.setPreview(nil)

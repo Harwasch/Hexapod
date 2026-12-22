@@ -20,7 +20,7 @@ public enum SplatSortPolicy {
   }
 }
 
-/// The viewer retains only positions for CPU sorting after uploading attributes.
+/// Portable reference for CPU correctness and timing comparisons. Both viewers use Metal.
 /// At 16 bytes per point this replaces the 80-byte CPU Gaussian copy.
 public struct SavedSplatSortData: Sendable {
   private let positions: [SIMD3<Float>]
@@ -39,17 +39,49 @@ public struct SavedSplatSortData: Sendable {
   }
   public func sortedIndices(viewRows: [Float]) -> Data {
     guard viewRows.count == 16 else { return Data() }
-    var order: [(UInt32, Float)] = []
+    // Stable LSD radix sort of IEEE-754 depth. Flip the sign bit for
+    // positives and invert negatives to give UInt32 the same ordering.
+    var order: [SIMD2<UInt32>] = []
     order.reserveCapacity(positions.count)
     for i in positions.indices {
       let p = positions[i]
-      let z = p.x*viewRows[8] + p.y*viewRows[9] + p.z*viewRows[10] + viewRows[11]
-      order.append((UInt32(i), z))
+      let z = p.x*viewRows[8] + p.y*viewRows[9] + p.z*viewRows[10]
+      let bits = z == 0 ? UInt32(0) : z.bitPattern
+      order.append(SIMD2(bits ^ (bits >> 31 == 0 ? 0x80000000 : 0xffffffff), UInt32(i)))
     }
-    order.sort { $0.1 == $1.1 ? $0.0 < $1.0 : $0.1 < $1.1 }
-    var result: [UInt32] = []
-    result.reserveCapacity(order.count)
-    for item in order { result.append(item.0) }
-    return result.withUnsafeBytes { Data($0) }
+    var other = Array(repeating: SIMD2<UInt32>.zero, count: positions.count)
+    for shift in [0, 11, 22] {
+      var offsets = Array(repeating: 0, count: 2048)
+      for item in order { offsets[Int((item.x >> shift) & 2047)] += 1 }
+      var start = 0
+      for i in offsets.indices {
+        let length = offsets[i]
+        offsets[i] = start
+        start += length
+      }
+      for item in order {
+        let key = Int((item.x >> shift) & 2047)
+        other[offsets[key]] = item
+        offsets[key] += 1
+      }
+      swap(&order, &other)
+    }
+    return order.map(\.y).withUnsafeBytes { Data($0) }
+  }
+
+  /// A narrow pick cone, evaluated only on double-tap, off the main actor.
+  public func hit(eye: SIMD3<Float>, ray: SIMD3<Float>, cuts: [RoomSlab]) -> SIMD3<Float>? {
+    var nearest = Float.infinity
+    var hit: SIMD3<Float>?
+    for p in positions {
+      let d = p - eye
+      let t = meshDot(d,ray)
+      guard t > 0, t < nearest else { continue }
+      let offset = d - ray*t
+      guard meshDot(offset,offset) < t*t*0.0004, !cuts.contains(where: { $0.contains(p) }) else { continue }
+      nearest = t
+      hit = p
+    }
+    return hit
   }
 }
