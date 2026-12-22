@@ -58,7 +58,11 @@ def to_read(segment: BundleSegment) -> SegmentRead:
 def _window(storage: ObjectStorage, segment: BundleSegment) -> UploadWindow:
     assert segment.upload_id is not None
     url = storage.presign_part(
-        segment.storage_key, segment.upload_id, 1, expires_in=DEFAULT_EXPIRES_IN
+        segment.storage_key,
+        segment.upload_id,
+        1,
+        content_length=segment.bytes,
+        expires_in=DEFAULT_EXPIRES_IN,
     )
     return UploadWindow(
         upload_id=segment.upload_id,
