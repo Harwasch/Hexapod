@@ -101,6 +101,7 @@ public actor BundleUploader {
   private var retrying = false
   private var windowError: UploadError?
   private var phase: UploadDiagnostics.Phase = .begin
+  private var abandoned = false
   private var pumping = false
   private var pumpAgain = false
   private var eventsFinished: (@MainActor @Sendable () -> Void)?
@@ -181,12 +182,14 @@ public actor BundleUploader {
   /// Reattach first. Wait for iOS to deliver outstanding ETags before planning a new window.
   /// Retain this uploader until events have drained. No App or UI dependency is needed.
   public func onBackgroundEventsFinished(_ completion: @escaping @MainActor @Sendable () -> Void) {
+    if abandoned { Task { @MainActor in completion() }; return }
     let previous = eventsFinished
     eventsFinished = { previous?(); completion() }
     _ = session()
   }
 
   private func save() throws {
+    guard !abandoned else { throw CancellationError() }
     defer { changes.continuation.yield() }
     try state.save(to: directory.appendingPathComponent("upload.json"))
   }
@@ -224,11 +227,13 @@ public actor BundleUploader {
     request.httpMethod = method
     if refine { request.setValue("1", forHTTPHeaderField: "X-Hex-Refine") }
     let credential = try await token()
+    guard !abandoned else { throw CancellationError() }
     guard !credential.isEmpty else { throw UploadError.missingCredentials }
     request.setValue("Bearer " + credential, forHTTPHeaderField: "Authorization")
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     request.httpBody = try JSONEncoder().encode(body)
     let (data, response) = try await transport.data(for: request)
+    guard !abandoned else { throw CancellationError() }
     let status = response.statusCode
     guard (200..<300).contains(status) else {
       if status == 409, UploadDiagnostics.code(data) == "archive_incomplete" {
@@ -242,14 +247,22 @@ public actor BundleUploader {
   /// Stop this upload's part PUTs so a dead upload cannot hold the link or wake
   /// the app again. The durable state and archive stay for a manual retry.
   public func abandon() {
+    // Cancellation is asynchronous. This directory may immediately belong to a
+    // full replacement using the same part numbers and background identifier.
+    abandoned = true
+    if let completion = eventsFinished {
+      eventsFinished = nil
+      Task { @MainActor in completion() }
+    }
     background?.cancelAll()
     background = nil
     outstanding = []
     inFlight = [:]
-    changes.continuation.yield()
+    changes.continuation.finish()
   }
 
   public func resume() async throws {
+    guard !abandoned else { throw CancellationError() }
     if state.uploadComplete {
       // The old single-part uploader left its final body behind.
       try removeStaleBodies(keeping: [])
@@ -260,7 +273,7 @@ public actor BundleUploader {
   }
 
   private func advance() async throws {
-    guard eventsFinished == nil, outstanding.isEmpty, !state.uploadComplete else { return }
+    guard !abandoned, eventsFinished == nil, outstanding.isEmpty, !state.uploadComplete else { return }
     if pumping {
       pumpAgain = true
       return
@@ -274,8 +287,10 @@ public actor BundleUploader {
       var logged = false
       var finish: FinishBackgroundTask?
       do {
+        guard !abandoned else { return }
         let session = session()
         let active = try await session.activeParts()
+        guard !abandoned else { return }
         // A delegate callback crossed the task snapshot. Take a fresh one.
         if pumpAgain || eventsFinished != nil { continue }
         outstanding = active
@@ -301,6 +316,7 @@ public actor BundleUploader {
         try await pump(session)
         await finish?()
       } catch {
+        if abandoned { await finish?(); return }
         if !logged { log(error, phase: phase) }
         // Reconcile from the durable identifiers, even after a lost /complete reply.
         // Never replay a paid refinement or extend the part-window retry budget.
@@ -465,6 +481,7 @@ public actor BundleUploader {
   func completed(
     part: Int?, status: Int, etag: String?, error: (any Error)? = nil, response: Data? = nil
   ) async {
+    guard !abandoned else { return }
     guard let part else {
       log(error ?? UploadError.invalidState, phase: .parts, status: status, response: response)
       state.record(UploadError.invalidState)

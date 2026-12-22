@@ -408,3 +408,21 @@ private func diagnostics(in directory: URL) throws -> [UploadDiagnostics.Entry] 
   let fresh = await uploader.snapshot
   #expect(fresh.bundleID == state.bundleID && fresh.completed.isEmpty)
 }
+
+@Test func lateCallbackCannotOverwriteAReplacementArchive() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let uploader = try await startBatch(
+    root: root, model: true, site: UUID(), transport: StoredTransport(multipart: true), parts: RecordedParts())
+  let before = await uploader.snapshot
+  let directory = root.appendingPathComponent("transfer")
+  await uploader.abandon()
+  let state = directory.appendingPathComponent("upload.json")
+  let replacement = try UploadState(bundleID: before.bundleID, name: "Full", totalBytes: before.totalBytes + 1024)
+  try replacement.save(to: state)
+  let body = directory.appendingPathComponent("part-1.body")
+  try Data([1]).write(to: body)
+  await uploader.completed(part: 1, status: 200, etag: "stale")
+  #expect(try UploadState.load(from: state) == replacement)
+  #expect(FileManager.default.fileExists(atPath: body.path))
+}
