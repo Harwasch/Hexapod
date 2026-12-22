@@ -110,6 +110,10 @@ class Job:
             },
         )
         before, score = result["before"], result["score"]
+        print(
+            json.dumps({"event": "judged", "author": author, "before": before, "score": score}),
+            flush=True,
+        )
         if not improves(before, score):
             return False
         worst = result["worst"]
