@@ -4,15 +4,15 @@ import asyncio
 import base64
 import json
 import os
-from pathlib import Path
 import re
-import stat
 import socket
+import stat
+from ipaddress import ip_address
+from pathlib import Path
 from typing import Any
 
 import aiohttp
 from aiohttp.abc import AbstractResolver
-from ipaddress import ip_address
 
 BLENDER = Path.home() / ".local/opt/blender-4.2.23-linux-x64"
 THREE = (Path(__file__).resolve().parents[3] / "apps/web/node_modules/three").resolve()
@@ -49,19 +49,21 @@ async def download(url: str) -> bytes:
     else:
         if not address.is_global:
             raise ValueError("public hosts only")
-    async with aiohttp.ClientSession(
-        connector=aiohttp.TCPConnector(resolver=PublicDNS()),
-        timeout=aiohttp.ClientTimeout(total=20),
-    ) as http:
-        async with http.get(target, allow_redirects=False) as response:
-            if response.status != 200:
-                raise ValueError("use a direct download URL")
-            content = bytearray()
-            async for block in response.content.iter_chunked(65536):
-                content.extend(block)
-                if len(content) > 32 * 1024 * 1024:
-                    raise ValueError("download too large")
-            return bytes(content)
+    async with (
+        aiohttp.ClientSession(
+            connector=aiohttp.TCPConnector(resolver=PublicDNS()),
+            timeout=aiohttp.ClientTimeout(total=20),
+        ) as http,
+        http.get(target, allow_redirects=False) as response,
+    ):
+        if response.status != 200:
+            raise ValueError("use a direct download URL")
+        content = bytearray()
+        async for block in response.content.iter_chunked(65536):
+            content.extend(block)
+            if len(content) > 32 * 1024 * 1024:
+                raise ValueError("download too large")
+        return bytes(content)
 
 
 class Workspace:

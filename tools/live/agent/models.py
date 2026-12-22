@@ -1,0 +1,132 @@
+"""Fresh subscription contexts. Native filesystem tools are disabled in both host clients."""
+
+import asyncio
+import json
+import os
+import signal
+import sys
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+from mcp.server.fastmcp import FastMCP
+
+from agent.tools import endpoint
+from agent.workspace import Blocked
+
+OPUS = "claude-opus-5-5"
+ASTRA = "gpt-6.3-astra"
+
+
+def environment(author: str) -> dict[str, str]:
+    env = {k: os.environ[k] for k in ("HOME", "PATH", "LANG", "TMPDIR") if k in os.environ}
+    if os.getenv("AGENT_AUTH", "subscription") == "keys":
+        name = "ANTHROPIC_API_KEY" if author == "opus" else "CODEX_API_KEY"
+        if not os.getenv(name):
+            raise Blocked("missing API key")
+        env[name] = os.environ[name]
+    return env
+
+
+def codex(url: str) -> list[str]:
+    disabled = ["shell_tool", "unified_exec", "apps", "plugins", "multi_agent", "in_app_browser"]
+    return [
+        "codex",
+        "exec",
+        "--ephemeral",
+        "--ignore-user-config",
+        "--ignore-rules",
+        "--skip-git-repo-check",
+        "--sandbox",
+        "read-only",
+        "--model",
+        ASTRA,
+        "--json",
+        *(arg for flag in disabled for arg in ("--disable", flag)),
+        "-c",
+        "mcp_servers.scene.url=" + json.dumps(url),
+        "-c",
+        'mcp_servers.scene.default_tools_approval_mode="approve"',
+        "-c",
+        "mcp_servers.scene.required=true",
+        "-",
+    ]
+
+
+@dataclass
+class Models:
+    # One non-interactive exec is one Astra user turn. Its internal tool calls are
+    # bounded independently by the capability and the event stream.
+    turns: int = 32
+    opus_budget: float = 3.0
+
+    async def ask(self, author: str, prompt: str, mcp: FastMCP) -> str:
+        if self.turns <= 0 or self.opus_budget <= 0:
+            raise Blocked("model budget")
+        async with endpoint(mcp) as url:
+            with tempfile.TemporaryDirectory() as clean:
+                if author == "opus":
+                    args = [sys.executable, str(Path(__file__).with_name("opus.py"))]
+                    payload = json.dumps(
+                        {
+                            "prompt": prompt,
+                            "url": url,
+                            "turns": self.turns,
+                            "budget": self.opus_budget,
+                            "model": OPUS,
+                        }
+                    )
+                else:
+                    args = codex(url)
+                    payload = prompt
+                proc = await asyncio.create_subprocess_exec(
+                    *args,
+                    cwd=clean,
+                    env=environment(author),
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.DEVNULL,
+                    start_new_session=True,
+                    limit=8 * 1024 * 1024,
+                )
+                assert proc.stdin and proc.stdout
+                answer = None
+                try:
+                    proc.stdin.write(payload.encode())
+                    await proc.stdin.drain()
+                    proc.stdin.close()
+                    async for raw in proc.stdout:
+                        event = json.loads(raw)
+                        if event.get("type") in {"error", "turn.failed"} or event.get("blocked"):
+                            quota = any(
+                                key in raw.lower()
+                                for key in (
+                                    b"429",
+                                    b"rate limit",
+                                    b"usage limit",
+                                    b"quota",
+                                    b"rate_limit",
+                                )
+                            )
+                            raise Blocked("quota" if quota else "model unavailable")
+                        if author == "opus" and event.get("type") == "result":
+                            self.opus_budget -= event["cost"]
+                            self.turns -= event["turns"]
+                            answer = event["answer"]
+                        elif event.get("type") == "item.completed":
+                            self.turns -= 1
+                            item = event["item"]
+                            if item["type"] == "agent_message":
+                                answer = item["text"]
+                        if self.turns < 0 or self.opus_budget < 0:
+                            raise Blocked("model budget")
+                    if await proc.wait() or answer is None:
+                        raise Blocked("model unavailable")
+                    return answer.strip()
+                finally:
+                    if proc.returncode is None:
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        await proc.wait()

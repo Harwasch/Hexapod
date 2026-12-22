@@ -10,7 +10,8 @@ from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 from agent.evidence import Row
 from agent.geometry import Frame, Part, packed
 from agent.rendering import photo
-from buildup.geometry import Frame as Patch, fit
+from buildup.geometry import Frame as Patch
+from buildup.geometry import fit
 
 
 def validate(objects: list[Row]) -> list[Row]:
@@ -41,13 +42,13 @@ def validate(objects: list[Row]) -> list[Row]:
             parts.append(Part.load(item))
         vertices = np.vstack([p.vertices for p in parts])
         result.append(
-            dict(
-                key=obj["key"],
-                stage=obj["stage"],
-                name=obj["name"],
-                parts=[p.data() for p in parts],
-                bounds=[*vertices.min(0).tolist(), *vertices.max(0).tolist()],
-            )
+            {
+                "key": obj["key"],
+                "stage": obj["stage"],
+                "name": obj["name"],
+                "parts": [p.data() for p in parts],
+                "bounds": [*vertices.min(0).tolist(), *vertices.max(0).tolist()],
+            }
         )
     return result
 
@@ -67,11 +68,11 @@ def splat(frames: list[Frame]) -> bytes:
 
 def mesh(f: Frame) -> Row:
     geometry = photo(f)
-    return dict(
-        xyz=geometry.vertices[:, :3].tolist(),
-        uv=geometry.vertices[:, 3:5].tolist(),
-        triangles=geometry.faces.tolist(),
-    )
+    return {
+        "xyz": geometry.vertices[:, :3].tolist(),
+        "uv": geometry.vertices[:, 3:5].tolist(),
+        "triangles": geometry.faces.tolist(),
+    }
 
 
 def png(data: np.ndarray) -> str:
@@ -86,23 +87,23 @@ def perceive(kind: str, f: Frame, other: Frame | None = None) -> Row:
         a, x = orb.detectAndCompute(f.image, None)
         b, y = orb.detectAndCompute(other.image, None)
         if x is None or y is None:
-            return dict(matches=[])
+            return {"matches": []}
         matches = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True).match(x, y)
-        return dict(
-            matches=[
+        return {
+            "matches": [
                 [a[m.queryIdx].pt, b[m.trainIdx].pt]
                 for m in sorted(matches, key=lambda m: m.distance)[:100]
             ]
-        )
+        }
     if kind == "normals":
         grid = photo(f).vertices[:, :3].reshape((*f.depth.shape, 3))
         dy, dx = np.gradient(grid, axis=(0, 1))
         normals = np.cross(dy, dx)
         normals /= np.maximum(1e-12, np.linalg.norm(normals, axis=2, keepdims=True))
         normals[f.depth == 0] = 0
-        return dict(normals=normals.tolist())
+        return {"normals": normals.tolist()}
     if kind == "depth":
-        return dict(depthMm=png(f.depth))
+        return {"depthMm": png(f.depth)}
     if kind in ("detect", "segment"):
         # Geometric foreground proposals, not inferred semantic labels.
         rows = []
@@ -113,14 +114,14 @@ def perceive(kind: str, f: Frame, other: Frame | None = None) -> Row:
             if cv2.contourArea(c) < 24:
                 break
             rows.append(
-                dict(
-                    box=cv2.boundingRect(c),
-                    polygon=cv2.approxPolyDP(c, 2, True).reshape(-1, 2).tolist()
+                {
+                    "box": cv2.boundingRect(c),
+                    "polygon": cv2.approxPolyDP(c, 2, True).reshape(-1, 2).tolist()
                     if kind == "segment"
                     else [],
-                )
+                }
             )
-        return dict(regions=rows)
+        return {"regions": rows}
     raise ValueError("unknown operation or missing second frame")
 
 
@@ -138,19 +139,19 @@ def solve(kind: str, f: Frame, observations: Row) -> Row:
             raise ValueError("pose not constrained")
         basis = cv2.Rodrigues(r)[0].T
         q = Rotation.from_matrix(basis * [1, -1, -1]).as_quat()
-        return dict(pose=[*(-basis @ t.ravel()).tolist(), *q.tolist()], inliers=len(inliers))
+        return {"pose": [*(-basis @ t.ravel()).tolist(), *q.tolist()], "inliers": len(inliers)}
     xy = np.asarray(observations["pixels"], int)
     if (xy < 0).any() or (xy >= f.image.shape[1::-1]).any():
         raise ValueError("out of frame")
     samples = f.image[xy[:, 1], xy[:, 0]].astype(float)
     if kind == "material":
-        return dict(color=packed(np.median(samples, axis=0)))
+        return {"color": packed(np.median(samples, axis=0))}
     if kind == "light":
         design = np.column_stack((np.ones(len(samples)), observations["normals"]))
         light, _, rank, _ = np.linalg.lstsq(design, samples / 255, rcond=None)
         if rank != 4:
             raise ValueError("light not constrained")
-        return dict(ambient=light[0].tolist(), directionalRGB=light[1:].tolist())
+        return {"ambient": light[0].tolist(), "directionalRGB": light[1:].tolist()}
     raise ValueError("unknown fit")
 
 
@@ -171,4 +172,4 @@ def check_motion(predictions: list[Row], frames: dict[str, Frame]) -> Row:
         errors.append(float(abs(f.depth[y, x] - z[0] * 1000)))
     if not errors:
         raise ValueError("no predictions")
-    return dict(depthMm=errors, meanMm=float(np.mean(errors)))
+    return {"depthMm": errors, "meanMm": float(np.mean(errors))}

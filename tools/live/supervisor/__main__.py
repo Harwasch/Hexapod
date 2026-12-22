@@ -15,7 +15,7 @@ from urllib.request import Request, urlopen
 from uuid import UUID
 
 # change owns mover tracking, registration gating and the refinement consumer.
-WORKERS = ("buildup", "agent", "change", "refine")
+WORKERS = ("buildup", "change", "refine")
 
 
 def log(event: str, **fields: object) -> None:

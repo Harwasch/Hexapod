@@ -48,20 +48,20 @@ def score(scene: list[Geometry], held: list[Frame], distance: Distance) -> dict[
             raise ValueError("render and sensor dimensions differ")
         x, y = (np.asarray(i, dtype=np.float32) / 255 for i in (f.image, rendered))
         mse = float(np.mean((x - y) ** 2, dtype=np.float64))
-        metrics = dict(
-            psnr=float(-10 * np.log10(max(mse, 1e-12))),
-            lpips=float(distance(x, y)),
-            depthMm=float(np.nanmean(depth_errors(f, depth), dtype=np.float64)),
-        )
+        metrics = {
+            "psnr": float(-10 * np.log10(max(mse, 1e-12))),
+            "lpips": float(distance(x, y)),
+            "depthMm": float(np.nanmean(depth_errors(f, depth), dtype=np.float64)),
+        }
         if not np.isfinite(list(metrics.values())).all():
             raise ValueError("nonfinite evaluation")
         views.append((metrics, jpeg(np.hstack((f.image, rendered)))))
     if not views:
         raise ValueError("no evaluation")
-    return dict(
-        metrics={k: float(np.mean([m[k] for m, _ in views])) for k in views[0][0]},
-        worst=[img for _, img in sorted(views, key=lambda v: -v[0]["lpips"])[:3]],
-    )
+    return {
+        "metrics": {k: float(np.mean([m[k] for m, _ in views])) for k in views[0][0]},
+        "worst": [img for _, img in sorted(views, key=lambda v: -v[0]["lpips"])[:3]],
+    }
 
 
 def parts(objects: list[dict]) -> list[Part]:
@@ -75,10 +75,10 @@ def evaluate(
     new: list[dict],
     distance: Distance | None = None,
 ) -> dict[str, Any]:
-    if not train or set(f.ref for f in train) & set(f.ref for f in held):
+    if not train or {f.ref for f in train} & {f.ref for f in held}:
         raise ValueError("invalid partition")
     distance = distance or perceptual()
     baseline = [boxes(parts(old))] if old else [photo(f) for f in train]
     before = score(baseline, held, distance)
     after = score([boxes(parts(new))], held, distance)
-    return dict(before=before["metrics"], score=after["metrics"], worst=after["worst"])
+    return {"before": before["metrics"], "score": after["metrics"], "worst": after["worst"]}

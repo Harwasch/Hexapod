@@ -1,0 +1,25 @@
+[Unit]
+Description=Scene modeling worker
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Documents/Projects/Hexapod/.claude/worktrees/agent-harness/tools/live
+EnvironmentFile=%h/.config/hexapod/modeling.env
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=TMPDIR=%h/.cache/agent-harness-tmp
+Environment=OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 LP_NUM_THREADS=2
+ExecStart=%h/Documents/Projects/Hexapod/.claude/worktrees/agent-harness/tools/live/.venv/bin/python -m agent
+Restart=on-failure
+RestartSec=15
+UMask=0077
+Slice=heavy.slice
+CPUQuota=400%
+MemoryMax=8G
+TasksMax=512
+LimitFSIZE=512M
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

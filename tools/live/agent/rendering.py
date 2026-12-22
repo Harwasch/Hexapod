@@ -1,10 +1,10 @@
 """Shared camera projection for the training tools, classical mesh and blind judge."""
 
 from dataclasses import dataclass
+from typing import Any
 
 import cv2
 import moderngl as gl
-from typing import Any
 import numpy as np
 
 from agent.geometry import Frame, Part, rgb
@@ -119,5 +119,5 @@ def overlays(
         for x in range(0, err.shape[1], 64):
             block = err[y : y + 64, x : x + 64]
             if np.isfinite(block).any():
-                worst.append(dict(x=x, y=y, depthMm=float(np.nanmean(block))))
+                worst.append({"x": x, "y": y, "depthMm": float(np.nanmean(block))})
     return heat[:, :, ::-1], edge, sorted(worst, key=lambda e: e["depthMm"], reverse=True)[:5]

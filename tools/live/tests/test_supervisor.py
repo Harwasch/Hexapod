@@ -18,6 +18,7 @@ def test_lifecycle_and_capacity(tmp_path):
     sup.tick(0)
     assert list(sup.groups) == ["a", "b"]
     assert {c.args[0] for c in start.call_args_list} == set(service.WORKERS)
+    assert "agent" not in service.WORKERS  # Launched only by the subscription service.
     child = sup.groups["a"].children["change"].process
     api.return_value = ids[1:]
     sup.tick(1)
@@ -45,17 +46,17 @@ def test_independent_capped_restart(tmp_path):
     now = 0
     for delay in (1, 2, 4, 8, 16, 32, 60, 60):
         now += 1
-        children["agent"].process.poll.return_value = 1
+        children["change"].process.poll.return_value = 1
         sup.tick(now)
         sup.tick(now + delay - 0.1)
-        assert children["agent"].process is None
+        assert children["change"].process is None
         now += delay
         sup.tick(now)
-        assert children["agent"].process
+        assert children["change"].process
     assert start.call_count == len(service.WORKERS) + 8
-    children["agent"].process.poll.return_value = 0
+    children["change"].process.poll.return_value = 0
     sup.tick(now + 130)
-    assert children["agent"].retry == now + 131
+    assert children["change"].retry == now + 131
 
 
 def test_discovery_and_worker_credentials(monkeypatch, tmp_path):

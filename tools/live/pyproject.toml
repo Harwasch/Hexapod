@@ -49,5 +49,5 @@ ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 # The judge image supplies these. The runner never substitutes a proxy for LPIPS.
-module = ["lpips", "torch"]
+module = ["lpips", "torch", "torch.*"]
 ignore_missing_imports = true

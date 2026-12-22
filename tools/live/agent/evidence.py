@@ -1,7 +1,7 @@
 """Separate training capabilities from the judge before constructing any tools."""
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Any
 
@@ -68,7 +68,7 @@ class Window:
         return cls(train, held)
 
     def next_job(self, snapshot: Row, status: Row) -> Row | None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         head = snapshot["scene"]
         if head.get("stoppedAt") and not head.get("keepImproving"):
             return None
@@ -93,10 +93,10 @@ class Window:
                 "\n".join([*(v.ref for v in views), *changes]).encode()
             ).hexdigest()
             if task or status.get("completed", {}).get(key) != fingerprint:
-                return dict(
-                    region=key,
-                    fingerprint=fingerprint,
-                    task=task["id"] if task else None,
-                    scan=scan[-1]["id"] if scan else None,
-                )
+                return {
+                    "region": key,
+                    "fingerprint": fingerprint,
+                    "task": task["id"] if task else None,
+                    "scan": scan[-1]["id"] if scan else None,
+                }
         return None

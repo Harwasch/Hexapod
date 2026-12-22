@@ -2,16 +2,15 @@
 
 import asyncio
 import base64
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
-from dataclasses import asdict, dataclass, field
 import json
 import secrets
 import socket
-from typing import Any
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from dataclasses import asdict, dataclass, field
 
-from mcp.server.fastmcp import FastMCP, Image
 import uvicorn
+from mcp.server.fastmcp import FastMCP, Image
 
 from agent.analysis_tools import check_motion, mesh, perceive, png, solve, splat, validate
 from agent.evidence import Row, region
@@ -98,33 +97,34 @@ def studio_tools(job: Studio) -> FastMCP:
             if (not cell or region(f) == cell) and (not since or f.created_at >= since)
         ]
         if kind == "frames":
-            return dict(
-                place=job.place,
-                frames=[
-                    dict(
-                        ref=f.ref,
-                        pose=f.pose,
-                        k=f.k,
-                        region=region(f),
-                        at=f.created_at,
-                        simulated=f.simulated,
-                    )
+            return {
+                "place": job.place,
+                "frames": [
+                    {
+                        "ref": f.ref,
+                        "pose": f.pose,
+                        "k": f.k,
+                        "region": region(f),
+                        "at": f.created_at,
+                        "simulated": f.simulated,
+                    }
                     for f in frames
                 ],
-            )
+            }
         if kind == "lidar":
-            return dict(
-                count=len(job.chunks), chunk=asdict(job.chunks[index]) if job.chunks else None
-            )
+            return {
+                "count": len(job.chunks),
+                "chunk": asdict(job.chunks[index]) if job.chunks else None,
+            }
         if kind == "library":
             return job.library
         if kind == "splat":
-            return dict(spz=base64.b64encode(await asyncio.to_thread(splat, frames)).decode())
+            return {"spz": base64.b64encode(await asyncio.to_thread(splat, frames)).decode()}
         f = job.frames[ref]
         if kind == "mesh":
             return mesh(f)
         if kind == "rgbd" and f.depth is not None:
-            return dict(jpeg=jpeg(f.image), depthMm=png(f.depth))
+            return {"jpeg": jpeg(f.image), "depthMm": png(f.depth)}
         raise ValueError("unknown observation")
 
     @mcp.tool()
@@ -139,7 +139,7 @@ def studio_tools(job: Studio) -> FastMCP:
         job.step("perception")
         f, other = job.frames[ref], job.frames.get(second)
         if gpu:
-            return await job.remote("perceive", dict(kind=kind, f=f, other=other))
+            return await job.remote("perceive", {"kind": kind, "f": f, "other": other})
         return perceive(kind, f, other)
 
     @mcp.tool()
@@ -147,18 +147,19 @@ def studio_tools(job: Studio) -> FastMCP:
         """Plane and furniture seeds (planes), RGB-D image-to-3D (mesh) or Modal image3d."""
         job.step("build")
         if kind == "image3d":
-            return await job.remote("image3d", dict(f=job.frames[ref]))
+            return await job.remote("image3d", {"f": job.frames[ref]})
         if kind == "mesh":
             return mesh(job.frames[ref])
         views = list(job.frames.values())
         surfaces = await asyncio.to_thread(extract, job.chunks, views)
         items = await asyncio.to_thread(spot, job.chunks, surfaces, views, [[] for f in views])
-        return dict(
-            planes=[dict(name=s.name, part=s.part.data()) for s in surfaces],
-            objects=[
-                dict(name=i.name, stage=i.stage, parts=[p.data() for p in i.parts]) for i in items
+        return {
+            "planes": [{"name": s.name, "part": s.part.data()} for s in surfaces],
+            "objects": [
+                {"name": i.name, "stage": i.stage, "parts": [p.data() for p in i.parts]}
+                for i in items
             ],
-        )
+        }
 
     @mcp.tool()
     async def fit(kind: str, ref: str, observations: Row, gpu: bool = False) -> Row:
@@ -166,7 +167,7 @@ def studio_tools(job: Studio) -> FastMCP:
         job.step("fit")
         f = job.frames[ref]
         if gpu or kind == "differentiable":
-            return await job.remote("fit", dict(kind=kind, f=f, observations=observations))
+            return await job.remote("fit", {"kind": kind, "f": f, "observations": observations})
         return solve(kind, f, observations)
 
     @mcp.tool()
@@ -178,7 +179,7 @@ def studio_tools(job: Studio) -> FastMCP:
         f = job.frames[ref]
         color, z = await asyncio.to_thread(render, [boxes(parts(objects))], f)
         depth, edges, worst = overlays(f, color, z)
-        return dict(render=jpeg(color), depth=jpeg(depth), edges=jpeg(edges), worst=worst)
+        return {"render": jpeg(color), "depth": jpeg(depth), "edges": jpeg(edges), "worst": worst}
 
     @mcp.tool()
     async def dynamics(predictions: list[Row] | None = None) -> Row:
@@ -186,7 +187,7 @@ def studio_tools(job: Studio) -> FastMCP:
         job.step("dynamics")
         if predictions is not None:
             return check_motion(predictions, job.frames)
-        return dict(tracks=job.tracks, physics=job.physics)
+        return {"tracks": job.tracks, "physics": job.physics}
 
     @mcp.tool()
     async def act(action: str, text: str = "", seconds: int = 0) -> str:

@@ -1,74 +1,71 @@
-"""Run with python -m agent <api>/scenes/<id> [--once] [--local]."""
+"""One user service polls for active and retained places. No inbound connection."""
 
 import argparse
 import asyncio
-import json
 import logging
-from uuid import uuid4
+import os
+from datetime import UTC, datetime
+from uuid import UUID
 
-from agent.build import build
-from agent.motion import Motion
-from agent.refine import Observation
+import aiohttp
+
 from agent.room import Room
-from agent.spot import Library
-from agent.vision import backend
-from link import ms
+from agent.runner import tick
+from link import scene_headers
 
 
 async def run() -> None:
-    # Native RTC warnings can contain ephemeral ICE credentials.
     logging.getLogger("livekit").disabled = True
+    logging.getLogger("httpx").disabled = True
     parser = argparse.ArgumentParser()
-    parser.add_argument("scene")
+    parser.add_argument("scene", nargs="?")
     parser.add_argument("--once", action="store_true")
-    parser.add_argument("--local", action="store_true")
-    parser.add_argument("--outdoors", action="store_true")
-    parser.add_argument("--window", type=float, default=8)
     args = parser.parse_args()
-    visit = str(uuid4())
-    async with Room(args.scene) as room:
-        while room.rtc.isconnected():
-            await asyncio.sleep(args.window)
-            snapshot = await room.api("/snapshot")
-            room.refresh(snapshot["sensors"])
-            visit = snapshot["scene"].get("scanId") or visit
-            streams = [list(series) for series in room.frames.values() if len(series) >= 3]
-            if not streams or not room.mesh:
+    base = os.getenv("API_BASE_URL", "").rstrip("/")
+    if not args.scene and not (base and os.getenv("API_WRITE_TOKEN")):
+        raise SystemExit("API_BASE_URL and API_WRITE_TOKEN required")
+    previous: dict[str, tuple] = {}
+    async with aiohttp.ClientSession(headers=scene_headers()) as http:
+        while True:
+            try:
+                if args.scene:
+                    urls: list[tuple[str, tuple | None]] = [(args.scene, None)]
+                else:
+                    async with http.get(base + "/scenes") as response:
+                        response.raise_for_status()
+                        scenes = await response.json()
+                    urls = []
+                    for entry in scenes:
+                        if not entry.get("thumbnailVersion") or (
+                            entry["stoppedAt"] and not entry["keepImproving"]
+                        ):
+                            continue
+                        url = base + "/scenes/" + str(UUID(entry["id"]))
+                        async with http.get(url + "/agent") as response:
+                            response.raise_for_status()
+                            status = await response.json()
+                        now = datetime.now(UTC)
+                        expiry = status["retryAt"] or (status["lease"] or {}).get("expires")
+                        if expiry and datetime.fromisoformat(expiry) > now:
+                            previous.pop(url, None)
+                            continue
+                        key = (entry["version"], entry["scanId"], entry["keepImproving"])
+                        if previous.get(url) != key or any(
+                            datetime.fromisoformat(t["due"]) <= now for t in status["tasks"]
+                        ):
+                            urls.append((url, key))
+                for url, stamp in urls:
+                    previous.pop(url, None)
+                    async with Room(url) as room:
+                        if not await tick(room) and stamp:
+                            previous[url] = stamp
+            except Exception as exc:  # noqa: BLE001 - reconnect on transport and native RTC failures
+                print("agent poll blocked", type(exc).__name__, flush=True)
                 if args.once:
-                    raise RuntimeError("Need calibrated video and mesh")
-                continue
-            train = [s[0] for s in streams] + [s[len(s) // 2] for s in streams]
-            held = [s[-1] for s in streams] + [s[-2] for s in streams if len(s) >= 5]
-            room.frames.clear()
-            library = Library.load(await room.api("/library"))
-            shell = [e for e in snapshot["elements"] if e["layer"] == "agent/shell"]
-            events = snapshot["events"]
-            mesh = room.mesh.copy()
-            pending = room.motion
-            room.motion = Motion()
-            results = await build(
-                list(mesh.values()),
-                train,
-                held,
-                library,
-                backend(args.local),
-                room.write,
-                Observation(ms(), visit),
-                outdoors=args.outdoors,
-                previous_shell=shell,
-                pending=pending,
-                tracking=room.motion,
-                anchors={id(packet): key for key, packet in mesh.items()},
-                events=events,
-            )
-            print(
-                json.dumps(
-                    {"checked": len(results), "committed": sum(r.accepted for r in results)}
-                ),
-                flush=True,
-            )
+                    raise SystemExit(1) from None
             if args.once:
-                break
+                return
+            await asyncio.sleep(5)
 
 
 if __name__ == "__main__":
