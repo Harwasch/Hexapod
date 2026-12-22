@@ -56,7 +56,10 @@ import Testing
     #expect(ingress.readyForStill)
     ingress.stop()
     #expect(!ingress.readyForStill)
-    try await model.append(ScanSample(image: image, depth: depth, timestamp: 10))
+    // The writer locks its frame size after three matching frames.
+    for timestamp in [9.8, 9.9, 10.0] {
+      try await model.append(ScanSample(image: image, depth: depth, timestamp: timestamp))
+    }
     var still = ScanSample(image: image, depth: depth, timestamp: 10.25)
     still.exposure = CaptureExposure(durationS: 0.002, iso: 100)
     try await model.store(still, acceptedBlur: 0.4)
