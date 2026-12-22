@@ -25,7 +25,34 @@ The builder writes a complete `scene.json` array. Each object has a stable `key`
 blender -b -t 4 --factory-startup --disable-autoexec --python-exit-code 1 -P /asset.py -- model.glb model.tri
 ```
 
-The same bridge exports GLB or USD by output extension. Use flat base colors. The checked mesh format carries static geometry and color only. It omits textures, animations and shader graphs. Mover scripts run in the sandbox and submit predicted world points to the dynamics tool for depth comparisons. Detection and segmentation return geometric contours. Image-to-3D triangulates measured RGB-D. Learned semantic labels, monocular completion and a cloud replacement for the home runner remain stubbed because no corresponding model endpoints or equivalent isolated runner were verified.
+The same bridge exports GLB or USD by output extension. Use flat base colors. The Blender bridge exports static triangles with material colors. Training textures use the separate photo format below. Mover scripts run in the sandbox and submit predicted world points to the dynamics tool for depth comparisons. Detection and segmentation return geometric contours. Image-to-3D triangulates measured RGB-D. Learned semantic labels, monocular completion and a cloud replacement for the home runner remain stubbed because no corresponding model endpoints or equivalent isolated runner were verified.
+
+### Starting with the photo mesh
+
+On a new scene call `import_scan(kind="photo")` once. Each `scan_N` is a textured surface from a training camera. Use `refs` to choose views from `/training/index.json` or `bounds=[xmin,ymin,zmin,xmax,ymax,zmax]` to import only the triangles in a world-space box. The tool reports the number available, the selected keys, original and baked texture dimensions and remaining encoded mesh budget. Use `check` with several training cameras after edits. A straight copy of the baseline cannot pass the strict gain rule.
+
+The catalog is regenerated per job from the training window and mounted read-only. The runner never imports fused ARKit anchors, scene SPZ files or library colors. They have no reliable per-pixel partition history. The photo path preserves pixel-center UVs, intrinsics, pose, depth discontinuities and RGB. A 640×360 frame has 48 color samples per 80×60 depth sample. Keeping the texture preserves fine detail between vertices. The runner reduces RGB resolution only when needed for the per-view budget and scales intrinsics with it. It keeps depth resolution fixed. The default import samples at most 60 views evenly across the window, fewer for large depth grids. Explicit refs override sampling and can recover native textures when the selected set fits. The 64-object, 1,000,000-byte asset and 4,194,304-character aggregate mesh limits still apply.
+
+For fitted detail use `import_scan(kind="splat", key="detail", bounds=...)`. The training-only SPZ fit supplies scene-space centers, scale and color. The editable representation uses two opaque, two-sided triangles per footprint facing the mean training camera position. Per-vertex RGB suits the single color per fitted sample. This approximates Gaussian coverage and drops opacity. Up to 31,248 footprints fit in three triangle files. The result reports fitted and baked counts. Use a small box when combining both imports.
+
+The MCP `edit_scan` tool and the sandbox's Python `Scene.edit` take the same arguments. `source` selects a key or all keys with that prefix followed by an underscore. `cut` moves whole triangles by centroid into a new group, cropping the textures on common pixel and depth-grid boundaries. `erase` discards the selection. `replace` swaps it for a box and `extend` adds a box. Use a color measured with the training material fit. `flatten` snaps vertices along camera rays to the midplane of the shortest box axis, keeping their UVs. `fill` repairs missing depth with support from opposite sides within 1–16 grid samples. It keeps the original RGB and respects the photo depth-edge rule. Use a backing surface for larger gaps.
+
+An example for a new room, with coordinates to adapt to the training observations, is
+
+```python
+from agent.scene_parts import Scene
+
+s = Scene.load()
+s.import_scan()
+s.edit("fill", [-3, 0, -3, 3, 3, 3], radius=3)
+s.edit("cut", [-2, 0, -1, 0.3, 0.8, 1], key="table", stage="big")
+s.edit("extend", [-1.6, 0, -0.4, -1.5, 0.45, -0.3], key="leg", stage="big", color=0x253044)
+s.save()
+```
+
+Existing versions reopen with their reviewed binary files beside `scene.json`. The model record stores these assets once outside the source bundle. Both the local checks and the Modal judge use the same decoder and z-buffer. Update the judge image, API and viewer before starting a worker that emits `photo-v1`. An older judge only understands flat triangles.
+
+### Review
 
 The scorer ports the float32 RGB, float64 MSE, PSNR and AlexNet LPIPS calculation from `origin/codex/model-scan-mode:tools/scan-to-scene/refine.py`. Mean axial depth error uses millimetres on valid sensor pixels, charging the full 10 m range for missing geometry. Compare the complete proposed scene against the previous scene on identical held views. The first baseline is the training photo mesh. Require at least one strict improvement with no worse mean on any metric. A new camera set re-scores both sides. The trusted worker supplies the scores. The API independently checks the inequality, parent, lease, evidence, distinct roles and approval. Operator rollback is an explicit restore of a previously reviewed version and is identified separately from an improvement.
 
@@ -36,3 +63,15 @@ For unchanged held cameras, the API measures repeat variation separately for PSN
 From `tools/live`, run `uv run --with lpips==0.1.4 python -m agent.replay SOURCE [scene.json ...]` in a CPU PyTorch environment with EGL. SOURCE can be an authenticated scene URL or a local directory containing the snapshot JSON named `snapshot` and binary `previews/<version>`. With a URL and no candidate arguments, replay reads the listed model history. It performs only GETs, makes no room grant, and never claims work. Output compares versions on one common window. Use the actual job log and provider billing for time and cost measurements.
 
 In the implementation session bubblewrap could not create a nested user namespace. There is no host-shell fallback. CLI orchestration was tested with stand-ins. Real account entitlement, API-key mode, hosted GPU execution and billing, and phone display of hints remain unverified. The local database's two Living room scenes were marked simulated. No operator credential or real scan export was available. A CPU check on one simulated scene used 10 training and 2 held frames. The photo mesh scored 10.820 dB, 0.42146 LPIPS and 1002.55 mm. A geometry-helper proposal scored 8.068 dB, 0.84568 and 2874.81 mm, so the ratchet rejected it. These numbers do not qualify the real-room pass lines.
+
+### Local photo import check
+
+A scripted CPU check on HWGeekom used 16 fresh simulated living-room frames from `sim.room.render(BASE, path(i * 0.84), 360)` for i = 0…15. It applied `sim.lidar.returns` with one NumPy generator seeded at 37, encoded T2KF at the reported pose with `LENS`, then decoded and split by RGB digest. All 13 training textures fit at 640×360. The three held views were used only for scoring with the shared renderer and AlexNet LPIPS 0.1.4 (CPU Torch 2.10.0 and torchvision 0.25.0).
+
+| Version                                             | PSNR (dB) |   LPIPS | Depth (mm) |
+| --------------------------------------------------- | --------: | ------: | ---------: |
+| Classical and unedited import                       |    12.519 | 0.36283 |     468.46 |
+| After `fill` with radius 3 in `[-5,-2,-5,5,5,5]`    |    13.288 | 0.33693 |     373.12 |
+| After also cutting `table` in `[-2,0,-1,0.3,0.8,1]` |    13.288 | 0.33693 |     373.12 |
+
+The import matched all three reference renders byte for byte. The 26-object cut used 3,771,648 base64 characters. The last two rows each improved on the classical baseline. They are separate candidate comparisons against that baseline. This check did not run a model session, independent review or publication. The numbers supply no tolerance for the ratchet.

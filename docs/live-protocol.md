@@ -388,4 +388,18 @@ All `/scenes/{sceneId}/agent` routes require the same HTTP operator credential. 
 
 The API reserves element IDs starting with `agent:model:`. Persist before publishing reliable v1 upserts and removals. Oversized deltas use the existing refresh path. When the first evidence reference is `agent/triangles-v1`, fetch the immutable authenticated element preview. Every 48 bytes is one triangle with three little-endian XYZ float32 vertices in scene metres, each followed by four sRGB RGBA bytes (opaque). Parts provide a fallback envelope. Live clients recover missed publications and operator restores from the scene head.
 
+Object field `meshFormat` defaults to `triangles-v1`. For `photo-v1`, the first evidence reference is `agent/photo-v1`. The same authenticated preview endpoint serves an ATX1 file in `meshBase64` after base64 decoding. Keep the envelope until the asset is ready. The pose in the preview places its geometry directly in world space.
+
+| Offset in bytes | Little-endian content                                                                      |
+| --------------- | ------------------------------------------------------------------------------------------ |
+| 0               | ASCII `ATX1`                                                                               |
+| 4               | Four uint16 values for depth width w, depth height h, texture width W and texture height H |
+| 12              | Seven float64 values for camera position XYZ in metres and quaternion XYZW                 |
+| 68              | Four float64 values for fx, fy, cx and cy in texture pixels                                |
+| 100             | w × h uint16 axial depths in mm, row-major                                                 |
+| 100 + 2wh       | (w − 1) × (h − 1) face mask bytes, row-major                                               |
+| After mask      | One zlib stream of exactly 3WH bytes of row-major top-left sRGB RGB8                       |
+
+For depth sample (x,y), use UV ((x+0.5)/w, (y+0.5)/h). Rotate and translate the camera ray ((uW−cx)/fx, (cy−vH)/fy, −1) times axial depth in metres. At top-left index a of each cell, mask bit 0 selects (a, a+w, a+1) and bit 1 selects (a+1, a+w, a+w+1). Other bits are reserved and must be zero. The depth grid is 2×2 to 160×120. Textures have at most 1,920 pixels per side and 2,073,600 pixels total. The checked mesh may contain only triangles passing the classical depth discontinuity rule.
+
 An optional reliable `hint` from a worker carries a JSON `text` string up to 240 characters requesting another view. It never changes recording, quality, billing or permissions. Ignore untrusted senders.
