@@ -330,3 +330,24 @@ def test_missing_segment_does_not_block_full_archive(
     supervisor = JobSupervisor(Mock(), storage, WorkerConfig(workdir_root=tmp_path))
     supervisor._seed(db, Job(id=uuid.uuid4(), capture_id=capture.id), ("upload",), tmp_path / "run")
     assert next(tmp_path.rglob("capture.hexcap")).read_bytes() == b"full"
+
+
+def test_segment_cleanup_index_and_downgrade_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    from importlib.util import module_from_spec, spec_from_file_location
+
+    from app.models import BundleSegment
+
+    assert "unused_bundle_segments" in {
+        idx.name for idx in BundleSegment.metadata.tables["bundle_segments"].indexes
+    }
+    spec = spec_from_file_location("segments", "alembic/versions/0045_bundle_segments.py")
+    assert spec and spec.loader
+    migration = module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    monkeypatch.delenv("HEX_ALLOW_LOSSY_DOWNGRADE", raising=False)
+    operations = Mock()
+    monkeypatch.setattr(migration, "op", operations)
+    operations.get_bind.return_value.scalar.return_value = True
+    with pytest.raises(RuntimeError, match="live segment references"):
+        migration.downgrade()
+    operations.execute.assert_not_called()

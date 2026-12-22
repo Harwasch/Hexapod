@@ -4,7 +4,19 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import BigInteger, Boolean, DateTime, Enum, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    Enum,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -158,6 +170,9 @@ class BundleSegment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     """
 
     __tablename__ = "bundle_segments"
+    __table_args__ = (
+        Index("unused_bundle_segments", "updated_at", postgresql_where=text("NOT promised")),
+    )
 
     bundle_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
     device_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
