@@ -9,10 +9,13 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
+from typing import Literal
 
+import cv2
 import numpy as np
 import uvicorn
 from mcp.server.fastmcp import FastMCP, Image
+from mcp.types import CallToolResult, ImageContent, TextContent
 
 from agent.analysis_tools import check_motion, mesh, perceive, png, solve, splat, validate
 from agent.evidence import Row, region
@@ -60,6 +63,24 @@ def server() -> FastMCP:
         log_level="ERROR",
         streamable_http_path="/" + secrets.token_hex(24),
     )
+
+
+def check_preview(view: str, image: np.ndarray, worst: list[Row]) -> CallToolResult:
+    """Budget the serialized MCP result, including base64, metadata and framing."""
+    h, w = image.shape[:2]
+    info = TextContent(type="text", text=json.dumps({"view": view, "size": [w, h], "worst": worst}))
+    longest = min(640, max(w, h))
+    while longest:
+        scale = longest / max(w, h)
+        size = (max(1, round(w * scale)), max(1, round(h * scale)))
+        preview = cv2.resize(image, size, interpolation=cv2.INTER_AREA)
+        result = CallToolResult(
+            content=[ImageContent(type="image", mimeType="image/jpeg", data=jpeg(preview)), info]
+        )
+        if len(result.model_dump_json().encode()) <= 24_000:
+            return result
+        longest = longest * 3 // 4
+    raise ValueError("Check metadata too large")
 
 
 def studio_tools(job: Studio) -> FastMCP:
@@ -247,16 +268,20 @@ def studio_tools(job: Studio) -> FastMCP:
             return await job.remote("fit", {"kind": kind, "f": f, "observations": observations})
         return solve(kind, f, observations)
 
-    @mcp.tool()
-    async def check(ref: str) -> Row:
-        """Render scene.json at a training camera. Return RGB, depth and edge overlays and worst regions."""
+    @mcp.tool(structured_output=False)
+    async def check(
+        ref: str, view: Literal["render", "depth", "edges"] = "render"
+    ) -> CallToolResult:
+        """Inspect one training camera as an inline JPEG. Choose render (default), depth error
+        or edges. Worst depth regions use original image pixels in size [width,height]."""
         job.step("check")
         async with job.work.lock:
             objects = validate(json.loads(job.work.read("scene.json")), job.work.read)
         f = job.frames[ref]
         color, z = await asyncio.to_thread(render, geometry(objects), f)
         depth, edges, worst = overlays(f, color, z)
-        return {"render": jpeg(color), "depth": jpeg(depth), "edges": jpeg(edges), "worst": worst}
+        image = {"render": color, "depth": depth, "edges": edges}[view]
+        return check_preview(view, image, worst)
 
     @mcp.tool()
     async def dynamics(predictions: list[Row] | None = None) -> Row:
@@ -296,11 +321,13 @@ def review_tools(worst: list[str]) -> tuple[FastMCP, set[int]]:
 
     @mcp.tool()
     async def compare(index: int) -> Image:
-        """Reference on left, candidate on right. Inspect every pair before deciding."""
+        """Inspect held photo | current version | candidate from left to right at one camera.
+        Inspect every index before deciding."""
         if not 0 <= index < len(worst):
-            raise ValueError("no such pair")
+            raise ValueError("no such triptych")
+        image = Image(data=base64.b64decode(worst[index], validate=True), format="jpeg")
         seen.add(index)
-        return Image(data=base64.b64decode(worst[index]), format="jpeg")
+        return image
 
     return mcp, seen
 
