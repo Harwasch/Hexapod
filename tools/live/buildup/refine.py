@@ -85,7 +85,9 @@ class Refiner:
         if self.gate is not None and not await self.gate.admit(tile.frames[0].sensor):
             return
         prior, self.previous = self.previous, tile.cloud
-        result = await self.remote(await asyncio.to_thread(pack, tile, prior))
+        # Leave 5s for admission and 30s for scaledown inside the 180s debit.
+        async with asyncio.timeout(145):
+            result = await self.remote(await asyncio.to_thread(pack, tile, prior))
         cloud = improved(result, tile.cloud)
         if cloud is None:
             return
@@ -108,6 +110,7 @@ async def gpu(scene: str, ready: Path | None) -> None:
     meter = GpuMeter()
     budget = Budget(scene)
     policy = Policy(sensor_kind(scene))
+    gate = Gate(policy, budget)
     async with AsyncExitStack() as lifetime:
         active = False
 
@@ -115,21 +118,19 @@ async def gpu(scene: str, ready: Path | None) -> None:
             nonlocal active
             # Start lazily, after publishing CPU coverage. Cold image builds,
             # network failures and superseded versions never block the next batch.
-            meter.start(time.monotonic())
+            began = time.monotonic()
             try:
                 if not active:
                     await lifetime.enter_async_context(module.app.run.aio())
                     active = True
-                return await module.refine.remote.aio(payload)
+                if not gate.still_wanted():
+                    await budget.settle(0)
+                    raise RuntimeError("Camera burst expired during startup")
+                result = await module.refine.remote.aio(payload)
             except Exception as error:
+                # The remote may still be running. Keep the full reservation.
                 raise RuntimeError("Preview accelerator unavailable") from error
-            finally:
-                meter.finish(time.monotonic())
+            await budget.settle(meter.finish(began, time.monotonic()))
+            return result
 
-        try:
-            await run(scene, ready, Refiner(remote, Gate(policy, budget, meter)), policy.observe)
-        finally:
-            # Charge the container's last warm idle too (best effort on shutdown).
-            if active:
-                meter.close(time.monotonic() + meter.scaledown)
-                await budget.allowed(meter)
+        await run(scene, ready, Refiner(remote, gate), policy.observe)

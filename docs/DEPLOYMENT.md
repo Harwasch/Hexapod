@@ -641,7 +641,12 @@ Both apps stop when nobody needs them, and are started again before a scan:
   per client, so repeated wakes start nothing twice.
 - **GPU budget.** The live-preview L4 (`buildup --gpu`, infra/modal/live_preview.py,
   `max_containers=1`, `scaledown_window=30`) asks `POST /api/v1/live/gpu` before
-  every call and charges the container time it metered. `LIVE_GPU_DAILY_SECONDS`
+  every call. One worker at a time reserves 180 seconds (120 s timeout,
+  30 s idle and 30 s startup allowance). A successful call replaces that debit
+  with estimated usage including idle. A lost reply leaves the full debit.
+  Less than 180 seconds of budget or UTC day remaining means CPU only.
+  This limits admissions. Compare actual billed time with the estimate.
+  `LIVE_GPU_DAILY_SECONDS`
   on `twin-api` (default 7200, two L4 hours per UTC day; 0 = CPU only) caps it;
   capped, tiles keep their CPU preview and the worker logs `gpu_budget`. Phones
   qualify always, fixed cameras only for 60 s after the change worker commits a

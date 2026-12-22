@@ -35,15 +35,10 @@ def response(tile: Tile, before: float, after: float) -> bytes:
 
 def test_meter_charges_calls_plus_billed_idle() -> None:
     meter = GpuMeter(scaledown=30)
-    meter.start(0)
-    meter.finish(12)  # a cold start lands in the first call
-    meter.start(20)  # 8 s warm idle
-    meter.finish(25)
-    meter.start(500)  # scaled down after 30 s: only 30 billed
-    meter.finish(502)
-    meter.close(1000)
-    assert meter.take() == (12 + 8 + 5 + 30 + 2 + 30, 3)
-    assert meter.take() == (0, 0)
+    # Each success pays the idle tail up front. Overlapping tails count once.
+    assert meter.finish(0, 12) == 42
+    assert meter.finish(20, 25) == 13
+    assert meter.finish(500, 502) == 32
 
 
 class Api:
@@ -60,25 +55,32 @@ class Api:
 
 
 async def test_budget_reports_spend_and_fails_closed(capsys: Any) -> None:
-    api = Api(["gpu", "capped", aiohttp.ClientError(), "gpu"])
+    api = Api(["gpu", aiohttp.ClientError(), "busy", "capped", "off", "unsafe text", "gpu"])
     budget = Budget("https://api.example/api/v1/scenes/abc", send=api)
-    meter = GpuMeter()
-    assert await budget.allowed(meter)
-    meter.pending, meter.calls = 40.0, 2
-    assert not await budget.allowed(meter)
-    meter.pending, meter.calls = 5.0, 1
-    # API unreachable: no GPU, and the spend is kept for the next report.
-    assert not await budget.allowed(meter)
-    assert await budget.allowed(meter)
-    assert [body for _, body in api.sent] == [
-        {"seconds": 0, "calls": 0},
-        {"seconds": 40, "calls": 2},
-        {"seconds": 5, "calls": 1},
-        {"seconds": 5, "calls": 1},
-    ]
+    assert await budget.allowed()
+    await budget.settle(40)
+    # Lost completion leaves the reservation in place. Never retry a debit.
+    assert api.sent[1][1] == {"settleId": api.sent[0][1]["reserveId"], "seconds": 40}
+    for _ in range(4):
+        assert not await budget.allowed()
+    assert await budget.allowed()
+    assert len({body["reserveId"] for _, body in api.sent if "reserveId" in body}) == 6
     assert {url for url, _ in api.sent} == {"https://api.example/api/v1/live/gpu"}
     events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-    assert [e["state"] for e in events] == ["gpu", "capped", "unavailable", "gpu"]
+    assert [e["state"] for e in events] == [
+        "gpu",
+        "unavailable",
+        "busy",
+        "capped",
+        "off",
+        "unavailable",
+        "gpu",
+    ]
+
+
+async def test_no_gpu_when_reservation_fails() -> None:
+    for error in (aiohttp.ClientError(), TimeoutError(), KeyError(), OSError()):
+        assert not await Budget("https://example", send=Api([error])).allowed()
 
 
 def packet(identity: str, data: Any, topic: str = "state") -> Any:
@@ -106,6 +108,7 @@ async def test_phones_get_the_gpu_and_fixed_cameras_only_in_a_burst() -> None:
         packet("worker:a", {"op": "event", "event": {"kind": "entered"}}),
         packet("worker:a", moved, topic="pose"),
         packet("worker:a", b"not json"),
+        packet("worker:a", {"op": "event", "event": {"kind": []}}),
         packet("worker:a", {"op": "upsert"}),
     ):
         policy.observe(ignored)
@@ -138,10 +141,26 @@ async def test_gate_asks_the_budget_only_for_a_wanted_sensor() -> None:
         return "tapo"
 
     api = Api(["gpu"])
-    gate = Gate(Policy(kind), Budget("https://a/api/v1/scenes/s", send=api), GpuMeter())
+    gate = Gate(Policy(kind), Budget("https://a/api/v1/scenes/s", send=api))
     assert not await gate.admit("tapo1")
     assert api.sent == []
 
 
 def test_api_root() -> None:
     assert api_root("https://x/api/v1/scenes/123") == "https://x/api/v1"
+
+
+async def test_camera_burst_expiring_during_reservation_releases_the_debit() -> None:
+    now = [0.0]
+    policy = Policy(AsyncMock(return_value="tapo"), clock=lambda: now[0])
+    policy.observe(packet("worker:a", {"op": "event", "event": {"kind": "added"}}))
+    sent = []
+
+    async def send(url: str, body: dict[str, Any]) -> dict[str, Any]:
+        sent.append(body)
+        now[0] += BURST_S
+        return {"state": "gpu"}
+
+    gate = Gate(policy, Budget("https://api.example", send=send))
+    assert not await gate.admit("camera")
+    assert sent[1] == {"settleId": sent[0]["reserveId"], "seconds": 0}

@@ -1,11 +1,11 @@
 """Who gets the live-preview L4, and for how long a day (cost cap, 2026-12).
 
-* **Metered as Modal bills it.** A container is billed from its cold start to its
+* **Estimated container time.** A container is billed from its cold start to its
   scale-down: every call's wall time (a cold start lands in the first) plus the warm idle
   after it, up to the function's `scaledown_window` (infra/modal/live_preview.py).
 * **A daily budget held by the API** (`POST /live/gpu`, app/services/live_gpu.py), shared
-  by every scene and every restart. The worker reports what it spent and asks before each
-  call; a call starts only while today's total is under the budget. Capped, off, or with
+  by every scene and every restart. The API reserves a call before dispatch and settles
+  it once after success. Capped, off, or with
   the API unreachable, the tile keeps its CPU preview (fail closed: never spend blind).
 * **Phones get it; always-on cameras only in a change burst.** A fixed camera observes all
   day, so its tiles are refined on the GPU only for `BURST_S` after the change worker
@@ -20,6 +20,7 @@ import json
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
+from uuid import uuid4
 
 import aiohttp
 from livekit import rtc
@@ -35,36 +36,16 @@ CHANGES = frozenset({"moved", "removed", "added"})
 
 
 class GpuMeter:
-    """Container seconds not yet charged: calls plus the warm idle between them."""
+    """Pay through scaledown on success, subtracting any already paid overlap."""
 
     def __init__(self, scaledown: float = SCALEDOWN_S) -> None:
         self.scaledown = scaledown
-        self.pending = 0.0
-        self.calls = 0
-        self.ended: float | None = None
-        self.began: float | None = None
+        self.paid_until = 0.0
 
-    def start(self, now: float) -> None:
-        if self.ended is not None:
-            self.pending += min(max(0.0, now - self.ended), self.scaledown)
-            self.ended = None
-        self.began = now
-
-    def finish(self, now: float) -> None:
-        if self.began is not None:
-            self.pending += max(0.0, now - self.began)
-            self.calls += 1
-        self.began, self.ended = None, now
-
-    def close(self, now: float) -> None:
-        """The container's last idle before Modal scales it down."""
-        self.start(now)
-        self.began = None
-
-    def take(self) -> tuple[float, int]:
-        spent, calls = self.pending, self.calls
-        self.pending, self.calls = 0.0, 0
-        return spent, calls
+    def finish(self, began: float, ended: float) -> float:
+        start = max(began, self.paid_until)
+        self.paid_until = ended + self.scaledown
+        return max(0.0, self.paid_until - start)
 
 
 def api_root(scene: str) -> str:
@@ -83,17 +64,27 @@ class Budget:
         self.url = api_root(scene) + "/live/gpu"
         self.send = send
         self.state: str | None = None
+        self.reservation: str | None = None
 
-    async def allowed(self, meter: GpuMeter) -> bool:
-        seconds, calls = meter.take()
+    async def allowed(self) -> bool:
+        key = str(uuid4())
+        granted = await self._report({"reserveId": key})
+        self.reservation = key if granted else None
+        return granted
+
+    async def settle(self, seconds: float) -> None:
+        key, self.reservation = self.reservation, None
+        if key:
+            await self._report({"settleId": key, "seconds": round(seconds, 3)})
+
+    async def _report(self, body: dict[str, Any]) -> bool:
         try:
             async with asyncio.timeout(5):
-                answer = await self.send(self.url, {"seconds": round(seconds, 3), "calls": calls})
-            state = str(answer["state"])
-        except (aiohttp.ClientError, TimeoutError, KeyError, TypeError, ValueError):
-            # Not charged: put it back for the next report.
-            meter.pending += seconds
-            meter.calls += calls
+                answer = await self.send(self.url, body)
+            state = answer["state"]
+            if state not in ("gpu", "off", "busy", "capped"):
+                state = "unavailable"
+        except (aiohttp.ClientError, OSError, KeyError, TypeError, ValueError):
             state = "unavailable"
         if state != self.state:
             # One line per change, so a capped day says so once (relayed by the supervisor).
@@ -126,13 +117,15 @@ class Policy:
             kind = delta["event"]["kind"] if delta.get("op") == "event" else None
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
             return
-        if kind in CHANGES:
+        if isinstance(kind, str) and kind in CHANGES:
             self.until = self.clock() + self.burst
 
     async def wants(self, sensor: str) -> bool:
         if sensor not in self.kinds:
-            self.kinds[sensor] = await self.kind(sensor)
-        return self.kinds[sensor] == "phone" or self.clock() < self.until
+            kind = await self.kind(sensor)
+            if kind is not None:
+                self.kinds[sensor] = kind
+        return self.kinds.get(sensor) == "phone" or self.clock() < self.until
 
 
 def sensor_kind(scene: str) -> Callable[[str], Awaitable[str | None]]:
@@ -158,8 +151,21 @@ def sensor_kind(scene: str) -> Callable[[str], Awaitable[str | None]]:
 class Gate:
     """Both checks, in the order that spends nothing: who, then how much is left."""
 
-    def __init__(self, policy: Policy, budget: Budget, meter: GpuMeter) -> None:
-        self.policy, self.budget, self.meter = policy, budget, meter
+    def __init__(self, policy: Policy, budget: Budget) -> None:
+        self.policy, self.budget = policy, budget
+        self.sensor = ""
+
+    def still_wanted(self) -> bool:
+        return (
+            self.policy.kinds.get(self.sensor) == "phone" or self.policy.clock() < self.policy.until
+        )
 
     async def admit(self, sensor: str) -> bool:
-        return await self.policy.wants(sensor) and await self.budget.allowed(self.meter)
+        if not await self.policy.wants(sensor) or not await self.budget.allowed():
+            return False
+        # The reservation round trip may have outlasted a camera burst.
+        self.sensor = sensor
+        if not self.still_wanted():
+            await self.budget.settle(0)
+            return False
+        return True
