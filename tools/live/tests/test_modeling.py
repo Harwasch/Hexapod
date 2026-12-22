@@ -361,3 +361,14 @@ async def test_namespace_probe_never_falls_back_to_host(tmp_path):
         assert (
             await work.execute('test -z "$API_WRITE_TOKEN" && test ! -e /home/harrison')
         ).startswith("exit 0")
+
+
+def test_unready_revisit_does_not_block_other_ready_work():
+    split = Window.split([view(i, i % 3 * 20 - 20) for i in range(40)])
+    snapshot = {"scene": {}, "events": []}
+    due = datetime.now(UTC).isoformat()
+    tasks = [{"id": "revisit", "region": "8,8", "due": due}]
+    ready_job = split.next_job(snapshot, {})
+    assert ready_job and split.next_job(snapshot, {"tasks": tasks}) == ready_job
+    tasks.append({"id": "nudge", "due": due})
+    assert split.next_job(snapshot, {"tasks": tasks})["task"] == "nudge"

@@ -75,20 +75,25 @@ class Window:
         for expiry in (status.get("retryAt"), (status.get("lease") or {}).get("expires")):
             if expiry and datetime.fromisoformat(expiry) > now:
                 return None
-        task = next(
-            (t for t in status.get("tasks", []) if datetime.fromisoformat(t["due"]) <= now), None
-        )
         groups: dict[str, list[Frame]] = {}
         for f in self.training:
             groups.setdefault(region(f), []).append(f)
         held_regions: dict[str, list[str]] = {}
         for f in self.held:
             held_regions.setdefault(region(f), []).append(f.ref)
+        eligible = {k: v for k, v in groups.items() if k in held_regions and ready(v)}
+        task = next(
+            (
+                t
+                for t in status.get("tasks", [])
+                if datetime.fromisoformat(t["due"]) <= now
+                and (not t.get("region") or t["region"] in eligible)
+            ),
+            None,
+        )
         scan = snapshot.get("scans", [])
-        for key, views in groups.items():
+        for key, views in eligible.items():
             if task and task.get("region") and task["region"] != key:
-                continue
-            if key not in held_regions or not ready(views):
                 continue
             changes = [
                 e["id"] for e in snapshot["events"] if e["kind"] not in ("arrived", "departed")

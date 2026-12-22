@@ -49,10 +49,13 @@ async def run() -> None:
                         if expiry and datetime.fromisoformat(expiry) > now:
                             previous.pop(url, None)
                             continue
-                        key = (entry["version"], entry["scanId"], entry["keepImproving"])
-                        if previous.get(url) != key or any(
-                            datetime.fromisoformat(t["due"]) <= now for t in status["tasks"]
-                        ):
+                        due = tuple(
+                            t["id"]
+                            for t in status["tasks"]
+                            if datetime.fromisoformat(t["due"]) <= now
+                        )
+                        key = (entry["version"], entry["scanId"], entry["keepImproving"], due)
+                        if previous.get(url) != key:
                             urls.append((url, key))
                 for url, stamp in urls:
                     previous.pop(url, None)
