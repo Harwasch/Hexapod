@@ -41,7 +41,11 @@ _EXCEPTION = re.compile(
     r"^((?:[A-Za-z_]\w{0,40}\.){0,6}[A-Z]\w{0,60}?"
     r"(?:Error|Exception|Exit|Interrupt|Timeout|TimeoutError|Expired))(?::|$)"
 )
-_EVENT = re.compile(r"^[a-z][a-z_]{0,40}$")
+_EVENT_FIELDS = {
+    "room_joined": {"worker", "scene", "path"},
+    "room_join_failed": {"worker", "scene", "stage", "reason"},
+    "agent_checked": {"checked", "committed"},
+}
 STDERR_LIMIT = 1 << 20  # bytes kept per worker; older diagnostics are discarded
 
 
@@ -101,7 +105,12 @@ def relay(stream: IO[bytes], path: Path) -> None:
             value = json.loads(raw)
         except ValueError:
             value = None
-        if isinstance(value, dict) and _EVENT.match(str(value.get("event", ""))):
+        fields = _EVENT_FIELDS.get(str(value.get("event"))) if isinstance(value, dict) else None
+        if (
+            fields is not None
+            and value.keys() <= fields | {"event"}
+            and all(type(v) in (str, int, type(None)) for v in value.values())
+        ):
             print(json.dumps(value), flush=True)
         else:
             with local(path) as file:

@@ -151,6 +151,8 @@ def test_worker_stdout_relays_only_structured_events(tmp_path, capsys, monkeypat
     secret = "AbCdEfGhIjKlMnOpQrStUv"
     lines = [
         b'{"event": "room_joined", "worker": "buildup", "path": "direct"}\n',
+        f'{{"event":"candidate","credential":"{secret}"}}\n'.encode(),
+        f'{{"event":"room_joined","token":"{secret}"}}\n'.encode(),
         f"a=ice-pwd:{secret}\n".encode(),
         f'{{"candidate": "ufrag {secret}"}}\n'.encode(),
         b'["room_joined"]\n',
