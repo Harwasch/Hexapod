@@ -144,12 +144,16 @@ CREATE TRIGGER scenes_legacy_sync
 -- On an old writer the sensor insert follows the scene insert.
 CREATE FUNCTION hex_legacy_sensor() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+  -- Wait for new writers to assign their sensor to their own visit first.
   UPDATE scene_scans v SET sensor_id = NEW.id FROM scenes s
     WHERE s.id = NEW.scene_id AND v.id = s.scan_id
-      AND v.scene_id = s.id AND v.sensor_id IS NULL;
+      AND v.scene_id = s.id AND v.sensor_id IS NULL
+      AND EXISTS (SELECT FROM scene_sensors p WHERE p.id=NEW.id AND p.scene_id=s.id)
+      AND NOT EXISTS (SELECT FROM scene_scans o WHERE o.sensor_id=NEW.id);
   RETURN NULL;
 END $$;
-CREATE TRIGGER legacy_sensor_sync AFTER INSERT ON scene_sensors
+CREATE CONSTRAINT TRIGGER legacy_sensor_sync AFTER INSERT ON scene_sensors
+  DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW WHEN (NEW.kind = 'phone' AND NOT NEW.retired)
   EXECUTE FUNCTION hex_legacy_sensor();
 

@@ -174,8 +174,38 @@ def test_late_phone_sensor_and_visit_purge_survive_reconcile(conn: Connection) -
     """),
         keys,
     )
+    conn.execute(text("SET CONSTRAINTS legacy_sensor_sync IMMEDIATE"))
     row = scan(conn, keys["scan"])
     assert row and row["sensor_id"] == keys["sensor"]
     conn.execute(text("DELETE FROM scene_scans WHERE id=:scan"), keys)
     conn.execute(text("SELECT hex_reconcile_legacy_scans()"))
     assert scan(conn, keys["scan"]) is None
+
+
+def test_new_visit_keeps_its_sensor_in_a_legacy_room(conn: Connection) -> None:
+    keys = {"place": uuid4(), "scan": uuid4(), "new": uuid4(), "sensor": uuid4()}
+    conn.execute(
+        text("""
+        INSERT INTO scenes (id,name,scan_id,created_at,version,phone_owned,keep_improving)
+        VALUES (:place,'Legacy',:scan,now(),0,true,false)
+    """),
+        keys,
+    )
+    conn.execute(
+        text("""
+        INSERT INTO scene_sensors (id,scene_id,name,kind,simulated,retired,
+                                   registered_at,calibration_version)
+        VALUES (:sensor,:place,'Phone','phone',false,false,now(),0)
+    """),
+        keys,
+    )
+    conn.execute(
+        text("""
+        INSERT INTO scene_scans (id,scene_id,sensor_id,started_at)
+        VALUES (:new,:place,:sensor,now())
+    """),
+        keys,
+    )
+    conn.execute(text("SET CONSTRAINTS legacy_sensor_sync IMMEDIATE"))
+    old = scan(conn, keys["scan"])
+    assert old and old["sensor_id"] is None
