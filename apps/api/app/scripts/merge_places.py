@@ -1,9 +1,17 @@
-"""Fold stopped, single-phone rooms into older places. Read-only unless --apply."""
+"""Fold stopped, single-phone rooms into older places. Read-only unless --apply.
+
+--apply re-runs each planned merge's full decision (single visit, unique
+automatic match, same target) under its locks inside its own transaction,
+and skips with a reason any merge the database changed since planning. It
+ends with a {"merged", "skipped", "failed"} line and exits 1 unless every
+planned merge committed.
+"""
 
 import argparse
 import json
 import sys
 from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
@@ -53,69 +61,96 @@ def choose(
     return hits[0] if decisive([fit for _, fit in hits]) else None
 
 
+@dataclass
+class Room:
+    head: Scene
+    scans: list[SceneScan]
+    devices: list[Sensor]
+    centre: Position
+
+    @property
+    def device(self) -> Sensor:
+        return self.devices[0]
+
+    @property
+    def single(self) -> bool:
+        """One stopped visit by one phone: the only kind of room that may fold."""
+        return (
+            len(self.scans) == 1
+            and len(self.devices) == 1
+            and self.scans[0].sensor_id == self.device.id
+        )
+
+
+def assess(db: Session, head: Scene) -> Room | str:
+    """The room as the plan sees it, or why it takes no part."""
+    scans = list(
+        db.scalars(
+            select(SceneScan).where(SceneScan.scene_id == head.id).order_by(SceneScan.started_at)
+        )
+    )
+    devices = list(db.scalars(select(Sensor).where(Sensor.scene_id == head.id, ~Sensor.retired)))
+    if not scans or not devices or any(scan.deleted_at or not scan.stopped_at for scan in scans):
+        return "empty or unfinished"
+    device = devices[0]
+    if any(d.kind != "phone" or d.simulated != device.simulated for d in devices):
+        return "mixed sensors"
+    centre: Position | None = None
+    if head.centre is not None:
+        gps = to_shape(head.centre)
+        if not isinstance(gps, Point) or gps.is_empty:
+            return "invalid GPS"
+        centre = (gps.x, gps.y)
+    else:
+        for scan in scans:
+            capture = db.get(Capture, scan.capture_id) if scan.capture_id else None
+            if capture and (fix := capture_fix(capture.metadata_)):
+                centre = fix
+                break
+    if centre is None:
+        return "no reliable GPS"
+    return Room(head, scans, devices, centre)
+
+
+def compatible(db: Session, roots: list[Room], room: Room) -> Iterator[tuple[UUID, list[View]]]:
+    return (
+        (root.head.id, baseline(db, root.head.id))
+        for root in roots
+        if root.head.phone_owned == room.head.phone_owned
+        and root.device.simulated == room.device.simulated
+        and within_radius(root.centre, room.centre)
+    )
+
+
+def heads(db: Session) -> Iterator[Scene]:
+    return iter(
+        db.scalars(
+            select(Scene).where(Scene.deleted_at.is_(None)).order_by(Scene.created_at, Scene.id)
+        )
+    )
+
+
 def plan(db: Session) -> Iterator[tuple[UUID, UUID, UUID]]:
     # One fixed snapshot. Compare each source directly to canonical baselines,
     # never chain a transform through a previously merged room.
-    roots: list[tuple[Scene, Sensor, Position]] = []
-    for head in db.scalars(
-        select(Scene).where(Scene.deleted_at.is_(None)).order_by(Scene.created_at, Scene.id)
-    ):
-        scans = list(
-            db.scalars(
-                select(SceneScan)
-                .where(SceneScan.scene_id == head.id)
-                .order_by(SceneScan.started_at)
-            )
-        )
-        devices = list(
-            db.scalars(select(Sensor).where(Sensor.scene_id == head.id, ~Sensor.retired))
-        )
+    roots: list[Room] = []
+    for head in heads(db):
 
         def skip(reason: str, scene_id: UUID = head.id) -> None:
             sys.stdout.write(json.dumps({"scene": str(scene_id), "skip": reason}) + "\n")
 
-        if (
-            not scans
-            or not devices
-            or any(scan.deleted_at or not scan.stopped_at for scan in scans)
-        ):
-            skip("empty or unfinished")
+        room = assess(db, head)
+        if isinstance(room, str):
+            skip(room)
             continue
-        device = devices[0]
-        if any(d.kind != "phone" or d.simulated != device.simulated for d in devices):
-            skip("mixed sensors")
+        if not room.single:
+            roots.append(room)
             continue
-        centre: Position | None = None
-        if head.centre is not None:
-            gps = to_shape(head.centre)
-            if not isinstance(gps, Point) or gps.is_empty:
-                skip("invalid GPS")
-                continue
-            centre = (gps.x, gps.y)
-        else:
-            for scan in scans:
-                capture = db.get(Capture, scan.capture_id) if scan.capture_id else None
-                if capture and (fix := capture_fix(capture.metadata_)):
-                    centre = fix
-                    break
-        if centre is None:
-            skip("no reliable GPS")
-            continue
-        if len(scans) != 1 or len(devices) != 1 or scans[0].sensor_id != device.id:
-            roots.append((head, device, centre))
-            continue
-        views = baseline(db, head.id, device.id)
+        views = baseline(db, head.id, room.device.id)
         if not views:
             skip("no RGB-D baseline")
             continue
-        options = (
-            (root.id, baseline(db, root.id))
-            for root, sensor, fix in roots
-            if root.phone_owned == head.phone_owned
-            and sensor.simulated == device.simulated
-            and within_radius(fix, centre)
-        )
-        match = choose(views, options)
+        match = choose(views, compatible(db, roots, room))
         if match:
             target, fit = match
             sys.stdout.write(
@@ -123,19 +158,59 @@ def plan(db: Session) -> Iterator[tuple[UUID, UUID, UUID]]:
                     {
                         "source": str(head.id),
                         "target": str(target),
-                        "scan": str(scans[0].id),
+                        "scan": str(room.scans[0].id),
                         **fit.stats,
                     }
                 )
                 + "\n"
             )
-            yield head.id, scans[0].id, target
+            yield head.id, room.scans[0].id, target
         else:
             skip("no unique automatic match")
-            roots.append((head, device, centre))
+            roots.append(room)
+
+
+def recheck(db: Session, source: UUID, scan: UUID, target: UUID) -> str | None:
+    """Re-run the plan's whole decision for one merge, under its locks.
+
+    Planning reads a separate snapshot, so a second visit, a new competing
+    place or a deleted target can arrive before --apply. The caller holds the
+    scan and both place locks in a SERIALIZABLE transaction, so what this
+    sees is what the merge commits against. Returns why it no longer holds.
+    """
+    room = assess(db, scene(db, source))
+    if isinstance(room, str):
+        return room
+    if not room.single or room.scans[0].id != scan:
+        return "source has another visit or phone"
+    views = baseline(db, source, room.device.id)
+    if not views:
+        return "no RGB-D baseline"
+    roots: list[Room] = []
+    for head in heads(db):
+        if head.id == source:
+            break
+        other = assess(db, head)
+        if not isinstance(other, str):
+            roots.append(other)
+    match = choose(views, compatible(db, roots, room))
+    if match is None:
+        return "no unique automatic match"
+    if match[0] != target:
+        return "another place now matches"
+    return None
+
+
+class PlanChangedError(Exception):
+    """The planned merge no longer holds. Nothing was written."""
 
 
 def apply(db: Session, source: UUID, scan: UUID, target: UUID) -> UUID:
+    lock_scan(db, scan)
+    for key in sorted([source, target]):
+        scene(db, key, lock=True)
+    if reason := recheck(db, source, scan, target):
+        raise PlanChangedError(reason)
     _, event = transfer(db, source, scan, s.MoveScan(scene_id=target), archive=True)
     return event
 
@@ -279,17 +354,29 @@ def main() -> None:
         return
     # One transaction per merge. A failure, or a dropped connection, loses
     # only that merge, and an undo id is printed only after its commit.
+    counts = {"merged": 0, "skipped": 0, "failed": 0}
     for change in changes:
         with factory() as db:
             transaction(db, write=True)
             try:
                 event = apply(db, *change)
                 db.commit()
+            except PlanChangedError as exc:
+                db.rollback()
+                counts["skipped"] += 1
+                say({"source": str(change[0]), "scan": str(change[1]), "skip": f"changed: {exc}"})
+                continue
             except (ConflictError, NotFoundError, DBAPIError) as exc:
                 db.rollback()
+                counts["failed"] += 1
                 say({"source": str(change[0]), "scan": str(change[1]), "error": str(exc)})
                 continue
+        counts["merged"] += 1
         sys.stdout.write(f"Committed. Undo with --undo {event} --apply\n")
+    say(counts)
+    # Exit status alone says whether every planned merge landed.
+    if counts["skipped"] or counts["failed"]:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

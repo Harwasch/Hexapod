@@ -116,6 +116,8 @@ def test_archived_visit_round_trip(monkeypatch: pytest.MonkeyPatch) -> None:
 
     db.get.side_effect = lambda model, key, **kwargs: rows.get((model, key))
     db.add.side_effect = add
+    # The plan recheck reads real tables; it is covered against PostGIS below.
+    monkeypatch.setattr(merge, "recheck", lambda *args: None)
     event = merge.apply(db, source.id, scan.id, target.id)
     assert scan.scene_id == target.id and device.retired
     assert scan.pose[0] == pytest.approx(-1)
@@ -187,8 +189,12 @@ def test_each_merge_commits_alone_and_prints_undo_after_commit(
         merge, "get_session_factory", lambda: sessionmaker(bind=engine, expire_on_commit=False)
     )
     monkeypatch.setattr("sys.argv", ["merge_places", "--apply"])
-    merge.main()
+    # One merge failed, so the exit status says not everything landed.
+    with pytest.raises(SystemExit) as failed:
+        merge.main()
+    assert failed.value.code == 1
     out = capsys.readouterr().out
+    assert '{"merged": 1, "skipped": 0, "failed": 1}' in out
     committed = [line for line in out.splitlines() if line.startswith("Committed")]
     assert len(committed) == 1 and str(bad[1]) in out
     db.expire_all()
@@ -220,3 +226,58 @@ def test_offline_merge_also_requires_a_decisive_lead(monkeypatch: pytest.MonkeyP
     fits = iter([Fit(np.eye(4), stats(inliers=n)) for n in (320, 290)])
     monkeypatch.setattr(merge, "solve", lambda *_: next(fits))
     assert merge.choose([], [(uuid4(), []), (uuid4(), [])]) is None
+
+
+def test_apply_rechecks_each_planned_merge_under_its_locks(
+    rooms: TestClient,
+    db: Session,
+    engine: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from datetime import timedelta
+    from uuid import UUID
+
+    from sqlalchemy import update
+    from sqlalchemy.orm import sessionmaker
+
+    from app.models.base import utcnow
+    from app.models.scene import Scene, SceneScan
+
+    place, old = mergeable(rooms)
+    (planned,) = list(merge.plan(db))
+    db.commit()
+    # Between planning and --apply, a competing older place appears...
+    _, rival = start(rooms, [observation()], choice="new")
+    rows = db.get(Scene, UUID(rival)), db.get(Scene, UUID(place))
+    assert rows[0] is not None and rows[1] is not None
+    db.execute(
+        update(Scene)
+        .where(Scene.id == rows[0].id)
+        .values(created_at=rows[1].created_at - timedelta(seconds=1))
+    )
+    db.execute(
+        update(SceneScan).where(SceneScan.scene_id == rows[0].id).values(stopped_at=utcnow())
+    )
+    db.commit()
+    with pytest.raises(merge.PlanChangedError, match="no unique automatic match"):
+        merge.apply(db, *planned)
+    db.rollback()
+    db.execute(update(Scene).where(Scene.id == rows[0].id).values(deleted_at=utcnow()))
+    # ...and the source gains a second visit.
+    db.add(SceneScan(id=uuid4(), scene_id=UUID(old), started_at=utcnow(), stopped_at=utcnow()))
+    db.commit()
+    monkeypatch.setattr(merge, "plan", lambda _: iter([planned]))
+    monkeypatch.setattr(
+        merge, "get_session_factory", lambda: sessionmaker(bind=engine, expire_on_commit=False)
+    )
+    monkeypatch.setattr("sys.argv", ["merge_places", "--apply"])
+    with pytest.raises(SystemExit) as stop:
+        merge.main()
+    assert stop.value.code == 1
+    out = capsys.readouterr().out
+    assert "changed: source has another visit or phone" in out and "Committed" not in out
+    assert '"skipped": 1' in out
+    db.expire_all()
+    # Nothing moved.
+    assert len(rooms.get(f"{ROOT}/{place}/snapshot").json()["scans"]) == 1
