@@ -89,7 +89,9 @@ def test_leased_review_and_history(client: TestClient, monkeypatch: MonkeyPatch)
     assert client.post(url + "/claim", json=dict(claim, task=tasks[0]["id"])).status_code == 409
     assert client.post(url + "/claim", json=claim).status_code == 409
     assert client.post(url + "/rollback/1").json()["version"]["version"] == 3
-    assert client.get(versions + "/1").json()["objects"] == [box, lamp]
+    historical = client.get(versions + "/1")
+    assert historical.is_success, historical.text
+    assert historical.json()["objects"] == [box, lamp]
     lamp_id = "agent:model:lamp"
     assert client.post(scene + "/versions", json={"op": "remove", "id": lamp_id}).status_code == 422
     items = client.get(scene + "/snapshot").json()["elements"]

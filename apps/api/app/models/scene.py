@@ -14,6 +14,21 @@ class Scene(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "scenes"
     __table_args__ = (Index("places_nearby", "centre", postgresql_using="gist"),)
     name: Mapped[str] = mapped_column(String(160))
+    # ADR 0024 keeps the old nullable columns until the rollout is complete.
+    # Give them separate names so SceneRead always gets visit fields from SceneScan.
+    _legacy_capture_id: Mapped[UUID | None] = mapped_column(
+        "capture_id", ForeignKey("captures.id", ondelete="SET NULL"), unique=True, deferred=True
+    )
+    _legacy_scan_id: Mapped[UUID | None] = mapped_column("scan_id", unique=True, deferred=True)
+    _legacy_stopped_at: Mapped[datetime | None] = mapped_column(
+        "stopped_at", DateTime(timezone=True), deferred=True
+    )
+    _legacy_quality: Mapped[str | None] = mapped_column("quality", deferred=True)
+    _legacy_build_job_id: Mapped[UUID | None] = mapped_column(
+        "build_job_id",
+        ForeignKey("jobs.id", ondelete="SET NULL", deferrable=True, initially="DEFERRED"),
+        deferred=True,
+    )
     phone_owned: Mapped[bool] = mapped_column(default=False)
     keep_improving: Mapped[bool] = mapped_column(default=False)
     centre: Mapped[Any | None] = mapped_column(Geography("POINT", srid=4326, spatial_index=False))

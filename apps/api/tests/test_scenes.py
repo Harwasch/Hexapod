@@ -285,3 +285,22 @@ def test_presence_and_deletion(client: TestClient, monkeypatch: MonkeyPatch, db:
     for table in (Sensor, Element, Revision, SceneEvent, ScenePreview, LibraryEntry):
         assert not db.scalar(select(table).where(table.scene_id == UUID(scene)))
     assert not db.scalar(select(Calibration).where(Calibration.sensor_id == UUID(sid)))
+
+
+def test_rollout_columns_are_preserved_but_not_exposed_as_the_current_visit(
+    client: TestClient, db: Session
+) -> None:
+    from app.models.scene import Scene
+
+    root = "/api/v1/scenes"
+    place = client.post(root, json={"name": "Studio"}).json()
+    row = db.get(Scene, UUID(place["id"]))
+    assert row is not None
+    old = uuid4()
+    row._legacy_scan_id = old
+    row._legacy_quality = "max"
+    db.commit()
+    current = client.get(root + "/" + place["id"]).json()
+    assert current["scanId"] is None and current["quality"] is None
+    db.expire_all()
+    assert row._legacy_scan_id == old
