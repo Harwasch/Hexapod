@@ -168,6 +168,15 @@ enum CaptureInventory {
     return LocalCapture(directory: location, upload: nil, quarantined: true)
   }
 
+  // Serialize the upload.json rename with inspect(), which would otherwise
+  // quarantine a healthy scan if the file vanished between stat and load.
+  static func requireFullArchive(for capture: LocalCapture) throws {
+    try lock.withLock {
+      _ = try validate(capture.directory)
+      try FullArchive.require(in: capture.uploadDirectory)
+    }
+  }
+
   private static func validate(_ directory: URL) throws -> CaptureManifest {
     let manifest = try ScanMetadata.manifest(directory)
     var names: Set<String> = ["manifest.json"]

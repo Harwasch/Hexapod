@@ -104,8 +104,8 @@ private func size(_ url: URL) throws -> Int {
   try Data("{}".utf8).write(to: root.appendingPathComponent("upload.json"))
   #expect(!FullArchive.mayOmit(in: root))
   // A crash between marker and cleanup still leaves only a full rebuild.
-  FullArchive.require(in: root)
-  FullArchive.require(in: root)
+  try FullArchive.require(in: root)
+  #expect(throws: UploadError.self) { try FullArchive.require(in: root) }
   #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("upload.json").path))
   #expect(!FullArchive.mayOmit(in: root))
 }
@@ -140,4 +140,48 @@ private func size(_ url: URL) throws -> Int {
   #expect(left.contains(FullArchive.marker))
   #expect(left.isDisjoint(with: ["upload.json", "capture.hexcap"]))
   #expect(!FullArchive.mayOmit(in: uploads))
+}
+
+@Test @MainActor func fullArchiveResetRetainsManualSiteAndIgnoresStaleCompletedRow() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let folder = try recording(root)
+  let scan = try #require(UUID(uuidString: folder.lastPathComponent))
+  var short = try UploadState(bundleID: scan, name: "Manual site", totalBytes: 5)
+  short.storedInCloud = true
+  short.siteID = UUID()
+  let row = LocalCapture(directory: folder, upload: short)
+  let uploads = row.uploadDirectory
+  try FileManager.default.createDirectory(at: uploads, withIntermediateDirectories: true)
+  let file = uploads.appendingPathComponent("upload.json")
+  try short.save(to: file)
+  let queue = CaptureUploadQueue(fixtureAPI: nil)
+  await queue.requireFullArchive(row)
+  #expect(!FileManager.default.fileExists(atPath: file.path))
+  #expect(try UploadState.load(from: uploads.appendingPathComponent(FullArchive.marker)) == short)
+  #expect(queue.presentation(for: row, backgrounded: false).phase != .stored)
+  #expect(!queue.canDelete(row))
+  // A second reset must not discard the new upload's state.
+  let full = try UploadState(bundleID: scan, name: short.name, totalBytes: 100)
+  try full.save(to: file)
+  #expect(throws: UploadError.self) { try FullArchive.require(in: uploads) }
+  #expect(try UploadState.load(from: file) == full)
+}
+
+@Test @MainActor func fullArchiveResetKeepsEvidenceWhenAMemberIsMissing() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let folder = try recording(root)
+  let row = LocalCapture(directory: folder, upload: nil)
+  let uploads = row.uploadDirectory
+  try FileManager.default.createDirectory(at: uploads, withIntermediateDirectories: true)
+  let archive = uploads.appendingPathComponent("capture.hexcap")
+  try PreparedArchive.ensure(bundle: folder, archive: archive, omitting: [depth: String(repeating: "a", count: 64)])
+  let file = uploads.appendingPathComponent("upload.json")
+  try UploadState(name: "Room", totalBytes: UInt64(size(archive))).save(to: file)
+  try FileManager.default.removeItem(at: folder.appendingPathComponent("rgb.mov"))
+  let queue = CaptureUploadQueue(fixtureAPI: nil)
+  await queue.requireFullArchive(row)
+  #expect(FileManager.default.fileExists(atPath: file.path))
+  #expect(FileManager.default.fileExists(atPath: archive.path))
 }

@@ -58,6 +58,8 @@ import Upload
   private var uploaders: [String: BundleUploader] = [:]
   private var refinementTasks: [String: Task<Void, Never>] = [:]
   private(set) var pendingRefinements: Set<String> = []
+  // LocalCapture is an immutable UI snapshot. Ignore its pre-reset completion.
+  private var replaced: Set<String> = []
   private var starting: Set<String> = []
   private(set) var states: [String: UploadState] = [:]
   private(set) var issues: [String: String] = [:]
@@ -79,18 +81,22 @@ import Upload
     return live
   }
 
+  private func saved(_ capture: LocalCapture) -> UploadState? {
+    replaced.contains(capture.id) ? nil : capture.upload
+  }
+
   func presentation(for capture: LocalCapture, backgrounded: Bool) -> UploadPresentation {
     let id = capture.id
     let waiting = backgrounded || offline || (!starting.contains(id) &&
       (issues[id] != nil || uploaders[id] == nil))
-    return UploadPresentation(current(states[id], disk: capture.upload), starting: starting.contains(id),
+    return UploadPresentation(current(states[id], disk: saved(capture)), starting: starting.contains(id),
       waiting: waiting, failed: preparationFailures.contains(id))
   }
 
   func canDelete(_ capture: LocalCapture) -> Bool {
     guard !capture.quarantined, !starting.contains(capture.id) else { return false }
     if capture.interrupted { return !RecordingDirectories.shared.contains(capture.directory) }
-    guard let state = states[capture.id] ?? capture.upload else { return issues[capture.id] != nil }
+    guard let state = states[capture.id] ?? saved(capture) else { return issues[capture.id] != nil }
     return state.uploadComplete || state.lastError != nil || state.paused == true
   }
 
@@ -130,7 +136,7 @@ import Upload
     let id = capture.id
     let directory = capture.uploadDirectory
     var book = UploadRetryBook.current(directory, now: now())
-    if (states[id] ?? capture.upload)?.uploadComplete == true {
+    if (states[id] ?? saved(capture))?.uploadComplete == true {
       UploadRetryBook.clear(directory)
       return true
     }
@@ -194,28 +200,35 @@ import Upload
     }
     defer { starting.remove(id) }
     guard await attempt(capture, siteName: siteName, siteID: siteID) else { return }
-    await requireFullArchive(capture)
+    guard await requireFullArchive(capture) else { return }
     // The server refuses only the short archive's size, so this rebuild goes through.
     if await attempt(capture, siteName: siteName, siteID: siteID) { issues[id] = "Retry upload" }
   }
 
   /// The server lost members the archive left out. Only this phone still has them:
   /// forget the upload state and the short archive, and never omit again for this scan.
-  func requireFullArchive(_ capture: LocalCapture) async {
+  @discardableResult func requireFullArchive(_ capture: LocalCapture) async -> Bool {
     await stop(capture)
-    let directory = capture.uploadDirectory
-    await Task.detached(priority: .utility) { FullArchive.require(in: directory) }.value
-    UploadRetryBook.clear(directory)
+    do {
+      try await Task.detached(priority: .utility) {
+        try CaptureInventory.requireFullArchive(for: capture)
+      }.value
+    } catch {
+      issues[capture.id] = "Retry upload"
+      return false
+    }
+    replaced.insert(capture.id)
     states[capture.id] = nil
     issues[capture.id] = nil
     preparationFailures.remove(capture.id)
+    return true
   }
 
   /// One pass of preparation and upload. True when the server asked for a full archive.
   private func attempt(_ capture: LocalCapture, siteName: String?, siteID: UUID?) async -> Bool {
     let id = capture.id
     if states[id] == nil, FileManager.default.fileExists(
-      atPath: capture.uploadDirectory.appendingPathComponent("upload.json").path) { states[id] = capture.upload }
+      atPath: capture.uploadDirectory.appendingPathComponent("upload.json").path) { states[id] = saved(capture) }
     issues[id] = nil
     preparationFailures.remove(id)
     if let fixtureAPI {
@@ -259,10 +272,14 @@ import Upload
           if !FileManager.default.fileExists(atPath: directory.appendingPathComponent("upload.json").path) {
             try PreparedArchive.ensure(bundle: capture.directory, archive: archive, omitting: omitting)
           }
+          // A site picked manually after Stop may exist only in the rejected state.
+          let prior = try? UploadState.load(from: directory.appendingPathComponent(FullArchive.marker))
+          if let original = prior?.apiBase, original != api.absoluteString { throw UploadError.invalidState }
           return try BundleUploader(
             directory: directory, archive: archive,
-            name: chosenName ?? "Capture", scanID: UUID(uuidString: capture.directory.lastPathComponent),
-            siteID: chosenSiteID, apiBase: api,
+            name: chosenName ?? prior?.name ?? "Capture", scanID: prior?.bundleID ?? UUID(uuidString: id),
+            placement: prior?.placement.map(BundlePlacementSource.explicit) ?? .bundleGPS,
+            siteID: siteID ?? prior?.siteID ?? chosenSiteID, apiBase: api,
             token: { APICredentials.token }, transport: PhoneHistory.UploadTransport(),
             beginBackgroundTask: Self.beginBackgroundTask)
         }.value
@@ -409,7 +426,7 @@ import Upload
       try await uploader.refineInCloud()
     } catch UploadError.archiveIncomplete {
       // Every caller, the Refine button included, gets the full upload going.
-      await requireFullArchive(capture)
+      guard await requireFullArchive(capture) else { throw UploadError.invalidState }
       await start(capture, siteName: nil, siteID: nil)
       throw UploadError.archiveIncomplete
     }
@@ -505,13 +522,16 @@ enum FullArchive {
       && !fm.fileExists(atPath: directory.appendingPathComponent("upload.json").path)
   }
 
-  /// Marker first, so a crash part way can only leave a full rebuild to do.
-  static func require(in directory: URL) {
+  /// One same-directory rename commits both the marker and retirement of the
+  /// short upload. A kill after it leaves no upload.json to suppress preparation.
+  static func require(in directory: URL) throws {
     let fm = FileManager.default
-    try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
-    fm.createFile(atPath: directory.appendingPathComponent(marker).path, contents: Data())
+    let destination = directory.appendingPathComponent(marker)
+    guard !fm.fileExists(atPath: destination.path) else { throw UploadError.invalidState }
+    UploadRetryBook.clear(directory)
+    try fm.moveItem(at: directory.appendingPathComponent("upload.json"), to: destination)
     for name in (try? fm.contentsOfDirectory(atPath: directory.path)) ?? []
-    where name == "upload.json" || name.hasPrefix("capture.hexcap")
+    where name == "capture.hexcap" || name == "capture.hexcap.partial"
       || (name.hasPrefix("part") && name.hasSuffix(".body")) {
       try? fm.removeItem(at: directory.appendingPathComponent(name))
     }
