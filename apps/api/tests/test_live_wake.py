@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
@@ -23,6 +24,7 @@ from app.api.deps import _db
 from app.api.v1 import places, scenes
 from app.config import Settings
 from app.main import create_app
+from app.schemas.scene import GrantRequest
 from app.services import live_wake, phone_key
 from app.services.live_wake import FRESH_S, PENDING_S, LiveState, LiveWaker, room_origin
 from app.services.ratelimit import LIVE_WAKE, RateLimits
@@ -363,3 +365,49 @@ def test_active_scenes_skip_a_stopped_room(monkeypatch: pytest.MonkeyPatch) -> N
         live_room_fly_token=ROOM_TOKEN, livekit_api_key="k", livekit_api_secret="s" * 32
     )
     assert asyncio.run(scenes.room_sensors(config)) == []
+
+
+def test_camera_grant_wakes_services_but_worker_does_not(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    scene = uuid.uuid4()
+    device = uuid.uuid4()
+    config = settings(livekit_api_key="k", livekit_api_secret="s" * 32)
+    nudge = Mock()
+    monkeypatch.setattr(live_wake.WAKER, "nudge", nudge)
+    monkeypatch.setattr(scenes, "scene", Mock())
+    monkeypatch.setattr(scenes, "sensor", Mock(return_value=SimpleNamespace(id=device)))
+    scenes.room_grant(scene, GrantRequest(role="worker"), Mock(), config)
+    nudge.assert_not_called()
+    scenes.room_grant(scene, GrantRequest(role="sensor", sensor_id=device), Mock(), config)
+    nudge.assert_called_once_with(config)
+
+
+def test_grant_does_not_wait_for_discovery_or_spawn_one_thread_per_grant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import Mock
+
+    live = waker(Fake(), Clock())
+    thread = Mock()
+    monkeypatch.setattr(threading, "Thread", thread)
+    seen_lock = Mock()
+    monkeypatch.setattr(live, "_seen_lock", seen_lock)
+    for _ in range(20):
+        live.nudge(settings())
+    assert live._seen_invalidated.is_set()
+    thread.return_value.start.assert_called_once()
+
+
+def test_wake_just_before_idle_exit_recovers_a_late_stop() -> None:
+    fake, clock = Fake(state="started"), Clock()
+    later: list[Callable[[], object]] = []
+    live = waker(fake, clock, later)
+    assert live.wake(settings()).services == "up"
+    # Discovery already sampled the old mark, but Fly hadn't seen the exit yet.
+    fake.machines[0]["state"] = "stopped"
+    clock.now += live_wake.RECHECK_AFTER_S
+    assert len(later) == 1
+    later.pop()()
+    assert fake.calls("start") == 1
+    assert not later

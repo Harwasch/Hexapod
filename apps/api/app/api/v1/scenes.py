@@ -722,7 +722,11 @@ def room_grant(
         if not value.sensor_id:
             raise InvalidInputError("Missing sensorId")
         participant = sensor(db, scene_id, value.sensor_id).id
-    return mint(settings, scene_id, value.role, participant)
+    grant = mint(settings, scene_id, value.role, participant)
+    if value.role == "sensor":
+        # A fixed camera can reconnect long after the supervisor went to sleep.
+        live_wake.WAKER.nudge(settings)
+    return grant
 
 
 def visible_preview(db: Session, scene_id: UUID, version: int) -> ScenePreview:

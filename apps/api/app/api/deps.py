@@ -389,7 +389,7 @@ def limit_cell_map(request: Request, settings: SettingsDep) -> None:
 
 
 def limit_live_wake(request: Request, settings: SettingsDep) -> None:
-    """One live pre-wake per token: see app/services/ratelimit.py."""
+    """Limit live pre-wakes per client IP or IPv6 /64: see app/services/ratelimit.py."""
     limits_of(request).live_wake.take(client_key(request, settings))
 
 

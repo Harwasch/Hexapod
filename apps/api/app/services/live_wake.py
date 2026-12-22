@@ -101,11 +101,13 @@ class LiveWaker:
         self._transport = transport
         self._later = later or _later
         self._lock = threading.Lock()
+        self._nudging = threading.Lock()
         self._state: LiveState | None = None
         self._checked_at = 0.0
         self._wanted_at: float | None = None
         self._recheck = False
         self._seen_lock = threading.Lock()
+        self._seen_invalidated = threading.Event()
         self._room_seen: bool | None = None
         self._room_seen_at = 0.0
 
@@ -117,6 +119,9 @@ class LiveWaker:
     def wake(self, settings: Settings) -> LiveState:
         """Mark the live stack wanted, start whatever is stopped, and say what is up."""
         self._wanted_at = self._clock()
+        return self._wake(settings, checks=3)
+
+    def _wake(self, settings: Settings, checks: int) -> LiveState:
         if not managed(settings):
             return LiveState("unmanaged", "unmanaged")
         with self._lock:
@@ -127,9 +132,12 @@ class LiveWaker:
                 services, stopping = self._services(settings)
                 state = LiveState(room.result(), services)
             self._state, self._checked_at = state, self._clock()
-            if stopping and not self._recheck:
+            # Fly can still report "started" after the supervisor's last poll.
+            # Verify once after the exit race, and bound retries during outages.
+            verify = (checks == 3 and services == "up") or stopping or services == "unavailable"
+            if checks and verify and not self._recheck:
                 self._recheck = True
-                self._later(RECHECK_AFTER_S, lambda: self._again(settings))
+                self._later(RECHECK_AFTER_S, lambda: self._again(settings, checks - 1))
         if state.room != "up" or state.services != "up":
             log.info("live wake: room %s, services %s", state.room, state.services)
         return state
@@ -137,20 +145,33 @@ class LiveWaker:
     def nudge(self, settings: Settings) -> None:
         """What a phone grant calls: mark wanted and wake off the request path."""
         self._wanted_at = self._clock()
-        # The phone is about to join: discovery must ask the room again, not the cache.
-        self._forget_room()
+        # Never take the discovery lock on the grant path: it spans a Fly request.
+        # The background wake also invalidates any listing still in flight.
+        self._seen_invalidated.set()
         if not managed(settings):
             return
         if self._state == LiveState("up", "up") and self._clock() - self._checked_at < FRESH_S:
             return
-        thread = threading.Thread(target=self.wake, args=(settings,), daemon=True)
-        thread.start()
+        if not self._nudging.acquire(blocking=False):
+            return
 
-    def _again(self, settings: Settings) -> None:
+        def run() -> None:
+            try:
+                self.wake(settings)
+            finally:
+                self._nudging.release()
+
+        try:
+            threading.Thread(target=run, daemon=True).start()
+        except RuntimeError:
+            self._nudging.release()
+            log.warning("live wake: could not schedule background wake")
+
+    def _again(self, settings: Settings, checks: int) -> None:
         with self._lock:
             self._recheck = False
             self._state = None
-        self.wake(settings)
+        self._wake(settings, checks)
 
     def _ttl(self) -> float:
         return FRESH_S if self._state == LiveState("up", "up") else PENDING_S
@@ -168,7 +189,12 @@ class LiveWaker:
             return False
         with self._seen_lock:
             now = self._clock()
-            if self._room_seen is None or now - self._room_seen_at >= ROOM_SEEN_S:
+            if (
+                self._room_seen is None
+                or self._seen_invalidated.is_set()
+                or now - self._room_seen_at >= ROOM_SEEN_S
+            ):
+                self._seen_invalidated.clear()
                 machines = self._list(token, settings.live_room_app, "room")
                 self._room_seen = bool(machines) and all(
                     state in _STARTABLE for _, state in machines or []
@@ -176,15 +202,11 @@ class LiveWaker:
                 self._room_seen_at = now
             return self._room_seen
 
-    def _forget_room(self) -> None:
-        with self._seen_lock:
-            self._room_seen = None
-
     def _room(self, settings: Settings) -> State:
-        self._forget_room()
+        self._seen_invalidated.set()
         if settings.live_room_fly_token:
             state, _ = self._bring_up(settings.live_room_fly_token, settings.live_room_app, "room")
-            self._forget_room()
+            self._seen_invalidated.set()
             return state
         # Without a room token: any request through Fly's proxy starts the room.
         origin = room_origin(settings.livekit_url)
