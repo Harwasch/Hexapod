@@ -1,5 +1,6 @@
 """Shared Modal dispatch and local functional tests. This module never deploys an app."""
 
+import asyncio
 import os
 from collections.abc import Awaitable, Callable
 
@@ -61,21 +62,38 @@ def dispatch(operation: str, data: Row) -> Row:
     raise ValueError("unsupported compute request")
 
 
+def modal_plan(reserved: int, calls: int = 1) -> tuple[str, int]:
+    """Validate the configured upper bound without contacting Modal or taking a lease."""
+    name = os.getenv("AGENT_MODAL_APP", "").strip()
+    try:
+        limit = int(os.getenv("AGENT_MODAL_CALL_CENTS", "0"))
+    except ValueError:
+        raise Blocked("Modal unconfigured") from None
+    if not name or not 1 <= limit <= 500:
+        raise Blocked("Modal unconfigured")
+    if reserved + calls * limit > 500:
+        raise Blocked("scan budget exhausted")
+    return name, limit
+
+
 class Compute:
-    def __init__(self, reserve: Callable[[int], Awaitable[None]]):
+    def __init__(self, reserve: Callable[[int], Awaitable[None]], reserved: int = 0):
         self.reserve = reserve
+        self.reserved = reserved
         self.cents = 0
+        self.lock = asyncio.Lock()
+
+    def check_judge(self) -> None:
+        modal_plan(self.reserved + self.cents)
 
     async def __call__(self, operation: str, data: Row) -> Row:
         # No auto-deploy, retries or local quality fallback. A verified per-invocation
         # upper bound must cover cold start, transfer, GPU, CPU and memory.
-        name = os.environ.get("AGENT_MODAL_APP")
-        limit = int(os.environ.get("AGENT_MODAL_CALL_CENTS", "0"))
-        if not name or not 1 <= limit <= 500:
-            raise Blocked("Modal unconfigured")
-        if self.cents + limit > 500:
-            raise Blocked("job budget")
-        await self.reserve(limit)
-        self.cents += limit
+        async with self.lock:
+            # Parallel optional tools must leave room for the mandatory judge.
+            calls = 1 if operation == "judge" else 2
+            name, limit = modal_plan(self.reserved + self.cents, calls)
+            await self.reserve(limit)
+            self.cents += limit
         fn = modal.Function.from_name(name, "dispatch")
         return await fn.remote.aio(operation, data)

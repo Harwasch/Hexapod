@@ -227,7 +227,7 @@ async def test_model_boundary_and_quotas(monkeypatch, tmp_path):
     reserve.assert_not_called()
 
 
-@pytest.mark.parametrize("reject", ["", "numeric", "review", "unseen"])
+@pytest.mark.parametrize("reject", ["", "numeric", "review", "unseen", "last_call"])
 async def test_two_contexts_per_edit_and_only_reviewed_writes(monkeypatch, tmp_path, reject):
     import json
     from unittest.mock import AsyncMock, MagicMock
@@ -236,6 +236,8 @@ async def test_two_contexts_per_edit_and_only_reviewed_writes(monkeypatch, tmp_p
     from agent.vision import jpeg
     from agent.workspace import Workspace
 
+    monkeypatch.setenv("AGENT_MODAL_APP", "test")
+    monkeypatch.setenv("AGENT_MODAL_CALL_CENTS", "500" if reject == "last_call" else "50")
     order = []
     drafts = []
     room = MagicMock(mesh={})
@@ -292,7 +294,8 @@ async def test_two_contexts_per_edit_and_only_reviewed_writes(monkeypatch, tmp_p
 
     job.models.ask = ask
 
-    async def compute(op, payload):
+    async def compute(self, op, payload):
+        self.cents += 500 if reject == "last_call" else 50
         order.append("judge")
         assert op == "judge" and payload["held"][0].ref == "kf:cam:85"
         before = {"psnr": 20 + len(drafts), "lpips": 0.1, "depthMm": 10}
@@ -304,9 +307,12 @@ async def test_two_contexts_per_edit_and_only_reviewed_writes(monkeypatch, tmp_p
             "worst": [jpeg(view(85).image)],
         }
 
-    job.compute = compute
+    monkeypatch.setattr(type(job.compute), "__call__", compute)
     await job.run(tmp_path)
-    if reject:
+    if reject == "last_call":
+        assert len(drafts) == 1
+        assert "build astra" not in order
+    elif reject:
         assert not drafts
         assert ("review astra" in order) == (reject != "numeric")
     else:

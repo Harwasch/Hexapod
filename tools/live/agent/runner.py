@@ -9,7 +9,7 @@ from typing import Any
 
 import aiohttp
 
-from agent.compute import Compute
+from agent.compute import Compute, modal_plan
 from agent.evidence import Row, Window, decode
 from agent.judge import improves
 from agent.models import Models
@@ -76,7 +76,8 @@ class Job:
     def __init__(self, room: Room, snapshot: Row, status: Row, views: Window):
         self.room, self.snapshot, self.status, self.views = room, snapshot, status, views
         self.lease = status["lease"]
-        self.compute = Compute(self.reserve)
+        key = self.lease.get("scan") or snapshot.get("scene", {}).get("id")
+        self.compute = Compute(self.reserve, status.get("reservedCents", {}).get(key, 0))
         self.models = Models()
 
     async def step(self, action: str, **kwargs: Any) -> None:
@@ -142,6 +143,9 @@ class Job:
         return True
 
     async def run(self, path: Path) -> None:
+        # The claim response is authoritative if another job spent the balance
+        # while we were downloading the training window.
+        self.compute.check_judge()
         work = Workspace(path)
         versions = self.status["versions"]
         parent = versions[-1]["version"] if versions else 0
@@ -188,6 +192,12 @@ class Job:
         initial = parent
         for author in ("opus", "astra"):
             if author == "astra":
+                try:
+                    self.compute.check_judge()
+                except Blocked as exc:
+                    # The initial publication succeeded. Do not retry that build.
+                    print(json.dumps({"event": "touches blocked", "reason": str(exc)}), flush=True)
+                    break
                 await self.step("touches", reason="astra")
                 studio.proposed = None
             purpose = (
@@ -260,6 +270,13 @@ async def tick(room: Room) -> bool:
     snapshot = await room.api("/snapshot")
     room.refresh(snapshot["sensors"])
     status = await room.api("/agent")
+    scans = snapshot.get("scans", [])
+    key = scans[-1]["id"] if scans else snapshot["scene"]["id"]
+    try:
+        modal_plan(status.get("reservedCents", {}).get(key, 0))
+    except Blocked as exc:
+        print(json.dumps({"event": "agent blocked", "reason": str(exc)}), flush=True)
+        return False
     views = await observations(room, snapshot)
     request = views.next_job(snapshot, status)
     if not request:

@@ -9,9 +9,23 @@ from uuid import UUID
 
 import aiohttp
 
+from agent.compute import modal_plan
+from agent.evidence import Row
 from agent.room import Room
 from agent.runner import tick
+from agent.workspace import Blocked
 from link import scene_headers
+
+
+def poll_key(entry: Row, status: Row, now: datetime) -> tuple:
+    """Only configuration or a replenished scan can clear a judge block."""
+    scan = entry["scanId"]
+    balances = status["reservedCents"]
+    plan = modal_plan(balances.get(scan or entry["id"], 0))
+    due = tuple(t["id"] for t in status["tasks"] if datetime.fromisoformat(t["due"]) <= now)
+    # Anonymous scan IDs are visible only in the snapshot. Wake on balance
+    # changes too, so tick can recheck the actual scan without a new frame.
+    return entry["version"], scan, entry["keepImproving"], due, plan, balances
 
 
 async def run() -> None:
@@ -25,42 +39,42 @@ async def run() -> None:
     if not args.scene and not (base and os.getenv("API_WRITE_TOKEN")):
         raise SystemExit("API_BASE_URL and API_WRITE_TOKEN required")
     previous: dict[str, tuple] = {}
+    blocked: dict[str, str] = {}
     async with aiohttp.ClientSession(headers=scene_headers()) as http:
         while True:
             try:
-                if args.scene:
-                    urls: list[tuple[str, tuple | None]] = [(args.scene, None)]
-                else:
-                    async with http.get(base + "/scenes") as response:
+                explicit = args.scene.rstrip("/") if args.scene else None
+                async with http.get(explicit or base + "/scenes") as response:
+                    response.raise_for_status()
+                    data = await response.json()
+                for entry in [data] if explicit else data:
+                    if (not explicit and not entry.get("thumbnailVersion")) or (
+                        entry["stoppedAt"] and not entry["keepImproving"]
+                    ):
+                        continue
+                    url = explicit or base + "/scenes/" + str(UUID(entry["id"]))
+                    async with http.get(url + "/agent") as response:
                         response.raise_for_status()
-                        scenes = await response.json()
-                    urls = []
-                    for entry in scenes:
-                        if not entry.get("thumbnailVersion") or (
-                            entry["stoppedAt"] and not entry["keepImproving"]
-                        ):
-                            continue
-                        url = base + "/scenes/" + str(UUID(entry["id"]))
-                        async with http.get(url + "/agent") as response:
-                            response.raise_for_status()
-                            status = await response.json()
-                        now = datetime.now(UTC)
-                        expiry = status["retryAt"] or (status["lease"] or {}).get("expires")
-                        if expiry and datetime.fromisoformat(expiry) > now:
-                            previous.pop(url, None)
-                            continue
-                        due = tuple(
-                            t["id"]
-                            for t in status["tasks"]
-                            if datetime.fromisoformat(t["due"]) <= now
-                        )
-                        key = (entry["version"], entry["scanId"], entry["keepImproving"], due)
-                        if previous.get(url) != key:
-                            urls.append((url, key))
-                for url, stamp in urls:
+                        status = await response.json()
+                    now = datetime.now(UTC)
+                    expiry = status["retryAt"] or (status["lease"] or {}).get("expires")
+                    if expiry and datetime.fromisoformat(expiry) > now:
+                        previous.pop(url, None)
+                        continue
+                    try:
+                        stamp = poll_key(entry, status, now)
+                    except Blocked as exc:
+                        previous.pop(url, None)
+                        if blocked.get(url) != str(exc):
+                            print("agent blocked", entry["id"], str(exc), flush=True)
+                            blocked[url] = str(exc)
+                        continue
+                    blocked.pop(url, None)
+                    if previous.get(url) == stamp:
+                        continue
                     previous.pop(url, None)
                     async with Room(url) as room:
-                        if not await tick(room) and stamp:
+                        if not await tick(room):
                             previous[url] = stamp
             except Exception as exc:  # noqa: BLE001 - reconnect on transport and native RTC failures
                 print("agent poll blocked", type(exc).__name__, flush=True)
