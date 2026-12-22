@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 from app.models import BundleSegment, Capture, CaptureDevice
 from app.models.base import utcnow
 from app.models.enums import CaptureStatus, UploadStatus
+from app.models.scene import SceneScan
 from app.schemas.capture import CaptureFileComplete, PresignedPart, UploadWindow
 from app.schemas.scene import SegmentCreate, SegmentMember, SegmentRead, SegmentUpload
 from app.services import captures, upload_diff
@@ -331,12 +332,15 @@ def require_full_archive(db: Session, capture_id: uuid.UUID) -> None:
 
     Idempotent. Drops every promise for the bundle (the sweep reclaims the objects),
     stops the diff from vouching again, and sets the short archive aside so that only
-    a different, full archive can be registered next.
+    a different, full archive can be registered next. The caller commits this
+    together with the failed job.
     """
     capture = db.get(Capture, capture_id, with_for_update=True, populate_existing=True)
     bundle_id = bundle_of(capture) if capture is not None else None
     if capture is None or bundle_id is None:
         return
+    # Serialize with held() before clearing promises, including any it just made.
+    db.get(SceneScan, bundle_id, with_for_update=True)
     file = capture.files[0] if len(capture.files) == 1 else None
     if file is not None and file.status is UploadStatus.COMPLETE:
         # Set the short archive aside: only another size can be registered next.
@@ -355,4 +359,3 @@ def require_full_archive(db: Session, capture_id: uuid.UUID) -> None:
     ):
         segment.promised = False
         segment.updated_at = utcnow()
-    db.commit()

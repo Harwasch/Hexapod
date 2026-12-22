@@ -368,12 +368,12 @@ class JobSupervisor:
             if bundle_segments.archive_incomplete(state.error_type, state.error):
                 # The same bytes fail the same way. Only the phone can help now, and
                 # its next run must fetch the new archive, never a kept short copy.
-                terminal = self._dead_letter(
-                    db, job, f"the phone must upload its full archive again: {state.error}"
+                return self._dead_letter(
+                    db,
+                    job,
+                    f"the phone must upload its full archive again: {state.error}",
+                    archive_incomplete=True,
                 )
-                bundle_segments.require_full_archive(db, job.capture_id)
-                shutil.rmtree(Workdir(workdir_root).input_path("upload"), ignore_errors=True)
-                return terminal
             if not state.preempted:
                 decision = self._read_failure(state, attempts, workdir_root)
                 if not decision.retry:
@@ -1039,7 +1039,13 @@ class JobSupervisor:
         return epochs.Rejection(stage_id=stage_id, gate=decision.rejected, located=located)
 
     def _dead_letter(
-        self, db: Session, job: Job, why: str, *, rejected: epochs.Rejection | None = None
+        self,
+        db: Session,
+        job: Job,
+        why: str,
+        *,
+        rejected: epochs.Rejection | None = None,
+        archive_incomplete: bool = False,
     ) -> Terminal:
         """Stop trying, and say why in the place the panel already renders.
 
@@ -1060,7 +1066,11 @@ class JobSupervisor:
         _end_transaction(db)
         self._cancel_recorded_calls(job.id, workdir_root)
         steps.stop_active_steps(db, job.id, RunStatus.ERROR)
-        db.refresh(job)
+        db.refresh(job, with_for_update=archive_incomplete)
+        if archive_incomplete and (
+            job.status is not RunStatus.IN_PROGRESS or job.claimed_by != self._config.worker_id
+        ):
+            return "lost"
         job.status = RunStatus.ERROR
         job.error = why
         self._failure = why
@@ -1068,6 +1078,10 @@ class JobSupervisor:
         capture = db.get(Capture, job.capture_id)
         if capture is not None:
             capture.status = CaptureStatus.ERROR
+        if archive_incomplete:
+            # A phone seeing the failed job can immediately request a retry. It must
+            # see the 409 in that same transaction, even if the worker dies now.
+            bundle_segments.require_full_archive(db, job.capture_id)
         if capture is not None and rejected is not None:
             try:
                 with db.begin_nested():

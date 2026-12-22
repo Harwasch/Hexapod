@@ -356,6 +356,46 @@ def test_worker_replaces_cached_short_input_on_another_machine(tmp_path: Path) -
     assert storage.download_file.call_count == 2
 
 
+@pytest.mark.parametrize("owner", [True, False])
+def test_only_claim_holder_commits_failure_and_rejection_together(
+    tmp_path: Path, owner: bool
+) -> None:
+    from app.models import BundleSegment, CaptureFile, RunStatus, UploadStatus
+    from app.models.scene import SceneScan
+
+    db = Mock(spec=Session)
+    bundle = uuid.uuid4()
+    file = CaptureFile(status=UploadStatus.COMPLETE, bytes=5)
+    capture = Capture(id=uuid.uuid4(), slug=f"hex-{bundle}", files=[file])
+    segment = BundleSegment(promised=True)
+    config = WorkerConfig(workdir_root=tmp_path, tidy_finished_runs=False)
+    job = Job(
+        id=uuid.uuid4(),
+        capture_id=capture.id,
+        status=RunStatus.IN_PROGRESS,
+        claimed_by=config.worker_id if owner else "other",
+    )
+    db.get.return_value = capture
+    db.in_transaction.return_value = False
+    db.scalars.side_effect = [Mock(**{"all.return_value": []}), [segment]]
+    failures = []
+
+    def commit() -> None:
+        if job.status is RunStatus.ERROR:
+            failures.append((file.status, segment.promised, capture.metadata_))
+
+    db.commit.side_effect = commit
+    supervisor = JobSupervisor(Mock(), Mock(), config)
+    outcome = supervisor._dead_letter(db, job, "missing", archive_incomplete=True)
+    if owner:
+        assert outcome == "error"
+        db.get.assert_any_call(SceneScan, bundle, with_for_update=True)
+        assert failures == [(UploadStatus.ERROR, False, {"fullArchive": {"rejectedBytes": 5}})]
+    else:
+        assert outcome == "lost" and segment.promised and file.status is UploadStatus.COMPLETE
+        assert not failures
+
+
 def test_segment_cleanup_index_and_downgrade_guard(monkeypatch: pytest.MonkeyPatch) -> None:
     from importlib.util import module_from_spec, spec_from_file_location
 
