@@ -95,6 +95,14 @@ BEGIN
     build_job_id = CASE WHEN ch_job AND (NOT fill OR v.build_job_id IS NULL)
       THEN s.build_job_id ELSE v.build_job_id END
   WHERE v.id = target;
+  -- A legacy phone sensor may predate a repaired visit. Never take a
+  -- sensor assigned to a different visit, or attach one across a move.
+  UPDATE scene_scans v SET sensor_id = (
+    SELECT p.id FROM scene_sensors p
+    WHERE p.scene_id = s.id AND p.kind = 'phone' AND NOT p.retired
+      AND NOT EXISTS (SELECT FROM scene_scans o WHERE o.sensor_id = p.id)
+    ORDER BY p.registered_at,p.id LIMIT 1
+  ) WHERE v.id = target AND v.scene_id = s.id AND v.sensor_id IS NULL;
   IF ch_capture THEN
     -- The archive may already belong to another visit. Keep that link.
     UPDATE scene_scans v SET capture_id = s.capture_id
@@ -133,6 +141,30 @@ CREATE TRIGGER scenes_legacy_sync
   AFTER INSERT OR UPDATE OF scan_id, stopped_at, quality, build_job_id, capture_id ON scenes
   FOR EACH ROW EXECUTE FUNCTION hex_sync_legacy_scan();
 
+-- On an old writer the sensor insert follows the scene insert.
+CREATE FUNCTION hex_legacy_sensor() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  UPDATE scene_scans v SET sensor_id = NEW.id FROM scenes s
+    WHERE s.id = NEW.scene_id AND v.id = s.scan_id
+      AND v.scene_id = s.id AND v.sensor_id IS NULL;
+  RETURN NULL;
+END $$;
+CREATE TRIGGER legacy_sensor_sync AFTER INSERT ON scene_sensors
+  FOR EACH ROW WHEN (NEW.kind = 'phone' AND NOT NEW.retired)
+  EXECUTE FUNCTION hex_legacy_sensor();
+
+-- A purged visit is intentional. Retire its old writer fields too, or
+-- reconciliation could recreate it without the original deletion timestamp.
+CREATE FUNCTION hex_forget_legacy_scan() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  UPDATE scenes SET scan_id=NULL, stopped_at=NULL, quality=NULL, build_job_id=NULL,
+                    capture_id=NULL
+    WHERE scan_id=OLD.id OR (scan_id IS NULL AND capture_id=OLD.capture_id);
+  RETURN NULL;
+END $$;
+CREATE TRIGGER legacy_scan_purged AFTER DELETE ON scene_scans
+  FOR EACH ROW EXECUTE FUNCTION hex_forget_legacy_scan();
+
 -- Idempotent repair. Creates rows only for visits with a known id, so a visit
 -- new code moved out of an anonymous room is never recreated as a ghost.
 CREATE FUNCTION hex_reconcile_legacy_scans() RETURNS integer LANGUAGE plpgsql AS $$
@@ -150,6 +182,10 @@ END $$;
 """
 
 DROP_SYNC = """
+DROP TRIGGER IF EXISTS legacy_scan_purged ON scene_scans;
+DROP FUNCTION IF EXISTS hex_forget_legacy_scan();
+DROP TRIGGER IF EXISTS legacy_sensor_sync ON scene_sensors;
+DROP FUNCTION IF EXISTS hex_legacy_sensor();
 DROP TRIGGER IF EXISTS scenes_legacy_sync ON scenes;
 DROP FUNCTION IF EXISTS hex_reconcile_legacy_scans();
 DROP FUNCTION IF EXISTS hex_sync_legacy_scan();
