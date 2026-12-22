@@ -74,7 +74,8 @@ forward, inbound firewall rule or operator key is needed on the PC.
 - A signed-in operator chooses **Pair Tapo** in the place. **Copy** and
   **Paste code** transfer a single-use, three-minute random code. The desktop
   exchanges it over HTTPS at the fixed WorldOps origin. The API stores SHA-256
-  digests only. A new code invalidates any pending code. One active bridge owns
+  digests only. A new bridge code replaces only the pending bridge code.
+  Phone codes for the place remain valid. One active bridge owns
   three fixed Tapo sensor IDs per place. Revoke before replacing it.
 - The publisher receives only the bridge credential on stdin and redacted
   status goes back over stdout. It uses the credential for lease and publish
@@ -96,11 +97,23 @@ forward, inbound firewall rule or operator key is needed on the PC.
   from change evidence. The server stores calibration history.
   Existing phone scan keyframes remain the source of metric reference data.
 
+## Idle services
+
+With cost-caps installed, the API wakes the room and scene services on an
+authorized publish grant. The two-second lease also requests a wake when the
+last wake is unknown or at least a minute old. This covers a services restart
+while LiveKit stays connected. The bridge token stays scoped to the Tapo
+routes. The PC needs no access to the wake or GPU endpoints.
+
+A connected bridge counts as sensor presence even when the scene has no
+viewer. Stop publishing to let the room and services go idle.
+
 ## Placement
 
-The change worker runs placement before a measured floor is required. It uses
-up to twelve visible phone RGB-D keyframes from the place, lifts depth-supported
-SIFT features into scene coordinates, and matches the latest camera frame.
+The change worker runs placement on the CPU without a GPU grant or a measured
+floor. It uses up to twelve visible phone RGB-D keyframes from the place,
+lifts depth-supported SIFT features into scene coordinates, and matches the
+latest camera frame.
 There is no initial camera pose, marker or tape input. The worker tries the
 existing rectified C210 lens prior and a range of square-pixel focal lengths
 at 640 × 360. PnP RANSAC and LM refine each candidate. Inlier count, fraction,

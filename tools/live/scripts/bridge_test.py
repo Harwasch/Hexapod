@@ -311,6 +311,16 @@ async def exercise(stack: ExitStack, log: Any, private: list[str], report: list[
             launch(camera(local + "fake0", images[0]))
             await until("camera restart", streaming, 45)
             report.append(f"camera restart {time.monotonic() - start_time:.3f} s")
+            # A services-only restart leaves LiveKit and the publisher running.
+            # Discovery must still see this place and a fresh worker must get all feeds.
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+            latest.clear()
+            assert await request(root + "/scenes/active", method="GET") == [path.rsplit("/", 1)[1]]
+            start_time = time.monotonic()
+            worker = launch(observe(path))
+            await until("worker restart", streaming)
+            report.append(f"worker restart {time.monotonic() - start_time:.3f} s")
             stop(server)
             worker.cancel()
             await asyncio.gather(worker, return_exceptions=True)

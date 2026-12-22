@@ -4,6 +4,8 @@ import asyncio
 import hashlib
 import secrets
 from datetime import timedelta
+from importlib import import_module
+from importlib.util import find_spec
 from typing import Annotated
 from uuid import UUID, uuid4
 
@@ -21,6 +23,11 @@ from app.schemas.base import CamelModel
 from app.schemas.scene import Grant
 from app.services import place_pairing
 from app.services.errors import ConflictError, UnauthorizedError
+
+# PROVISIONAL: use a normal import once cost-caps lands. Until then the
+# always-on stack has no waker. Let errors inside an installed module surface.
+_WAKE = "app.services.live_wake"
+live_wake = import_module(_WAKE) if find_spec(_WAKE) else None
 
 router = APIRouter(tags=["scenes"])
 CODE_SECONDS = 180
@@ -122,8 +129,14 @@ def authorize(db: DbSession, token: Token) -> tuple[UUID, list[Sensor]]:
 
 
 @router.post("/tapo/lease", status_code=204)
-def lease(db: DbSession, token: Token) -> None:
+def lease(db: DbSession, token: Token, settings: SettingsDep) -> None:
     authorize(db, token)
+    # The supervisor can exit while the room stays connected. Retry through
+    # existing leases without checking Fly on every two-second heartbeat.
+    if live_wake is not None:
+        age = live_wake.WAKER.wanted_age()
+        if age is None or age >= 60:
+            live_wake.WAKER.nudge(settings)
 
 
 @router.post("/tapo/publish")
@@ -153,6 +166,8 @@ def publish(db: DbSession, settings: SettingsDep, token: Token, response: Respon
             .to_jwt()
         )
         grants.append(Grant(url=settings.livekit_url, token=jwt, scene_id=sid, identity=identity))
+    if live_wake is not None:
+        live_wake.WAKER.nudge(settings)
     return grants
 
 

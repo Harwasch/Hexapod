@@ -3,6 +3,7 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from threading import Barrier
+from unittest.mock import Mock
 from uuid import UUID
 
 import jwt
@@ -127,3 +128,33 @@ def test_concurrent_exchange(client: TestClient, engine: Engine, monkeypatch: Mo
         attempts = [pool.submit(redeem) for _ in range(2)]
         assert sorted(a.result() for a in attempts) == [200, 401]
     assert len(client.get(path + "/sensors").json()) == 3
+
+
+def test_only_authorized_publishers_wake_and_renew_services(
+    client: TestClient, monkeypatch: MonkeyPatch
+) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "livekit_api_key", secrets.token_hex())
+    monkeypatch.setattr(settings, "livekit_api_secret", secrets.token_hex())
+    monkeypatch.setattr(settings, "livekit_url", "ws://127.0.0.1:1")
+    wake = Mock()
+    monkeypatch.setattr(tapo, "live_wake", wake)
+    sid = client.post("/api/v1/scenes", json={"name": "Simulated"}).json()["id"]
+    path = f"/api/v1/scenes/{sid}/tapo"
+    api = "/api/v1/tapo/"
+    code = bearer(client.post(path).json()["code"])
+    token = bearer(client.post(api + "exchange", headers=code).json()["token"])
+    for action in ("lease", "publish"):
+        assert client.post(api + action, headers=code).status_code == 401
+    wake.WAKER.nudge.assert_not_called()
+    assert client.post(api + "publish", headers=token).status_code == 200
+    wake.WAKER.nudge.assert_called_once_with(settings)
+    wake.WAKER.nudge.reset_mock()
+    # An independent supervisor exit need not drop a single LiveKit connection.
+    for age, expected in [(2, 0), (60, 1), (None, 2)]:
+        wake.WAKER.wanted_age.return_value = age
+        assert client.post(api + "lease", headers=token).status_code == 204
+        assert wake.WAKER.nudge.call_count == expected
+    assert client.delete(path).status_code == 204
+    assert client.post(api + "lease", headers=token).status_code == 401
+    assert wake.WAKER.nudge.call_count == 2
