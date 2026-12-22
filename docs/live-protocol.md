@@ -325,9 +325,8 @@ The preview stream's own evidence is derived and lossy (80 × 60 mm depth,
 640 px video), so it never counts as a member. `live` itemizes that evidence:
 `keyframes` `[{id, ms, version}]` (`ms` is the phone frame clock, null for
 start views), `meshChunks` `[{id, anchor, version}]` and `depthFrames` (the
-keyframe ms; depth is stored inside each T2KF keyframe). When `meshChunks` is
-non-empty the phone also leaves out `mesh.ply`, which reconstruction never
-reads: the archived manifest drops it from `files` and names it in `fromLive`.
+keyframe ms; depth is stored inside each T2KF keyframe). The archive always
+keeps `mesh.ply` because preview chunks may cover only part of the final mesh.
 Another installation's scan, or a body `scanId` other than the bundle id, holds
 nothing. A failed diff uploads the whole archive.
 

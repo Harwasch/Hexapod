@@ -179,7 +179,7 @@ private func drain(_ live: LiveSegments, until count: Int) async throws {
   #expect(Set(try members(archive)) == Set(manifest.files.map(\.path)).union(["manifest.json"]))
 }
 
-@Test(arguments: [0, 3]) func meshSnapshotStaysHomeOnlyWhenLiveMeshArrived(chunks: Int) async throws {
+@Test(arguments: [0, 3]) func meshSnapshotSurvivesPartialPreview(chunks: Int) async throws {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   defer { try? FileManager.default.removeItem(at: root) }
   let (folder, manifest, _) = try recording(root, frames: 2, mesh: true)
@@ -190,14 +190,8 @@ private func drain(_ live: LiveSegments, until count: Int) async throws {
   let archive = uploads.appendingPathComponent("capture.hexcap")
   try PreparedArchive.ensure(bundle: folder, archive: archive, omitting: omit)
   let sent = try CaptureArchive.readManifest(from: archive)
-  if chunks == 0 {
-    #expect(omit.isEmpty && sent == manifest && sent.fromLive == nil)
-  } else {
-    // Unlisted rather than missing: the pipeline sees a complete bundle without it.
-    #expect(omit == ["mesh.ply"])
-    #expect(sent.fromLive == ["mesh.ply"] && !sent.files.contains { $0.path == "mesh.ply" })
-    #expect(!(try members(archive)).contains("mesh.ply"))
-  }
+  #expect(omit.isEmpty && sent == manifest && sent.fromLive == nil)
+  #expect(try members(archive).contains("mesh.ply"))
 }
 
 @Test func onlyFinishedImmutableMembersAreEligible() {

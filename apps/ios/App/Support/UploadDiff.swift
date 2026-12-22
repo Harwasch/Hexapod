@@ -13,8 +13,7 @@ import Networking
 /// `POST /api/v1/captures/bundles/{bundleId}/diff` with the phone bearer and
 /// `X-Hex-Phone-Instance`, body `{scanId, files: [{path, bytes}]}` (the manifest
 /// inventory). 200 `{have: [{path, bytes}], live: {meshChunks, ...}}`. Read-only and
-/// retry-safe. `mesh.ply` is also left out once the live stream carried mesh chunks:
-/// reconstruction never reads it, and the manifest names it in `fromLive`.
+/// retry-safe. Preview mesh chunks never replace the final mesh.ply.
 enum UploadDiff {
   static let file = "diff.json"
 
@@ -28,29 +27,18 @@ enum UploadDiff {
     let path: String
     let bytes: UInt64
   }
-  struct Chunk: Codable, Equatable, Sendable {
-    let id: String
-  }
-  struct Live: Codable, Equatable, Sendable {
-    var meshChunks: [Chunk]?
-  }
   struct Reply: Codable, Equatable, Sendable {
     var have: [Member]
-    var live: Live?
   }
 
-  /// Leave out only members the server holds at the recorded size, and the LiDAR
-  /// snapshot once live mesh chunks arrived.
+  /// Leave out only members the server holds at the recorded size.
   static func omitted(_ manifest: CaptureManifest, reply: Reply) -> Set<String> {
     let held = Set(reply.have.map { "\($0.path)\u{0}\($0.bytes)" })
     let files = manifest.transported.files
-    var result = Set(files.filter {
-      !essential($0.path, manifest: manifest) && held.contains("\($0.path)\u{0}\($0.bytes)")
+    return Set(files.filter {
+      !essential($0.path, manifest: manifest) && $0.path != "mesh.ply" && held.contains("\($0.path)\u{0}\($0.bytes)")
     }.map(\.path))
-    if reply.live?.meshChunks?.isEmpty == false {
-      result.formUnion(Set(files.map(\.path)).intersection(CaptureArchive.liveOnly))
-    }
-    return result
+
   }
 
   static func request(api: URL, bundleID: UUID, manifest: CaptureManifest, token: String,
