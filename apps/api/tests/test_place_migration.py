@@ -1,6 +1,7 @@
 """Exercise the DDL and data copy against PostGIS, inside a rolled-back transaction."""
 
 from importlib.util import module_from_spec, spec_from_file_location
+from types import ModuleType
 from uuid import uuid4
 
 import pytest
@@ -11,12 +12,33 @@ from sqlalchemy import Engine, insert, text
 from app.models import Capture, CaptureKind, Job
 
 
+def load(path: str) -> ModuleType:
+    spec = spec_from_file_location(path.rsplit("/", 1)[-1].removesuffix(".py"), path)
+    assert spec and spec.loader
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class Places:
+    """0043 as deployed, plus the legacy sync and downgrade guard that 0044 adds."""
+
+    def __init__(self) -> None:
+        self.places = load("alembic/versions/0043_places.py")
+        self.live = load("alembic/versions/0044_live_r13.py")
+
+    def upgrade(self) -> None:
+        self.places.upgrade()
+        self.live.upgrade()
+
+    def downgrade(self) -> None:
+        self.live.downgrade()
+        self.places.downgrade()
+
+
 def test_place_round_trip(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HEX_ALLOW_LOSSY_DOWNGRADE", raising=False)
-    spec = spec_from_file_location("places", "alembic/versions/0043_places.py")
-    assert spec and spec.loader
-    migration = module_from_spec(spec)
-    spec.loader.exec_module(migration)
+    migration = Places()
     with engine.connect() as db, Operations.context(MigrationContext.configure(db)):
         migration.downgrade()
         keys = dict(

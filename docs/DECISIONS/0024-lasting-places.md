@@ -23,9 +23,12 @@ Fly runs migrations before replacing the API machines. Keep the nullable
 `scenes.scan_id`, `stopped_at`, `quality`, `build_job_id` and `capture_id`
 columns in 0043 so the previous API can still query scenes during rollout.
 The new API reads and writes recording state only in `scene_scans` and never
-writes those five columns, so any write to them is an old machine. The
-`scenes_legacy_sync` trigger, created with the backfill in the same
-transaction, mirrors each such insert or change into `scene_scans` as it
+writes those five columns, so any write to them is an old machine. 0043
+shipped on 2026-12-20 (commit 4fcaafce8) without a trigger, and a released
+migration is never edited (`tests/test_deployed_migrations.py` pins its
+hash). `0044_live_r13` therefore creates the `scenes_legacy_sync` trigger,
+runs the repair once for old-machine visits written while 0043 ran alone, and
+from then on mirrors each such insert or change into `scene_scans` as it
 happens (it never raises into the old writer; a failure logs a warning).
 `hex_reconcile_legacy_scans()`, also run by
 `python -m app.scripts.reconcile_legacy_scans`, repeats that for every
@@ -42,7 +45,9 @@ that archive only when no event depends on it. Retain the shared history on
 the original room. A downgrade cannot express a shared frame, membership,
 match statistics or coarse centre, so the downgrade refuses when a place has
 several visits, a visit carries a registration or move, or a place has a
-centre. `0044_live_r13` likewise refuses while any soft deletion,
+centre. The frozen 0043 downgrade has no guard, so `0044_live_r13` checks
+these unless the downgrade stops at 0043; a downgrade started at 0043 itself is
+unguarded. 0044 also refuses while any soft deletion,
 installation binding or direct join exists (dropping `deleted_at` would show
 trash again). Restore a backup instead, or set
 `HEX_ALLOW_LOSSY_DOWNGRADE=1` to accept the loss explicitly. The round-trip test exercises populated legacy rows, a second

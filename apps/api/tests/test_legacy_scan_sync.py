@@ -134,9 +134,11 @@ def test_downgrades_refuse_to_lose_data_then_round_trip(
             ).scalar_one()
         with engine.begin() as db:
             db.execute(text("UPDATE scenes SET deleted_at=NULL"))
-        command.downgrade(alembic_config, "0043_places")
+        # 0043 is frozen as released, so 0044 guards the way down through it...
         with pytest.raises(RuntimeError, match="more than one visit"):
             command.downgrade(alembic_config, "0042_t5")
+        # ...but stopping at 0043 loses nothing: it still has shared rooms.
+        command.downgrade(alembic_config, "0043_places")
         monkeypatch.setenv("HEX_ALLOW_LOSSY_DOWNGRADE", "1")
         command.downgrade(alembic_config, "0042_t5")
         monkeypatch.delenv("HEX_ALLOW_LOSSY_DOWNGRADE")

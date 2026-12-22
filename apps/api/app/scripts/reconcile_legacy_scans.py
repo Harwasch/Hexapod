@@ -1,6 +1,6 @@
 """Mirror visits that older machines wrote to the pre-0043 scene columns.
 
-The `scenes_legacy_sync` trigger (migration 0043) already does this as each
+The `scenes_legacy_sync` trigger (migration 0044) already does this as each
 old write happens. This re-applies it idempotently, filling only what a visit
 is missing, for example after a trigger warning. Safe to re-run at any time.
 Run from apps/api: `uv run python -m app.scripts.reconcile_legacy_scans`.
