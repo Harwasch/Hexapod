@@ -343,6 +343,9 @@ object of another size is marked `error` and never held. The phone keeps one
 upload in flight and idles as long as each took, so the preview keeps priority.
 Video, `frames.jsonl` and anything still growing upload after Stop. A segment
 that never completes holds nothing, so its members simply travel in the archive.
+Each registration sweeps up to eight unpromised uploads or objects idle for
+24 hours. A positive diff pins its segments even if the phone goes offline
+before starting its archive. A bundle can hold up to 4096 segments (32 GiB).
 
 **History.** `POST /places/phone/history` with `{scanIds, captureIds,
 cursor?}` returns `{scans: [{scanId?, captureId?, placeId?, name?,

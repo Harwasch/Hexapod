@@ -95,11 +95,18 @@ def held(
     # Leave room inside the phone's 15s diff timeout for the reply. A slow
     # bucket just leaves more members to send after Stop.
     deadline = time.monotonic() + 10
+    offered = {(f.path, f.bytes, f.sha256) for f in files if f.sha256}
     stored: set[tuple[str, int, str]] = set()
-    for segment in bundle_segments.complete(db, bundle_id, device):
+    for segment in bundle_segments.complete(db, bundle_id, device, lock=True):
         if time.monotonic() >= deadline:
             break
-        stored.update(bundle_segments.verified(storage, segment))
+        matched = bundle_segments.verified(storage, segment).intersection(offered)
+        if matched - stored:
+            segment.promised = True
+            stored.update(matched)
+    # Commit the promise before a sweep can see these rows again.
+    if stored:
+        db.commit()
     return [f for f in files if f.sha256 and (f.path, f.bytes, f.sha256) in stored]
 
 

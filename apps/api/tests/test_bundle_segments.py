@@ -269,3 +269,34 @@ def test_have_requires_matching_object_bytes_and_archived_names() -> None:
     assert not bundle_segments.verified(storage, segment)
     storage.get_object_range.side_effect = FileNotFoundError()
     assert not bundle_segments.verified(storage, segment)
+
+
+def test_unpromised_segments_are_swept_but_diff_dependencies_survive(
+    api: TestClient, db: Session, storage: S3Storage
+) -> None:
+    from app.models import BundleSegment
+    from app.models.base import utcnow
+    from app.services import captures, reconcile
+
+    mine = phone()
+    scan_id = scan(api, mine)
+    held = upload(api, mine, scan_id, DEPTH[:1])
+    assert diff(api, mine, scan_id) == DEPTH[:1]
+    unused = upload(api, mine, scan_id, DEPTH[1:2])
+    unfinished = upload(api, mine, scan_id, DEPTH[2:3], finish=False)
+    assert bundle_segments.expire_unused(db, storage, utcnow() + 2 * captures.STALE_UPLOAD) == 2
+    assert db.get(BundleSegment, uuid.UUID(unused["id"])) is None
+    assert db.get(BundleSegment, uuid.UUID(unfinished["segment"]["id"])) is None
+    retained = db.get(BundleSegment, uuid.UUID(held["id"]))
+    assert retained and reconcile.collect_claims(db).claims(retained.storage_key)
+    assert diff(api, mine, scan_id) == DEPTH[:1]
+
+
+def test_worker_ignores_segments_never_offered_by_diff() -> None:
+    from app.models import BundleSegment
+
+    db = Mock(spec=Session)
+    db.get.return_value = None
+    db.scalars.return_value = [BundleSegment(id=uuid.uuid4(), storage_key="unused")]
+    capture = Capture(id=uuid.uuid4(), slug=f"hex-{uuid.uuid4()}")
+    assert bundle_segments.members_for(db, capture) == []

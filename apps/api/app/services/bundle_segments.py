@@ -10,10 +10,13 @@ in the archive as before: nothing depends on the live upload succeeding.
 from __future__ import annotations
 
 import hashlib
+import logging
 import tarfile
 import uuid
 from collections.abc import Sequence
+from datetime import datetime
 
+from botocore.exceptions import ClientError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -29,7 +32,7 @@ from app.storage import DEFAULT_EXPIRES_IN, MultipartPart, ObjectStorage
 CONTENT_TYPE = "application/x-hex-capture-segment"
 #: One part each, so a segment is never larger than one multipart part.
 MAX_BYTES = captures.PART_SIZE_BYTES
-#: 4096 segments of at most 8 MiB is more than any scan the pipeline accepts.
+#: At most 32 GiB of live segments per bundle.
 MAX_SEGMENTS = 4096
 RESERVED = {".", "..", "manifest.json"}
 #: The upload input's subfolder for segments, next to capture.hexcap.
@@ -75,6 +78,40 @@ def _window(storage: ObjectStorage, segment: BundleSegment) -> UploadWindow:
     )
 
 
+def expire_unused(db: Session, storage: ObjectStorage, now: datetime, limit: int = 8) -> int:
+    """Sweep abandoned uploads and objects. A positive diff pins a segment:
+    even a phone offline for weeks can resume its already shortened archive.
+    """
+    stale = db.scalars(
+        select(BundleSegment)
+        .where(~BundleSegment.promised, BundleSegment.updated_at < now - captures.STALE_UPLOAD)
+        .order_by(BundleSegment.updated_at)
+        .limit(limit)
+        .with_for_update(skip_locked=True)
+        .execution_options(populate_existing=True)
+    ).all()
+    removed = 0
+    for segment in stale:
+        try:
+            if segment.upload_id:
+                try:
+                    storage.abort_multipart(segment.storage_key, segment.upload_id)
+                except ClientError as exc:
+                    if exc.response["Error"]["Code"] != "NoSuchUpload":
+                        raise
+            # Completion may have succeeded at storage just before a DB rollback.
+            storage.delete_object(segment.storage_key)
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Segment cleanup failed (%s)", type(exc).__name__)
+            segment.updated_at = now
+            continue
+        db.delete(segment)
+        removed += 1
+    if stale:
+        db.commit()
+    return removed
+
+
 def register(
     db: Session,
     storage: ObjectStorage,
@@ -86,6 +123,7 @@ def register(
     phone: bool,
 ) -> SegmentUpload:
     """Begin, or recover after a lost reply, one segment of a scan still recording."""
+    expire_unused(db, storage, utcnow())
     if not upload_diff.owns_segments(db, bundle_id, device, phone=phone):
         raise NotFoundError("scan", bundle_id)
     names = [m.path for m in payload.members]
@@ -94,7 +132,7 @@ def register(
     if payload.bytes != ustar_size(payload.members) or payload.bytes > MAX_BYTES:
         raise InvalidInputError("segment bytes must be the USTAR size, at most one part")
     members = [m.model_dump() for m in payload.members]
-    existing = db.get(BundleSegment, segment_id)
+    existing = db.get(BundleSegment, segment_id, with_for_update=True)
     if existing is not None:
         if (
             existing.bundle_id != bundle_id
@@ -131,21 +169,22 @@ def register(
     return SegmentUpload(segment=to_read(segment), upload=_window(storage, segment))
 
 
-def complete(db: Session, bundle_id: uuid.UUID, device: str | None) -> list[BundleSegment]:
+def complete(
+    db: Session, bundle_id: uuid.UUID, device: str | None, *, lock: bool = False
+) -> list[BundleSegment]:
     """This installation's complete segments for a scan, oldest first."""
-    return list(
-        db.scalars(
-            select(BundleSegment)
-            .where(
-                BundleSegment.bundle_id == bundle_id,
-                BundleSegment.status == UploadStatus.COMPLETE,
-                BundleSegment.device_hash.is_(None)
-                if device is None
-                else BundleSegment.device_hash == device,
-            )
-            .order_by(BundleSegment.created_at, BundleSegment.id)
+    query = (
+        select(BundleSegment)
+        .where(
+            BundleSegment.bundle_id == bundle_id,
+            BundleSegment.status == UploadStatus.COMPLETE,
+            BundleSegment.device_hash.is_(None)
+            if device is None
+            else BundleSegment.device_hash == device,
         )
+        .order_by(BundleSegment.created_at, BundleSegment.id)
     )
+    return list(db.scalars(query.with_for_update() if lock else query))
 
 
 def finish(
@@ -234,4 +273,5 @@ def members_for(db: Session, capture: Capture) -> list[tuple[uuid.UUID, str]]:
     return [
         (segment.id, segment.storage_key)
         for segment in complete(db, bundle_id, bound.device_hash if bound else None)
+        if segment.promised
     ]

@@ -273,7 +273,7 @@ def bundle_diff(
     storage: Storage,
     request: Request,
 ) -> BundleDiff:
-    # Read-only and retry-safe. An unknown or foreign scan answers an empty diff.
+    # Retry-safe. A positive reply protects its segments from cleanup.
     phone = request.state.api_credential == "phone"
     return upload_diff.diff(db, storage, bundle_id, payload, device_hash(request), phone=phone)
 

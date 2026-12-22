@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import BigInteger, DateTime, Enum, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import BigInteger, Boolean, DateTime, Enum, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -163,6 +163,7 @@ class BundleSegment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     device_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     storage_key: Mapped[str] = mapped_column(String(1024), nullable=False, unique=True)
     bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    promised: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     #: [{path, bytes}] in archive order, exactly what the segment holds.
     members: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
     status: Mapped[UploadStatus] = mapped_column(
