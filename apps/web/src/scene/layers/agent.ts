@@ -34,7 +34,9 @@ function draw(item: Item) {
   const shape = envelope(e);
   const parts = instance?.parts.length
     ? instance.parts
-    : [{ pose: e.pose, color: isShell ? 0xafc4d7 : 0x96aec6, size: shape.size.toArray() }];
+    : e.parts?.length
+      ? e.parts
+      : [{ pose: e.pose, color: isShell ? 0xafc4d7 : 0x96aec6, size: shape.size.toArray() }];
   for (const p of parts) {
     const [x, y, z] = p.size;
     let geometry: T.BufferGeometry;
@@ -56,10 +58,12 @@ function draw(item: Item) {
       }),
     );
     surface.position.fromArray(p.pose);
-    surface.quaternion.copy(instance ? new T.Quaternion().fromArray(p.pose, 3) : shape.rotation);
+    surface.quaternion.copy(
+      instance || e.parts?.length ? new T.Quaternion().fromArray(p.pose, 3) : shape.rotation,
+    );
     // Rounded bevels have no sharp edges. Keep the provenance colour
     // on a single footprint instead of outlining every bevel segment.
-    if (instance) {
+    if (instance || e.parts?.length) {
       group.add(surface);
       continue;
     }
@@ -260,11 +264,15 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read }) =>
           String(list.filter((x) => x.element.layer === "agent/" + stage).length),
         );
       }
-      host.dataset.agentCommitted = String(list.filter((x) => x.instance).length);
+      host.dataset.agentCommitted = String(
+        list.filter((x) => x.instance ?? x.element.parts?.length).length,
+      );
       host.dataset.agentProxies = String(
         list.filter((x) => x.element.provenance === "predicted").length,
       );
-      ui.render(createElement(AgentPanel, { items: list, active: current, close: () => select() }));
+      ui.render(
+        createElement(AgentPanel, { read, items: list, active: current, close: () => select() }),
+      );
     },
     dispose() {
       canvas.removeEventListener("pointerdown", pointer);

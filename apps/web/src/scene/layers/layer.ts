@@ -8,7 +8,7 @@ export interface Context {
   invalidate: () => void;
   preview: (version: number, signal: AbortSignal) => Promise<ArrayBuffer>;
 
-  read: <T>(path: string) => Promise<T>;
+  read: <T>(path: string, body?: object) => Promise<T>;
 }
 export interface Layer {
   group: Group;
