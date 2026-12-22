@@ -205,3 +205,34 @@ def test_stops_serialize_the_first_frame(
         assert keys.post(f"{PLACES}/phone/{scan}/stop", headers=me).status_code == 200
     rows = keys.get(f"{ROOT}/{place}/snapshot", headers=ADMIN).json()["scans"]
     assert sorted(row["result"] for row in rows) == ["new", "unregistered"]
+
+
+def test_first_paired_match_accepts_an_empty_burst(keys: TestClient) -> None:
+    place = pair(keys)["placeId"]
+    scan = str(uuid4())
+    me = phone()
+    body = {"name": "K", "scanId": scan, "placeId": place, "provisional": True}
+    assert keys.post(PLACES + "/phone", json=body, headers=me).status_code == 201
+    result = keys.post(f"{PLACES}/phone/{scan}/match", json={}, headers=me)
+    assert result.json()["result"] == "new"
+
+
+def test_a_paired_place_can_be_found_by_a_later_automatic_visit(keys: TestClient) -> None:
+    place = pair(keys)["placeId"]
+    me = phone()
+    first = {"name": "K", "scanId": str(uuid4()), "placeId": place, "provisional": True}
+    assert keys.post(PLACES + "/phone", json=first, headers=me).status_code == 201
+    matched = keys.post(
+        f"{PLACES}/phone/{first['scanId']}/match",
+        json={"keyframes": [observation()], "location": HERE},
+        headers=me,
+    )
+    assert matched.json()["result"] == "new"
+    later = {
+        "name": "K",
+        "scanId": str(uuid4()),
+        "location": HERE,
+        "keyframes": [observation(0, 1)],
+    }
+    grant = keys.post(PLACES + "/phone", json=later, headers=me).json()
+    assert grant["result"] == "matched" and grant["sceneId"] == place

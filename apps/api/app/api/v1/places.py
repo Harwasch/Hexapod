@@ -386,9 +386,11 @@ def direct(db: Session, head: Scene, scan: SceneScan, value: s.MatchScan) -> Non
     # or update the existing centre from a revisit.
     views = observations(value)
     refs = baseline(db, head.id)
-    if views and not refs and founding(db, head.id, scan.id):
+    if not refs and founding(db, head.id, scan.id):
         # The first visit to an empty place (a new place paired from the
         # laptop) sets its frame, as an untargeted first scan does.
+        if head.centre is None and value.location:
+            head.centre = point(value.location)
         scan.result = "new"
         scan.method = "origin"
         publish_views(db, head, scan, views, utcnow())
