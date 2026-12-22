@@ -10,27 +10,43 @@ from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 
 from agent.evidence import Row
 from agent.geometry import Frame, Part, packed
-from agent.rendering import photo, triangles
+from agent.rendering import asset, photo
+from buildup.geometry import Cloud, fit
 from buildup.geometry import Frame as Patch
-from buildup.geometry import fit
 
 
 def validate(objects: list[Row], read: Callable[[str], bytes] | None = None) -> list[Row]:
     if not 1 <= len(objects) <= 64 or len({o["key"] for o in objects}) != len(objects):
         raise ValueError("expected 1-64 unique objects")
     result = []
+    total = 0
     for obj in objects:
         encoded = obj.get("meshBase64")
-        if "mesh" in obj and read:
+        kind = obj.get("meshFormat", "triangles-v1")
+        if "mesh" in obj:
+            if not read or encoded is not None:
+                raise ValueError("Expected one sandbox asset")
             encoded = base64.b64encode(read(obj["mesh"])).decode()
-        if encoded:
-            points = triangles(encoded).vertices
+        if encoded is None and kind != "triangles-v1":
+            raise ValueError("Missing photo asset")
+        if encoded is not None:
+            total += len(encoded)
+            if total > 4_194_304 or len(encoded) > 1_400_000:
+                raise ValueError("Oversized model")
+            surface = asset(dict(obj, meshBase64=encoded))
+            points = surface.vertices[np.unique(surface.faces)]
             xyz = points[:, :3]
+            if surface.texture is None:
+                colors = points[:, 3:] * 255
+            else:
+                h, w = surface.texture.shape[:2]
+                x, y = (points[:, 3:5] * [w, h]).astype(int).T
+                colors = surface.texture[y, x]
             proxy = Part(
                 (xyz.min(0) + xyz.max(0)) / 2,
                 np.maximum(np.ptp(xyz, axis=0), 0.001),
                 np.eye(3),
-                packed(points[:, 3:].mean(0) * 255),
+                packed(colors.mean(0)),
             )
             obj = {**obj, "parts": [proxy.data()]}
         if (
@@ -58,6 +74,7 @@ def validate(objects: list[Row], read: Callable[[str], bytes] | None = None) -> 
         result.append(
             {
                 "meshBase64": encoded,
+                "meshFormat": kind,
                 "key": obj["key"],
                 "stage": obj["stage"],
                 "name": obj["name"],
@@ -68,7 +85,7 @@ def validate(objects: list[Row], read: Callable[[str], bytes] | None = None) -> 
     return result
 
 
-def splat(frames: list[Frame]) -> bytes:
+def training_cloud(frames: list[Frame]) -> Cloud:
     samples = []
     for f in frames:
         w, h = f.image.shape[1::-1]
@@ -78,7 +95,11 @@ def splat(frames: list[Frame]) -> bytes:
                     f.ref, 0, np.asarray(f.pose), np.divide(f.k, [w, h, w, h]), f.depth, f.image
                 ).samples()
             )
-    return fit(samples).spz()
+    return fit(samples)
+
+
+def splat(frames: list[Frame]) -> bytes:
+    return training_cloud(frames).spz()
 
 
 def mesh(f: Frame) -> Row:

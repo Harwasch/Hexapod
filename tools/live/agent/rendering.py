@@ -11,6 +11,7 @@ import moderngl as gl
 import numpy as np
 
 from agent.geometry import Frame, Part, rgb
+from agent.photo_patch import Patch
 
 
 @dataclass
@@ -20,7 +21,7 @@ class Geometry:
     texture: np.ndarray | None = None
 
 
-def photo(f: Frame) -> Geometry:
+def photo(f: Frame, mask: bytearray | None = None) -> Geometry:
     """Same triangulation and discontinuity rule as scene/layers/patch.ts."""
     if f.depth is None:
         raise ValueError("missing depth")
@@ -34,7 +35,53 @@ def photo(f: Frame) -> Geometry:
     z = d[triangles]
     near, far = z.min(1), z.max(1)
     valid = (near >= 0.15) & (far <= 10) & (far - near < 0.08 * near)
+    if mask is not None:
+        bits = np.frombuffer(mask, np.uint8)
+        selected = np.concatenate((bits & 1, bits & 2)) != 0
+        if np.any(selected & ~valid):
+            raise ValueError("Photo face crosses missing depth or a discontinuity")
+        valid = selected
     return Geometry(np.column_stack((xyz, uv, np.zeros(len(uv)))), triangles[valid], f.image)
+
+
+def encode_photo(f: Frame) -> bytes:
+    """Preserve the judge's exact camera, depth, full RGB and triangle order."""
+    if f.depth is None:
+        raise ValueError("missing depth")
+    h, w = f.depth.shape
+    faces = photo(f).faces
+    second = faces[:, 2] - faces[:, 0] == w
+    top = faces[:, 0] - second
+    mask = np.zeros((h - 1) * (w - 1), np.uint8)
+    np.bitwise_or.at(mask, top - top // w, 1 + second.astype(np.uint8))
+    return Patch(
+        w,
+        h,
+        f.image.shape[1],
+        f.image.shape[0],
+        f.pose,
+        f.k,
+        f.depth.ravel().tolist(),
+        bytearray(mask),
+        f.image.tobytes(),
+    ).pack()
+
+
+def asset(obj: dict) -> Geometry:
+    kind = obj.get("meshFormat", "triangles-v1")
+    if kind == "triangles-v1":
+        return triangles(obj["meshBase64"])
+    if kind != "photo-v1":
+        raise ValueError("Unknown mesh format")
+    patch = Patch.unpack(base64.b64decode(obj["meshBase64"], validate=True))
+    frame = Frame(
+        obj["key"],
+        patch.pose,
+        patch.k,
+        np.frombuffer(patch.rgb, np.uint8).reshape(patch.height, patch.width, 3),
+        np.array(patch.depth, np.uint16).reshape(patch.h, patch.w),
+    )
+    return photo(frame, patch.mask)
 
 
 def boxes(parts: list[Part]) -> Geometry:
@@ -165,4 +212,4 @@ def triangles(encoded: str) -> Geometry:
 
 def geometry(objects: list[dict]) -> list[Geometry]:
     parts = [Part.load(p) for obj in objects if not obj.get("meshBase64") for p in obj["parts"]]
-    return [boxes(parts), *(triangles(o["meshBase64"]) for o in objects if o.get("meshBase64"))]
+    return [boxes(parts), *(asset(o) for o in objects if o.get("meshBase64"))]
