@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import tarfile
@@ -28,6 +29,11 @@ def split(upload: Path) -> tuple[dict[str, bytes], list[str]]:
     files = {p.name: p.read_bytes() for p in SOURCE.iterdir()}
     depth = sorted(n for n in files if n.startswith("depth_"))
     live = depth[: len(depth) // 2]
+    manifest = json.loads(files["manifest.json"])
+    for entry in manifest["files"]:
+        if entry["path"] in live:
+            entry["sha256"] = hashlib.sha256(files[entry["path"]]).hexdigest()
+    files["manifest.json"] = json.dumps(manifest).encode()
     upload.mkdir()
     tar(upload / "capture.hexcap", {n: d for n, d in files.items() if n not in live})
     (upload / capture_bundle.LIVE_DIR).mkdir()
@@ -79,3 +85,44 @@ def test_input_without_segments_is_unchanged(tmp_path: Path) -> None:
     (upload / "other.hexcap").write_bytes(b"")
     with pytest.raises(ValueError, match="exactly one"):
         capture_bundle.bundle_input(upload)
+
+
+def test_same_size_corruption_cannot_replace_a_live_member(tmp_path: Path) -> None:
+    files, live = split(tmp_path / "upload")
+    tar(tmp_path / "upload/live/0.hexseg", {live[0]: b"x" * len(files[live[0]])})
+    archive, segments = capture_bundle.bundle_input(tmp_path / "upload")
+    unpacked = capture_bundle.unpack(archive, tmp_path / "out", segments)
+    assert (unpacked.directory / live[0]).read_bytes() == files[live[0]]
+
+
+@pytest.mark.parametrize("name", ["/tmp/x", "..", "../x", "dir/name", "manifest.json"])
+def test_segment_paths_are_flat_and_unreserved(tmp_path: Path, name: str) -> None:
+    with pytest.raises(ValueError):
+        capture_bundle.segment_members(tar(tmp_path / "bad", {name: b"x"}).read_bytes())
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        tarfile.SYMTYPE,
+        tarfile.LNKTYPE,
+        tarfile.CHRTYPE,
+        tarfile.BLKTYPE,
+        tarfile.FIFOTYPE,
+        tarfile.XHDTYPE,
+        tarfile.GNUTYPE_SPARSE,
+        tarfile.REGTYPE,
+    ],
+)
+def test_special_and_oversized_segment_members_are_rejected(kind: bytes) -> None:
+    item = tarfile.TarInfo("depth.f16")
+    item.type = kind
+    item.size = 1 << 32
+    with pytest.raises(ValueError):
+        capture_bundle.segment_members(item.tobuf(format=tarfile.USTAR_FORMAT) + bytes(1024))
+
+
+def test_duplicate_invalidates_entire_segment(tmp_path: Path) -> None:
+    record = tar(tmp_path / "depth", {"depth.u8": b"x"}).read_bytes()[:1024]
+    with pytest.raises(ValueError):
+        capture_bundle.segment_members(record * 2 + bytes(1024))

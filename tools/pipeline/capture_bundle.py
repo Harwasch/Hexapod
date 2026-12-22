@@ -6,6 +6,7 @@ undeclared payloads, expanded sizes and malformed frame identities fail closed.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -714,16 +715,47 @@ def unpack(archive: Path, destination: Path, segments: Sequence[Path] = ()) -> B
         raise
 
 
+MAX_SEGMENT = 8 << 20
+
+
+def segment_members(data: bytes) -> dict[str, bytes]:
+    """Read only the phone's bounded USTAR subset. Never interpret PAX/GNU
+    extensions, sparse maps or link targets. Validate the whole segment before
+    accepting any member, including one preceding a duplicate.
+    """
+    members: dict[str, bytes] = {}
+    offset = 0
+    if len(data) > MAX_SEGMENT or len(data) % 512:
+        raise ValueError("invalid segment length")
+    while offset + 1024 <= len(data):
+        header = data[offset : offset + 512]
+        if not any(header):
+            if any(data[offset:]):
+                raise ValueError("invalid segment trailer")
+            return members
+        if header[257:265] != b"ustar\x0000" or header[156:157] != tarfile.REGTYPE:
+            raise ValueError("expected a USTAR regular file")
+        member = tarfile.TarInfo.frombuf(header, "ascii", "strict")
+        name = safe_name(member.name)
+        offset += 512
+        end = offset + member.size
+        if (
+            name in members
+            or name == "manifest.json"
+            or len(members) >= 512
+            or member.size < 1
+            or end > len(data) - 1024
+        ):
+            raise ValueError("invalid segment member")
+        members[name] = data[offset:end]
+        offset = (end + 511) // 512 * 512
+    raise ValueError("missing segment trailer")
+
+
 def fill_from_segments(
     destination: Path, seen: set[str], segments: Sequence[Path], budget: int
 ) -> int:
-    """Put back members the manifest lists but the archive left out, from segments.
-
-    Only a listed, absent member at its listed size is taken; anything else in a
-    segment is skipped, so a segment can never add a file the manifest does not
-    declare or replace one the archive carried. What is still missing afterwards is
-    reported by `read_bundle` exactly as a short archive is.
-    """
+    """Restore only absent files matching the archive's own size and SHA-256."""
     manifest_path = destination / "manifest.json"
     if "manifest.json" not in seen or manifest_path.stat().st_size > MAX_MANIFEST:
         return 0
@@ -731,34 +763,36 @@ def fill_from_segments(
     entries = manifest.get("files") if isinstance(manifest, dict) else None
     if not isinstance(entries, list):
         return 0
-    wanted: dict[str, int] = {}
-    for entry in entries:
-        if isinstance(entry, dict) and isinstance(entry.get("path"), str):
-            size = entry.get("bytes")
-            if type(size) is int and entry["path"] not in seen:
-                wanted[entry["path"]] = size
+    wanted = {
+        safe_name(entry.get("path")): (integer(entry.get("bytes"), "bytes"), entry["sha256"])
+        for entry in entries
+        if isinstance(entry, dict) and entry.get("path") not in seen and "sha256" in entry
+    }
     added = 0
+    if len(segments) > 4096:
+        raise ValueError("too many live segments")
     for segment in segments:
         if not wanted:
             break
-        with tarfile.open(segment, mode="r|") as tar:
-            for member in tar:
-                name = safe_name(member.name)
-                if (
-                    not member.isfile()
-                    or member.issparse()
-                    or wanted.get(name) != member.size
-                    or name in seen
-                ):
-                    continue
-                added += member.size
-                if added > budget:
-                    raise ValueError("bundle exceeds resource limits")
-                source = tar.extractfile(member)
-                if source is None:
-                    raise ValueError("missing segment member")
-                with source, (destination / name).open("xb") as target:
-                    shutil.copyfileobj(source, target, length=1024 * 1024)
-                seen.add(name)
-                del wanted[name]
+        try:
+            if segment.is_symlink() or not segment.is_file():
+                continue
+            with segment.open("rb") as source:
+                members = segment_members(source.read(MAX_SEGMENT + 1))
+        except (OSError, ValueError, tarfile.TarError):
+            # Another copy may survive. read_bundle rejects any remaining hole.
+            continue
+        for name, payload in members.items():
+            if name not in wanted or wanted[name] != (
+                len(payload),
+                hashlib.sha256(payload).hexdigest(),
+            ):
+                continue
+            added += len(payload)
+            if added > budget:
+                raise ValueError("bundle exceeds resource limits")
+            with (destination / name).open("xb") as target:
+                target.write(payload)
+            seen.add(name)
+            del wanted[name]
     return added
