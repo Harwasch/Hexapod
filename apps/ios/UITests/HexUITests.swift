@@ -44,6 +44,18 @@ import XCTest
     element.tap()
     screenshot(shot)
   }
+  /// A started scan renames home.record to scan.stop or covers it with the place
+  /// prompt. Run 50985322710 lost one tap while the simulator stalled (11 s to check
+  /// for interruptions, 15 s to synthesize the event) and the app never saw it, so a
+  /// Record that is still showing after 10 s gets one more tap. An app that ignores
+  /// taps still fails, and the retry cannot stop a scan: home.record is gone by then.
+  private func startRecording(shot: String, file: StaticString = #filePath, line: UInt = #line) {
+    tap("home.record", shot: shot, file: file, line: line)
+    let record = app.buttons["home.record"].firstMatch
+    let started = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: record)
+    guard XCTWaiter.wait(for: [started], timeout: 10) != .completed else { return }
+    tap("home.record", shot: shot + " retry", file: file, line: line)
+  }
   private func waitFor(_ predicate: NSPredicate, on element: XCUIElement,
     timeout: TimeInterval = 30, file: StaticString = #filePath, line: UInt = #line) {
     let expectation = XCTNSPredicateExpectation(predicate: predicate, object: element)
@@ -90,7 +102,7 @@ import XCTest
     visible("fixture.still")
     waitUntilReady(app.buttons["home.record"])
     screenshot("Main")
-    tap("home.record", shot: "Matching")
+    startRecording(shot: "Matching")
     visible("scan.mesh")
     visible("place.join")
     screenshot("Place")
@@ -119,7 +131,7 @@ import XCTest
 
     launch("yard-small", boards: ["-uiTestReconnecting"])
     visible("fixture.still")
-    tap("home.record", shot: "Network drop")
+    startRecording(shot: "Network drop")
     visible("scan.mesh")
     visible("scan.reconnecting")
     waitUntilReady(app.buttons["scan.stop"])
@@ -135,7 +147,7 @@ import XCTest
   func testRecordUploadAndOpenCapture() {
     reviewBoards()
     launchFixture()
-    tap("home.record", shot: "Recording")
+    startRecording(shot: "Recording")
     visible("scan.stop")
     visible("scan.mesh")
     visible("scan.tip")
@@ -182,7 +194,7 @@ import XCTest
 
   func testPhoneTrainingRefinesThroughTheFixtureAPIAndPersists() {
     launchFixture()
-    tap("home.record", shot: "Training scan started")
+    startRecording(shot: "Training scan started")
     tap("scan.stop", shot: "Training scan saved")
     visible("upload.complete")
     tap("quality.fast", shot: "On-device quality")
