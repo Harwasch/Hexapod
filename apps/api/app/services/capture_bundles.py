@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.config import Settings
 from app.models import Capture, CaptureFile, Job
 from app.models.enums import CaptureKind, CaptureStatus, UploadStatus
-from app.models.scene import SceneScan
+from app.models.scene import Scene, SceneScan
 from app.schemas.capture import CaptureCreate, CaptureFileCreate, CaptureFileRead
 from app.schemas.job import JobCreate
 from app.services import captures, jobs, phone_access, phone_history
@@ -46,16 +46,18 @@ def begin(
     slug = f"hex-{bundle_id}"
     existing = db.scalar(select(Capture).where(Capture.slug == slug))
     if phone_settings is not None:
-        scan = db.get(SceneScan, bundle_id, with_for_update=True)
+        if existing is not None:
+            phone_access.controlled_capture(db, existing.id, device)
+        scan = db.get(SceneScan, bundle_id, with_for_update=True, populate_existing=True)
         if scan is not None:
+            place = db.get(Scene, scan.scene_id)
+            if not place or not place.phone_owned:
+                raise NotFoundError("scan", bundle_id)
             if scan.device_hash is not None and scan.device_hash != device:
                 raise NotFoundError("scan", bundle_id)
             if device and scan.device_hash is None:
                 scan.device_hash = device
     if existing is not None:
-        if phone_settings is not None:
-            # Another installation's bundle answers 404, never its capture.
-            phone_access.controlled_capture(db, existing.id, device)
         if existing.metadata_.get("bundleFormat") != requested:
             raise ConflictError("bundle identifier belongs to another capture")
         bind(db, existing, device)

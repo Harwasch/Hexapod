@@ -168,3 +168,23 @@ def test_legacy_phone_routes_set_the_credential_for_capture_scope() -> None:
     req = request(config, KEY)
     require_phone_key(req, config, credential(KEY))
     assert getattr(req.state, "api_credential", None) == "phone"
+
+
+def test_phone_bundle_cannot_claim_a_desktop_visit() -> None:
+    from app.models.scene import Scene, SceneScan
+    from app.schemas.capture import CaptureCreate
+    from app.services.errors import NotFoundError
+
+    db = Mock(spec=Session)
+    db.scalar.return_value = None
+    scan = SceneScan(id=uuid.uuid4(), scene_id=uuid.uuid4())
+    db.get.side_effect = [scan, Scene(id=scan.scene_id, phone_owned=False)]
+    with pytest.raises(NotFoundError):
+        capture_bundles.begin(
+            db,
+            scan.id,
+            CaptureCreate(name="Phone", kind="video"),
+            phone_settings=settings(),
+            device="mine",
+        )
+    assert scan.device_hash is None
