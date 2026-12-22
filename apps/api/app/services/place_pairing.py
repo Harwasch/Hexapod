@@ -76,12 +76,13 @@ def issue(db: Session, place: Scene, now: datetime | None = None) -> tuple[str, 
     """A fresh code for `place`. Earlier unused codes for it stop working."""
     check_place(place)
     now = now or utcnow()
+    # 0049: add PlacePairing.kind == "phone" before bridge codes can be issued.
     db.execute(
         delete(PlacePairing).where(
             PlacePairing.scene_id == place.id, PlacePairing.redeemed_at.is_(None)
         )
     )
-    # Old redeemed or expired rows hold nothing; sweep them as codes are made.
+    # 0049: restrict this sweep to kind = 'phone' so bridge retention is independent.
     db.execute(delete(PlacePairing).where(PlacePairing.expires_at < now - LIFETIME))
     code = new_code()
     expires = now + LIFETIME
@@ -95,6 +96,7 @@ def redeem(db: Session, code: str, device: str | None, now: datetime | None = No
     if device is None:
         raise InvalidInputError("X-Hex-Phone-Instance is required to pair")
     now = now or utcnow()
+    # 0049: require kind = 'phone' in the atomic UPDATE, before spending the code.
     stmt = (
         update(PlacePairing)
         .where(

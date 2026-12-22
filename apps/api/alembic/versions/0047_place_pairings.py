@@ -30,6 +30,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     # Keep a concurrent issuer from committing between the guard and DROP.
     op.execute("LOCK TABLE place_pairings IN ACCESS EXCLUSIVE MODE")
+    # 0049 must handle bridge rows before dropping kind. This guard protects the whole table.
     if os.environ.get("HEX_ALLOW_LOSSY_DOWNGRADE") != "1" and op.get_bind().scalar(
         sa.text("SELECT EXISTS (SELECT FROM place_pairings WHERE expires_at > now())")
     ):

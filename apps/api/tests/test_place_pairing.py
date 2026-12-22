@@ -43,6 +43,11 @@ def pair(client: TestClient, name: str = "Kitchen") -> dict[str, Any]:
     return body
 
 
+def issued_row(db: Session, code: str) -> PlacePairing:
+    stmt = select(PlacePairing).where(PlacePairing.code_hash == place_pairing.digest(code))
+    return db.scalars(stmt).one()
+
+
 def test_laptop_pairs_a_new_place_and_the_phone_streams_into_it(
     keys: TestClient, db: Session, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -54,7 +59,7 @@ def test_laptop_pairs_a_new_place_and_the_phone_streams_into_it(
     assert body["qrSvg"].startswith("<svg") and code not in body["qrSvg"]
     place = body["placeId"]
     # Only a hash is stored.
-    (row,) = db.scalars(select(PlacePairing)).all()
+    row = issued_row(db, code)
     assert code.replace("-", "") not in row.code_hash and len(row.code_hash) == 64
     # The empty place is listed for the laptop.
     listed = keys.get(ROOT, headers=ADMIN).json()
@@ -99,7 +104,7 @@ def test_codes_are_single_use_short_lived_and_replaced(keys: TestClient, db: Ses
     # A new code retires the unused one.
     assert keys.post(REDEEM, json={"code": first}, headers=phone()).status_code == 404
     code = second.json()["code"]
-    row = db.scalars(select(PlacePairing)).one()
+    row = issued_row(db, code)
     row.expires_at = row.created_at - timedelta(seconds=1)
     db.commit()
     expired = keys.post(REDEEM, json={"code": code}, headers=phone())
