@@ -102,6 +102,7 @@ def test_phone_parts_require_own_bundle_archive(configured_write: str | None) ->
     )
     db = Mock(spec=Session)
     db.get.return_value = row
+    db.scalar.return_value = None  # no installation binding: the legacy rule
     req = request(config)
     require_bundle_part_token(
         cid, fid, req, config, db, Response(), credential(KEY), credential(KEY)
@@ -127,6 +128,7 @@ def test_phone_begin_forces_origin_and_resume_refuses_desktop(
     config = settings()
     db = Mock(spec=Session)
     db.scalar.side_effect = [None, 0]
+    db.get.return_value = None  # no live scan holds this bundle id
     create = Mock(return_value=Capture())
     monkeypatch.setattr(captures, "create_capture", create)
     bid = uuid.uuid4()
