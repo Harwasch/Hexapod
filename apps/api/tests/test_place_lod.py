@@ -4,6 +4,7 @@ import struct
 from typing import Any
 
 import numpy as np
+import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -69,6 +70,34 @@ def test_lod_serves_a_coarse_whole_place_first(rooms: TestClient) -> None:
         assert triangles(body.content) == entry["triangles"], index
     assert rooms.get(f"{ROOT}/{place}/lod/mesh/7").status_code == 404
     assert rooms.get(f"/api/v1/places/{place}/lod").json() == manifest
+
+
+def test_cold_manifest_builds_only_the_coarse_level(
+    rooms: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, place = start(rooms, [observation()])
+    sensor = rooms.get(f"{ROOT}/{place}/snapshot").json()["scans"][0]["sensorId"]
+    for anchor in range(4):
+        chunk(rooms, place, sensor, anchor, grid_packet(anchor, 100, anchor * 2.0))
+    place_lod._cache.clear()
+    packed: list[int] = []
+    real = place_lod.packets
+
+    def spy(parts: list[place_lod.Chunk]) -> bytes:
+        packed.append(sum(len(p[3]) for p in parts))
+        return real(parts)
+
+    monkeypatch.setattr(place_lod, "packets", spy)
+    manifest = rooms.get(f"{ROOT}/{place}/lod").json()
+    levels = {m["level"]: m["triangles"] for m in manifest["mesh"]}
+    # Only the coarse level was packed. The full one is counted, not built.
+    assert packed == [levels[0]] and levels[1] == 4 * 2 * 99**2
+    body = rooms.get(f"{ROOT}/{place}/lod/mesh/1").content
+    assert packed[1:] == [levels[1]] and triangles(body) == levels[1]
+    # Warm: neither level is rebuilt.
+    assert rooms.get(f"{ROOT}/{place}/lod").json() == manifest
+    rooms.get(f"{ROOT}/{place}/lod/mesh/0")
+    assert len(packed) == 2
 
 
 def test_small_photo_keeps_the_keyframe_layout(rooms: TestClient) -> None:

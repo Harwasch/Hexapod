@@ -196,3 +196,38 @@ test("removing a covered chunk drops the stale whole-place mesh", async () => {
   expect(layer.group.getObjectByName("lod")).toBeUndefined();
   void layer.dispose?.();
 });
+
+test("the coarse level shares the manifest's fallback budget", async () => {
+  vi.useFakeTimers();
+  try {
+    const { context, push } = fixture();
+    push(1, "mesh:a:1", "mesh");
+    let seen: AbortSignal | undefined;
+    const bytes = vi.fn(
+      (_path: string, signal: AbortSignal) =>
+        new Promise<ArrayBuffer>((_, reject) => {
+          seen = signal;
+          signal.addEventListener("abort", () => reject(Error("aborted")), { once: true });
+        }),
+    );
+    // The manifest itself took 1.2 s of the 1.5 s budget.
+    const layer = mesh({
+      ...context,
+      bytes,
+      lodDeadline: Date.now() + 300,
+      lod: Promise.resolve({ version: 1, mesh: [{ level: 0, triangles: 1, path: "/lod/mesh/0" }] }),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bytes).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(299);
+    expect(seen?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(2);
+    expect(seen?.aborted).toBe(true);
+    // Fallback: per-chunk previews load as before.
+    layer.frame?.(Infinity);
+    expect(context.preview).toHaveBeenCalledTimes(1);
+    void layer.dispose?.();
+  } finally {
+    vi.useRealTimers();
+  }
+});

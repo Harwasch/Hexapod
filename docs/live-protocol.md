@@ -308,7 +308,10 @@ chunks and layers for a place, live room or not.
 
 **Coarse first.** `GET /scenes/{id}/lod` (alias `/places/{id}/lod`) returns
 `{version, mesh: [{level, triangles, path}], photoMax}`. Level 0 is at most
-50 000 triangles (vertex clustering), level 1 all persisted chunks. GET the
+50 000 triangles (vertex clustering), level 1 all persisted chunks,
+undecimated. A cold manifest builds only level 0 and counts level 1, which
+is packed on its first GET. The web viewer gives the manifest and level 0
+1.5 s together, then falls back to per-chunk reads. GET the
 scene base plus `path` (`/lod/mesh/{level}`) for concatenated v1 mesh add
 packets in place coordinates. Levels cover chunks up to `version`. Load
 later chunks individually. `GET /previews/{version}?max=N` (N ≤ `photoMax`, 320) returns the same T2KF keyframe with a smaller JPEG.

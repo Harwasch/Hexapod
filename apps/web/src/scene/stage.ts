@@ -20,7 +20,7 @@ export function stage(
   state: ReturnType<typeof memory>,
   preview: Context["preview"],
   read: Context["read"],
-  options: Pick<Context, "lod" | "bytes"> = {},
+  options: Pick<Context, "lod" | "bytes" | "lodDeadline"> = {},
 ) {
   const scene = new T.Scene();
   // Spark filters projected footprints itself. Multisampling the full transparent

@@ -2,7 +2,7 @@ import * as T from "three";
 import { decode } from "@twin/live";
 import type { Factory } from "./layer";
 import { depthPatch } from "./patch";
-import { meshBundle, type Chunk } from "../lod";
+import { LOD_FALLBACK_MS, meshBundle, type Chunk } from "../lod";
 
 function triangles(p: Chunk) {
   if (!p.values.every(Number.isFinite)) throw Error("Invalid mesh");
@@ -21,7 +21,18 @@ function liveKey(id: string) {
 // Enough parallel reads to fill a link without starving Photo.
 const CONCURRENT = 6;
 
-export const mesh: Factory = ({ state, preview, invalidate, camera, lod, bytes, cutaway }) => {
+export const mesh: Factory = ({
+  state,
+  preview,
+  invalidate,
+  camera,
+  lod,
+  bytes,
+  cutaway,
+  lodDeadline,
+}) => {
+  // The coarse level shares the manifest's budget; finer levels get longer.
+  const deadline = lodDeadline ?? Date.now() + LOD_FALLBACK_MS;
   const group = new T.Group();
   const anchors = new Map<string, () => void>();
   const edgeMaterial = new T.LineBasicMaterial({
@@ -96,8 +107,11 @@ export const mesh: Factory = ({ state, preview, invalidate, camera, lod, bytes, 
         coveredVersions.add(e.version);
     invalidate();
     for (const level of ordered) {
-      const signal = AbortSignal.any([lodAbort.signal, AbortSignal.timeout(levels ? 15000 : 1500)]);
-      const data = await bytes(level.path, signal);
+      const wait = levels ? 15000 : Math.max(0, deadline - Date.now());
+      const timeout = new AbortController();
+      const timer = setTimeout(() => timeout.abort(), wait);
+      const signal = AbortSignal.any([lodAbort.signal, timeout.signal]);
+      const data = await bytes(level.path, signal).finally(() => clearTimeout(timer));
       if (closed || lodAbort.signal.aborted) return;
       const node = new T.Group();
       node.name = "lod";

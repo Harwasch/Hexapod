@@ -14,6 +14,12 @@ export interface Context {
   lod?: Promise<LodManifest | null>;
   /** Scene-relative binary read, for LOD levels. */
   bytes?: (path: string, signal: AbortSignal) => Promise<ArrayBuffer>;
+  /**
+   * Epoch ms by which the coarse level must have arrived, shared with the
+   * manifest request so the whole coarse-first attempt falls back to
+   * per-chunk previews within LOD_FALLBACK_MS of opening the room.
+   */
+  lodDeadline?: number;
   cutaway?: Cutaway;
 
   read: <T>(path: string) => Promise<T>;

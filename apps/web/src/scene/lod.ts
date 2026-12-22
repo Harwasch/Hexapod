@@ -21,6 +21,9 @@ export interface LodManifest {
 
 export type Chunk = Extract<Packet, { kind: "add" | "update" }>;
 
+/** Total budget for the manifest plus the coarse level before per-chunk fallback. */
+export const LOD_FALLBACK_MS = 1500;
+
 export function isManifest(value: unknown): value is LodManifest {
   if (!value || typeof value !== "object") return false;
   const v = value as Partial<LodManifest>;

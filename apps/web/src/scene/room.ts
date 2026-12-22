@@ -8,7 +8,7 @@ import { previewCache } from "./previews";
 import { upright, type Rotation } from "./orientation";
 import { expandRoster } from "./devices";
 import { trash } from "./trash";
-import { isManifest, type LodManifest } from "./lod";
+import { isManifest, LOD_FALLBACK_MS, type LodManifest } from "./lod";
 
 export interface Sensor {
   calibration?: components["schemas"]["CalibrationRead"] | null;
@@ -57,7 +57,9 @@ export function join(
   const preview = previewCache((version, signal, max) =>
     bytes("/previews/" + String(version) + (max ? "?max=" + String(max) : ""), signal),
   );
-  const view = stage(host, state, preview, api, { lod: manifest(), bytes });
+  // One budget for the manifest and the coarse level together.
+  const lodDeadline = Date.now() + LOD_FALLBACK_MS;
+  const view = stage(host, state, preview, api, { lod: manifest(), bytes, lodDeadline });
   const room = new Room();
   let name = "Scene",
     status = "Connecting",
@@ -91,7 +93,7 @@ export function join(
   /** Proposed coarse-first manifest. Never hold the first draw for long on it. */
   async function manifest(): Promise<LodManifest | null> {
     const request = new AbortController();
-    const timer = setTimeout(() => request.abort(), 1500);
+    const timer = setTimeout(() => request.abort(), Math.max(0, lodDeadline - Date.now()));
     abort.signal.addEventListener("abort", () => request.abort(), { once: true });
     try {
       const response = await fetch(base + "/lod", {
