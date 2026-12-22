@@ -294,10 +294,11 @@ test("a spent code can be replaced before expiry in both views of a place", asyn
     for (const button of screen.getAllByRole("button", { name: "New code" })) {
       fireEvent.click(button);
     }
+    await vi.advanceTimersByTimeAsync(0);
   });
   expect(request).toHaveBeenCalledTimes(1);
   expect(screen.getAllByText("WXYZ-2345")).toHaveLength(2);
-  act(() => vi.advanceTimersByTime(600_000));
+  await act(() => vi.advanceTimersByTimeAsync(600_000));
   expect(screen.queryByTestId("pair-qr")).toBeNull();
   expect(request).toHaveBeenCalledTimes(1);
 });
