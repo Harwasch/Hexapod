@@ -143,11 +143,35 @@ class Job:
         tools, seen = review_tools(worst)
         answer = await self.models.ask(
             reviewer,
-            f"Inspect every compare index 0 to {len(worst) - 1}. Reject visible artifacts or invented detail. "
-            f"Metrics changed from {before} to {score}. Reply exactly APPROVE or REJECT.",
+            f"Inspect every compare index 0 to {len(worst) - 1}. "
+            "Each image shows held photo | current version | candidate from left to right "
+            "at the same camera. "
+            f"The current version is {'the parent model' if parent else 'the classical photo mesh'}. "
+            f"Metrics changed from {before} to {score}. "
+            "Do not reject solely because an artifact remains from the current version. "
+            "APPROVE only if, across all inspected views, the candidate is closer to the held "
+            "photo than the current version and adds no invented detail "
+            "(objects or structure unsupported by the photo). Otherwise REJECT. "
+            "Reply exactly APPROVE or REJECT.",
             tools,
         )
-        if answer != "APPROVE" or len(seen) != len(worst):
+        accepted = answer == "APPROVE" and len(seen) == len(worst)
+        print(
+            json.dumps(
+                {
+                    "event": "review",
+                    "author": author,
+                    "reviewer": reviewer,
+                    "verdict": "APPROVE" if answer == "APPROVE" else "REJECT",
+                    "valid": answer in {"APPROVE", "REJECT"},
+                    "inspected": len(seen),
+                    "required": len(worst),
+                    "accepted": accepted,
+                }
+            ),
+            flush=True,
+        )
+        if not accepted:
             return False
         draft = {
             "lease": self.lease["id"],
