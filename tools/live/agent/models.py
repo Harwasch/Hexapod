@@ -172,6 +172,18 @@ class Models:
                             self.opus_budget -= event["cost"]
                             self.turns -= event["turns"]
                             answer = event["answer"]
+                            print(
+                                json.dumps(
+                                    {
+                                        "event": "model",
+                                        "author": author,
+                                        "costUsd": event["cost"],
+                                        "turns": event["turns"],
+                                        "answer": answer[:400],
+                                    }
+                                ),
+                                flush=True,
+                            )
                         elif event.get("type") == "item.completed":
                             self.turns -= 1
                             item = event["item"]
