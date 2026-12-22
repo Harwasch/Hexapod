@@ -85,7 +85,10 @@ def claim(scene_id: UUID, value: m.Claim, db: DbSession) -> m.AgentStatus:
     if (state.lease and state.lease.expires > now) or (state.retry_at and state.retry_at > now):
         raise ConflictError("Agent busy or blocked")
     if value.task:
-        if not any(t.id == value.task and t.due <= now for t in state.tasks):
+        if not any(
+            t.id == value.task and t.due <= now and (not t.region or t.region == value.region)
+            for t in state.tasks
+        ):
             raise ConflictError("Task no longer pending")
     elif state.completed.get(value.region) == value.fingerprint:
         raise ConflictError("Already evaluated")
@@ -117,6 +120,7 @@ def step(scene_id: UUID, value: m.Step, db: DbSession) -> m.AgentStatus:
                 m.Task(
                     id=uuid4(),
                     text="Revisit " + lease.region,
+                    region=lease.region,
                     due=utcnow() + timedelta(seconds=value.schedule_seconds),
                 )
             )

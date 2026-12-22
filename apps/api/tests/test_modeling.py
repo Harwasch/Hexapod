@@ -82,7 +82,11 @@ def test_leased_review_and_history(client: TestClient, monkeypatch: MonkeyPatch)
         score=dict(score, lpips=0.4),
     )
     assert client.post(versions, json=touches).json()["revisions"][0]["op"] == "remove"
-    assert client.post(url + "/steps", json=dict(lease=lease, action="done")).json()["tasks"] == []
+    tasks = client.post(
+        url + "/steps", json=dict(lease=lease, action="done", scheduleSeconds=180)
+    ).json()["tasks"]
+    assert len(tasks) == 1 and tasks[0]["id"] != task and tasks[0]["region"] == "west"
+    assert client.post(url + "/claim", json=dict(claim, task=tasks[0]["id"])).status_code == 409
     assert client.post(url + "/claim", json=claim).status_code == 409
     assert client.post(url + "/rollback/1").json()["version"]["version"] == 3
     assert client.get(versions + "/1").json()["objects"] == [box, lamp]

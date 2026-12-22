@@ -28096,6 +28096,19 @@
             "title": "Id",
             "type": "string"
           },
+          "region": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Region"
+          },
           "text": {
             "maxLength": 500,
             "minLength": 1,

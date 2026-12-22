@@ -81,16 +81,20 @@ class Window:
         groups: dict[str, list[Frame]] = {}
         for f in self.training:
             groups.setdefault(region(f), []).append(f)
-        held_regions = {region(f) for f in self.held}
+        held_regions: dict[str, list[str]] = {}
+        for f in self.held:
+            held_regions.setdefault(region(f), []).append(f.ref)
         scan = snapshot.get("scans", [])
         for key, views in groups.items():
+            if task and task.get("region") and task["region"] != key:
+                continue
             if key not in held_regions or not ready(views):
                 continue
             changes = [
                 e["id"] for e in snapshot["events"] if e["kind"] not in ("arrived", "departed")
             ]
             fingerprint = sha256(
-                "\n".join([*(v.ref for v in views), *changes]).encode()
+                "\n".join([*(v.ref for v in views), *held_regions[key], *changes]).encode()
             ).hexdigest()
             if task or status.get("completed", {}).get(key) != fingerprint:
                 return {

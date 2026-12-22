@@ -8,7 +8,9 @@ import socket
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 
+import numpy as np
 import uvicorn
 from mcp.server.fastmcp import FastMCP, Image
 
@@ -93,10 +95,12 @@ def studio_tools(job: Studio) -> FastMCP:
         """Place-local frames (pose, pixel intrinsics, time), rgbd, lidar chunk by index,
         photo mesh, training splat, library. cell is a horizontal region. since is ISO time."""
         job.step("see")
+        start = datetime.fromisoformat(since) if since else None
         frames = [
             f
             for f in job.frames.values()
-            if (not cell or region(f) == cell) and (not since or f.created_at >= since)
+            if (not cell or region(f) == cell)
+            and (not start or (f.created_at and datetime.fromisoformat(f.created_at) >= start))
         ]
         if kind == "frames":
             return {
@@ -114,10 +118,16 @@ def studio_tools(job: Studio) -> FastMCP:
                 ],
             }
         if kind == "lidar":
-            return {
-                "count": len(job.chunks),
-                "chunk": asdict(job.chunks[index]) if job.chunks else None,
-            }
+            chunks = []
+            for packet in job.chunks:
+                if start and packet.ms < start.timestamp() * 1000:
+                    continue
+                if cell:
+                    cells = np.floor(np.array(packet.values).reshape(-1, 3)[:, [0, 2]] / 3)
+                    if not np.any(np.all(cells == [int(x) for x in cell.split(",")], axis=1)):
+                        continue
+                chunks.append(packet)
+            return {"count": len(chunks), "chunk": asdict(chunks[index]) if chunks else None}
         if kind == "library":
             return job.library
         if kind == "splat":

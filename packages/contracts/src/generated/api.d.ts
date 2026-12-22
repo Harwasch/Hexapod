@@ -14133,6 +14133,8 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /** Region */
+            region?: string | null;
             /** Text */
             text: string;
         };

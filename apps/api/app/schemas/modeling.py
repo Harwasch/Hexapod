@@ -59,6 +59,7 @@ class Nudge(CamelModel):
 
 
 class Task(Nudge):
+    region: Name | None = None
     id: UUID
     due: AwareDatetime
 
