@@ -2507,6 +2507,18 @@
             "minLength": 1,
             "title": "Path",
             "type": "string"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha256"
           }
         },
         "required": [
@@ -31569,7 +31581,7 @@
             "writeOrPhoneKey": []
           }
         ],
-        "summary": "Finish one live segment; its members then count as held in the upload diff",
+        "summary": "Finish one live segment for byte verification at the upload diff",
         "tags": [
           "captures"
         ]

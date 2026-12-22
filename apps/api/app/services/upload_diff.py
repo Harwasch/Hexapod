@@ -8,6 +8,7 @@ counts as a member. `live` itemizes that evidence by stable id and the phone's o
 frame clock.
 """
 
+import time
 from uuid import UUID
 
 from sqlalchemy import or_, select
@@ -19,6 +20,7 @@ from app.models.scene import Scene, SceneScan
 from app.schemas import scene as s
 from app.services import bundle_segments, phone_access
 from app.services.scene_history import visible_elements
+from app.storage import ObjectStorage
 
 
 def owned_scan(db: Session, scan_id: UUID, device: str | None, *, phone: bool) -> SceneScan | None:
@@ -79,23 +81,41 @@ def received(db: Session, scan_id: UUID, device: str | None, *, phone: bool) -> 
 
 
 def held(
-    db: Session, bundle_id: UUID, files: list[s.BundleMember], device: str | None, *, phone: bool
+    db: Session,
+    storage: ObjectStorage,
+    bundle_id: UUID,
+    files: list[s.BundleMember],
+    device: str | None,
+    *,
+    phone: bool,
 ) -> list[s.BundleMember]:
     """Offered members the server stores byte for byte from this scan's live segments."""
     if not files or not owns_segments(db, bundle_id, device, phone=phone):
         return []
-    stored: set[tuple[str, int]] = set()
+    # Leave room inside the phone's 15s diff timeout for the reply. A slow
+    # bucket just leaves more members to send after Stop.
+    deadline = time.monotonic() + 10
+    stored: set[tuple[str, int, str]] = set()
     for segment in bundle_segments.complete(db, bundle_id, device):
-        stored.update((m["path"], int(m["bytes"])) for m in segment.members)
-    return [f for f in files if (f.path, f.bytes) in stored]
+        if time.monotonic() >= deadline:
+            break
+        stored.update(bundle_segments.verified(storage, segment))
+    return [f for f in files if f.sha256 and (f.path, f.bytes, f.sha256) in stored]
 
 
 def diff(
-    db: Session, bundle_id: UUID, value: s.BundleDiffQuery, device: str | None, *, phone: bool
+    db: Session,
+    storage: ObjectStorage,
+    bundle_id: UUID,
+    value: s.BundleDiffQuery,
+    device: str | None,
+    *,
+    phone: bool,
 ) -> s.BundleDiff:
     # The bundle id is the scan id. A query naming another scan holds nothing.
-    files = value.files if value.scan_id == bundle_id else []
+    if value.scan_id != bundle_id:
+        return s.BundleDiff(have=[], live=s.LiveReceived())
     return s.BundleDiff(
-        have=held(db, bundle_id, files, device, phone=phone),
+        have=held(db, storage, bundle_id, value.files, device, phone=phone),
         live=received(db, value.scan_id, device, phone=phone),
     )

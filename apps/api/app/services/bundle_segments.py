@@ -9,6 +9,8 @@ in the archive as before: nothing depends on the live upload succeeding.
 
 from __future__ import annotations
 
+import hashlib
+import tarfile
 import uuid
 from collections.abc import Sequence
 
@@ -29,7 +31,7 @@ CONTENT_TYPE = "application/x-hex-capture-segment"
 MAX_BYTES = captures.PART_SIZE_BYTES
 #: 4096 segments of at most 8 MiB is more than any scan the pipeline accepts.
 MAX_SEGMENTS = 4096
-RESERVED = {"manifest.json"}
+RESERVED = {".", "..", "manifest.json"}
 #: The upload input's subfolder for segments, next to capture.hexcap.
 LIVE_DIR = "live"
 
@@ -175,6 +177,40 @@ def finish(
     segment.status = UploadStatus.COMPLETE
     db.commit()
     return to_read(segment)
+
+
+def verified(storage: ObjectStorage, segment: BundleSegment) -> set[tuple[str, int, str]]:
+    """Check the actual bounded object at diff time. Parse fixed headers only,
+    never follow links or consume extension records from the phone.
+    """
+    if not (0 < segment.bytes <= MAX_BYTES):
+        return set()
+    try:
+        data = storage.get_object_range(segment.storage_key, 0, segment.bytes + 1)
+    except Exception:
+        # Missing or unavailable storage must result in a full upload.
+        return set()
+    if len(data) != segment.bytes:
+        return set()
+    result = set()
+    offset = 0
+    for item in segment.members:
+        header = data[offset : offset + 512]
+        if header[257:265] != b"ustar\x0000" or header[156:157] != tarfile.REGTYPE:
+            return set()
+        try:
+            member = tarfile.TarInfo.frombuf(header, "ascii", "strict")
+        except (ValueError, tarfile.TarError):
+            return set()
+        if member.name != item["path"] or member.size != item["bytes"] or member.name in RESERVED:
+            return set()
+        offset += 512
+        end = offset + member.size
+        result.add((member.name, member.size, hashlib.sha256(data[offset:end]).hexdigest()))
+        offset = (end + 511) // 512 * 512
+    if data[offset:] != bytes(1024):
+        return set()
+    return result
 
 
 def members_for(db: Session, capture: Capture) -> list[tuple[uuid.UUID, str]]:

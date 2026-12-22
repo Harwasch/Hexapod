@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import secrets
 import tarfile
@@ -99,7 +100,10 @@ def upload(
 
 
 def diff(api: TestClient, headers: dict[str, str], scan_id: str) -> list[str]:
-    files = [{"path": n, "bytes": len(DATA[n])} for n in DEPTH]
+    files: list[dict[str, Any]] = [
+        {"path": n, "bytes": len(DATA[n]), "sha256": hashlib.sha256(DATA[n]).hexdigest()}
+        for n in DEPTH
+    ]
     files.append({"path": "rgb.mov", "bytes": 9})
     reply = api.post(
         f"/api/v1/captures/bundles/{scan_id}/diff",
@@ -242,3 +246,26 @@ def test_segment_routes_reject_a_foreign_archive_even_on_an_owned_scan(
     done = {"parts": [{"partNumber": 1, "etag": "etag"}]}
     assert api.post(url + "/complete", json=done, headers=mine).status_code == 404
     assert diff(api, mine, scan_id) == []
+
+
+def test_have_requires_matching_object_bytes_and_archived_names() -> None:
+    from app.models import BundleSegment
+
+    name = DEPTH[0]
+    body = ustar([name])
+    storage = Mock()
+    segment = BundleSegment(
+        bytes=len(body), members=[{"path": name, "bytes": len(DATA[name])}], storage_key="key"
+    )
+    storage.get_object_range.return_value = body
+    assert bundle_segments.verified(storage, segment) == {
+        (name, len(DATA[name]), hashlib.sha256(DATA[name]).hexdigest())
+    }
+    storage.get_object_range.return_value = body[:512] + b"x" + body[513:]
+    assert (name, len(DATA[name]), hashlib.sha256(DATA[name]).hexdigest()) not in (
+        bundle_segments.verified(storage, segment)
+    )
+    storage.get_object_range.return_value = bytes(len(body))
+    assert not bundle_segments.verified(storage, segment)
+    storage.get_object_range.side_effect = FileNotFoundError()
+    assert not bundle_segments.verified(storage, segment)

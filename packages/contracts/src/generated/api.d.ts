@@ -523,7 +523,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Finish one live segment; its members then count as held in the upload diff */
+        /** Finish one live segment for byte verification at the upload diff */
         post: operations["complete_segment_api_v1_captures_bundles__bundle_id__segments__segment_id__complete_post"];
         delete?: never;
         options?: never;
@@ -5352,6 +5352,8 @@ export interface components {
             bytes: number;
             /** Path */
             path: string;
+            /** Sha256 */
+            sha256?: string | null;
         };
         /**
          * BusyWindow

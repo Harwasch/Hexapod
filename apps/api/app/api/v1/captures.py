@@ -267,11 +267,15 @@ def begin_bundle(
     summary="Archive members and live items the server already holds for a scan",
 )
 def bundle_diff(
-    bundle_id: uuid.UUID, payload: BundleDiffQuery, db: DbSession, request: Request
+    bundle_id: uuid.UUID,
+    payload: BundleDiffQuery,
+    db: DbSession,
+    storage: Storage,
+    request: Request,
 ) -> BundleDiff:
     # Read-only and retry-safe. An unknown or foreign scan answers an empty diff.
     phone = request.state.api_credential == "phone"
-    return upload_diff.diff(db, bundle_id, payload, device_hash(request), phone=phone)
+    return upload_diff.diff(db, storage, bundle_id, payload, device_hash(request), phone=phone)
 
 
 @router.put(
@@ -300,7 +304,7 @@ def begin_segment(
     response_model=SegmentRead,
     dependencies=[RequireWriteOrPhoneKey],
     responses=STORAGE_RESPONSES,
-    summary="Finish one live segment; its members then count as held in the upload diff",
+    summary="Finish one live segment for byte verification at the upload diff",
 )
 def complete_segment(
     bundle_id: uuid.UUID,

@@ -266,6 +266,7 @@ class HistoryPage(CamelModel):
 class BundleMember(CamelModel):
     path: str = Field(min_length=1, max_length=1024)
     bytes: int = Field(ge=0)
+    sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class BundleDiffQuery(CamelModel):
