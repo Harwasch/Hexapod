@@ -1,4 +1,15 @@
-"""Run from tools/live with python -m scripts.prod_smoke <api origin or /api/v1>."""
+"""Run from tools/live with python -m scripts.prod_smoke <api origin or /api/v1>.
+
+Scan-start metrics (seconds): `viewerJoinedSeconds` and `roomJoinedSeconds` from the
+first request to the viewer's and the phone's room join; `firstLiveElementSeconds`,
+`firstSplatSeconds` and `firstShellSeconds` from the phone's join to the first worker
+delta a viewer receives, the first splat tile and the first agent shell.
+
+`--cold` measures the first scan after the app opens with everything idle-stopped: it
+checks both apps with flyctl (FLY_API_TOKEN, never printed) and waits for idle stop, then does what the app does on foreground (POST
+/live/wake) and starts the scan `--scan-after` seconds later (default 0, the worst
+case). `wake` reports the single foreground response and its duration.
+"""
 
 import argparse
 import asyncio
@@ -7,6 +18,7 @@ import logging
 import os
 import re
 import signal
+import subprocess
 import time
 from contextlib import AsyncExitStack
 from typing import Any
@@ -29,6 +41,8 @@ from sim.stream import Substream
 from sim.tapo import baseline, scan_frames
 
 Report = dict[str, Any]
+#: The idle-stopped Fly apps, in the order the app's wake starts them.
+LIVE_APPS = ("hex-scene-room", "hex-scene-services")
 
 
 def api_root(url: str) -> str:
@@ -113,14 +127,44 @@ async def wait_for_geometry(
         await asyncio.sleep(0.5)
 
 
+class FirstLive:
+    """When a viewer first receives a worker's committed delta (the `state` topic)."""
+
+    def __init__(self) -> None:
+        self.start: float | None = None
+        self.seconds: float | None = None
+
+    def receive(self, data: rtc.DataPacket) -> None:
+        if self.start is None or self.seconds is not None or data.topic != "state":
+            return
+        if data.participant and data.participant.identity.startswith("worker:"):
+            try:
+                delta = json.loads(data.data)
+                if delta["op"] != "upsert" or not delta["element"]["id"]:
+                    return
+            except (ValueError, TypeError, KeyError, RecursionError):
+                return
+            self.seconds = round(time.monotonic() - self.start, 3)
+
+
 async def scan(
-    http: aiohttp.ClientSession, scene: str, viewer: rtc.Room, seconds: int, report: Report
+    http: aiohttp.ClientSession,
+    scene: str,
+    viewer: rtc.Room,
+    seconds: int,
+    report: Report,
+    began: float | None = None,
 ) -> None:
     phone = Phone(scene)
+    first = FirstLive()
     viewer.on("data_received", phone.receive)
+    viewer.on("data_received", first.receive)
     try:
         await phone.connect("Simulated iPhone", "phone", report["phone"])
         start = time.monotonic()
+        first.start = start
+        if began is not None:
+            report["roomJoinedSeconds"] = round(start - began, 3)
         async with asyncio.TaskGroup() as group:
             stream = group.create_task(publish(phone, []))
             tiles = group.create_task(wait_for_geometry(http, scene, start, report))
@@ -128,8 +172,12 @@ async def scan(
             stream.cancel()
             await tiles
         report["latencyMs"] = phone.latency()
+        if first.seconds is None:
+            raise RuntimeError("Viewer received no live element")
+        report["firstLiveElementSeconds"] = first.seconds
     finally:
         viewer.off("data_received", phone.receive)
+        viewer.off("data_received", first.receive)
         await phone.room.disconnect()
 
 
@@ -268,14 +316,72 @@ async def revisit(
         await cleanup(http, root + "/" + provisional)
 
 
+def flyctl(*args: str) -> str:
+    # Never the output on failure: it may quote the request.
+    result = subprocess.run(
+        ["flyctl", *args], check=False, capture_output=True, text=True, timeout=120
+    )
+    if result.returncode:
+        raise RuntimeError(f"flyctl {args[0]} {args[1]} failed")
+    return result.stdout
+
+
+def machine_states(app: str, run: Any = flyctl) -> dict[str, str]:
+    rows = json.loads(run("machines", "list", "--app", app, "--json") or "[]") or []
+    return {
+        str(row.get("id") or row.get("ID")): str(row.get("state") or row.get("State"))
+        for row in rows
+        if (row.get("state") or row.get("State")) not in ("destroyed", "destroying")
+    }
+
+
+async def wait_idle(
+    report: Report, run: Any = flyctl, timeout: float = 900, poll: float = 10
+) -> None:
+    """Observe natural idle stop before the scan. Never interrupt another client."""
+    began = time.monotonic()
+    while True:
+        apps = [machine_states(app, run) for app in LIVE_APPS]
+        if all(states and set(states.values()) <= {"stopped", "suspended"} for states in apps):
+            break
+        if time.monotonic() - began > timeout:
+            raise TimeoutError("Live machines did not stop")
+        await asyncio.sleep(poll)
+    report["coldStoppedSeconds"] = round(time.monotonic() - began, 3)
+
+
+async def wake(http: aiohttp.ClientSession, api: str, report: Report) -> None:
+    """One foreground wake, as on the phone. Polling could hide a failed start."""
+    began = time.monotonic()
+    async with http.post(api + "/live/wake") as r:
+        r.raise_for_status()
+        state = await r.json()
+    first = {key: state[key] for key in ("room", "services")}
+    if any(value not in ("up", "starting") for value in first.values()):
+        raise RuntimeError("Wake unavailable")
+    report["wake"] = {"first": first, "responseSeconds": round(time.monotonic() - began, 3)}
+
+
 async def run(
-    base: str, seconds: int, join_only: bool, report: Report, expected_room: str | None = None
+    base: str,
+    seconds: int,
+    join_only: bool,
+    report: Report,
+    expected_room: str | None = None,
+    cold: bool = False,
+    scan_after: float = 0,
 ) -> None:
     root = api_root(base) + "/scenes"
     scan_id = str(uuid4())
-    async with aiohttp.ClientSession(
-        headers=scene_headers(), timeout=aiohttp.ClientTimeout(total=15)
-    ) as http:
+    if cold:
+        report["cold"] = True
+        await wait_idle(report)
+    async with (
+        aiohttp.ClientSession(
+            headers=scene_headers(), timeout=aiohttp.ClientTimeout(total=15)
+        ) as http,
+        AsyncExitStack() as waking,
+    ):
         report["scanId"] = scan_id
         # Simulated hints only. Force the initial place to be fresh so
         # cleanup can never target a previously registered place.
@@ -291,6 +397,11 @@ async def run(
                 "choice": "new",
                 "keyframes": evidence(reference),
             }
+        if cold:
+            task = asyncio.create_task(wake(http, api_root(base), report))
+            waking.callback(task.cancel)
+            await asyncio.sleep(scan_after)
+        began = time.monotonic()
         scene_id = await create(http, root, scan_id, report, hints)
         scene = root + "/" + scene_id
         report.update(scene=scene_id, deleted=False)
@@ -307,10 +418,11 @@ async def run(
                     grant["url"], grant["token"], options=rtc.RoomOptions(auto_subscribe=False)
                 )
                 report["joined"] = True
+                report["viewerJoinedSeconds"] = round(time.monotonic() - began, 3)
                 if join_only:
                     return
                 report["scanSeconds"] = seconds
-                await scan(http, scene, viewer, seconds, report)
+                await scan(http, scene, viewer, seconds, report, began)
                 async with http.post(root + "/phone/" + scan_id + "/stop", json={}) as r:
                     r.raise_for_status()
                     if not (await r.json())["stoppedAt"]:
@@ -336,6 +448,8 @@ async def run(
         finally:
             await cleanup(http, scene)
             report["deleted"] = True
+            if cold:
+                await task
 
 
 async def main() -> int:
@@ -344,15 +458,31 @@ async def main() -> int:
     parser.add_argument("--seconds", type=int, default=25)
     parser.add_argument("--join-only", action="store_true")
     parser.add_argument("--expected-room", help="Require this signaling URL in the API grant")
+    parser.add_argument(
+        "--cold", action="store_true", help="Wait for idle stop (needs FLY_API_TOKEN)"
+    )
+    parser.add_argument("--scan-after", type=float, default=0, help="Seconds from wake to scan")
     args = parser.parse_args()
     if not os.getenv("API_WRITE_TOKEN") or args.seconds <= 0:
         parser.error("API_WRITE_TOKEN and positive duration required")
+    if args.cold and not os.getenv("FLY_API_TOKEN"):
+        parser.error("--cold needs FLY_API_TOKEN")
+    if args.scan_after < 0:
+        parser.error("--scan-after must not be negative")
     task = asyncio.current_task()
     if task:
         asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
     report: Report = {"label": "Simulated", "ok": False}
     try:
-        await run(args.base, args.seconds, args.join_only, report, args.expected_room)
+        await run(
+            args.base,
+            args.seconds,
+            args.join_only,
+            report,
+            args.expected_room,
+            cold=args.cold,
+            scan_after=args.scan_after,
+        )
         report["ok"] = True
     except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 - redact all SDK errors at CLI boundary
         # Never print JWTs, bearer headers, ICE credentials or exception bodies.

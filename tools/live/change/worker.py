@@ -21,6 +21,7 @@ from change.view import Frame, Renderer
 from link import join
 from movers.track import Tracker
 from refine import Scheduler, Signal
+from supervisor.jobs import scene_job
 
 Message = dict[str, Any]
 
@@ -184,6 +185,7 @@ class Writer:
         }
         return reality
 
+    @scene_job
     async def refine(self, snapshot: Message | None = None) -> None:
         queue = self.queue
         if not queue:
@@ -261,6 +263,7 @@ class Writer:
                 # already have moved this instance out of the old volume.
         logging.getLogger(__name__).warning("Agent move superseded by concurrent updates")
 
+    @scene_job
     async def publish(self, ops: list[Message]) -> None:
         moves = [o["event"] for o in ops if o.get("event", {}).get("kind") == "moved"]
         if ops:

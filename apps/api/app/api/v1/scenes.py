@@ -38,7 +38,7 @@ from app.models.scene import (
     Sensor,
 )
 from app.schemas import scene as s
-from app.services import place_lod, place_retention, scan_build
+from app.services import live_wake, place_lod, place_retention, scan_build
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.phone_device import check_scan, device_id
 from app.services.scene_history import (
@@ -307,6 +307,9 @@ async def room_sensors(settings: SettingsDep) -> list[tuple[UUID, UUID]]:
     """Only sensor presence counts. Workers and viewers must never sustain a room."""
     if not settings.livekit_url or not settings.livekit_api_key or not settings.livekit_api_secret:
         raise HTTPException(503, "Room unavailable")
+    # An idle-stopped room has no sensors. Asking it would start it (live_wake).
+    if await asyncio.to_thread(live_wake.WAKER.room_stopped, settings):
+        return []
     present = []
     try:
         async with (
@@ -339,8 +342,14 @@ async def room_sensors(settings: SettingsDep) -> list[tuple[UUID, UUID]]:
 
 @router.get("/active", dependencies=operator)
 def active_scenes(
-    db: DbSession, present: Annotated[list[tuple[UUID, UUID]], Depends(room_sensors)]
+    db: DbSession,
+    present: Annotated[list[tuple[UUID, UUID]], Depends(room_sensors)],
+    response: Response,
 ) -> list[UUID]:
+    # The supervisor stays up for its idle window after the last wake (live_wake).
+    age = live_wake.WAKER.wanted_age()
+    if age is not None:
+        response.headers["X-Live-Wanted-Age"] = str(int(age))
     # stopped_at ends recording only. A parked phone or fixed camera may still observe.
     if not present:
         return []
@@ -745,7 +754,11 @@ def room_grant(
         if not value.sensor_id:
             raise InvalidInputError("Missing sensorId")
         participant = sensor(db, scene_id, value.sensor_id).id
-    return mint(settings, scene_id, value.role, participant)
+    grant = mint(settings, scene_id, value.role, participant)
+    if value.role == "sensor":
+        # A fixed camera can reconnect long after the supervisor went to sleep.
+        live_wake.WAKER.nudge(settings)
+    return grant
 
 
 def visible_preview(db: Session, scene_id: UUID, version: int) -> ScenePreview:

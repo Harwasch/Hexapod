@@ -16,6 +16,7 @@ from agent.shell import extract
 from agent.spot import Library, Match, Spot, spot
 from agent.vision import Vision
 from protocol import Packet
+from supervisor.jobs import scene_job
 
 Data = dict[str, Any]
 Write = Callable[[str, Data], Awaitable[None]]
@@ -90,6 +91,7 @@ def shell_key(name: str, part: Part, previous: list[Data], used: set[str], index
     return f"agent:shell:{index}"
 
 
+@scene_job
 async def build(
     mesh: list[Packet],
     train: list[Frame],

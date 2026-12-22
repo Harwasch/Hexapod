@@ -152,5 +152,5 @@ def test_released_0043_data_upgrades_to_head(
         after = visit(db, k["after_scan"])
         assert after is not None and after["scene_id"] == k["after"]
         assert db.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
-            "0047_place_pairings"
+            "0048_live_gpu_budget"
         )

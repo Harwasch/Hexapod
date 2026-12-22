@@ -24,7 +24,18 @@ image = shared.image.add_local_file(SHARED, "/root/preview_training_app.py").add
 )
 
 
-@app.function(image=image, gpu="L4", cpu=2, memory=8192, max_containers=1, timeout=120, retries=0)
+# max_containers=1: one L4 at most. scaledown_window is the billed idle after each call;
+# tools/live/buildup/budget.py meters the daily budget with the same value (SCALEDOWN_S).
+@app.function(
+    image=image,
+    gpu="L4",
+    cpu=2,
+    memory=8192,
+    max_containers=1,
+    timeout=120,
+    retries=0,
+    scaledown_window=30,
+)
 def refine(payload: bytes) -> bytes:
     return invoke_trainer(payload)
 

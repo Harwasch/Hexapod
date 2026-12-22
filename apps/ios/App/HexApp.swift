@@ -39,6 +39,10 @@ struct HexApp: App {
             hot: PhoneModel.tooHot)
           guard phase == .active else { return }
           Task { await CaptureUploadQueue.shared.resumeQueued(models: .shared) }
+          // Start the idle-stopped room and scene services before anyone presses Scan.
+          if !LaunchMode.current.isUITest {
+            Task { await LiveWake.shared.foreground(configuration: ServiceConfiguration(defaults: .standard)) }
+          }
         }
     }
   }

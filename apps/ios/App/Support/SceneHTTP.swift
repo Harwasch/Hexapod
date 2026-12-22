@@ -6,6 +6,10 @@ import Networking
 #endif
 
 enum SceneHTTP {
+  // The SDK can report an opaque signaling error immediately while a cold room boots.
+  // Allow a minute from the first such failure. Stop still cancels the publisher task.
+  static let roomRetry = RoomStartRetry(unknownWindow: .seconds(60))
+
   /// Match requests copy this request, so they carry the same phone id.
   static func admission(root: URL, target: UUID?, token: String,
     phone: PhoneInstance = .shared) -> URLRequest {

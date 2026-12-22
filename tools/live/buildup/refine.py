@@ -6,6 +6,7 @@ import asyncio
 import importlib.util
 import io
 import sys
+import time
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from pathlib import Path
@@ -14,8 +15,10 @@ from typing import Any
 import cv2
 import numpy as np
 
+from buildup.budget import Budget, Gate, GpuMeter, Policy, sensor_kind
 from buildup.geometry import Cloud, splat_tiles
 from buildup.worker import Tile, Writer, run
+from supervisor.jobs import scene_job
 
 MODAL = Path(__file__).resolve().parents[3] / "infra" / "modal" / "live_preview.py"
 
@@ -70,13 +73,21 @@ def improved(result: bytes, seed: Cloud) -> Cloud | None:
 
 
 class Refiner:
-    def __init__(self, remote: Callable[[bytes], Awaitable[bytes]]):
+    def __init__(self, remote: Callable[[bytes], Awaitable[bytes]], gate: Gate | None = None):
         self.remote = remote
+        self.gate = gate
         self.previous: Cloud | None = None
 
+    @scene_job
     async def __call__(self, tile: Tile, version: int, writer: Writer) -> None:
+        # Not admitted (always-on camera outside a burst, or today's budget spent): the
+        # CPU tile already committed stays as it is.
+        if self.gate is not None and not await self.gate.admit(tile.frames[0].sensor):
+            return
         prior, self.previous = self.previous, tile.cloud
-        result = await self.remote(await asyncio.to_thread(pack, tile, prior))
+        # Leave 5s for admission and 30s for scaledown inside the 180s debit.
+        async with asyncio.timeout(145):
+            result = await self.remote(await asyncio.to_thread(pack, tile, prior))
         cloud = improved(result, tile.cloud)
         if cloud is None:
             return
@@ -96,6 +107,10 @@ def load_app() -> Any:
 
 async def gpu(scene: str, ready: Path | None) -> None:
     module = load_app()
+    meter = GpuMeter()
+    budget = Budget(scene)
+    policy = Policy(sensor_kind(scene))
+    gate = Gate(policy, budget)
     async with AsyncExitStack() as lifetime:
         active = False
 
@@ -103,12 +118,19 @@ async def gpu(scene: str, ready: Path | None) -> None:
             nonlocal active
             # Start lazily, after publishing CPU coverage. Cold image builds,
             # network failures and superseded versions never block the next batch.
+            began = time.monotonic()
             try:
                 if not active:
                     await lifetime.enter_async_context(module.app.run.aio())
                     active = True
-                return await module.refine.remote.aio(payload)
+                if not gate.still_wanted():
+                    await budget.settle(0)
+                    raise RuntimeError("Camera burst expired during startup")
+                result = await module.refine.remote.aio(payload)
             except Exception as error:
+                # The remote may still be running. Keep the full reservation.
                 raise RuntimeError("Preview accelerator unavailable") from error
+            await budget.settle(meter.finish(began, time.monotonic()))
+            return result
 
-        await run(scene, ready, Refiner(remote))
+        await run(scene, ready, Refiner(remote, gate), policy.observe)

@@ -173,6 +173,7 @@ PhoneRead = Depends(optional_phone_read)
 PHONE_OPERATIONS = frozenset(
     {
         ("POST", "/api/v1/phone/check"),
+        ("POST", "/api/v1/live/wake"),
         ("POST", "/api/v1/places/phone"),
         ("POST", "/api/v1/places/phone/{scan_id}/stop"),
         ("POST", "/api/v1/places/phone/{scan_id}/match"),
@@ -394,9 +395,15 @@ def limit_pairing(request: Request, settings: SettingsDep) -> None:
     limits_of(request).pairing.take(client_key(request, settings))
 
 
+def limit_live_wake(request: Request, settings: SettingsDep) -> None:
+    """Limit live pre-wakes per client IP or IPv6 /64: see app/services/ratelimit.py."""
+    limits_of(request).live_wake.take(client_key(request, settings))
+
+
 LimitReconcile = Depends(limit_reconcile)
 LimitPairing = Depends(limit_pairing)
 LimitStepLog = Depends(limit_step_log)
 LimitPlace = Depends(limit_place)
 LimitTopoTile = Depends(limit_topo_tile)
 LimitCellMap = Depends(limit_cell_map)
+LimitLiveWake = Depends(limit_live_wake)

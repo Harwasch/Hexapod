@@ -1,7 +1,7 @@
 import { Room, RoomEvent, Track, type RemoteTrack } from "livekit-client";
 import type { components } from "@twin/contracts";
 import { decode, offset, presets, type Level } from "@twin/live";
-import { sceneBase, sceneHeaders, type Failure } from "./api";
+import { sceneBase, sceneHeaders, wakeLive, type Failure } from "./api";
 import { memory, type Delta, type Snapshot } from "./store";
 import { stage } from "./stage";
 import { previewCache } from "./previews";
@@ -45,6 +45,7 @@ export function join(
   update: (name: string, sensors: Sensor[], status: string, scene: Snapshot["scene"]) => void,
   onFailure: (failure: Failure) => void,
 ) {
+  void wakeLive();
   const base = sceneBase(initial.scene.id);
   let scene = initial.scene;
   const state = memory();

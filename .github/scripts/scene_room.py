@@ -4,17 +4,23 @@ import json
 import os
 import secrets
 import subprocess
+import tomllib
 from ipaddress import IPv4Address
+from pathlib import Path
 
 ROOM = "hex-scene-room"
 SERVICES = "hex-scene-services"
 API = "twin-api"
 BASE = "https://twin-api.fly.dev/api/v1"
+SERVICES_CONFIG = Path(__file__).resolve().parents[2] / "infra/scene-services/fly.toml"
+# The API starts the idle-stopped machines with these (apps/api/app/services/live_wake.py):
+# one deploy token per app, each scoped to that app only, never to twin-api.
+WAKE_SECRETS = {SERVICES: "LIVE_SERVICES_FLY_TOKEN", ROOM: "LIVE_ROOM_FLY_TOKEN"}
 
 
-def fly(*args):
+def fly(*args, stdin=None):
     # No CLI output on failure either. Fly errors may contain the submitted data.
-    result = subprocess.run(["flyctl", *args], capture_output=True, text=True)
+    result = subprocess.run(["flyctl", *args], input=stdin, capture_output=True, text=True)
     if result.returncode:
         raise SystemExit(
             f"flyctl {args[0]} {args[1]} failed (exit {result.returncode})"
@@ -44,15 +50,46 @@ def dedicated():
 
 
 def stage(app, **values):
-    # Pass the values to flyctl directly, never through a shell or a step output.
-    fly(
-        "secrets",
-        "set",
-        "--stage",
-        "--app",
-        app,
-        *(f"{k}={v}" for k, v in values.items()),
-    )
+    # Single-quoted dotenv values preserve spaces in FlyV1 credentials. Keep secrets
+    # out of process arguments, step output and workflow commands.
+    if any(any(c in value for c in ("\r", "\n", "'", "\0")) for value in values.values()):
+        raise SystemExit("Invalid staged credential")
+    payload = "".join(f"{key}='{value}'\n" for key, value in values.items())
+    fly("secrets", "import", "--stage", "--app", app, stdin=payload)
+
+
+def services_region():
+    config = tomllib.loads(SERVICES_CONFIG.read_text())
+    if config.get("app") != SERVICES or not config.get("primary_region"):
+        raise SystemExit("Invalid scene services deployment target")
+    return config["primary_region"]
+
+
+def relocate():
+    """Move only drained services machines. A concurrent wake must veto destruction."""
+    region = services_region()
+    moving = [
+        machine for machine in rows("machines", "list", "--app", SERVICES)
+        if machine.get("region") and machine["region"] != region
+    ]
+    if any(machine.get("state") != "stopped" for machine in moving):
+        raise SystemExit("Drain and stop out-of-region scene services before relocating")
+    for machine in moving:
+        fly("machine", "destroy", str(machine["id"]), "--app", SERVICES)
+        print(f"Destroyed stopped services machine in {machine['region']}; deploy creates {region}")
+
+
+def wake_tokens():
+    """Give the API one token per live app that may start its machines, once each."""
+    names = {row["name"] for row in rows("secrets", "list", "--app", API)}
+    for app, secret in WAKE_SECRETS.items():
+        if secret in names:
+            continue
+        token = fly("tokens", "create", "deploy", "--app", app).strip()
+        if not token:
+            raise SystemExit(f"Empty {app} token")
+        stage(API, **{secret: token})
+        print(f"{secret} staged. Deploy twin-api to activate pre-wake.")
 
 
 def provision(target):
@@ -79,8 +116,6 @@ def provision(target):
         if "LIVEKIT_KEYS" not in names:
             bootstrap = True
             key, secret = secrets.token_hex(16), secrets.token_hex(32)
-            print(f"::add-mask::{key}", flush=True)
-            print(f"::add-mask::{secret}", flush=True)
             # Write the room last. An interrupted first bootstrap can safely start over.
             stage(
                 API,
@@ -105,6 +140,9 @@ def provision(target):
         stage(
             SERVICES, API_WRITE_TOKEN=os.environ["API_WRITE_TOKEN"], API_BASE_URL=BASE
         )
+        wake_tokens()
+        if target != "room":
+            relocate()
 
 
 if __name__ == "__main__":

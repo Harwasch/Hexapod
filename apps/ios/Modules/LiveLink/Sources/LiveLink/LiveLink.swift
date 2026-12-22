@@ -179,12 +179,14 @@ public enum RoomLocalError: String, Error { case audioSetup, noBufferCapturer, i
 public struct RoomStartRetry: Sendable {
   private var failures = 0
   private var unknownFailures = 0
-  public init() {}
+  private var deadline: ContinuousClock.Instant?
+  private let unknownWindow: Duration?
+  public init(unknownWindow: Duration? = nil) { self.unknownWindow = unknownWindow }
 
   public mutating func connected(for duration: Duration) {
-    if duration >= .seconds(30) { failures = 0; unknownFailures = 0 }
+    if duration >= .seconds(30) { failures = 0; unknownFailures = 0; deadline = nil }
   }
-  public mutating func next(error: any Error) -> Duration? {
+  public mutating func next(error: any Error, now: ContinuousClock.Instant = .now) -> Duration? {
     if error is RoomLocalError || error is DecodingError || error is CancellationError { return nil }
     if let error = error as? URLError {
       switch error.code {
@@ -194,6 +196,12 @@ public struct RoomStartRetry: Sendable {
       default: return nil
       }
     } else if !(error is RoomResponseError) {
+      if let unknownWindow {
+        let end = deadline ?? now + unknownWindow
+        deadline = end
+        guard now < end, let delay = next(status: nil) else { return nil }
+        return min(delay, now.duration(to: end))
+      }
       guard unknownFailures < 3 else { return nil }
       unknownFailures += 1
     }
@@ -201,12 +209,13 @@ public struct RoomStartRetry: Sendable {
   }
 
   public static func run<Grant>(
+    retry policy: RoomStartRetry = RoomStartRetry(),
     sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
     resolve: () async throws -> Grant,
     stopped: (any Error) -> Void = { _ in },
     attempt: (Grant, (Duration) -> Void) async throws -> Void
   ) async {
-    var retry = RoomStartRetry()
+    var retry = policy
     var resolved: Grant?
     while !Task.isCancelled {
       do {
