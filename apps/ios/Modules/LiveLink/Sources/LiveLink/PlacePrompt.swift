@@ -3,11 +3,6 @@ import Foundation
   import Observation
 #endif
 
-/// Stop may leave the transport running for Observe. Never present a late answer
-/// on the next recording, even if both requests return the same thumbnail.
-#if os(iOS)
-  @Observable
-#endif
 /// What the Join / New prompt shows: the matched place, the new scan drawn over it,
 /// and, for a strong fit, how many seconds until it joins on its own.
 public struct PlaceOffer: Sendable, Equatable {
@@ -21,6 +16,11 @@ public struct PlaceOffer: Sendable, Equatable {
   }
 }
 
+/// Stop may leave the transport running for Observe. Never present a late answer
+/// on the next recording, even if both requests return the same thumbnail.
+#if os(iOS)
+  @Observable
+#endif
 @MainActor public final class PlacePrompt {
   public static let shared = PlacePrompt()
   public private(set) var offer: PlaceOffer?
