@@ -45,7 +45,8 @@ async def download(url: str) -> bytes:
     try:
         address = ip_address(target.host)
     except ValueError:
-        pass
+        if re.fullmatch(r"[0-9.]+", target.host):
+            raise ValueError("ambiguous host") from None
     else:
         if not address.is_global:
             raise ValueError("public hosts only")

@@ -311,3 +311,53 @@ def test_flat_color_assets_share_the_judge_camera():
     assert color[32, 32].tolist() == [5, 125, 250]
     assert depth[32, 32] == pytest.approx(2000)
     assert validate(objects) == objects
+
+
+async def test_read_only_replay(tmp_path, monkeypatch):
+    import json
+
+    from agent import replay
+    from buildup.geometry import Frame as Patch
+
+    folder = tmp_path / "previews"
+    folder.mkdir()
+    snapshots = []
+    for i in range(24):
+        f = view(i * 10)
+        patch = Patch("cam", i, np.asarray(f.pose), np.array([1, 1, 0.5, 0.5]), f.depth, f.image)
+        (folder / str(i)).write_bytes(patch.patch())
+        snapshots.append(
+            {
+                "id": f.ref,
+                "class": "keyframe",
+                "version": i,
+                "layer": "photo",
+                "evidenceRefs": ["cam"],
+                "pose": f.pose,
+            }
+        )
+    (tmp_path / "snapshot").write_text(
+        json.dumps({"sensors": [{"id": "cam", "simulated": True}], "elements": snapshots})
+    )
+    monkeypatch.setattr(replay, "perceptual", lambda: lambda x, y: float(abs(x - y).mean()))
+    before = sorted(f.name for f in tmp_path.rglob("*"))
+    report = await replay.replay(str(tmp_path), [])
+    assert sorted(f.name for f in tmp_path.rglob("*")) == before
+    assert report["simulated"] and report["held"] and report["modalCents"] == 0
+    assert report["classical"]["depthMm"] >= 0
+
+
+async def test_namespace_probe_never_falls_back_to_host(tmp_path):
+    from agent.workspace import Blocked, Workspace
+
+    work = Workspace(tmp_path)
+    try:
+        await work.start("", [], [])
+    except Blocked as e:
+        assert str(e) == "sandbox unavailable"
+        assert not (tmp_path / ".git").exists()
+    else:
+        assert (tmp_path / ".git").exists()
+        assert (
+            await work.execute('test -z "$API_WRITE_TOKEN" && test ! -e /home/harrison')
+        ).startswith("exit 0")

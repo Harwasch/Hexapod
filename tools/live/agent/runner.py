@@ -244,7 +244,14 @@ class Job:
             await self.step("blocked", reason=reason)
         finally:
             print(
-                json.dumps({"event": "agent run", "modalReservedCents": self.compute.cents}),
+                json.dumps(
+                    {
+                        "event": "agent run",
+                        "job": self.lease["id"],
+                        "modalReservedCents": self.compute.cents,
+                        "modalCents": None if self.compute.cents else 0,
+                    }
+                ),
                 flush=True,
             )
 

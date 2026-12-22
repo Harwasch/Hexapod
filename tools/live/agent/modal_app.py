@@ -28,18 +28,11 @@ image = (
     .add_local_python_source("agent", "buildup", "register")
     .add_local_file(root / "protocol.py", "/root/protocol.py")
     .add_local_file(root / "link.py", "/root/link.py")
-    .add_local_dir(
-        root.parent / "captures",
-        "/captures",
-        ignore=[
-            "**/.venv/**",
-            "**/__pycache__/**",
-            "**/.mypy_cache/**",
-            "**/.ruff_cache/**",
-            "**/tests/**",
-        ],
-    )
 )
+for helper in ("splat_tiles", "splat_merge", "cell_grid", "view_cones"):
+    image = image.add_local_file(
+        root.parent / "captures" / f"{helper}.py", f"/captures/{helper}.py"
+    )
 
 
 @app.function(image=image, gpu="L4", timeout=90, retries=0, max_containers=1, scaledown_window=2)
