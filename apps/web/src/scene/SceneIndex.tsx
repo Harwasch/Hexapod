@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { RotateCcw, ScanLine, Trash2 } from "lucide-react";
 import { daysLeft, trash, UNDO_KEY } from "./trash";
 import { Confirm, Undo } from "./Confirm";
+import { NewPlace } from "./Pairing";
 import type { Capture, SiteSummary } from "@twin/contracts";
 import { apiBase, failure, read, sceneHeaders, sceneBase, type Failure } from "./api";
 import type { Snapshot } from "./store";
@@ -225,6 +226,9 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
     return (
       <>
         <h1 className="scene-prompt">No places</h1>
+        <div className="scene-new">
+          <NewPlace />
+        </div>
         {extras}
       </>
     );
@@ -239,12 +243,15 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
   });
   return (
     <>
-      <h1>
-        <span className="logo">
-          <ScanLine />
-        </span>
-        Places
-      </h1>
+      <div className="scene-head">
+        <h1>
+          <span className="logo">
+            <ScanLine />
+          </span>
+          Places
+        </h1>
+        <NewPlace />
+      </div>
       <ul className="scene-cards">
         {places.map((scene) => {
           const updated = scene.updatedAt ?? scene.createdAt;

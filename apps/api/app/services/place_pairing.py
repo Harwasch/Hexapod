@@ -51,10 +51,10 @@ def display(code: str) -> str:
 
 
 def qr(link: str) -> str:
-    """The link as an inline SVG, black on white, sized like the capture handoff's."""
+    """The link as an inline SVG, black on white, with a viewBox so CSS sizes it."""
     return str(
         segno.make(link, error="m").svg_inline(
-            scale=6, border=2, dark="#000000", light="#ffffff", svgclass="qr-code"
+            border=2, dark="#000000", light="#ffffff", svgclass="qr-code", omitsize=True
         )
     )
 

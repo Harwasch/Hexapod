@@ -31,6 +31,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   useSettings.getState().reset();
+  sessionStorage.clear();
 });
 
 test("the index sorts by instant and marks only active and simulated scenes", async () => {
@@ -198,14 +199,66 @@ test("a folded visit stays accessible under the surviving place", async () => {
   expect(list.querySelector('a[href="scene.html#old"]')).toHaveTextContent("December");
 });
 
-test("the Add entry shares a place id without a credential", async () => {
-  setup("#one");
+test("the Add entry shows a pairing code for a phone place", async () => {
+  const request = setup("#one");
+  const pairing = {
+    placeId: "one",
+    name: "Studio",
+    code: "ABCD-EFGH",
+    link: "hex://pair?code=ABCDEFGH",
+    expiresAt: new Date(Date.now() + 600_000).toISOString(),
+    qrSvg: '<svg class="qr-code"></svg>',
+  };
+  request.mockImplementation((url) =>
+    url.endsWith("/one/pairing") ? json(pairing) : json(url.endsWith("/snapshot") ? snapshot : []),
+  );
   render(<App />);
   fireEvent.click(await screen.findByText("Add"));
-  expect(screen.getByRole("link", { name: "Place link" })).toHaveAttribute(
-    "href",
-    "scene.html#one",
+  expect(await screen.findByTestId("pair-code")).toHaveTextContent("ABCD-EFGH");
+  expect(screen.getByRole("img", { name: "Pairing QR code" }).innerHTML).toContain("qr-code");
+  expect(screen.getByLabelText("Observations")).toBeInTheDocument();
+});
+
+test("an operator place keeps its plain empty state", async () => {
+  const request = setup("#one");
+  request.mockImplementation((url) =>
+    url.endsWith("/pairing")
+      ? Promise.resolve(new Response(null, { status: 409 }))
+      : json(url.endsWith("/snapshot") ? snapshot : []),
   );
-  expect(screen.getByText("Waiting for phone")).toBeVisible();
-  expect(screen.getByLabelText("Upload posed observations")).toBeInTheDocument();
+  render(<App />);
+  await screen.findByRole("heading", { name: scene.name });
+  const update = vi.mocked(join).mock.calls[0]![2];
+  act(() => update(scene.name, [], "Online", scene));
+  expect(await screen.findByText("No sensors")).toBeVisible();
+  expect(screen.queryByTestId("pair-code")).toBeNull();
+});
+
+test("New place names the place and opens it with its code", async () => {
+  const request = setup();
+  const made = {
+    placeId: "new",
+    name: "Kitchen",
+    code: "WXYZ-2345",
+    link: "hex://pair?code=WXYZ2345",
+    expiresAt: new Date(Date.now() + 600_000).toISOString(),
+    qrSvg: "<svg></svg>",
+  };
+  request.mockImplementation((url) =>
+    url.endsWith("/places/pairing")
+      ? json(made)
+      : json(url.endsWith("/snapshot") ? { ...snapshot, scene: { ...scene, id: "new" } } : []),
+  );
+  render(<App />);
+  await screen.findByText("No places");
+  fireEvent.click(screen.getByRole("button", { name: "New place" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Name", hidden: true }), {
+    target: { value: "Kitchen" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Pair phone", hidden: true }));
+  await vi.waitFor(() => expect(location.hash).toBe("#new"));
+  const [, init] = request.mock.calls.find(([url]) =>
+    url.endsWith("/places/pairing"),
+  ) as unknown as [string, RequestInit];
+  expect(init.body).toBe(JSON.stringify({ name: "Kitchen" }));
 });

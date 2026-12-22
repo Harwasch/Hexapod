@@ -16,6 +16,9 @@ import {
   Smartphone,
   Video,
   Wifi,
+  Upload,
+  Check,
+  CircleAlert,
 } from "lucide-react";
 import { presets, type Level } from "@twin/live";
 import { join, type Sensor } from "./room";
@@ -30,6 +33,7 @@ import { display } from "./orientation";
 import { devices } from "./devices";
 import { trash, UNDO_KEY } from "./trash";
 import { Confirm } from "./Confirm";
+import { PairCode } from "./Pairing";
 
 type Session = ReturnType<typeof join>;
 const layers = { Photo: Image, Mesh: Grid3x3, "Agent model": Box, Cameras: Camera, Live: Radio };
@@ -158,10 +162,10 @@ function Tile({
     </article>
   );
 }
-function AddVisit({ id, streaming }: { id: string; streaming: boolean }) {
-  const [status, setStatus] = useState("");
+function AddVisit({ id, phone }: { id: string; phone: boolean }) {
+  const [status, setStatus] = useState<"" | "busy" | "done" | "failed">("");
   async function upload(file: File) {
-    setStatus("Uploading…");
+    setStatus("busy");
     try {
       if (file.size > 3_000_000) throw Error();
       const payload: unknown = JSON.parse(await file.text());
@@ -174,24 +178,22 @@ function AddVisit({ id, streaming }: { id: string; streaming: boolean }) {
         },
       );
       if (!response.ok) throw Error();
-      setStatus("Observation added");
+      setStatus("done");
     } catch {
-      setStatus("Upload failed. Check the place and keyframe file.");
+      setStatus("failed");
     }
   }
   return (
     <details className="add-visit">
       <summary>Add</summary>
-      <p>{streaming ? "Phone live" : "Waiting for phone"}</p>
-      <p>Select this place on the phone and start streaming.</p>
-      <a href={"scene.html#" + encodeURIComponent(id)}>Place link</a>
-      <code>{id}</code>
+      {!phone && <PairCode placeId={id} />}
       <label>
-        Upload posed observations
+        <Upload />
+        Observations
         <input
           type="file"
           accept=".json"
-          disabled={status === "Uploading…"}
+          disabled={status === "busy"}
           onChange={(event) => {
             const file = event.currentTarget.files?.[0];
             if (file) void upload(file);
@@ -199,8 +201,9 @@ function AddVisit({ id, streaming }: { id: string; streaming: boolean }) {
           }}
         />
       </label>
-      <p>JSON with 1–7 RGB-D keyframes in place coordinates.</p>
-      <span role="status">{status}</span>
+      <span role="status" aria-label={status || undefined}>
+        {status === "done" ? <Check /> : status === "failed" ? <CircleAlert /> : null}
+      </span>
     </details>
   );
 }
@@ -324,7 +327,7 @@ export default function RoomView({
         {(!online || (!model.sensors.length && !model.scene.version)) && (
           <div role="status" className="scene-status">
             {online ? (
-              "No sensors"
+              <PairCode placeId={model.scene.id} large fallback="No sensors" />
             ) : model.status === "Offline" ? (
               <button onClick={() => location.reload()}>Reconnect</button>
             ) : (
@@ -393,7 +396,7 @@ export default function RoomView({
         {!history && (
           <AddVisit
             id={model.scene.id}
-            streaming={online && model.sensors.some((s) => s.color === 0xffb400 && !!s.track)}
+            phone={online && model.sensors.some((s) => s.color === 0xffb400 && !!s.track)}
           />
         )}
         <h2>
