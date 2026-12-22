@@ -26,7 +26,7 @@ private actor ColdRoom: APITransport {
   let request = SceneHTTP.request(URL(string: "https://example.invalid/phone")!, token: "")
   var retries = 0
   var joined = false
-  await RoomStartRetry.run(sleep: { _ in retries += 1 }, resolve: {
+  await RoomStartRetry.run(retry: SceneHTTP.roomRetry, sleep: { _ in retries += 1 }, resolve: {
     try await SceneHTTP.grant(request, expected: 201, transport: room)
   }) { data, _ in joined = data == Data([1]) }
   #expect(joined)
@@ -285,4 +285,35 @@ private actor Recorder: APITransport {
   #expect(try !grant(scene: place, result: "unregistered").publishesGeometry)
   #expect(try grant(scene: place, result: "confirmed").publishesGeometry)
   #expect(try grant(scene: place, result: "new").publishesGeometry)
+}
+
+@Test func coldSignalingCanOutlastThreeFastSDKFailures() async {
+  struct SignalingError: Error {}
+  var attempts = 0, grants = 0
+  var waits = Duration.zero
+  await RoomStartRetry.run(retry: SceneHTTP.roomRetry, sleep: { waits += $0 }, resolve: {
+    grants += 1
+    return grants
+  }) { grant, _ in
+    attempts += 1
+    #expect(grant == attempts)
+    if waits < .seconds(10) { throw SignalingError() }
+  }
+  #expect(waits >= .seconds(10))
+  #expect(attempts == 6)
+}
+
+@Test func coldSignalingBudgetExpiresAndResetsOnlyAfterAHealthyJoin() {
+  struct SignalingError: Error {}
+  var retry = SceneHTTP.roomRetry
+  let start = ContinuousClock.now
+  #expect(retry.next(error: SignalingError(), now: start) == .milliseconds(500))
+  retry.connected(for: .seconds(29))
+  #expect(retry.next(error: SignalingError(), now: start + .milliseconds(59900)) == .milliseconds(100))
+  #expect(retry.next(error: SignalingError(), now: start + .seconds(60)) == nil)
+  retry.connected(for: .seconds(30))
+  #expect(retry.next(error: SignalingError(), now: start + .seconds(61)) == .milliseconds(500))
+  #expect(retry.next(error: RoomResponseError(status: 401)) == nil)
+  #expect(retry.next(error: RoomLocalError.invalidGrant) == nil)
+  #expect(retry.next(error: CancellationError()) == nil)
 }

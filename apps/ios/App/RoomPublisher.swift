@@ -90,7 +90,7 @@
           }
         }
         var collected = false
-        await RoomStartRetry.run(sleep: { delay in
+        await RoomStartRetry.run(retry: SceneHTTP.roomRetry, sleep: { delay in
           if stream { await RoomActivity.shared.update(scanID, streaming: false) }
           try await Task.sleep(for: delay)
         }, resolve: {
