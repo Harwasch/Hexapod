@@ -18,10 +18,11 @@ from agent.analysis_tools import check_motion, mesh, perceive, png, solve, splat
 from agent.evidence import Row, region
 from agent.geometry import Frame
 from agent.rendering import geometry, overlays, render
+from agent.scene_parts import Scene
 from agent.shell import extract
 from agent.spot import spot
 from agent.vision import jpeg
-from agent.workspace import Blocked, Workspace, download
+from agent.workspace import LIMIT, Blocked, Workspace, download
 from protocol import Packet
 
 Remote = Callable[[str, Row], Awaitable[Row]]
@@ -68,7 +69,8 @@ def studio_tools(job: Studio) -> FastMCP:
     async def shell(command: str) -> str:
         """Full bash in /job. Python, git, node (three), blender -b -t 4. Each step commits.
         Write scene.json as an array of {key,name,stage:shell|big|small|movers,parts:[{pose:[x,y,z,qx,qy,qz,qw],size:[x,y,z],color:RGB_integer}]}.
-        Or replace parts with "mesh":"item.tri". Convert GLB, USD or .blend with
+        Keep imported .atx textures via agent.scene_parts.Scene. For flat assets replace
+        parts with "mesh":"item.tri". Convert GLB, USD or .blend with
         blender -b -t 4 --factory-startup --disable-autoexec --python-exit-code 1 -P /asset.py -- source.glb item.tri
         (target can also be .glb or .usda). Use flat materials, <=20833 triangles.
         Open code and assets live beside notes.md and tasks.json. Use fetch for packages."""
@@ -87,6 +89,69 @@ def studio_tools(job: Studio) -> FastMCP:
             job.work.write(filename, raw)
             await job.work.checkpoint()
         return len(raw)
+
+    def update(change: Callable[[Scene], Row]) -> Row:
+        # Execute trusted helper code only. All job-supplied paths pass Workspace.read/write.
+        scene = Scene(json.loads(job.work.read("scene.json")), job.work.read)
+        result = change(scene)
+        manifest = json.dumps(scene.rows).encode()
+        if len(manifest) > LIMIT:
+            raise ValueError("Scene manifest too large")
+        checked = validate(scene.rows, scene.data)
+        for row in scene.rows:
+            if row.get("mesh") in scene.files:
+                job.work.write(row["mesh"], scene.files[row["mesh"]])
+        job.work.write("scene.json", manifest)
+        return {
+            **result,
+            "objects": len(checked),
+            "meshBase64Remaining": 4194304 - sum(len(o["meshBase64"] or "") for o in checked),
+        }
+
+    async def apply_edit(change: Callable[[Scene], Row]) -> Row:
+        async with job.work.lock:
+            result = await asyncio.to_thread(update, change)
+            await job.work.checkpoint()
+            return result
+
+    @mcp.tool()
+    async def import_scan(
+        kind: str = "photo",
+        key: str = "scan",
+        refs: list[str] | None = None,
+        bounds: list[float] | None = None,
+    ) -> Row:
+        """Append training photo meshes (optional frame refs), or kind=splat for colored fitted
+        footprints. Optional bounds [xmin,ymin,zmin,xmax,ymax,zmax] select a local piece.
+        Start with photo once. Large windows sample views to fit caps. Returns keys and sizes.
+        Read /training/index.json for available views. In Python use from agent.scene_parts import
+        Scene, s=Scene.load(), s.import_scan(kind,key,refs,bounds), s.save()."""
+        job.step("import_scan")
+        folder = job.work.training
+        if folder is None:
+            raise ValueError("Training catalog unavailable")
+        return await apply_edit(lambda scene: scene.import_scan(kind, key, refs, bounds, folder))
+
+    @mcp.tool()
+    async def edit_scan(
+        action: str,
+        bounds: list[float],
+        key: str = "part",
+        source: str = "scan",
+        stage: str = "shell",
+        color: int | None = None,
+        radius: int = 3,
+    ) -> Row:
+        """Edit the source key/group within [xmin,ymin,zmin,xmax,ymax,zmax] in world metres.
+        cut separates textured triangles by centroid into key_0 etc. erase removes them.
+        replace removes them and adds a clean box. extend just adds the box. Both require an
+        RGB integer color and unique key. flatten snaps photo vertices to the midplane of the
+        shortest box axis, retaining texture. fill repairs small photo depth holes within radius
+        (1-16 pixels). Python: s.edit(action,bounds,key,source,stage,color,radius), s.save()."""
+        job.step("edit_scan")
+        return await apply_edit(
+            lambda scene: scene.edit(action, bounds, key, source, stage, color, radius)
+        )
 
     @mcp.tool()
     async def see(

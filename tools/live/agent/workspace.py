@@ -79,6 +79,7 @@ class Workspace:
     def __init__(self, root: Path):
         self.root = root
         self.lock = asyncio.Lock()
+        self.training: Path | None = None
 
     def command(self, script: str) -> list[str]:
         args = [
@@ -111,6 +112,12 @@ class Workspace:
         for path in ("/usr", "/bin", "/lib", "/lib64", "/etc/fonts", "/etc/ld.so.cache"):
             if Path(path).exists():
                 args += ["--ro-bind", path, path]
+        # Mount only the standard-library helpers and this job's training catalog.
+        args += ["--setenv", "PYTHONPATH", "/helpers"]
+        for helper in ("photo_patch.py", "scene_parts.py"):
+            args += ["--ro-bind", str(Path(__file__).with_name(helper)), "/helpers/agent/" + helper]
+        if self.training:
+            args += ["--ro-bind", str(self.training), "/training"]
         return args + [
             "--ro-bind",
             str(Path(__file__).with_name("asset.py")),
@@ -171,7 +178,20 @@ class Workspace:
         if not (self.root / "notes.md").exists():
             self.write("notes.md", b"")
         self.write("tasks.json", json.dumps(tasks).encode())
-        self.write("scene.json", json.dumps(objects).encode())
+        # Keep binary assets out of the 1 MB scene file and source snapshot.
+        # Their authoritative copy is already in the reviewed model.
+        rows = []
+        for obj in objects:
+            row = dict(obj)
+            encoded = row.pop("meshBase64", None)
+            if encoded:
+                name = row["key"] + (".atx" if row.get("meshFormat") == "photo-v1" else ".tri")
+                self.write(name, base64.b64decode(encoded, validate=True))
+                row["mesh"] = name
+                row.pop("parts", None)
+                row.pop("bounds", None)
+            rows.append(row)
+        self.write("scene.json", json.dumps(rows).encode())
         await self.checkpoint()
 
     def write(self, name: str, data: bytes) -> None:
