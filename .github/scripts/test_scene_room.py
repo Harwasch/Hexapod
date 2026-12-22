@@ -157,6 +157,15 @@ class RoomDeployTests(unittest.TestCase):
         self.assertEqual(caller["jobs"]["scene-room"]["uses"], "./.github/workflows/scene-room.yml")
         steps = flow["jobs"]["deploy"]["steps"]
         self.assertIn("API_WRITE_TOKEN", steps[0]["run"])
+        for step in steps:
+            command = step.get("run", "")
+            if any(v in command for v in ("scene_room.py", "flyctl deploy", "fly.dev/")):
+                self.assertIn("inputs.cold_smoke", step["if"])
+            if "scripts.prod_smoke" in command:
+                self.assertIn("inputs.cold_smoke && secrets.FLY_API_TOKEN", step["env"]["FLY_API_TOKEN"])
+                self.assertNotIn("FLY_API_TOKEN", command)
+            if "uv sync" in command:
+                self.assertNotIn("FLY_API_TOKEN", step.get("env", {}))
         commands = [s["run"] for s in steps if "flyctl deploy" in s.get("run", "")]
         self.assertEqual(len(commands), 2)
         self.assertIn("livekit", commands[0])

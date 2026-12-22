@@ -156,7 +156,7 @@ def test_first_live_element_counts_only_worker_state_after_the_phone_joined(monk
     first = smoke.FirstLive()
 
     def packet(identity, topic="state"):
-        data = MagicMock(topic=topic)
+        data = MagicMock(topic=topic, data=b'{"op":"upsert","element":{"id":"kf:1"}}')
         data.participant.identity = identity
         return data
 
@@ -167,53 +167,34 @@ def test_first_live_element_counts_only_worker_state_after_the_phone_joined(monk
     first.receive(packet("sensor:phone"))
     first.receive(packet("worker:a", topic="pose"))
     assert first.seconds is None
+    event = packet("worker:a")
+    event.data = b'{"op":"event","event":{"kind":"moved"}}'
+    first.receive(event)
+    assert first.seconds is None
     first.receive(packet("worker:a"))
     monkeypatch.setattr(smoke.time, "monotonic", lambda: 20.0)
     first.receive(packet("worker:b"))
     assert first.seconds == 1.5
 
 
-class FakeFly:
-    def __init__(self, stops_after=2):
-        self.machines = {
-            "hex-scene-room": {"r1": "started"},
-            "hex-scene-services": {"s1": "started", "gone": "destroyed"},
-        }
-        self.lists = 0
-        self.stops_after = stops_after
-        self.stopped = []
+@pytest.mark.parametrize("state", ["started", "stopping", None, "stopped"])
+async def test_cold_mode_requires_both_apps_idle_and_never_stops_a_session(state):
+    def fly(*args):
+        assert args[:2] == ("machines", "list")
+        if args[3] == "hex-scene-room":
+            return json.dumps([{"id": "r1", "state": "stopped"}])
+        return json.dumps([{"id": "s1", "state": state}] if state else [])
 
-    def __call__(self, *args):
-        if args[:2] == ("machines", "list"):
-            self.lists += 1
-            app = args[3]
-            if self.lists > self.stops_after:
-                for machine in self.stopped:
-                    for states in self.machines.values():
-                        if machine in states:
-                            states[machine] = "stopped"
-            return json.dumps([{"id": k, "state": v} for k, v in self.machines[app].items()])
-        assert args[:2] == ("machine", "stop")
-        self.stopped.append(args[2])
-        return ""
-
-
-async def test_cold_mode_stops_both_apps_and_waits_until_stopped():
-    fly = FakeFly()
     report = {}
-    await smoke.stop_live(report, run=fly, poll=0)
-    assert fly.stopped == ["r1", "s1"]
-    assert all(s in ("stopped", "destroyed") for a in fly.machines.values() for s in a.values())
-    assert report["coldStoppedSeconds"] >= 0
+    if state != "stopped":
+        with pytest.raises(TimeoutError):
+            await smoke.wait_idle(report, run=fly, timeout=0)
+    else:
+        await smoke.wait_idle(report, run=fly, timeout=0)
+        assert report["coldStoppedSeconds"] >= 0
 
 
-async def test_cold_mode_gives_up_on_machines_that_never_stop():
-    fly = FakeFly(stops_after=10**9)
-    with pytest.raises(TimeoutError):
-        await smoke.stop_live({}, run=fly, timeout=0, poll=0)
-
-
-async def test_wake_polls_until_both_are_up(monkeypatch):
+async def test_wake_measures_one_foreground_request():
     http = MagicMock()
     answers = [
         {"room": "starting", "services": "starting"},
@@ -224,9 +205,10 @@ async def test_wake_polls_until_both_are_up(monkeypatch):
     response.raise_for_status = MagicMock()
     response.json = AsyncMock(side_effect=answers)
     report = {}
-    await smoke.wake(http, "https://api/api/v1", report, poll=0)
+    await smoke.wake(http, "https://api/api/v1", report)
+    http.post.assert_called_once()
     assert http.post.call_args.args == ("https://api/api/v1/live/wake",)
-    assert report["wake"]["first"] == answers[0] and report["wake"]["upSeconds"] >= 0
+    assert report["wake"]["first"] == answers[0] and report["wake"]["responseSeconds"] >= 0
 
 
 def test_cold_needs_a_fly_token(capsys, monkeypatch):

@@ -6,10 +6,9 @@ first request to the viewer's and the phone's room join; `firstLiveElementSecond
 delta a viewer receives, the first splat tile and the first agent shell.
 
 `--cold` measures the first scan after the app opens with everything idle-stopped: it
-stops the room and services machines with flyctl (FLY_API_TOKEN, never printed) and
-waits until they are stopped, then does what the app does on foreground (POST
+checks both apps with flyctl (FLY_API_TOKEN, never printed) and waits for idle stop, then does what the app does on foreground (POST
 /live/wake) and starts the scan `--scan-after` seconds later (default 0, the worst
-case). `wake` reports what the wake answered and when both were first seen up.
+case). `wake` reports the single foreground response and its duration.
 """
 
 import argparse
@@ -139,6 +138,12 @@ class FirstLive:
         if self.start is None or self.seconds is not None or data.topic != "state":
             return
         if data.participant and data.participant.identity.startswith("worker:"):
+            try:
+                delta = json.loads(data.data)
+                if delta["op"] != "upsert" or not delta["element"]["id"]:
+                    return
+            except (ValueError, TypeError, KeyError, RecursionError):
+                return
             self.seconds = round(time.monotonic() - self.start, 3)
 
 
@@ -167,8 +172,9 @@ async def scan(
             stream.cancel()
             await tiles
         report["latencyMs"] = phone.latency()
-        if first.seconds is not None:
-            report["firstLiveElementSeconds"] = first.seconds
+        if first.seconds is None:
+            raise RuntimeError("Viewer received no live element")
+        report["firstLiveElementSeconds"] = first.seconds
     finally:
         viewer.off("data_received", phone.receive)
         viewer.off("data_received", first.receive)
@@ -329,22 +335,14 @@ def machine_states(app: str, run: Any = flyctl) -> dict[str, str]:
     }
 
 
-async def stop_live(
-    report: Report, run: Any = flyctl, timeout: float = 180, poll: float = 2
+async def wait_idle(
+    report: Report, run: Any = flyctl, timeout: float = 900, poll: float = 10
 ) -> None:
-    """Stop every live machine and wait until all are stopped: the idle state."""
+    """Observe natural idle stop before the scan. Never interrupt another client."""
     began = time.monotonic()
-    for app in LIVE_APPS:
-        for machine, state in (await asyncio.to_thread(machine_states, app, run)).items():
-            if state not in ("stopped", "suspended"):
-                await asyncio.to_thread(run, "machine", "stop", machine, "--app", app)
     while True:
-        states = [
-            state
-            for app in LIVE_APPS
-            for state in (await asyncio.to_thread(machine_states, app, run)).values()
-        ]
-        if states and all(state in ("stopped", "suspended") for state in states):
+        apps = [machine_states(app, run) for app in LIVE_APPS]
+        if all(states and set(states.values()) <= {"stopped", "suspended"} for states in apps):
             break
         if time.monotonic() - began > timeout:
             raise TimeoutError("Live machines did not stop")
@@ -352,20 +350,16 @@ async def stop_live(
     report["coldStoppedSeconds"] = round(time.monotonic() - began, 3)
 
 
-async def wake(http: aiohttp.ClientSession, api: str, report: Report, poll: float = 1) -> None:
-    """The app's foreground wake, then poll until both are up (cancelled with the scan)."""
+async def wake(http: aiohttp.ClientSession, api: str, report: Report) -> None:
+    """One foreground wake, as on the phone. Polling could hide a failed start."""
     began = time.monotonic()
-    result: Report = {}
-    report["wake"] = result
-    while True:
-        async with http.post(api + "/live/wake") as r:
-            r.raise_for_status()
-            state = await r.json()
-        result.setdefault("first", state)
-        if state["room"] in ("up", "unmanaged") and state["services"] in ("up", "unmanaged"):
-            result["upSeconds"] = round(time.monotonic() - began, 3)
-            return
-        await asyncio.sleep(poll)
+    async with http.post(api + "/live/wake") as r:
+        r.raise_for_status()
+        state = await r.json()
+    first = {key: state[key] for key in ("room", "services")}
+    if any(value not in ("up", "starting") for value in first.values()):
+        raise RuntimeError("Wake unavailable")
+    report["wake"] = {"first": first, "responseSeconds": round(time.monotonic() - began, 3)}
 
 
 async def run(
@@ -381,19 +375,13 @@ async def run(
     scan_id = str(uuid4())
     if cold:
         report["cold"] = True
-        await stop_live(report)
+        await wait_idle(report)
     async with (
         aiohttp.ClientSession(
             headers=scene_headers(), timeout=aiohttp.ClientTimeout(total=15)
         ) as http,
         AsyncExitStack() as waking,
     ):
-        began = time.monotonic()
-        if cold:
-            # Polled beside the scan, as the phone's foreground wake runs beside the user.
-            task = asyncio.ensure_future(wake(http, api_root(base), report))
-            waking.callback(task.cancel)
-            await asyncio.sleep(scan_after)
         report["scanId"] = scan_id
         # Simulated hints only. Force the initial place to be fresh so
         # cleanup can never target a previously registered place.
@@ -409,6 +397,11 @@ async def run(
                 "choice": "new",
                 "keyframes": evidence(reference),
             }
+        if cold:
+            task = asyncio.create_task(wake(http, api_root(base), report))
+            waking.callback(task.cancel)
+            await asyncio.sleep(scan_after)
+        began = time.monotonic()
         scene_id = await create(http, root, scan_id, report, hints)
         scene = root + "/" + scene_id
         report.update(scene=scene_id, deleted=False)
@@ -455,6 +448,8 @@ async def run(
         finally:
             await cleanup(http, scene)
             report["deleted"] = True
+            if cold:
+                await task
 
 
 async def main() -> int:
@@ -464,7 +459,7 @@ async def main() -> int:
     parser.add_argument("--join-only", action="store_true")
     parser.add_argument("--expected-room", help="Require this signaling URL in the API grant")
     parser.add_argument(
-        "--cold", action="store_true", help="Stop the live machines first (needs FLY_API_TOKEN)"
+        "--cold", action="store_true", help="Wait for idle stop (needs FLY_API_TOKEN)"
     )
     parser.add_argument("--scan-after", type=float, default=0, help="Seconds from wake to scan")
     args = parser.parse_args()
