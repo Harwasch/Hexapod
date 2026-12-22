@@ -156,6 +156,8 @@ test("a connection failure offers a retry without starting the timeline", async 
 });
 
 test("the timeline only mounts online and stops playback on disconnect", async () => {
+  // Load the lazy module before timing assertions on the rendered room.
+  await import("./RoomView");
   setup("#one");
   render(<App />);
   await screen.findByRole("heading", { name: scene.name });
