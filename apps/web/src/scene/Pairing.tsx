@@ -71,16 +71,14 @@ export function PairCode({
         <Smartphone />
         <code data-testid="pair-code">{live ? value.code : "––––-––––"}</code>
         {live && <time data-testid="pair-left">{clock(seconds)}</time>}
-        {!live && (
-          <button
-            aria-label="New code"
-            title="New code"
-            disabled={state === "busy"}
-            onClick={() => void renew()}
-          >
-            <RotateCw />
-          </button>
-        )}
+        <button
+          aria-label="New code"
+          title="New code"
+          disabled={state === "busy"}
+          onClick={() => void renew()}
+        >
+          <RotateCw />
+        </button>
       </div>
     </section>
   );

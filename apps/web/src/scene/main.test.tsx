@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { useSettings } from "@/state/settings";
 import { App } from "./main";
+import { PairCode } from "./Pairing";
+import { keep } from "./pairing";
 import { join } from "./room";
 import { memory, type Snapshot } from "./store";
 
@@ -263,4 +265,36 @@ test("New place names the place and opens it with its code", async () => {
     url.endsWith("/places/pairing"),
   ) as unknown as [string, RequestInit];
   expect(init.body).toBe(JSON.stringify({ name: "Kitchen" }));
+});
+
+test("a spent code can be replaced before expiry in both views of a place", async () => {
+  vi.useFakeTimers();
+  const made = {
+    placeId: "one",
+    name: "Studio",
+    code: "ABCD-EFGH",
+    link: "hex://pair?code=ABCDEFGH",
+    expiresAt: new Date(Date.now() + 600_000).toISOString(),
+    qrSvg: "<svg></svg>",
+  };
+  keep(made);
+  const request = vi.fn(() => json({ ...made, code: "WXYZ-2345" }));
+  vi.stubGlobal("fetch", request);
+  render(
+    <>
+      <PairCode placeId="one" large />
+      <PairCode placeId="one" />
+    </>,
+  );
+  expect(screen.getAllByText("ABCD-EFGH")).toHaveLength(2);
+  await act(async () => {
+    for (const button of screen.getAllByRole("button", { name: "New code" })) {
+      fireEvent.click(button);
+    }
+  });
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(screen.getAllByText("WXYZ-2345")).toHaveLength(2);
+  act(() => vi.advanceTimersByTime(600_000));
+  expect(screen.queryByTestId("pair-qr")).toBeNull();
+  expect(request).toHaveBeenCalledTimes(1);
 });
