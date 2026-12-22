@@ -38,7 +38,7 @@ class RoomDeployTests(unittest.TestCase):
         )
         self.enterContext(patch.object(deploy, "fly", self.fake))
 
-    def fake(self, family, command, *args):
+    def fake(self, family, command, *args, stdin=None):
         self.calls.append((family, command))
         if family == "apps":
             if command == "list":
@@ -70,9 +70,13 @@ class RoomDeployTests(unittest.TestCase):
         self.assertEqual(family, "secrets")
         if command == "list":
             return json.dumps([{"name": n} for n in self.keys.get(app, {})])
+        self.assertEqual(command, "import")
         self.assertIn("--stage", args)
         # Fly merges staged secrets into the app's existing ones.
-        self.keys.setdefault(app, {}).update(arg.split("=", 1) for arg in args if "=" in arg)
+        for line in stdin.splitlines():
+            key, value = line.split("=", 1)
+            self.assertTrue(value.startswith("'") and value.endswith("'"))
+            self.keys.setdefault(app, {})[key] = value[1:-1]
 
     def test_relocation_requires_a_drained_services_machine(self):
         for state in ("started", "starting", "stopping", None):
@@ -80,6 +84,14 @@ class RoomDeployTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 deploy.relocate()
             self.assertNotIn(("machine", "destroy"), self.calls)
+
+    def test_secrets_travel_only_over_stdin(self):
+        with patch.object(deploy, "fly") as fly:
+            deploy.stage(deploy.API, LIVE_ROOM_FLY_TOKEN=self.fly_token)
+            self.assertEqual(fly.call_args.args, ("secrets", "import", "--stage", "--app", deploy.API))
+            self.assertIn(self.fly_token, fly.call_args.kwargs["stdin"])
+            with self.assertRaises(SystemExit):
+                deploy.stage(deploy.API, LIVE_ROOM_FLY_TOKEN="invalid\nOTHER=x")
 
     def test_bootstrap_and_repeat(self):
         log = io.StringIO()
@@ -89,7 +101,7 @@ class RoomDeployTests(unittest.TestCase):
         self.assertEqual(self.calls.count(("ips", "allocate-v4")), 1)
         self.assertEqual(self.calls.count(("apps", "create")), 2)
         # Room keys to API and room, write token to services twice, one wake token per app.
-        self.assertEqual(self.calls.count(("secrets", "set")), 6)
+        self.assertEqual(self.calls.count(("secrets", "import")), 6)
         self.assertEqual(self.tokens_for, [deploy.SERVICES, deploy.ROOM])
         api = self.keys[deploy.API]
         for app, name in (
@@ -98,10 +110,7 @@ class RoomDeployTests(unittest.TestCase):
         ):
             token = self.fly_token + app
             self.assertEqual(api[name], token)
-            self.assertEqual(
-                [line for line in log.getvalue().splitlines() if token in line],
-                ["::add-mask::" + token],
-            )
+            self.assertNotIn(token, log.getvalue())
         self.assertEqual(self.machines, [{"ID": "sjc1", "Region": "sjc"}])
         self.assertEqual(self.output.read_text(), "ipv4=192.0.2.1\n" * 2)
         api = self.keys[deploy.API]
@@ -110,10 +119,7 @@ class RoomDeployTests(unittest.TestCase):
         self.assertEqual(self.keys[deploy.SERVICES]["API_WRITE_TOKEN"], self.token)
         self.assertNotIn(self.token, log.getvalue())
         for value in (key, secret):
-            self.assertEqual(
-                [line for line in log.getvalue().splitlines() if value in line],
-                ["::add-mask::" + value],
-            )
+            self.assertNotIn(value, log.getvalue())
 
     def test_services_does_not_allocate_or_rotate(self):
         kept = {"LIVE_SERVICES_FLY_TOKEN": "kept", "LIVE_ROOM_FLY_TOKEN": "kept"}
@@ -140,7 +146,7 @@ class RoomDeployTests(unittest.TestCase):
         self.keys[deploy.ROOM] = {"LIVEKIT_KEYS": uuid4().hex}
         with redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
             deploy.provision("room")
-        self.assertNotIn(("secrets", "set"), self.calls)
+        self.assertNotIn(("secrets", "import"), self.calls)
 
     def test_dispatch_and_ports(self):
         flow = yaml.safe_load((ROOT / ".github/workflows/scene-room.yml").read_text())

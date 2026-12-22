@@ -535,7 +535,7 @@ secrets on `twin-api`. An app-only token lacks those permissions. The existing
 | 4     | `modal.yml`      | `smoke=true`, `iterations=500`, `tier=l4`             | Check the existing pipeline deployment and paid synthetic training smoke. Set `smoke=false` for deployment alone.                                 |
 
 [The bootstrap](../.github/scripts/scene_room.py) creates missing Fly apps.
-When the room lacks `LIVEKIT_KEYS`, it generates and masks a random pair,
+When the room lacks `LIVEKIT_KEYS`, it generates a random pair and passes it to flyctl over stdin,
 stages `LIVEKIT_URL=wss://hex-scene-room.fly.dev`, `LIVEKIT_API_KEY` and
 `LIVEKIT_API_SECRET` on the API, then stages the matching key map on the room.
 Only the public IPv4 crosses steps. Keep the signing credentials exclusively in

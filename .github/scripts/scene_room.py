@@ -18,9 +18,9 @@ SERVICES_CONFIG = Path(__file__).resolve().parents[2] / "infra/scene-services/fl
 WAKE_SECRETS = {SERVICES: "LIVE_SERVICES_FLY_TOKEN", ROOM: "LIVE_ROOM_FLY_TOKEN"}
 
 
-def fly(*args):
+def fly(*args, stdin=None):
     # No CLI output on failure either. Fly errors may contain the submitted data.
-    result = subprocess.run(["flyctl", *args], capture_output=True, text=True)
+    result = subprocess.run(["flyctl", *args], input=stdin, capture_output=True, text=True)
     if result.returncode:
         raise SystemExit(
             f"flyctl {args[0]} {args[1]} failed (exit {result.returncode})"
@@ -50,15 +50,12 @@ def dedicated():
 
 
 def stage(app, **values):
-    # Pass the values to flyctl directly, never through a shell or a step output.
-    fly(
-        "secrets",
-        "set",
-        "--stage",
-        "--app",
-        app,
-        *(f"{k}={v}" for k, v in values.items()),
-    )
+    # Single-quoted dotenv values preserve spaces in FlyV1 credentials. Keep secrets
+    # out of process arguments, step output and workflow commands.
+    if any(any(c in value for c in ("\r", "\n", "'", "\0")) for value in values.values()):
+        raise SystemExit("Invalid staged credential")
+    payload = "".join(f"{key}='{value}'\n" for key, value in values.items())
+    fly("secrets", "import", "--stage", "--app", app, stdin=payload)
 
 
 def services_region():
@@ -91,7 +88,6 @@ def wake_tokens():
         token = fly("tokens", "create", "deploy", "--app", app).strip()
         if not token:
             raise SystemExit(f"Empty {app} token")
-        print(f"::add-mask::{token}", flush=True)
         stage(API, **{secret: token})
         print(f"{secret} staged. Deploy twin-api to activate pre-wake.")
 
@@ -120,8 +116,6 @@ def provision(target):
         if "LIVEKIT_KEYS" not in names:
             bootstrap = True
             key, secret = secrets.token_hex(16), secrets.token_hex(32)
-            print(f"::add-mask::{key}", flush=True)
-            print(f"::add-mask::{secret}", flush=True)
             # Write the room last. An interrupted first bootstrap can safely start over.
             stage(
                 API,
