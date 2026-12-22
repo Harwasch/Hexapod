@@ -432,3 +432,103 @@ def test_unready_revisit_does_not_block_other_ready_work():
     assert ready_job and split.next_job(snapshot, {"tasks": tasks}) == ready_job
     tasks.append({"id": "nudge", "due": due})
     assert split.next_job(snapshot, {"tasks": tasks})["task"] == "nudge"
+
+
+@pytest.mark.parametrize("outcome", ["approved", "items", "turns", "numeric", "veto"])
+async def test_touches_have_separate_limits_but_still_need_both_gates(
+    outcome, monkeypatch, tmp_path, capsys
+):
+    import asyncio
+    import json
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock, MagicMock
+
+    from agent import models
+    from agent.runner import Job
+    from agent.vision import jpeg
+    from agent.workspace import Blocked, Workspace
+
+    monkeypatch.delenv("AGENT_EVIDENCE_DIR", raising=False)
+    monkeypatch.delenv("AGENT_AUTH", raising=False)
+    monkeypatch.setattr(Workspace, "execute", AsyncMock(return_value="exit 0\n"))
+    room = MagicMock(api=AsyncMock(return_value={"classes": [], "instances": [], "revisions": []}))
+    job = Job(
+        room,
+        {"scene": {"id": "place"}, "elements": [], "events": []},
+        {"lease": {"id": "job", "region": "0,0"}, "versions": [], "tasks": []},
+        Window([view(4)], [view(85)]),
+    )
+    before = {"psnr": 20, "lpips": 0.1, "depthMm": 10}
+    better = dict(before, psnr=21)
+    job.compute = AsyncMock(
+        side_effect=[
+            {"before": before, "score": better, "worst": [jpeg(view(85).image)]},
+            {
+                "before": better,
+                "score": before if outcome == "numeric" else dict(better, psnr=22),
+                "worst": [jpeg(view(85).image)],
+            },
+        ]
+    )
+    job.compute.check_judge = MagicMock()
+    sessions = []
+
+    @asynccontextmanager
+    async def endpoint(mcp):
+        if len(sessions) in (0, 2):
+            # Opus spends all 24 studio calls. Astra must still be able to propose.
+            if not sessions:
+                for _ in range(23):
+                    await mcp.call_tool("see", {"kind": "library"})
+            obj = wall()
+            obj["parts"][0]["color"] += len(sessions)
+            (tmp_path / "scene.json").write_text(json.dumps([obj]))
+            await mcp.call_tool("act", {"action": "propose"})
+        else:
+            await mcp.call_tool("compare", {"index": 0})
+        yield "http://localhost"
+
+    async def launch(*args, **kwargs):
+        proc = MagicMock(returncode=0, wait=AsyncMock(return_value=0))
+        proc.stdin.drain = AsyncMock()
+        proc.stdout = asyncio.StreamReader()
+        index = len(sessions)
+        sessions.append(proc)
+        if index in (0, 3):
+            assert args[1].endswith("opus.py")
+            turns = 22 if not index else 8 + (outcome == "turns")
+            verdict = "REJECT" if outcome == "veto" else "APPROVE"
+            events = [{"type": "result", "turns": turns, "cost": 1, "answer": verdict}]
+        else:
+            assert args[0] == "codex"
+            count = 10 if index == 1 else 24 + (outcome == "items")
+            events = [{"type": "item.completed", "item": {"type": "reasoning"}}] * (count - 1)
+            events.append(
+                {"type": "item.completed", "item": {"type": "agent_message", "text": "APPROVE"}}
+            )
+        for event in events:
+            proc.stdout.feed_data(json.dumps(event).encode() + b"\n")
+        proc.stdout.feed_eof()
+        return proc
+
+    monkeypatch.setattr(models, "endpoint", endpoint)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
+    if outcome in {"items", "turns"}:
+        with pytest.raises(Blocked, match="model budget"):
+            await job.build(Workspace(tmp_path))
+    else:
+        await job.build(Workspace(tmp_path))
+
+    drafts = [c.args[1] for c in room.api.await_args_list if c.args[0] == "/agent/versions"]
+    assert [d["author"] for d in drafts] == (
+        ["opus", "astra"] if outcome == "approved" else ["opus"]
+    )
+    assert len(sessions) == (3 if outcome in {"items", "numeric"} else 4)
+    if len(sessions) == 4:
+        request = json.loads(sessions[3].stdin.write.call_args.args[0])
+        assert request["turns"] == 8 and request["budget"] == 2
+    logs = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    (budget,) = [event for event in logs if event["event"] == "touches budget"]
+    assert budget["items"] == 24 + (outcome == "items")
+    assert budget["turns"] == (8 + (outcome == "turns") if len(sessions) == 4 else 0)
+    assert budget["calls"] == 1

@@ -170,13 +170,19 @@ class Workspace:
         if not out.startswith("exit 0\n"):
             raise Blocked("checkpoint failed")
 
-    async def start(self, source: str, tasks: list[dict], objects: list[dict]) -> None:
+    async def start(
+        self, source: str, tasks: list[dict], objects: list[dict], note: str | None = None
+    ) -> None:
         if not (await self.execute("git init -q")).startswith("exit 0\n"):
             raise Blocked("sandbox unavailable")
         for name, content in json.loads(source or "{}").items():
             self.write(name, base64.b64decode(content, validate=True))
         if not (self.root / "notes.md").exists():
             self.write("notes.md", b"")
+        if note:
+            prior = self.read("notes.md")
+            separator = b"\n" if prior and not prior.endswith(b"\n") else b""
+            self.write("notes.md", prior + separator + note.encode() + b"\n")
         self.write("tasks.json", json.dumps(tasks).encode())
         # Keep binary assets out of the 1 MB scene file and source snapshot.
         # Their authoritative copy is already in the reviewed model.

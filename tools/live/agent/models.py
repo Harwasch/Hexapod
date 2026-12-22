@@ -97,13 +97,17 @@ def codex(url: str) -> list[str]:
 
 @dataclass
 class Models:
-    # One non-interactive exec is one Astra user turn. Its internal tool calls are
-    # bounded independently by the capability and the event stream.
+    # The build shares turns with its first review. Touches give Codex a separate
+    # completed-item limit so it cannot consume the Opus review allowance.
     turns: int = 32
     opus_budget: float = 3.0
+    items: int | None = None
 
     async def ask(self, author: str, prompt: str, mcp: FastMCP) -> str:
-        if self.turns <= 0 or self.opus_budget <= 0:
+        remaining = self.turns
+        if author == "astra" and self.items is not None:
+            remaining = self.items
+        if remaining <= 0 or self.opus_budget <= 0:
             raise Blocked("model budget")
         async with endpoint(mcp) as url:
             with tempfile.TemporaryDirectory() as clean:
@@ -184,8 +188,13 @@ class Models:
                                 ),
                                 flush=True,
                             )
-                        elif event.get("type") == "item.completed":
-                            self.turns -= 1
+                        elif author == "astra" and event.get("type") == "item.completed":
+                            if self.items is None:
+                                self.turns -= 1
+                            else:
+                                self.items -= 1
+                                if self.items < 0:
+                                    raise Blocked("model budget")
                             item = event["item"]
                             if item["type"] == "agent_message":
                                 answer = item["text"]
