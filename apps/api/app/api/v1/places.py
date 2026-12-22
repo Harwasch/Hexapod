@@ -10,14 +10,14 @@ from uuid import UUID, uuid4
 import numpy as np
 from fastapi import APIRouter, Request, Response
 from PIL import Image
-from sqlalchemy import String, cast, func, select, text
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy import String, cast, func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession, LimitPairing, RequireWriteOrPhoneKey, SettingsDep
 from app.api.v1.scenes import (
     append,
     founding,
+    lock_scan,
     mint,
     operator,
     save,
@@ -39,24 +39,6 @@ place_router = APIRouter(prefix="/places", tags=["places"])
 router = APIRouter(prefix="/scenes", tags=["scenes"])
 phone_auth = [RequireWriteOrPhoneKey]
 place_router.post("/phone/{scan_id}/stop", dependencies=phone_auth)(stop_scan)
-
-
-def lock_scan(db: Session, key: UUID) -> None:
-    # Same order as bundle admission. Serialize retries before the rolling budget lock.
-    stmt = text("SELECT pg_advisory_xact_lock(:key)")
-    params = {"key": int.from_bytes(key.bytes[:8], "big", signed=True)}
-    # Only the first statement of a transaction may be retried. A rollback
-    # after earlier work (a sweep's previous merge) would silently drop it.
-    first = not db.in_transaction()
-    try:
-        db.execute(stmt, params)
-    except DBAPIError as exc:
-        # Pre-ping handles stale checkouts. A disconnect between checkout and
-        # this first statement is also safe to retry. Never replay writes.
-        if not exc.connection_invalidated or not first:
-            raise
-        db.rollback()
-        db.execute(stmt, params)
 
 
 def point(location: s.CoarseLocation) -> str:

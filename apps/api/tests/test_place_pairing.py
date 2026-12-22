@@ -1,17 +1,20 @@
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from threading import Barrier
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
+from app.api.v1 import scenes
 from app.config import get_settings
-from app.models.scene import PlacePairing
+from app.models.scene import PlacePairing, Scene
 from app.services import place_pairing
-from app.services.errors import InvalidInputError
+from app.services.errors import InvalidInputError, NotFoundError
 from tests.test_phone_app_access import ADMIN, PHONE, settings
 from tests.test_places import HERE, ROOT, observation
 from tests.test_places import rooms as rooms
@@ -156,3 +159,49 @@ def test_normalize_reads_look_alikes_and_never_echoes() -> None:
         place_pairing.normalize("secret!!")
     assert "secret" not in str(caught.value)
     assert all(c in place_pairing.ALPHABET for c in place_pairing.new_code())
+
+
+def test_only_one_phone_can_spend_a_code(keys: TestClient, engine: Engine) -> None:
+    body = pair(keys)
+    ready = Barrier(2)
+
+    def spend(device: str) -> UUID | None:
+        with Session(engine) as session:
+            session.connection()
+            ready.wait(timeout=10)
+            try:
+                place = place_pairing.redeem(session, body["code"], device)
+            except NotFoundError:
+                return None
+            session.commit()
+            return place
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(spend, ("one", "two")))
+    assert set(results) == {None, UUID(body["placeId"])}
+
+
+def test_stops_serialize_the_first_frame(
+    keys: TestClient, engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    place = pair(keys)["placeId"]
+    me = phone()
+    scans = [str(uuid4()), str(uuid4())]
+    for scan in scans:
+        body = {"name": "K", "scanId": scan, "placeId": place, "provisional": True}
+        assert keys.post(PLACES + "/phone", headers=me, json=body).status_code == 201
+
+    founding = scenes.founding
+
+    def check_lock(db: Session, head: UUID, visit: UUID) -> bool:
+        # A second stop must not enter this decision until the first commits.
+        with Session(engine) as other:
+            stmt = select(Scene.id).where(Scene.id == head).with_for_update(skip_locked=True)
+            assert other.scalar(stmt) is None
+        return founding(db, head, visit)
+
+    monkeypatch.setattr(scenes, "founding", check_lock)
+    for scan in scans:
+        assert keys.post(f"{PLACES}/phone/{scan}/stop", headers=me).status_code == 200
+    rows = keys.get(f"{ROOT}/{place}/snapshot", headers=ADMIN).json()["scans"]
+    assert sorted(row["result"] for row in rows) == ["new", "unregistered"]

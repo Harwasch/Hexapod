@@ -21,7 +21,7 @@ from fastapi import (
 from livekit import api
 from pydantic import AwareDatetime
 from sqlalchemy import String, cast, func, select, text, tuple_
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession, RequireWriteOrPhoneKey, RequireWriteToken, SettingsDep
@@ -115,6 +115,24 @@ def save(db: DbSession) -> None:
     except IntegrityError as exc:
         db.rollback()
         raise ConflictError("Scan already registered") from exc
+
+
+def lock_scan(db: Session, key: UUID) -> None:
+    # Same order as bundle admission. Serialize retries before the rolling budget lock.
+    stmt = text("SELECT pg_advisory_xact_lock(:key)")
+    params = {"key": int.from_bytes(key.bytes[:8], "big", signed=True)}
+    # Only the first statement of a transaction may be retried. A rollback
+    # after earlier work (a sweep's previous merge) would silently drop it.
+    first = not db.in_transaction()
+    try:
+        db.execute(stmt, params)
+    except DBAPIError as exc:
+        # Pre-ping handles stale checkouts. A disconnect between checkout and
+        # this first statement is also safe to retry. Never replay writes.
+        if not exc.connection_invalidated or not first:
+            raise
+        db.rollback()
+        db.execute(stmt, params)
 
 
 REGISTERED = ("new", "matched", "confirmed", "moved")
@@ -768,11 +786,17 @@ def preview(
 
 @router.post("/phone/{scan_id}/stop", dependencies=[RequireWriteOrPhoneKey])
 def stop_scan(scan_id: UUID, request: Request, db: DbSession) -> s.SceneRead:
-    scan = db.get(SceneScan, scan_id, with_for_update=True)
+    # Match and transfer take the scan advisory lock, then the place, then
+    # the visit. Serialize the founding decision across visits in that order.
+    lock_scan(db, scan_id)
+    scan = db.get(SceneScan, scan_id)
     if scan is None or scan.deleted_at:
         raise NotFoundError("scan", scan_id)
     check_scan(request, scan)
-    head = scene(db, scan.scene_id)
+    head = scene(db, scan.scene_id, lock=True)
+    db.refresh(scan, with_for_update=True)
+    if scan.deleted_at or scan.scene_id != head.id:
+        raise NotFoundError("scan", scan_id)
     scan_build.authorize(head, phone=request.state.api_credential == "phone")
     if not scan.stopped_at:
         scan.stopped_at = utcnow()
