@@ -4,9 +4,12 @@ Both Fly apps stop when idle (infra/livekit/fly.toml, infra/scene-services/fly.t
 The phone app calls `POST /live/wake` when it comes to the foreground and the web viewer
 when a place opens, so by the time anyone presses Scan both are normally up again:
 
-* **The room** (hex-scene-room) has a public HTTP service, so Fly's proxy starts it on
-  any request. Waking it is one GET of its signaling origin (LiveKit answers "OK" on /).
-  A GET that times out has still made the proxy start it, so the answer is "starting".
+* **The room** (hex-scene-room) is started through the Machines API with
+  `LIVE_ROOM_FLY_TOKEN` (scoped to that app). Without that token, one GET of its
+  signaling origin does it, since Fly's proxy starts it on any request; a GET that times
+  out has still made the proxy start it, so the answer is "starting". The room token
+  also lets `/scenes/active` see a stopped room and answer without waking it
+  (`room_stopped`), so polling discovery does not keep the room up.
 * **The services** (hex-scene-services) have no public service, so nothing but the
   Machines API starts them: a deploy token scoped to that app (`LIVE_SERVICES_FLY_TOKEN`,
   staged by .github/scripts/scene_room.py) lists its machines and starts stopped ones.
@@ -57,6 +60,8 @@ FRESH_S = 15.0
 PENDING_S = 3.0
 #: How long after finding the services machine on its way down to start it again.
 RECHECK_AFTER_S = 10.0
+#: How long "every room machine is stopped" is believed (see `room_stopped`).
+ROOM_SEEN_S = 3.0
 _STARTABLE = frozenset({"stopped", "suspended"})
 _GONE = frozenset({"destroying", "destroyed"})
 
@@ -100,6 +105,9 @@ class LiveWaker:
         self._checked_at = 0.0
         self._wanted_at: float | None = None
         self._recheck = False
+        self._seen_lock = threading.Lock()
+        self._room_seen: bool | None = None
+        self._room_seen_at = 0.0
 
     def wanted_age(self) -> float | None:
         """Seconds since the last wake or nudge, or None if there has been none."""
@@ -129,6 +137,8 @@ class LiveWaker:
     def nudge(self, settings: Settings) -> None:
         """What a phone grant calls: mark wanted and wake off the request path."""
         self._wanted_at = self._clock()
+        # The phone is about to join: discovery must ask the room again, not the cache.
+        self._forget_room()
         if not managed(settings):
             return
         if self._state == LiveState("up", "up") and self._clock() - self._checked_at < FRESH_S:
@@ -145,7 +155,38 @@ class LiveWaker:
     def _ttl(self) -> float:
         return FRESH_S if self._state == LiveState("up", "up") else PENDING_S
 
+    def room_stopped(self, settings: Settings) -> bool:
+        """True when Fly says every room machine is stopped, so no sensor can be present.
+
+        `/scenes/active` answers [] then instead of asking the room, which through Fly's
+        proxy would start it: an index page or the supervisor polling would otherwise
+        keep the room up forever. False whenever it cannot tell (no room token, a failed
+        listing). Cached for `ROOM_SEEN_S`; a wake or nudge clears the cache.
+        """
+        token = settings.live_room_fly_token
+        if not token or not settings.fly_app_name:
+            return False
+        with self._seen_lock:
+            now = self._clock()
+            if self._room_seen is None or now - self._room_seen_at >= ROOM_SEEN_S:
+                machines = self._list(token, settings.live_room_app, "room")
+                self._room_seen = bool(machines) and all(
+                    state in _STARTABLE for _, state in machines or []
+                )
+                self._room_seen_at = now
+            return self._room_seen
+
+    def _forget_room(self) -> None:
+        with self._seen_lock:
+            self._room_seen = None
+
     def _room(self, settings: Settings) -> State:
+        self._forget_room()
+        if settings.live_room_fly_token:
+            state, _ = self._bring_up(settings.live_room_fly_token, settings.live_room_app, "room")
+            self._forget_room()
+            return state
+        # Without a room token: any request through Fly's proxy starts the room.
         origin = room_origin(settings.livekit_url)
         if origin is None:
             return "unmanaged"
@@ -165,45 +206,59 @@ class LiveWaker:
         return "unavailable"
 
     def _services(self, settings: Settings) -> tuple[State, bool]:
-        """The services state, and whether a machine was on its way down."""
-        token, app = settings.live_services_fly_token or "", settings.live_services_app
-        states: list[State] = []
-        stopping = False
+        token = settings.live_services_fly_token or ""
+        return self._bring_up(token, settings.live_services_app, "services")
+
+    def _client(self, token: str) -> httpx.Client:
+        return httpx.Client(
+            base_url=FLY_MACHINES_API,
+            headers={"Authorization": _authorization(token)},
+            timeout=FLY_TIMEOUT_S,
+            transport=self._transport,
+        )
+
+    def _list(self, token: str, app: str, label: str) -> list[tuple[str, str]] | None:
+        """(id, state) of every live machine, or None if Fly could not be asked."""
         try:
-            with httpx.Client(
-                base_url=FLY_MACHINES_API,
-                headers={"Authorization": _authorization(token)},
-                timeout=FLY_TIMEOUT_S,
-                transport=self._transport,
-            ) as client:
+            with self._client(token) as client:
                 listing = client.get(f"/apps/{app}/machines")
                 listing.raise_for_status()
-                for machine in _machines(listing.json()):
-                    machine_id, state = str(machine.get("id", "")), str(machine.get("state", ""))
-                    if state in _GONE or not machine_id:
-                        continue
-                    if state == "started":
-                        states.append("up")
-                    elif state in _STARTABLE:
-                        try:
-                            client.post(
-                                f"/apps/{app}/machines/{machine_id}/start"
-                            ).raise_for_status()
-                        except httpx.HTTPError as error:
-                            log.warning("live wake: could not start services: %s", _why(error))
-                            states.append("unavailable")
-                            continue
-                        log.info("live wake: started services machine %s", machine_id)
-                        states.append("starting")
-                    else:
-                        stopping = stopping or state == "stopping"
-                        states.append("starting")
+                machines = _machines(listing.json())
         except (httpx.HTTPError, ValueError) as error:
-            log.warning("live wake: could not list services machines: %s", _why(error))
+            log.warning("live wake: could not list %s machines: %s", label, _why(error))
+            return None
+        return [
+            (str(m.get("id", "")), str(m.get("state", "")))
+            for m in machines
+            if m.get("id") and str(m.get("state", "")) not in _GONE
+        ]
+
+    def _bring_up(self, token: str, app: str, label: str) -> tuple[State, bool]:
+        """Start the app's stopped machines. Its state, and whether one was stopping."""
+        machines = self._list(token, app, label)
+        if machines is None:
             return "unavailable", False
-        if not states:
-            log.warning("live wake: services app has no machine to start")
+        if not machines:
+            log.warning("live wake: %s app has no machine to start", label)
             return "unavailable", False
+        states: list[State] = []
+        stopping = False
+        with self._client(token) as client:
+            for machine_id, state in machines:
+                if state == "started":
+                    states.append("up")
+                elif state in _STARTABLE:
+                    try:
+                        client.post(f"/apps/{app}/machines/{machine_id}/start").raise_for_status()
+                    except httpx.HTTPError as error:
+                        log.warning("live wake: could not start %s: %s", label, _why(error))
+                        states.append("unavailable")
+                        continue
+                    log.info("live wake: started %s machine %s", label, machine_id)
+                    states.append("starting")
+                else:
+                    stopping = stopping or state == "stopping"
+                    states.append("starting")
         for wanted in ("up", "starting"):
             if wanted in states:
                 return wanted, stopping

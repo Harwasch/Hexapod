@@ -33,9 +33,10 @@ rtc:
 # open: every client keeps its signaling WebSocket on 443 for the whole session (phones,
 # viewers, and the workers, which signal through the public URL), so a live room never
 # stops under a scan. UDP 7882 media is not proxied and neither keeps it up nor starts it.
-# Any request on 443 or 7881 starts it again; the API pre-wakes it with a GET on 443
-# (apps/api/app/services/live_wake.py), and the supervisor's discovery (API -> room
-# admin API) keeps it up while the services machine runs.
+# Any request on 443 or 7881 starts it again. The API pre-wakes it through the Machines
+# API (LIVE_ROOM_FLY_TOKEN; without it, a GET on 443) and, holding that token, answers
+# discovery for a stopped room without asking it, so polling never keeps it up
+# (apps/api/app/services/live_wake.py).
 [[services]]
   protocol = "tcp"
   internal_port = 7880

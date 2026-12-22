@@ -6,6 +6,7 @@ asserted is which calls are made, how often, and that no credential reaches a lo
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 import uuid
@@ -40,11 +41,16 @@ class Clock:
         return self.now
 
 
+ROOM = "hex-scene-room"
+ROOM_TOKEN = "FlyV1 fm2_roomwakesecret0123456789"
+
+
 class Fake:
-    """The room's origin and the services app's machines."""
+    """The room's origin and the services and room apps' machines."""
 
     def __init__(self, state: str = "stopped", room: int | None = 200) -> None:
         self.machines: list[dict[str, Any]] = [{"id": "m1", "state": state}]
+        self.room_machines: list[dict[str, Any]] = [{"id": "r1", "state": "stopped"}]
         self.room = room
         self.requests: list[httpx.Request] = []
         self.list_status = 200
@@ -55,6 +61,12 @@ class Fake:
             if self.room is None:
                 raise httpx.ConnectTimeout("timed out", request=request)
             return httpx.Response(self.room, text="OK")
+        if f"/apps/{ROOM}/" in request.url.path:
+            assert request.headers["Authorization"] == ROOM_TOKEN
+            if request.method == "GET":
+                return httpx.Response(self.list_status, json=self.room_machines)
+            self.room_machines[0]["state"] = "starting"
+            return httpx.Response(200, json={})
         assert request.headers["Authorization"] == TOKEN
         if request.method == "GET" and request.url.path == f"/v1/apps/{SERVICES}/machines":
             if self.list_status != 200:
@@ -69,8 +81,17 @@ class Fake:
         if kind == "room":
             return sum(r.url.host == "room.example" for r in self.requests)
         if kind == "start":
-            return sum(r.url.path.endswith("/start") for r in self.requests)
-        return sum(r.method == "GET" and r.url.host != "room.example" for r in self.requests)
+            return sum(
+                r.url.path.endswith("/start") and ROOM not in r.url.path for r in self.requests
+            )
+        if kind == "room start":
+            return sum(r.url.path.endswith("/start") and ROOM in r.url.path for r in self.requests)
+        if kind == "room list":
+            return sum(r.method == "GET" and ROOM in r.url.path for r in self.requests)
+        return sum(
+            r.method == "GET" and r.url.host != "room.example" and ROOM not in r.url.path
+            for r in self.requests
+        )
 
 
 def settings(**overrides: object) -> Settings:
@@ -284,6 +305,61 @@ def test_a_phone_grant_nudges_the_live_stack(monkeypatch: pytest.MonkeyPatch) ->
 def test_the_services_token_is_redacted_from_every_log() -> None:
     from app.observability import Redactor
 
-    redact = Redactor.for_settings(settings())
-    line = f"header {TOKEN} bare {TOKEN.removeprefix('FlyV1 ')}"
-    assert "fm2_" not in redact(line)
+    redact = Redactor.for_settings(settings(live_room_fly_token=ROOM_TOKEN))
+    for token in (TOKEN, ROOM_TOKEN):
+        line = f"header {token} bare {token.removeprefix('FlyV1 ')}"
+        assert "fm2_" not in redact(line)
+
+
+def test_a_room_token_starts_the_room_through_the_machines_api() -> None:
+    fake, clock = Fake(), Clock()
+    state = waker(fake, clock).wake(settings(live_room_fly_token=ROOM_TOKEN))
+    assert state == LiveState(room="starting", services="starting")
+    assert fake.calls("room start") == 1 and fake.calls("room") == 0
+
+
+def test_discovery_sees_a_stopped_room_without_waking_it() -> None:
+    fake, clock = Fake(), Clock()
+    live = waker(fake, clock)
+    config = settings(live_room_fly_token=ROOM_TOKEN)
+    assert live.room_stopped(config)
+    assert live.room_stopped(config)
+    assert fake.calls("room list") == 1  # cached
+    clock.now += live_wake.ROOM_SEEN_S
+    fake.room_machines[0]["state"] = "started"
+    assert not live.room_stopped(config)
+    # A phone grant clears the cache: the next discovery asks again.
+    fake.room_machines[0]["state"] = "stopped"
+    assert not live.room_stopped(config)
+    live.nudge(settings(live_services_fly_token=None, live_room_fly_token=ROOM_TOKEN))
+    assert live.room_stopped(config)
+    assert fake.room == 200 and fake.calls("room") == 0
+
+
+def test_discovery_asks_the_room_whenever_it_cannot_tell() -> None:
+    fake, clock = Fake(), Clock()
+    live = waker(fake, clock)
+    assert not live.room_stopped(settings())  # no room token
+    assert not live.room_stopped(settings(live_room_fly_token=ROOM_TOKEN, fly_app_name=None))
+    fake.list_status = 500
+    assert not live.room_stopped(settings(live_room_fly_token=ROOM_TOKEN))
+    fake.list_status = 200
+    fake.room_machines = []
+    clock.now += live_wake.ROOM_SEEN_S
+    assert not live.room_stopped(settings(live_room_fly_token=ROOM_TOKEN))
+
+
+def test_active_scenes_skip_a_stopped_room(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = Fake()
+    monkeypatch.setattr(live_wake, "WAKER", waker(fake, Clock()))
+
+    def no_room(*_: object) -> None:
+        raise AssertionError("a stopped room was asked")
+
+    from livekit import api as livekit_api
+
+    monkeypatch.setattr(livekit_api, "LiveKitAPI", no_room)
+    config = settings(
+        live_room_fly_token=ROOM_TOKEN, livekit_api_key="k", livekit_api_secret="s" * 32
+    )
+    assert asyncio.run(scenes.room_sensors(config)) == []

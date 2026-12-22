@@ -28,6 +28,7 @@ class RoomDeployTests(unittest.TestCase):
         self.ips = [{"Type": "shared_v4", "Address": "192.0.2.2"}]
         self.machines = [{"ID": "iad1", "Region": "iad"}, {"ID": "sjc1", "Region": "sjc"}]
         self.fly_token = "FlyV1 fm2_" + uuid4().hex
+        self.tokens_for = []
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.output = Path(folder.name) / "output"
@@ -54,8 +55,10 @@ class RoomDeployTests(unittest.TestCase):
             self.machines = [m for m in self.machines if m["ID"] != args[0]]
             return ""
         if family == "tokens":
-            self.assertEqual((command, args[0], app), ("create", "deploy", deploy.SERVICES))
-            return self.fly_token + "\n"
+            self.assertEqual((command, args[0]), ("create", "deploy"))
+            self.assertIn(app, (deploy.SERVICES, deploy.ROOM))
+            self.tokens_for.append(app)
+            return self.fly_token + app + "\n"
         if family == "ips":
             self.assertEqual(app, deploy.ROOM)
             if command == "list":
@@ -78,14 +81,20 @@ class RoomDeployTests(unittest.TestCase):
             deploy.provision("both")
         self.assertEqual(self.calls.count(("ips", "allocate-v4")), 1)
         self.assertEqual(self.calls.count(("apps", "create")), 2)
-        # Room keys to API and room, write token to services twice, wake token once.
-        self.assertEqual(self.calls.count(("secrets", "set")), 5)
-        self.assertEqual(self.calls.count(("tokens", "create")), 1)
-        self.assertEqual(self.keys[deploy.API]["LIVE_SERVICES_FLY_TOKEN"], self.fly_token)
-        self.assertEqual(
-            [line for line in log.getvalue().splitlines() if self.fly_token in line],
-            ["::add-mask::" + self.fly_token],
-        )
+        # Room keys to API and room, write token to services twice, one wake token per app.
+        self.assertEqual(self.calls.count(("secrets", "set")), 6)
+        self.assertEqual(self.tokens_for, [deploy.SERVICES, deploy.ROOM])
+        api = self.keys[deploy.API]
+        for app, name in (
+            (deploy.SERVICES, "LIVE_SERVICES_FLY_TOKEN"),
+            (deploy.ROOM, "LIVE_ROOM_FLY_TOKEN"),
+        ):
+            token = self.fly_token + app
+            self.assertEqual(api[name], token)
+            self.assertEqual(
+                [line for line in log.getvalue().splitlines() if token in line],
+                ["::add-mask::" + token],
+            )
         self.assertEqual(self.machines, [{"ID": "sjc1", "Region": "sjc"}])
         self.assertEqual(self.output.read_text(), "ipv4=192.0.2.1\n" * 2)
         api = self.keys[deploy.API]
@@ -100,11 +109,12 @@ class RoomDeployTests(unittest.TestCase):
             )
 
     def test_services_does_not_allocate_or_rotate(self):
-        self.keys[deploy.API] = {"LIVE_SERVICES_FLY_TOKEN": "kept"}
+        kept = {"LIVE_SERVICES_FLY_TOKEN": "kept", "LIVE_ROOM_FLY_TOKEN": "kept"}
+        self.keys[deploy.API] = dict(kept)
         with redirect_stdout(io.StringIO()):
             deploy.provision("services")
         self.assertEqual(set(self.keys), {deploy.API, deploy.SERVICES})
-        self.assertEqual(self.keys[deploy.API], {"LIVE_SERVICES_FLY_TOKEN": "kept"})
+        self.assertEqual(self.keys[deploy.API], kept)
         self.assertNotIn(("ips", "allocate-v4"), self.calls)
         self.assertNotIn(("tokens", "create"), self.calls)
 

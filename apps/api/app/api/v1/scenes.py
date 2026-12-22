@@ -275,6 +275,9 @@ async def room_sensors(settings: SettingsDep) -> list[tuple[UUID, UUID]]:
     """Only sensor presence counts. Workers and viewers must never sustain a room."""
     if not settings.livekit_url or not settings.livekit_api_key or not settings.livekit_api_secret:
         raise HTTPException(503, "Room unavailable")
+    # An idle-stopped room has no sensors. Asking it would start it (live_wake).
+    if await asyncio.to_thread(live_wake.WAKER.room_stopped, settings):
+        return []
     present = []
     try:
         async with (

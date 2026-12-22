@@ -13,9 +13,9 @@ SERVICES = "hex-scene-services"
 API = "twin-api"
 BASE = "https://twin-api.fly.dev/api/v1"
 SERVICES_CONFIG = Path(__file__).resolve().parents[2] / "infra/scene-services/fly.toml"
-# The API starts the stopped services machine with this (apps/api/app/services/live_wake.py).
-# A deploy token scoped to hex-scene-services only, never to twin-api or the room.
-WAKE_SECRET = "LIVE_SERVICES_FLY_TOKEN"
+# The API starts the idle-stopped machines with these (apps/api/app/services/live_wake.py):
+# one deploy token per app, each scoped to that app only, never to twin-api.
+WAKE_SECRETS = {SERVICES: "LIVE_SERVICES_FLY_TOKEN", ROOM: "LIVE_ROOM_FLY_TOKEN"}
 
 
 def fly(*args):
@@ -78,17 +78,18 @@ def relocate():
             print(f"Destroyed services machine in {machine['region']}; deploy creates {region}")
 
 
-def wake_token():
-    """Give the API a token that may start the services machine, once."""
+def wake_tokens():
+    """Give the API one token per live app that may start its machines, once each."""
     names = {row["name"] for row in rows("secrets", "list", "--app", API)}
-    if WAKE_SECRET in names:
-        return
-    token = fly("tokens", "create", "deploy", "--app", SERVICES).strip()
-    if not token:
-        raise SystemExit("Empty services token")
-    print(f"::add-mask::{token}", flush=True)
-    stage(API, **{WAKE_SECRET: token})
-    print("Services wake token staged. Deploy twin-api to activate pre-wake.")
+    for app, secret in WAKE_SECRETS.items():
+        if secret in names:
+            continue
+        token = fly("tokens", "create", "deploy", "--app", app).strip()
+        if not token:
+            raise SystemExit(f"Empty {app} token")
+        print(f"::add-mask::{token}", flush=True)
+        stage(API, **{secret: token})
+        print(f"{secret} staged. Deploy twin-api to activate pre-wake.")
 
 
 def provision(target):
@@ -142,7 +143,7 @@ def provision(target):
             SERVICES, API_WRITE_TOKEN=os.environ["API_WRITE_TOKEN"], API_BASE_URL=BASE
         )
         relocate()
-        wake_token()
+        wake_tokens()
 
 
 if __name__ == "__main__":

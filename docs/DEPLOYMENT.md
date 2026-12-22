@@ -626,15 +626,16 @@ Both apps stop when nobody needs them, and are started again before a scan:
 - **Services.** The supervisor exits 0 after `SERVICES_IDLE_EXIT_S` (600 s) with
   no active scene, no worker group and no wake reported by the API
   (`X-Live-Wanted-Age` on `/scenes/active`), logging `services_idle_exit`.
-  Restart is `on-failure`, so the machine stays stopped. While it runs, its
-  discovery keeps the room up.
+  Restart is `on-failure`, so the machine stays stopped. Discovery of a room Fly
+  reports stopped answers `[]` without asking it (which would start it), so
+  neither the supervisor nor an open index page keeps the room up.
 - **Pre-wake.** The iPhone app calls `POST /api/v1/live/wake` (phone key) when it
   comes to the foreground, and the web viewer (write token) when a place opens.
-  The API GETs the room's origin (the proxy starts it) and starts the stopped
-  services machine through the Machines API with `LIVE_SERVICES_FLY_TOKEN`, a
-  deploy token scoped to `hex-scene-services` that the bootstrap stages on
-  `twin-api` (deploy the API after the first services release to activate it;
-  until then the route answers `unmanaged`). A phone grant also wakes them off
+  The API starts the stopped machines through the Machines API with
+  `LIVE_ROOM_FLY_TOKEN` and `LIVE_SERVICES_FLY_TOKEN`, deploy tokens each scoped
+  to one app, which the bootstrap stages on `twin-api` (deploy the API after the
+  first services release to activate them; until then the route answers
+  `unmanaged`). A phone grant also wakes them off
   the request path. Answers are shared for 15 s (3 s while starting) and bucketed
   per client, so repeated wakes start nothing twice.
 - **GPU budget.** The live-preview L4 (`buildup --gpu`, infra/modal/live_preview.py,

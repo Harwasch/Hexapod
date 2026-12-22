@@ -58,6 +58,11 @@ class Settings(BaseSettings):
     # "unmanaged" and calls nothing: development, and production until it is staged.
     live_services_fly_token: str | None = Field(default=None, repr=False)
     live_services_app: str = "hex-scene-services"
+    # The same for the room (scoped to that app): starts it, and lets /scenes/active see a
+    # stopped room without waking it through the proxy. Optional: without it the room is
+    # woken with a GET of its origin and discovery always asks it.
+    live_room_fly_token: str | None = Field(default=None, repr=False)
+    live_room_app: str = "hex-scene-room"
     # Live-preview L4 seconds per UTC day across all scenes (POST /live/gpu). 0: CPU only.
     live_gpu_daily_seconds: float = Field(default=7200.0, ge=0)
     app_name: str = "Digital Twin API"
