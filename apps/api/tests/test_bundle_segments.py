@@ -332,6 +332,30 @@ def test_missing_segment_does_not_block_full_archive(
     assert next(tmp_path.rglob("capture.hexcap")).read_bytes() == b"full"
 
 
+def test_worker_replaces_cached_short_input_on_another_machine(tmp_path: Path) -> None:
+    from app.models import CaptureFile, UploadStatus
+
+    db = Mock(spec=Session)
+    storage = Mock()
+    file = CaptureFile(
+        filename="capture.hexcap", storage_key="archive", status=UploadStatus.COMPLETE, bytes=5
+    )
+    capture = Capture(id=uuid.uuid4(), files=[file])
+    db.get.return_value = capture
+    job = Job(id=uuid.uuid4(), capture_id=capture.id)
+    supervisor = JobSupervisor(Mock(), storage, WorkerConfig(workdir_root=tmp_path))
+    storage.download_file.side_effect = lambda key, path: path.write_bytes(b"short")
+    supervisor._seed(db, job, ("upload",), tmp_path / "run")
+    # A different worker rejected the short upload. This volume still has its copy.
+    capture.metadata_ = {bundle_segments.FULL_ARCHIVE: {"rejectedBytes": file.bytes}}
+    file.bytes = len(b"complete")
+    storage.download_file.side_effect = lambda key, path: path.write_bytes(b"complete")
+    supervisor._seed(db, job, ("upload",), tmp_path / "run")
+    assert next(tmp_path.rglob("capture.hexcap")).read_bytes() == b"complete"
+    supervisor._seed(db, job, ("upload",), tmp_path / "run")
+    assert storage.download_file.call_count == 2
+
+
 def test_segment_cleanup_index_and_downgrade_guard(monkeypatch: pytest.MonkeyPatch) -> None:
     from importlib.util import module_from_spec, spec_from_file_location
 

@@ -1298,6 +1298,15 @@ class JobSupervisor:
             for source in (capture.files if capture is not None else ())
             if source.status is UploadStatus.COMPLETE
         ]
+        # A retry keeps the job id and object key. Another worker may have rejected
+        # a short archive that is still cached on this volume.
+        replacement_bytes = (
+            capture.files[0].bytes
+            if capture
+            and bundle_segments.full_archive_required(capture)
+            and len(capture.files) == 1
+            else None
+        )
         # Members the phone uploaded while recording and so left out of the archive.
         # Beside it under live/, where the bundle normalizer looks for them.
         if capture is not None:
@@ -1358,7 +1367,11 @@ class JobSupervisor:
                 # the target and renames), left a directory that is not empty and not
                 # complete, and a resume that skipped it ran the recipe on half a capture.
                 path = target / filename
-                if not path.is_file():
+                if not path.is_file() or (
+                    replacement_bytes is not None
+                    and filename == "capture.hexcap"
+                    and path.stat().st_size != replacement_bytes
+                ):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     try:
                         self._storage.download_file(key, path)
