@@ -16,6 +16,10 @@ on:
         description: Run the whole Simulated scan, build-up and observe smoke instead of a join
         type: boolean
         default: false
+      cold_smoke:
+        description: Stop the room and services first and time the first scan after a wake
+        type: boolean
+        default: false
   # deploy.yml calls this with target=scene-room: GitHub only dispatches workflows
   # that already exist on the default branch, and deploy.yml does.
   workflow_call:
@@ -27,6 +31,9 @@ on:
         type: boolean
         default: false
       full_smoke:
+        type: boolean
+        default: false
+      cold_smoke:
         type: boolean
         default: false
     secrets:
@@ -96,7 +103,9 @@ jobs:
         working-directory: tools/live
         env:
           API_WRITE_TOKEN: ${{ secrets.API_WRITE_TOKEN }}
+          # Only the cold smoke stops machines; it never prints flyctl output.
+          FLY_API_TOKEN: ${{ inputs.cold_smoke && secrets.FLY_API_TOKEN || '' }}
         run: |
           uv sync --frozen --no-dev --python 3.12
           .venv/bin/python -m scripts.prod_smoke https://twin-api.fly.dev --expected-room wss://hex-scene-room.fly.dev \
-            ${{ inputs.full_smoke && '--seconds 25' || '--join-only' }}
+            ${{ inputs.full_smoke && '--seconds 25' || '--join-only' }} ${{ inputs.cold_smoke && '--cold' || '' }}

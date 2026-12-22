@@ -1,3 +1,4 @@
+import json
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
@@ -139,7 +140,7 @@ def test_failed_request_reports_only_method_route_and_status(capsys, monkeypatch
         CIMultiDictProxy(CIMultiDict({"Authorization": "Bearer hush"})),
     )
 
-    async def fail(*args):
+    async def fail(*args, **kwargs):
         raise aiohttp.ClientResponseError(info, (), status=409, message="body secret")
 
     monkeypatch.setattr(prod_smoke, "run", fail)
@@ -149,3 +150,90 @@ def test_failed_request_reports_only_method_route_and_status(capsys, monkeypatch
     out = capsys.readouterr().out
     assert '"failed": "GET /api/v1/scenes/{id}/snapshot 409"' in out
     assert "secret" not in out and "hush" not in out and "0a1b2c3d" not in out
+
+
+def test_first_live_element_counts_only_worker_state_after_the_phone_joined(monkeypatch):
+    first = smoke.FirstLive()
+
+    def packet(identity, topic="state"):
+        data = MagicMock(topic=topic)
+        data.participant.identity = identity
+        return data
+
+    first.receive(packet("worker:a"))
+    assert first.seconds is None  # before the phone joined
+    first.start = 10.0
+    monkeypatch.setattr(smoke.time, "monotonic", lambda: 11.5)
+    first.receive(packet("sensor:phone"))
+    first.receive(packet("worker:a", topic="pose"))
+    assert first.seconds is None
+    first.receive(packet("worker:a"))
+    monkeypatch.setattr(smoke.time, "monotonic", lambda: 20.0)
+    first.receive(packet("worker:b"))
+    assert first.seconds == 1.5
+
+
+class FakeFly:
+    def __init__(self, stops_after=2):
+        self.machines = {
+            "hex-scene-room": {"r1": "started"},
+            "hex-scene-services": {"s1": "started", "gone": "destroyed"},
+        }
+        self.lists = 0
+        self.stops_after = stops_after
+        self.stopped = []
+
+    def __call__(self, *args):
+        if args[:2] == ("machines", "list"):
+            self.lists += 1
+            app = args[3]
+            if self.lists > self.stops_after:
+                for machine in self.stopped:
+                    for states in self.machines.values():
+                        if machine in states:
+                            states[machine] = "stopped"
+            return json.dumps([{"id": k, "state": v} for k, v in self.machines[app].items()])
+        assert args[:2] == ("machine", "stop")
+        self.stopped.append(args[2])
+        return ""
+
+
+async def test_cold_mode_stops_both_apps_and_waits_until_stopped():
+    fly = FakeFly()
+    report = {}
+    await smoke.stop_live(report, run=fly, poll=0)
+    assert fly.stopped == ["r1", "s1"]
+    assert all(s in ("stopped", "destroyed") for a in fly.machines.values() for s in a.values())
+    assert report["coldStoppedSeconds"] >= 0
+
+
+async def test_cold_mode_gives_up_on_machines_that_never_stop():
+    fly = FakeFly(stops_after=10**9)
+    with pytest.raises(TimeoutError):
+        await smoke.stop_live({}, run=fly, timeout=0, poll=0)
+
+
+async def test_wake_polls_until_both_are_up(monkeypatch):
+    http = MagicMock()
+    answers = [
+        {"room": "starting", "services": "starting"},
+        {"room": "up", "services": "starting"},
+        {"room": "up", "services": "up"},
+    ]
+    response = http.post.return_value.__aenter__.return_value
+    response.raise_for_status = MagicMock()
+    response.json = AsyncMock(side_effect=answers)
+    report = {}
+    await smoke.wake(http, "https://api/api/v1", report, poll=0)
+    assert http.post.call_args.args == ("https://api/api/v1/live/wake",)
+    assert report["wake"]["first"] == answers[0] and report["wake"]["upSeconds"] >= 0
+
+
+def test_cold_needs_a_fly_token(capsys, monkeypatch):
+    import asyncio
+
+    monkeypatch.setenv("API_WRITE_TOKEN", "x")
+    monkeypatch.delenv("FLY_API_TOKEN", raising=False)
+    monkeypatch.setattr("sys.argv", ["prod_smoke", "https://api", "--cold"])
+    with pytest.raises(SystemExit):
+        asyncio.run(smoke.main())
