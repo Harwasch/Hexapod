@@ -1,0 +1,123 @@
+"""Shared camera projection for the training tools, classical mesh and blind judge."""
+
+from dataclasses import dataclass
+
+import cv2
+import moderngl as gl
+from typing import Any
+import numpy as np
+
+from agent.geometry import Frame, Part, rgb
+
+
+@dataclass
+class Geometry:
+    vertices: np.ndarray
+    faces: np.ndarray
+    texture: np.ndarray | None = None
+
+
+def photo(f: Frame) -> Geometry:
+    """Same triangulation and discontinuity rule as scene/layers/patch.ts."""
+    if f.depth is None:
+        raise ValueError("missing depth")
+    h, w = f.depth.shape
+    d = f.depth.ravel() / 1000
+    y, x = np.indices((h, w))
+    uv = (np.column_stack((x.ravel(), y.ravel())) + 0.5) / [w, h]
+    xyz = f.rays(uv * f.image.shape[1::-1]) * d[:, None] + f.pose[:3]
+    a = (y * w + x)[:-1, :-1].ravel()[:, None]
+    triangles = np.vstack((a + [0, w, 1], a + [1, w, w + 1]))
+    z = d[triangles]
+    near, far = z.min(1), z.max(1)
+    valid = (near >= 0.15) & (far <= 10) & (far - near < 0.08 * near)
+    return Geometry(np.column_stack((xyz, uv, np.zeros(len(uv)))), triangles[valid], f.image)
+
+
+def boxes(parts: list[Part]) -> Geometry:
+    vertices: list[list[float]] = []
+    faces: list[tuple[int, int, int]] = []
+    for p in parts:
+        for face in p.faces():
+            n = len(vertices)
+            vertices.extend([*pt, *(rgb(p.color) / 255)] for pt in face)
+            faces.extend((n, n + i, n + i + 1) for i in range(1, len(face) - 1))
+    return Geometry(np.array(vertices), np.array(faces))
+
+
+def render(scene: list[Geometry], camera: Frame) -> tuple[np.ndarray, np.ndarray]:
+    """Use a real z-buffer and perspective interpolation. Output RGB8 and axial mm."""
+    ctx = gl.create_context(standalone=True, backend="egl")  # type: ignore[arg-type]
+    try:
+        w, h = camera.image.shape[1::-1]
+        fb = ctx.simple_framebuffer((w, h), components=4, dtype="f4")
+        fb.use()
+        fb.clear()
+        ctx.enable(gl.DEPTH_TEST)
+        program: Any = ctx.program(
+            vertex_shader="""#version 330
+            in vec3 point, attr;
+            uniform vec4 k;
+            out vec3 c;
+            out float z;
+            void main(){
+              z=point.z;
+              gl_Position=vec4(2.0*(point.xy*k.xy+z*k.zw)-z,1.001*z-0.05,z);
+              c=attr;
+            }""",
+            fragment_shader="""#version 330
+            in vec3 c;
+            in float z;
+            uniform bool photo;
+            uniform sampler2D tex;
+            out vec4 value;
+            void main(){value=vec4(photo ? texture(tex,c.xy).rgb : c,z);}""",
+        )
+        program["k"].value = tuple(np.divide(camera.k, [w, h, w, h]))
+        for obj in scene:
+            if not len(obj.faces):
+                continue
+            xyz = (obj.vertices[:, :3] - camera.pose[:3]) @ camera.rotation
+            values = np.column_stack((xyz, obj.vertices[:, 3:])).astype("f4")
+            program["photo"].value = obj.texture is not None
+            if obj.texture is not None:
+                ctx.texture(obj.texture.shape[1::-1], 3, obj.texture.tobytes()).use()
+            vao = ctx.simple_vertex_array(
+                program,
+                ctx.buffer(values.tobytes()),
+                "point",
+                "attr",
+                index_buffer=ctx.buffer(obj.faces.astype("i4").tobytes()),
+            )
+            vao.render()
+        result = np.frombuffer(fb.read(components=4, dtype="f4"), "f4").reshape(h, w, 4)
+        return (
+            np.rint(result[:, :, :3] * 255).clip(0, 255).astype("uint8"),
+            result[:, :, 3] * 1000,
+        )
+    finally:
+        ctx.release()
+
+
+def depth_errors(f: Frame, depth: np.ndarray) -> np.ndarray:
+    if f.depth is None or not f.depth.any():
+        raise ValueError("no depth reference")
+    target = cv2.resize(f.depth, depth.shape[::-1], interpolation=cv2.INTER_NEAREST_EXACT)
+    # A missing surface pays the full 10 m range, never a smaller evaluation mask.
+    return np.where(target > 0, np.where(depth > 0, np.abs(depth - target), 10000), np.nan)
+
+
+def overlays(
+    f: Frame, image: np.ndarray, depth: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, list[dict]]:
+    err = depth_errors(f, depth)
+    edges = [cv2.Canny(cv2.cvtColor(i, cv2.COLOR_RGB2GRAY), 60, 120) for i in (f.image, image)]
+    edge = np.stack([edges[0], edges[1], np.zeros_like(edges[0])], axis=-1)
+    heat = cv2.applyColorMap(np.nan_to_num(err).clip(0, 255).astype("uint8"), cv2.COLORMAP_INFERNO)
+    worst = []
+    for y in range(0, len(err), 64):
+        for x in range(0, err.shape[1], 64):
+            block = err[y : y + 64, x : x + 64]
+            if np.isfinite(block).any():
+                worst.append(dict(x=x, y=y, depthMm=float(np.nanmean(block))))
+    return heat[:, :, ::-1], edge, sorted(worst, key=lambda e: e["depthMm"], reverse=True)[:5]

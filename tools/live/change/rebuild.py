@@ -46,6 +46,7 @@ def move_instance(rows: list[Row], before: Tile, after: Tile, evidence: list[str
         e
         for e in rows
         if e["layer"].startswith("agent/")
+        and not e["id"].startswith("agent:model:")
         and e["class"] == before.name
         and intersects(e["bounds"], before.bounds)
     ]

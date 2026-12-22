@@ -1,0 +1,96 @@
+"""Separate training capabilities from the judge before constructing any tools."""
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from hashlib import sha256
+from typing import Any
+
+import numpy as np
+
+from agent.geometry import Frame
+from buildup.places import unpack
+
+Row = dict[str, Any]
+
+
+def decode(row: Row, blob: bytes, simulated: bool = False) -> Frame:
+    raw = unpack(row, blob)
+    w, h = raw.rgb.shape[1::-1]
+    return Frame(
+        row["id"], tuple(raw.pose), tuple(raw.k * [w, h, w, h]), raw.rgb, raw.depth, simulated
+    )
+
+
+def region(f: Frame) -> str:
+    # A 3 m horizontal cell at the observed surface, not at the phone.
+    p = np.median(f.points(), axis=0)
+    return ",".join(str(int(x)) for x in np.floor(p[[0, 2]] / 3))
+
+
+def ready(frames: list[Frame]) -> bool:
+    directions: list[np.ndarray] = []
+    for f in frames:
+        centre = np.median(f.points(), axis=0)
+        ray = centre - f.pose[:3]
+        if np.linalg.norm(ray) == 0:
+            continue
+        ray /= np.linalg.norm(ray)
+        if all(ray @ other < np.cos(np.deg2rad(10)) for other in directions):
+            directions.append(ray)
+    return len(directions) >= 3
+
+
+@dataclass
+class Window:
+    training: list[Frame]
+    held: list[Frame]
+
+    @classmethod
+    def split(cls, frames: list[Frame]) -> "Window":
+        train: list[Frame] = []
+        held: list[Frame] = []
+        seen = set()
+        for f in frames:
+            if f.depth is None or np.count_nonzero(f.depth) < 24:
+                continue
+            # Same pixels stay on the same side across restarts, aliases and scan moves.
+            digest = sha256(f.image.tobytes()).digest()
+            if digest in seen:
+                continue
+            seen.add(digest)
+            (held if digest[0] % 4 == 0 else train).append(f)
+        return cls(train, held)
+
+    def next_job(self, snapshot: Row, status: Row) -> Row | None:
+        now = datetime.now(timezone.utc)
+        head = snapshot["scene"]
+        if head.get("stoppedAt") and not head.get("keepImproving"):
+            return None
+        for expiry in (status.get("retryAt"), (status.get("lease") or {}).get("expires")):
+            if expiry and datetime.fromisoformat(expiry) > now:
+                return None
+        task = next(
+            (t for t in status.get("tasks", []) if datetime.fromisoformat(t["due"]) <= now), None
+        )
+        groups: dict[str, list[Frame]] = {}
+        for f in self.training:
+            groups.setdefault(region(f), []).append(f)
+        held_regions = {region(f) for f in self.held}
+        scan = snapshot.get("scans", [])
+        for key, views in groups.items():
+            if key not in held_regions or not ready(views):
+                continue
+            changes = [
+                e["id"] for e in snapshot["events"] if e["kind"] not in ("arrived", "departed")
+            ]
+            fingerprint = sha256(
+                "\n".join([*(v.ref for v in views), *changes]).encode()
+            ).hexdigest()
+            if task or status.get("completed", {}).get(key) != fingerprint:
+                return dict(
+                    region=key,
+                    fingerprint=fingerprint,
+                    task=task["id"] if task else None,
+                    scan=scan[-1]["id"] if scan else None,
+                )
+        return None

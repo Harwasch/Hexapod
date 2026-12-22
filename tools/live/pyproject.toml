@@ -16,6 +16,10 @@ dependencies = [
   "av>=14",
   "pillow>=10",
   "aiohttp>=3.10",
+  "claude-agent-sdk>=0.2.201",
+  "mcp>=1.14,<2",
+  "modal>=1,<2",
+  "moderngl>=5.13.0",
 ]
 
 [dependency-groups]
@@ -41,4 +45,9 @@ asyncio_default_fixture_loop_scope = "function"
 [[tool.mypy.overrides]]
 # dev_database runs under apps/api's Python. Its psycopg installation is local to that project.
 module = ["psycopg"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# The judge image supplies these. The runner never substitutes a proxy for LPIPS.
+module = ["lpips", "torch"]
 ignore_missing_imports = true
