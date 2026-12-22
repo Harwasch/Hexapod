@@ -1,0 +1,138 @@
+"""Soft deletion of places and visits: hidden at once, restorable, purged later.
+
+Deleting never rewrites the append-only revision log. A deleted visit's rows
+stay in place with their stable ids and are filtered from every read (see
+scene_history.hidden_publishers and scenes.scene). Restoring clears the
+mark. Only `purge` removes rows, and only after RETENTION.
+"""
+
+from datetime import datetime, timedelta
+
+from sqlalchemy import delete, or_, select, update
+from sqlalchemy.orm import Session
+
+from app.models.base import utcnow
+from app.models.scene import Element, Revision, Scene, SceneEvent, ScenePreview, SceneScan, Sensor
+from app.services.errors import ConflictError, GoneError
+
+RETENTION = timedelta(days=7)
+
+
+def delete_place(db: Session, place: Scene, now: datetime | None = None) -> None:
+    now = now or utcnow()
+    place.deleted_at = now
+    # The place takes its live visits with it. Visits deleted earlier keep
+    # their own time, so restoring the place does not bring them back.
+    for scan in db.scalars(
+        select(SceneScan).where(SceneScan.scene_id == place.id, SceneScan.deleted_at.is_(None))
+    ):
+        scan.deleted_at = now
+
+
+def delete_scan(db: Session, scan: SceneScan, now: datetime | None = None) -> None:
+    if not scan.stopped_at:
+        raise ConflictError("Stop the scan before deleting it")
+    scan.deleted_at = now or utcnow()
+
+
+def restorable(deleted_at: datetime | None, now: datetime) -> None:
+    if deleted_at is None:
+        raise ConflictError("Not deleted")
+    if now - deleted_at > RETENTION:
+        raise GoneError("Deleted more than seven days ago", code="purge_due")
+
+
+def restore_place(db: Session, place: Scene, now: datetime | None = None) -> None:
+    now = now or utcnow()
+    restorable(place.deleted_at, now)
+    for scan in db.scalars(
+        select(SceneScan).where(
+            SceneScan.scene_id == place.id, SceneScan.deleted_at == place.deleted_at
+        )
+    ):
+        scan.deleted_at = None
+    place.deleted_at = None
+
+
+def restore_scan(db: Session, place: Scene, scan: SceneScan, now: datetime | None = None) -> None:
+    if place.deleted_at is not None:
+        raise ConflictError("Restore the place first")
+    restorable(scan.deleted_at, now or utcnow())
+    scan.deleted_at = None
+
+
+def visit_elements(db: Session, scene_id: object, sensor: object) -> list[str]:
+    prefixes = (f"kf:{sensor}:%", f"mesh:{sensor}:%", f"tile:kf:{sensor}:%")
+    return list(
+        db.scalars(
+            select(Revision.element_id)
+            .where(
+                Revision.scene_id == scene_id,
+                or_(*(Revision.element_id.like(p) for p in prefixes)),
+            )
+            .distinct()
+        )
+    )
+
+
+def purge(db: Session, now: datetime | None = None, *, write: bool = False) -> dict[str, int]:
+    """Remove places and visits deleted more than RETENTION ago.
+
+    Read-only unless write. The caller commits. Places go with everything
+    they own (ON DELETE CASCADE). A visit takes its own keyframes, mesh
+    chunks, per-keyframe tiles, their preview bytes and its sensor. Shared
+    elements (tile:place, agent, library) stay: their evidence lists name
+    the visit but are not owned by it.
+    """
+    cutoff = (now or utcnow()) - RETENTION
+    # A cascade must never shorten a child's own recovery window, even
+    # if a legacy writer added a visit after the place was marked.
+    protected = select(SceneScan.id).where(
+        SceneScan.scene_id == Scene.id,
+        or_(SceneScan.deleted_at.is_(None), SceneScan.deleted_at >= cutoff),
+    )
+    heads = select(Scene).where(Scene.deleted_at < cutoff, ~protected.exists())
+    places = list(db.scalars(heads.with_for_update() if write else heads))
+    visits = select(SceneScan).where(
+        SceneScan.deleted_at < cutoff,
+        SceneScan.scene_id.not_in([p.id for p in places]),
+    )
+    scans = list(db.scalars(visits.with_for_update() if write else visits))
+    counts = {"places": len(places), "scans": len(scans), "elements": 0}
+    for scan in scans:
+        ids = visit_elements(db, scan.scene_id, scan.sensor_id) if scan.sensor_id else []
+        counts["elements"] += len(ids)
+        if not write:
+            continue
+        if ids:
+            versions = select(Revision.version).where(
+                Revision.scene_id == scan.scene_id, Revision.element_id.in_(ids)
+            )
+            db.execute(
+                delete(ScenePreview).where(
+                    ScenePreview.scene_id == scan.scene_id, ScenePreview.version.in_(versions)
+                )
+            )
+            db.execute(
+                delete(Element).where(Element.scene_id == scan.scene_id, Element.id.in_(ids))
+            )
+            db.execute(
+                delete(Revision).where(
+                    Revision.scene_id == scan.scene_id, Revision.element_id.in_(ids)
+                )
+            )
+        sensor = db.get(Sensor, scan.sensor_id) if scan.sensor_id else None
+        db.delete(scan)
+        db.flush()
+        if sensor is not None:
+            # Shared timeline events have a nullable, non-cascading FK.
+            # Keep the events while removing the expired sensor.
+            db.execute(
+                update(SceneEvent).where(SceneEvent.sensor_id == sensor.id).values(sensor_id=None)
+            )
+            db.delete(sensor)
+    if write:
+        for place in places:
+            db.delete(place)
+        db.flush()
+    return counts

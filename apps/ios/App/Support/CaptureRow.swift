@@ -30,12 +30,15 @@ struct CaptureRow: Identifiable, Sendable {
   let manifest: CaptureSummary?
   let details: CaptureDetails?
   let date: Date
-  let visit: ScanVisit?
+  var visit: ScanVisit?
   var remote: CatalogCaptureState?
   var serverUnavailable = false
   var id: String {
     guard local.quarantined else { return local.id }
-    let parent = local.directory.deletingLastPathComponent().deletingLastPathComponent()
+    let shelf = local.directory.deletingLastPathComponent()
+    if shelf.lastPathComponent == "DiscardedScans" { return "discarded/" + local.id }
+    if ["Uploads", "ScanData"].contains(shelf.lastPathComponent) { return "remnant/" + local.id }
+    let parent = shelf.deletingLastPathComponent()
     return (parent.lastPathComponent == "Quarantine" ? "quarantine/" : "isolated/") + local.id
   }
   static var root: URL {
@@ -45,7 +48,7 @@ struct CaptureRow: Identifiable, Sendable {
     self.local = local
     isModel = local.isModel || local.interrupted
     details = local.details
-    visit = local.quarantined ? nil : ScanVisit.read(local.directory)
+    visit = ScanVisit.read(local.directory)
     manifest = local.summary ?? local.manifest.map(CaptureSummary.init)
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]

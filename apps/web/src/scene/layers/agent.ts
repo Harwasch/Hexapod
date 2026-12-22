@@ -6,7 +6,35 @@ import { provenance } from "../store";
 import { AgentPanel, type Entry, type Instance, type Item } from "./AgentPanel";
 import type { Factory } from "./layer";
 
-type Drawn = Item & { node: T.Group; abort?: AbortController };
+type Drawn = Item & { node: T.Group; abort?: AbortController; status?: string };
+
+// Binary artifacts are immutable v1 preview bytes. Resolve resources only
+// inside the file, never relative to the operator's authenticated page.
+export async function artifact(kind: string, bytes: ArrayBuffer) {
+  const manager = new T.LoadingManager();
+  manager.setURLModifier((url) => {
+    if (!url.startsWith("blob:") && !url.startsWith("data:")) throw Error("External resource");
+    return url;
+  });
+  if (kind === "glb" || kind === "gltf") {
+    const { GLTFLoader } = await import("three/examples/jsm/loaders/GLTFLoader.js");
+    return (
+      await new GLTFLoader(manager).parseAsync(
+        kind === "gltf" ? new TextDecoder().decode(bytes) : bytes,
+        "",
+      )
+    ).scene;
+  }
+  const { USDLoader } = await import("three/examples/jsm/loaders/USDLoader.js");
+  return new Promise<T.Group>((resolve, reject) => {
+    new USDLoader(manager).parse(
+      kind === "usda" ? new TextDecoder().decode(bytes) : bytes,
+      "",
+      resolve,
+      reject,
+    );
+  });
+}
 const shell = "agent/shell";
 
 // Recover local lengths from the v1 world bounds and the absolute rotation.
@@ -32,10 +60,11 @@ function draw(item: Item) {
   const edge = provenance[e.provenance];
   const proxy = e.provenance === "predicted";
   const shape = envelope(e);
-  const parts = instance?.parts.length
-    ? instance.parts
-    : e.parts?.length
-      ? e.parts
+  const reviewed = e.id.startsWith("agent:model:");
+  const parts = e.parts?.length
+    ? e.parts
+    : instance?.parts.length
+      ? instance.parts
       : [{ pose: e.pose, color: isShell ? 0xafc4d7 : 0x96aec6, size: shape.size.toArray() }];
   for (const p of parts) {
     const { x, y, z } = new T.Vector3().fromArray(p.size);
@@ -49,7 +78,7 @@ function draw(item: Item) {
     else geometry = new T.BoxGeometry(x, y, z);
     const surface = new T.Mesh(
       geometry,
-      e.id.startsWith("agent:model:")
+      reviewed
         ? new T.MeshBasicMaterial({ color: p.color, side: T.DoubleSide })
         : new T.MeshStandardMaterial({
             color: p.color,
@@ -65,7 +94,7 @@ function draw(item: Item) {
     );
     // Rounded bevels have no sharp edges. Keep the provenance colour
     // on a single footprint instead of outlining every bevel segment.
-    if (instance || e.parts?.length) {
+    if (instance || reviewed) {
       group.add(surface);
       continue;
     }
@@ -113,7 +142,14 @@ function release(node: T.Group) {
       const resource = child as
         T.Mesh<T.BufferGeometry, T.Material> | T.Line<T.BufferGeometry, T.Material>;
       resource.geometry.dispose();
-      resource.material.dispose();
+      const materials: T.Material[] = Array.isArray(resource.material)
+        ? resource.material
+        : [resource.material];
+      for (const material of materials) {
+        for (const value of Object.values(material))
+          if (value instanceof T.Texture) value.dispose();
+        material.dispose();
+      }
     }
   });
 }
@@ -197,9 +233,40 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read, prev
   canvas.addEventListener("click", pick);
 
   function add(element: Entry) {
-    const row: Drawn = { element, node: draw({ element }) };
+    const binary =
+      element.layer === "agent" &&
+      ["glb", "gltf", "usd", "usda", "usdc", "usdz"].includes(element.class);
+    const row: Drawn = { element, node: binary ? new T.Group() : draw({ element }) };
     group.add(row.node);
     items.set(element.id, row);
+    if (binary) {
+      const abort = new AbortController();
+      row.abort = abort;
+      row.status = "Loading model…";
+      row.node.name = element.id;
+      row.node.position.fromArray(element.pose);
+      row.node.quaternion.fromArray(element.pose, 3).normalize();
+      void preview(element.version, abort.signal)
+        .then((bytes) => artifact(element.class, bytes))
+        .then((model) => {
+          if (abort.signal.aborted) {
+            release(model);
+            return;
+          }
+          row.node.add(model);
+          delete row.status;
+        })
+        .catch(() => {
+          row.status = "Model unavailable";
+        })
+        .finally(() => {
+          if (!abort.signal.aborted) {
+            dirty = true;
+            invalidate();
+          }
+        });
+      return;
+    }
     const ref = element.evidenceRefs[0];
     if (ref === "agent/triangles-v1") {
       row.abort = new AbortController();
@@ -243,7 +310,7 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read, prev
       const active = new Map(
         state
           .at(ms)
-          .elements.filter((e) => e.layer.startsWith("agent/"))
+          .elements.filter((e) => e.layer === "agent" || e.layer.startsWith("agent/"))
           .map((e) => [e.id, e]),
       );
       // Snapshot recovery can deliver every phase in one frame. Reveal each
@@ -319,8 +386,17 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read, prev
       host.dataset.agentProxies = String(
         list.filter((x) => x.element.provenance === "predicted").length,
       );
+      const model = list.find((item) => item.element.layer === "agent");
+      host.dataset.agentModel = String(model && !model.status ? model.element.version : 0);
+      const status = !list.length ? "No agent model yet" : model?.status;
       ui.render(
-        createElement(AgentPanel, { read, items: list, active: current, close: () => select() }),
+        createElement(AgentPanel, {
+          read,
+          status,
+          items: list,
+          active: current,
+          close: () => select(),
+        }),
       );
     },
     dispose() {

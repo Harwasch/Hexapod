@@ -4,6 +4,11 @@ import { decode, offset, presets, type Level } from "@twin/live";
 import { sceneBase, sceneHeaders, type Failure } from "./api";
 import { memory, type Delta, type Snapshot } from "./store";
 import { stage } from "./stage";
+import { previewCache } from "./previews";
+import { upright, type Rotation } from "./orientation";
+import { expandRoster } from "./devices";
+import { trash } from "./trash";
+import { isManifest, LOD_FALLBACK_MS, type LodManifest } from "./lod";
 
 export interface Sensor {
   calibration?: components["schemas"]["CalibrationRead"] | null;
@@ -20,6 +25,10 @@ export interface Sensor {
   offset: number;
   rtt: number;
   depth: number;
+  /** Clockwise turn that makes this phone's video upright. */
+  rotation: Rotation;
+  /** Proposed server field: one physical device across scans and retries. */
+  deviceId?: string | null;
 }
 interface Stats {
   timestamp: number;
@@ -39,19 +48,18 @@ export function join(
   const base = sceneBase(initial.scene.id);
   let scene = initial.scene;
   const state = memory();
-  const view = stage(
-    host,
-    state,
-    async (version, signal) => {
-      const response = await fetch(base + "/previews/" + String(version), {
-        signal,
-        headers: sceneHeaders(),
-      });
-      if (!response.ok) throw Error("Preview unavailable");
-      return response.arrayBuffer();
-    },
-    api,
+  const abort = new AbortController();
+  async function bytes(path: string, signal: AbortSignal) {
+    const response = await fetch(base + path, { signal, headers: sceneHeaders() });
+    if (!response.ok) throw Error("Preview unavailable");
+    return response.arrayBuffer();
+  }
+  const preview = previewCache((version, signal, max) =>
+    bytes("/previews/" + String(version) + (max ? "?max=" + String(max) : ""), signal),
   );
+  // One budget for the manifest and the coarse level together.
+  const lodDeadline = Date.now() + LOD_FALLBACK_MS;
+  const view = stage(host, state, preview, api, { lod: manifest(), bytes, lodDeadline });
   const room = new Room();
   let name = "Scene",
     status = "Connecting",
@@ -62,7 +70,6 @@ export function join(
   let admitted = new Set<string>();
   const retired = new Set<string>();
   const previous = new Map<string, { time: number; bytes: number }>();
-  const abort = new AbortController();
   async function api<T>(path: string, body?: object, signal = abort.signal): Promise<T> {
     const result = await fetch(base + path, {
       signal,
@@ -82,6 +89,26 @@ export function join(
       throw Error("Scene unavailable");
     }
     return (await result.json()) as T;
+  }
+  /** Proposed coarse-first manifest. Never hold the first draw for long on it. */
+  async function manifest(): Promise<LodManifest | null> {
+    const request = new AbortController();
+    const timer = setTimeout(() => request.abort(), Math.max(0, lodDeadline - Date.now()));
+    abort.signal.addEventListener("abort", () => request.abort(), { once: true });
+    try {
+      const response = await fetch(base + "/lod", {
+        signal: request.signal,
+        cache: "no-store",
+        headers: sceneHeaders(),
+      });
+      if (!response.ok) return null;
+      const data: unknown = await response.json();
+      return isManifest(data) ? data : null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
   }
   function notify() {
     if (!closed)
@@ -108,10 +135,22 @@ export function join(
         offset: 0,
         rtt: Infinity,
         depth: 0,
+        rotation: 0,
       };
       sensors.set(id, s);
     }
     return s;
+  }
+  /** Replace local memory even if the revision did not advance (a delete or restore). */
+  async function reload() {
+    const data = await api<Snapshot>("/snapshot");
+    if (closed) return;
+    generation++;
+    scene = data.scene;
+    name = data.scene.name;
+    state.store.setState({ version: -1 });
+    state.load(data);
+    updateSensors(data.sensors);
   }
   async function snapshot() {
     load(await api<Snapshot>("/snapshot"));
@@ -124,6 +163,7 @@ export function join(
     updateSensors(data.sensors);
   }
   function updateSensors(list: Snapshot["sensors"]) {
+    list = expandRoster(list);
     const current = new Set(list.map((info) => info.id));
     for (const id of sensors.keys()) {
       if (current.has(id)) continue;
@@ -137,11 +177,12 @@ export function join(
     }
     admitted = current;
     for (const info of list) {
-      if (retired.has(info.id)) continue;
+      retired.delete(info.id);
       const item = sensor(info.id);
       item.name = info.name;
       item.simulated = info.simulated ?? false;
       item.color = info.kind === "phone" ? 0xffb400 : 0x4389ff;
+      item.deviceId = (info as { deviceId?: string | null }).deviceId ?? null;
       const changed = item.calibration?.version !== info.calibration?.version;
       item.calibration = info.calibration;
       if (info.calibration?.registration === "drift" || info.calibration?.registration === "lost") {
@@ -269,6 +310,13 @@ export function join(
         const p = decode(bytes);
         if ("values" in p && !p.values.every(Number.isFinite)) return;
         if (p.kind === "depth") s.depth++;
+        if (p.kind === "pose" && s.color === 0xffb400) {
+          const rotation = upright(p.values, s.rotation);
+          if (rotation !== s.rotation) {
+            s.rotation = rotation;
+            notify();
+          }
+        }
         view.packet(s.id, p, s.color, received);
       } else if (topic === "budget") {
         const b = JSON.parse(decoder.decode(bytes)) as {
@@ -338,6 +386,10 @@ export function join(
         api<Snapshot["sensors"]>("/sensors"),
       ]);
       if (!closed && generation === before) {
+        if (head.visitCount !== scene.visitCount) {
+          await reload();
+          return;
+        }
         const changed = head.scanId !== scene.scanId || head.stoppedAt !== scene.stoppedAt;
         scene = head;
         updateSensors(list);
@@ -403,6 +455,15 @@ export function join(
       generation++;
       await snapshot();
       notify();
+    },
+    /** Soft-delete one scan, then redraw from the server's head. */
+    async deleteScan(scanId: string) {
+      await trash.scan(initial.scene.id, scanId);
+      await reload();
+    },
+    async restoreScan(scanId: string) {
+      await trash.restoreScan(initial.scene.id, scanId);
+      await reload();
     },
     async build(choice: components["schemas"]["ScanBuild"]) {
       scene = await api<Snapshot["scene"]>("/build", { ...choice, scanId: scene.scanId });

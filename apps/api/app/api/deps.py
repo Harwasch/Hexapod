@@ -13,7 +13,7 @@ from starlette.routing import compile_path
 
 from app.config import Settings
 from app.db import get_db
-from app.services import handoff, phone_access, phone_key
+from app.services import handoff, phone_access, phone_device, phone_key
 from app.services.errors import UnauthorizedError
 from app.services.ion import IonClient
 from app.services.planner import Planner, build_planner
@@ -148,7 +148,7 @@ RequireWriteOrPhoneKey = Depends(require_write_or_phone_key)
 
 def scoped_phone_capture(capture_id: uuid.UUID, request: Request, db: DbSession) -> None:
     if getattr(request.state, "api_credential", None) == "phone":
-        phone_access.capture(db, capture_id)
+        phone_access.controlled_capture(db, capture_id, phone_device.device_hash(request))
 
 
 PhoneCaptureScope = Depends(scoped_phone_capture)
@@ -173,6 +173,13 @@ PhoneRead = Depends(optional_phone_read)
 PHONE_OPERATIONS = frozenset(
     {
         ("POST", "/api/v1/phone/check"),
+        ("POST", "/api/v1/places/phone"),
+        ("POST", "/api/v1/places/phone/{scan_id}/stop"),
+        ("POST", "/api/v1/places/phone/{scan_id}/match"),
+        ("POST", "/api/v1/places/phone/history"),
+        ("POST", "/api/v1/captures/bundles/{bundle_id}/diff"),
+        ("PUT", "/api/v1/captures/bundles/{bundle_id}/segments/{segment_id}"),
+        ("POST", "/api/v1/captures/bundles/{bundle_id}/segments/{segment_id}/complete"),
         ("POST", "/api/v1/scenes/phone"),
         ("POST", "/api/v1/scenes/phone/{scan_id}/stop"),
         ("POST", "/api/v1/scenes/phone/{scan_id}/match"),
@@ -335,7 +342,7 @@ def require_bundle_part_token(
             pass
     require_write_or_phone_key(request, settings, phone_credentials)
     if getattr(request.state, "api_credential", None) == "phone":
-        row = phone_access.capture(db, capture_id)
+        row = phone_access.controlled_capture(db, capture_id, phone_device.device_hash(request))
         if row.metadata_.get("bundleFormat") not in ("hex-capture-v1", "hex-capture-v2") or not any(
             file.id == file_id
             and file.filename == "capture.hexcap"

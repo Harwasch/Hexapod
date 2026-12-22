@@ -4,7 +4,7 @@ import asyncio
 import base64
 from collections.abc import Iterator
 from datetime import datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID, uuid4
 
 import aiohttp
@@ -20,7 +20,7 @@ from fastapi import (
 )
 from livekit import api
 from pydantic import AwareDatetime
-from sqlalchemy import func, select, text, tuple_
+from sqlalchemy import String, cast, func, select, text, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -38,9 +38,15 @@ from app.models.scene import (
     Sensor,
 )
 from app.schemas import scene as s
-from app.services import scan_build
+from app.services import place_lod, place_retention, scan_build
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
-from app.services.scene_history import visible_elements, visible_events
+from app.services.phone_device import check_scan, device_id
+from app.services.scene_history import (
+    hidden_publishers,
+    publisher,
+    visible_elements,
+    visible_events,
+)
 
 router = APIRouter(prefix="/scenes", tags=["scenes"])
 operator = [RequireWriteToken]
@@ -57,15 +63,29 @@ def snapshot_reader(db: DbSession) -> Iterator[Session]:
 SnapshotReader = Annotated[Session, Depends(snapshot_reader)]
 
 
-def scene(db: DbSession, scene_id: UUID, *, lock: bool = False) -> Scene:
-    row = db.get(Scene, scene_id, with_for_update=lock)
-    if row is None:
+def deleted_sensors(scene_id: UUID) -> Any:
+    """Sensors of soft-deleted visits. Their evidence is hidden, not removed."""
+    return select(SceneScan.sensor_id).where(
+        SceneScan.scene_id == scene_id,
+        SceneScan.sensor_id.is_not(None),
+        SceneScan.deleted_at.is_not(None),
+    )
+
+
+def scene(db: DbSession, scene_id: UUID, *, lock: bool = False, deleted: bool = False) -> Scene:
+    # populate_existing: a row already in the session keeps stale columns otherwise,
+    # so a locked head would hand out a version another writer already took.
+    row = db.get(Scene, scene_id, with_for_update=lock, populate_existing=lock)
+    # A soft-deleted place is hidden from every route except restore.
+    if row is None or (row.deleted_at is not None and not deleted):
         raise NotFoundError("scene", scene_id)
     return row
 
 
 def sensor(db: DbSession, scene_id: UUID, sensor_id: UUID, *, lock: bool = False) -> Sensor:
-    row = db.get(Sensor, sensor_id, with_for_update=lock)
+    scene(db, scene_id)
+    stmt = select(Sensor).where(Sensor.id == sensor_id, Sensor.id.not_in(deleted_sensors(scene_id)))
+    row = db.scalar(stmt.with_for_update() if lock else stmt)
     if not row or row.retired or row.scene_id != scene_id:
         raise NotFoundError("sensor", sensor_id)
     return row
@@ -84,6 +104,7 @@ def read(db: DbSession, row: Sensor) -> s.SensorRead:
         kind=row.kind,
         name=row.name,
         simulated=row.simulated,
+        device_id=device_id(row.scene_id, row.device_hash) if row.device_hash else None,
         calibration=calibration_read(cal) if cal else None,
     )
 
@@ -97,7 +118,7 @@ def save(db: DbSession) -> None:
 
 
 def latest(db: Session, scene_id: UUID) -> SceneScan | None:
-    stmt = select(SceneScan).where(SceneScan.scene_id == scene_id)
+    stmt = select(SceneScan).where(SceneScan.scene_id == scene_id, SceneScan.deleted_at.is_(None))
     return db.scalar(stmt.order_by(SceneScan.started_at.desc(), SceneScan.id.desc()).limit(1))
 
 
@@ -105,6 +126,12 @@ def describe(db: Session, row: Scene, scan: SceneScan | None = None) -> s.SceneR
     result = s.SceneRead.model_validate(row)
     revision = db.get(Revision, (row.id, row.version)) if row.version else None
     result.updated_at = revision.created_at if revision else row.created_at
+    result.visit_count = (
+        db.scalar(
+            select(func.count()).where(SceneScan.scene_id == row.id, SceneScan.deleted_at.is_(None))
+        )
+        or 0
+    )
     if scan := scan or latest(db, row.id):
         result.updated_at = max(
             result.updated_at, scan.started_at, scan.stopped_at or scan.started_at
@@ -138,11 +165,25 @@ def create_scene(value: s.SceneCreate, db: DbSession) -> s.SceneRead:
 
 @router.get("", dependencies=operator)
 def scenes(
-    db: DbSession, capture_id: Annotated[UUID | None, Query(alias="captureId")] = None
+    db: DbSession,
+    capture_id: Annotated[UUID | None, Query(alias="captureId")] = None,
+    deleted: bool = False,
 ) -> list[s.SceneRead]:
-    stmt = select(Scene).order_by(Scene.created_at.desc())
+    if deleted:
+        # The restore list: soft-deleted places not yet purged, newest first.
+        trash = select(Scene).where(Scene.deleted_at.is_not(None))
+        rows = []
+        for row in db.scalars(trash.order_by(Scene.deleted_at.desc())):
+            item = s.SceneRead.model_validate(row)
+            if row.deleted_at:
+                item.restore_until = row.deleted_at + place_retention.RETENTION
+            rows.append(item)
+        return rows
+    stmt = select(Scene).where(Scene.deleted_at.is_(None)).order_by(Scene.created_at.desc())
     if capture_id:
-        stmt = stmt.join(SceneScan).where(SceneScan.capture_id == capture_id)
+        stmt = stmt.join(SceneScan).where(
+            SceneScan.capture_id == capture_id, SceneScan.deleted_at.is_(None)
+        )
     # Resolve tombstones before checking for elements or choosing a cover.
     # Do not load preview blobs here.
     heads = (
@@ -181,8 +222,35 @@ def scenes(
                 current,
                 (Element.scene_id == current.c.scene_id) & (Element.version == current.c.version),
             )
-            .where(Element.data["class_name"].as_string() == "keyframe")
+            .where(
+                Element.data["class_name"].as_string() == "keyframe",
+                func.split_part(Element.id, ":", 2).not_in(
+                    select(cast(SceneScan.sensor_id, String)).where(
+                        SceneScan.sensor_id.is_not(None),
+                        (SceneScan.deleted_at.is_not(None)) | (SceneScan.result == "unregistered"),
+                    )
+                ),
+            )
             .group_by(Element.scene_id)
+        )
+        .tuples()
+        .all()
+    )
+    counts = dict(
+        db.execute(
+            select(SceneScan.scene_id, func.count())
+            .where(SceneScan.deleted_at.is_(None))
+            .group_by(SceneScan.scene_id)
+        )
+        .tuples()
+        .all()
+    )
+    aliases = dict(
+        db.execute(
+            select(SceneEvent.scene_id, SceneEvent.payload["mergedInto"].as_string())
+            .where(SceneEvent.kind == "departed", SceneEvent.payload.has_key("mergedInto"))
+            .distinct(SceneEvent.scene_id)
+            .order_by(SceneEvent.scene_id, SceneEvent.version.desc())
         )
         .tuples()
         .all()
@@ -196,6 +264,9 @@ def scenes(
         )
         item = describe(db, row, selected)
         item.thumbnail_version = covers.get(row.id)
+        item.visit_count = counts.get(row.id, 0)
+        if not item.visit_count and row.id in aliases:
+            item.merged_into = UUID(aliases[row.id])
         rows.append(item)
     return rows
 
@@ -243,7 +314,14 @@ def active_scenes(
         return []
     stmt = (
         select(Sensor.scene_id)
-        .where(~Sensor.retired, tuple_(Sensor.scene_id, Sensor.id).in_(present))
+        .join(Scene, Scene.id == Sensor.scene_id)
+        .outerjoin(SceneScan, SceneScan.sensor_id == Sensor.id)
+        .where(
+            Scene.deleted_at.is_(None),
+            SceneScan.deleted_at.is_(None),
+            ~Sensor.retired,
+            tuple_(Sensor.scene_id, Sensor.id).in_(present),
+        )
         .group_by(Sensor.scene_id)
         .order_by(func.min(Sensor.registered_at), Sensor.scene_id)
     )
@@ -252,9 +330,9 @@ def active_scenes(
 
 @router.delete("/{scene_id}", dependencies=operator, status_code=204)
 def delete_scene(scene_id: UUID, db: DbSession) -> None:
-    # The scene owns library objects and preview bytes via ON DELETE CASCADE.
+    # Soft delete with its visits, recoverable for seven days (place_retention).
     # A linked capture and its bucket objects have a separate owner/lifetime.
-    db.delete(scene(db, scene_id, lock=True))
+    place_retention.delete_place(db, scene(db, scene_id, lock=True))
     db.commit()
 
 
@@ -278,7 +356,15 @@ def create_sensor(scene_id: UUID, value: s.SensorCreate, db: DbSession) -> s.Sen
 @router.get("/{scene_id}/sensors", dependencies=operator)
 def sensors(scene_id: UUID, db: DbSession) -> list[s.SensorRead]:
     scene(db, scene_id)
-    stmt = select(Sensor).where(Sensor.scene_id == scene_id, ~Sensor.retired).order_by(Sensor.name)
+    stmt = (
+        select(Sensor)
+        .where(
+            Sensor.scene_id == scene_id,
+            ~Sensor.retired,
+            Sensor.id.not_in(deleted_sensors(scene_id)),
+        )
+        .order_by(Sensor.name)
+    )
     return [read(db, row) for row in db.scalars(stmt)]
 
 
@@ -395,6 +481,12 @@ def append(db: DbSession, head: Scene, value: s.RevisionCreate, now: datetime) -
                 )
             ):
                 raise ConflictError("Sensor retired")
+            if publishers and db.scalar(
+                select(SceneScan.id).where(
+                    SceneScan.sensor_id.in_(publishers), SceneScan.deleted_at.is_not(None)
+                )
+            ):
+                raise ConflictError("Scan deleted")
         if key == "tile:place" and value.element and value.op == "upsert":
             refs = [ref for ref in value.element.evidence_refs if ref.startswith("kf:")]
             if not refs or db.scalar(
@@ -422,6 +514,9 @@ def append(db: DbSession, head: Scene, value: s.RevisionCreate, now: datetime) -
             ):
                 raise ConflictError("Element changed since preview was built")
         if value.op == "upsert" and value.element:
+            if value.element.received_ms is None:
+                # One server clock for every sensor: stamp receipt here.
+                value.element.received_ms = int(now.timestamp() * 1000)
             db.add(
                 Element(
                     scene_id=scene_id,
@@ -505,36 +600,50 @@ def snapshot(
             )
             or 0
         )
-    roster = []
+    roster: list[s.SensorRead] = []
+    devices: dict[str, s.SensorRead] = {}
     moved_later: set[UUID] = set()
     cutoff = min(known, instant)
-    for row in db.scalars(
+    rows = db.scalars(
         select(Sensor)
         .where(
             Sensor.scene_id == scene_id,
             Sensor.registered_at <= cutoff,
             Sensor.retired_at.is_(None) | (Sensor.retired_at > cutoff),
+            Sensor.id.not_in(deleted_sensors(scene_id)),
         )
-        .order_by(Sensor.name)
-    ):
+        # Newest first so a device's row carries its current sensor id.
+        .order_by(Sensor.registered_at.desc(), Sensor.id)
+    )
+    for row in rows:
+        if row.device_hash and (seen := devices.get(row.device_hash)):
+            seen.aliases.append(row.id)
+            continue
         cal = db.scalar(
             select(Calibration)
             .where(Calibration.sensor_id == row.id, Calibration.created_at <= cutoff)
             .order_by(Calibration.version.desc())
             .limit(1)
         )
-        roster.append(
-            s.SensorRead(
-                id=row.id,
-                name=row.name,
-                kind=row.kind,
-                simulated=row.simulated,
-                calibration=calibration_read(cal) if cal else None,
-            )
+        item = s.SensorRead(
+            id=row.id,
+            name=row.name,
+            kind=row.kind,
+            simulated=row.simulated,
+            calibration=calibration_read(cal) if cal else None,
+            device_id=device_id(scene_id, row.device_hash) if row.device_hash else None,
         )
+        if row.device_hash:
+            devices[row.device_hash] = item
+        roster.append(item)
+    roster.sort(key=lambda r: r.name)
     scans = db.scalars(
         select(SceneScan)
-        .where(SceneScan.scene_id == scene_id, SceneScan.started_at <= cutoff)
+        .where(
+            SceneScan.scene_id == scene_id,
+            SceneScan.started_at <= cutoff,
+            SceneScan.deleted_at.is_(None),
+        )
         .order_by(SceneScan.started_at)
     )
     records = {scan.id: s.ScanRead.model_validate(scan) for scan in scans}
@@ -614,21 +723,37 @@ def room_grant(
     return mint(settings, scene_id, value.role, participant)
 
 
+def visible_preview(db: Session, scene_id: UUID, version: int) -> ScenePreview:
+    scene(db, scene_id)
+    row = db.get(ScenePreview, (scene_id, version))
+    owner = db.scalar(
+        select(Revision.element_id).where(
+            Revision.scene_id == scene_id, Revision.version == version
+        )
+    )
+    if row is None or (owner and publisher(owner) in hidden_publishers(db, scene_id)):
+        raise NotFoundError("scene preview", version)
+    return row
+
+
 @router.get(
     "/{scene_id}/previews/{version}",
     dependencies=operator,
     response_class=Response,
     responses={200: {"content": {"application/octet-stream": {}}}},
 )
-def preview(scene_id: UUID, version: int, db: DbSession) -> Response:
-    row = db.get(ScenePreview, (scene_id, version))
-    if row is None:
-        raise NotFoundError("scene preview", version)
+def preview(
+    scene_id: UUID,
+    version: int,
+    db: DbSession,
+    max: Annotated[int | None, Query(ge=32, le=place_lod.PHOTO_MAX)] = None,
+) -> Response:
+    row = visible_preview(db, scene_id, version)
     return Response(
-        row.content,
+        place_lod.small_keyframe(row.content, max) if max else row.content,
         media_type="application/octet-stream",
         headers={
-            "Cache-Control": "private, max-age=3600, immutable",
+            "Cache-Control": "private, no-store",
             "X-Content-Type-Options": "nosniff",
         },
     )
@@ -637,14 +762,19 @@ def preview(scene_id: UUID, version: int, db: DbSession) -> Response:
 @router.post("/phone/{scan_id}/stop", dependencies=[RequireWriteOrPhoneKey])
 def stop_scan(scan_id: UUID, request: Request, db: DbSession) -> s.SceneRead:
     scan = db.get(SceneScan, scan_id, with_for_update=True)
-    if scan is None:
+    if scan is None or scan.deleted_at:
         raise NotFoundError("scan", scan_id)
+    check_scan(request, scan)
     head = scene(db, scan.scene_id)
     scan_build.authorize(head, phone=request.state.api_credential == "phone")
     if not scan.stopped_at:
         scan.stopped_at = utcnow()
         if scan.result == "pending":
-            scan.result = "new"
+            # A named place without a fit never became registered. Other
+            # pending scans own their provisional room, as before.
+            scan.result = "unregistered" if scan.method == "direct" else "new"
+            if scan.method == "direct":
+                scan.method = "explicit-unregistered"
             scan.seed = None
         db.commit()
     return describe(db, head, scan)
@@ -658,7 +788,7 @@ def build_scan(
     scan_build.authorize(head, phone=request.state.api_credential == "phone")
     # Build 41 sends only the shared credential. Even a single stopped scan
     # is ambiguous if another phone is still recording in the same place.
-    stmt = select(SceneScan).where(SceneScan.scene_id == scene_id)
+    stmt = select(SceneScan).where(SceneScan.scene_id == scene_id, SceneScan.deleted_at.is_(None))
     if value.scan_id:
         stmt = stmt.where(SceneScan.id == value.scan_id)
     if value.sensor_id:
@@ -669,6 +799,7 @@ def build_scan(
     if len(matches) != 1:
         raise ConflictError("Build requires scanId or sensorId unless the place has one scan")
     (scan,) = matches
+    check_scan(request, scan)
     if not scan.stopped_at:
         raise ConflictError("Scan still recording")
     if scan.quality and scan.quality != value.quality:

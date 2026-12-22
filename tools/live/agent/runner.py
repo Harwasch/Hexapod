@@ -10,7 +10,7 @@ from typing import Any
 import aiohttp
 
 from agent.compute import Compute, modal_plan
-from agent.evidence import Row, Window, decode
+from agent.evidence import Row, Window, decode, simulated_sensors
 from agent.judge import improves
 from agent.models import Models
 from agent.room import Room
@@ -19,7 +19,7 @@ from agent.workspace import Blocked, Workspace
 
 
 async def observations(room: Room, snapshot: Row) -> Window:
-    simulated = {s["id"] for s in snapshot["sensors"] if s["simulated"]}
+    simulated = simulated_sensors(snapshot)
     rows = sorted(
         (e for e in snapshot["elements"] if e["layer"] == "photo" and e["class"] == "keyframe"),
         key=lambda e: e["version"],
@@ -55,6 +55,7 @@ async def broadcast(room: Room, publication: Row, objects: list[Row], evidence: 
                 "parts": obj["parts"],
                 "bounds": obj["bounds"],
                 "createdAt": revision["effectiveAt"],
+                "receivedMs": delta["ms"],
                 "supersededAt": None,
                 "version": revision["version"],
                 "provenance": "inferred",

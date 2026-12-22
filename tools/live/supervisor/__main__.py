@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -10,7 +11,8 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread
+from typing import IO, BinaryIO
 from urllib.request import Request, urlopen
 from uuid import UUID
 
@@ -32,17 +34,110 @@ def discover(base: str) -> list[str]:
     return [str(UUID(i)) for i in ids]
 
 
+_FRAME = re.compile(r'^\s*File "([^"]+)", line (\d+), in (\w+)')
+# A dotted class name, ending in a conventional suffix, followed by ":" or the
+# end of the line. Nothing after it is kept.
+_EXCEPTION = re.compile(
+    r"^((?:[A-Za-z_]\w{0,40}\.){0,6}[A-Z]\w{0,60}?"
+    r"(?:Error|Exception|Exit|Interrupt|Timeout|TimeoutError|Expired))(?::|$)"
+)
+_EVENT_FIELDS = {
+    "room_joined": {"worker", "scene", "path"},
+    "room_join_failed": {"worker", "scene", "stage", "reason"},
+    "agent_checked": {"checked", "committed"},
+}
+STDERR_LIMIT = 1 << 20  # bytes kept per worker; older diagnostics are discarded
+
+
+def stderr_path(folder: Path, name: str, url: str) -> Path:
+    return folder / f"{name}-{url.rsplit('/', 1)[1]}.stderr"
+
+
+def failure_tail(path: Path, limit: int = 12) -> list[str]:
+    """Frame locations and the exception class of a dead worker's last traceback.
+
+    Arbitrary stderr text (libwebrtc diagnostics, exception messages) may carry
+    ICE credentials or tokens, so nothing but code locations and class names
+    leaves the machine. The raw file stays local.
+    """
+    try:
+        with path.open("rb") as f:
+            f.seek(max(0, path.stat().st_size - 65536))
+            lines = f.read().decode(errors="replace").splitlines()
+    except OSError:
+        return []
+    start = max((i for i, line in enumerate(lines) if line.startswith("Traceback")), default=None)
+    if start is None:
+        return []
+    kept: list[str] = []
+    for line in lines[start + 1 :]:
+        if frame := _FRAME.match(line):
+            file, number, function = frame.groups()
+            kept.append(f"{file.rsplit('/', 2)[-2:][-1]}:{number} in {function}")
+        elif exception := _EXCEPTION.match(line):
+            kept.append(exception.group(1))
+    return kept[-limit:]
+
+
+def trim(path: Path) -> None:
+    """Bound a running worker's stderr. The child appends, so truncation is safe."""
+    try:
+        if path.stat().st_size > STDERR_LIMIT:
+            os.truncate(path, 0)
+    except OSError:
+        return
+
+
+def local(path: Path) -> BinaryIO:
+    """Append to a machine-local diagnostics file only this user can read."""
+    return os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "ab")
+
+
+def relay(stream: IO[bytes], path: Path) -> None:
+    """Forward a worker's structured stdout events. Everything else stays local.
+
+    A line reaches stdout (Fly logs) only when it is one JSON object with an
+    `event` name, as `link.join` and the workers print. Any other text a native
+    library writes to stdout goes to the bounded local stderr file instead.
+    """
+    for raw in stream:
+        try:
+            value = json.loads(raw)
+        except ValueError:
+            value = None
+        fields = _EVENT_FIELDS.get(str(value.get("event"))) if isinstance(value, dict) else None
+        if (
+            fields is not None
+            and value.keys() <= fields | {"event"}
+            and all(type(v) in (str, int, type(None)) for v in value.values())
+        ):
+            print(json.dumps(value), flush=True)
+        else:
+            with local(path) as file:
+                file.write(raw)
+    stream.close()
+
+
 def spawn(name: str, url: str, folder: Path) -> subprocess.Popen:
     args = [sys.executable, "-m", name, url]
     if name == "refine":
         args.append(str(folder / f"refine-{url.rsplit('/', 1)[1]}.sqlite"))
-    # Native RTC diagnostics may contain ICE credentials.
-    return subprocess.Popen(
-        args,
-        cwd=Path(__file__).resolve().parents[1],
-        env=dict(os.environ, SCENE_URL=url, LIVE_STATE=str(folder)),
-        stderr=subprocess.DEVNULL,
-    )
+    # Native RTC diagnostics may contain ICE credentials: stderr stays in a
+    # machine-local file (mode 0600, inside the supervisor's 0700 temporary
+    # folder, bounded by `trim`, deleted with the scene) and only a filtered
+    # traceback reaches the logs. Stdout is relayed through the same filter.
+    path = stderr_path(folder, name, url)
+    with local(path) as err:
+        child = subprocess.Popen(
+            args,
+            cwd=Path(__file__).resolve().parents[1],
+            env=dict(os.environ, SCENE_URL=url, LIVE_STATE=str(folder)),
+            stdout=subprocess.PIPE,
+            stderr=err,
+        )
+    if child.stdout is not None:
+        Thread(target=relay, args=(child.stdout, path), daemon=True).start()
+    return child
 
 
 @dataclass
@@ -52,10 +147,19 @@ class Child:
     retry: float = 0
     delay: int = 1
 
-    def failed(self, now: float, scene: str, name: str, code: int | None) -> None:
+    def failed(
+        self, now: float, scene: str, name: str, code: int | None, tail: list[str] | None = None
+    ) -> None:
         self.process = None
         self.retry = now + self.delay
-        log("worker_exit", scene=scene, worker=name, code=code, retry_seconds=self.delay)
+        log(
+            "worker_exit",
+            scene=scene,
+            worker=name,
+            code=code,
+            retry_seconds=self.delay,
+            error=tail or [],
+        )
         self.delay = min(60, self.delay * 2)
 
 
@@ -87,7 +191,8 @@ class Supervisor:
         children = [c.process for c in group.children.values() if c.process is not None]
         for child in children:
             child.terminate()
-        until = time.monotonic() + 4
+        # buildup.serve allows ten seconds for its final HTTP mesh drain.
+        until = time.monotonic() + 12
         for child in children:
             try:
                 child.wait(timeout=max(0, until - time.monotonic()))
@@ -96,6 +201,8 @@ class Supervisor:
                 child.wait()
         # The queue is reconstructible from committed events on reactivation.
         for path in self.folder.glob(f"refine-{scene}.sqlite*"):
+            path.unlink(missing_ok=True)
+        for path in self.folder.glob(f"*-{scene}.stderr"):
             path.unlink(missing_ok=True)
         log("scene_stop", scene=scene)
 
@@ -122,11 +229,14 @@ class Supervisor:
         for scene, group in self.groups.items():
             for name, child in group.children.items():
                 if child.process is not None:
+                    trim(stderr_path(self.folder, name, self.base + "/scenes/" + scene))
                     code = child.process.poll()
                     if now - child.started >= 120:
                         child.delay = 1
                     if code is not None:
-                        child.failed(now, scene, name, code)
+                        url = self.base + "/scenes/" + scene
+                        tail = failure_tail(stderr_path(self.folder, name, url)) if code else []
+                        child.failed(now, scene, name, code, tail)
                 elif group.idle is None and now >= child.retry:
                     try:
                         child.process = self.start(

@@ -116,6 +116,10 @@ def test_leased_review_and_history(client: TestClient, monkeypatch: MonkeyPatch)
     assert client.post(scene + "/versions", json={"op": "remove", "id": lamp_id}).status_code == 422
     items = client.get(scene + "/snapshot").json()["elements"]
     assert any(e["id"] == lamp_id and e["parts"] == [part] for e in items)
+    assert client.delete(scene).is_success
+    assert client.get(versions + "/1").status_code == 404
+    assert client.post(scene + "/restore").is_success
+    assert client.get(versions + "/1").json() == historical.json()
     monkeypatch.setattr(get_settings(), "api_write_token", str(uuid4()))
     assert client.get(url).status_code == 401
     assert client.post(url + "/tasks", json={"text": "bad"}).status_code == 401
@@ -136,3 +140,13 @@ def test_stop_fences_in_flight_work(client: TestClient) -> None:
     assert client.post(url + "/steps", json=step).is_success
     blocked = client.post(url + "/steps", json=dict(step, action="blocked", reason="quota")).json()
     assert blocked["retryAt"] and not blocked["completed"]
+
+
+def test_agent_claim_uses_only_visible_visits(client: TestClient) -> None:
+    scan = str(uuid4())
+    scene = ROOT + "/" + client.post(ROOT, json={"name": "Room", "scanId": scan}).json()["id"]
+    assert client.post(ROOT + "/phone/" + scan + "/stop").is_success
+    assert client.delete(scene + "/scans/" + scan).is_success
+    assert client.get(scene + "/snapshot").json()["scans"] == []
+    claim = dict(region="east", fingerprint="first", scan=None)
+    assert client.post(scene + "/agent/claim", json=claim).is_success

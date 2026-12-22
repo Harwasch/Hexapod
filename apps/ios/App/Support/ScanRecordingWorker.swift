@@ -184,10 +184,14 @@ enum ScanDepthPolicy {
     private var origin: Double?
     private(set) var index = 0
     private var width = 0, height = 0
+    private var sizeGate = FrameSizeGate()
     private let model, recordVideo: Bool
     private var stillIndex = 0
     private var depthCadence = CaptureCadence(framesPerSecond: 5)
     private lazy var context = CIContext(options: [.cacheIntermediates: false])
+    /// Finished members go up while recording, when the scan has a live room.
+    private var segments: LiveSegments?
+    func upload(_ segments: LiveSegments?) { self.segments = segments }
     init(directory: URL, device: String, model: Bool = false, recordVideo: Bool = true) throws {
       self.model = model
       self.recordVideo = recordVideo
@@ -196,11 +200,17 @@ enum ScanDepthPolicy {
       journal = try SessionJournal(directory, device: device, model: model, video: recordVideo)
     }
     static func create(
-      directory: URL, device: String, model: Bool = false, recordVideo: Bool = true
+      directory: URL, device: String, model: Bool = false, recordVideo: Bool = true,
+      target: UUID? = nil
     ) async throws -> ScanRecordingWorker {
       try await Task.detached {
-        try ScanRecordingWorker(
+        let worker = try ScanRecordingWorker(
           directory: directory, device: device, model: model, recordVideo: recordVideo)
+        if let target {
+          do { try ScanVisit(sceneID: target).save(directory) }
+          catch { worker.journal.record(.error(stage: "place", code: ModelDiagnostics.reason(error))) }
+        }
+        return worker
       }
       .value
     }
@@ -210,8 +220,7 @@ enum ScanDepthPolicy {
       let starting = origin == nil
       switch packet {
       case .location(let fix):
-        if fix.isValid { try bundle.appendLocation(fix) }
-        else { journal.record(.error(stage: "location", code: "invalid")) }
+        journal.location(fix, bundle: bundle)
       case .frame(let transfer): try append(ScanSample(transfer.frame, exposure: transfer.exposure))
       }
       return starting && origin != nil
@@ -220,16 +229,17 @@ enum ScanDepthPolicy {
     // mesh queue waits for this acknowledgement before publishing colour.
     func store(_ sample: ScanSample, acceptedBlur: Double?) throws {
       if let stillError { throw stillError }
-      do {
-        if let acceptedBlur { try appendStill(sample, blur: acceptedBlur) }
+      if let acceptedBlur {
+        do { try appendStill(sample, blur: acceptedBlur) }
+        catch { stillError = error; throw error }
+      }
+      // Shutter depth and rejected JPEGs are supplementary replay data.
+      journal.optional("shutterReplay") {
         var files: [RecordedFile] = []
         let raw = try depth(sample.raw, prefix: "shutter", files: &files)
         try journal.sensor(time: sample.timestamp, rejectedJPEG: acceptedBlur == nil ? jpeg(sample) : nil,
           width: raw?.width ?? 0, height: raw?.height ?? 0,
           depth: files.first?.data, confidence: files.count == 2 ? files.last?.data : nil)
-      } catch {
-        stillError = error
-        throw error
       }
     }
     func appendStill(_ sample: ScanSample, blur: Double) throws {
@@ -241,6 +251,7 @@ enum ScanDepthPolicy {
         imageHeight: CVPixelBufferGetHeight(sample.image),
         trackingState: sample.tracking, exposure: sample.exposure)
       try bundle.appendStill(metadata, blurPixels: blur, jpeg: jpeg(sample))
+      segments?.closed([String(format: "still_%08d.jpg", stillIndex)])
       journal.record(.calibration(index: stillIndex, exif: sample.lens))
       stillIndex += 1
     }
@@ -257,13 +268,20 @@ enum ScanDepthPolicy {
     }
 
     func append(_ frame: ScanSample) throws {
+      let frameWidth = CVPixelBufferGetWidth(frame.image)
+      let frameHeight = CVPixelBufferGetHeight(frame.image)
       if width == 0 {
         guard frame.tracking == "normal" else {
           journal.record(.skipped(time: frame.timestamp, reason: frame.tracking))
           return
         }
-        width = CVPixelBufferGetWidth(frame.image)
-        height = CVPixelBufferGetHeight(frame.image)
+        // Trailing frames of a session re-run must not fix the size of the scan.
+        guard sizeGate.admit(width: frameWidth, height: frameHeight) == .start else {
+          journal.record(.skipped(time: frame.timestamp, reason: "settling"))
+          return
+        }
+        width = frameWidth
+        height = frameHeight
         if recordVideo {
           let writer = try AVAssetWriter(
             outputURL: directory.appendingPathComponent("rgb.mov"), fileType: .mov)
@@ -294,13 +312,24 @@ enum ScanDepthPolicy {
           return
         }
       }
-      guard CVPixelBufferGetWidth(frame.image) == width,
-        CVPixelBufferGetHeight(frame.image) == height
-      else { throw CaptureError.invalidFrame }
+      // A frame of another size is dropped, never fatal: capture must not fail on start.
+      guard sizeGate.admit(width: frameWidth, height: frameHeight) == .write else {
+        journal.record(.skipped(time: frame.timestamp, reason: "size \(frameWidth)x\(frameHeight)"))
+        return
+      }
       var files: [RecordedFile] = []
       let saveDepth = !model || !recordVideo || depthCadence.admit(frame.timestamp)
       let raw = try depth(saveDepth ? frame.raw : nil, prefix: "depth", files: &files)
-      let smooth = try depth(saveDepth ? frame.smooth : nil, prefix: "smooth", files: &files)
+      var smooth: DepthReference?
+      if model {
+        journal.optional("smoothedDepth") {
+          var pair: [RecordedFile] = []
+          smooth = try depth(saveDepth ? frame.smooth : nil, prefix: "smooth", files: &pair)
+          files += pair
+        }
+      } else {
+        smooth = try depth(frame.smooth, prefix: "smooth", files: &files)
+      }
       let timestamp = frame.timestamp - (origin ?? frame.timestamp)
       let metadata = CaptureFrame(
         index: index, timestamp: timestamp,
@@ -318,8 +347,9 @@ enum ScanDepthPolicy {
       }
       for file in files { try file.data.write(to: directory.appendingPathComponent(file.name)) }
       try bundle.append(metadata)
+      // Named only once the frame that references them is in the log.
+      segments?.closed(files.map(\.name))
       journal.record(.frame(index: index, time: frame.timestamp))
-      try journal.check()
       origin = origin ?? frame.timestamp
       index += 1
     }
@@ -389,10 +419,7 @@ enum ScanDepthPolicy {
         return false
       }
       if recordVideo { try await finishVideo() }
-      if let details {
-        try JSONEncoder().encode(details).write(
-          to: directory.appendingPathComponent("capture-info.json"), options: .atomic)
-      }
+      if let details { journal.saveDetails(details, bundle: bundle) }
       if let (format, control) = settings {
         // The format is what ARKit was asked for; record it only if the frames match it.
         if let format, format.width == width, format.height == height {
@@ -401,7 +428,8 @@ enum ScanDepthPolicy {
         bundle.exposureControl = control
       }
       try journal.publish(bundle, model: model, video: recordVideo, failure: stillError)
-      try? diagnostics?.export(for: directory)
+      do { try diagnostics?.export(for: directory) }
+      catch { SessionJournal.note(.error(stage: "diagnostics", code: ModelDiagnostics.reason(error)), in: directory) }
       return true
     }
     private func finishVideo() async throws {

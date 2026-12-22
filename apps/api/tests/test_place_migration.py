@@ -1,8 +1,11 @@
 """Exercise the DDL and data copy against PostGIS, inside a rolled-back transaction."""
 
 from importlib.util import module_from_spec, spec_from_file_location
+from types import ModuleType
+from unittest.mock import Mock
 from uuid import uuid4
 
+import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import Engine, insert, text
@@ -10,11 +13,51 @@ from sqlalchemy import Engine, insert, text
 from app.models import Capture, CaptureKind, Job
 
 
-def test_place_round_trip(engine: Engine) -> None:
-    spec = spec_from_file_location("places", "alembic/versions/0043_places.py")
+def load(path: str) -> ModuleType:
+    spec = spec_from_file_location(path.rsplit("/", 1)[-1].removesuffix(".py"), path)
     assert spec and spec.loader
-    migration = module_from_spec(spec)
-    spec.loader.exec_module(migration)
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class Places:
+    """0043 as deployed, plus the legacy sync and downgrade guard that 0044 adds."""
+
+    def __init__(self) -> None:
+        self.places = load("alembic/versions/0043_places.py")
+        self.live = load("alembic/versions/0044_live_r13.py")
+
+    def upgrade(self) -> None:
+        self.places.upgrade()
+        self.live.upgrade()
+
+    def downgrade(self) -> None:
+        self.live.downgrade()
+        self.places.downgrade()
+
+
+def test_downgrade_excludes_writers_before_reading_lossy_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("HEX_ALLOW_LOSSY_DOWNGRADE", raising=False)
+    live = Places().live
+    bind = Mock()
+    monkeypatch.setattr(live.op, "get_bind", lambda: bind)
+    bind.execute.return_value.scalar.return_value = True
+    with pytest.raises(RuntimeError, match="soft-deleted"):
+        live.downgrade()
+    statements = [" ".join(str(call.args[0]).split()) for call in bind.execute.call_args_list]
+    assert statements[0] == (
+        "LOCK TABLE scenes, scene_scans, scene_sensors, capture_devices IN ACCESS EXCLUSIVE MODE"
+    )
+    assert statements[1].startswith("SELECT EXISTS")
+    assert not any("DROP" in statement for statement in statements)
+
+
+def test_place_round_trip(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HEX_ALLOW_LOSSY_DOWNGRADE", raising=False)
+    migration = Places()
     with engine.connect() as db, Operations.context(MigrationContext.configure(db)):
         migration.downgrade()
         keys = dict(
@@ -102,6 +145,10 @@ def test_place_round_trip(engine: Engine) -> None:
         """),
             keys,
         )
+        # A shared room cannot be expressed before 0043. Refuse unless accepted.
+        with pytest.raises(RuntimeError, match="more than one visit"):
+            migration.downgrade()
+        monkeypatch.setenv("HEX_ALLOW_LOSSY_DOWNGRADE", "1")
         migration.downgrade()
         assert db.execute(before, keys).mappings().all() == old
         assert (
@@ -130,6 +177,13 @@ def test_place_round_trip(engine: Engine) -> None:
             VALUES (:late,'During rollout',:late_scan,now(),0)
             """),
             keys,
+        )
+        # The trigger mirrored the old writer's visit as it happened.
+        assert (
+            db.execute(
+                text("SELECT scene_id FROM scene_scans WHERE id=:late_scan"), keys
+            ).scalar_one()
+            == keys["late"]
         )
         migration.downgrade()
         assert (

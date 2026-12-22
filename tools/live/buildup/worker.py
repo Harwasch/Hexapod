@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import io
 import json
 import logging
+import signal
 import struct
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -23,7 +25,8 @@ from livekit.rtc.participant import PublishDataError
 from PIL import Image
 
 from buildup.geometry import Cloud, Frame, Selector, fit, supported_depth
-from link import ms, post
+from buildup.mesh import MeshArchive
+from link import join, ms, post, scene_headers
 from protocol import Packet
 
 logger = logging.getLogger(__name__)
@@ -123,7 +126,7 @@ class Camera:
             if image.width > 640 or image.height > 640:
                 return None
             rgb = np.asarray(image.convert("RGB"))
-        return Frame(sid, stamp, pose, intrinsics(timing), mm, rgb)
+        return Frame(sid, stamp, pose, intrinsics(timing), mm, rgb, ms())
 
 
 def bounds(points: np.ndarray) -> list[float]:
@@ -160,10 +163,39 @@ class Writer:
                 "ms": int(datetime.fromisoformat(created).timestamp() * 1000),
                 "element": dict(element, version=version, createdAt=created, supersededAt=None),
             }
-            await self.room.local_participant.publish_data(
-                json.dumps(delta), topic="state", reliable=True
-            )
+            await self.announce(delta)
             return version
+
+    async def remove(self, key: str) -> int:
+        async with self.lock:
+            result = await post(self.scene + "/versions", {"op": "remove", "id": key})
+            created = result["createdAt"]
+            delta = {
+                "op": "remove",
+                "id": key,
+                "version": result["version"],
+                "ms": int(datetime.fromisoformat(created).timestamp() * 1000),
+            }
+            await self.announce(delta)
+            return int(result["version"])
+
+    async def announce(self, delta: dict[str, Any]) -> None:
+        # The write is already persisted. With the room gone (a final drain),
+        # nobody is listening here; viewers read it from the snapshot.
+        if not self.room.isconnected():
+            return
+        await self.room.local_participant.publish_data(
+            json.dumps(delta), topic="state", reliable=True
+        )
+
+    async def elements(self) -> list[dict[str, Any]]:
+        async with (
+            aiohttp.ClientSession(headers=scene_headers()) as http,
+            http.get(self.scene + "/elements") as response,
+        ):
+            response.raise_for_status()
+            rows: list[dict[str, Any]] = await response.json()
+            return rows
 
 
 @dataclass
@@ -204,6 +236,9 @@ class Builder:
             "bounds": bounds(samples[:, :3]),
             "provenance": "observed",
             "evidenceRefs": [frame.sensor],
+            # Sensor clock, and this worker's receipt on the server clock.
+            "deviceMs": frame.ms,
+            "receivedMs": frame.received or ms(),
         }
         await self.writer.commit(element, frame.patch())
         batch = self.pending.setdefault(frame.sensor, [])
@@ -249,6 +284,7 @@ async def run(scene: str, ready: Path | None = None, refine: Refine | None = Non
     grant = await post(scene + "/token", {"role": "worker"})
     room = rtc.Room()
     builder = Builder(Writer(scene, room), refine)
+    archive = MeshArchive(builder.writer)
     cameras: dict[str, Camera] = {}
     tasks: set[asyncio.Future[None]] = set()
 
@@ -273,6 +309,9 @@ async def run(scene: str, ready: Path | None = None, refine: Refine | None = Non
             if sid not in cameras:
                 cameras[sid] = Camera()
             camera = cameras[sid]
+            if p.topic == "mesh":
+                archive.offer(sid, p.data)
+                return
             if p.topic == "still":
                 still = camera.still(sid, p.data)
                 if still and camera.selector.accept(still):
@@ -313,7 +352,7 @@ async def run(scene: str, ready: Path | None = None, refine: Refine | None = Non
                     (640, round(640 * image.height / image.width)),
                     interpolation=cv2.INTER_AREA,
                 )
-                frame = Frame(sid, stamp, pose, camera.k, depth, rgb)
+                frame = Frame(sid, stamp, pose, camera.k, depth, rgb, ms())
                 if camera.selector.accept(frame):
                     await add(frame)
         finally:
@@ -329,22 +368,53 @@ async def run(scene: str, ready: Path | None = None, refine: Refine | None = Non
     room.on("track_subscribed", subscribed)
     room.on("data_received", packet)
     room.on("participant_disconnected", lambda person: cameras.pop(person.identity[7:], None))
-    await room.connect(grant["url"], grant["token"], options=rtc.RoomOptions(auto_subscribe=False))
+    await join(room, grant, "buildup", rtc.RoomOptions(auto_subscribe=False))
     if ready:
         ready.touch()
 
+    # SIGTERM (a supervisor restart or machine stop) cancels like Ctrl-C, so
+    # the final mesh drain below still runs.
+    with contextlib.suppress(NotImplementedError, RuntimeError):
+        main = asyncio.current_task()
+        if main is not None:
+            asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, main.cancel)
+    await serve(
+        room, archive, [builder.publish(), builder.improve(), follow(builder.writer)], tasks
+    )
+
+
+async def serve(
+    room: rtc.Room,
+    archive: MeshArchive,
+    jobs: list[Coroutine[Any, Any, None]],
+    tasks: set[asyncio.Future[None]],
+    poll: float = 2.0,
+    drain: float = 10.0,
+) -> None:
+    """Run until the room drops, then persist mesh changes still pending.
+
+    The archive writes every `interval` seconds over HTTP, not the room, so a
+    disconnect or shutdown inside that window would otherwise lose them.
+    """
+
     async def watch_room() -> None:
         while room.isconnected():
-            await asyncio.sleep(2)
+            await asyncio.sleep(poll)
         raise ConnectionError("Room disconnected")
 
     try:
         async with asyncio.TaskGroup() as group:
-            group.create_task(builder.publish())
-            group.create_task(builder.improve())
-            group.create_task(follow(builder.writer))
+            for job in jobs:
+                group.create_task(job)
+            group.create_task(archive.run())
             group.create_task(watch_room())
     finally:
         for task in tasks:
             task.cancel()
+        try:
+            await asyncio.wait_for(archive.drain(), drain)
+        except Exception as exc:  # noqa: BLE001 - shutdown must still disconnect
+            logger.warning("Final mesh drain failed (%s)", type(exc).__name__)
+        if archive.pending:
+            logger.warning("Mesh changes not persisted: %d chunks", len(archive.pending))
         await room.disconnect()

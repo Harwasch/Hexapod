@@ -1,6 +1,7 @@
 import * as T from "three";
 import { provenance, type Element, type Event } from "../store";
 import { compound, release } from "./tiles";
+import { movingCameras } from "./cameras";
 import type { Factory } from "./layer";
 
 function figure(person: boolean) {
@@ -111,13 +112,24 @@ function moved(event: Event, e: Element) {
   return group;
 }
 
-export const live: Factory = ({ state }) => {
+export const live: Factory = (context) => {
+  const { state } = context;
+  const moving = movingCameras(context);
   const group = new T.Group();
+  group.add(moving.group);
   const figures = new Map<string, ReturnType<typeof figure>>();
   const changes = new Map<string, { version: number; group: T.Group }>();
   return {
     group,
+    packet(id, p, color) {
+      moving.packet?.(id, p, color);
+    },
+    leave(id) {
+      moving.leave?.(id);
+    },
     frame(ms) {
+      moving.frame?.(ms);
+      Object.assign(group.userData, moving.group.userData);
       const { elements, events } = state.at(ms);
       const active = new Set<string>();
       const movedIds = new Set<string>();
@@ -156,6 +168,8 @@ export const live: Factory = ({ state }) => {
       group.userData.moved = changes.size;
     },
     dispose() {
+      moving.group.removeFromParent();
+      void moving.dispose?.();
       release(group);
     },
   };

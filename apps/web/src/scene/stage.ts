@@ -1,6 +1,5 @@
 import type { Sample } from "./sample";
 import * as T from "three";
-import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import type { Packet } from "@twin/live";
 import type { Context } from "./layers/layer";
 import { cameras } from "./layers/cameras";
@@ -11,6 +10,8 @@ import { photo } from "./layers/photo";
 import type { memory, Snapshot } from "./store";
 import { journal } from "./journal";
 import { tiles } from "./layers/tiles";
+import { cutaway as cutawayShader, hidden } from "./cutaway";
+import { orbit } from "./orbit";
 
 const factories = { Photo: photo, Mesh: mesh, "Agent model": agent, Cameras: cameras, Live: live };
 export type LayerName = keyof typeof factories;
@@ -19,6 +20,7 @@ export function stage(
   state: ReturnType<typeof memory>,
   preview: Context["preview"],
   read: Context["read"],
+  options: Pick<Context, "lod" | "bytes" | "lodDeadline"> = {},
 ) {
   const scene = new T.Scene();
   // Spark filters projected footprints itself. Multisampling the full transparent
@@ -29,31 +31,55 @@ export function stage(
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   host.append(renderer.domElement);
   const camera = new T.PerspectiveCamera(44, 1, 0.025, 150);
-  const controls = new OrbitControls(camera, renderer.domElement);
+  const ray = new T.Raycaster();
+  let cut = false;
+  let floor = -0.14;
+  let ceiling = 3;
+  /** Nearest visible reconstruction surface under the cursor, skipping cut walls. */
+  function pick(ndc: T.Vector2) {
+    ray.setFromCamera(ndc, camera);
+    const surfaces: T.Object3D[] = [];
+    scene.traverseVisible((node) => {
+      if (node instanceof T.Mesh && node.userData.pick) surfaces.push(node);
+    });
+    const normal = new T.Matrix3();
+    for (const hit of ray.intersectObjects(surfaces, false)) {
+      if (cut) {
+        const n = hit.face
+          ? hit.face.normal
+              .clone()
+              .applyMatrix3(normal.getNormalMatrix(hit.object.matrixWorld))
+              .normalize()
+          : null;
+        if (hidden(hit.point, n, camera.position, controls.target, floor, ceiling)) continue;
+      }
+      return hit.point.clone();
+    }
+    // Empty space: the floor, if it is in front of us and not too far.
+    const ground = ray.ray.intersectPlane(
+      new T.Plane(new T.Vector3(0, 1, 0), -floor),
+      new T.Vector3(),
+    );
+    return ground && ground.distanceTo(camera.position) < 60 ? ground : null;
+  }
+  const controls = orbit(camera, renderer.domElement, pick, invalidate);
   controls.target.set(0, 0.9, 0);
   camera.position.set(6.1, 6.3, 8.2);
   controls.update();
   controls.saveState();
-  controls.minDistance = 0.3;
-  controls.maxDistance = 55;
   renderer.domElement.tabIndex = 0;
   renderer.domElement.setAttribute("aria-label", "Scene orbit");
   renderer.domElement.addEventListener("keydown", (event) => {
     const key = event.key;
+    const step = event.shiftKey ? 0.22 : 0.08;
     if (key === "Home") controls.reset();
-    else if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "+", "=", "-"].includes(key)) {
-      const orbit = new T.Spherical().setFromVector3(camera.position.clone().sub(controls.target));
-      const step = event.shiftKey ? 0.22 : 0.08;
-      if (key === "ArrowLeft") orbit.theta -= step;
-      if (key === "ArrowRight") orbit.theta += step;
-      if (key === "ArrowUp") orbit.phi -= step;
-      if (key === "ArrowDown") orbit.phi += step;
-      if (key === "+" || key === "=") orbit.radius *= 0.9;
-      if (key === "-") orbit.radius /= 0.9;
-      orbit.phi = T.MathUtils.clamp(orbit.phi, 0.04, Math.PI - 0.04);
-      camera.position.setFromSpherical(orbit).add(controls.target);
-      controls.update();
-    } else return;
+    else if (key === "ArrowLeft") controls.turn(-step, 0);
+    else if (key === "ArrowRight") controls.turn(step, 0);
+    else if (key === "ArrowUp") controls.turn(0, -step);
+    else if (key === "ArrowDown") controls.turn(0, step);
+    else if (key === "+" || key === "=") controls.zoom(0.9);
+    else if (key === "-") controls.zoom(1 / 0.9);
+    else return;
     event.preventDefault();
   });
   const grid = new T.GridHelper(36, 72, 0x405060, 0x29323f);
@@ -81,11 +107,18 @@ export function stage(
         gl.deleteSync(fence);
       }
       const time = at ?? Date.now();
+      // The live head is the latest belief, whatever this laptop's clock says.
+      // A server clock ahead of ours must not hide fresh photos or chunks.
+      // Movers keep wall time so forward predictions stay in the future.
+      const head = at ?? Number.POSITIVE_INFINITY;
       const active = review ?? layersByName;
-      Object.values(active).forEach((l) => l.frame?.(time));
-      baseline.frame?.(time);
-      // Once observed tiles arrive they replace transient scan mesh at this instant.
-      active.Mesh.group.visible = baseline.group.visible && !baseline.group.children.length;
+      for (const [name, l] of Object.entries(active)) l.frame?.(name === "Live" ? time : head);
+      baseline.frame?.(head);
+
+      if (cut) {
+        bounds();
+        cutaway.update(true, camera.position, controls.target, floor, ceiling);
+      } else cutaway.update(false, camera.position, controls.target, floor, ceiling);
       renderer.render(scene, camera);
       fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       const drawn = Date.now();
@@ -117,25 +150,62 @@ export function stage(
       }
       if (samples.length > 12000) samples.splice(0, 6000);
       queue.length = 0;
-      host.dataset.cameras = String(active.Cameras.group.userData.active ?? 0);
+      host.dataset.cameras = String(active.Live.group.userData.active ?? 0);
       host.dataset.keyframes = String(active.Cameras.group.userData.keyframes ?? 0);
-      host.dataset.trail = String(active.Cameras.group.userData.trail ?? 0);
+      host.dataset.trail = String(active.Live.group.userData.trail ?? 0);
       host.dataset.mesh = String(active.Mesh.group.children.length);
+      host.dataset.meshLod = String(active.Mesh.group.userData.lod ?? 0);
+      host.dataset.thumbnails = String(active.Photo.group.userData.thumbnails ?? 0);
     });
   }
-  const context = { renderer, camera, state, invalidate, preview, read };
+  const cutaway = cutawayShader();
+  const context: Context = {
+    renderer,
+    camera,
+    state,
+    invalidate,
+    preview,
+    read,
+    cutaway,
+    ...options,
+  };
   const createLayers = (source = context) =>
     Object.fromEntries(
       Object.entries(factories).map(([name, factory]) => [name, factory(source)]),
     ) as Record<LayerName, ReturnType<typeof mesh>>;
   const layersByName = createLayers();
+  let measured = "";
+  /** Floor and ceiling from the drawn reconstruction, refreshed when it changes. */
+  function bounds() {
+    const active = review ?? layersByName;
+    const sources = [active.Mesh.group, active.Photo.group, baseline.group];
+    const key =
+      sources.map((g) => String(g.children.length)).join(",") +
+      String(active.Mesh.group.userData.lod ?? 0);
+    if (key === measured) return;
+    measured = key;
+    const box = new T.Box3();
+    for (const group of sources)
+      group.traverse((node) => {
+        if (!(node instanceof T.Mesh) || !node.userData.pick) return;
+        const geometry = node.geometry as T.BufferGeometry;
+        if (!geometry.boundingBox) geometry.computeBoundingBox();
+        if (geometry.boundingBox)
+          box.union(geometry.boundingBox.clone().applyMatrix4(node.matrixWorld));
+      });
+    if (box.isEmpty()) return;
+    floor = box.min.y;
+    ceiling = box.max.y;
+    host.dataset.floor = floor.toFixed(2);
+    host.dataset.ceiling = ceiling.toFixed(2);
+  }
   const layers = Object.values(layersByName);
   const baseline = tiles(context);
   scene.add(baseline.group);
   let review: ReturnType<typeof createLayers> | null = null;
   function clearReview() {
     if (review)
-      for (const layer of [review.Mesh, review.Cameras]) {
+      for (const layer of [review.Mesh, review.Cameras, review.Live]) {
         scene.remove(layer.group);
         void layer.dispose?.();
       }
@@ -149,7 +219,6 @@ export function stage(
     invalidate();
   });
   resize.observe(host);
-  controls.addEventListener("change", invalidate);
   const unsubscribe = state.store.subscribe(invalidate);
   return {
     samples,
@@ -167,18 +236,34 @@ export function stage(
       clearReview();
       at = ms;
       host.dataset.at = ms === null ? "now" : String(ms);
-      if (ms === null) scene.add(layersByName.Mesh.group, layersByName.Cameras.group);
+      if (ms === null)
+        scene.add(layersByName.Mesh.group, layersByName.Cameras.group, layersByName.Live.group);
       else {
         // Durable layers share state.at(ms), including the belief cutoff. Only
         // ephemeral packets need independent replay buffers. Keep Spark alive.
-        scene.remove(layersByName.Mesh.group, layersByName.Cameras.group);
-        review = { ...layersByName, Mesh: mesh(context), Cameras: cameras(context) };
+        scene.remove(layersByName.Mesh.group, layersByName.Cameras.group, layersByName.Live.group);
+        review = {
+          ...layersByName,
+          // LOD levels describe the head, never a past instant.
+          Mesh: mesh({ ...context, lod: undefined }),
+          Cameras: cameras(context),
+          Live: live(context),
+        };
         review.Cameras.group.visible = layersByName.Cameras.group.visible;
-        scene.add(review.Mesh.group, review.Cameras.group);
+        review.Live.group.visible = layersByName.Live.group.visible;
+        review.Mesh.group.visible = layersByName.Mesh.group.visible;
+        scene.add(review.Mesh.group, review.Cameras.group, review.Live.group);
         for (const { id, packet, color } of packets.replay(ms, sensors)) {
-          for (const layer of [review.Cameras, review.Mesh]) layer.packet?.(id, packet, color);
+          for (const layer of [review.Live, review.Mesh]) layer.packet?.(id, packet, color);
         }
       }
+      invalidate();
+    },
+    /** Hide walls facing the camera and the ceiling. */
+    cutaway(on: boolean) {
+      cut = on;
+      measured = "";
+      host.dataset.cutaway = String(on);
       invalidate();
     },
     visible(name: LayerName, on: boolean) {

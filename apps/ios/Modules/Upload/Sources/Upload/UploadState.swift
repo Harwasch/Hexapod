@@ -6,6 +6,9 @@ public enum UploadError: Error {
   case invalidPlan, invalidState, changedArchive, missingLocation
   case http(Int, detail: String? = nil)
   case missingETag, invalidURL, missingCredentials
+  /// The server lost members this archive left out (a 409 `archive_incomplete`).
+  /// Only a rebuilt archive with no omissions can finish this bundle.
+  case archiveIncomplete
 
   public static func isPermanent(_ error: any Error) -> Bool {
     (error as? UploadError)?.permanent ?? (error is DecodingError || error is CaptureError)
@@ -15,7 +18,8 @@ public enum UploadError: Error {
     switch self {
     case .http(let status, _): return (400...499).contains(status) && !RetryPolicy.retryable(status: status)
     case .missingCredentials, .missingETag: return false
-    case .invalidPlan, .invalidState, .changedArchive, .missingLocation, .invalidURL: return true
+    case .invalidPlan, .invalidState, .changedArchive, .missingLocation, .invalidURL, .archiveIncomplete:
+      return true
     }
   }
 }
@@ -99,6 +103,7 @@ public struct UploadState: Codable, Equatable, Sendable {
   public var apiBase: String?
   public var captureID: String?
   public var fileID: String?
+  private var multipartID: String?
   public var partSize: UInt64?
   public var completed: [CompletedPart] = []
   // Display only. A server count cannot replace the ETags needed for completion.
@@ -107,11 +112,14 @@ public struct UploadState: Codable, Equatable, Sendable {
   /// Set only after the server acknowledges the completed archive. Optional for v1 files.
   public var storedInCloud: Bool?
   public var lastError: String?
+  // A background window can receive the 409 without a waiting resume() caller.
+  public private(set) var archiveIncomplete: Bool?
   public private(set) var paused: Bool?
 
   // Persist categories only. Transport errors can include the full signed URL.
   mutating func record(_ error: any Error) {
     // A malformed manifest in the immutable archive cannot recover on retry.
+    if case UploadError.archiveIncomplete = error { archiveIncomplete = true }
     let permanent = UploadError.isPermanent(error)
     lastError = permanent ? "Upload failed" : nil
     paused = permanent ? nil : true
@@ -120,6 +128,16 @@ public struct UploadState: Codable, Equatable, Sendable {
   mutating func clearInterruption() {
     lastError = nil
     paused = nil
+  }
+
+  // A restart keeps the file UUID but replaces the provider upload. ETags
+  // from a different (or unknown legacy) multipart cannot complete this one.
+  mutating func resumeMultipart(_ id: String) {
+    guard multipartID != id else { return }
+    multipartID = id
+    completed.removeAll()
+    serverProgress = nil
+    partSize = nil
   }
 
   mutating func observe(completed: Int?, total: Int?) {
@@ -184,6 +202,7 @@ public struct UploadState: Codable, Equatable, Sendable {
     siteID = try values.decodeIfPresent(UUID.self, forKey: .siteID)
     apiBase = try values.decodeIfPresent(String.self, forKey: .apiBase)
     captureID = try values.decodeIfPresent(String.self, forKey: .captureID)
+    multipartID = try values.decodeIfPresent(String.self, forKey: .multipartID)
     fileID = try values.decodeIfPresent(String.self, forKey: .fileID)
     partSize = try values.decodeIfPresent(UInt64.self, forKey: .partSize)
     completed = try values.decodeIfPresent([CompletedPart].self, forKey: .completed) ?? []
@@ -191,6 +210,7 @@ public struct UploadState: Codable, Equatable, Sendable {
     jobID = try values.decodeIfPresent(String.self, forKey: .jobID)
     storedInCloud = try values.decodeIfPresent(Bool.self, forKey: .storedInCloud)
     lastError = try values.decodeIfPresent(String.self, forKey: .lastError)
+    archiveIncomplete = try values.decodeIfPresent(Bool.self, forKey: .archiveIncomplete)
     paused = try values.decodeIfPresent(Bool.self, forKey: .paused)
     enum Counts: CodingKey { case partsCompleted, partsTotal }
     let counts = try decoder.container(keyedBy: Counts.self)

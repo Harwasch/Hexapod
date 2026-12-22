@@ -38,7 +38,7 @@ def save(db: DbSession, sid: UUID, state: m.AgentStatus) -> m.AgentStatus:
 def check_scan(db: DbSession, head: Scene, scan_id: UUID | None) -> None:
     scan = db.scalar(
         select(SceneScan)
-        .where(SceneScan.scene_id == head.id)
+        .where(SceneScan.scene_id == head.id, SceneScan.deleted_at.is_(None))
         .order_by(SceneScan.started_at.desc(), SceneScan.id.desc())
         .limit(1)
         .with_for_update()
@@ -130,6 +130,7 @@ def step(scene_id: UUID, value: m.Step, db: DbSession) -> m.AgentStatus:
 
 @router.get("/versions/{version}")
 def model(scene_id: UUID, version: int, db: DbSession) -> m.ModelDraft:
+    scene(db, scene_id)
     record = db.get(LibraryEntry, (scene_id, "agent", "model", version))
     if not record:
         raise NotFoundError("Agent model", version)

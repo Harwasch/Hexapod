@@ -1,4 +1,4 @@
-# Scene room v1.6
+# Scene room v1.7
 
 All scene and library HTTP reads use the same operator bearer credential as
 writes, including the index, previews and historical evidence. Room grants
@@ -15,7 +15,7 @@ Sensors publish one camera track named `video`. Workers subscribe and write deri
 state. Viewers subscribe and publish control data only. No microphone. Times are
 Unix milliseconds. Use the lowest round-trip clock sample to align remote frames.
 
-Sections v1.1 through v1.6 are cumulative. The binary version byte stays at 1.
+Sections v1.1 through v1.7 are cumulative. The binary version byte stays at 1.
 TypeScript, Python and Swift share the [room vectors](../packages/live/fixtures/v1.json)
 and [observe vectors](../packages/live/fixtures/observe.json). Apply optional
 fields by topic. Independent tracks can join a room at different times.
@@ -247,7 +247,142 @@ the existing `/api/v1` prefix.
 See [decision 0024](DECISIONS/0024-lasting-places.md) for ownership,
 migration and device constraints.
 
+## v1.7 · Devices, registration prompts, reload and retention (R13)
+
+HTTP and element fields only. Binary packets and the golden vectors stay v1.
+
+**Device identity.** The phone sends `X-Hex-Phone-Instance` (a random UUID
+per install and API origin, from its Keychain) on `POST /scenes/phone` and
+`/places/phone`, `/match`, `/stop`, `/build`, the suggestion thumbnail,
+every bundle control request (`PUT /captures/bundles/{id}`, `bundle-upload`,
+`parts`, `complete`, `process-bundle`, `GET /captures/{id}` with the key),
+history and the upload diff, never on signed part uploads. The API stores
+only a salted SHA-256 and never echoes or logs the value. A bundle is bound
+to the installation that created it, in the same transaction. Every other
+installation, and a phone-key request with no header, gets 404 on its
+control routes, so the shared key and a known UUID cannot restart or
+complete another phone's upload. A bundle created without the header stays
+unbound (today's origin-only rule) until the first request that names an
+installation claims it; that binding never changes. The write token is not
+bound. Sensor ids stay per scan. In the
+snapshot roster one row stands for one device: `deviceId` is an opaque
+per-place label and `aliases` lists that device's earlier sensor ids in the
+place. Map trails, keyframes and participants through `aliases`.
+
+**Registration.** A fit records `tiltDeg`, the angle it turns +Y. Both ARKit
+frames are gravity aligned, so a candidate needs `tiltDeg` ≤ 5 and an
+automatic join ≤ 2, plus 300 inliers, fraction ≥ 0.5, RMS ≤ 17.5 mm, spread
+≥ 0.5 m and a 20% inlier lead over the next candidate. Anything weaker
+returns 200 with `result: "pending"` and `suggestion`:
+
+| Field          | Meaning                                                                                                                                                                  |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `sceneId`      | offered place                                                                                                                                                            |
+| `thumbnail`    | base64 JPEG ≤ 480 × 320, the place cover                                                                                                                                 |
+| `thumbnailUrl` | phone-auth GET `/places/phone/{scanId}/suggestion/thumbnail`, the same cover ≤ 320 px                                                                                    |
+| `overlay`      | base64 JPEG, same size as `thumbnail`: the new scan's coloured depth seen from the cover camera through `pose`, black elsewhere. Draw at half opacity over the thumbnail |
+| `points`       | ≤ 1500 place surface points, flat x, y, z in the phone's own scan frame (metres)                                                                                         |
+| `pose`         | proposed scan-to-place transform                                                                                                                                         |
+| `confidence`   | 0–1 display score, a heuristic                                                                                                                                           |
+| `outcome`      | `ask`. `join` is reserved; strong fits merge on the server with no suggestion                                                                                            |
+
+Answer with `choice` = `sceneId` (accepts that fit, `confirmed`) or `"new"`.
+A visit that names `placeId` and has no automatic fit gets
+`result: "unregistered"` and identity `pose`. Its views stay in its own scan
+frame, publish no start keyframes and never seed matching. A pending direct
+visit that stops unmatched is also `unregistered`. Viewers should not draw an
+unregistered visit's evidence as aligned. Joining an existing place is not
+counted against the daily new-place budget.
+
+**Clocks.** Every element carries `receivedMs`, server Unix ms when the
+evidence first reached a scene service (or the API, which stamps it if the
+writer omits it), and optional `deviceMs`, the sensor's own frame clock.
+Align sensors on `receivedMs`. `createdAt`, `effectiveAt` and
+`supersededAt` keep their meanings for validity.
+
+**Reload.** The build-up worker persists live mesh as one element per chunk,
+`mesh:<sensor>:<anchor>`, layer `mesh`, class `chunk`, the exact v1
+add/replace packet as preview bytes, identity pose. A mesh remove tombstones
+the id. The snapshot therefore returns all persisted keyframes, tiles,
+chunks and layers for a place, live room or not.
+
+**Coarse first.** `GET /scenes/{id}/lod` (alias `/places/{id}/lod`) returns
+`{version, mesh: [{level, triangles, path}], photoMax}`. Level 0 is at most
+50 000 triangles (vertex clustering), level 1 all persisted chunks,
+undecimated. A cold manifest builds only level 0 and counts level 1, which
+is packed on its first GET. The web viewer gives the manifest and level 0
+1.5 s together, then falls back to per-chunk reads. GET the
+scene base plus `path` (`/lod/mesh/{level}`) for concatenated v1 mesh add
+packets in place coordinates. Levels cover chunks up to `version`. Load
+later chunks individually. `GET /previews/{version}?max=N` (N ≤ `photoMax`, 320) returns the same T2KF keyframe with a smaller JPEG.
+
+**Upload diff.** After a scan, `POST /captures/bundles/{bundleId}/diff` with
+`{scanId, files: [{path, bytes, sha256?}]}` answers `{have, live}`. `have` lists offered
+archive members whose name, size and lowercase SHA-256 match bytes read from
+storage. Unhashed entries always travel. The phone records each omitted digest
+in the archive inventory. The pipeline checks it again before filling a hole.
+The preview stream's own evidence is derived and lossy (80 × 60 mm depth,
+640 px video), so it never counts as a member. `live` itemizes that evidence:
+`keyframes` `[{id, ms, version}]` (`ms` is the phone frame clock, null for
+start views), `meshChunks` `[{id, anchor, version}]` and `depthFrames` (the
+keyframe ms; depth is stored inside each T2KF keyframe). The archive always
+keeps `mesh.ply` because preview chunks may cover only part of the final mesh.
+Another installation's scan, or a body `scanId` other than the bundle id, holds
+nothing. A failed diff uploads the whole archive.
+
+**Live segments.** While a scan with a live room records, the phone uploads
+finished, never-rewritten members (`depth_*`/`smooth_*` `.f16`/`.u8`, model
+`still_*.jpg`) as segments: a USTAR of whole members, its 512-byte headers and
+padded bytes, then two zero blocks, at most 8 MiB.
+`PUT /captures/bundles/{bundleId}/segments/{segmentId}` with `{members: [{path,
+bytes}], bytes}` returns `{segment, upload}` with one presigned part (`upload` is
+null once complete). PUT the bytes, then `POST …/complete` with `{parts:
+[{partNumber, etag}]}`. Only the installation that owns the live scan may add
+segments, and a repeated PUT with the same id recovers the same upload. A stored
+object of another size is marked `error` and never held. The phone keeps one
+upload in flight and idles as long as each took, so the preview keeps priority.
+Video, `frames.jsonl` and anything still growing upload after Stop. A segment
+that never completes holds nothing, so its members simply travel in the archive.
+Each registration sweeps up to eight unpromised uploads or objects idle for
+24 hours. A positive diff pins its segments even if the phone goes offline
+before starting its archive. A bundle can hold up to 4096 segments (32 GiB).
+
+**History.** `POST /places/phone/history` with `{scanIds, captureIds,
+cursor?}` returns `{scans: [{scanId?, captureId?, placeId?, name?,
+startedAt, simulated?}], nextCursor}`, newest first, 50 per page. Rows come
+from the installation binding and from offered ids, each authorized on its
+own. A shared key with neither gets an empty page. A row from before
+binding (no device) is returned for an offered id only to a phone key that
+names an installation, and only if no other installation holds it. That
+first lookup claims the visit and its archive for the installation
+(claim-once): afterwards the same UUID from any other installation, or with
+no header, answers nothing. The app offers only ids from its own local
+records, so the claim is trust on first use; a UUID that leaked before the
+owner's first lookup cannot be told apart.
+
+**Deletion.** Owner only (write token). `DELETE /scenes/{id}` and
+`/places/{id}` soft-delete a place with its visits. `DELETE
+/scenes/{id}/scans/{scanId}` (or `/places/...`) soft-deletes one stopped
+visit and hides its keyframes, chunks, per-keyframe tiles, previews and
+sensor. `POST …/restore` undoes either within seven days, after which it
+returns 410 `purge_due`. `GET /scenes?deleted=true` lists deleted places with
+`deletedAt` and `restoreUntil`. Ids and revisions are never rewritten.
+`python -m app.scripts.purge_deleted --apply` removes what is older than
+seven days. Shared elements such as `tile:place` remain. The one immediate
+removal is the provisional place a direct visit opens before it matches: once
+its only visit and sensor join the matched place, the empty shell (scene
+version 0, nothing published, no other visit or sensor) is deleted at once.
+Nothing schedules the purge yet; an operator runs it.
+
+**Uploads.** A bundle upload with no register, presign or completion for 24
+hours is abandoned. Parts and complete then answer 410 `upload_expired`.
+Treat it as final and re-PUT `bundle-upload` with the same bundle id to
+restart on the same row. A different archive size also restarts it. Every
+bundle registration sweeps other stale uploads, so one cannot block the rest.
+
 ## Modeling worker extension
+
+The versioned `agent:model` slot on layer `agent` accepts inline parts or a self-contained glTF, GLB or USD preview. It can coexist with reviewed objects on the `agent/*` layers.
 
 All `/scenes/{sceneId}/agent` routes require the same HTTP operator credential. GET the root for recent steps, versions, queue and lease. POST `/tasks` with `text` for a nudge. The worker uses POST `/claim`, `/steps` and `/versions`. GET `/versions/{version}` for the immutable proposal, evidence, scores and source. POST `/rollback/{version}` to append a restore and invalidate the lease. Model numbers belong to the place. The accompanying revision numbers belong to the v1 state stream. See the [runner notes](agent-runner.md) for the review rules.
 

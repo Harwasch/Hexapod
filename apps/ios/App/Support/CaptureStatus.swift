@@ -70,3 +70,12 @@ struct UploadPresentation {
     else { phase = .uploading }
   }
 }
+
+/// The post-scan screen is not a destination. Once the archive is stored it shows the
+/// cloud check for a beat, then returns to the scan's place on its own.
+enum PostScanExit {
+  static let beat: Duration = .milliseconds(1200)
+  static func leaves(_ phase: UploadPresentation.Phase, replaying: Bool) -> Bool {
+    phase == .stored && !replaying
+  }
+}

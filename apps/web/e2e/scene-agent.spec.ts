@@ -71,7 +71,13 @@ test("agent builds shell, furniture and small objects, then restores checked evi
       { cwd: live, env, timeout: 80000 },
     );
     const { stdout } = await worker;
-    const result = JSON.parse(stdout) as { checked: number; committed: number };
+    // The worker prints one JSON event per line (room_joined, then agent_checked).
+    const lines = stdout
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { event?: string; checked: number; committed: number });
+    const result = lines.find((line) => line.event === "agent_checked");
+    if (!result) throw Error("No agent_checked event in " + stdout);
     expect(result.committed).toBeGreaterThan(1);
     await expect(stage).toHaveAttribute("data-agent-committed", String(result.committed), {
       timeout: 30000,

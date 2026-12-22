@@ -10,7 +10,16 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models.scene import Calibration, Element, Revision, SceneEvent, ScenePreview, Sensor
+from app.models.scene import (
+    Calibration,
+    Element,
+    Revision,
+    Scene,
+    SceneEvent,
+    ScenePreview,
+    SceneScan,
+    Sensor,
+)
 from app.models.scene_library import LibraryEntry
 
 
@@ -282,6 +291,23 @@ def test_presence_and_deletion(client: TestClient, monkeypatch: MonkeyPatch, db:
     assert client.delete(path, headers=headers).status_code == 204
     assert client.get(path, headers=headers).status_code == 404
     assert client.get(root + "/" + other, headers=headers).is_success
+    # Deletion is soft for seven days. The purge then removes everything it owns.
+    from datetime import timedelta
+
+    from app.services import place_retention
+
+    db.expire_all()
+    head = db.get(Scene, UUID(scene))
+    assert head and head.deleted_at
+    # The place took its visits with it at the same moment. Age both: a visit
+    # still inside its own window keeps the place (place_retention.purge).
+    for visit in db.scalars(select(SceneScan).where(SceneScan.scene_id == head.id)):
+        assert visit.deleted_at == head.deleted_at
+        visit.deleted_at -= timedelta(days=8)
+    head.deleted_at -= timedelta(days=8)
+    db.commit()
+    place_retention.purge(db, write=True)
+    db.commit()
     for table in (Sensor, Element, Revision, SceneEvent, ScenePreview, LibraryEntry):
         assert not db.scalar(select(table).where(table.scene_id == UUID(scene)))
     assert not db.scalar(select(Calibration).where(Calibration.sensor_id == UUID(sid)))
@@ -290,17 +316,22 @@ def test_presence_and_deletion(client: TestClient, monkeypatch: MonkeyPatch, db:
 def test_rollout_columns_are_preserved_but_not_exposed_as_the_current_visit(
     client: TestClient, db: Session
 ) -> None:
-    from app.models.scene import Scene
-
     root = "/api/v1/scenes"
     place = client.post(root, json={"name": "Studio"}).json()
     row = db.get(Scene, UUID(place["id"]))
     assert row is not None
     old = uuid4()
-    row._legacy_scan_id = old
-    row._legacy_quality = "max"
+    row.legacy_scan_id = old
+    row.legacy_quality = "max"
     db.commit()
     current = client.get(root + "/" + place["id"]).json()
-    assert current["scanId"] is None and current["quality"] is None
+    # Migration 0044 mirrors old writers into a visit. A subsequent visit
+    # must win even while the legacy columns still point to the first one.
+    assert current["scanId"] == str(old) and current["quality"] == "max"
+    new = uuid4()
+    db.add(SceneScan(id=new, scene_id=row.id))
+    db.commit()
+    current = client.get(root + "/" + place["id"]).json()
+    assert current["scanId"] == str(new) and current["quality"] is None
     db.expire_all()
-    assert row._legacy_scan_id == old
+    assert row.legacy_scan_id == old

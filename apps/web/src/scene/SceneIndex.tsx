@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react";
-import { ScanLine } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { RotateCcw, ScanLine, Trash2 } from "lucide-react";
+import { daysLeft, trash, UNDO_KEY } from "./trash";
+import { Confirm, Undo } from "./Confirm";
 import type { Capture, SiteSummary } from "@twin/contracts";
 import { apiBase, failure, read, sceneHeaders, sceneBase, type Failure } from "./api";
 import type { Snapshot } from "./store";
 
-type Scene = Snapshot["scene"];
+type Scene = Snapshot["scene"] & { deletedAt?: string | null; restoreUntil?: string | null };
 const date = new Intl.DateTimeFormat(undefined, {
   year: "numeric",
   month: "short",
@@ -113,11 +115,37 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
   const [images, setImages] = useState(new Map<string, string>());
   const [simulated, setSimulated] = useState(new Set<string>());
   const active = useActive(!!scenes?.length, onFailure);
+  const [deleting, setDeleting] = useState<Scene>();
+  const [deleted, setDeleted] = useState<Scene[]>([]);
+  const [undo, setUndo] = useState<Scene | undefined>(() => {
+    const raw = sessionStorage.getItem(UNDO_KEY);
+    sessionStorage.removeItem(UNDO_KEY);
+    try {
+      return raw ? (JSON.parse(raw) as Scene) : undefined;
+    } catch {
+      return undefined;
+    }
+  });
+  const [generation, setGeneration] = useState(0);
+  const reload = useCallback(() => setGeneration((n) => n + 1), []);
+  const clearUndo = useCallback(() => setUndo(undefined), []);
+  useEffect(() => {
+    const controller = new AbortController();
+    void trash
+      .deleted<Scene>(controller.signal)
+      .then((rows) => {
+        if (!controller.signal.aborted) setDeleted(rows);
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [generation]);
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
     async function load() {
-      const rows = await read<Scene[]>(apiBase + "/scenes", signal);
+      const rows = (await read<Scene[]>(apiBase + "/scenes", signal)).filter(
+        (row) => !row.deletedAt,
+      );
       if (signal.aborted) return;
       setScenes(
         rows.sort(
@@ -145,10 +173,70 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
       if (!signal.aborted) onFailure(failure(error));
     });
     return () => controller.abort();
-  }, [onFailure]);
+  }, [onFailure, generation]);
 
   if (!scenes) return <div className="scene-status">Connecting…</div>;
-  if (!scenes.length) return <h1 className="scene-prompt">No places</h1>;
+  const extras = (
+    <>
+      {deleting && (
+        <Confirm
+          title={"Delete " + deleting.name + "?"}
+          onClose={() => setDeleting(undefined)}
+          onConfirm={async () => {
+            await trash.place(deleting.id);
+            setScenes((rows) => rows?.filter((row) => row.id !== deleting.id));
+            setUndo(deleting);
+            reload();
+          }}
+        />
+      )}
+      {undo && (
+        <Undo
+          onDone={clearUndo}
+          onUndo={async () => {
+            await trash.restorePlace(undo.id);
+            reload();
+          }}
+        />
+      )}
+      {deleted.length > 0 && (
+        <details className="scene-deleted">
+          <summary>
+            <Trash2 />
+            {deleted.length}
+          </summary>
+          {deleted.map((row) => (
+            <div key={row.id}>
+              <span>{row.name}</span>
+              <small>{daysLeft(row)} d</small>
+              <button
+                aria-label={"Restore " + row.name}
+                onClick={() => void trash.restorePlace(row.id).then(reload)}
+              >
+                <RotateCcw />
+              </button>
+            </div>
+          ))}
+        </details>
+      )}
+    </>
+  );
+  if (!scenes.length)
+    return (
+      <>
+        <h1 className="scene-prompt">No places</h1>
+        {extras}
+      </>
+    );
+  const ids = new Set(scenes.map((row) => row.id));
+  const archives = new Map<string, Scene[]>();
+  const places = scenes.filter((row) => {
+    if (!row.mergedInto || !ids.has(row.mergedInto)) return true;
+    const visits = archives.get(row.mergedInto) ?? [];
+    visits.push(row);
+    archives.set(row.mergedInto, visits);
+    return false;
+  });
   return (
     <>
       <h1>
@@ -158,7 +246,7 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
         Places
       </h1>
       <ul className="scene-cards">
-        {scenes.map((scene) => {
+        {places.map((scene) => {
           const updated = scene.updatedAt ?? scene.createdAt;
           return (
             <li key={scene.id}>
@@ -179,12 +267,35 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
                   <h2>{scene.name}</h2>
                   {simulated.has(scene.id) && <small>Simulated</small>}
                   <time dateTime={updated}>{date.format(new Date(updated))}</time>
+                  {!!scene.visitCount && (
+                    <small>
+                      {scene.visitCount} {scene.visitCount === 1 ? "visit" : "visits"}
+                    </small>
+                  )}
                 </div>
               </a>
+              <button
+                className="scene-delete"
+                aria-label={"Delete " + scene.name}
+                onClick={() => setDeleting(scene)}
+              >
+                <Trash2 />
+              </button>
+              {archives.has(scene.id) && (
+                <details className="merged-visits">
+                  <summary>Merged visits</summary>
+                  {archives.get(scene.id)?.map((visit) => (
+                    <a key={visit.id} href={"scene.html#" + encodeURIComponent(visit.id)}>
+                      {visit.name} · {date.format(new Date(visit.createdAt))}
+                    </a>
+                  ))}
+                </details>
+              )}
             </li>
           );
         })}
       </ul>
+      {extras}
     </>
   );
 }

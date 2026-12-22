@@ -29,6 +29,7 @@ from app.api.v1 import (
     live,
     modeling,
     phone,
+    place_records,
     places,
     plans,
     public,
@@ -114,3 +115,6 @@ api_v1.include_router(scenes.router)
 api_v1.include_router(scene_library.router)
 api_v1.include_router(modeling.router)
 api_v1.include_router(places.router)
+api_v1.include_router(places.place_router)
+api_v1.include_router(place_records.router)
+api_v1.include_router(place_records.scene_router)

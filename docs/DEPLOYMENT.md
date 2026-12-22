@@ -171,7 +171,7 @@ without them.
 - **two worker slots**: `WORKER_CONCURRENCY=1` general slot and `WORKER_CPU_ONLY_SLOTS=1`,
   which claims only recipes with no `gpu:` stage, so a one-minute `splat-ingest` is not
   queued behind a two-hour training run and two training runs never share the machine.
-- **a liveness check** on `GET /api/v1/health/live`, returning status and API version
+- **a liveness check** on `GET /healthz`, returning status and API version
   without opening a database session. `/api/v1/health` keeps its PostGIS check for
   humans and `deploy.yml`.
 - **`kill_signal = "SIGTERM"`, `kill_timeout = "30s"`.** The worker treats SIGTERM as a stop
@@ -336,7 +336,7 @@ automatic wake is unavailable: start `pnpm dev:research` locally or set
 **Expected quiet period:** with no active jobs or other database clients, allow about
 10 minutes from the last job finishing: five minutes until both worker groups stop
 (the capture loop can overshoot by one 30 s poll), then Neon's configured idle delay
-(five minutes for this deployment). Fly probes `/api/v1/health/live` every 15 s and
+(five minutes for this deployment). Fly probes `/healthz` every 15 s and
 no longer extend that delay. The web health hook polls the database-backed endpoint
 every 60 s while its tab is visible, so a visible Hexapod tab keeps Neon awake. A hidden
 tab never polled (TanStack Query's default, which `useHealth` now states explicitly), so
@@ -582,6 +582,13 @@ Independent archived captures and their R2 objects survive scene deletion.
   the machine and checks the UDP bind. `rtc.ips.includes` selects that exact
   local /32 for the UDP mux. `rtc.node_ip` advertises the allocated public IPv4
   with `use_external_ip=false` so STUN cannot substitute an egress address.
+  Fly machines cannot reach that UDP port or ICE TCP through the proxy, so
+  `start.py` also adds the machine's 6PN address (`FLY_PRIVATE_IP`) as a /128.
+  It matches no `node_ip` rule and stays an unrewritten host candidate, which
+  the `hex-scene-services` workers use directly over the private network.
+  Each worker logs `room_joined` with the selected `path` (expect
+  `udp fdaa:…:7882 host`), or one `room_join_failed` line with `stage` and
+  `reason` after the SDK's three retries.
 - Verify the selected candidate pair and actual media on a phone over Wi-Fi
   and cellular. Repeat with UDP blocked and check ICE TCP 7881. A successful
   HTTPS probe covers only signaling. There is no TURN relay for networks

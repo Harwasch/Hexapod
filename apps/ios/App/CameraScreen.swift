@@ -168,7 +168,12 @@ private typealias CameraStyle = HexStyle
             capture: capture,
             siteName: model.siteName, siteID: model.siteID, duration: model.captureDuration,
             train: { trainCapture = capture },
-            onSettings: onSettings, onSite: { showSites = true }, done: model.dismissCapture)
+            onSettings: onSettings, onSite: { showSites = true }, done: model.dismissCapture,
+            leave: {
+              model.requestedPlace = capture.id
+              model.dismissCapture()
+              onCaptures?()
+            })
         }
       }
     }
@@ -225,7 +230,7 @@ private typealias CameraStyle = HexStyle
       visible = true
       model.requestedPlace = nil
       permission = AVCaptureDevice.authorizationStatus(for: .video)
-      if model.scanRequested && (needsCameraEntry || usesArea || model.cameraReady || !allowed) { record() }
+      if model.scanRequested && (building || needsCameraEntry || usesArea || model.cameraReady || !allowed) { record() }
     }
     .onChange(of: scenePhase) { _, phase in
       if phase == .active { permission = AVCaptureDevice.authorizationStatus(for: .video) }
@@ -331,7 +336,10 @@ private typealias CameraStyle = HexStyle
           timer(date)
           Spacer()
           PlaceChoice(thumbnail: PlacePrompt.shared.thumbnail.flatMap { UIImage(data: $0) } ?? fixtureBackground,
-            name: RoomActivity.shared.suggestionName ?? model.siteName ?? "Places") { existing in
+            overlay: PlacePrompt.shared.offer?.overlay.flatMap { UIImage(data: $0) },
+            name: RoomActivity.shared.suggestionName ?? model.siteName ?? "Places",
+            autoJoin: PlacePrompt.shared.offer?.autoJoin
+              ?? (LaunchMode.current.showPlace ? PlaceAdmission.autoJoinSeconds : nil)) { existing in
               fixtureAnswered = true
               PlacePrompt.shared.choose(existing)
             }
@@ -586,6 +594,7 @@ private typealias CameraStyle = HexStyle
   let onSettings: (() -> Void)?
   let onSite: () -> Void
   let done: () -> Void
+  let leave: () -> Void
   @State private var replay = false
   @State private var queue = CaptureUploadQueue.shared
   @Environment(\.scenePhase) private var scenePhase
@@ -629,7 +638,7 @@ private typealias CameraStyle = HexStyle
             Button {
               if issue == "Sign in" { onSettings?() }
               else if issue == "Location needed" { onSite() }
-              else { Task { await upload() } }
+              else { Task { await upload(manual: true) } }
             } label: {
               Image(systemName: issue == "Sign in" ? "key" :
                 (issue == "Location needed" ? "location.slash" : "arrow.clockwise")).instrument()
@@ -659,11 +668,18 @@ private typealias CameraStyle = HexStyle
         await queue.refresh(capture, reconcile: true)
       }
     }
+    .task(id: PostScanExit.leaves(transfer.phase, replaying: replay)) {
+      guard !LaunchMode.current.isUITest, PostScanExit.leaves(transfer.phase, replaying: replay) else { return }
+      do { try await Task.sleep(for: PostScanExit.beat) } catch { return }
+      if PostScanExit.leaves(transfer.phase, replaying: replay) { leave() }
+    }
     .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await upload() } } }
     .onChange(of: siteID) { _, _ in Task { await upload() } }
     .sheet(isPresented: $replay) { CaptureReplay(directory: capture.directory) }
   }
-  private func upload() async { await queue.enqueue(capture, siteName: siteName, siteID: siteID) }
+  private func upload(manual: Bool = false) async {
+    await queue.enqueue(capture, siteName: siteName, siteID: siteID, manual: manual)
+  }
 }
 
 @MainActor private struct CaptureReplay: View {

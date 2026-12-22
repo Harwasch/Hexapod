@@ -56,6 +56,9 @@ class Settings(BaseSettings):
     environment: str = Field(default="development", alias="APP_ENV")
     database_url: str = "postgresql+psycopg://twin:twin@localhost:5432/twin"
     test_database_url: str = "postgresql+psycopg://twin:twin@localhost:5432/twin_test"
+    # libpq connect_timeout for every pooled connection, unless the URL sets one.
+    # Bounds the startup warm-up and a request's checkout when Neon is waking.
+    database_connect_timeout_s: int = 10
     api_cors_origins: list[str] = Field(
         default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
     )

@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.models import Capture, Job
-from app.models.enums import CaptureKind, UploadStatus
+from app.models import Capture, CaptureFile, Job
+from app.models.enums import CaptureKind, CaptureStatus, UploadStatus
+from app.models.scene import Scene, SceneScan
 from app.schemas.capture import CaptureCreate, CaptureFileCreate, CaptureFileRead
 from app.schemas.job import JobCreate
-from app.services import captures, jobs, phone_access
-from app.services.errors import ConflictError, InvalidInputError
+from app.services import bundle_segments, captures, jobs, phone_access, phone_history
+from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.storage import ObjectStorage
 
 FORMAT = "hex-capture-v1"
@@ -29,6 +31,7 @@ def begin(
     payload: CaptureCreate,
     *,
     phone_settings: Settings | None = None,
+    device: str | None = None,
 ) -> Capture:
     # The client persists this UUID BEFORE its first request. A lost response must not
     # create a second capture. Transaction lock also covers simultaneous first requests.
@@ -42,11 +45,22 @@ def begin(
     requested = MODEL_FORMAT if version == 2 else FORMAT
     slug = f"hex-{bundle_id}"
     existing = db.scalar(select(Capture).where(Capture.slug == slug))
+    if phone_settings is not None:
+        if existing is not None:
+            phone_access.controlled_capture(db, existing.id, device)
+        scan = db.get(SceneScan, bundle_id, with_for_update=True, populate_existing=True)
+        if scan is not None:
+            place = db.get(Scene, scan.scene_id)
+            if not place or not place.phone_owned:
+                raise NotFoundError("scan", bundle_id)
+            if scan.device_hash is not None and scan.device_hash != device:
+                raise NotFoundError("scan", bundle_id)
+            if device and scan.device_hash is None:
+                scan.device_hash = device
     if existing is not None:
-        if phone_settings is not None:
-            phone_access.capture(db, existing.id)
         if existing.metadata_.get("bundleFormat") != requested:
             raise ConflictError("bundle identifier belongs to another capture")
+        bind(db, existing, device)
         return existing
     if payload.kind != CaptureKind.VIDEO:
         raise InvalidInputError("a capture bundle must have kind video")
@@ -60,7 +74,19 @@ def begin(
     value = payload.model_copy(
         update={"slug": slug, "metadata": {**payload.metadata, "bundleFormat": requested}}
     )
-    return captures.create_capture(db, value, scan_id=bundle_id)
+    return captures.create_capture(db, value, scan_id=bundle_id, device=device)
+
+
+def bind(db: Session, capture: Capture, device: str | None) -> None:
+    """Claim an unbound (legacy) bundle for the first installation to name it.
+
+    Never rebinds. `begin` holds the bundle's advisory lock, and a racing
+    claim from elsewhere loses on the primary key.
+    """
+    if device:
+        if not phone_history.claim_capture(db, capture.id, device):
+            raise NotFoundError("capture", capture.id)
+        db.commit()
 
 
 def locked_capture(db: Session, capture_id: uuid.UUID) -> Capture:
@@ -75,7 +101,6 @@ def locked_capture(db: Session, capture_id: uuid.UUID) -> Capture:
 def register(
     db: Session, storage: ObjectStorage, capture_id: uuid.UUID, payload: CaptureFileCreate
 ) -> CaptureFileRead:
-    capture = locked_capture(db, capture_id)
     if (
         payload.filename != "capture.hexcap"
         or payload.content_type != CONTENT_TYPE
@@ -85,24 +110,65 @@ def register(
         raise InvalidInputError(
             "bundle requires capture.hexcap, its content type and positive bytes"
         )
+    # Any bundle registration also abandons other phones' silent uploads, so one
+    # expired archive cannot hold a capture queue (or its storage) forever.
+    captures.expire_stale_uploads(db, storage)
+    # The sweep can commit. Acquire the registration lock only afterwards.
+    capture = locked_capture(db, capture_id)
+    bundle_segments.refuse_incomplete(capture, registering=payload.bytes)
     if capture.files:
         if len(capture.files) != 1:
             raise ConflictError("bundle requires exactly one archive")
         file = capture.files[0]
-        if (
-            file.filename != payload.filename
-            or file.bytes != payload.bytes
-            or file.content_type != CONTENT_TYPE
-            or file.status not in (UploadStatus.IN_PROGRESS, UploadStatus.COMPLETE)
-        ):
+        db.refresh(file, with_for_update=True)
+        if file.filename != payload.filename or file.content_type != CONTENT_TYPE:
             raise ConflictError("bundle upload differs from the existing upload")
-        return captures.file_to_read(file)
+        if file.status is UploadStatus.COMPLETE:
+            if file.bytes != payload.bytes:
+                raise ConflictError("bundle upload differs from the existing upload")
+            return captures.file_to_read(file)
+        if (
+            file.status is UploadStatus.IN_PROGRESS
+            and file.bytes == payload.bytes
+            and not captures.expire_if_stale(storage, file)
+        ):
+            file.updated_at = datetime.now(tz=UTC)
+            db.commit()
+            return captures.file_to_read(file)  # resume
+        # A manual retry after an expired, aborted or failed upload, or a rebuilt
+        # archive of another size, restarts the same bundle on the same row.
+        return restart(db, storage, capture, file, payload)
     return captures.register_file(db, storage, capture_id, payload).file
+
+
+def restart(
+    db: Session,
+    storage: ObjectStorage,
+    capture: Capture,
+    file: CaptureFile,
+    payload: CaptureFileCreate,
+) -> CaptureFileRead:
+    if capture.status not in (CaptureStatus.AWAITING_FILES, CaptureStatus.NOT_STARTED):
+        raise ConflictError(f"capture {capture.id} is {capture.status.value}")
+    captures.drop_upload(storage, file)
+    assert payload.bytes is not None
+    file.bytes = payload.bytes
+    file.upload_id = storage.create_multipart(file.storage_key, CONTENT_TYPE)
+    file.parts_total = captures.count_parts(payload.bytes, captures.choose_part_size(payload.bytes))
+    file.parts_completed = 0
+    file.checksum = None
+    file.status = UploadStatus.IN_PROGRESS
+    file.updated_at = datetime.now(tz=UTC)
+    capture.status = CaptureStatus.AWAITING_FILES
+    db.commit()
+    db.refresh(file)
+    return captures.file_to_read(file)
 
 
 def completed_capture(db: Session, capture_id: uuid.UUID) -> Capture:
     """Lock and validate the single completed archive for processing or correction."""
     capture = locked_capture(db, capture_id)
+    bundle_segments.refuse_incomplete(capture)
     if (
         len(capture.files) != 1
         or capture.files[0].status != UploadStatus.COMPLETE

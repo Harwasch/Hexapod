@@ -1,7 +1,38 @@
 import * as T from "three";
+import { decode } from "@twin/live";
 import type { Factory } from "./layer";
+import { depthPatch } from "./patch";
+import { LOD_FALLBACK_MS, meshBundle, type Chunk } from "../lod";
 
-export const mesh: Factory = () => {
+function triangles(p: Chunk) {
+  if (!p.values.every(Number.isFinite)) throw Error("Invalid mesh");
+  const geometry = new T.BufferGeometry();
+  geometry.setAttribute("position", new T.Float32BufferAttribute(p.values, 3));
+  geometry.setIndex(p.indices);
+  return geometry;
+}
+
+/** Proposed persisted chunk ID `mesh:<sensor>:<anchor>`, matching the room key. */
+function liveKey(id: string) {
+  const [kind, sensor, anchor] = id.split(":");
+  return kind === "mesh" && sensor && anchor ? "\0live:" + sensor + ":" + anchor : undefined;
+}
+
+// Enough parallel reads to fill a link without starving Photo.
+const CONCURRENT = 6;
+
+export const mesh: Factory = ({
+  state,
+  preview,
+  invalidate,
+  camera,
+  lod,
+  bytes,
+  cutaway,
+  lodDeadline,
+}) => {
+  // The coarse level shares the manifest's budget; finer levels get longer.
+  const deadline = lodDeadline ?? Date.now() + LOD_FALLBACK_MS;
   const group = new T.Group();
   const anchors = new Map<string, () => void>();
   const edgeMaterial = new T.LineBasicMaterial({
@@ -10,40 +41,210 @@ export const mesh: Factory = () => {
     opacity: 0.22,
     depthWrite: false,
   });
+  cutaway?.apply(edgeMaterial, true);
+  function surface(geometry: T.BufferGeometry, color: number, pose?: number[]) {
+    const material = new T.MeshStandardMaterial({
+      color: color || 0xe9edf2,
+      side: T.DoubleSide,
+      flatShading: true,
+      roughness: 0.95,
+      polygonOffset: true,
+      polygonOffsetFactor: 1,
+      polygonOffsetUnits: 1,
+    });
+    cutaway?.apply(material);
+    const node = new T.Mesh(geometry, material);
+    node.userData.pick = true;
+    if (pose) {
+      node.position.fromArray(pose);
+      node.quaternion.fromArray(pose, 3).normalize();
+    }
+    const wire = new T.LineSegments(new T.WireframeGeometry(geometry), edgeMaterial);
+    node.add(wire);
+    return {
+      node,
+      dispose() {
+        node.removeFromParent();
+        geometry.dispose();
+        material.dispose();
+        wire.geometry.dispose();
+      },
+    };
+  }
+  function draw(key: string, geometry: T.BufferGeometry, color: number, pose?: number[]) {
+    const part = surface(geometry, color, pose);
+    group.add(part.node);
+    anchors.set(key, () => part.dispose());
+  }
+  const saved = new Map<string, { version: number; abort: AbortController }>();
+  let pending = 0;
+  let closed = false;
+  const raw = new Set<string>();
+
+  // Coarse first: the whole place at the lowest level in one read, then finer
+  // levels replace it. Chunks committed after the manifest load individually.
+  let covered = 0;
+  let levels = 0;
+  let coarse: { dispose: () => void } | undefined;
+  const lodAbort = new AbortController();
+  const coveredVersions = new Set<number>();
+  function fallback() {
+    lodAbort.abort();
+    coarse?.dispose();
+    coarse = undefined;
+    covered = 0;
+    group.userData.lod = 0;
+    if (!closed) invalidate();
+  }
+  async function refine() {
+    const manifest = await lod;
+    if (!manifest || !bytes || closed) return;
+    const ordered = [...manifest.mesh].sort((a, b) => a.level - b.level);
+    if (!ordered.length) return;
+    covered = manifest.version;
+    for (const e of state.at(Infinity).elements)
+      if (e.layer === "mesh" && e.class === "chunk" && e.version <= covered)
+        coveredVersions.add(e.version);
+    invalidate();
+    for (const level of ordered) {
+      const wait = levels ? 15000 : Math.max(0, deadline - Date.now());
+      const timeout = new AbortController();
+      const timer = setTimeout(() => timeout.abort(), wait);
+      const signal = AbortSignal.any([lodAbort.signal, timeout.signal]);
+      const data = await bytes(level.path, signal).finally(() => clearTimeout(timer));
+      if (closed || lodAbort.signal.aborted) return;
+      const node = new T.Group();
+      node.name = "lod";
+      const parts = meshBundle(data).map((p) => surface(triangles(p), p.color));
+      if (!parts.length) throw Error("Empty mesh level");
+      for (const part of parts) node.add(part.node);
+      coarse?.dispose();
+      group.add(node);
+      coarse = {
+        dispose() {
+          parts.forEach((part) => part.dispose());
+          node.removeFromParent();
+        },
+      };
+      levels++;
+      group.userData.lod = levels;
+      invalidate();
+    }
+  }
+  // Hold chunk reads until the manifest answers, so nothing is read twice.
+  let ready = !lod;
+  void lod
+    ?.catch(() => null)
+    .finally(() => {
+      ready = true;
+      if (!closed) invalidate();
+    });
+  void refine().catch(() => {
+    // Keep a usable coarse level if a later refinement fails.
+    if (!coarse) fallback();
+  });
+
+  const where = new T.Vector3();
   return {
     group,
+    frame(ms) {
+      if (!group.visible || !ready) return;
+      const rows = state.at(ms).elements;
+      if (covered) {
+        // A whole-place packet has no sensor IDs. If any covered anchor
+        // disappears or is restored, redraw the surviving revisions separately.
+        const inputs = rows.filter(
+          (e) => e.layer === "mesh" && e.class === "chunk" && e.version <= covered,
+        );
+        if (
+          inputs.length !== coveredVersions.size ||
+          inputs.some((e) => !coveredVersions.has(e.version))
+        )
+          fallback();
+      }
+      const chunks = rows.filter(
+        (e) =>
+          e.layer === "mesh" &&
+          e.class === "chunk" &&
+          (!covered || e.version > covered) &&
+          !raw.has(liveKey(e.id) ?? ""),
+      );
+      const persisted = rows.some((e) => e.layer === "mesh" && e.class === "chunk");
+      // Use measured depth surfaces for older scans with no anchor archive.
+      const wanted = new Map(
+        (raw.size || persisted || covered
+          ? chunks
+          : rows.filter((e) => e.layer === "photo" && e.class === "keyframe")
+        ).map((e) => [e.id, e]),
+      );
+      for (const [id, job] of saved)
+        if (wanted.get(id)?.version !== job.version) {
+          job.abort.abort();
+          saved.delete(id);
+          anchors.get(id)?.();
+          anchors.delete(id);
+        }
+      // Nearest first, so the view the user is looking at fills in first.
+      const queue = Array.from(wanted.values()).filter((e) => !saved.has(e.id));
+      const distance = (pose: number[]) =>
+        where.fromArray(pose).distanceToSquared(camera.position) || 0;
+      if (queue.length > CONCURRENT - pending)
+        queue.sort((a, b) => distance(a.pose) - distance(b.pose));
+      for (const e of queue) {
+        if (pending >= CONCURRENT) break;
+        const id = e.id;
+        const abort = new AbortController();
+        saved.set(id, { version: e.version, abort });
+        pending++;
+        void preview(e.version, abort.signal)
+          .then((data) => {
+            if (abort.signal.aborted) return;
+            if (e.layer === "photo") draw(id, depthPatch(data).geometry, 0xb4c6d8, e.pose);
+            else {
+              const p = decode(new Uint8Array(data));
+              if (p.kind === "add" || p.kind === "update") draw(id, triangles(p), p.color, e.pose);
+            }
+          })
+          .catch(() => {
+            /* A corrupt revision must not break the remaining anchors. */
+          })
+          .finally(() => {
+            pending--;
+            if (!closed) invalidate();
+          });
+      }
+    },
     packet(id, p) {
       if (!("anchor" in p)) return;
-      const key = id + ":" + String(p.anchor);
+      const key = "\0live:" + id + ":" + String(p.anchor);
       anchors.get(key)?.();
       anchors.delete(key);
-      if (p.kind === "remove") return;
-      const geometry = new T.BufferGeometry();
-      geometry.setAttribute("position", new T.Float32BufferAttribute(p.values, 3));
-      geometry.setIndex(p.indices);
-      const surface = new T.Mesh(
-        geometry,
-        new T.MeshStandardMaterial({
-          color: p.color || 0xe9edf2,
-          side: T.DoubleSide,
-          flatShading: true,
-          roughness: 0.95,
-          polygonOffset: true,
-          polygonOffsetFactor: 1,
-          polygonOffsetUnits: 1,
-        }),
-      );
-      const wire = new T.LineSegments(new T.WireframeGeometry(geometry), edgeMaterial);
-      surface.add(wire);
-      group.add(surface);
-      anchors.set(key, () => {
-        group.remove(surface);
-        geometry.dispose();
-        surface.material.dispose();
-        wire.geometry.dispose();
-      });
+      if (p.kind === "remove") {
+        raw.delete(key);
+        return;
+      }
+      // The room copy is newer than the saved revision of the same anchor.
+      const stored = "mesh:" + id + ":" + String(p.anchor);
+      anchors.get(stored)?.();
+      anchors.delete(stored);
+      saved.get(stored)?.abort.abort();
+      saved.delete(stored);
+      raw.add(key);
+      draw(key, triangles(p), p.color);
+    },
+    leave(id) {
+      for (const key of raw) {
+        if (!key.startsWith("\0live:" + id + ":")) continue;
+        anchors.get(key)?.();
+        anchors.delete(key);
+        raw.delete(key);
+      }
     },
     dispose() {
+      closed = true;
+      lodAbort.abort();
+      coarse?.dispose();
+      saved.forEach((job) => job.abort.abort());
       anchors.forEach((remove) => remove());
       edgeMaterial.dispose();
     },

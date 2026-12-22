@@ -122,3 +122,30 @@ async def test_unexpected_signaling_endpoint_fails_before_join(monkeypatch):
     with pytest.raises(ValueError, match="Wrong room"):
         await smoke.run("https://api", 5, True, {}, "wss://room.invalid")
     delete.assert_awaited_once()
+
+
+def test_failed_request_reports_only_method_route_and_status(capsys, monkeypatch):
+    import asyncio
+
+    import aiohttp
+    from multidict import CIMultiDict, CIMultiDictProxy
+    from yarl import URL
+
+    from scripts import prod_smoke
+
+    info = aiohttp.RequestInfo(
+        URL("https://api/api/v1/scenes/0a1b2c3d-0000-4000-8000-00000000abcd/snapshot?t=secret"),
+        "GET",
+        CIMultiDictProxy(CIMultiDict({"Authorization": "Bearer hush"})),
+    )
+
+    async def fail(*args):
+        raise aiohttp.ClientResponseError(info, (), status=409, message="body secret")
+
+    monkeypatch.setattr(prod_smoke, "run", fail)
+    monkeypatch.setenv("API_WRITE_TOKEN", "x")
+    monkeypatch.setattr("sys.argv", ["prod_smoke", "https://api/api/v1"])
+    assert asyncio.run(prod_smoke.main()) == 1
+    out = capsys.readouterr().out
+    assert '"failed": "GET /api/v1/scenes/{id}/snapshot 409"' in out
+    assert "secret" not in out and "hush" not in out and "0a1b2c3d" not in out

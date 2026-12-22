@@ -14,18 +14,25 @@ export interface Item {
 
 export function AgentPanel({
   read,
+  status,
   items,
   active,
   close,
 }: {
   read: Context["read"];
+  status?: string;
   items: Item[];
   active?: Item;
   close: () => void;
 }) {
   const record = active?.instance;
   const entry = active?.element;
-  const count = items.filter((x) => x.instance ?? x.element.id.startsWith("agent:model:")).length;
+  const count = items.filter(
+    (x) =>
+      !!x.instance ||
+      x.element.id.startsWith("agent:model:") ||
+      (x.element.layer === "agent" && !status),
+  ).length;
   return (
     <>
       <details className="agent-key">
@@ -35,6 +42,7 @@ export function AgentPanel({
             <Check />
             {count}
           </b>
+          {status && <span role="status">{status}</span>}
         </summary>
         <Activity read={read} />
       </details>

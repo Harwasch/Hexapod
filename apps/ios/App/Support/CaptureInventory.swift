@@ -57,7 +57,7 @@ enum CaptureInventory {
     }
   }
 
-  static func list(at root: URL) throws -> [LocalCapture] {
+  static func list(at root: URL, forPlaces: Bool = false) throws -> [LocalCapture] {
     try lock.withLock {
       let quarantine = root.deletingLastPathComponent().appendingPathComponent("Quarantine/Captures")
       var rows: [LocalCapture] = []
@@ -68,7 +68,10 @@ enum CaptureInventory {
       for directory in try folders(root) where !RecordingDirectories.shared.contains(directory) {
         let capture = LocalCapture(directory: directory, upload: nil)
         do {
-          guard let row = try inspect(capture) else { continue }
+          guard let row = try inspect(capture) else {
+            if forPlaces { rows.append(LocalCapture(directory: directory, upload: nil, quarantined: true)) }
+            continue
+          }
           if let upload = row.upload, !upload.uploadComplete, !sessions.insert(upload.bundleID).inserted {
             throw UploadError.invalidState
           }
@@ -76,6 +79,28 @@ enum CaptureInventory {
         } catch {
           guard !RecordingDirectories.shared.contains(directory) else { continue }
           rows.append(isolate(capture, in: quarantine, error: error))
+        }
+      }
+      if forPlaces {
+        // These are read-only evidence. Never feed them to recovery, upload or training.
+        let base = root.deletingLastPathComponent()
+        let discarded = base.appendingPathComponent("DiscardedScans")
+        for folder in (try? folders(discarded)) ?? [] {
+          rows.append(LocalCapture(directory: folder, upload: nil, quarantined: true))
+        }
+        var known = Set(rows.map(\.id))
+        for name in ["Uploads", "ScanData"] {
+          for folder in (try? folders(base.appendingPathComponent(name))) ?? [] {
+            let id = folder.lastPathComponent
+            let original = root.appendingPathComponent(id)
+            guard !known.contains(id), !RecordingDirectories.shared.contains(original),
+              !FileManager.default.fileExists(atPath: original.path),
+              let files = try? FileManager.default.contentsOfDirectory(atPath: folder.path),
+              !Set(files).isDisjoint(with: ["upload.json", "capture.hexcap", "mesh.ply", "place.json", "model.usdz"])
+            else { continue }
+            known.insert(id)
+            rows.append(LocalCapture(directory: folder, upload: nil, quarantined: true))
+          }
         }
       }
       return rows.sorted { $0.id < $1.id }
@@ -101,7 +126,11 @@ enum CaptureInventory {
         (manifest.engine == "area") == capture.frozenArea else { throw CaptureError.invalidFile }
     }
     if capture.frozenArea { _ = try AreaInventory.load(directory) }
-    if names.contains("session.jsonl") { try SessionJournal.read(in: directory) { _ in } }
+    if names.contains("session.jsonl"),
+      manifest?.files.contains(where: { $0.path == "session.jsonl" }) == true
+        || !SessionJournal.replayOmitted(in: directory) {
+      try SessionJournal.read(in: directory) { _ in }
+    }
     let job = try ModelJob.load(for: capture, manifest: manifest)
     let file = capture.uploadDirectory.appendingPathComponent("upload.json")
     let upload = fm.fileExists(atPath: file.path) ? try UploadState.load(from: file) : nil
@@ -139,10 +168,20 @@ enum CaptureInventory {
     return LocalCapture(directory: location, upload: nil, quarantined: true)
   }
 
+  // Serialize the upload.json rename with inspect(), which would otherwise
+  // quarantine a healthy scan if the file vanished between stat and load.
+  static func requireFullArchive(for capture: LocalCapture) throws {
+    try lock.withLock {
+      _ = try validate(capture.directory)
+      try FullArchive.require(in: capture.uploadDirectory)
+    }
+  }
+
   private static func validate(_ directory: URL) throws -> CaptureManifest {
     let manifest = try ScanMetadata.manifest(directory)
     var names: Set<String> = ["manifest.json"]
-    for file in manifest.files {
+    // Builds 41–44 listed the growing lifecycle tail; its Stop-time size is stale by design.
+    for file in manifest.files where !CaptureManifest.mutableMembers.contains(file.path) {
       guard CaptureBundleWriter.safeName(file.path), names.insert(file.path).inserted,
         file.bytes < 8_589_934_592 else { throw CaptureError.invalidFile }
       let url = directory.appendingPathComponent(file.path)

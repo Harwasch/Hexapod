@@ -116,15 +116,15 @@
         }
         index += 1
       }
-      for fix in locations where fix.isValid { try bundle.appendLocation(fix) }
+      for fix in locations { journal.location(fix, bundle: bundle) }
       if !preview.mesh.faces.isEmpty {
         let mesh = directory.appendingPathComponent("mesh.ply")
-        try preview.mesh.encoded().write(to: mesh, options: .atomic)
-        try FileManager.default.linkItem(at: mesh, to: ScanSidecars(capture: directory).meshURL)
+        journal.optional("areaMesh") {
+          try preview.mesh.encoded().write(to: mesh, options: .atomic)
+          try FileManager.default.linkItem(at: mesh, to: ScanSidecars(capture: directory).meshURL)
+        }
       }
-      try JSONEncoder().encode(details).write(
-        to: directory.appendingPathComponent("capture-info.json"),
-        options: .atomic)
+      journal.saveDetails(details, bundle: bundle)
       return try journal.publish(bundle, model: true, video: false)
     }
   }

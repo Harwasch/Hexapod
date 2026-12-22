@@ -6,11 +6,13 @@ undeclared payloads, expanded sizes and malformed frame identities fail closed.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
 import shutil
 import tarfile
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -21,6 +23,7 @@ import numpy.typing as npt
 from PIL import Image
 
 import video
+from errors import ArchiveIncompleteError as ArchiveIncompleteError
 
 F64 = npt.NDArray[np.float64]
 NAME = re.compile(r"[A-Za-z0-9_.-]{1,99}\Z")
@@ -668,7 +671,25 @@ def read_bundle(directory: Path) -> Bundle:
     return Bundle(directory, manifest, frames, locations, location, stills)
 
 
-def unpack(archive: Path, destination: Path) -> Bundle:
+#: Where the worker puts live segments beside the archive (apps/api bundle_segments).
+LIVE_DIR = "live"
+
+
+def bundle_input(upload: Path) -> tuple[Path, list[Path]]:
+    """The one `.hexcap` archive of an upload input, and its live segments, if any.
+
+    Segments are small USTARs of whole members the phone uploaded while it was still
+    recording, and so left out of the archive. The manifest still lists them.
+    """
+    files = [p for p in upload.iterdir() if p.is_file()] if upload.is_dir() else [upload]
+    if len(files) != 1 or files[0].suffix != ".hexcap":
+        raise ValueError("bundle input must be exactly one .hexcap archive")
+    live = upload / LIVE_DIR if upload.is_dir() else None
+    segments = sorted(live.glob("*.hexseg")) if live is not None and live.is_dir() else []
+    return files[0], segments
+
+
+def unpack(archive: Path, destination: Path, segments: Sequence[Path] = ()) -> Bundle:
     destination.mkdir(parents=True, exist_ok=False)
     try:
         total = 0
@@ -687,7 +708,101 @@ def unpack(archive: Path, destination: Path) -> Bundle:
                     raise ValueError("missing archive member")
                 with source, (destination / name).open("xb") as target:
                     shutil.copyfileobj(source, target, length=1024 * 1024)
+        # Always: a shortened archive whose segments were all lost has none.
+        total += fill_from_segments(destination, seen, segments, MAX_BYTES - total)
         return read_bundle(destination)
     except Exception:
         shutil.rmtree(destination)
         raise
+
+
+MAX_SEGMENT = 8 << 20
+
+
+def segment_members(data: bytes) -> dict[str, bytes]:
+    """Read only the phone's bounded USTAR subset. Never interpret PAX/GNU
+    extensions, sparse maps or link targets. Validate the whole segment before
+    accepting any member, including one preceding a duplicate.
+    """
+    members: dict[str, bytes] = {}
+    offset = 0
+    if len(data) > MAX_SEGMENT or len(data) % 512:
+        raise ValueError("invalid segment length")
+    while offset + 1024 <= len(data):
+        header = data[offset : offset + 512]
+        if not any(header):
+            if any(data[offset:]):
+                raise ValueError("invalid segment trailer")
+            return members
+        if header[257:265] != b"ustar\x0000" or header[156:157] != tarfile.REGTYPE:
+            raise ValueError("expected a USTAR regular file")
+        member = tarfile.TarInfo.frombuf(header, "ascii", "strict")
+        name = safe_name(member.name)
+        offset += 512
+        end = offset + member.size
+        if (
+            name in members
+            or name == "manifest.json"
+            or len(members) >= 512
+            or member.size < 1
+            or end > len(data) - 1024
+        ):
+            raise ValueError("invalid segment member")
+        members[name] = data[offset:end]
+        offset = (end + 511) // 512 * 512
+    raise ValueError("missing segment trailer")
+
+
+def fill_from_segments(
+    destination: Path, seen: set[str], segments: Sequence[Path], budget: int
+) -> int:
+    """Restore only absent files matching the archive's own size and SHA-256.
+
+    The manifest gives a digest only to members the archive left out. Any of them
+    still absent afterwards raises ArchiveIncompleteError.
+    """
+    manifest_path = destination / "manifest.json"
+    if "manifest.json" not in seen or manifest_path.stat().st_size > MAX_MANIFEST:
+        return 0
+    manifest = json.loads(manifest_path.read_text())
+    entries = manifest.get("files") if isinstance(manifest, dict) else None
+    if not isinstance(entries, list):
+        return 0
+    wanted = {
+        safe_name(entry.get("path")): (integer(entry.get("bytes"), "bytes"), entry["sha256"])
+        for entry in entries
+        if isinstance(entry, dict) and entry.get("path") not in seen and "sha256" in entry
+    }
+    added = 0
+    if len(segments) > 4096:
+        raise ValueError("too many live segments")
+    for segment in segments:
+        if not wanted:
+            break
+        try:
+            if segment.is_symlink() or not segment.is_file():
+                continue
+            with segment.open("rb") as source:
+                members = segment_members(source.read(MAX_SEGMENT + 1))
+        except (OSError, ValueError, tarfile.TarError):
+            # Another copy may survive. read_bundle rejects any remaining hole.
+            continue
+        for name, payload in members.items():
+            if name not in wanted or wanted[name] != (
+                len(payload),
+                hashlib.sha256(payload).hexdigest(),
+            ):
+                continue
+            added += len(payload)
+            if added > budget:
+                raise ValueError("bundle exceeds resource limits")
+            with (destination / name).open("xb") as target:
+                target.write(payload)
+            seen.add(name)
+            del wanted[name]
+    if wanted:
+        raise ArchiveIncompleteError(
+            f"{len(wanted)} promised members are in no live segment: "
+            + diagnostic_names(set(wanted))
+        )
+    return added

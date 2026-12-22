@@ -11,6 +11,7 @@ private struct RemoteFile: Decodable {
   var id: String
   var status: String
   var bytes: UInt64?
+  var uploadId: String?
   var partsCompleted: Int?
   var partsTotal: Int?
 }
@@ -56,6 +57,11 @@ private struct Complete: Encodable { var parts: [CompletedPart] }
 protocol PartSession: Sendable {
   func activeParts() async throws -> Set<Int>
   func submit(_ request: URLRequest, file: URL, part: Int)
+  func cancelAll()
+}
+
+extension PartSession {
+  func cancelAll() {}
 }
 
 extension URLSession: PartSession {
@@ -74,6 +80,8 @@ extension URLSession: PartSession {
     task.taskDescription = String(part)
     task.resume()
   }
+
+  func cancelAll() { invalidateAndCancel() }
 }
 
 /// One durable archive per instance. Recreate with the same directory/base URL and
@@ -93,6 +101,7 @@ public actor BundleUploader {
   private var retrying = false
   private var windowError: UploadError?
   private var phase: UploadDiagnostics.Phase = .begin
+  private var abandoned = false
   private var pumping = false
   private var pumpAgain = false
   private var eventsFinished: (@MainActor @Sendable () -> Void)?
@@ -173,12 +182,14 @@ public actor BundleUploader {
   /// Reattach first. Wait for iOS to deliver outstanding ETags before planning a new window.
   /// Retain this uploader until events have drained. No App or UI dependency is needed.
   public func onBackgroundEventsFinished(_ completion: @escaping @MainActor @Sendable () -> Void) {
+    if abandoned { Task { @MainActor in completion() }; return }
     let previous = eventsFinished
     eventsFinished = { previous?(); completion() }
     _ = session()
   }
 
   private func save() throws {
+    guard !abandoned else { throw CancellationError() }
     defer { changes.continuation.yield() }
     try state.save(to: directory.appendingPathComponent("upload.json"))
   }
@@ -194,6 +205,7 @@ public actor BundleUploader {
       // Linux tests compile the protocol/state; only iOS has durable background PUTs.
       config = .default
     #endif
+    config.timeoutIntervalForRequest = 90
     config.httpMaximumConnectionsPerHost = 1
     let delegate = TransferDelegate(
       sent: { [weak self] part, bytes in await self?.sent(part: part, bytes: bytes) },
@@ -215,19 +227,43 @@ public actor BundleUploader {
     request.httpMethod = method
     if refine { request.setValue("1", forHTTPHeaderField: "X-Hex-Refine") }
     let credential = try await token()
+    guard !abandoned else { throw CancellationError() }
     guard !credential.isEmpty else { throw UploadError.missingCredentials }
     request.setValue("Bearer " + credential, forHTTPHeaderField: "Authorization")
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     request.httpBody = try JSONEncoder().encode(body)
     let (data, response) = try await transport.data(for: request)
+    guard !abandoned else { throw CancellationError() }
     let status = response.statusCode
     guard (200..<300).contains(status) else {
+      if status == 409, UploadDiagnostics.code(data) == "archive_incomplete" {
+        throw UploadError.archiveIncomplete
+      }
       throw UploadError.http(status, detail: UploadDiagnostics.detail(data, credential: credential))
     }
     return try JSONDecoder().decode(Response.self, from: data)
   }
 
+  /// Stop this upload's part PUTs so a dead upload cannot hold the link or wake
+  /// the app again. The durable state and archive stay for a manual retry.
+  public func abandon() {
+    // Cancellation is asynchronous. This directory may immediately belong to a
+    // full replacement using the same part numbers and background identifier.
+    abandoned = true
+    if let completion = eventsFinished {
+      eventsFinished = nil
+      Task { @MainActor in completion() }
+    }
+    background?.cancelAll()
+    background = nil
+    outstanding = []
+    inFlight = [:]
+    changes.continuation.finish()
+  }
+
   public func resume() async throws {
+    guard !abandoned else { throw CancellationError() }
+    if state.archiveIncomplete == true { throw UploadError.archiveIncomplete }
     if state.uploadComplete {
       // The old single-part uploader left its final body behind.
       try removeStaleBodies(keeping: [])
@@ -238,21 +274,24 @@ public actor BundleUploader {
   }
 
   private func advance() async throws {
-    guard eventsFinished == nil, outstanding.isEmpty, !state.uploadComplete else { return }
+    guard !abandoned, eventsFinished == nil, outstanding.isEmpty, !state.uploadComplete else { return }
     if pumping {
       pumpAgain = true
       return
     }
     pumping = true
     defer { pumping = false }
+    var retries = 0
     repeat {
       pumpAgain = false
       phase = state.captureID == nil ? .begin : .parts
       var logged = false
       var finish: FinishBackgroundTask?
       do {
+        guard !abandoned else { return }
         let session = session()
         let active = try await session.activeParts()
+        guard !abandoned else { return }
         // A delegate callback crossed the task snapshot. Take a fresh one.
         if pumpAgain || eventsFinished != nil { continue }
         outstanding = active
@@ -278,7 +317,20 @@ public actor BundleUploader {
         try await pump(session)
         await finish?()
       } catch {
+        if abandoned { await finish?(); return }
         if !logged { log(error, phase: phase) }
+        // Reconcile from the durable identifiers, even after a lost /complete reply.
+        // Never replay a paid refinement or extend the part-window retry budget.
+        let transient: Bool
+        if case UploadError.http(let status, _) = error { transient = RetryPolicy.retryable(status: status) }
+        else { transient = RetryPolicy.retryable(error) }
+        if !logged, transient, retries < RetryPolicy.maximumRetries, !Task.isCancelled {
+          await finish?()
+          try await Task.sleep(for: RetryPolicy.delay(attempt: retries))
+          retries += 1
+          pumpAgain = true
+          continue
+        }
         state.record(error)
         try? save()
         await finish?()
@@ -344,6 +396,9 @@ public actor BundleUploader {
     guard file.bytes == state.totalBytes else { throw UploadError.changedArchive }
     if let fileID = state.fileID, fileID != file.id { throw UploadError.invalidState }
     state.fileID = file.id
+    if file.status != "complete", let upload = file.uploadId {
+      state.resumeMultipart(upload)
+    }
     state.observe(completed: file.partsCompleted, total: file.partsTotal)
     state.clearInterruption()
     if file.status == "complete" { state.storedInCloud = true }
@@ -388,6 +443,7 @@ public actor BundleUploader {
     }
     for part in parts {
       var put = URLRequest(url: part.url)
+      put.timeoutInterval = 90
       put.httpMethod = "PUT"
       // Never send the API bearer token to the signed object-storage URL.
       outstanding.insert(part.partNumber)
@@ -426,6 +482,7 @@ public actor BundleUploader {
   func completed(
     part: Int?, status: Int, etag: String?, error: (any Error)? = nil, response: Data? = nil
   ) async {
+    guard !abandoned else { return }
     guard let part else {
       log(error ?? UploadError.invalidState, phase: .parts, status: status, response: response)
       state.record(UploadError.invalidState)

@@ -47,22 +47,23 @@ function camera(color: number) {
     },
   };
 }
+// Batch all historical frustums and trails in a single draw. Snapshot rows
+// arrive in id order, which is not capture order (e.g. start10 and start2).
 export const cameras: Factory = ({ state }) => {
   const group = new T.Group();
-  const markers = new T.Points(
+  const markers = new T.LineSegments(
     new T.BufferGeometry(),
-    new T.PointsMaterial({
+    new T.LineBasicMaterial({
       color: provenance.observed,
-      size: 6,
-      sizeAttenuation: false,
       depthTest: false,
+      depthWrite: false,
       transparent: true,
+      opacity: 0.82,
     }),
   );
   markers.renderOrder = 5;
   group.add(markers);
   let marked = "";
-  const active = new Map<string, ReturnType<typeof camera>>();
   return {
     group,
     frame(ms) {
@@ -70,19 +71,53 @@ export const cameras: Factory = ({ state }) => {
         .at(ms)
         .elements.filter((e) => e.layer === "photo" && e.class === "keyframe");
       const key = frames.map((e) => e.version).join(",");
-      group.userData.active = active.size;
       if (key === marked) return;
       marked = key;
       group.userData.keyframes = frames.length;
-      markers.geometry.dispose();
-      markers.geometry = new T.BufferGeometry();
-      markers.geometry.setAttribute(
-        "position",
-        new T.Float32BufferAttribute(
-          frames.flatMap((e) => e.pose.slice(0, 3)),
-          3,
-        ),
+      const paths = new Map<string, T.Vector3>();
+      const points: T.Vector3[] = [];
+      frames.sort(
+        (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.version - b.version,
       );
+      for (const e of frames) {
+        const origin = new T.Vector3().fromArray(e.pose);
+        const rotation = new T.Quaternion().fromArray(e.pose, 3).normalize();
+        const corners = (
+          [
+            [-1, 1],
+            [1, 1],
+            [1, -1],
+            [-1, -1],
+          ] as const
+        ).map(([x, y]) =>
+          new T.Vector3(x * 0.16, y * 0.09, -0.23).applyQuaternion(rotation).add(origin),
+        );
+        corners.forEach((corner, i) =>
+          points.push(origin, corner, corner, corners[(i + 1) % 4] ?? corner),
+        );
+        const id = e.id.startsWith("kf:") ? e.id.split(":")[1] : e.evidenceRefs[0];
+        if (!id) continue;
+        const previous = paths.get(id);
+        if (previous) points.push(previous, origin);
+        paths.set(id, origin);
+      }
+      markers.geometry.dispose();
+      markers.geometry = new T.BufferGeometry().setFromPoints(points);
+    },
+    dispose() {
+      markers.geometry.dispose();
+      markers.material.dispose();
+    },
+  };
+};
+
+export const movingCameras: Factory = () => {
+  const group = new T.Group();
+  const active = new Map<string, ReturnType<typeof camera>>();
+  return {
+    group,
+    frame() {
+      group.userData.active = active.size;
     },
     packet(id, p, color) {
       if (p.kind !== "pose") return;
@@ -94,6 +129,7 @@ export const cameras: Factory = ({ state }) => {
       }
       if (!item) {
         item = camera(color);
+        item.frustum.name = "live:" + id;
         active.set(id, item);
         group.add(item.frustum, item.trail);
       }
@@ -122,8 +158,6 @@ export const cameras: Factory = ({ state }) => {
       }
     },
     dispose() {
-      markers.geometry.dispose();
-      markers.material.dispose();
       active.forEach((item) => item.dispose());
     },
   };

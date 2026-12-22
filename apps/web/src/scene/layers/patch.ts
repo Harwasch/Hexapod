@@ -7,7 +7,7 @@ export function depthPatch(data: ArrayBuffer) {
   const w = view.getUint16(4, true),
     h = view.getUint16(6, true);
   const end = 24 + 2 * w * h;
-  if (!w || !h || end >= data.byteLength || w * h > 7680) throw Error("Invalid depth grid");
+  if (!w || !h || end >= data.byteLength || w > 160 || h > 120) throw Error("Invalid depth grid");
   const fx = view.getFloat32(8, true),
     fy = view.getFloat32(12, true);
   const cx = view.getFloat32(16, true),
@@ -44,8 +44,16 @@ export function depthPatch(data: ArrayBuffer) {
   return { geometry, jpeg: data.slice(end) };
 }
 
+/**
+ * Photos sit on measured depth, while the ARKit mesh is smoothed and can lie
+ * a few centimetres in front, hiding the photo. Scale toward the capturing
+ * camera: from that camera the projection is unchanged.
+ */
+export const PULL = 0.98;
+
 export async function projection(data: ArrayBuffer, pose: number[]) {
   const { geometry, jpeg } = depthPatch(data);
+  geometry.scale(PULL, PULL, PULL);
   const bitmap = await createImageBitmap(new Blob([jpeg], { type: "image/jpeg" }));
   const map = new T.Texture(bitmap);
   map.flipY = false;
@@ -57,6 +65,7 @@ export async function projection(data: ArrayBuffer, pose: number[]) {
   mesh.position.fromArray(pose);
   mesh.quaternion.fromArray(pose, 3).normalize();
   mesh.renderOrder = 2;
+  mesh.userData.pick = true;
   return {
     mesh,
     dispose() {

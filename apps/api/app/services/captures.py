@@ -7,12 +7,13 @@ object itself goes browser -> object storage.
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 import time
 import uuid
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import segno
 from pydantic import ValidationError
@@ -20,7 +21,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session, selectinload
 
 from app.config import Settings
-from app.models import Artifact, Capture, CaptureFile, Job, JobStep, Site
+from app.models import Artifact, Capture, CaptureDevice, CaptureFile, Job, JobStep, Site
 from app.models.enums import ArtifactKind, CaptureStatus, RunStatus, UploadStatus
 from app.models.scene import SceneScan
 from app.schemas.capture import (
@@ -40,9 +41,11 @@ from app.schemas.capture import (
 from app.schemas.common import Attribution, LicenseMetadata, Provenance, TemporalExtent
 from app.schemas.job import JobRead
 from app.services import handoff
-from app.services.errors import ConflictError, InvalidInputError, NotFoundError
+from app.services.errors import ConflictError, GoneError, InvalidInputError, NotFoundError
 from app.services.slugs import slugify
 from app.storage import DEFAULT_EXPIRES_IN, MultipartPart, ObjectStorage
+
+logger = logging.getLogger(__name__)
 
 _MIB = 1024 * 1024
 
@@ -115,7 +118,11 @@ def _unique_slug(db: Session, base: str) -> str:
 
 
 def create_capture(
-    db: Session, payload: CaptureCreate, *, scan_id: uuid.UUID | None = None
+    db: Session,
+    payload: CaptureCreate,
+    *,
+    scan_id: uuid.UUID | None = None,
+    device: str | None = None,
 ) -> Capture:
     """A new capture, awaiting its files.
 
@@ -158,6 +165,11 @@ def create_capture(
             .where(SceneScan.id == scan_id, SceneScan.capture_id.is_(None))
             .values(capture_id=capture.id)
         )
+    if device:
+        # The installation binding commits with the row, so no window exists in
+        # which another phone could claim a just-created bundle.
+        db.flush()
+        db.add(CaptureDevice(capture_id=capture.id, device_hash=device))
     db.commit()
     db.refresh(capture)
     return capture
@@ -235,7 +247,9 @@ def create_handoff(db: Session, settings: Settings, capture_id: uuid.UUID) -> Ca
 
 
 def get_file(db: Session, capture_id: uuid.UUID, file_id: uuid.UUID) -> CaptureFile:
-    file = db.get(CaptureFile, file_id)
+    # Match bundle registration lock order before any provider-side effects.
+    db.execute(select(Capture.id).where(Capture.id == capture_id).with_for_update())
+    file = db.get(CaptureFile, file_id, with_for_update=True)
     if file is None or file.capture_id != capture_id:
         raise NotFoundError("capture file", file_id)
     return file
@@ -312,6 +326,67 @@ def register_file(
     )
 
 
+#: An upload with no register, presign or completion for this long is abandoned. The
+#: provider's own multipart lifetime (R2's lifecycle rule) can end sooner; past it every
+#: part PUT fails, so retrying forever only blocks the phone's queue behind it.
+STALE_UPLOAD = timedelta(hours=24)
+
+
+def drop_upload(storage: ObjectStorage, file: CaptureFile) -> None:
+    """Abort the provider's multipart if it still exists, and forget its handle."""
+    if file.upload_id is not None:
+        try:
+            storage.abort_multipart(file.storage_key, file.upload_id)
+        except Exception as exc:  # an expired upload is already gone at the provider
+            logger.warning("Abort of %s failed (%s)", file.id, type(exc).__name__)
+    file.upload_id = None
+    file.parts_completed = 0
+
+
+def expire_if_stale(storage: ObjectStorage, file: CaptureFile, now: datetime | None = None) -> bool:
+    now = now or datetime.now(tz=UTC)
+    if file.status is not UploadStatus.IN_PROGRESS or now - file.updated_at < STALE_UPLOAD:
+        return False
+    if not file.capture.metadata_.get("bundleFormat"):
+        return False
+    drop_upload(storage, file)
+    file.status = UploadStatus.ABORTED
+    _refresh_capture_status(file.capture)
+    return True
+
+
+def expire_stale_uploads(
+    db: Session, storage: ObjectStorage, now: datetime | None = None, *, limit: int = 50
+) -> int:
+    """Abandon silent uploads, oldest first. Bounded, so any request may call it."""
+    now = now or datetime.now(tz=UTC)
+    stale = db.scalars(
+        select(CaptureFile)
+        .join(Capture)
+        .where(
+            Capture.metadata_["bundleFormat"].as_string().is_not(None),
+            CaptureFile.status == UploadStatus.IN_PROGRESS,
+            CaptureFile.updated_at < now - STALE_UPLOAD,
+        )
+        .with_for_update(skip_locked=True)
+        .execution_options(populate_existing=True)
+        .order_by(CaptureFile.updated_at)
+        .limit(limit)
+    ).all()
+    # Keep every lock until all selected handles have been checked.
+    count = sum(expire_if_stale(storage, file, now) for file in stale)
+    if stale:
+        db.commit()
+    return count
+
+
+def expired(file: CaptureFile) -> GoneError:
+    return GoneError(
+        f"capture file {file.id} upload expired; register the bundle upload again to restart",
+        code="upload_expired",
+    )
+
+
 def presign_parts(
     db: Session,
     storage: ObjectStorage,
@@ -321,6 +396,12 @@ def presign_parts(
 ) -> UploadWindow:
     """The next window, or the same one again — this is also how a resume works."""
     file = get_file(db, capture_id, file_id)
+    if expire_if_stale(storage, file):
+        db.commit()
+        raise expired(file)
+    if file.status is UploadStatus.ABORTED:
+        # Terminal for this upload id. The phone stops retrying and registers again.
+        raise expired(file)
     if file.status is not UploadStatus.IN_PROGRESS or file.upload_id is None:
         raise ConflictError(
             f"capture file {file.id} is {file.status.value}; only an upload in progress "
@@ -334,6 +415,8 @@ def presign_parts(
     # it never moves backwards, so a client re-presigning an earlier window (a retry)
     # does not undo recorded progress.
     file.parts_completed = max(file.parts_completed, payload.first_part_number - 1)
+    # Activity, even when a retry re-presigns the same window.
+    file.updated_at = datetime.now(tz=UTC)
     db.commit()
     return window
 
@@ -346,6 +429,11 @@ def complete_file(
     payload: CaptureFileComplete,
 ) -> CaptureFile:
     file = get_file(db, capture_id, file_id)
+    if expire_if_stale(storage, file):
+        db.commit()
+        raise expired(file)
+    if file.status is UploadStatus.ABORTED:
+        raise expired(file)
     if file.status is not UploadStatus.IN_PROGRESS or file.upload_id is None:
         raise ConflictError(
             f"capture file {file.id} is {file.status.value}; only an upload in progress "

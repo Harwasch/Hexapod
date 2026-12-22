@@ -265,7 +265,9 @@ async def test_two_contexts_per_edit_and_only_reviewed_writes(monkeypatch, tmp_p
 
     async def publish(body, topic, reliable):
         assert topic == "state" and reliable
-        assert json.loads(body)["element"]["version"] == len(drafts)
+        delta = json.loads(body)
+        assert delta["element"]["version"] == len(drafts)
+        assert delta["element"]["receivedMs"] == delta["ms"]
         order.append("publish")
 
     room.api = api
@@ -390,7 +392,12 @@ async def test_read_only_replay(tmp_path, monkeypatch):
             }
         )
     (tmp_path / "snapshot").write_text(
-        json.dumps({"sensors": [{"id": "cam", "simulated": True}], "elements": snapshots})
+        json.dumps(
+            {
+                "sensors": [{"id": "current", "aliases": ["cam"], "simulated": True}],
+                "elements": snapshots,
+            }
+        )
     )
     monkeypatch.setattr(replay, "perceptual", lambda: lambda x, y: float(abs(x - y).mean()))
     before = sorted(f.name for f in tmp_path.rglob("*"))

@@ -64,7 +64,11 @@ async def run() -> None:
             )
             print(
                 json.dumps(
-                    {"checked": len(results), "committed": sum(r.accepted for r in results)}
+                    {
+                        "event": "agent_checked",
+                        "checked": len(results),
+                        "committed": sum(r.accepted for r in results),
+                    }
                 ),
                 flush=True,
             )

@@ -22,18 +22,35 @@ if their RGB-D previews support registration.
 Fly runs migrations before replacing the API machines. Keep the nullable
 `scenes.scan_id`, `stopped_at`, `quality`, `build_job_id` and `capture_id`
 columns in 0043 so the previous API can still query scenes during rollout.
-The new API reads and writes recording state only in `scene_scans`. The copy
-is a one-time backfill. Reconcile any writes by old machines after that copy
-before dropping the five columns in a later migration, once all machines
-and rollback targets use `scene_scans`.
+The new API reads and writes recording state only in `scene_scans` and never
+writes those five columns, so any write to them is an old machine. 0043
+shipped on 2026-12-20 (commit 4fcaafce8) without a trigger, and a released
+migration is never edited (`tests/test_deployed_migrations.py` pins its
+hash). `0044_live_r13` therefore creates the `scenes_legacy_sync` trigger,
+runs the repair once for old-machine visits written while 0043 ran alone, and
+from then on mirrors each such insert or change into `scene_scans` as it
+happens (it never raises into the old writer; a failure logs a warning).
+`hex_reconcile_legacy_scans()`, also run by
+`python -m app.scripts.reconcile_legacy_scans`, repeats that for every
+identifiable legacy visit and fills only missing fields, so it is safe to
+re-run. Run it once after the rollout, then drop the columns, trigger and
+functions in a later migration once all machines and rollback targets use
+`scene_scans`. A visit an old machine starts after the backfill gets no
+`sensor_id`: a sensor insert cannot be told apart from new code's.
 
 Downgrade repopulates the original columns, including null IDs. After new visits,
 0042 has room for one archive per scene. Keep the earliest on the original
 scene and split extra archives into separate scenes. Move a phone sensor with
 that archive only when no event depends on it. Retain the shared history on
 the original room. A downgrade cannot express a shared frame, membership,
-match statistics or coarse centre. Back up 0043 before rolling back after
-new writes. The round-trip test exercises populated legacy rows, a second
+match statistics or coarse centre, so the downgrade refuses when a place has
+several visits, a visit carries a registration or move, or a place has a
+centre. The frozen 0043 downgrade has no guard, so `0044_live_r13` checks
+these unless the downgrade stops at 0043; a downgrade started at 0043 itself is
+unguarded. 0044 also refuses while any soft deletion,
+installation binding or direct join exists (dropping `deleted_at` would show
+trash again). Restore a backup instead, or set
+`HEX_ALLOW_LOSSY_DOWNGRADE=1` to accept the loss explicitly. The round-trip test exercises populated legacy rows, a second
 visit and a moved archive under PostGIS.
 
 ## Admission

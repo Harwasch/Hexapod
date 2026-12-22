@@ -15,6 +15,16 @@ from protocol import Packet
 Row = dict[str, Any]
 
 
+def simulated_sensors(snapshot: Row) -> set[str]:
+    """A device's older frames still reference its pre-reconnect sensor IDs."""
+    return {
+        sid
+        for sensor in snapshot["sensors"]
+        if sensor["simulated"]
+        for sid in (sensor["id"], *sensor.get("aliases", []))
+    }
+
+
 def decode(row: Row, blob: bytes, simulated: bool = False) -> Frame:
     raw = unpack(row, blob)
     w, h = raw.rgb.shape[1::-1]

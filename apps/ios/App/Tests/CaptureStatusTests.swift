@@ -361,3 +361,11 @@ private struct WaitingUpload: FixtureCaptureServing {
   #expect(viewer.contains("if source.format == .model"))
   #expect(viewer.contains("GLTFSCNSceneSource(asset: asset.value).defaultScene"))
 }
+
+@Test func storedUploadLeavesThePostScanScreen() {
+  #expect(PostScanExit.leaves(.stored, replaying: false))
+  #expect(!PostScanExit.leaves(.stored, replaying: true))
+  for phase in [UploadPresentation.Phase.uploading, .paused, .failed] {
+    #expect(!PostScanExit.leaves(phase, replaying: false))
+  }
+}

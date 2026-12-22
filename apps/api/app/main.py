@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import io
 import logging
 import math
+import struct
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Request, Response, status
@@ -13,17 +17,24 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from PIL import Image
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.deps import restrict_phone_routes
 from app.api.v1.ask import router as ask_router
+from app.api.v1.places import read_view, thumbnail
 from app.api.v1.places import router as places_router
 from app.api.v1.router import api_v1
 from app.api.v1.scenes import router as scenes_router
+from app.api.v1.system import live
 from app.config import REPO_ROOT, Settings, get_settings
+from app.db import get_session_factory
 from app.observability import configure_logging, init_sentry
 from app.schemas.common import Problem
 from app.services.errors import (
     ConflictError,
+    GoneError,
     InvalidInputError,
     NotFoundError,
     UnauthorizedError,
@@ -102,6 +113,30 @@ def _rate_limited(exc: RateLimited) -> JSONResponse:
     return response
 
 
+def warm_admission() -> None:
+    # Exercise Pillow codecs and OpenCV's first SIFT call on a small valid patch.
+    jpeg = io.BytesIO()
+    Image.new("RGB", (64, 48)).save(jpeg, "JPEG")
+    patch = struct.pack("<4sHH4fH", b"T2KF", 1, 1, 1, 1, 0.5, 0.5, 1000) + jpeg.getvalue()
+    thumbnail(patch)
+    read_view([0, 0, 0, 0, 0, 0, 1], patch)
+    try:
+        with get_session_factory()() as db:
+            db.execute(
+                text("SELECT ST_DWithin('POINT(0 0)'::geography, 'POINT(0 0)'::geography, 150)")
+            )
+    except SQLAlchemyError:
+        logger.warning("Admission database warm-up unavailable")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    async with worlds_lifespan(app):
+        if app.state.settings.livekit_url:
+            await asyncio.to_thread(warm_admission)
+        yield
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     # First: without it the INFO lines below and every `twin.api` line after them went
@@ -161,7 +196,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "set the custom domain the public bucket is served on."
             )
     app = FastAPI(
-        lifespan=worlds_lifespan,
+        lifespan=lifespan,
         dependencies=[Depends(restrict_phone_routes)],
         title=settings.app_name,
         version="1.0.0",
@@ -254,6 +289,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def conflict_handler(_: Request, exc: ConflictError) -> JSONResponse:
         return _problem(status.HTTP_409_CONFLICT, "Conflict", str(exc), code=exc.code)
 
+    @app.exception_handler(GoneError)
+    async def gone_handler(_: Request, exc: GoneError) -> JSONResponse:
+        return _problem(status.HTTP_410_GONE, "Gone", str(exc), code=exc.code)
+
     @app.exception_handler(UnauthorizedError)
     async def unauthorized_handler(_: Request, exc: UnauthorizedError) -> JSONResponse:
         response = _problem(status.HTTP_401_UNAUTHORIZED, "Unauthorized", str(exc))
@@ -327,6 +366,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         threads=settings.text_encoder_threads,
     )
     app.state.public_parcels = PublicParcels()
+    app.add_api_route("/healthz", live, include_in_schema=False)
     app.include_router(api_v1)
     app.include_router(scenes_router, prefix="/v1", include_in_schema=False)
     app.include_router(places_router, prefix="/v1", include_in_schema=False)

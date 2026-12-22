@@ -8,7 +8,7 @@ from pathlib import Path
 import aiohttp
 
 from agent.analysis_tools import validate
-from agent.evidence import Row, Window, decode
+from agent.evidence import Row, Window, decode, simulated_sensors
 from agent.judge import improves, perceptual, score
 from agent.rendering import geometry, photo
 from link import scene_headers
@@ -50,7 +50,7 @@ async def replay(source: str, candidates: list[Path]) -> Row:
                 return await response.read()
 
         snapshot = json.loads(await read("snapshot"))
-        simulated = {s["id"] for s in snapshot["sensors"] if s["simulated"]}
+        simulated = simulated_sensors(snapshot)
         frames = []
         rows = sorted(
             [e for e in snapshot["elements"] if e["layer"] == "photo" and e["class"] == "keyframe"],

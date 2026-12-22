@@ -52,6 +52,8 @@ def rebase_tile(blob: bytes, transform: Array) -> bytes:
 
 def belongs(item: s.ElementRead, sensor: UUID) -> bool:
     refs = [ref for ref in item.evidence_refs if not ref.startswith(("library/", "change:"))]
+    if item.layer == "mesh":
+        return item.class_name == "chunk" and item.id.startswith(f"mesh:{sensor}:")
     if item.layer == "photo":
         refs = [item.id] if item.class_name == "keyframe" else refs
         return bool(refs) and all(ref.startswith(f"kf:{sensor}:") for ref in refs)
@@ -151,7 +153,7 @@ def rebase(
     blob = None
     if item.class_name != "spz":
         item.pose = pose_of(transform @ matrix(item.pose))
-    if item.layer == "photo":
+    if item.layer in ("photo", "mesh"):
         preview = db.get(ScenePreview, (source, row.version))
         if preview is None:
             raise ConflictError("Missing preview")
@@ -181,7 +183,7 @@ def rebase(
 def without_visit(db: Session, place: UUID, device: UUID, row: s.ElementRead) -> s.RevisionCreate:
     """A later visit can refine an earlier wall or instance under the same key."""
     remove = s.RevisionCreate(op="remove", id=row.id, effective_at=row.created_at)
-    if row.layer == "photo":
+    if row.layer in ("photo", "mesh"):
         return remove
     history = (
         select(Revision)

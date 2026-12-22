@@ -11,6 +11,8 @@ import {
   Pin,
   Radio,
   ScanLine,
+  Scissors,
+  Trash2,
   Smartphone,
   Video,
   Wifi,
@@ -23,7 +25,11 @@ import { Quality, Registration } from "./Observe";
 import type { Snapshot } from "./store";
 
 import { Timeline } from "./timeline";
-import type { Failure } from "./api";
+import { apiBase, sceneHeaders, type Failure } from "./api";
+import { display } from "./orientation";
+import { devices } from "./devices";
+import { trash, UNDO_KEY } from "./trash";
+import { Confirm } from "./Confirm";
 
 type Session = ReturnType<typeof join>;
 const layers = { Photo: Image, Mesh: Grid3x3, "Agent model": Box, Cameras: Camera, Live: Radio };
@@ -40,6 +46,19 @@ function Tile({
   hidden: boolean;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  useEffect(() => {
+    const v = ref.current;
+    if (!v) return;
+    const measure = () => setSize({ width: v.videoWidth, height: v.videoHeight });
+    v.addEventListener("resize", measure);
+    v.addEventListener("loadedmetadata", measure);
+    return () => {
+      v.removeEventListener("resize", measure);
+      v.removeEventListener("loadedmetadata", measure);
+    };
+  }, []);
+  const rotation = display(s.rotation, size.width, size.height);
   useEffect(() => {
     const v = ref.current;
     if (v && s.track) {
@@ -59,9 +78,12 @@ function Tile({
       const video = ref.current;
       if (!video || video.readyState < 2) return;
       const image = document.createElement("canvas");
-      image.width = 240;
-      image.height = 135;
-      image.getContext("2d")?.drawImage(video, 0, 0, 240, 135);
+      // The browser applies WebRTC rotation metadata to the <video>, and
+      // drawImage reads that upright frame. Keep its shape.
+      const tall = video.videoHeight > video.videoWidth;
+      image.width = tall ? 135 : 240;
+      image.height = tall ? 240 : 135;
+      image.getContext("2d")?.drawImage(video, 0, 0, image.width, image.height);
       buffer.push({ ms: Date.now(), image });
       if (buffer.length > 120) buffer.shift();
     }, 500);
@@ -71,7 +93,12 @@ function Tile({
     if (cursor === null) return;
     const frame = frames.current.findLast((f) => f.ms <= cursor);
     const context = replay.current?.getContext("2d");
-    context?.clearRect(0, 0, 240, 135);
+    const canvas = replay.current;
+    if (canvas && frame) {
+      canvas.width = frame.image.width;
+      canvas.height = frame.image.height;
+    }
+    context?.clearRect(0, 0, canvas?.width ?? 240, canvas?.height ?? 135);
     if (frame && cursor - frame.ms < 1500) context?.drawImage(frame.image, 0, 0);
   }, [cursor]);
   const phone = s.color === 0xffb400;
@@ -82,7 +109,11 @@ function Tile({
         {s.name}
         {s.simulated && <small>Simulated</small>}
       </h3>
-      <div className="preview">
+      <div
+        className="preview"
+        data-rotation={rotation}
+        data-portrait={size.height > size.width || rotation === 90 || rotation === 270}
+      >
         <video
           ref={ref}
           muted
@@ -127,6 +158,53 @@ function Tile({
     </article>
   );
 }
+function AddVisit({ id, streaming }: { id: string; streaming: boolean }) {
+  const [status, setStatus] = useState("");
+  async function upload(file: File) {
+    setStatus("Uploading…");
+    try {
+      if (file.size > 3_000_000) throw Error();
+      const payload: unknown = JSON.parse(await file.text());
+      const response = await fetch(
+        apiBase + "/places/" + encodeURIComponent(id) + "/observations",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...sceneHeaders() },
+          body: JSON.stringify(payload),
+        },
+      );
+      if (!response.ok) throw Error();
+      setStatus("Observation added");
+    } catch {
+      setStatus("Upload failed. Check the place and keyframe file.");
+    }
+  }
+  return (
+    <details className="add-visit">
+      <summary>Add</summary>
+      <p>{streaming ? "Phone live" : "Waiting for phone"}</p>
+      <p>Select this place on the phone and start streaming.</p>
+      <a href={"scene.html#" + encodeURIComponent(id)}>Place link</a>
+      <code>{id}</code>
+      <label>
+        Upload posed observations
+        <input
+          type="file"
+          accept=".json"
+          disabled={status === "Uploading…"}
+          onChange={(event) => {
+            const file = event.currentTarget.files?.[0];
+            if (file) void upload(file);
+            event.currentTarget.value = "";
+          }}
+        />
+      </label>
+      <p>JSON with 1–7 RGB-D keyframes in place coordinates.</p>
+      <span role="status">{status}</span>
+    </details>
+  );
+}
+
 export default function RoomView({
   initial,
   onFailure,
@@ -144,6 +222,10 @@ export default function RoomView({
   });
   const [on, setOn] = useState<LayerName[]>(["Photo", "Mesh", "Cameras", "Live"]);
   const [cursor, setCursor] = useState<number | null>(null);
+  // Cut walls by default: from the default view outside the room, walls and
+  // ceiling otherwise hide every photo inside it.
+  const [cut, setCut] = useState(true);
+  const [deleting, setDeleting] = useState(false);
   useEffect(() => {
     if (!host.current) return;
     const session = join(
@@ -156,6 +238,7 @@ export default function RoomView({
       onFailure,
     );
     setSession(session);
+    session.view.cutaway(true);
     names.forEach((n) =>
       session.view.visible(n, n === "Photo" || n === "Mesh" || n === "Cameras" || n === "Live"),
     );
@@ -174,7 +257,8 @@ export default function RoomView({
   const online = model.status === "Online";
   const history = cursor !== null;
   const past = history ? session?.state.store.getState().review?.sensors : null;
-  const count = past?.length ?? model.sensors.length;
+  const groups = devices(model.sensors);
+  const count = past ? devices(past).length : groups.length;
   const scan = online && !model.scene.stoppedAt && model.sensors.some((s) => s.level === "Scan");
   return (
     <>
@@ -186,6 +270,14 @@ export default function RoomView({
           <ScanLine />
         </span>
         <h1>{model.name}</h1>
+        <button
+          className="delete-place"
+          aria-label="Delete place"
+          title="Delete place"
+          onClick={() => setDeleting(true)}
+        >
+          <Trash2 />
+        </button>
         <strong>
           <i className={scan ? "red" : online ? "green" : ""} />
           {history
@@ -243,6 +335,32 @@ export default function RoomView({
         <button aria-label="Reset camera" className="reset" onClick={() => session?.view.reset()}>
           <Focus />
         </button>
+        <button
+          aria-label="Cutaway"
+          title="Cutaway"
+          aria-pressed={cut}
+          className="cutaway"
+          onClick={() => {
+            session?.view.cutaway(!cut);
+            setCut(!cut);
+          }}
+        >
+          <Scissors />
+        </button>
+        {deleting && (
+          <Confirm
+            title={"Delete " + model.name + "?"}
+            onClose={() => setDeleting(false)}
+            onConfirm={async () => {
+              await trash.place(model.scene.id);
+              sessionStorage.setItem(
+                UNDO_KEY,
+                JSON.stringify({ id: model.scene.id, name: model.name }),
+              );
+              location.assign("scene.html");
+            }}
+          />
+        )}
         {on.includes("Photo") && frames > 0 && (!model.scene.stoppedAt || history) && (
           <div className="coverage">
             <span>
@@ -272,13 +390,22 @@ export default function RoomView({
         )}
       </main>
       <aside data-count={count}>
+        {!history && (
+          <AddVisit
+            id={model.scene.id}
+            streaming={online && model.sensors.some((s) => s.color === 0xffb400 && !!s.track)}
+          />
+        )}
         <h2>
           Sensors <b>{count}</b>
         </h2>
         {session &&
-          model.sensors.map((s) => (
+          groups.map(({ primary: s, members }) => (
             <Tile
-              hidden={!!past && !past.some((row) => row.id === s.id)}
+              hidden={
+                !on.includes("Live") ||
+                (!!past && !past.some((row) => members.some((m) => m.id === row.id)))
+              }
               key={s.id}
               sensor={s}
               session={session}

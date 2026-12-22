@@ -16,7 +16,7 @@ import aiohttp
 from livekit import rtc
 from livekit.rtc.participant import PublishDataError
 
-from link import post, scene_headers
+from link import join, post, scene_headers
 
 
 @dataclass(frozen=True)
@@ -193,9 +193,7 @@ async def listen(scene_url: str, path: Path) -> None:
         ) as client:
             await queue.refresh(client, scene_url)
             room.on("data_received", receive)
-            await room.connect(
-                grant["url"], grant["token"], options=rtc.RoomOptions(auto_subscribe=False)
-            )
+            await join(room, grant, "refine", rtc.RoomOptions(auto_subscribe=False))
             while room.isconnected():
                 try:
                     async with asyncio.timeout(2):

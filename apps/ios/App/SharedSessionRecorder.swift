@@ -30,6 +30,7 @@
     private var starting: Task<Void, Never>?
     private var generation = UUID()
     private var previewTask: Task<Void, Never>?
+    private var segments: LiveSegments?
     private lazy var location = CLLocationManager()
 
     func toggleRecording() {
@@ -68,7 +69,7 @@
           RecordingDirectories.shared.begin(directory)
           defer { if self.directory != directory { RecordingDirectories.shared.end(directory) } }
           let worker = try await ScanRecordingWorker.create(directory: directory, device: device,
-            model: model, recordVideo: video)
+            model: model, recordVideo: video, target: target)
           worker.journal.record(.meshEnabled(ingress.camera.usesMesh))
           await ingress.camera.holdExposure(model: model)
           guard generation == id, !Task.isCancelled else {
@@ -89,6 +90,14 @@
           self.writer = writer
           self.directory = directory
           ingress.start(writer, video: video, model: model, journal: worker.journal)
+          finishing = false
+          isRecording = true
+          location.delegate = self
+          if [.authorizedAlways, .authorizedWhenInUse].contains(location.authorizationStatus) {
+            location.startUpdatingLocation()
+          }
+          onChange?(true, false)
+          onPhase?(.recording(Date()))
           #if canImport(LiveKit)
             if let scanID = UUID(uuidString: directory.lastPathComponent) {
               previewTask = RoomPublisher.start(scanID: scanID, ingress: ingress, directory: directory, target: target) { [weak self] in
@@ -98,16 +107,17 @@
                   abs(fix.timestamp.timeIntervalSinceNow) < 30 else { return nil }
                 return PlaceLocation(latitude: fix.coordinate.latitude, longitude: fix.coordinate.longitude)
               }
+              // Only a scan with a live room has a server-side scan to add members to.
+              let config = ServiceConfiguration(defaults: .standard)
+              if previewTask != nil, !LaunchMode.current.isUITest, let api = config.apiRoot,
+                !config.writeToken.isEmpty {
+                let live = LiveSegments(bundle: directory, bundleID: scanID, api: api,
+                  token: { APICredentials.token })
+                segments = live
+                await worker.upload(live)
+              }
             }
           #endif
-          finishing = false
-          isRecording = true
-          location.delegate = self
-          if [.authorizedAlways, .authorizedWhenInUse].contains(location.authorizationStatus) {
-            location.startUpdatingLocation()
-          }
-          onChange?(true, false)
-          onPhase?(.recording(Date()))
         } catch {
           if generation == id {
             ModelDiagnostics.failure(error, stage: "start", directory: directory)
@@ -117,7 +127,14 @@
       }
     }
     func pollFailure() { if writer?.hasFailed == true { stop() } }
+    /// Before the archive is built: what has not finished uploading travels in it.
+    private func endSegments() {
+      guard let live = segments else { return }
+      segments = nil
+      Task { await live.stop() }
+    }
     private func endPreview() {
+      endSegments()
       RoomActivity.shared.begin(nil)
       previewTask?.cancel()
       previewTask = nil
@@ -127,6 +144,7 @@
       #if canImport(LiveKit)
         PlacePrompt.shared.end()
       #endif
+      let finishRoom = model && previewTask != nil
       if observe { ingress.stop(keepPreview: true) }
       else { endPreview() }
       if starting != nil {
@@ -138,6 +156,7 @@
       }
       guard isRecording else { return }
       isRecording = false
+      endSegments()
       location.stopUpdatingLocation()
       let settings = ingress.camera.settings
       mesh?.stop()
@@ -153,7 +172,9 @@
       onPhase?(.stopping)
       let details = captureDetails?()
       let interrupted = ingress.wasInterrupted
+      let background = CaptureBackgroundTask("Save local scan")
       Task {
+        defer { background.end() }
         // Do not reconfigure the camera under an outstanding shutter.
         if let scan { await scan.drainShutter() }
         else { worker.journal.record(.finish) }
@@ -169,6 +190,12 @@
           if !saved { endPreview() }
           reset()
           onPhase?(saved ? .saved(directory) : .idle)
+          // Model bypasses the quality sheet. Its Stop still belongs to this scan.
+          if finishRoom {
+            Task.detached(priority: .utility) {
+              await SceneHTTP.finishRoom(directory, configuration: ServiceConfiguration(defaults: .standard))
+            }
+          }
         } catch {
           ModelDiagnostics.failure(error, stage: stage, directory: directory)
           await worker.preservePartialVideo()
@@ -177,6 +204,7 @@
       }
     }
     private func fail(_ error: any Error) {
+      endSegments()
       RoomActivity.shared.begin(nil)
       previewTask?.cancel()
       previewTask = nil
