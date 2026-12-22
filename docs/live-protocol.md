@@ -347,7 +347,11 @@ sensor. `POST …/restore` undoes either within seven days, after which it
 returns 410 `purge_due`. `GET /scenes?deleted=true` lists deleted places with
 `deletedAt` and `restoreUntil`. Ids and revisions are never rewritten.
 `python -m app.scripts.purge_deleted --apply` removes what is older than
-seven days. Shared elements such as `tile:place` remain.
+seven days. Shared elements such as `tile:place` remain. The one immediate
+removal is the provisional place a direct visit opens before it matches: once
+its only visit and sensor join the matched place, the empty shell (scene
+version 0, nothing published, no other visit or sensor) is deleted at once.
+Nothing schedules the purge yet; an operator runs it.
 
 **Uploads.** A bundle upload with no register, presign or completion for 24
 hours is abandoned. Parts and complete then answer 410 `upload_expired`.
