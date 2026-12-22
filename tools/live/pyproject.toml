@@ -16,14 +16,22 @@ dependencies = [
   "av>=14",
   "pillow>=10",
   "aiohttp>=3.10",
+]
+
+[dependency-groups]
+# The home runner needs the model clients. The --no-dev scene supervisor does not.
+modeling = [
   "claude-agent-sdk>=0.2.201",
   "mcp>=1.14,<2",
   "modal>=1,<2",
   "moderngl>=5.13.0",
+  "uvicorn>=0.35",
+  "yarl>=1.17",
+  # The existing preview app imports pipeline.recipe when Modal is installed.
+  "pyyaml>=6",
 ]
-
-[dependency-groups]
 dev = [
+  { include-group = "modeling" },
   "pytest>=8.4",
   "pytest-asyncio>=0.24",
   "ruff>=0.13",
