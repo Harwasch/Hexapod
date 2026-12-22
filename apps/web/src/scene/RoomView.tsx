@@ -183,10 +183,12 @@ function AddVisit({ id, phone }: { id: string; phone: boolean }) {
       setStatus("failed");
     }
   }
+  // Ask for a code only once Add is opened: a new code retires the place's last one.
+  const [open, setOpen] = useState(false);
   return (
-    <details className="add-visit">
+    <details className="add-visit" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>Add</summary>
-      {!phone && <PairCode placeId={id} />}
+      {open && !phone && <PairCode placeId={id} />}
       <label>
         <Upload />
         Observations
