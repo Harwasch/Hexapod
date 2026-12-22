@@ -2125,6 +2125,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/places/{place_id}/pairing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pair Place
+         * @description A fresh code for an existing phone place. Earlier unused codes stop working.
+         */
+        post: operations["pair_place_api_v1_places__place_id__pairing_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/places/{place_id}/restore": {
         parameters: {
             query?: never;
@@ -2193,6 +2213,49 @@ export interface paths {
         get: operations["lod_api_v1_places__scene_id__lod_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/places/pairing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * New Paired Place
+         * @description A new, empty phone place and a code to pair a phone with it.
+         *
+         *     The first phone visit sets the place's frame. Phone-owned, so the phone key
+         *     can join it; the daily new-place budget is not charged (the operator made it).
+         */
+        post: operations["new_paired_place_api_v1_places_pairing_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/places/pairing/redeem": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Redeem Pairing
+         * @description Spend a code once. The phone then names `placeId` on `POST /places/phone`.
+         */
+        post: operations["redeem_pairing_api_v1_places_pairing_redeem_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -10895,6 +10958,56 @@ export interface components {
             boundaryRevision: number;
         };
         /**
+         * PairedPlace
+         * @description What a phone learns from a code: the place to name as `placeId` on admission.
+         */
+        PairedPlace: {
+            /** Name */
+            name: string;
+            /**
+             * Placeid
+             * Format: uuid
+             */
+            placeId: string;
+        };
+        /**
+         * PairingCreate
+         * @description A new phone place for the laptop's pairing view.
+         */
+        PairingCreate: {
+            /** Name */
+            name: string;
+        };
+        /**
+         * PairingRead
+         * @description Returned once to the operator. `code` is shown as text, `link` as a QR code.
+         */
+        PairingRead: {
+            /** Code */
+            code: string;
+            /**
+             * Expiresat
+             * Format: date-time
+             */
+            expiresAt: string;
+            /** Link */
+            link: string;
+            /** Name */
+            name: string;
+            /**
+             * Placeid
+             * Format: uuid
+             */
+            placeId: string;
+            /** Qrsvg */
+            qrSvg: string;
+        };
+        /** PairingRedeem */
+        PairingRedeem: {
+            /** Code */
+            code: string;
+        };
+        /**
          * ParcelsMultiPolygon
          * @description Several parcels as sent: each part a valid polygon, though neighbours share edges, which
          *     a valid MultiPolygon may not. The service dissolves them into one outline on the way in.
@@ -15321,6 +15434,10 @@ export type SchemaOutlinePoint = components['schemas']['OutlinePoint'];
 export type SchemaOutlineRequest = components['schemas']['OutlineRequest'];
 export type SchemaOverviewRead = components['schemas']['OverviewRead'];
 export type SchemaOverviewRequest = components['schemas']['OverviewRequest'];
+export type SchemaPairedPlace = components['schemas']['PairedPlace'];
+export type SchemaPairingCreate = components['schemas']['PairingCreate'];
+export type SchemaPairingRead = components['schemas']['PairingRead'];
+export type SchemaPairingRedeem = components['schemas']['PairingRedeem'];
 export type SchemaParcelsMultiPolygon = components['schemas']['ParcelsMultiPolygon'];
 export type SchemaPhoneCapture = components['schemas']['PhoneCapture'];
 export type SchemaPhoneCaptureCreate = components['schemas']['PhoneCaptureCreate'];
@@ -24814,6 +24931,64 @@ export interface operations {
             };
         };
     };
+    pair_place_api_v1_places__place_id__pairing_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                place_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairingRead"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     restore_place_api_v1_places__place_id__restore_post: {
         parameters: {
             query?: never;
@@ -25006,6 +25181,126 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LodManifest"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    new_paired_place_api_v1_places_pairing_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PairingCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairingRead"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    redeem_pairing_api_v1_places_pairing_redeem_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PairingRedeem"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairedPlace"];
                 };
             };
             /** @description Missing or wrong write token */

@@ -136,3 +136,20 @@ class ScenePreview(Base):
     )
     version: Mapped[int] = mapped_column(primary_key=True)
     content: Mapped[bytes]
+
+
+class PlacePairing(UUIDPrimaryKeyMixin, Base):
+    """A short-lived, single-use code a laptop shows so a phone can join a place.
+
+    Only a SHA-256 of the code is stored. The code itself is returned once, to
+    the operator who asked for it, and never logged or echoed again.
+    """
+
+    __tablename__ = "place_pairings"
+    scene_id: Mapped[UUID] = mapped_column(ForeignKey("scenes.id", ondelete="CASCADE"), index=True)
+    code_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    redeemed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # SHA-256 of the redeeming phone's X-Hex-Phone-Instance, never the value.
+    device_hash: Mapped[str | None] = mapped_column(String(64))

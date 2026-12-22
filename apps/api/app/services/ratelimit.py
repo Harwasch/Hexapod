@@ -64,6 +64,9 @@ class Limit:
 #: Wrong phone keys per client. A person mistyping gets ten tries a minute; a guesser at
 #: ~59 bits of key gets nowhere at 14,400 a day.
 PHONE_KEY = Limit(burst=10, per_minute=10)
+#: Pairing code redemptions per client. A phone scans once; a person typing a code gets a
+#: few tries. A guesser against 40-bit codes that live ten minutes gets nowhere at 5 a minute.
+PAIRING = Limit(burst=5, per_minute=5)
 #: A bucket walk. The console asks only when somebody presses the button.
 RECONCILE = Limit(burst=3, per_minute=4)
 #: Step logs. The console reads one when its drawer opens, and never polls them.
@@ -152,6 +155,7 @@ class RateLimits:
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self.phone_key = TokenBucket(PHONE_KEY, clock=clock)
+        self.pairing = TokenBucket(PAIRING, clock=clock)
         self.reconcile = TokenBucket(RECONCILE, clock=clock)
         self.step_log = TokenBucket(STEP_LOG, clock=clock)
         self.place = TokenBucket(PLACE, clock=clock)

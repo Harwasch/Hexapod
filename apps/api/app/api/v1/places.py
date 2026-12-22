@@ -14,12 +14,21 @@ from sqlalchemy import String, cast, func, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
-from app.api.deps import DbSession, RequireWriteOrPhoneKey, SettingsDep
-from app.api.v1.scenes import append, mint, operator, save, scene, stop_scan, visible_preview
+from app.api.deps import DbSession, LimitPairing, RequireWriteOrPhoneKey, SettingsDep
+from app.api.v1.scenes import (
+    append,
+    founding,
+    mint,
+    operator,
+    save,
+    scene,
+    stop_scan,
+    visible_preview,
+)
 from app.models.base import utcnow
 from app.models.scene import Element, Revision, Scene, ScenePreview, SceneScan, Sensor
 from app.schemas import scene as s
-from app.services import phone_access, scan_build
+from app.services import phone_access, place_pairing, scan_build
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.phone_device import check_scan, device_hash
 from app.services.place_transfer import belongs, rebase, without_visit
@@ -394,7 +403,15 @@ def direct(db: Session, head: Scene, scan: SceneScan, value: s.MatchScan) -> Non
     # The operator selected membership, not a transform. Never use a weak fit
     # or update the existing centre from a revisit.
     views = observations(value)
-    fit = solve(views, baseline(db, head.id)) if views else None
+    refs = baseline(db, head.id)
+    if views and not refs and founding(db, head.id, scan.id):
+        # The first visit to an empty place (a new place paired from the
+        # laptop) sets its frame, as an untargeted first scan does.
+        scan.result = "new"
+        scan.method = "origin"
+        publish_views(db, head, scan, views, utcnow())
+        return
+    fit = solve(views, refs) if views else None
     if not fit or not fit.automatic:
         # Membership without a transform. The visit stays in its own scan
         # frame: no start views are published and its live keyframes never
@@ -439,6 +456,60 @@ def upload_views(place_id: UUID, value: s.PlaceObservation, db: DbSession) -> s.
     db.flush()
     publish_views(db, head, scan, views, now)
     result = s.ScanRead.model_validate(scan)
+    save(db)
+    return result
+
+
+def pairing_read(place: Scene, code: str, expires: datetime) -> s.PairingRead:
+    link = place_pairing.SCHEME + code
+    return s.PairingRead(
+        place_id=place.id,
+        name=place.name,
+        code=place_pairing.display(code),
+        link=link,
+        expires_at=expires,
+        qr_svg=place_pairing.qr(link),
+    )
+
+
+NO_STORE = {"Cache-Control": "no-store"}
+
+
+@place_router.post("/pairing", dependencies=operator, status_code=201)
+def new_paired_place(value: s.PairingCreate, db: DbSession, response: Response) -> s.PairingRead:
+    """A new, empty phone place and a code to pair a phone with it.
+
+    The first phone visit sets the place's frame. Phone-owned, so the phone key
+    can join it; the daily new-place budget is not charged (the operator made it).
+    """
+    place = Scene(id=uuid4(), name=value.name, phone_owned=True)
+    db.add(place)
+    db.flush()
+    code, expires = place_pairing.issue(db, place)
+    result = pairing_read(place, code, expires)
+    save(db)
+    response.headers.update(NO_STORE)
+    return result
+
+
+@place_router.post("/{place_id}/pairing", dependencies=operator, status_code=201)
+def pair_place(place_id: UUID, db: DbSession, response: Response) -> s.PairingRead:
+    """A fresh code for an existing phone place. Earlier unused codes stop working."""
+    place = scene(db, place_id, lock=True)
+    code, expires = place_pairing.issue(db, place)
+    result = pairing_read(place, code, expires)
+    save(db)
+    response.headers.update(NO_STORE)
+    return result
+
+
+@place_router.post("/pairing/redeem", dependencies=[RequireWriteOrPhoneKey, LimitPairing])
+def redeem_pairing(value: s.PairingRedeem, request: Request, db: DbSession) -> s.PairedPlace:
+    """Spend a code once. The phone then names `placeId` on `POST /places/phone`."""
+    place_id = place_pairing.redeem(db, value.code, device_hash(request))
+    place = scene(db, place_id)
+    place_pairing.check_place(place)
+    result = s.PairedPlace(place_id=place.id, name=place.name)
     save(db)
     return result
 

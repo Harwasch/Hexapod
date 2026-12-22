@@ -177,6 +177,7 @@ PHONE_OPERATIONS = frozenset(
         ("POST", "/api/v1/places/phone/{scan_id}/stop"),
         ("POST", "/api/v1/places/phone/{scan_id}/match"),
         ("POST", "/api/v1/places/phone/history"),
+        ("POST", "/api/v1/places/pairing/redeem"),
         ("POST", "/api/v1/captures/bundles/{bundle_id}/diff"),
         ("PUT", "/api/v1/captures/bundles/{bundle_id}/segments/{segment_id}"),
         ("POST", "/api/v1/captures/bundles/{bundle_id}/segments/{segment_id}/complete"),
@@ -387,7 +388,14 @@ def limit_cell_map(request: Request, settings: SettingsDep) -> None:
     limits_of(request).cell_map.take(client_key(request, settings))
 
 
+def limit_pairing(request: Request, settings: SettingsDep) -> None:
+    """One pairing-code redemption per token: see app/services/ratelimit.py. Listed after
+    the phone key on its route, so a request without one is refused first."""
+    limits_of(request).pairing.take(client_key(request, settings))
+
+
 LimitReconcile = Depends(limit_reconcile)
+LimitPairing = Depends(limit_pairing)
 LimitStepLog = Depends(limit_step_log)
 LimitPlace = Depends(limit_place)
 LimitTopoTile = Depends(limit_topo_tile)

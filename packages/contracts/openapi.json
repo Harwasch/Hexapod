@@ -18209,6 +18209,102 @@
         "title": "OverviewRequest",
         "type": "object"
       },
+      "PairedPlace": {
+        "additionalProperties": false,
+        "description": "What a phone learns from a code: the place to name as `placeId` on admission.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "placeId": {
+            "format": "uuid",
+            "title": "Placeid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "placeId",
+          "name"
+        ],
+        "title": "PairedPlace",
+        "type": "object"
+      },
+      "PairingCreate": {
+        "additionalProperties": false,
+        "description": "A new phone place for the laptop's pairing view.",
+        "properties": {
+          "name": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "PairingCreate",
+        "type": "object"
+      },
+      "PairingRead": {
+        "additionalProperties": false,
+        "description": "Returned once to the operator. `code` is shown as text, `link` as a QR code.",
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "title": "Expiresat",
+            "type": "string"
+          },
+          "link": {
+            "title": "Link",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "placeId": {
+            "format": "uuid",
+            "title": "Placeid",
+            "type": "string"
+          },
+          "qrSvg": {
+            "title": "Qrsvg",
+            "type": "string"
+          }
+        },
+        "required": [
+          "placeId",
+          "name",
+          "code",
+          "link",
+          "expiresAt",
+          "qrSvg"
+        ],
+        "title": "PairingRead",
+        "type": "object"
+      },
+      "PairingRedeem": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "title": "PairingRedeem",
+        "type": "object"
+      },
       "ParcelsMultiPolygon": {
         "additionalProperties": false,
         "description": "Several parcels as sent: each part a valid polygon, though neighbours share edges, which\na valid MultiPolygon may not. The service dissolves them into one outline on the way in.",
@@ -44843,6 +44939,160 @@
         ]
       }
     },
+    "/api/v1/places/pairing": {
+      "post": {
+        "description": "A new, empty phone place and a code to pair a phone with it.\n\nThe first phone visit sets the place's frame. Phone-owned, so the phone key\ncan join it; the daily new-place budget is not charged (the operator made it).",
+        "operationId": "new_paired_place_api_v1_places_pairing_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairingCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairingRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "New Paired Place",
+        "tags": [
+          "places"
+        ]
+      }
+    },
+    "/api/v1/places/pairing/redeem": {
+      "post": {
+        "description": "Spend a code once. The phone then names `placeId` on `POST /places/phone`.",
+        "operationId": "redeem_pairing_api_v1_places_pairing_redeem_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairingRedeem"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairedPlace"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeOrPhoneKey": []
+          }
+        ],
+        "summary": "Redeem Pairing",
+        "tags": [
+          "places"
+        ]
+      }
+    },
     "/api/v1/places/phone": {
       "post": {
         "operationId": "start_phone_api_v1_places_phone_post",
@@ -45389,6 +45639,85 @@
           }
         ],
         "summary": "Upload Views",
+        "tags": [
+          "places"
+        ]
+      }
+    },
+    "/api/v1/places/{place_id}/pairing": {
+      "post": {
+        "description": "A fresh code for an existing phone place. Earlier unused codes stop working.",
+        "operationId": "pair_place_api_v1_places__place_id__pairing_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "place_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Place Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairingRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Pair Place",
         "tags": [
           "places"
         ]

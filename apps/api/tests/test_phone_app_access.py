@@ -41,6 +41,8 @@ ALLOW = {
     ("POST", "/api/v1/places/phone/{scan_id}/stop"),
     ("POST", "/api/v1/places/phone/{scan_id}/match"),
     ("POST", "/api/v1/places/phone/history"),
+    # Pairing: a phone spends a laptop code to learn a place id (decision: simple flow).
+    ("POST", "/api/v1/places/pairing/redeem"),
     ("POST", "/api/v1/captures/bundles/{bundle_id}/diff"),
     ("PUT", "/api/v1/captures/bundles/{bundle_id}/segments/{segment_id}"),
     ("POST", "/api/v1/captures/bundles/{bundle_id}/segments/{segment_id}/complete"),
@@ -151,6 +153,7 @@ def test_every_allowed_route_accepts_phone_key(app_client: TestClient, db: Sessi
 
     call("POST", "/api/v1/phone/check", 204)
     call("POST", "/api/v1/places/phone/history", 200, {})
+    call("POST", "/api/v1/places/pairing/redeem", 404, {"code": "AAAA-AAAA"})
     call(
         "POST",
         "/api/v1/captures/bundles/{bundle_id}/diff",

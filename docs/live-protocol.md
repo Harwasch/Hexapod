@@ -379,3 +379,26 @@ hours is abandoned. Parts and complete then answer 410 `upload_expired`.
 Treat it as final and re-PUT `bundle-upload` with the same bundle id to
 restart on the same row. A different archive size also restarts it. Every
 bundle registration sweeps other stale uploads, so one cannot block the rest.
+
+## v1.8 · Pairing a phone with a place
+
+HTTP only. Binary packets and the golden vectors stay v1.
+
+- `POST /places/pairing` (operator) with `{name}` makes a new, empty phone place
+  and answers 201 `{placeId, name, code, link, expiresAt}`. `POST
+/places/{placeId}/pairing` (operator) answers the same for an existing phone
+  place; an operator place answers 409 `place_not_phone`, so pairing never
+  opens an operator room to the phone key. Both answer `Cache-Control: no-store`.
+- `code` is eight Crockford base-32 characters shown as `ABCD-EFGH`, valid for
+  ten minutes and once. A new code for a place retires its unused ones. `link`
+  is `hex://pair?code=ABCDEFGH`, also drawn as `qrSvg` (inline SVG). Only a SHA-256 of the code is
+  stored, the code is never in a URL the API serves and no error repeats it.
+- The phone POSTs `/places/pairing/redeem` with `{code}`, its phone key and
+  `X-Hex-Phone-Instance` (required). It answers 200 `{placeId, name}`. Unknown,
+  used and expired codes all answer 404. Redemption is rate limited per client
+  (5 a minute). The phone then names `placeId` on `POST /places/phone`, as for
+  "Scan here".
+- The first visit to a place with no registered visit sets its frame (`result:
+"new"`, method `origin`), on admission with keyframes or at Stop. Later direct
+  visits register against it as before. Without pairing, the same-place match
+  (v1.6) stays the fallback.

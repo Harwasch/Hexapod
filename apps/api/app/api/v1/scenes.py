@@ -117,6 +117,20 @@ def save(db: DbSession) -> None:
         raise ConflictError("Scan already registered") from exc
 
 
+REGISTERED = ("new", "matched", "confirmed", "moved")
+
+
+def founding(db: Session, place: UUID, scan: UUID) -> bool:
+    """No other live visit of `place` has a frame yet, so this one may set it."""
+    other = select(SceneScan.id).where(
+        SceneScan.scene_id == place,
+        SceneScan.id != scan,
+        SceneScan.deleted_at.is_(None),
+        SceneScan.result.in_(REGISTERED),
+    )
+    return db.scalar(other.limit(1)) is None
+
+
 def latest(db: Session, scene_id: UUID) -> SceneScan | None:
     stmt = select(SceneScan).where(SceneScan.scene_id == scene_id, SceneScan.deleted_at.is_(None))
     return db.scalar(stmt.order_by(SceneScan.started_at.desc(), SceneScan.id.desc()).limit(1))
@@ -763,11 +777,15 @@ def stop_scan(scan_id: UUID, request: Request, db: DbSession) -> s.SceneRead:
     if not scan.stopped_at:
         scan.stopped_at = utcnow()
         if scan.result == "pending":
-            # A named place without a fit never became registered. Other
-            # pending scans own their provisional room, as before.
-            scan.result = "unregistered" if scan.method == "direct" else "new"
-            if scan.method == "direct":
-                scan.method = "explicit-unregistered"
+            # A named place without a fit never became registered, unless it
+            # is the place's first visit (a new paired place): that one sets
+            # the frame. Other pending scans own their provisional room.
+            if scan.method != "direct":
+                scan.result = "new"
+            elif founding(db, head.id, scan.id):
+                scan.result, scan.method = "new", "origin"
+            else:
+                scan.result, scan.method = "unregistered", "explicit-unregistered"
             scan.seed = None
         db.commit()
     return describe(db, head, scan)
