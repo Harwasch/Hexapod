@@ -10,12 +10,14 @@ frame clock.
 
 from uuid import UUID
 
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
+from app.models import Capture, CaptureDevice
 from app.models.base import utcnow
 from app.models.scene import Scene, SceneScan
 from app.schemas import scene as s
-from app.services import bundle_segments
+from app.services import bundle_segments, phone_access
 from app.services.scene_history import visible_elements
 
 
@@ -31,6 +33,25 @@ def owned_scan(db: Session, scan_id: UUID, device: str | None, *, phone: bool) -
     if scan.device_hash and scan.device_hash != device:
         return None
     return scan
+
+
+def owns_segments(db: Session, bundle_id: UUID, device: str | None, *, phone: bool) -> bool:
+    # Serialize registrations (including the count limit) with claims and admission.
+    # Older phones without installation identity can always send a full archive.
+    db.get(SceneScan, bundle_id, with_for_update=True, populate_existing=True)
+    scan = owned_scan(db, bundle_id, device, phone=phone)
+    if scan is None or (phone and (not device or scan.device_hash != device)):
+        return False
+    archives = (
+        select(Capture, CaptureDevice.device_hash)
+        .outerjoin(CaptureDevice)
+        .where(or_(Capture.slug == f"hex-{bundle_id}", Capture.id == scan.capture_id))
+    )
+    return all(
+        (not phone or (capture.metadata_ or {}).get("origin") == phone_access.ORIGIN)
+        and bound == device
+        for capture, bound in db.execute(archives).tuples()
+    )
 
 
 def received(db: Session, scan_id: UUID, device: str | None, *, phone: bool) -> s.LiveReceived:
@@ -61,7 +82,7 @@ def held(
     db: Session, bundle_id: UUID, files: list[s.BundleMember], device: str | None, *, phone: bool
 ) -> list[s.BundleMember]:
     """Offered members the server stores byte for byte from this scan's live segments."""
-    if not files or owned_scan(db, bundle_id, device, phone=phone) is None:
+    if not files or not owns_segments(db, bundle_id, device, phone=phone):
         return []
     stored: set[tuple[str, int]] = set()
     for segment in bundle_segments.complete(db, bundle_id, device):

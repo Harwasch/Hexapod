@@ -195,3 +195,50 @@ def test_a_short_segment_is_never_vouched_for(api: TestClient) -> None:
     )
     assert done.status_code == 422
     assert diff(api, mine, scan_id) == []
+
+
+def test_completion_rechecks_the_scan_even_for_a_matching_segment() -> None:
+    from app.models import BundleSegment, UploadStatus
+    from app.schemas.capture import CaptureFileComplete
+    from app.services.errors import NotFoundError
+
+    db = Mock(spec=Session)
+    segment = BundleSegment(
+        id=uuid.uuid4(),
+        bundle_id=uuid.uuid4(),
+        device_hash="mine",
+        status=UploadStatus.IN_PROGRESS,
+        upload_id="open",
+    )
+    db.get.side_effect = lambda model, *_args, **_kw: segment if model is BundleSegment else None
+    storage = Mock()
+    payload = CaptureFileComplete.model_validate({"parts": [{"partNumber": 1, "etag": "etag"}]})
+    with pytest.raises(NotFoundError):
+        bundle_segments.finish(db, storage, segment.bundle_id, segment.id, payload, "mine")
+    storage.complete_multipart.assert_not_called()
+
+
+def test_segment_routes_reject_a_foreign_archive_even_on_an_owned_scan(
+    api: TestClient, db: Session
+) -> None:
+    from app.models import CaptureDevice
+
+    mine = phone()
+    scan_id = scan(api, mine)
+    base = f"/api/v1/captures/bundles/{scan_id}"
+    first = upload(api, mine, scan_id, DEPTH[:1])
+    capture = api.put(base, json={"name": "Room", "kind": "video"}, headers=mine).json()
+    binding = db.get(CaptureDevice, uuid.UUID(capture["id"]))
+    assert binding is not None
+    binding.device_hash = "a" * 64
+    db.commit()
+    url = base + "/segments/" + first["id"]
+    assert (
+        api.put(
+            url, json={"members": first["members"], "bytes": first["bytes"]}, headers=mine
+        ).status_code
+        == 404
+    )
+    done = {"parts": [{"partNumber": 1, "etag": "etag"}]}
+    assert api.post(url + "/complete", json=done, headers=mine).status_code == 404
+    assert diff(api, mine, scan_id) == []

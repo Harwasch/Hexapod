@@ -310,7 +310,15 @@ def complete_segment(
     storage: Storage,
     request: Request,
 ) -> SegmentRead:
-    return bundle_segments.finish(db, storage, bundle_id, segment_id, payload, device_hash(request))
+    return bundle_segments.finish(
+        db,
+        storage,
+        bundle_id,
+        segment_id,
+        payload,
+        device_hash(request),
+        phone=request.state.api_credential == "phone",
+    )
 
 
 @router.put(

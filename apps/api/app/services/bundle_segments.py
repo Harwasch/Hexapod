@@ -80,7 +80,7 @@ def register(
     phone: bool,
 ) -> SegmentUpload:
     """Begin, or recover after a lost reply, one segment of a scan still recording."""
-    if upload_diff.owned_scan(db, bundle_id, device, phone=phone) is None:
+    if not upload_diff.owns_segments(db, bundle_id, device, phone=phone):
         raise NotFoundError("scan", bundle_id)
     names = [m.path for m in payload.members]
     if len(set(names)) != len(names) or RESERVED.intersection(names):
@@ -149,14 +149,20 @@ def finish(
     segment_id: uuid.UUID,
     payload: CaptureFileComplete,
     device: str | None,
+    *,
+    phone: bool = True,
 ) -> SegmentRead:
-    segment = db.get(BundleSegment, segment_id)
+    if not upload_diff.owns_segments(db, bundle_id, device, phone=phone):
+        raise NotFoundError("scan", bundle_id)
+    segment = db.get(BundleSegment, segment_id, with_for_update=True)
     if segment is None or segment.bundle_id != bundle_id or segment.device_hash != device:
         raise NotFoundError("segment", segment_id)
     if segment.status is UploadStatus.COMPLETE:
         return to_read(segment)
     if segment.status is not UploadStatus.IN_PROGRESS or segment.upload_id is None:
         raise ConflictError(f"segment {segment_id} is {segment.status.value}")
+    if len(payload.parts) != 1 or payload.parts[0].part_number != 1:
+        raise InvalidInputError("a live segment requires exactly part one")
     parts = [MultipartPart(part_number=p.part_number, etag=p.etag) for p in payload.parts]
     stored = storage.complete_multipart(segment.storage_key, segment.upload_id, parts)
     segment.upload_id = None

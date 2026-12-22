@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import uuid
 from collections.abc import Iterator
@@ -139,9 +140,11 @@ def app_client(db: Session, storage: S3Storage) -> Iterator[TestClient]:
 def test_every_allowed_route_accepts_phone_key(app_client: TestClient, db: Session) -> None:
     client = app_client
     seen = set()
+    instance = str(uuid.uuid4())
+    headers = {**PHONE, "X-Hex-Phone-Instance": instance}
 
     def call(method: str, template: str, expected: int, payload: Any = None, **ids: str) -> Any:
-        response = client.request(method, template.format(**ids), headers=PHONE, json=payload)
+        response = client.request(method, template.format(**ids), headers=headers, json=payload)
         assert response.status_code == expected, (method, template, response.text)
         seen.add((method, template))
         return response.json() if response.content else None
@@ -161,7 +164,8 @@ def test_every_allowed_route_accepts_phone_key(app_client: TestClient, db: Sessi
     place = Scene(name="Room", phone_owned=True)
     db.add(place)
     db.flush()
-    db.add(SceneScan(id=scan_id, scene_id=place.id))
+    digest = hashlib.sha256(b"hex-phone-instance\0" + instance.encode()).hexdigest()
+    db.add(SceneScan(id=scan_id, scene_id=place.id, device_hash=digest))
     db.commit()
     call("POST", "/api/v1/scenes/phone/{scan_id}/match", 409, {}, scan_id=str(scan_id))
     call("POST", "/api/v1/places/phone/{scan_id}/match", 409, {}, scan_id=str(scan_id))
