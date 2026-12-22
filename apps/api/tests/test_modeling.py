@@ -1,4 +1,5 @@
 import base64
+import math
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -81,7 +82,26 @@ def test_leased_review_and_history(client: TestClient, monkeypatch: MonkeyPatch)
         before=score,
         score=dict(score, lpips=0.4),
     )
-    assert client.post(versions, json=touches).json()["revisions"][0]["op"] == "remove"
+    # Exercise adjacent floats without using them to calibrate a tolerance.
+    repeated = dict(score, lpips=math.nextafter(score["lpips"], math.inf))
+    touches["before"] = repeated
+    for candidate in (
+        score,  # An apparent improvement over the repeat alone.
+        dict(score, lpips=repeated["lpips"], psnr=11),  # Worse than the stored score.
+        dict(score, lpips=math.nextafter(score["lpips"], 0)),  # Inside the measured spread.
+    ):
+        assert client.post(versions, json=dict(touches, score=candidate)).status_code == 409
+    better_repeat = dict(score, lpips=math.nextafter(score["lpips"], 0))
+    assert (
+        client.post(
+            versions, json=dict(touches, before=better_repeat, score=dict(score, psnr=11))
+        ).status_code
+        == 409
+    )
+    accepted = client.post(versions, json=touches)
+    assert accepted.status_code == 200
+    assert accepted.json()["revisions"][0]["op"] == "remove"
+    assert client.get(versions + "/2").json()["before"] == repeated
     tasks = client.post(
         url + "/steps", json=dict(lease=lease, action="done", scheduleSeconds=180)
     ).json()["tasks"]

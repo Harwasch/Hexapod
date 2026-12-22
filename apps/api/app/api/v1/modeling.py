@@ -215,6 +215,23 @@ def publish(
     return m.Publication(version=info, revisions=result)
 
 
+def clears_repeat_noise(stored: m.Metrics, repeated: m.Metrics, candidate: m.Metrics) -> bool:
+    """Use the two persisted measurements of the identical parent on these cameras.
+
+    A candidate must beat both measurements without any regression. Require at
+    least one gain over the stored parent larger than that metric's observed
+    run-to-run spread. No device-specific epsilon or slack for regressions.
+    """
+    return candidate.improves(stored) and any(
+        abs(new - old) > abs(repeat - old)
+        for old, repeat, new in (
+            (stored.psnr, repeated.psnr, candidate.psnr),
+            (stored.lpips, repeated.lpips, candidate.lpips),
+            (stored.depth_mm, repeated.depth_mm, candidate.depth_mm),
+        )
+    )
+
+
 @router.post("/versions")
 def commit(scene_id: UUID, value: m.ModelDraft, db: DbSession) -> m.Publication:
     head = scene(db, scene_id, lock=True)
@@ -229,8 +246,10 @@ def commit(scene_id: UUID, value: m.ModelDraft, db: DbSession) -> m.Publication:
     if state.versions:
         last = state.versions[-1]
         old = model(scene_id, last.version, db)
-        if set(old.held) == set(value.held) and value.before != old.score:
-            raise ConflictError("Unchanged cameras require the committed baseline")
+        if set(old.held) == set(value.held) and not clears_repeat_noise(
+            old.score, value.before, value.score
+        ):
+            raise ConflictError("No improvement beyond measured parent variation")
         if set(old.held) & set(value.evidence) or set(old.evidence) & set(value.held):
             raise ConflictError("Evidence changed partition")
     return publish(db, head, state, value, lease.region)
