@@ -39,10 +39,24 @@ async function post(path: string, body?: unknown): Promise<Pairing> {
   return pairing;
 }
 
+// A new code retires the place's previous one, so two views of one place share one request.
+const pending = new Map<string, Promise<Pairing>>();
+
 export const pairing = {
   create: (name: string) => post("/places/pairing", { name }),
-  renew: (id: string) => post("/places/" + encodeURIComponent(id) + "/pairing"),
+  renew(id: string) {
+    const running = pending.get(id);
+    if (running) return running;
+    const request = post("/places/" + encodeURIComponent(id) + "/pairing").finally(() =>
+      pending.delete(id),
+    );
+    pending.set(id, request);
+    return request;
+  },
 };
+
+/** Fired with the place id whenever this tab gets a new code, so every view shows it. */
+export const PAIRED = "scene-paired";
 
 export function keep(value: Pairing) {
   try {
@@ -50,6 +64,7 @@ export function keep(value: Pairing) {
   } catch {
     // Private mode. The code still shows until the tab reloads.
   }
+  window.dispatchEvent(new CustomEvent<Pairing>(PAIRED, { detail: value }));
 }
 
 /** The unexpired code this tab made for a place, if any. */

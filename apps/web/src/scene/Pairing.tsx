@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Plus, QrCode, RotateCw, Smartphone, X } from "lucide-react";
-import { clock, kept, left, pairing, PairingError, type Pairing } from "./pairing";
+import { clock, kept, left, PAIRED, pairing, PairingError, type Pairing } from "./pairing";
 
 /** The QR code a phone scans to stream into this place. `fallback` for operator places. */
 export function PairCode({
@@ -34,6 +34,17 @@ export function PairCode({
     // Ask once per mount; renewal after expiry is the person's tap.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  useEffect(() => {
+    const update = (event: Event) => {
+      const next = (event as CustomEvent<Pairing>).detail;
+      if (next.placeId !== placeId) return;
+      setValue(next);
+      setNow(Date.now());
+      setState("idle");
+    };
+    window.addEventListener(PAIRED, update);
+    return () => window.removeEventListener(PAIRED, update);
+  }, [placeId]);
   useEffect(() => {
     if (!value) return;
     const timer = window.setInterval(() => setNow(Date.now()), 1000);

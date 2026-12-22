@@ -38,3 +38,16 @@ test("the countdown reads minutes and seconds", () => {
   expect(clock(64)).toBe("1:04");
   expect(clock(0)).toBe("0:00");
 });
+
+test("two views of one place share one code request", async () => {
+  const fetcher = vi.fn(() => Promise.resolve(Response.json(value, { status: 201 })));
+  vi.stubGlobal("fetch", fetcher);
+  const seen: string[] = [];
+  const listen = (event: Event) => seen.push((event as CustomEvent<Pairing>).detail.code);
+  window.addEventListener("scene-paired", listen);
+  const [a, b] = await Promise.all([pairing.renew("p1"), pairing.renew("p1")]);
+  window.removeEventListener("scene-paired", listen);
+  expect(a).toBe(b);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(seen).toEqual(["ABCD-EFGH"]);
+});
