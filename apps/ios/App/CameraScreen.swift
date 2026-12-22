@@ -209,6 +209,13 @@ private typealias CameraStyle = HexStyle
       if model.recording { await model.followFrameCount() }
       else { fixtureAnswered = false }
     }
+    .onChange(of: model.scanRequested) { _, requested in
+      // A pairing link can arrive while the camera is already on screen.
+      if requested && model.scanRequested && visible && !model.capturePhase.isBusy && !busyArea &&
+        trainCapture == nil && cloudBuild == nil && (model.cameraReady || needsCameraEntry || !allowed) {
+        record()
+      }
+    }
     .onChange(of: model.cameraReady) { _, ready in
       if ready && visible && model.scanRequested && !model.capturePhase.isBusy { record() }
     }

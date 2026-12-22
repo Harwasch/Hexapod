@@ -254,8 +254,15 @@ import XCTest
     tap("places.pair", shot: "Pair")
     visible("pair.code")
     XCTAssertFalse(app.buttons["pair.join"].isEnabled)
+    let field = app.textFields["pair.code"]
+    field.tap()
+    field.typeText("ABCDEFGH")
+    tap("pair.join", shot: "Pair offline")
+    waitFor(NSPredicate(format: "label == %@", "Retry"), on: app.buttons["pair.join"])
     tap("pair.close", shot: "Pair closed")
-    visible("places.new")
+    openCamera()
+    startRecording(shot: "Scan without pairing")
+    visible("scan.stop")
   }
 
   func testGlobeSelectsAnotherScan() {

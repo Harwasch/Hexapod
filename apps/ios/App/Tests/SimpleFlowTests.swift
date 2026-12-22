@@ -95,3 +95,15 @@ private func defaults() -> UserDefaults {
   PairingHTTP.remember(place, in: store)
   #expect(store.string(forKey: "hex.place." + place.placeId.uuidString) == "Kitchen")
 }
+
+@Test func cancelledPairingIgnoresALateSuccess() async throws {
+  // A transport may complete even after the user has dismissed Pair.
+  let laptop = Laptop(status: 200, body: #"{"placeId":"\#(UUID())","name":"Kitchen"}"#)
+  let configuration = ServiceConfiguration(baseURL: URL(string: "https://api.example.invalid"))
+  let attempt = Task {
+    withUnsafeCurrentTask { $0?.cancel() }
+    return try await PairingHTTP.redeem("ABCDEFGH", configuration: configuration,
+      phone: PhoneInstance(store: MemoryInstances()), transport: laptop)
+  }
+  await #expect(throws: CancellationError.self) { try await attempt.value }
+}

@@ -86,6 +86,7 @@ enum PairingHTTP {
     post.setValue(PhoneHistory.instance(for: root, using: phone), forHTTPHeaderField: PhoneHistory.header)
     post.httpBody = try JSONSerialization.data(withJSONObject: ["code": value])
     let (body, response) = try await transport.data(for: post)
+    try Task.checkCancellation()
     switch response.statusCode {
     case 200: return try JSONDecoder().decode(PairedPlace.self, from: body)
     case 404, 422: throw PairingError.invalid

@@ -16,7 +16,7 @@ import Voice
   /// Places is home. The camera opens from New place, a Place's Scan or a pairing code.
   @State private var camera = false
   @State private var showPair = false
-  @State private var pairing = false
+  @State private var pairing: Task<Void, Never>?
   @State private var pairFailed = false
   @AppStorage("hex.testflight.debugEnabled") private var testFlightDebug = false
   private var menuEnabled: Bool {
@@ -57,8 +57,8 @@ import Voice
     .onOpenURL { url in
       if let code = PairingLink.code(from: url) { pair(code) }
     }
-    .sheet(isPresented: $showPair) {
-      PairSheet(busy: pairing, failed: pairFailed) { pair($0) }
+    .sheet(isPresented: $showPair, onDismiss: cancelPairing) {
+      PairSheet(busy: pairing != nil, failed: pairFailed) { pair($0) }
     }
     .navigationDestination(isPresented: $showSettings) {
       SettingsScreen(registry: registry, scanFromStorage: model?.savedCapture == nil ? { row in
@@ -68,27 +68,39 @@ import Voice
     }
   }
   private func open(_ row: ScanTarget?, start: Bool) {
+    cancelPairing()
     model?.requestScan(row, start: start)
     camera = true
   }
+  private func cancelPairing() {
+    pairing?.cancel()
+    pairing = nil
+    pairFailed = false
+  }
   /// Spend a laptop code, then record straight into that place.
   private func pair(_ code: String) {
-    guard !pairing else { return }
-    pairing = true
+    guard pairing == nil else { return }
+    if model == nil { apply() }
+    guard let model, !model.capturePhase.isBusy, model.savedCapture == nil,
+      !model.scanRequested, !model.trainingBusy else { return }
+    showPair = true
     pairFailed = false
     let configuration = registry.configuration
-    Task {
+    pairing = Task {
       do {
+        // Fixture launches stay offline, including the failed-pair Scan path.
+        if LaunchMode.current.isUITest { throw PairingError.unavailable }
         let place = try await PairingHTTP.redeem(code, configuration: configuration)
+        guard !Task.isCancelled, showPair else { return }
+        pairing = nil
         PairingHTTP.remember(place)
-        pairing = false
         showPair = false
         showSettings = false
         open(place.target, start: true)
       } catch {
-        pairing = false
+        guard !Task.isCancelled, showPair else { return }
+        pairing = nil
         pairFailed = true
-        showPair = true
       }
     }
   }
