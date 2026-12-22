@@ -51,6 +51,7 @@ from app.models.land_solar import LandSolar, LandSolarBlob
 from app.models.land_survey import LandSurvey
 from app.models.land_view import LandView
 from app.models.layer import Layer
+from app.models.live_gpu import LiveGpuDay
 from app.models.plan import Plan, PlanRevision
 from app.models.research import (
     Evidence,
@@ -127,6 +128,7 @@ __all__ = [
     "LayerCategory",
     "LayerSourceType",
     "LibraryEntry",
+    "LiveGpuDay",
     "Membership",
     "ObservedAtSource",
     "Plan",
