@@ -1,9 +1,12 @@
 """The trusted runner submits data, never executable instructions for the API."""
 
+import base64
+import math
+import struct
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, Field, FiniteFloat
+from pydantic import AwareDatetime, Field, FiniteFloat, field_validator, model_validator
 
 from app.schemas.base import CamelModel
 from app.schemas.scene import Name, RevisionRead, TilePart
@@ -27,6 +30,23 @@ class Metrics(CamelModel):
 
 
 class ObjectModel(CamelModel):
+    mesh_base64: str | None = Field(default=None, max_length=1_400_000)
+
+    @field_validator("mesh_base64")
+    @classmethod
+    def triangles(cls, value: str | None) -> str | None:
+        if value is not None:
+            raw = base64.b64decode(value, validate=True)
+            if (
+                not raw
+                or len(raw) % 48
+                or not all(
+                    math.isfinite(v) for xyz in struct.iter_unpack("<3f4x", raw) for v in xyz
+                )
+            ):
+                raise ValueError("Invalid triangle preview")
+        return value
+
     key: Key
     stage: Literal["shell", "big", "small", "movers"]
     name: Name
@@ -78,6 +98,12 @@ class ModelDraft(CamelModel):
     objects: list[ObjectModel] = Field(min_length=1, max_length=64)
     # Opaque source and notes restored only inside a new sandbox.
     source: str = Field(max_length=1_400_000)
+
+    @model_validator(mode="after")
+    def size_limit(self) -> "ModelDraft":
+        if sum(len(o.mesh_base64 or "") for o in self.objects) > 4_194_304:
+            raise ValueError("Oversized model")
+        return self
 
 
 class ModelVersion(CamelModel):

@@ -10533,6 +10533,8 @@ export interface components {
             bounds: number[];
             /** Key */
             key: string;
+            /** Meshbase64 */
+            meshBase64?: string | null;
             /** Name */
             name: string;
             /** Parts */

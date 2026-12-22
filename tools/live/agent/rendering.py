@@ -1,5 +1,6 @@
 """Shared camera projection for the training tools, classical mesh and blind judge."""
 
+import base64
 from dataclasses import dataclass
 from typing import Any
 
@@ -121,3 +122,21 @@ def overlays(
             if np.isfinite(block).any():
                 worst.append({"x": x, "y": y, "depthMm": float(np.nanmean(block))})
     return heat[:, :, ::-1], edge, sorted(worst, key=lambda e: e["depthMm"], reverse=True)[:5]
+
+
+def triangles(encoded: str) -> Geometry:
+    raw = base64.b64decode(encoded, validate=True)
+    if not raw or len(raw) % 48 or len(raw) > 1_000_000:
+        raise ValueError("invalid triangle file")
+    records = np.frombuffer(raw, dtype=[("point", "<3f"), ("rgba", "4u1")])
+    if not np.isfinite(records["point"]).all():
+        raise ValueError("nonfinite vertex")
+    return Geometry(
+        np.column_stack((records["point"], records["rgba"][:, :3] / 255)),
+        np.arange(len(records)).reshape(-1, 3),
+    )
+
+
+def geometry(objects: list[dict]) -> list[Geometry]:
+    parts = [Part.load(p) for obj in objects if not obj.get("meshBase64") for p in obj["parts"]]
+    return [boxes(parts), *(triangles(o["meshBase64"]) for o in objects if o.get("meshBase64"))]

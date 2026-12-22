@@ -2,6 +2,7 @@
 
 import base64
 import re
+from collections.abc import Callable
 
 import cv2
 import numpy as np
@@ -9,16 +10,29 @@ from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 
 from agent.evidence import Row
 from agent.geometry import Frame, Part, packed
-from agent.rendering import photo
+from agent.rendering import photo, triangles
 from buildup.geometry import Frame as Patch
 from buildup.geometry import fit
 
 
-def validate(objects: list[Row]) -> list[Row]:
+def validate(objects: list[Row], read: Callable[[str], bytes] | None = None) -> list[Row]:
     if not 1 <= len(objects) <= 64 or len({o["key"] for o in objects}) != len(objects):
         raise ValueError("expected 1-64 unique objects")
     result = []
     for obj in objects:
+        encoded = obj.get("meshBase64")
+        if "mesh" in obj and read:
+            encoded = base64.b64encode(read(obj["mesh"])).decode()
+        if encoded:
+            points = triangles(encoded).vertices
+            xyz = points[:, :3]
+            proxy = Part(
+                (xyz.min(0) + xyz.max(0)) / 2,
+                np.maximum(np.ptp(xyz, axis=0), 0.001),
+                np.eye(3),
+                packed(points[:, 3:].mean(0) * 255),
+            )
+            obj = {**obj, "parts": [proxy.data()]}
         if (
             not re.fullmatch("[a-zA-Z0-9_-]{1,64}", obj["key"])
             or obj["stage"] not in {"shell", "big", "small", "movers"}
@@ -43,6 +57,7 @@ def validate(objects: list[Row]) -> list[Row]:
         vertices = np.vstack([p.vertices for p in parts])
         result.append(
             {
+                "meshBase64": encoded,
                 "key": obj["key"],
                 "stage": obj["stage"],
                 "name": obj["name"],

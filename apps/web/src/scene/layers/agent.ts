@@ -6,7 +6,7 @@ import { provenance } from "../store";
 import { AgentPanel, type Entry, type Instance, type Item } from "./AgentPanel";
 import type { Factory } from "./layer";
 
-type Drawn = Item & { node: T.Group };
+type Drawn = Item & { node: T.Group; abort?: AbortController };
 const shell = "agent/shell";
 
 // Recover local lengths from the v1 world bounds and the absolute rotation.
@@ -49,13 +49,15 @@ function draw(item: Item) {
     else geometry = new T.BoxGeometry(x, y, z);
     const surface = new T.Mesh(
       geometry,
-      new T.MeshStandardMaterial({
-        color: p.color,
-        roughness: 0.82,
-        transparent: isShell || proxy,
-        depthWrite: !isShell && !proxy,
-        opacity: opening ? 0 : isShell ? (e.class === "floor" ? 0.33 : 0.18) : proxy ? 0.55 : 1,
-      }),
+      e.id.startsWith("agent:model:")
+        ? new T.MeshBasicMaterial({ color: p.color, side: T.DoubleSide })
+        : new T.MeshStandardMaterial({
+            color: p.color,
+            roughness: 0.82,
+            transparent: isShell || proxy,
+            depthWrite: !isShell && !proxy,
+            opacity: opening ? 0 : isShell ? (e.class === "floor" ? 0.33 : 0.18) : proxy ? 0.55 : 1,
+          }),
     );
     surface.position.fromArray(p.pose);
     surface.quaternion.copy(
@@ -116,7 +118,34 @@ function release(node: T.Group) {
   });
 }
 
-export const agent: Factory = ({ renderer, camera, state, invalidate, read }) => {
+export function triangles(data: ArrayBuffer) {
+  if (!data.byteLength || data.byteLength % 48) throw Error("Invalid model mesh");
+  const reader = new DataView(data);
+  const positions = new Float32Array((data.byteLength / 16) * 3);
+  const colors = new Float32Array(positions.length);
+  const tint = new T.Color();
+  for (let offset = 0, i = 0; offset < data.byteLength; offset += 16, i += 3) {
+    for (let axis = 0; axis < 3; axis++) {
+      const value = reader.getFloat32(offset + axis * 4, true);
+      if (!Number.isFinite(value)) throw Error("Invalid vertex");
+      positions[i + axis] = value;
+    }
+    tint
+      .setRGB(
+        reader.getUint8(offset + 12) / 255,
+        reader.getUint8(offset + 13) / 255,
+        reader.getUint8(offset + 14) / 255,
+        T.SRGBColorSpace,
+      )
+      .toArray(colors, i);
+  }
+  const geometry = new T.BufferGeometry();
+  geometry.setAttribute("position", new T.BufferAttribute(positions, 3));
+  geometry.setAttribute("color", new T.BufferAttribute(colors, 3));
+  return new T.Mesh(geometry, new T.MeshBasicMaterial({ vertexColors: true, side: T.DoubleSide }));
+}
+
+export const agent: Factory = ({ renderer, camera, state, invalidate, read, preview }) => {
   const group = new T.Group(),
     canvas = renderer.domElement;
   const host = canvas.parentElement;
@@ -172,6 +201,25 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read }) =>
     group.add(row.node);
     items.set(element.id, row);
     const ref = element.evidenceRefs[0];
+    if (ref === "agent/triangles-v1") {
+      row.abort = new AbortController();
+      void preview(element.version, row.abort.signal)
+        .then((data) => {
+          if (items.get(element.id) !== row) return;
+          const surface = triangles(data);
+          release(row.node);
+          row.node = new T.Group();
+          row.node.name = element.id;
+          row.node.add(surface);
+          group.add(row.node);
+          dirty = true;
+          invalidate();
+        })
+        .catch(() => {
+          /* Retain the versioned envelope while unavailable. */
+        });
+      return;
+    }
     if (!ref || !/^library\/instances\/\d+\/[\da-f-]{36}$/.test(ref)) return;
     void read<Instance>("/" + ref)
       .then((instance) => {
@@ -238,6 +286,7 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read }) =>
       }
       for (const [id, item] of items) {
         if (active.get(id)?.version !== item.element.version) {
+          item.abort?.abort();
           release(item.node);
           items.delete(id);
           dirty = true;
@@ -265,7 +314,7 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read }) =>
         );
       }
       host.dataset.agentCommitted = String(
-        list.filter((x) => x.instance ?? x.element.parts?.length).length,
+        list.filter((x) => x.instance ?? x.element.id.startsWith("agent:model:")).length,
       );
       host.dataset.agentProxies = String(
         list.filter((x) => x.element.provenance === "predicted").length,
@@ -277,7 +326,10 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read }) =>
     dispose() {
       canvas.removeEventListener("pointerdown", pointer);
       canvas.removeEventListener("click", pick);
-      items.forEach((item) => release(item.node));
+      items.forEach((item) => {
+        item.abort?.abort();
+        release(item.node);
+      });
       items.clear();
       highlight.dispose();
       window.clearTimeout(wake);

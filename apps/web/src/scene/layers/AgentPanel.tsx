@@ -25,7 +25,7 @@ export function AgentPanel({
 }) {
   const record = active?.instance;
   const entry = active?.element;
-  const count = items.filter((x) => x.instance ?? x.element.parts?.length).length;
+  const count = items.filter((x) => x.instance ?? x.element.id.startsWith("agent:model:")).length;
   return (
     <>
       <details className="agent-key">

@@ -104,6 +104,9 @@ class Workspace:
                 args += ["--ro-bind", path, path]
         return args + [
             "--ro-bind",
+            str(Path(__file__).with_name("asset.py")),
+            "/asset.py",
+            "--ro-bind",
             str(BLENDER),
             "/opt/blender",
             "--ro-bind",

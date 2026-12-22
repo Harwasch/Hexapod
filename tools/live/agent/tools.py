@@ -15,8 +15,7 @@ from mcp.server.fastmcp import FastMCP, Image
 from agent.analysis_tools import check_motion, mesh, perceive, png, solve, splat, validate
 from agent.evidence import Row, region
 from agent.geometry import Frame
-from agent.judge import parts
-from agent.rendering import boxes, overlays, render
+from agent.rendering import geometry, overlays, render
 from agent.shell import extract
 from agent.spot import spot
 from agent.vision import jpeg
@@ -67,6 +66,9 @@ def studio_tools(job: Studio) -> FastMCP:
     async def shell(command: str) -> str:
         """Full bash in /job. Python, git, node (three), blender -b -t 4. Each step commits.
         Write scene.json as an array of {key,name,stage:shell|big|small|movers,parts:[{pose:[x,y,z,qx,qy,qz,qw],size:[x,y,z],color:RGB_integer}]}.
+        Or replace parts with "mesh":"item.tri". Convert GLB, USD or .blend with
+        blender -b -t 4 --factory-startup --disable-autoexec --python-exit-code 1 -P /asset.py -- source.glb item.tri
+        (target can also be .glb or .usda). Use flat materials, <=20833 triangles.
         Open code and assets live beside notes.md and tasks.json. Use fetch for packages."""
         job.step("shell")
         async with job.work.lock:
@@ -175,9 +177,9 @@ def studio_tools(job: Studio) -> FastMCP:
         """Render scene.json at a training camera. Return RGB, depth and edge overlays and worst regions."""
         job.step("check")
         async with job.work.lock:
-            objects = validate(json.loads(job.work.read("scene.json")))
+            objects = validate(json.loads(job.work.read("scene.json")), job.work.read)
         f = job.frames[ref]
-        color, z = await asyncio.to_thread(render, [boxes(parts(objects))], f)
+        color, z = await asyncio.to_thread(render, geometry(objects), f)
         depth, edges, worst = overlays(f, color, z)
         return {"render": jpeg(color), "depth": jpeg(depth), "edges": jpeg(edges), "worst": worst}
 
@@ -203,7 +205,7 @@ def studio_tools(job: Studio) -> FastMCP:
                 job.work.write("notes.md", job.work.read("notes.md") + text.encode() + b"\n")
                 await job.work.checkpoint()
             elif action == "propose" and job.proposed is None:
-                model = validate(json.loads(job.work.read("scene.json")))
+                model = validate(json.loads(job.work.read("scene.json")), job.work.read)
                 job.source = job.work.snapshot()
                 job.proposed = model
             else:

@@ -17822,6 +17822,18 @@
             "title": "Key",
             "type": "string"
           },
+          "meshBase64": {
+            "anyOf": [
+              {
+                "maxLength": 1400000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Meshbase64"
+          },
           "name": {
             "maxLength": 160,
             "minLength": 1,

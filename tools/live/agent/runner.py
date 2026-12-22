@@ -58,7 +58,9 @@ async def broadcast(room: Room, publication: Row, objects: list[Row], evidence: 
                 "supersededAt": None,
                 "version": revision["version"],
                 "provenance": "inferred",
-                "evidenceRefs": evidence,
+                "evidenceRefs": ["agent/triangles-v1", *evidence]
+                if obj.get("meshBase64")
+                else evidence,
             }
         else:
             delta["id"] = key

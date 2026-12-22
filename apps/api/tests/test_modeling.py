@@ -1,3 +1,4 @@
+import base64
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -32,7 +33,14 @@ def test_leased_review_and_history(client: TestClient, monkeypatch: MonkeyPatch)
         }
         assert client.post(scene + "/versions", json=dict(op="upsert", element=frame)).is_success
     part = dict(pose=pose, size=[2] * 3, color=17)
-    box = dict(name="floor", key="floor", stage="shell", bounds=bounds, parts=[part])
+    box = dict(
+        meshBase64=base64.b64encode(bytes(48)).decode(),
+        name="floor",
+        key="floor",
+        stage="shell",
+        bounds=bounds,
+        parts=[part],
+    )
     lamp = dict(box, key="lamp", stage="small", name="lamp")
     before = dict(psnr=9, lpips=0.5, depthMm=20)
     score = dict(before, psnr=10)
@@ -60,6 +68,8 @@ def test_leased_review_and_history(client: TestClient, monkeypatch: MonkeyPatch)
     ):
         assert client.post(versions, json={**draft, **update}).status_code == 409
     first = client.post(versions, json=draft).json()
+    revision = first["revisions"][0]["version"]
+    assert client.get(f"{scene}/previews/{revision}").content == bytes(48)
     assert first["version"]["changed"] == ["floor", "lamp"]
     assert client.post(versions, json=draft).status_code == 409
     touches = dict(

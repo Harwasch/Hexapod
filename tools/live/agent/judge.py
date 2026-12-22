@@ -5,8 +5,8 @@ from typing import Any
 
 import numpy as np
 
-from agent.geometry import Frame, Part
-from agent.rendering import Geometry, boxes, depth_errors, photo, render
+from agent.geometry import Frame
+from agent.rendering import Geometry, depth_errors, geometry, photo, render
 from agent.vision import jpeg
 
 Distance = Callable[[np.ndarray, np.ndarray], float]
@@ -64,10 +64,6 @@ def score(scene: list[Geometry], held: list[Frame], distance: Distance) -> dict[
     }
 
 
-def parts(objects: list[dict]) -> list[Part]:
-    return [Part.load(p) for obj in objects for p in obj["parts"]]
-
-
 def evaluate(
     train: list[Frame],
     held: list[Frame],
@@ -78,7 +74,7 @@ def evaluate(
     if not train or {f.ref for f in train} & {f.ref for f in held}:
         raise ValueError("invalid partition")
     distance = distance or perceptual()
-    baseline = [boxes(parts(old))] if old else [photo(f) for f in train]
+    baseline = geometry(old) if old else [photo(f) for f in train]
     before = score(baseline, held, distance)
-    after = score([boxes(parts(new))], held, distance)
+    after = score(geometry(new), held, distance)
     return {"before": before["metrics"], "score": after["metrics"], "worst": after["worst"]}

@@ -292,3 +292,22 @@ async def test_failure_releases_job_and_records_block(monkeypatch):
     room.api.assert_awaited_once_with(
         "/agent/steps", {"lease": "job", "action": "blocked", "reason": "quota"}
     )
+
+
+def test_flat_color_assets_share_the_judge_camera():
+    import struct
+
+    from agent.analysis_tools import validate
+    from agent.rendering import geometry
+
+    triangle = b"".join(
+        struct.pack("<fff4B", x, y, -2, 5, 125, 250, 255) for x, y in [(0, -1), (3, -1), (1.5, 1)]
+    )
+    obj = {"key": "shape", "name": "panel", "mesh": "panel.tri", "stage": "shell"}
+    with pytest.raises(ValueError):
+        validate([obj], lambda _: triangle[:-1])
+    objects = validate([obj], lambda _: triangle)
+    color, depth = render(geometry(objects), view())
+    assert color[32, 32].tolist() == [5, 125, 250]
+    assert depth[32, 32] == pytest.approx(2000)
+    assert validate(objects) == objects

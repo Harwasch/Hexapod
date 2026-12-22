@@ -170,6 +170,7 @@ def publish(
             write = RevisionCreate(
                 op="upsert",
                 expected_version=expected,
+                preview_base64=obj.mesh_base64,
                 element=ElementCreate(
                     id=eid,
                     class_name=obj.name,
@@ -178,7 +179,9 @@ def publish(
                     bounds=obj.bounds,
                     parts=obj.parts,
                     provenance="inferred",
-                    evidence_refs=draft.evidence,
+                    evidence_refs=["agent/triangles-v1", *draft.evidence]
+                    if obj.mesh_base64
+                    else draft.evidence,
                 ),
             )
         result.append(RevisionRead.model_validate(append(db, head, write, now)))
