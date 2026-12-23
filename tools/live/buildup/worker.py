@@ -67,6 +67,9 @@ class Camera:
     last_frame: int = 0
     received: int = 0
     scanning: bool = False
+    # A pin overrides ObserveDial even when recording changes. Until an
+    # unpinned budget arrives, verify removes against the scan roster.
+    mesh_scanning: bool | None = None
 
     def update(self, topic: str, data: bytes) -> None:
         if topic in ("pose", "depth"):
@@ -82,7 +85,9 @@ class Camera:
             self.last_frame = int(timing["ms"])
             self.received = ms()
         elif topic == "budget":
-            self.scanning = json.loads(data)["level"] == "Scan"
+            budget = json.loads(data)
+            self.scanning = budget["level"] == "Scan"
+            self.mesh_scanning = self.scanning if budget.get("pin") is None else None
 
     def match(self, timestamp: int) -> tuple[int, np.ndarray, np.ndarray] | None:
         if not self.scanning or self.k is None or not self.depths or not self.poses:
@@ -221,6 +226,15 @@ class Writer:
             json.dumps(delta), topic="state", reliable=True
         )
 
+    async def recording_sensors(self) -> set[str]:
+        async with (
+            aiohttp.ClientSession(headers=scene_headers()) as http,
+            http.get(self.scene + "/snapshot") as response,
+        ):
+            response.raise_for_status()
+            rows = (await response.json())["scans"]
+            return {row["sensorId"] for row in rows if row["sensorId"] and not row["stoppedAt"]}
+
     async def elements(self) -> list[dict[str, Any]]:
         async with (
             aiohttp.ClientSession(headers=scene_headers()) as http,
@@ -353,7 +367,7 @@ async def run(
             camera = cameras[sid]
             if p.topic == "mesh":
                 # Only a recording scan's removes are ARKit merges (buildup/mesh.py).
-                archive.offer(sid, p.data, scanning=camera.scanning)
+                archive.offer(sid, p.data, scanning=camera.mesh_scanning)
                 return
             if p.topic == "still":
                 still = camera.still(sid, p.data)

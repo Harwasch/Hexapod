@@ -72,49 +72,87 @@ def owner(key: str) -> str:
 
 
 @dataclass
+class Change:
+    item: dict | None
+    data: bytes
+    verify: bool = False
+    # A refused remove must leave even the most recent unflushed bytes intact.
+    previous: Change | None = None
+
+
+@dataclass
 class MeshArchive:
     writer: object  # buildup.worker.Writer
     interval: float = 2.0
-    pending: dict[str, tuple[dict | None, bytes]] = field(default_factory=dict)
+    pending: dict[str, Change] = field(default_factory=dict)
     versions: dict[str, int] = field(default_factory=dict)
     # Removes refused per sensor since the last flush, reported once per flush.
     refused: dict[tuple[str, str], int] = field(default_factory=dict)
 
-    def offer(self, sensor: str, data: bytes, scanning: bool = True) -> None:
+    def offer(self, sensor: str, data: bytes, scanning: bool | None = True) -> None:
         packet = Packet.decode(data)
         if packet.kind in ("add", "update"):
             if not packet.values or not packet.indices:
                 return
             item = element(sensor, packet, ms())
-            self.pending[item["id"]] = (item, data)
+            self.pending[item["id"]] = Change(item, data)
         elif packet.kind == "remove":
-            if not scanning:
+            if scanning is False:
                 self.refuse(sensor, "stopped", 1)
                 return
-            self.pending[f"mesh:{sensor}:{packet.anchor}"] = (None, b"")
+            key = f"mesh:{sensor}:{packet.anchor}"
+            prior = self.pending.get(key)
+            if prior and prior.item is None:
+                prior = prior.previous
+            self.pending[key] = Change(None, b"", scanning is None, prior)
+
+    def discard_remove(self, key: str) -> None:
+        previous = self.pending.pop(key).previous
+        if previous:
+            self.pending[key] = previous
 
     def left(self, sensor: str) -> None:
         """A phone that leaves takes no unwritten removes with it."""
-        keys = [k for k, (item, _) in self.pending.items() if item is None and owner(k) == sensor]
+        keys = [
+            k for k, change in self.pending.items() if change.item is None and owner(k) == sensor
+        ]
         for key in keys:
-            del self.pending[key]
+            self.discard_remove(key)
         if keys:
             self.refuse(sensor, "left", len(keys))
 
     def refuse(self, sensor: str, reason: str, count: int) -> None:
         self.refused[sensor, reason] = self.refused.get((sensor, reason), 0) + count
 
+    async def verify_pins(self) -> None:
+        uncertain = {k: v for k, v in self.pending.items() if v.verify}
+        if not uncertain:
+            return
+        try:
+            recording = await self.writer.recording_sensors()  # type: ignore[attr-defined]
+        except (aiohttp.ClientError, TimeoutError):
+            logger.warning("Scan roster unavailable, deferring pinned removes")
+            return
+        for key, change in uncertain.items():
+            if self.pending.get(key) is not change:
+                continue
+            if owner(key) in recording:
+                change.verify = False
+            else:
+                self.discard_remove(key)
+                self.refuse(owner(key), "stopped", 1)
+
     def guard(self) -> None:
         """Keep the stored chunks when one flush would remove most of a sensor's mesh."""
         removes: dict[str, list[str]] = {}
-        for key, (item, _) in self.pending.items():
-            if item is None:
+        for key, change in self.pending.items():
+            if change.item is None:
                 removes.setdefault(owner(key), []).append(key)
         for sensor, keys in removes.items():
             known = {k for k in [*self.versions, *self.pending] if owner(k) == sensor}
             if len(keys) >= BURST and 2 * len(keys) > len(known):
                 for key in keys:
-                    del self.pending[key]
+                    self.discard_remove(key)
                 self.refuse(sensor, "burst", len(keys))
         for (sensor, reason), count in self.refused.items():
             chunks = sum(1 for k in {*self.versions, *self.pending} if owner(k) == sensor)
@@ -122,85 +160,76 @@ class MeshArchive:
         self.refused = {}
 
     async def flush(self) -> None:
+        await self.verify_pins()
         self.guard()
-        batch, self.pending = self.pending, {}
-        items = list(batch.items())
-        done = 0
-        try:
-            for start in range(0, len(items), GROUP):
-                group = items[start : start + GROUP]
+        # Keep changes visible to left() and newer offers until acknowledged.
+        items = [(k, v) for k, v in self.pending.items() if not v.verify]
+        for start in range(0, len(items), GROUP):
+            group = [(k, v) for k, v in items[start : start + GROUP] if self.pending.get(k) is v]
+            if group:
                 await self.write_group(group)
-                done += len(group)
-        except (asyncio.CancelledError, Exception):
-            # A disconnect or failed resync interrupts the periodic flush mid-batch. Keep what was
-            # not confirmed (newer offers win) so the final drain writes it.
-            for key, value in items[done:]:
-                self.pending.setdefault(key, value)
-            raise
 
-    async def write_group(self, group: list[tuple[str, tuple[dict | None, bytes]]]) -> None:
+    def acknowledge(self, key: str, change: Change) -> None:
+        if self.pending.get(key) is change:
+            del self.pending[key]
+        elif (newer := self.pending.get(key)) and newer.previous is change:
+            newer.previous = None
+
+    async def write_group(self, group: list[tuple[str, Change]]) -> None:
         """One atomic batch request. A conflict or an old API falls back to single writes."""
         values = [
             {"op": "remove", "id": key}
-            if item is None
+            if change.item is None
             else {
                 "op": "upsert",
-                "element": item,
-                "previewBase64": base64.b64encode(data).decode(),
+                "element": change.item,
+                "previewBase64": base64.b64encode(change.data).decode(),
                 "expectedVersion": self.versions.get(key, 0),
             }
-            for key, (item, data) in group
+            for key, change in group
         ]
         try:
             results = await self.writer.batch(values)  # type: ignore[attr-defined]
         except aiohttp.ClientResponseError as exc:
-            if exc.status not in (404, 405, 409, 422):
-                if exc.status >= 500 or exc.status in (408, 429):
-                    for key, value in group:
-                        self.pending.setdefault(key, value)
-                else:
-                    logger.warning("Mesh batch unavailable (%s)", exc.status)
+            if exc.status >= 500 or exc.status in (408, 429):
                 return
-            for key, (item, data) in group:
-                await self.write(key, item, data)
+            for key, change in group:
+                if self.pending.get(key) is change:
+                    await self.write(key, change)
             return
         except (aiohttp.ClientError, PublishDataError, TimeoutError):
             logger.warning("Mesh batch unavailable, retrying")
-            for key, value in group:
-                self.pending.setdefault(key, value)
             return
-        for (key, (item, _)), result in zip(group, results, strict=True):
-            if item is None:
+        for (key, change), result in zip(group, results, strict=True):
+            if change.item is None:
                 self.versions.pop(key, None)
             else:
                 self.versions[key] = int(result["version"])
+            self.acknowledge(key, change)
 
-    async def write(self, key: str, item: dict | None, data: bytes) -> None:
+    async def write(self, key: str, change: Change) -> None:
         try:
-            if item is None:
-                # A restarted worker may never have seen the persisted add.
+            if change.item is None:
                 await self.writer.remove(key)  # type: ignore[attr-defined]
                 self.versions.pop(key, None)
-                return
-            self.versions[key] = await self.writer.commit(  # type: ignore[attr-defined]
-                item, data, self.versions.get(key, 0)
-            )
+            else:
+                self.versions[key] = await self.writer.commit(  # type: ignore[attr-defined]
+                    change.item, change.data, self.versions.get(key, 0)
+                )
         except aiohttp.ClientResponseError as exc:
             if exc.status == 409:
-                # Another worker or an earlier run wrote this chunk. Learn its
-                # version and retry with the newest bytes on the next tick.
-                self.pending.setdefault(key, (item, data))
                 try:
                     await self.resync()
                 except (aiohttp.ClientError, TimeoutError):
                     logger.warning("Mesh resync unavailable, retrying")
-            elif exc.status >= 500 or exc.status in (408, 429):
-                self.pending.setdefault(key, (item, data))
-            else:
-                logger.warning("Mesh chunk unavailable (%s)", exc.status)
+                return
+            if exc.status >= 500 or exc.status in (408, 429):
+                return
+            logger.warning("Mesh chunk unavailable (%s)", exc.status)
         except (aiohttp.ClientError, PublishDataError, TimeoutError):
             logger.warning("Mesh chunk unavailable, retrying")
-            self.pending.setdefault(key, (item, data))
+            return
+        self.acknowledge(key, change)
 
     async def resync(self) -> None:
         rows = await self.writer.elements()  # type: ignore[attr-defined]

@@ -327,3 +327,49 @@ async def test_writer_batch_posts_once_and_announces_each_revision() -> None:
     deltas = [json.loads(c.args[0]) for c in room.local_participant.publish_data.call_args_list]
     assert [(d["op"], d["version"]) for d in deltas] == [("upsert", 5), ("remove", 6)]
     assert deltas[0]["element"]["id"] == "mesh:phone:1" and deltas[1]["id"] == "mesh:phone:2"
+
+
+@pytest.mark.parametrize("leave", [True, False])
+async def test_refused_removes_preserve_unwritten_bytes(leave: bool) -> None:
+    writer = FakeWriter()
+    archive = MeshArchive(writer)
+    for i in range(20):
+        archive.offer("phone", chunk(i, i))
+        archive.offer("phone", remove(i))
+    if leave:
+        archive.left("phone")
+    await archive.flush()
+    assert not writer.removed and len(writer.stored) == 20
+
+
+async def test_pin_is_a_stream_setting_and_cannot_establish_recording() -> None:
+    from buildup.worker import Camera
+
+    class Pinned(FakeWriter):
+        async def recording_sensors(self) -> set[str]:
+            return {"recording"}
+
+    writer = Pinned()
+    archive = MeshArchive(writer)
+    camera = Camera()
+    for sid, level in [("recording", "Live"), ("stopped", "Scan")]:
+        camera.update("budget", json.dumps({"level": level, "pin": level}).encode())
+        archive.offer(sid, remove(1), scanning=camera.mesh_scanning)
+    await archive.flush()
+    assert writer.removed == ["mesh:recording:1"]
+
+
+async def test_leave_during_a_flush_discards_only_unsent_removes() -> None:
+    class Disconnect(FakeWriter):
+        async def batch(self, values: list[dict]) -> list[dict]:
+            archive.left("phone")
+            return await super().batch(values)
+
+    writer = Disconnect()
+    archive = MeshArchive(writer)
+    for i in range(32):
+        archive.offer("other", chunk(i, i))
+    archive.offer("phone", remove(1))
+    archive.offer("phone", chunk(2, 0))
+    await archive.flush()
+    assert not writer.removed and len(writer.stored) == 33
