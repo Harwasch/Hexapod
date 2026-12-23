@@ -13,6 +13,7 @@ import { isManifest, LOD_FALLBACK_MS, type LodManifest } from "./lod";
 export interface Sensor {
   bridge?: boolean;
   lastFrame?: number;
+  lastSeen?: number;
   fresh?: boolean;
   replayable?: boolean;
   calibration?: components["schemas"]["CalibrationRead"] | null;
@@ -270,6 +271,7 @@ export function join(
       if (retired.has(person.identity.slice(7))) return;
       const s = sensor(person.identity.slice(7));
       s.track = track;
+      s.lastSeen = Date.now();
       previous.delete(s.id);
       notify();
     }
@@ -313,6 +315,7 @@ export function join(
       if (retired.has(person.identity.slice(7))) return;
       const s = sensor(person.identity.slice(7));
       s.dataBytes += bytes.length;
+      if (!s.bridge || topic === "frame") s.lastSeen = received;
       if (topic === "frame") s.lastFrame = received;
       if (topic === "pose" || topic === "mesh" || topic === "depth") {
         if (
@@ -370,6 +373,7 @@ export function join(
     });
     const time = performance.now(),
       before = previous.get(s.id);
+    if (!s.bridge && bytes > s.videoBytes) s.lastSeen = Date.now();
     s.videoBytes = bytes;
     const total = bytes + s.dataBytes;
     if (before && time > before.time)

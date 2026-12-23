@@ -18,11 +18,11 @@ import type { join } from "./room";
 
 type Session = ReturnType<typeof join>;
 const format = (ms: number) => new Date(ms).toLocaleTimeString("en-GB", { hour12: false });
-function color(event: Event) {
+function source(event: Event) {
   const key = event.payload.provenance;
   return typeof key === "string" && Object.hasOwn(provenance, key)
-    ? provenance[key as keyof typeof provenance]
-    : provenance.unknown;
+    ? (key as keyof typeof provenance)
+    : "unknown";
 }
 
 type Scan = NonNullable<Snapshot["scans"]>[number];
@@ -243,8 +243,8 @@ export function Timeline({
               .slice()
               .reverse()
               .map((e) => (
-                <button key={e.id} onClick={() => jump(Date.parse(e.time))}>
-                  <i style={{ background: color(e) }} />
+                <button title={source(e)} key={e.id} onClick={() => jump(Date.parse(e.time))}>
+                  <i style={{ background: provenance[source(e)] }} />
                   <span>
                     {typeof e.payload.label === "string" ? e.payload.label + " " : ""}
                     {e.kind}
@@ -255,14 +255,6 @@ export function Timeline({
               ))}
           </div>
         )}
-      </section>
-      <section className="legend" aria-label="Provenance">
-        {Object.entries(provenance).map(([label, value]) => (
-          <span key={label}>
-            <i style={{ background: value }} />
-            {label}
-          </span>
-        ))}
       </section>
       <footer>
         {scans.length > 0 && (
@@ -314,7 +306,7 @@ export function Timeline({
           {events.map((e) => (
             <button
               key={e.id}
-              title={e.kind + " · " + format(Date.parse(e.time))}
+              title={source(e) + " · " + e.kind + " · " + format(Date.parse(e.time))}
               aria-label={"Jump to " + e.kind}
               onClick={() => jump(Date.parse(e.time))}
               style={{
@@ -325,7 +317,7 @@ export function Timeline({
                       Math.max(0, (100 * (Date.parse(e.time) - start)) / (end - start)),
                     ),
                   ) + "%",
-                background: color(e),
+                background: provenance[source(e)],
               }}
             />
           ))}
