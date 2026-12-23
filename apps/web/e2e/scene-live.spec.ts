@@ -33,14 +33,13 @@ async function benchmark(page: Page) {
   const results = [];
   if (process.env.SCENE_PROFILE) {
     const stage = page.locator(".stage");
-    for (const name of ["Photo", "Mesh"]) {
-      const button = page.locator("nav").getByRole("button", { name, exact: true });
-      if ((await button.getAttribute("aria-pressed")) === "true") await button.click();
-    }
+    await page.locator("nav").getByRole("button", { name: "Model" }).click();
     await expect(stage).toHaveAttribute("data-photo-visible", "false");
   }
   for (const level of ["Idle", "Watch", "Live", "Scan"]) {
     for (const tile of await page.locator("article").all()) {
+      if (!(await tile.locator(".levels").isVisible()))
+        await tile.getByRole("button", { name: "Sensor details" }).click();
       await tile.getByRole("button", { name: level, exact: true }).click();
       await expect(tile).toHaveAttribute("data-level", level);
     }
@@ -137,17 +136,22 @@ test("scene room draws the scanning phone and the RTSP camera", async ({ page })
         quality: 68,
       });
     }
-    for (const label of ["Cameras", "Mesh", "Photo", "Live", "Agent model"]) {
-      const b = page.locator("nav").getByRole("button", { name: label, exact: true });
-      const active = (await b.getAttribute("aria-pressed")) === "true";
-      await b.click();
-      await expect(stage).toHaveAttribute(
-        "data-" + label.toLowerCase().replace(" ", "-") + "-visible",
-        String(!active),
-      );
-      await b.click();
-    }
+    const pick = (name: string) =>
+      page.locator("nav").getByRole("button", { name, exact: true }).click();
+    await pick("Trail");
+    await pick("Live");
+    await pick("Model");
+    for (const key of ["cameras", "live", "mesh", "photo"])
+      await expect(stage).toHaveAttribute("data-" + key + "-visible", "false");
+    await expect(stage).toHaveAttribute("data-agent-model-visible", "true");
+    await pick("Shape");
+    await expect(stage).toHaveAttribute("data-mesh-visible", "true");
+    await pick("Real");
+    await expect(stage).toHaveAttribute("data-photo-visible", "true");
+    await pick("Trail");
+    await pick("Live");
     const phone = page.locator('[data-sensor="iPhone"]');
+    await phone.getByRole("button", { name: "Sensor details" }).click();
     await phone.getByText("Watch", { exact: true }).click();
     await expect(phone).toHaveAttribute("data-level", "Watch");
     await phone.getByRole("button", { name: "Auto" }).click();

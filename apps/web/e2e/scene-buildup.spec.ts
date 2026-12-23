@@ -32,7 +32,7 @@ test("scan projects the phone image, then draws additive Spark tiles", async ({ 
       await route.fulfill({ response });
     });
     await page.goto("/scene.html#" + scene);
-    await expect(page.getByText("Online", { exact: true })).toBeVisible();
+    await expect(page.getByRole("slider", { name: "Time" })).toBeVisible();
     const canvas = page.locator(".stage canvas");
     const count = (key: string) => canvas.getAttribute("data-" + key).then(Number);
     // The page and worker are listening before the first frame. Start timing in
@@ -70,7 +70,10 @@ test("scan projects the phone image, then draws additive Spark tiles", async ({ 
       });
     }
     await expect(page.locator('[data-sensor="iPhone"]')).toContainText("Simulated");
-    await expect(page.locator(".coverage")).toContainText("Inferred");
+    await expect(page.getByRole("button", { name: "Real", exact: true })).toHaveAttribute(
+      "title",
+      /Inferred/,
+    );
     expect(errors).toEqual([]);
   } finally {
     phone?.kill();

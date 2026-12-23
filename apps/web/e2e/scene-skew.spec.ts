@@ -96,7 +96,7 @@ test("photos show when the server clock is ahead", async ({ page }) => {
   const stage = page.locator(".stage");
   const canvas = stage.locator("canvas");
   await page.goto("/scene.html#" + scene.id);
-  await expect(page.getByText("Online", { exact: true })).toBeVisible();
+  await expect(page.getByRole("slider", { name: "Time" })).toBeVisible();
   await expect(canvas).toHaveAttribute("data-photo-at", /\d+/);
   await expect(stage).toHaveAttribute("data-keyframes", "2");
 });

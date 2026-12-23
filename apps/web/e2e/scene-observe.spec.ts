@@ -1,3 +1,4 @@
+import { captureUX } from "./sceneShots";
 import type { components } from "@twin/contracts";
 import { test, expect } from "@playwright/test";
 import { execFileSync } from "node:child_process";
@@ -47,15 +48,24 @@ test("Stop offers an independent quality decision while the calibrated room stay
     expect(
       (await request.post(api + "/scenes/phone/" + initial.scanId + "/stop")).ok(),
     ).toBeTruthy();
-    const quality = page.getByRole("region", { name: "Quality" });
-    await expect(quality.getByRole("radio", { name: /Fast.*Free/ })).toBeChecked();
-    const improve = quality.getByRole("switch", { name: "Keep improving" });
+    const quality = page.getByRole("region", { name: "Improve scan" });
+    await expect(quality.getByRole("button", { name: /Make it better.*1–12/ })).toBeVisible();
+    await expect(phone).toHaveAttribute("data-level", "Watch");
+    await expect
+      .poll(() =>
+        phone.locator("video").evaluate((video) => (video as HTMLVideoElement).readyState),
+      )
+      .toBeGreaterThanOrEqual(2);
+    await captureUX(page, "after-stop");
+    const menu = page.getByRole("button", { name: "Place menu" });
+    await menu.click();
+    const improve = page.getByRole("switch", { name: "Keep improving" });
     await expect(improve).not.toBeChecked();
     await improve.click();
-    await quality.getByRole("radio", { name: /Max.*4–12/ }).check();
     await expect(improve).toBeChecked();
-    await quality.getByRole("radio", { name: /High.*1–4/ }).check();
-    await expect(phone).toHaveAttribute("data-level", "Watch");
+    await menu.click();
+    await quality.getByRole("button", { name: /Make it better/ }).click();
+    await expect(quality.getByRole("button", { name: /Max.*4–12/ })).toBeVisible();
     expect(await (await request.get(path)).json()).toMatchObject({
       quality: null,
       buildJobId: null,
@@ -66,8 +76,9 @@ test("Stop offers an independent quality decision while the calibrated room stay
         path: resolve(live, "../../docs/images/live-reality/quality.jpg"),
         quality: 80,
       });
-    await quality.getByRole("button", { name: "Build" }).click();
-    await expect(page.getByText("Observe", { exact: true })).toBeVisible();
+    await quality.getByRole("button", { name: /High.*1–4/ }).click();
+    await expect(quality).toBeHidden();
+    await menu.click();
     expect(await (await request.get(path)).json()).toMatchObject({
       quality: "high",
       keepImproving: true,

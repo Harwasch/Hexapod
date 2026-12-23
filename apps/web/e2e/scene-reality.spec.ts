@@ -68,12 +68,12 @@ test("three cameras track a person and pet, rebuild only the chair and rewind", 
     await expect(stage).toHaveAttribute("data-moved", "1");
     await expect(page.getByText("chair moved", { exact: true })).toBeVisible();
     if (photos) {
-      await page.getByRole("button", { name: "Cameras", exact: true }).click();
+      await page.getByRole("button", { name: "Trail", exact: true }).click();
       await page.screenshot({
         path: resolve(live, "../../docs/images/live-reality/reality-live.jpg"),
         quality: 78,
       });
-      await page.getByRole("button", { name: "Cameras", exact: true }).click();
+      await page.getByRole("button", { name: "Trail", exact: true }).click();
     }
     const after = await snapshot();
     const moved = after.events.find((e) => e.kind === "moved");

@@ -1,3 +1,4 @@
+import { captureUX } from "./sceneShots";
 import { expect, test } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -49,6 +50,10 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
     let empty = shots;
     await page.route(/\/api\/v1\/(?:scenes\/|live\/wake$)/, async (route) => {
       const url = new URL(route.request().url());
+      if (url.pathname.endsWith("/agent"))
+        return route.fulfill({ json: { tasks: [], steps: [], versions: [] } });
+      if (url.pathname.endsWith("/agent/enabled"))
+        return route.fulfill({ json: { enabled: true } });
       const response = await route.fetch({
         url: api + url.pathname.slice("/api/v1".length) + url.search,
       });
@@ -60,7 +65,7 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
       await route.fulfill({ response });
     });
     await page.goto("/scene.html#" + scene);
-    await expect(page.getByText("Online", { exact: true })).toBeVisible();
+    await expect(page.getByRole("slider", { name: "Time" })).toBeVisible();
     if (empty) {
       await expect(page.getByText("No sensors")).toBeVisible();
       await shot("empty");
@@ -90,12 +95,19 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
     writeFileSync(resolve(state, "play"), "");
     await expect(stage).toHaveAttribute("data-mesh", /^[1-9]/);
     await expect(stage).toHaveAttribute("data-keyframes", /^[1-9]/);
-    await layer("Mesh").click();
     await shot("keyframes");
     await expect(stage.locator("canvas")).toHaveAttribute("data-splats", /^[1-9]/, {
       timeout: 30000,
     });
     await shot("buildup");
+    await captureUX(page, "live-place");
+    const detail = page.getByRole("button", { name: "Sensor details" }).first();
+    await detail.click();
+    await captureUX(page, "sensor-detail");
+    await detail.click();
+    await page.getByRole("button", { name: "Device" }).click();
+    await captureUX(page, "add-device");
+    await page.getByRole("button", { name: "Close" }).click();
     const scanTime = Date.now();
     if (movie) {
       await page.mouse.move(485, 420);
@@ -110,7 +122,7 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
         timeout: 35000,
       })
       .toBe(true);
-    await layer("Agent model").click();
+    await layer("Model").click();
     await expect(stage).toHaveAttribute("data-agent-shell", /^[1-9]/, { timeout: 35000 });
     await shot("shell");
     await expect(stage).toHaveAttribute("data-agent-big", /^[1-9]/);
@@ -118,10 +130,14 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
     await expect(stage).toHaveAttribute("data-agent-small", /^[1-9]/);
     await expect(stage).toHaveAttribute("data-agent-committed", /^[1-9]/);
     await shot("objects");
-    await layer("Photo").click();
-    const quality = page.getByRole("region", { name: "Quality" });
-    await quality.getByRole("radio", { name: /High/ }).check();
-    await quality.getByRole("switch").click();
+    await layer("Real").click();
+    const quality = page.getByRole("region", { name: "Improve scan" });
+    await expect(quality).toBeVisible();
+    const menu = page.getByRole("button", { name: "Place menu" });
+    await menu.click();
+    await page.getByRole("switch", { name: "Keep improving" }).click();
+    await menu.click();
+    await quality.getByRole("button", { name: /Make it better/ }).click();
     await shot("quality");
     if (!movie) {
       // A malformed grant or response must keep the chosen settings available.
@@ -137,20 +153,19 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
         },
         { times: 1 },
       );
-      await quality.getByRole("button", { name: "Build" }).click();
+      await quality.getByRole("button", { name: /High/ }).click();
       await expect(quality.getByText("Building…")).toBeDisabled();
       await shot("building");
       fail();
       await expect(quality.getByRole("alert")).toHaveText("Retry");
-      await expect(quality.getByRole("radio", { name: /High/ })).toBeChecked();
-      await expect(quality.getByRole("switch")).toHaveAttribute("aria-checked", "true");
+      await expect(quality.getByRole("button", { name: /High/ })).toBeEnabled();
       await shot("retry");
     }
     const before = await snapshot();
-    await layer("Photo").click();
-    await layer("Mesh").click();
-    await quality.getByRole("button", { name: "Build" }).click();
-    await expect(page.getByText("Observe", { exact: true })).toBeVisible();
+    await layer("Shape").click();
+    await quality.getByRole("button", { name: /Make it better/ }).click();
+    await quality.getByRole("button", { name: /High/ }).click();
+    await expect(quality).toBeHidden();
     await expect(page.locator('[data-registration="registered"]')).toHaveCount(2, {
       timeout: 30000,
     });
@@ -190,8 +205,7 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
     await expect(stage).toHaveAttribute("data-movers", "");
     await expect(stage).toHaveAttribute("data-tiles", "0");
     await expect(stage).toHaveAttribute("data-cameras", "1");
-    await layer("Photo").click();
-    await layer("Mesh").click();
+    await layer("Real").click();
     await expect(stage.locator("canvas")).toHaveAttribute("data-splats", /^[1-9]/);
     await shot("history-scan");
     await page.getByRole("button", { name: "Now", exact: true }).click();
@@ -268,6 +282,6 @@ test("scenes index opens a room and keeps its history available when the live li
     .toBeLessThanOrEqual(390);
   await page.getByRole("button", { name: "Reconnect" }).click();
   await expectOffline();
-  await expect(page.getByText("Offline", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Reconnect" })).toBeVisible();
   expect(errors).toEqual([]);
 });

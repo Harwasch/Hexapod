@@ -332,6 +332,7 @@ test("a place opens coarse first, with photos, despite a server clock ahead, and
   await expect(stage).toHaveAttribute("data-cutaway", "true");
   await shot(page, "coarse-mesh-photos");
   await expect(stage).toHaveAttribute("data-mesh-lod", "2");
+  await page.getByRole("button", { name: "Shape", exact: true }).click();
   // Full frames replace the thumbnails; the later chunk loads alone.
   await expect
     .poll(() => requests.includes("1") && requests.includes("2") && requests.includes("5"))
@@ -358,6 +359,7 @@ test("cutaway hides the near wall and ceiling, and orbit, pan and zoom move the 
   const canvas = stage.locator("canvas");
   await page.goto("/scene.html#" + scene.id);
   await expect(stage).toHaveAttribute("data-mesh-lod", "2");
+  await page.getByRole("button", { name: "Shape", exact: true }).click();
   await expect(stage).toHaveAttribute("data-mesh", "2");
   await expect(stage).toHaveAttribute("data-ceiling", "2.50");
   const button = page.getByRole("button", { name: "Cutaway" });
@@ -433,6 +435,7 @@ test("deleting a place asks first, goes to the index, and Undo or Restore bring 
 }) => {
   const { scene, calls } = await place(page);
   await page.goto("/scene.html#" + scene.id);
+  await page.getByRole("button", { name: "Place menu" }).click();
   await page.getByRole("button", { name: "Delete place" }).click();
   const dialog = page.getByRole("dialog", { name: "Confirm delete" });
   await expect(dialog).toBeVisible();
@@ -441,6 +444,7 @@ test("deleting a place asks first, goes to the index, and Undo or Restore bring 
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await expect(dialog).toBeHidden();
   expect(calls.filter((c) => c.startsWith("DELETE"))).toEqual([]);
+  await page.getByRole("button", { name: "Place menu" }).click();
   await page.getByRole("button", { name: "Delete place" }).click();
   await dialog.getByRole("button", { name: "Delete" }).click();
   await expect(page.getByRole("heading", { name: "No places" })).toBeVisible();
@@ -455,4 +459,58 @@ test("deleting a place asks first, goes to the index, and Undo or Restore bring 
   await undo.getByRole("button", { name: "Undo" }).click();
   await expect(page.getByRole("link", { name: /Studio/ })).toBeVisible();
   expect(calls).toContain("POST /api/v1/scenes/" + scene.id + "/restore");
+});
+
+test("Model manages a place agent and tolerates missing routes", async ({ page }) => {
+  const { scene } = await place(page);
+  const mutations: string[] = [];
+  let enabled = false;
+  let started = false;
+  let missing = false;
+  await page.route(/\/scenes\/[^/]+\/agent(\/.*)?$/, (route) => {
+    const req = route.request();
+    const path = req.url().split("/agent")[1]!;
+    if (missing) return route.fulfill({ status: 404 });
+    if (req.method() !== "GET")
+      mutations.push(req.method() + " " + path + " " + (req.postData() ?? ""));
+    if (path === "/enabled") {
+      if (req.method() === "PUT") {
+        enabled = (req.postDataJSON() as { enabled: boolean }).enabled;
+        started = true;
+      }
+      return route.fulfill({ json: { enabled } });
+    }
+    return route.fulfill({
+      json: {
+        tasks: [],
+        steps: [],
+        versions: started
+          ? [{ n: 1 }, { n: 2, before: { psnr: 17 }, score: { psnr: 21, lpips: 0.11, depthMm: 4 } }]
+          : [],
+      },
+    });
+  });
+  await page.goto("/scene.html#" + scene.id);
+  const pick = (name: string) =>
+    page.locator("nav").getByRole("button", { name, exact: true }).click();
+  await pick("Model");
+  const agent = page.getByRole("region", { name: "Model agent" });
+  await agent.getByRole("button", { name: "Start" }).click();
+  await expect(agent).toContainText("Done");
+  await expect(agent).toContainText("17 → 21");
+  await agent.getByRole("textbox", { name: "Nudge" }).fill("Desk");
+  await agent.getByLabel("Send nudge").click();
+  await expect(agent.getByRole("textbox", { name: "Nudge" })).toHaveValue("");
+  await agent.getByLabel("Model menu").click();
+  await expect(agent.getByRole("switch")).toBeChecked();
+  await agent.getByText("Restore v1").click();
+  await expect
+    .poll(() => mutations)
+    .toEqual(['PUT /enabled {"enabled":true}', 'POST /tasks {"text":"Desk"}', "POST /rollback/1 "]);
+  await pick("Real");
+  missing = true;
+  const result = page.waitForResponse((response) => response.url().endsWith("/agent"));
+  await pick("Model");
+  expect((await result).status()).toBe(404);
+  await expect(agent).toHaveCount(0);
 });

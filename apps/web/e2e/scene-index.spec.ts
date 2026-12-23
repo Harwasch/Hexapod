@@ -1,3 +1,4 @@
+import { captureUX } from "./sceneShots";
 import { expect, test, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -130,6 +131,7 @@ test("a rejected token can be replaced in the shared setting", async ({ page }) 
     await route.fulfill(valid ? { json: [] } : { status: 401 });
   });
   await page.goto("/scene.html");
+  await page.getByRole("button", { name: "Use token" }).click();
   const field = page.getByLabel("Write token");
   await expect(field).toHaveAttribute("type", "password");
   await expect(page.locator(".stage,footer")).toHaveCount(0);
@@ -158,5 +160,50 @@ test("a missing scene links back to the index without requesting a room grant", 
   expect(paths).toEqual(["/api/v1/scenes/" + id + "/snapshot"]);
   await shot(page, "not-found");
   await page.getByRole("link", { name: "Places" }).click();
+  await expect(page.getByText("No places")).toBeVisible();
+});
+
+test("phone approval signs the browser in and survives reload", async ({ page }) => {
+  const pollToken = randomUUID();
+  const token = randomUUID();
+  const qrSvg = execFileSync(
+    ".venv/bin/python",
+    [
+      "-c",
+      `import segno
+print(segno.make("hex://authorize?code=ABCD2345",error="m").svg_inline(border=2,light="#fff",omitsize=True))`,
+    ],
+    { cwd: resolve(root, "apps/api"), encoding: "utf8" },
+  );
+  let approved = false;
+  await page.route("**/api/v1/**", async (route) => {
+    const req = route.request();
+    if (req.url().endsWith("/browser"))
+      return route.fulfill({
+        json: {
+          code: "ABCD-2345",
+          qrSvg,
+          pollToken,
+          expiresAt: new Date(Date.now() + 60000).toISOString(),
+        },
+      });
+    if (req.url().endsWith("/poll")) {
+      expect(req.postDataJSON()).toEqual({ pollToken });
+      return route.fulfill(approved ? { json: { token } } : { status: 202 });
+    }
+    return route.fulfill(
+      (await req.headerValue("authorization")) === "Bearer " + token
+        ? { json: [] }
+        : { status: 401 },
+    );
+  });
+  await page.goto("/scene.html");
+  await page
+    .getByRole("img", { name: "Sign in with iPhone" })
+    .evaluate((el) => (el as HTMLImageElement).decode());
+  await captureUX(page, "sign-in");
+  approved = true;
+  await expect(page.getByText("No places")).toBeVisible();
+  await page.reload();
   await expect(page.getByText("No places")).toBeVisible();
 });

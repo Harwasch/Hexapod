@@ -13,7 +13,7 @@ test.use({
   trace: "off",
 });
 
-test("New place shows a code, the phone redeems it and streams into that place", async ({
+test("Device shows a code, the phone redeems it and streams into that place", async ({
   page,
   request,
 }) => {
@@ -44,15 +44,18 @@ test("New place shows a code, the phone redeems it and streams into that place",
     await page.getByRole("button", { name: "New place" }).first().click();
     const dialog = page.getByRole("dialog", { name: "New place" });
     await dialog.getByLabel("Name").fill("Kitchen");
-    await dialog.getByRole("button", { name: "Pair phone" }).click();
+    await dialog.getByRole("button", { name: "Create" }).click();
     await expect(page.getByRole("heading", { name: "Kitchen" })).toBeVisible();
     place = decodeURIComponent(new URL(page.url()).hash.slice(1));
-    const code = page.locator(".scene-status").getByTestId("pair-code");
+    await expect(page.getByTestId("pair-code")).toHaveCount(0);
+    await page.getByRole("button", { name: "Device" }).click();
+    await page.getByRole("button", { name: "Phone" }).click();
+    const code = page.getByTestId("pair-code");
     await expect(code).toHaveText(/^[0-9A-Z]{4}-[0-9A-Z]{4}$/);
-    const qr = page.locator(".scene-status").getByTestId("pair-qr");
+    const qr = page.getByTestId("pair-qr");
     await expect(qr).toBeVisible();
     await qr.evaluate((image) => (image as HTMLImageElement).decode());
-    await expect(page.locator(".scene-status").getByTestId("pair-left")).toHaveText(/^\d+:\d\d$/);
+    await expect(page.getByTestId("pair-left")).toHaveText(/^\d+:\d\d$/);
     await shot("pairing");
 
     // The phone: redeem the code, then admit a scan naming the place.
@@ -68,6 +71,7 @@ test("New place shows a code, the phone redeems it and streams into that place",
       headers: instance,
     });
     expect(again.status()).toBe(404);
+    await page.getByRole("button", { name: "Close" }).click();
     const [baseline] = JSON.parse(
       execFileSync(
         ".venv/bin/python",

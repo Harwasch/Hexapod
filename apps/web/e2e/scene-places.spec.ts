@@ -1,3 +1,4 @@
+import { captureUX } from "./sceneShots";
 import { expect, test } from "@playwright/test";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -140,6 +141,7 @@ print(json.dumps([evidence(walk(mesh,None,83)[0]),evidence(walk(mesh,-0.84,109)[
     await page
       .locator(".scene-thumbnail img")
       .evaluateAll((images) => Promise.all(images.map((i) => (i as HTMLImageElement).decode())));
+    await captureUX(page, "index");
     await shot("places-index");
     await page.getByRole("link", { name: /Living room/ }).click();
     await expect(page.getByRole("slider")).toBeVisible();
@@ -149,9 +151,9 @@ print(json.dumps([evidence(walk(mesh,None,83)[0]),evidence(walk(mesh,-0.84,109)[
     const panel = page.getByRole("region", { name: "Scans" });
     await expect(panel.getByRole("button", { name: /Jump to scan/ })).toHaveCount(2);
     await panel.getByRole("button", { name: "Jump to scan 1" }).click();
-    await expect(page.getByText("History", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Latest" })).toBeVisible();
     await page.getByRole("button", { name: "Now", exact: true }).click();
-    await expect(page.getByText("Observe", { exact: true })).toBeVisible();
+    await expect(page.getByRole("img", { name: "Live" })).toBeVisible();
     const connected = page.locator("article[data-level] .preview video");
     await expect(connected).toHaveCount(2);
     await expect
@@ -173,7 +175,7 @@ print(json.dumps([evidence(walk(mesh,None,83)[0]),evidence(walk(mesh,-0.84,109)[
     expect(parked.exitCode).toBeNull();
     const beforeMove = Date.parse(source.scans?.[1]?.stoppedAt ?? "") + 1;
     await page.getByRole("slider", { name: "Time" }).fill(String(beforeMove));
-    await expect(page.getByText("History", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Latest" })).toBeVisible();
     await page.getByRole("button", { name: "Latest", exact: true }).click();
     await expect(page.locator(".scan-interval")).toHaveCount(2);
     await page.getByRole("button", { name: "Now", exact: true }).click();

@@ -114,23 +114,22 @@ test("a place builds up from recorded frames and a live phone", async ({ page })
     await page.locator("nav").getByRole("button", { name, exact: true }).click();
   };
   await page.goto("/scene.html#" + scene.id);
-  await expect(page.getByText("Online", { exact: true })).toBeVisible();
+  await expect(page.getByRole("slider", { name: "Time" })).toBeVisible();
   await expect(canvas).toHaveAttribute("data-photo-at", /\d+/);
   await expect(stage).toHaveAttribute("data-keyframes", "2");
+  await toggle("Shape");
   await expect(stage).toHaveAttribute("data-mesh", "2");
-  await toggle("Cameras");
+  await toggle("Trail");
   await toggle("Live");
-  await toggle("Mesh");
-  await toggle("Photo");
+  await toggle("Model");
   const empty = await canvas.screenshot();
   async function drawn(name: string) {
     await expect.poll(async () => !(await canvas.screenshot()).equals(empty)).toBe(true);
     await shot(name);
   }
-  await toggle("Photo");
+  await toggle("Real");
   await drawn("photo");
-  await toggle("Photo");
-  await toggle("Mesh");
+  await toggle("Shape");
   await drawn("mesh");
   await send(
     "mesh",
@@ -144,8 +143,8 @@ test("a place builds up from recorded frames and a live phone", async ({ page })
     }),
   );
   await expect(stage).toHaveAttribute("data-mesh", "1");
-  await toggle("Mesh");
-  await toggle("Cameras");
+  await toggle("Model");
+  await toggle("Trail");
   await drawn("cameras");
   await send(
     "state",
@@ -154,7 +153,7 @@ test("a place builds up from recorded frames and a live phone", async ({ page })
     ),
   );
   await expect(stage).toHaveAttribute("data-keyframes", "3");
-  await toggle("Cameras");
+  await toggle("Trail");
   await toggle("Live");
   for (const x of [0, 1])
     await send("pose", encode({ kind: "pose", values: [x, 1, 1, 0, 0, 0, 1], ms: time + x }));
@@ -166,8 +165,8 @@ test("a place builds up from recorded frames and a live phone", async ({ page })
   await drawn("live");
   await toggle("Live");
   await expect(page.locator("video")).toBeHidden();
-  await toggle("Agent model");
-  await expect(page.getByText("No agent model yet")).toBeVisible();
+  await toggle("Model");
+  await expect(page.getByRole("button", { name: "Model" })).toHaveAttribute("aria-pressed", "true");
   await shot("agent-empty");
   const model = {
     ...element(4, 0),

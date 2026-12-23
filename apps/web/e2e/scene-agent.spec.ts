@@ -41,9 +41,9 @@ test("agent builds shell, furniture and small objects, then restores checked evi
     await page.goto("/scene.html#" + scene);
     await expect(page.getByRole("heading", { name: "Living room" })).toBeVisible();
     const button = (name: string) => page.locator("nav").getByRole("button", { name, exact: true });
-    await button("Cameras").click();
-    await button("Agent model").click();
-    await expect(button("Mesh")).toHaveAttribute("aria-pressed", "false");
+    await button("Trail").click();
+    await button("Model").click();
+    await expect(button("Shape")).toHaveAttribute("aria-pressed", "false");
     const stage = page.locator(".stage");
     await stage.evaluate((host) => {
       const order: string[] = [];
@@ -121,12 +121,12 @@ test("agent builds shell, furniture and small objects, then restores checked evi
         quality: 78,
       });
     const instance = await panel.locator("[title]").first().getAttribute("title");
-    await button("Photo").click();
+    await button("Real").click();
     await expect(panel).toBeHidden();
-    await expect(button("Agent model")).toHaveAttribute("aria-pressed", "false");
+    await expect(button("Model")).toHaveAttribute("aria-pressed", "false");
     await page.reload();
     await expect(page.getByRole("heading", { name: "Living room" })).toBeVisible();
-    await button("Agent model").click();
+    await button("Model").click();
     await expect(stage).toHaveAttribute("data-agent-committed", String(result.committed), {
       timeout: 30000,
     });
