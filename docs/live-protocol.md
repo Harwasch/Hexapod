@@ -193,11 +193,10 @@ vectors include the following optional fields. Unknown fields can be ignored.
 
 ## v1.5 · Object library
 
-Agent objects use the same versioned state, bounds, evidence and provenance
-as Live movers. The layers are `agent/shell`, `agent/big`, `agent/small`
-and `agent/movers`. Committed instances reference an immutable
-`library/instances/<version>/<id>` first. Resolve that revision at replay.
-All additions since v1 are cumulative. Packed messages retain version 1.
+Library placements use IDs `library:<uuid>` and layers `library/<stage>`.
+The first evidence reference identifies the immutable instance at
+`library/instances/<version>/<id>`. A scan transfer preserves this namespace.
+Library data remains available to the builder as a prior.
 
 ## v1.6 · Places and repeated scans
 
@@ -382,11 +381,11 @@ bundle registration sweeps other stale uploads, so one cannot block the rest.
 
 ## Modeling worker extension
 
-The versioned `agent:model` slot on layer `agent` accepts inline parts or a self-contained glTF, GLB or USD preview. It can coexist with reviewed objects on the `agent/*` layers.
+Only the modeling harness may write `agent/*` elements, through an independently reviewed version commit or a rollback to a committed version. The reserved IDs are `agent:model:<key>` on `agent/shell`, `agent/big`, `agent/small` and `agent/movers`. Generic revision writes cannot use these IDs or layers. The retired `agent` slot and scripted objects stay hidden on replay.
 
 All `/scenes/{sceneId}/agent` routes require the same HTTP operator credential. GET the root for recent steps, versions, queue and lease. POST `/tasks` with `text` for a nudge. The worker uses POST `/claim`, `/steps` and `/versions`. GET `/versions/{version}` for the immutable proposal, evidence, scores and source. POST `/rollback/{version}` to append a restore and invalidate the lease. Model numbers belong to the place. The accompanying revision numbers belong to the v1 state stream. See the [runner notes](agent-runner.md) for the review rules.
 
-The API reserves element IDs starting with `agent:model:`. Persist before publishing reliable v1 upserts and removals. Oversized deltas use the existing refresh path. When the first evidence reference is `agent/triangles-v1`, fetch the immutable authenticated element preview. Every 48 bytes is one triangle with three little-endian XYZ float32 vertices in scene metres, each followed by four sRGB RGBA bytes (opaque). Parts provide a fallback envelope. Live clients recover missed publications and operator restores from the scene head.
+Publish reliable v1 deltas only after committing. The viewer treats a model delta as a signal to reload the authoritative API snapshot. When the first evidence reference is `agent/triangles-v1`, fetch the immutable authenticated element preview. Every 48 bytes is one triangle with three little-endian XYZ float32 vertices in scene metres, each followed by four sRGB RGBA bytes (opaque). Parts provide a fallback envelope. Live clients recover missed publications and operator restores from the scene head.
 
 Object field `meshFormat` defaults to `triangles-v1`. For `photo-v1`, the first evidence reference is `agent/photo-v1`. The same authenticated preview endpoint serves an ATX1 file in `meshBase64` after base64 decoding. Keep the envelope until the asset is ready. The pose in the preview places its geometry directly in world space.
 

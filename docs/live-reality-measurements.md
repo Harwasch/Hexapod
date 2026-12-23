@@ -159,28 +159,24 @@ localises most delay to host and draw contention. It cannot isolate a hardware
 decoder cost. Reproduce with `tools/live/bench/run.sh`. The diagnostic toggle
 is `SCENE_PROFILE=1`.
 
-### T2 through T5 · pass lines
+### T2 through T4 · pass lines
 
-| Measure                                    |          Original |             Run 6 | Line and result                        |
-| ------------------------------------------ | ----------------: | ----------------: | -------------------------------------- |
-| First projected photo, ms                  |     596.5 / 1,062 |         278 / 355 | <2,000, 5/5                            |
-| First active splats, ms                    |     5,103 / 6,373 |     2,768 / 2,841 | <30,000, 5/5                           |
-| Tapo East, cm                              |   0.0487 / 0.1358 |   0.1460 / 0.3147 | <2, 20/20                              |
-| Tapo East, °                               | 0.00883 / 0.01530 | 0.02271 / 0.03370 | <0.5, 20/20                            |
-| Tapo West, cm                              |   0.0331 / 0.0524 |   0.9880 / 1.3317 | <2, 20/20                              |
-| Tapo West, °                               | 0.00320 / 0.00737 | 0.10958 / 0.14621 | <0.5, 20/20                            |
-| Tapo pooled, cm                            |   0.0399 / 0.1335 |   0.4166 / 1.3158 | <2, 40/40                              |
-| Tapo pooled, °                             | 0.00564 / 0.01530 | 0.04333 / 0.13689 | <0.5, 40/40                            |
-| Person first appearance, ms                |          74 / 241 |           83 / 90 | <1,000, 5/5                            |
-| Observed person to draw, ms                |          78 / 182 |        59.5 / 114 | <1,000, 200 draws                      |
-| Foot error, cm                             |         3.0 / 7.7 |       3.14 / 9.27 | ~15, maximum 13.11                     |
-| Chair observation to committed rebuild, ms |         795 / 811 |         740 / 754 | 5/5 caught and rebuilt                 |
-| 100 ms prediction, cm                      |         3.8 / 7.1 |       3.67 / 7.21 | Beats hold, 40 frames                  |
-| Hold last position, cm                     |         5.3 / 7.6 |       4.91 / 7.61 | Control                                |
-| E1 local centre error, cm                  |       0.72 / 3.84 |       1.50 / 2.39 | 10/10 in both, no error threshold      |
-| E2 detector, ms                            |     25.02 / 25.95 |     38.03 / 41.66 | Both 10/10, 0 swaps, 0/10 false alarms |
-| E3 accepted                                |             27/29 |              6/11 | 0 regressions in both                  |
-| E3 negative control                        |    27/27 rejected |      6/6 rejected | 0 regressions in both                  |
+| Measure                                    |          Original |             Run 6 | Line and result        |
+| ------------------------------------------ | ----------------: | ----------------: | ---------------------- |
+| First projected photo, ms                  |     596.5 / 1,062 |         278 / 355 | <2,000, 5/5            |
+| First active splats, ms                    |     5,103 / 6,373 |     2,768 / 2,841 | <30,000, 5/5           |
+| Tapo East, cm                              |   0.0487 / 0.1358 |   0.1460 / 0.3147 | <2, 20/20              |
+| Tapo East, °                               | 0.00883 / 0.01530 | 0.02271 / 0.03370 | <0.5, 20/20            |
+| Tapo West, cm                              |   0.0331 / 0.0524 |   0.9880 / 1.3317 | <2, 20/20              |
+| Tapo West, °                               | 0.00320 / 0.00737 | 0.10958 / 0.14621 | <0.5, 20/20            |
+| Tapo pooled, cm                            |   0.0399 / 0.1335 |   0.4166 / 1.3158 | <2, 40/40              |
+| Tapo pooled, °                             | 0.00564 / 0.01530 | 0.04333 / 0.13689 | <0.5, 40/40            |
+| Person first appearance, ms                |          74 / 241 |           83 / 90 | <1,000, 5/5            |
+| Observed person to draw, ms                |          78 / 182 |        59.5 / 114 | <1,000, 200 draws      |
+| Foot error, cm                             |         3.0 / 7.7 |       3.14 / 9.27 | ~15, maximum 13.11     |
+| Chair observation to committed rebuild, ms |         795 / 811 |         740 / 754 | 5/5 caught and rebuilt |
+| 100 ms prediction, cm                      |         3.8 / 7.1 |       3.67 / 7.21 | Beats hold, 40 frames  |
+| Hold last position, cm                     |         5.3 / 7.6 |       4.91 / 7.61 | Control                |
 
 **T2.** The clock starts before rendering the phone's first frame. The CPU worker
 uses the live room. It filters unsupported depth edges before projecting patches or
@@ -202,32 +198,10 @@ scans and physical Tapos is open.
 The production of static box priors remains simulated. The observation scene
 omits the table and tabletop books. Chair timing spans the first changed frame to
 persistence and publication of the rigid compound. The integrated product test
-separately checks an updated checked instance, changed SPZ versions and a rewind.
+separately checks changed SPZ versions and a rewind.
 The chair timing excludes completion of that additional preview work. The held-out
 test uses the deterministic camera fixture at 5 Hz, with 100 ms prediction between
 observations. The real-time replay and prediction test use different sample sets.
-
-**T5.** The mesh now mixes uncoloured faces from different objects in metre cells.
-Individual returns have range and incidence-dependent noise, dropouts and mixed
-edge depths. The simulator models reflective risk with image brightness. Coverage
-replaces older faces within revisited 6 cm bins. Reported phone poses drift about
-3.6 mm per metre horizontally with a partial reset each 4 m. The agent segments
-connected geometry after support removal and associates colour from projected
-views. The scan still misses or merges objects. E3's smaller denominator matters.
-
-E1 uses local swatches and three-view triangulation. Codec seams initially produced
-2.84 / 14.54 cm error. Closing small gaps before component selection reduced the
-worst error to 2.541 cm. Errors in cm for album, case, tin, clock, toy, vase, cup,
-radio, basket and stool were 2.205, 0.787, 0.978, 0.609, 2.541, 0.765, 1.693,
-1.373, 2.193 and 1.636. E2 initially flagged all ten static controls. A common
-exposure fit now yields static residuals of 0.049 / 0.051 and moved residuals of
-0.248 / 0.321 at the original 0.15 threshold. These tests use separated targets.
-
-E3 scored 0.775 / 0.822 before, 0.814 / 0.904 proposed and 0.814 / 0.904 retained.
-Four proposals rolled back and one lacked a view. Recolouring the six accepted
-objects yielded 0.873 / 0.916 before, 0.568 / 0.613 proposed and 0.873 / 0.916 kept.
-Proxy and accepted-write time from in-memory input measured 102 / 177 ms and
-151 / 196 ms respectively. The original timings were 231 / 232 ms and 307 / 433 ms.
 
 The local Tapo and Anthropic environment files were absent. No measured living-room
 survey or Claude Opus 5.5 comparison is included. Sensor realism, actual thermal
@@ -236,8 +210,7 @@ Apple SDK compilation and paid training remain unverified.
 
 The [integration decision](DECISIONS/0022-live-integration.md) documents the
 scripted demo, inputs and replay limits. Reproduce the browser trials below with
-five repeats per spec and HEAVY_CPUS=8. Use the separate T3 and T5 commands
-below for the registration and local agent experiments.
+five repeats per spec and HEAVY_CPUS=8. Use the T3 command below for registration.
 
 ---
 
@@ -414,84 +387,3 @@ heavy pnpm --filter @twin/web exec playwright test e2e/scene-reality.spec.ts --r
 REALITY_SHOTS=1 heavy pnpm --filter @twin/web exec playwright test e2e/scene-reality.spec.ts
 (cd tools/live && heavy uv run pytest -qs tests/test_reality.py)
 ```
-
-## T5 · Agent model
-
-2026-12-19 (Pacific) · hwgeekom · Intel Core Ultra 9 285H · Linux 7.0.0-38-generic · CPU · Simulated.
-From `tools/live` run `HEAVY_CPUS=4 heavy uv run python -m experiments.agent --local`.
-The fixed seeds cover exposure (±8%), Gaussian noise (σ 2/255) and JPEG quality 88 at 640 × 360.
-Percentiles are p50 / p95. The spec sets a zero-regression gate for E3 and no numerical accuracy
-thresholds for E1 or E2.
-
-### E1 · Centres in scene metres
-
-Two simulated Tapos and one phone, all with known calibration. Ten coloured boxes represent the
-objects. The offline model receives RGB and named swatches. It segments connected regions and
-triangulates their centroids from at least two views by least squares. The scorer alone receives
-the reference coordinates. Found **10/10**. Euclidean centre error **0.72 / 3.84 cm**.
-The largest error was **5.37 cm** on the clock. The model and triangulation took 226 ms in this run.
-
-| Target | Estimated x, y, z (m)    | Error (cm) |
-| ------ | ------------------------ | ---------: |
-| Album  | −1.6590, 0.4987, −0.6441 |      0.619 |
-| Case   | −0.8355, 0.4951, −0.6494 |      0.739 |
-| Tin    | 0.0009, 0.4951, −0.6491  |      0.505 |
-| Clock  | 0.7776, 0.4884, −0.6519  |      5.372 |
-| Toy    | 1.6674, 0.4873, −0.6630  |      1.960 |
-| Vase   | −1.6663, 1.4194, −1.4031 |      0.706 |
-| Cup    | −0.8293, 1.4174, −1.4051 |      0.575 |
-| Radio  | 0.0044, 1.4159, −1.4070  |      0.921 |
-| Basket | 0.8330, 1.4155, −1.4003  |      0.545 |
-| Stool  | 1.6670, 1.4143, −1.3988  |      0.911 |
-
-**Claude and real-room E1 are unmeasured.** No Anthropic key was configured. With
-`ANTHROPIC_API_KEY` set, omit `--local` to run the same simulated test using `claude-opus-5-5`.
-This sends the fit images and catalogue to Anthropic. The response fixture tests parsing only.
-The offline results depend on distinctive colours, visible targets and exact extrinsics.
-
-#### Real-room protocol
-
-1. Register both Tapos and the phone in the same metre frame. Mark origin and orthogonal X/Z
-   baselines on the floor. Check calibration on independent marks and save poses, intrinsics,
-   calibrated resolution, frame timestamps and synchronisation residuals.
-2. Choose ten objects spanning sizes, repeated colours and partial occlusion. Define a centre on
-   each bounding box. Plumb it to the floor, tape X and Z along the baselines and Y vertically.
-   Have a second reader repeat the measurements. Record both readings and disagreement separately.
-3. Keep the room static for a synchronized pair of Tapo frames and a short phone arc. With approval
-   for external images, give the model only the frames and the object catalogue. Keep the tape
-   sheet blind. Save detections, model ID, frame IDs and the triangulated centres before unblinding.
-4. Score Euclidean error in cm against the mean of the two readings, report all ten rows, p50,
-   p95, misses and swaps. Report calibration and tape uncertainty separately. Repeat after
-   rearranging the room. Keep real, simulated and fallback results separate.
-
-### E2 · Moved object
-
-Ten single moves (Δx 0.46 m, Δz 0.28 m) and ten static controls, three views each. The expected
-renderer gets the old oriented boxes. It ranks median normalized RGB errors inside their eroded
-footprints, requiring two views and a residual above 0.15. Each trial uses a fresh simulated
-capture. **10/10 hits, 0 wrong identities, 0/10 static false alarms**. Highest residual per trial
-was 0.278 / 0.363 for moves and 0.066 / 0.079 for controls. Detection took **25.02 / 25.95 ms**
-per three-view trial. These separated targets do not measure performance in clutter.
-
-### E3 · Held-out photo check
-
-Run the worker's build loop on the furnished room with unnamed mesh packets. Fit on the three
-rig views and check on unseen phone poses at 1, 4 and 15 s. Each paired check scores
-1 − mean absolute RGB error / 255 on the union of the two rendered silhouettes, using the
-same surrounding ring to estimate exposed background. Average over visible views. Reject
-missing evidence, a score below 0.6 or any decrease. No tolerance is applied to a decrease.
-
-| Trial                     | Objects | Accepted | Rolled back | No view | Before        | Proposed      | Kept          | Regressions |
-| ------------------------- | ------: | -------: | ----------: | ------: | ------------- | ------------- | ------------- | ----------: |
-| Proxy → parts             |      29 |       27 |           1 |       1 | 0.762 / 0.810 | 0.894 / 0.977 | 0.894 / 0.977 |           0 |
-| Corrupted texture control |      27 |        0 |          27 |       0 | 0.914 / 0.980 | 0.604 / 0.674 | 0.914 / 0.980 |           0 |
-
-**Pass, zero regressions.** The invisible candidate contributes zero to all three distributions.
-A rejected first proposal leaves no committed instance. A rejected update keeps the prior instance.
-The negative control deliberately recolours all accepted parts magenta and recomputes the paired
-baseline. Its comparison area differs from the proxy trial.
-
-From in-memory input to proxy **231 / 232 ms**, to accepted write **307 / 433 ms**.
-These timings exclude capture, network and database latency. The spec's 30 s–2 min proxy and
-30 min–10 h refined-object targets remain unverified for real scans. The [model](images/live-reality/agent.jpg)
-and [inspector](images/live-reality/agent-chair.jpg) show the separate loopback LiveKit run.

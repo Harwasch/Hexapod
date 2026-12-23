@@ -2,6 +2,8 @@
 
 [Brief](agent-harness.md) · [Scene protocol](live-protocol.md)
 
+Only the modeling harness may write `agent/*` elements, through an independently reviewed version commit or a rollback to a committed version.
+
 ## Runtime
 
 The HWGeekom service sets `LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless` so Mesa can render without access to the greeter's `/dev/dri` device. Outside the service the renderer tries the configured EGL device first. If `eglInitialize` fails, it retries once with those software settings and restores the caller's environment. A failed software initialization propagates to the caller.
@@ -54,7 +56,7 @@ Existing versions reopen with their reviewed binary files beside `scene.json`. T
 
 ### Review
 
-The scorer ports the float32 RGB, float64 MSE, PSNR and AlexNet LPIPS calculation from `origin/codex/model-scan-mode:tools/scan-to-scene/refine.py`. Mean axial depth error uses millimetres on valid sensor pixels, charging the full 10 m range for missing geometry. Compare the complete proposed scene against the previous scene on identical held views. The first baseline is the training photo mesh. Require at least one strict improvement with no worse mean on any metric. A new camera set re-scores both sides. The trusted worker supplies the scores. The API independently checks the inequality, parent, lease, evidence, distinct roles and approval. Operator rollback is an explicit restore of a previously reviewed version and is identified separately from an improvement.
+The scorer ports the float32 RGB, float64 MSE, PSNR and AlexNet LPIPS calculation from `origin/codex/model-scan-mode:tools/scan-to-scene/refine.py`. Mean axial depth error uses millimetres on valid sensor pixels, charging the full 10 m range for missing geometry. Compare the complete proposed scene against the previous scene on identical held views. The first baseline uses the exact training assets returned by the default photo import. Require at least one strict improvement with no worse mean on any metric. A new camera set re-scores both sides. The trusted worker supplies the scores. The API independently checks the inequality, parent, lease, evidence, distinct roles and approval. Operator rollback is an explicit restore of a previously reviewed version and is identified separately from an improvement.
 
 For unchanged held cameras, the API measures repeat variation separately for PSNR, LPIPS and depth on every proposal. The immutable parent records its original `score` and the child records the repeat measurement as `before`. Their absolute difference gives the observed spread for each metric. The candidate must improve on both baselines with zero regression on either. At least one gain over the stored parent must exceed that metric's spread. This avoids a fixed hardware tolerance. No GPU repeatability benchmark was available locally.
 
