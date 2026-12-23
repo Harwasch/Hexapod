@@ -13,6 +13,7 @@
     let camera: CameraModel?
     let done: () -> Void
     let quickBuild: Bool
+    @AppStorage(CameraExtras.scanTools) private var scanTools = false
     @State private var model: TrainingModel
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var selection = SplatSelection()
@@ -367,7 +368,7 @@
         return CloudSplatRecord(siteID: route.siteID, scanID: scanID)
           .shareURL(webBaseURL: registry.configuration.webBaseURL)
       }
-      return model.shareURL
+      return scanTools ? model.shareURL : nil
     }
     private func sourceButton(_ source: SplatSelection.Source, label: String, symbol: String, id: String) -> some View {
       Button { selection.select(source); UISelectionFeedbackGenerator().selectionChanged() } label: {

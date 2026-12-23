@@ -299,10 +299,11 @@ private struct BuildRing: View {
 }
 
 private struct ScanShares: View {
+  @AppStorage(CameraExtras.scanTools) private var scanTools = false
   let row: CaptureRow
   let registry: PieceRegistry
   var body: some View {
-    if let record = row.local.phoneSplat {
+    if scanTools, let record = row.local.phoneSplat {
       ShareLink(item: record.url(for: row.local)) { Image(systemName: "iphone") }
         .accessibilityLabel("Phone PLY").accessibilityIdentifier(TrainingID.share)
     }
@@ -322,11 +323,7 @@ private struct ScanShares: View {
   let scan: () -> Void
   @State private var mesh: Bool?
   @State private var refreshed: CaptureRow?
-  // The next scan's choices, remembered across places (the quality sheet's defaults).
-  @AppStorage(ScanPreferences.quality) private var qualityName = ScanQuality.fast.rawValue
-  @AppStorage(ScanPreferences.improve) private var improving = false
-  @AppStorage(ScanPreferences.stream) private var stream = true
-  private var quality: ScanQuality { ScanQuality(rawValue: qualityName) ?? .fast }
+  @AppStorage(CameraExtras.scanTools) private var scanTools = false
   @Environment(\.scenePhase) private var phase
   private var capture: CaptureRow? { refreshed ?? place.latest }
   private var source: ViewerSource? {
@@ -362,37 +359,7 @@ private struct ScanShares: View {
           }
         }
       }.scrollIndicators(.hidden)
-      HStack(spacing: 10) {
-        Menu {
-          Picker("Quality", selection: $qualityName) {
-            ForEach(ScanQuality.allCases, id: \.self) { item in
-              Text(item.rawValue.capitalized).tag(item.rawValue)
-            }
-          }
-        } label: {
-          chip(on: true) {
-            QualityGlyph(quality: quality).frame(width: 18, height: 18).foregroundStyle(HexStyle.amber)
-            Text(quality.rawValue.capitalized)
-          }
-        }.accessibilityLabel("Quality").accessibilityValue(quality.rawValue.capitalized)
-          .accessibilityIdentifier("place.quality")
-        Button { improving.toggle() } label: {
-          chip(on: improving) {
-            ScanSymbol.improving.icon(18).foregroundStyle(improving ? HexStyle.teal : HexStyle.muted)
-          }
-        }.accessibilityLabel("Keep improving").accessibilityAddTraits(improving ? .isSelected : [])
-          .accessibilityIdentifier("place.improve")
-        Button { stream.toggle() } label: {
-          chip(on: stream) {
-            Image(systemName: "dot.radiowaves.left.and.right")
-              .foregroundStyle(stream ? HexStyle.teal : HexStyle.muted)
-          }
-        }.accessibilityLabel("Live").accessibilityAddTraits(stream ? .isSelected : [])
-          .accessibilityIdentifier("place.live")
-        Spacer(minLength: 0)
-        Button(action: scan) { RecordMark(size: 56) }
-          .accessibilityLabel("Scan here").accessibilityIdentifier("place.record").disabled(!canScan)
-      }.padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 40)
+      PlaceScanButton(scan: scan).disabled(!canScan)
     }.ignoresSafeArea().buttonStyle(.plain)
       .task(id: phase == .active ? CaptureUploadQueue.shared.uploadRevision : nil) {
         guard phase == .active, var row = place.latest, !row.local.interrupted else { return }
@@ -404,14 +371,6 @@ private struct ScanShares: View {
           do { try await Task.sleep(for: .seconds(4)) } catch { return }
         }
       }
-  }
-
-  private func chip<Content: View>(on: Bool, @ViewBuilder label: () -> Content) -> some View {
-    HStack(spacing: 6, content: label).font(.inter(15)).lineLimit(1)
-      .padding(.horizontal, 14).frame(minWidth: 52, minHeight: 52)
-      .background(HexStyle.panel, in: Capsule())
-      .overlay(Capsule().strokeBorder(on ? HexStyle.teal.opacity(0.5) : .white.opacity(0.08), lineWidth: 1.5))
-      .contentShape(Capsule())
   }
 
   private var hero: some View {
@@ -442,7 +401,7 @@ private struct ScanShares: View {
         HStack(alignment: .bottom) {
           Text(place.name).placeTitle(28)
           Spacer()
-          if live { LiveBadge(compact: true, tinted: true) }
+          if live { Circle().fill(HexStyle.red).frame(width: 10, height: 10).accessibilityLabel("Live") }
         }.padding(.horizontal, 20).padding(.bottom, 36)
       }
       .overlay(alignment: .top) {
@@ -472,7 +431,7 @@ private struct ScanShares: View {
 
   private func shareItem(_ capture: CaptureRow) -> URL {
     if let url = capture.local.cloudSplat?.shareURL(webBaseURL: registry.configuration.webBaseURL) { return url }
-    if let result = capture.local.phoneSplat { return result.url(for: capture.local) }
+    if scanTools, let result = capture.local.phoneSplat { return result.url(for: capture.local) }
     if ModelQueue.shared.jobs[capture.id]?.phase == .ready {
       return ScanSidecars(capture: capture.local.directory).model
     }
@@ -542,6 +501,7 @@ private struct CaptureQualityBadge: View {
 }
 
 @MainActor private struct CaptureDetailScreen: View {
+  @AppStorage(CameraExtras.scanTools) private var scanTools = false
   let registry: PieceRegistry
   @State var capture: CaptureRow
   @State private var player: AVPlayer?
@@ -599,11 +559,11 @@ private struct CaptureQualityBadge: View {
             }.accessibilityLabel("View 3D").accessibilityIdentifier("capture.viewer")
               .disabled(ModelQueue.shared.active != nil)
           }
-          if !comparisons.isEmpty && hasPhone {
+          if scanTools && !comparisons.isEmpty && hasPhone {
             Button { comparing = true } label: { Image(systemName: "rectangle.split.2x1").instrument() }
               .accessibilityLabel("Compare engines").disabled(ModelQueue.shared.active != nil)
           }
-          if let route = capture.route {
+          if scanTools, let route = capture.route {
             NavigationLink { GlobeScreen(registry: registry, route: route) } label: {
               Image(systemName: "globe.americas").instrument()
             }.accessibilityLabel("Open on globe").accessibilityIdentifier("capture.openGlobe")
@@ -652,7 +612,7 @@ private struct CaptureQualityBadge: View {
             .frame(minHeight: 48).accessibilityIdentifier(TrainingID.shareCloud)
         }
         HStack(spacing: 32) {
-          share
+          if !capture.local.interrupted || scanTools { share }
           Button(role: .destructive) {
             deleteConfirmation = true
           } label: {
@@ -801,9 +761,11 @@ private struct CaptureQualityBadge: View {
               Image(systemName: capture.video.pathExtension == "jpg" ? "photo" : "video")
                 .frame(width: 44, height: 44)
             }.accessibilityLabel("Share")
-            ShareLink(item: capture.local.directory) {
-              Image(systemName: "folder").frame(width: 44, height: 44)
-            }.accessibilityLabel("Share raw bundle")
+            if scanTools {
+              ShareLink(item: capture.local.directory) {
+                Image(systemName: "folder").frame(width: 44, height: 44)
+              }.accessibilityLabel("Share raw bundle")
+            }
             if hasPhone {
               ShareLink(item: ScanSidecars(capture: capture.local.directory).model) {
                 Image(systemName: "cube").frame(width: 44, height: 44)
@@ -1127,7 +1089,6 @@ private struct ReconstructionStatus: View {
   @AppStorage(ScanPreferences.join) private var join = true
   @AppStorage(ScanPreferences.voice) private var voice = false
   @AppStorage(CameraExtras.mode) private var modeSwitch = false
-  @AppStorage(CameraExtras.qualitySheet) private var askQuality = false
   @State private var diagnostics = false
   @State private var storage = ""
   @State private var showStorage = false
@@ -1242,9 +1203,6 @@ private struct ReconstructionStatus: View {
       divider
       toggle("Scan mode", "square.split.2x1", HexStyle.teal, $modeSwitch)
         .accessibilityIdentifier("settings.scanMode")
-      divider
-      toggle("Quality after Stop", "pentagon", HexStyle.amber, $askQuality)
-        .accessibilityIdentifier("settings.qualitySheet")
       divider
       Menu {
         ForEach(ModelEngine.allCases, id: \.self) { item in

@@ -74,10 +74,9 @@ private typealias CameraStyle = HexStyle
   }
   @State private var isPressing = false
   @State private var fixtureAnswered = false
-  // Voice, the Splat/Mesh switch and the per-Stop quality sheet live in Settings, off by default.
+  // Voice and the Splat/Mesh switch live in Settings, off by default.
   @AppStorage(ScanPreferences.voice) private var voiceEnabled = false
   @AppStorage(CameraExtras.mode) private var modeSwitch = false
-  @AppStorage(CameraExtras.qualitySheet) private var askQuality = false
   @AppStorage(ScanPreferences.stream) private var streamEnabled = true
   @State private var showSites = false
   @State private var cloudBuild: CaptureRow?
@@ -157,8 +156,7 @@ private typealias CameraStyle = HexStyle
         let capture = LocalCapture(directory: directory, upload: nil)
         if capture.canTrainSplat {
           ScanQualitySheet(capture: capture, siteName: model.siteName, siteID: model.siteID,
-            onSettings: onSettings, onSite: { showSites = true }, resume: model.resumeScan,
-            automatic: !askQuality) { build in
+            onSettings: onSettings, onSite: { showSites = true }, resume: model.resumeScan) { build in
             model.placeName = ScanVisit.read(directory)?.name
             model.observing = model.usesLiveCapture
             model.dismissCapture()

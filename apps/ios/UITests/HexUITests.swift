@@ -17,7 +17,7 @@ import XCTest
   }
 
   /// `settings` sets Settings keys for this launch only (argument domain), such as
-  /// the quality sheet or the talk button that the simple flow moved there.
+  /// the talk button.
   private func launch(_ fixture: String, emptyGlobe: Bool = false, resetCaptures: Bool = true,
     boards: [String] = [], settings: [String] = []) {
     app.launchArguments = ["-uiTestFixture", fixture] + boards
@@ -99,9 +99,9 @@ import XCTest
   private func openLatestScan() {
     tap("places.hero", shot: "Latest place")
     visible("place.record")
-    visible("place.quality")
-    visible("place.improve")
-    visible("place.live")
+    XCTAssertFalse(app.descendants(matching: .any)["place.quality"].exists)
+    XCTAssertFalse(app.descendants(matching: .any)["place.improve"].exists)
+    XCTAssertFalse(app.descendants(matching: .any)["place.live"].exists)
     let rows = app.descendants(matching: .any).matching(
       NSPredicate(format: "identifier BEGINSWITH %@", "capture.row."))
     waitUntilReady(rows.firstMatch)
@@ -112,8 +112,7 @@ import XCTest
   // The smoke run exports all nine boards. Freeze the prompt and catalog at the
   // fixture boundary so XCTest can wait on content instead of racing animations.
   private func reviewBoards() {
-    launch("yard-small", boards: ["-uiTestPlace", "-uiTestBuilding"],
-      settings: ["hex.camera.qualitySheet"])
+    launch("yard-small", boards: ["-uiTestPlace", "-uiTestBuilding"])
     visible("places.new")
     openCamera()
     waitUntilReady(app.buttons["home.record"])
@@ -130,6 +129,7 @@ import XCTest
     visible("upload.complete")
     waitUntilReady(app.buttons["quality.build"])
     waitFor(NSPredicate(format: "selected == true"), on: app.buttons["quality.high"])
+    visible("quality.placeMenu")
     screenshot("Quality")
     tap("quality.build", shot: "Submitted")
     let progress = app.descendants(matching: .any)["train.progress"].firstMatch
@@ -145,7 +145,7 @@ import XCTest
     screenshot("Places")
     app.terminate()
 
-    launch("yard-small", boards: ["-uiTestReconnecting"], settings: ["hex.camera.qualitySheet"])
+    launch("yard-small", boards: ["-uiTestReconnecting"])
     openCamera()
     startRecording(shot: "Network drop")
     visible("scan.mesh")
@@ -169,8 +169,10 @@ import XCTest
     visible("scan.tip")
     screenshot("Mesh coverage")
     tap("scan.stop", shot: "Saving")
-    // Stop builds with the Place's remembered choice (Fast) without a sheet.
-    visible("result.share", timeout: 60)
+    tap("quality.fast", shot: "Fast")
+    tap("quality.build", shot: "Build")
+    visible("result.close", timeout: 60)
+    XCTAssertFalse(app.buttons["result.share"].exists)
     XCTAssertFalse(app.buttons["quality.build"].exists)
     tap("result.close", shot: "Done")
     tap("home.captures", shot: "Captures")
@@ -208,7 +210,10 @@ import XCTest
     launchFixture()
     startRecording(shot: "Training scan started")
     tap("scan.stop", shot: "Training scan saved")
-    visible("result.share", timeout: 60)
+    tap("quality.fast", shot: "Fast")
+    tap("quality.build", shot: "Build")
+    visible("result.close", timeout: 60)
+    XCTAssertFalse(app.buttons["result.share"].exists)
     visible("result.orbit")
     XCTAssertTrue(app.staticTexts["Simulated"].exists)
     XCTAssertFalse(app.descendants(matching: .any)["inplace.open"].exists)
@@ -243,7 +248,7 @@ import XCTest
     openLatestScan()
     visible("captures.badge.phone")
     tap("train.start", shot: "Saved phone result opened")
-    visible("result.share")
+    visible("result.close")
     visible("result.orbit")
     XCTAssertFalse(app.descendants(matching: .any)["inplace.open"].exists)
     screenshot("Saved simulated result")

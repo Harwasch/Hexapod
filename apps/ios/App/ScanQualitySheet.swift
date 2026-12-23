@@ -10,9 +10,6 @@
     let onSettings: (() -> Void)?
     let onSite: () -> Void
     let resume: (UUID?) -> Void
-    /// Build with the remembered choice (the Place's chips) without showing the sheet.
-    /// A failed cloud submission shows the sheet so the choice can be retried.
-    var automatic = false
     let complete: (ScanBuild) -> Void
     @State private var queue = CaptureUploadQueue.shared
     @Environment(\.scenePhase) private var scenePhase
@@ -105,6 +102,7 @@
             .font(.counter(13)).foregroundStyle(HexStyle.muted)
         }
         Spacer(minLength: 0)
+        ScanPlaceMenu(improving: $choice.keepImproving)
         if transfer.canRetry, let issue = queue.issues[capture.id] {
           Button {
             if issue == "Sign in" { onSettings?() }
@@ -152,7 +150,8 @@
           HStack(spacing: 8) {
             if failed { Image(systemName: "arrow.clockwise") }
             if case .submitting = flow.phase { ProgressView().tint(HexStyle.background) }
-            Text("Build").font(.inter(17))
+            Text(choice.quality == .fast ? "Build" : "Make it better · \(choice.quality.price)")
+              .font(.inter(17)).lineLimit(1).minimumScaleFactor(0.75)
           }.frame(maxWidth: .infinity, minHeight: 56)
             .foregroundStyle(Color(red: 26 / 255, green: 18 / 255, blue: 5 / 255))
             .background(HexStyle.amber, in: RoundedRectangle(cornerRadius: 18))
@@ -162,7 +161,7 @@
 
     var body: some View {
       ZStack(alignment: .bottom) {
-        if automatic && !failed { saving } else { sheet }
+        sheet
       }.ignoresSafeArea()
       .task {
         let local = capture
@@ -173,7 +172,6 @@
       .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await upload() } } }
       .task {
         flow.stop()
-        if automatic { await submit() }
         guard !capture.isSimulated && !LaunchMode.current.isUITest else { return }
         while !Task.isCancelled {
           if flow.phase == .choosing,
@@ -194,14 +192,6 @@
       }
     }
 
-    @ViewBuilder private var saving: some View {
-      if LaunchMode.current.isUITest {
-        Color.clear
-      } else {
-        HexStyle.shade.opacity(0.5).overlay { ProgressView().tint(HexStyle.teal) }
-      }
-    }
-
     private var sheet: some View {
       ZStack(alignment: .bottom) {
         HexStyle.shade.opacity(0.5)
@@ -210,14 +200,6 @@
           HStack(spacing: 10) {
             ForEach(ScanQuality.allCases, id: \.self) { card($0) }
           }.sensoryFeedback(.selection, trigger: choice.quality)
-          Toggle(isOn: $choice.keepImproving) {
-            HStack(spacing: 10) {
-              ScanSymbol.improving.icon(20).foregroundStyle(HexStyle.teal)
-              Text("Keep improving").font(.inter(15, .medium))
-            }
-          }.tint(HexStyle.teal).padding(.horizontal, 14).frame(minHeight: 52)
-            .background(HexStyle.panel, in: RoundedRectangle(cornerRadius: 16))
-            .accessibilityLabel("Keep improving")
           actions
         }.disabled(flow.phase != .choosing).scanSheet(0.96)
           .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
