@@ -1,9 +1,10 @@
 import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
-import { ArrowLeft, KeyRound, ScanLine, WifiOff } from "lucide-react";
+import { ArrowLeft, ScanLine, WifiOff } from "lucide-react";
 import { ProductHeader } from "@/shared/ProductHeader";
 import { useSettings } from "@/state/settings";
 import { failure, read, sceneBase, type Failure } from "./api";
+import { SignIn } from "./SignIn";
 import { SceneIndex } from "./SceneIndex";
 import type { Snapshot } from "./store";
 import "./scene.css";
@@ -14,30 +15,6 @@ const RoomView = lazy(() => import("./RoomView"));
 function subscribe(change: () => void) {
   window.addEventListener("hashchange", change);
   return () => window.removeEventListener("hashchange", change);
-}
-
-function TokenForm({ retry }: { retry: () => void }) {
-  return (
-    <form
-      className="scene-prompt"
-      onSubmit={(event) => {
-        event.preventDefault();
-        const token = new FormData(event.currentTarget).get("token");
-        if (typeof token !== "string" || !token.trim()) return;
-        useSettings.getState().set({ writeToken: token.trim() });
-        retry();
-      }}
-    >
-      <h1>
-        <KeyRound />
-        Write token
-      </h1>
-      <div>
-        <input aria-label="Write token" type="password" name="token" autoComplete="off" required />
-        <button>Connect</button>
-      </div>
-    </form>
-  );
 }
 
 function Route({ id, retry }: { id: string; retry: () => void }) {
@@ -70,7 +47,7 @@ function Route({ id, retry }: { id: string; retry: () => void }) {
     <div className="scene-browser">
       <ProductHeader />
       {error === "token" ? (
-        <TokenForm retry={retry} />
+        <SignIn retry={retry} />
       ) : error === "missing" ? (
         <div className="scene-prompt">
           <h1>

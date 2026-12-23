@@ -11,24 +11,10 @@ import Networking
 enum CameraExtras {
   /// The Splat/Mesh switch above Record.
   static let mode = "hex.camera.mode"
-  /// The quality sheet after every Stop. Off: Stop applies the Place's chips.
-  static let qualitySheet = "hex.camera.qualitySheet"
+  static let scanTools = "hex.testing.scanTools"
 
   static func enabled(_ key: String, in defaults: UserDefaults = .standard) -> Bool {
     defaults.bool(forKey: key)
-  }
-}
-
-/// What Stop does with a saved scan.
-enum AfterStop: Equatable {
-  /// Show the quality sheet, as before.
-  case ask
-  /// Build with the remembered choice (the Place's chips) without asking.
-  case build(ScanBuild)
-
-  static func of(defaults: UserDefaults = .standard) -> AfterStop {
-    CameraExtras.enabled(CameraExtras.qualitySheet, in: defaults)
-      ? .ask : .build(ScanPreferences.build(in: defaults))
   }
 }
 
@@ -36,8 +22,8 @@ enum AfterStop: Equatable {
 enum PairingLink {
   static let scheme = "hex"
 
-  static func code(from url: URL) -> String? {
-    guard url.scheme?.lowercased() == scheme, url.host?.lowercased() == "pair",
+  static func code(from url: URL, host: String = "pair") -> String? {
+    guard url.scheme?.lowercased() == scheme, url.host?.lowercased() == host,
       let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
       let raw = items.first(where: { $0.name == "code" })?.value
     else { return nil }
@@ -75,6 +61,19 @@ enum PairingError: Error, Equatable {
 }
 
 enum PairingHTTP {
+  /// Proposed browser exchange. Send only to the configured server after approval.
+  static func authorize(_ code: String, configuration: ServiceConfiguration,
+    phone: PhoneInstance = .shared,
+    transport: any APITransport = URLSessionAPITransport()) async throws {
+    guard let value = PairingLink.normalize(code) else { throw PairingError.invalid }
+    guard let root = configuration.sceneRoot else { throw PairingError.unavailable }
+    let url = root.deletingLastPathComponent().appendingPathComponent("places/pairing/browser/approve")
+    var post = SceneHTTP.request(url, token: configuration.writeToken)
+    post.setValue(PhoneHistory.instance(for: root, using: phone), forHTTPHeaderField: PhoneHistory.header)
+    post.httpBody = try JSONSerialization.data(withJSONObject: ["code": value])
+    _ = try await SceneHTTP.grant(post, expected: 204, transport: transport)
+  }
+
   /// POST `/places/pairing/redeem` with the phone key and installation id.
   static func redeem(_ code: String, configuration: ServiceConfiguration,
     phone: PhoneInstance = .shared,

@@ -17,7 +17,13 @@ const json = (data: unknown) => Promise.resolve(Response.json(data));
 function setup(hash = "") {
   history.replaceState(null, "", "/scene.html" + hash);
   vi.mocked(join).mockReturnValue({
-    view: { coverage: () => ({ frames: 0, splats: 0 }), visible: vi.fn(), cutaway: vi.fn() },
+    view: {
+      watchScale: () => () => undefined,
+      scale: () => null,
+      coverage: () => ({ frames: 0, splats: 0 }),
+      visible: vi.fn(),
+      cutaway: vi.fn(),
+    },
     state: memory(),
     seek,
     dispose,
@@ -107,9 +113,11 @@ test("production waits for the operator token before discovery", async () => {
   const request = setup();
   vi.stubEnv("PROD", true);
   render(<App />);
+  expect(screen.queryByLabelText("Write token")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Use token" }));
   const field = screen.getByLabelText("Write token");
   expect(field).toHaveAttribute("type", "password");
-  expect(request).not.toHaveBeenCalled();
+  expect(request.mock.calls.map(([url]) => url)).toEqual(["/api/v1/places/pairing/browser"]);
   const value = crypto.randomUUID();
   fireEvent.change(field, { target: { value } });
   fireEvent.click(screen.getByRole("button", { name: "Connect" }));
@@ -124,7 +132,7 @@ test.each([401, 403, 404])("snapshot %i never starts a stage or a timeline", asy
   if (status === 404) {
     expect(await screen.findByText("Place not found")).toBeVisible();
     expect(screen.getByRole("link", { name: "Places" })).toHaveAttribute("href", "scene.html");
-  } else expect(await screen.findByLabelText("Write token")).toBeVisible();
+  } else expect(await screen.findByText("Sign in")).toBeVisible();
   expect(document.querySelector(".stage,footer")).toBeNull();
   expect(join).not.toHaveBeenCalled();
 });
@@ -217,13 +225,15 @@ test("the Add entry shows a pairing code for a phone place", async () => {
     url.endsWith("/one/pairing") ? json(pairing) : json(url.endsWith("/snapshot") ? snapshot : []),
   );
   render(<App />);
-  fireEvent.click(await screen.findByText("Add"));
+  fireEvent.click(await screen.findByText("Device"));
+  expect(screen.queryByTestId("pair-code")).toBeNull();
+  fireEvent.click(screen.getByText("Phone"));
   expect(await screen.findByTestId("pair-code")).toHaveTextContent("ABCD-EFGH");
-  const image = screen.getByRole("img", { name: "Pairing QR code" });
+  const image = screen.getByTestId("pair-qr");
   const svg = decodeURIComponent(image.getAttribute("src") ?? "");
   expect(svg).toContain('xmlns="http://www.w3.org/2000/svg"');
   expect(svg).toContain("qr-code");
-  expect(screen.getByLabelText("Observations")).toBeInTheDocument();
+  expect(screen.queryByLabelText("Observations")).toBeNull();
 });
 
 test("an operator place keeps its plain empty state", async () => {
@@ -241,7 +251,7 @@ test("an operator place keeps its plain empty state", async () => {
   expect(screen.queryByTestId("pair-code")).toBeNull();
 });
 
-test("New place names the place and opens it with its code", async () => {
+test("New place names the place and opens it without showing a code", async () => {
   const request = setup();
   const made = {
     placeId: "new",
@@ -262,7 +272,7 @@ test("New place names the place and opens it with its code", async () => {
   fireEvent.change(screen.getByRole("textbox", { name: "Name", hidden: true }), {
     target: { value: "Kitchen" },
   });
-  fireEvent.click(screen.getByRole("button", { name: "Pair phone", hidden: true }));
+  fireEvent.click(screen.getByRole("button", { name: "Create", hidden: true }));
   await vi.waitFor(() => expect(location.hash).toBe("#new"));
   const [, init] = request.mock.calls.find(([url]) =>
     url.endsWith("/places/pairing"),
@@ -315,4 +325,101 @@ test("cached QR markup only renders as an image", () => {
   render(<PairCode placeId="one" />);
   expect(screen.queryByText("Injected")).toBeNull();
   expect(screen.getByRole("img", { name: "Pairing QR code" })).toHaveAttribute("src");
+});
+
+test("browser approval remembers the issued bearer and never persists the poll secret", async () => {
+  vi.useFakeTimers();
+  const request = setup();
+  vi.stubEnv("PROD", true);
+  const token = crypto.randomUUID();
+  const pollToken = crypto.randomUUID();
+  let polls = 0;
+  request.mockImplementation((url) => {
+    if (url.endsWith("/browser"))
+      return json({
+        code: "ABCD-EFGH",
+        qrSvg: "<svg/>",
+        expiresAt: new Date(Date.now() + 60000).toISOString(),
+        pollToken,
+      });
+    if (url.endsWith("/poll"))
+      return ++polls === 1 ? Promise.resolve(new Response(null, { status: 202 })) : json({ token });
+    return json([]);
+  });
+  const view = render(<App />);
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(screen.getByRole("img", { name: "Sign in with iPhone" })).toBeVisible();
+  await act(() => vi.advanceTimersByTimeAsync(3000));
+  expect(screen.getByText("No places")).toBeVisible();
+  expect(useSettings.getState().writeToken).toBe(token);
+  const saved = localStorage.getItem("twin.settings.v1");
+  expect(saved).toContain(token);
+  expect(saved).not.toContain(pollToken);
+  view.unmount();
+});
+
+test("the first phone scan opens from an empty index, and Back stays on Places", async () => {
+  vi.useFakeTimers();
+  const request = setup();
+  const recording = { ...scene, scanId: "visit" };
+  let active = false;
+  request.mockImplementation((url) => {
+    if (url.endsWith("/scenes")) return json(active ? [recording] : []);
+    if (url.endsWith("/active")) return json(active ? [scene.id] : []);
+    if (url.endsWith("/snapshot")) return json({ ...snapshot, scene: recording });
+    return json([]);
+  });
+  render(<App />);
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(screen.getByText("No places")).toBeVisible();
+  active = true;
+  await act(() => vi.advanceTimersByTimeAsync(5001));
+  expect(location.hash).toBe("#one");
+  act(() => {
+    history.replaceState(null, "", "/scene.html");
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  });
+  await act(() => vi.advanceTimersByTimeAsync(5001));
+  expect(location.hash).toBe("");
+  expect(screen.getByText("Live")).toBeVisible();
+});
+
+test("an offline phone has a last-seen chip and no visible video", async () => {
+  setup("#one");
+  render(<App />);
+  await screen.findByRole("heading", { name: scene.name });
+  const update = vi.mocked(join).mock.calls[0]![2];
+  const device = {
+    id: "p",
+    name: "Phone",
+    fresh: false,
+    lastSeen: Date.parse(scene.createdAt),
+    rate: 0,
+    color: 0xffb400,
+    rotation: 0 as const,
+    videoBytes: 0,
+    dataBytes: 0,
+    offset: 0,
+    rtt: 0,
+    depth: 0,
+    simulated: true,
+  };
+  act(() => update(scene.name, [device], "Online", scene));
+  expect(screen.getByLabelText("Last seen")).toHaveAttribute(
+    "title",
+    new Date(scene.createdAt).toLocaleString(),
+  );
+  expect(document.querySelector("video")).not.toBeVisible();
+  expect(screen.getByText("Mbit/s")).not.toBeVisible();
+  fireEvent.click(screen.getByLabelText("Sensor details"));
+  expect(screen.getByText("Mbit/s")).toBeVisible();
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(screen.getByText("Mbit/s")).not.toBeVisible();
+});
+
+test("only the development picker includes JSON observations", async () => {
+  setup("?dev=1#one");
+  render(<App />);
+  fireEvent.click(await screen.findByText("Device"));
+  expect(screen.getByLabelText("Observations")).toHaveAttribute("type", "file");
 });

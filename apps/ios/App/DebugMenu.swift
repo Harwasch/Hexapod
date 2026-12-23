@@ -15,6 +15,8 @@ import Voice
   @State private var showSettings = false
   /// Places is home. The camera opens from New place, a Place's Scan or a pairing code.
   @State private var camera = false
+  private struct BrowserRequest: Identifiable { let id: String }
+  @State private var browser: BrowserRequest?
   @State private var showPair = false
   @State private var pairing: Task<Void, Never>?
   @State private var pairFailed = false
@@ -55,7 +57,12 @@ import Voice
     .onChange(of: providers) { _, _ in apply() }
     .onChange(of: testFlightDebug) { _, _ in apply() }
     .onOpenURL { url in
-      if let code = PairingLink.code(from: url) { pair(code) }
+      if let code = PairingLink.code(from: url, host: "authorize") {
+        browser = BrowserRequest(id: code)
+      } else if let code = PairingLink.code(from: url) { pair(code) }
+    }
+    .sheet(item: $browser) { request in
+      BrowserApproval(code: request.id, configuration: registry.configuration)
     }
     .sheet(isPresented: $showPair, onDismiss: cancelPairing) {
       PairSheet(busy: pairing != nil, failed: pairFailed) { pair($0) }
@@ -134,6 +141,7 @@ import Voice
   @State private var result = ""
   @AppStorage("hex.testflight.debugEnabled") private var testingEnabled = false
   @AppStorage("globeImplementation") private var globeImplementation = GlobeImplementation.defaultValue.rawValue
+  @AppStorage(CameraExtras.scanTools) private var scanTools = false
   @State private var importFixture = false
   var body: some View {
     NavigationStack {
@@ -141,6 +149,7 @@ import Voice
         if Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt" {
           Toggle("Enable testing", isOn: $testingEnabled)
         }
+        Toggle("Scan tools", isOn: $scanTools).accessibilityIdentifier("testing.scanTools")
         Section("Providers") {
           ForEach(PieceRegistry.options, id: \.key) { option in
             Picker(

@@ -132,19 +132,15 @@
   background: #064fdc;
 }
 
-.add-visit,
 .merged-visits {
   margin: 10px 0 16px;
   font-size: 13px;
   color: #bbc4d1;
 }
-.add-visit summary,
 .merged-visits summary {
   cursor: pointer;
   color: #aaceff;
 }
-.add-visit code,
-.add-visit input,
 .merged-visits a {
   display: block;
   margin: 8px 0;
@@ -156,25 +152,6 @@
 }
 .scene-cards li {
   position: relative;
-}
-.scene-delete {
-  position: absolute;
-  top: 10px;
-  right: 10px;
-  padding: 7px;
-  border-radius: 9px;
-  background: #101318d9;
-  color: #bbc4d1;
-  opacity: 0;
-}
-.scene-cards li:hover .scene-delete,
-.scene-delete:focus-visible {
-  opacity: 1;
-}
-@media (hover: none) {
-  .scene-delete {
-    opacity: 1;
-  }
 }
 .scene-deleted {
   margin-top: 28px;
@@ -201,16 +178,8 @@
   justify-content: space-between;
 }
 .new-place {
-  display: grid;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  border-radius: 50%;
-  background: var(--blue);
-  color: white;
-}
-.new-place:hover {
-  background: #064fdc;
+  border: 1px solid var(--line);
+  color: #c4d1e4;
 }
 .scene-new {
   display: flex;
@@ -289,4 +258,43 @@
 .new-place-dialog button[type="submit"] {
   background: var(--blue);
   border-color: var(--blue);
+}
+.scene-browser .sign-in {
+  margin-top: clamp(36px, 16vh, 180px);
+}
+.sign-in .pair-qr {
+  width: min(250px, 75vw);
+}
+.sign-in .pair-meta {
+  justify-content: center;
+  font-size: 14px;
+}
+.sign-in .sign-method {
+  background: transparent;
+  color: #aaceff;
+  font-size: 13px;
+}
+.sign-in form {
+  display: flex;
+  gap: 8px;
+  max-width: 100%;
+}
+.sign-in input {
+  min-width: 0;
+}
+.sign-in .retry-code {
+  background: #232b36;
+}
+.scene-cards .place-menu {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+}
+.scene-cards .place-menu > button {
+  background: #101318cb;
+  color: white;
+}
+.scene-cards .place-options {
+  left: auto;
+  right: 0;
 }

@@ -78,15 +78,29 @@ private func defaults() -> UserDefaults {
   #expect(await unused.requests.isEmpty)
 }
 
-@Test func stopBuildsWithThePlacesChipsUnlessTheSheetIsBack() {
+@Test func browserApprovalIsSeparateFromPlacePairing() async throws {
+  let url = URL(string: "hex://authorize?code=abcd-2345")!
+  #expect(PairingLink.code(from: url) == nil)
+  #expect(PairingLink.code(from: url, host: "authorize") == "ABCD2345")
+  let laptop = Laptop(status: 204)
+  let configuration = ServiceConfiguration(baseURL: URL(string: "https://api.example.invalid"),
+    writeToken: "key")
+  try await PairingHTTP.authorize("abcd-2345", configuration: configuration,
+    phone: PhoneInstance(store: MemoryInstances()), transport: laptop)
+  let request = try #require(await laptop.requests.first)
+  #expect(request.url?.path == "/api/v1/places/pairing/browser/approve")
+  #expect(request.url?.query == nil)
+  #expect(request.httpMethod == "POST")
+  #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer key")
+  #expect(request.value(forHTTPHeaderField: PhoneHistory.header) != nil)
+  let body = try #require(request.httpBody)
+  #expect(try JSONSerialization.jsonObject(with: body) as? [String: String] == ["code": "ABCD2345"])
+}
+
+@Test func testingToolsDefaultOff() {
   let store = defaults()
-  #expect(AfterStop.of(defaults: store) == .build(ScanBuild()))
-  store.set(ScanQuality.high.rawValue, forKey: ScanPreferences.quality)
-  store.set(true, forKey: ScanPreferences.improve)
-  #expect(AfterStop.of(defaults: store) == .build(ScanBuild(quality: .high, keepImproving: true)))
-  store.set(true, forKey: CameraExtras.qualitySheet)
-  #expect(AfterStop.of(defaults: store) == .ask)
   #expect(!CameraExtras.enabled(CameraExtras.mode, in: store))
+  #expect(!CameraExtras.enabled(CameraExtras.scanTools, in: store))
 }
 
 @Test func pairedPlaceNamesItsCard() {

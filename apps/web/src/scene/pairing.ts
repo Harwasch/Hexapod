@@ -79,10 +79,32 @@ export function kept(id: string, now = Date.now()): Pairing | undefined {
 }
 
 /** Whole seconds until the code expires. */
-export function left(value: Pairing, now = Date.now()) {
+export function left(value: Pick<Pairing, "expiresAt">, now = Date.now()) {
   return Math.max(0, Math.floor((Date.parse(value.expiresAt) - now) / 1000));
 }
 
 export function clock(seconds: number) {
   return String(Math.floor(seconds / 60)) + ":" + String(seconds % 60).padStart(2, "0");
+}
+
+// Segno omits the namespace for inline HTML. Restore it for a standalone
+// image so cached markup never becomes active content in the operator page.
+export function qrImage(svg: string) {
+  const document = svg.replace(/^<svg(?![^>]*\sxmlns=)/, '<svg xmlns="http://www.w3.org/2000/svg"');
+  return "data:image/svg+xml," + encodeURIComponent(document);
+}
+
+// Proposed reverse pairing. Only the public code goes in hex://authorize.
+// The browser's one-time redemption secret never appears in a URL or storage.
+export type Challenge = Pick<Pairing, "code" | "expiresAt" | "qrSvg"> & { pollToken: string };
+export async function browserPairing(signal: AbortSignal, pollToken?: string) {
+  const response = await fetch(apiBase + "/places/pairing/browser" + (pollToken ? "/poll" : ""), {
+    method: "POST",
+    cache: "no-store",
+    signal,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ pollToken }),
+  });
+  if (!response.ok) throw new PairingError(response.status);
+  return response;
 }
