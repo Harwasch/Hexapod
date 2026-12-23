@@ -1,15 +1,20 @@
 """Separate training capabilities from the judge before constructing any tools."""
 
+import io
+import struct
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Any
 
 import numpy as np
+from PIL import Image
 
 from agent.geometry import Frame
 from agent.rendering import photo
 from buildup.places import unpack
+
+LONGEST = 1024
 from protocol import Packet
 
 Row = dict[str, Any]
@@ -25,8 +30,23 @@ def simulated_sensors(snapshot: Row) -> set[str]:
     }
 
 
+def bounded(blob: bytes) -> bytes:
+    """Real phone keyframes carry photos past 1024 px. Intrinsics are normalized, so
+    shrinking the JPEG keeps the camera model; the depth grid is untouched."""
+    _, w, h = struct.unpack_from("<4sHH", blob)
+    start = 24 + 2 * w * h
+    with Image.open(io.BytesIO(blob[start:]), formats=["JPEG"]) as image:
+        if max(image.size) <= LONGEST:
+            return blob
+        scale = LONGEST / max(image.size)
+        size = (max(1, round(image.width * scale)), max(1, round(image.height * scale)))
+        out = io.BytesIO()
+        image.convert("RGB").resize(size, Image.Resampling.LANCZOS).save(out, "JPEG", quality=92)
+    return blob[:start] + out.getvalue()
+
+
 def decode(row: Row, blob: bytes, simulated: bool = False) -> Frame:
-    raw = unpack(row, blob)
+    raw = unpack(row, bounded(blob))
     w, h = raw.rgb.shape[1::-1]
     return Frame(
         row["id"],
