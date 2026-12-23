@@ -2449,6 +2449,106 @@
         "title": "BoundingBox",
         "type": "object"
       },
+      "BrowserChallenge": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "title": "Expiresat",
+            "type": "string"
+          },
+          "pollToken": {
+            "title": "Polltoken",
+            "type": "string"
+          },
+          "qrSvg": {
+            "title": "Qrsvg",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "qrSvg",
+          "expiresAt",
+          "pollToken"
+        ],
+        "title": "BrowserChallenge",
+        "type": "object"
+      },
+      "BrowserDetails": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "title": "BrowserDetails",
+        "type": "object"
+      },
+      "BrowserPoll": {
+        "additionalProperties": false,
+        "properties": {
+          "pollToken": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Polltoken",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pollToken"
+        ],
+        "title": "BrowserPoll",
+        "type": "object"
+      },
+      "BrowserRead": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "issuedAt": {
+            "format": "date-time",
+            "title": "Issuedat",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "id",
+          "issuedAt"
+        ],
+        "title": "BrowserRead",
+        "type": "object"
+      },
+      "BrowserToken": {
+        "additionalProperties": false,
+        "properties": {
+          "token": {
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "title": "BrowserToken",
+        "type": "object"
+      },
       "BundleDiff": {
         "additionalProperties": false,
         "properties": {
@@ -18934,6 +19034,20 @@
         "title": "PlaceObservation",
         "type": "object"
       },
+      "PlaceUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "keepImproving": {
+            "title": "Keepimproving",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "keepImproving"
+        ],
+        "title": "PlaceUpdate",
+        "type": "object"
+      },
       "PlanArea": {
         "additionalProperties": false,
         "description": "Ground the console found for this plan: an area drawn or outlined there, a saved\nLand's boundary or feature (the fleet backend owns the other zones).",
@@ -24426,6 +24540,21 @@
               }
             ],
             "title": "Updatedat"
+          },
+          "upgradeQuality": {
+            "anyOf": [
+              {
+                "enum": [
+                  "high",
+                  "max"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upgradequality"
           },
           "version": {
             "title": "Version",
@@ -30215,6 +30344,16 @@
     "securitySchemes": {
       "phoneKey": {
         "description": "The phone key, as `Authorization: Bearer <key>`, for legacy phone operations.",
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "sceneBuilder": {
+        "description": "Operator, phone or scoped browser credential.",
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "sceneViewer": {
+        "description": "Operator or scoped browser credential.",
         "scheme": "bearer",
         "type": "http"
       },
@@ -44807,7 +44946,7 @@
         },
         "security": [
           {
-            "writeOrPhoneKey": []
+            "sceneBuilder": []
           }
         ],
         "summary": "Start the live room and scene services before a scan",
@@ -45330,6 +45469,428 @@
           }
         ],
         "summary": "New Paired Place",
+        "tags": [
+          "places"
+        ]
+      }
+    },
+    "/api/v1/places/pairing/browser": {
+      "get": {
+        "operationId": "sessions_api_v1_places_pairing_browser_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/BrowserRead"
+                  },
+                  "title": "Response Sessions Api V1 Places Pairing Browser Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeOrPhoneKey": []
+          }
+        ],
+        "summary": "Sessions",
+        "tags": [
+          "places"
+        ]
+      },
+      "post": {
+        "operationId": "create_api_v1_places_pairing_browser_post",
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserChallenge"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "summary": "Create",
+        "tags": [
+          "places"
+        ]
+      }
+    },
+    "/api/v1/places/pairing/browser/approve": {
+      "post": {
+        "operationId": "approve_api_v1_places_pairing_browser_approve_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairingRedeem"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "phoneKey": []
+          }
+        ],
+        "summary": "Approve",
+        "tags": [
+          "places"
+        ]
+      }
+    },
+    "/api/v1/places/pairing/browser/details": {
+      "post": {
+        "operationId": "details_api_v1_places_pairing_browser_details_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairingRedeem"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserDetails"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "phoneKey": []
+          }
+        ],
+        "summary": "Details",
+        "tags": [
+          "places"
+        ]
+      }
+    },
+    "/api/v1/places/pairing/browser/poll": {
+      "post": {
+        "operationId": "poll_api_v1_places_pairing_browser_poll_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BrowserPoll"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserToken"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "202": {
+            "description": "Pending"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "410": {
+            "description": "Expired or consumed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "summary": "Poll",
+        "tags": [
+          "places"
+        ]
+      }
+    },
+    "/api/v1/places/pairing/browser/{session_id}": {
+      "delete": {
+        "operationId": "revoke_api_v1_places_pairing_browser__session_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeOrPhoneKey": []
+          }
+        ],
+        "summary": "Revoke",
         "tags": [
           "places"
         ]
@@ -46290,6 +46851,94 @@
         ]
       }
     },
+    "/api/v1/places/{scene_id}": {
+      "patch": {
+        "operationId": "update_place_api_v1_places__scene_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlaceUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SceneRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "sceneViewer": []
+          }
+        ],
+        "summary": "Update Place",
+        "tags": [
+          "places"
+        ]
+      }
+    },
     "/api/v1/places/{scene_id}/lod": {
       "get": {
         "description": "Whole-place mesh levels, coarse first, and the photo thumbnail size.",
@@ -46360,7 +47009,7 @@
         },
         "security": [
           {
-            "writeToken": []
+            "sceneViewer": []
           }
         ],
         "summary": "Lod",
@@ -49963,7 +50612,7 @@
         },
         "security": [
           {
-            "writeToken": []
+            "sceneViewer": []
           }
         ],
         "summary": "Scenes",
@@ -50108,7 +50757,7 @@
         },
         "security": [
           {
-            "writeToken": []
+            "sceneViewer": []
           }
         ],
         "summary": "Active Scenes",
@@ -50745,10 +51394,96 @@
         },
         "security": [
           {
-            "writeToken": []
+            "sceneViewer": []
           }
         ],
         "summary": "Get Scene",
+        "tags": [
+          "scenes"
+        ]
+      },
+      "patch": {
+        "operationId": "update_place_api_v1_scenes__scene_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlaceUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SceneRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "sceneViewer": []
+          }
+        ],
+        "summary": "Update Place",
         "tags": [
           "scenes"
         ]
@@ -50833,7 +51568,7 @@
         },
         "security": [
           {
-            "writeOrPhoneKey": []
+            "sceneBuilder": []
           }
         ],
         "summary": "Build Scan",
@@ -50949,7 +51684,7 @@
         },
         "security": [
           {
-            "writeToken": []
+            "sceneViewer": []
           }
         ],
         "summary": "Elements",
@@ -51065,7 +51800,7 @@
         },
         "security": [
           {
-            "writeToken": []
+            "sceneViewer": []
           }
         ],
         "summary": "Events",
@@ -51143,7 +51878,7 @@
         },
         "security": [
           {
-            "writeToken": []
+            "sceneViewer": []
           }
         ],
         "summary": "Library",
@@ -51436,7 +52171,7 @@
         },
         "security": [
           {
-            "writeToken": []
+            "sceneViewer": []
           }
         ],
         "summary": "Historical",
@@ -51515,7 +52250,7 @@
         },
         "security": [
           {
-            "writeToken": []
+            "sceneViewer": []
           }
         ],
         "summary": "Lod",
@@ -51598,7 +52333,7 @@
         },
         "security": [
           {
-            "writeToken": []
+            "sceneViewer": []
           }
         ],
         "summary": "Lod Mesh",
@@ -51699,7 +52434,7 @@
         },
         "security": [
           {
-            "writeToken": []
+            "sceneViewer": []
           }
         ],
         "summary": "Preview",
@@ -51880,7 +52615,7 @@
         },
         "security": [
           {
-            "writeToken": []
+            "sceneViewer": []
           }
         ],
         "summary": "Sensors",
@@ -52133,7 +52868,7 @@
         },
         "security": [
           {
-            "writeToken": []
+            "sceneViewer": []
           }
         ],
         "summary": "Get Sensor",
@@ -52321,7 +53056,7 @@
         },
         "security": [
           {
-            "writeToken": []
+            "sceneViewer": []
           }
         ],
         "summary": "Calibrations",
@@ -52529,7 +53264,7 @@
         },
         "security": [
           {
-            "writeToken": []
+            "sceneViewer": []
           }
         ],
         "summary": "Snapshot",
@@ -52832,7 +53567,7 @@
         },
         "security": [
           {
-            "writeToken": []
+            "sceneViewer": []
           }
         ],
         "summary": "Cover",
@@ -52920,7 +53655,7 @@
         },
         "security": [
           {
-            "writeToken": []
+            "sceneViewer": []
           }
         ],
         "summary": "Room Grant",
@@ -53019,7 +53754,7 @@
         },
         "security": [
           {
-            "writeToken": []
+            "sceneViewer": []
           }
         ],
         "summary": "Versions",
