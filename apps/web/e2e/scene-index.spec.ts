@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
+import { trackRoomRetries } from "./sceneOffline";
 
 const shots = process.env.SCENE_INDEX_SHOTS === "1";
 const root = resolve(import.meta.dirname, "../../..");
@@ -28,6 +29,7 @@ async function operator(page: Page) {
 
 test("live and idle scenes open by hash and Back releases the room", async ({ page }) => {
   await operator(page);
+  const expectOffline = await trackRoomRetries(page);
   const live = {
     id: randomUUID(),
     name: "Living room",
@@ -105,7 +107,7 @@ sys.stdout.buffer.write(cv2.imencode(".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR
   await shot(page, "index");
   await cards.nth(1).click();
   await expect(page.getByRole("heading", { name: idle.name })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Reconnect" })).toBeVisible();
+  await expectOffline();
   await expect(page.getByRole("slider")).toHaveCount(0);
   await page.goBack();
   await expect(cards).toHaveCount(3);
