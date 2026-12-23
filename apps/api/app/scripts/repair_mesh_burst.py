@@ -8,7 +8,7 @@ for that sensor were written after it. Each such chunk is re-added, with its
 preview bytes, from its last upsert received before Stop (`received_ms`, or
 the write time for rows without it), as a new revision. History is kept.
 
-Read-only unless --apply. Idempotent: a chunk whose head is alive is skipped,
+Read-only unless --apply --scene UUID. Idempotent: a chunk whose head is alive is skipped,
 so a second run plans nothing. One transaction per scan.
 """
 
@@ -28,7 +28,7 @@ from sqlalchemy.orm import Session
 from app.api.v1.scenes import append, scene
 from app.db import get_session_factory
 from app.models.base import utcnow
-from app.models.scene import Element, Revision, ScenePreview, SceneScan
+from app.models.scene import Element, Revision, Scene, ScenePreview, SceneScan
 from app.schemas import scene as s
 from app.services.errors import ConflictError, NotFoundError
 
@@ -67,21 +67,48 @@ def assess(db: Session, scan: SceneScan, min_burst: int = MIN_BURST) -> Repair |
     stop_ms = int(stop.timestamp() * 1000)
     prefix = f"mesh:{scan.sensor_id}:"
     rows = db.execute(
-        select(Revision.element_id, Revision.version, Revision.op, Revision.created_at)
+        select(
+            Revision.element_id,
+            Revision.version,
+            Revision.op,
+            Revision.created_at,
+            Revision.effective_at,
+        )
         .where(Revision.scene_id == scan.scene_id, Revision.element_id.startswith(prefix))
         .order_by(Revision.effective_at, Revision.version)
     ).all()
     repair = Repair(scan.scene_id, scan.id, scan.sensor_id)
-    repair.removes_after_stop = sum(1 for r in rows if r.op == "remove" and r.created_at > stop)
-    if repair.removes_after_stop < min_burst:
-        return None
+    # Only ordinary live writes have equal belief and effective times. Leave
+    # corrected or scheduled history to an operator, including future removes.
+    now = utcnow()
     heads: dict[str, Any] = {}
-    # Chunks a remove written before Stop retired: ARKit merges, kept retired.
+    corrected: set[str] = set()
     merged: dict[str, int] = {}
     for row in rows:
-        heads[row.element_id] = row
+        key = row.element_id
+        if key is None:
+            continue
+        if row.created_at != row.effective_at or row.created_at > now:
+            corrected.add(key)
+        previous = heads.get(key)
+        if (
+            previous
+            and previous.op == "remove"
+            and previous.created_at > stop
+            and row.op == "upsert"
+        ):
+            corrected.add(key)
+        heads[key] = row
         if row.op == "remove" and row.created_at <= stop:
-            merged[row.element_id] = row.version
+            merged[key] = row.version
+    candidates = {
+        key: head
+        for key, head in heads.items()
+        if key not in corrected and head.op == "remove" and head.created_at > stop
+    }
+    repair.removes_after_stop = len(candidates)
+    if repair.removes_after_stop < min_burst:
+        return None
     elements: dict[str, list[Element]] = {}
     for item in db.scalars(
         select(Element)
@@ -89,9 +116,7 @@ def assess(db: Session, scan: SceneScan, min_burst: int = MIN_BURST) -> Repair |
         .order_by(Element.version)
     ):
         elements.setdefault(item.id, []).append(item)
-    for key, head in heads.items():
-        if head.op != "remove" or head.created_at <= stop:
-            continue
+    for key, head in candidates.items():
         before = [
             item
             for item in elements.get(key, [])
@@ -101,6 +126,14 @@ def assess(db: Session, scan: SceneScan, min_burst: int = MIN_BURST) -> Repair |
             skip(repair, "never stored before Stop" if key not in elements else "only after Stop")
             continue
         last = before[-1]
+        if (
+            last is not elements[key][-1]
+            or last.data.get("id") != key
+            or last.data.get("layer") != "mesh"
+            or last.data.get("class_name") != "chunk"
+        ):
+            skip(repair, "changed chunk")
+            continue
         if merged.get(key, 0) > last.version:
             skip(repair, "removed before Stop")
             continue
@@ -117,7 +150,12 @@ def received(item: Element) -> int:
 
 
 def plan(db: Session, scene_id: UUID | None = None, min_burst: int = MIN_BURST) -> Iterator[Repair]:
-    stmt = select(SceneScan).where(SceneScan.stopped_at.is_not(None)).order_by(SceneScan.started_at)
+    stmt = (
+        select(SceneScan)
+        .join(Scene)
+        .where(SceneScan.stopped_at.is_not(None), Scene.deleted_at.is_(None))
+        .order_by(SceneScan.started_at)
+    )
     if scene_id:
         stmt = stmt.where(SceneScan.scene_id == scene_id)
     for scan in db.scalars(stmt):
@@ -126,15 +164,19 @@ def plan(db: Session, scene_id: UUID | None = None, min_burst: int = MIN_BURST) 
             yield repair
 
 
-def apply(db: Session, scan_id: UUID, min_burst: int = MIN_BURST) -> Repair | None:
+def apply(db: Session, planned: Repair, min_burst: int = MIN_BURST) -> Repair | None:
     """Re-plan under the head lock, then append one upsert per chunk."""
-    found = db.get(SceneScan, scan_id)
+    head = scene(db, planned.scene_id, lock=True)
+    found = db.get(SceneScan, planned.scan_id)
     if found is None:
-        raise NotFoundError("scan", scan_id)
-    head = scene(db, found.scene_id, lock=True)
+        raise NotFoundError("scan", planned.scan_id)
+    if found.scene_id != planned.scene_id or found.sensor_id != planned.sensor_id:
+        raise ConflictError("Scan moved since planning")
     repair = assess(db, found, min_burst)
     if not repair or not repair.restore:
         return None
+    if repair.restore != planned.restore:
+        raise ConflictError("Chunks changed since planning")
     now = utcnow()
     for key, version in repair.restore.items():
         item = db.get(Element, (found.scene_id, key, version))
@@ -161,7 +203,12 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     mode.add_argument("--apply", action="store_true")
     parser.add_argument("--scene", type=UUID, help="Only this place")
     parser.add_argument("--min-burst", type=int, default=MIN_BURST)
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.apply and args.scene is None:
+        parser.error("--apply requires --scene UUID")
+    if args.min_burst < 1:
+        parser.error("--min-burst must be positive")
+    return args
 
 
 def say(value: dict[str, Any]) -> None:
@@ -185,7 +232,7 @@ def main(argv: list[str] | None = None) -> None:
         with factory() as db:
             db.execute(text("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"))
             try:
-                done = apply(db, repair.scan_id, args.min_burst)
+                done = apply(db, repair, args.min_burst)
                 db.commit()
             except (ConflictError, NotFoundError, DBAPIError) as exc:
                 db.rollback()
