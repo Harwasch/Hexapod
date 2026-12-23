@@ -47,6 +47,8 @@ RULES = [
         **{"class": "book"},
     ),
 ]
+# The simulated demo's run of the same worker cites kf: keyframes.
+RULES.append(element("agent:shell:7", "agent/shell", [f"kf:{SENSOR}:1798049971173"]))
 # What the agent harness commits on the same layers: its own id, the mesh format,
 # the keyframes it fit to, the version it belongs to and the judge's scores.
 HARNESS = element(

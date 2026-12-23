@@ -49,7 +49,10 @@ const shell = "agent/shell";
 export const HIDE_RULES_AGENT = true;
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const RULES_ID = new RegExp(`^agent:(?:shell:[0-9]+|${UUID})$`);
-const RULES_REF = new RegExp(`^(?:${UUID}:[0-9]+|library/instances/[0-9]+/${UUID}|change:.+)$`);
+// Frames are kf:-prefixed in the simulated demo; a harness commit also cites its version.
+const RULES_REF = new RegExp(
+  `^(?:(?:kf:)?${UUID}:[0-9]+|library/instances/[0-9]+/${UUID}|change:.+)$`,
+);
 export function rulesAgent(e: Pick<Entry, "id" | "layer" | "evidenceRefs">) {
   return (
     e.layer.startsWith("agent/") &&

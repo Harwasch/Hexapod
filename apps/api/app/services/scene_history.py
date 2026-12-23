@@ -14,8 +14,9 @@ from app.schemas import scene as s
 _UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 # The retired rules-based worker's ids: agent:shell:<n> planes and agent:<uuid> objects.
 _RULES_ID = re.compile(f"agent:(?:shell:[0-9]+|{_UUID})")
-# Its evidence: bare <sensor>:<ms> frames, its library instance and change-worker moves.
-_RULES_REF = re.compile(f"{_UUID}:[0-9]+|library/instances/[0-9]+/{_UUID}|change:.+")
+# Its evidence: <sensor>:<ms> frames (kf:-prefixed in the simulated demo), its library
+# instance and change-worker moves. A harness commit also cites its version and scores.
+_RULES_REF = re.compile(f"(?:kf:)?{_UUID}:[0-9]+|library/instances/[0-9]+/{_UUID}|change:.+")
 
 
 def publisher(element_id: str) -> str | None:

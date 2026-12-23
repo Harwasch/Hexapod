@@ -102,6 +102,8 @@ test("the rules-based worker's shapes stay hidden; agent-model commits show", ()
     row("agent:145428c3-1ced-4e19-942c-7287b0d72f0e", "agent/small", [
       "library/instances/1/145428c3-1ced-4e19-942c-7287b0d72f0e",
     ]),
+    // The simulated demo's run of the same worker.
+    row("agent:shell:7", "agent/shell", [`kf:${sensor}:1798049971173`]),
   ];
   // What the agent harness commits on the same layers.
   const harness = row("agent:model:desk", "agent/big", [
@@ -113,7 +115,7 @@ test("the rules-based worker's shapes stay hidden; agent-model commits show", ()
   [...rules, harness].forEach((element, i) =>
     state.apply({ op: "upsert", ms: 1, version: i + 1, element: { ...element, version: i + 1 } }),
   );
-  expect(rules.map(rulesAgent)).toEqual([true, true, true]);
+  expect(rules.map(rulesAgent)).toEqual([true, true, true, true]);
   expect(rulesAgent(harness)).toBe(false);
   act(() => layer.frame?.(1));
   expect(layer.group.children.map((c) => c.name)).toEqual(["agent:model:desk"]);
