@@ -11,10 +11,7 @@ import type { Element, Snapshot } from "../src/scene/store";
  */
 export const OFFICE_DUMP =
   process.env.OFFICE_DUMP ??
-  resolve(
-    homedir(),
-    "Documents/claude-ops/agent-harness-run/office/prod-copy/office-dump.jsonl.gz",
-  );
+  resolve(homedir(), ".cache/live-reality-tools/tmp/office/office.jsonl.gz");
 export const hasOffice = () => existsSync(OFFICE_DUMP);
 
 type Row = Record<string, unknown>;
@@ -24,6 +21,13 @@ const camel: Record<string, string> = {
   device_ms: "deviceMs",
   received_ms: "receivedMs",
 };
+
+/** A bytea cell: Postgres hex text (`\\x...`) or a `{ $b64 }` object. */
+function bytes(content: unknown) {
+  return typeof content === "string"
+    ? Buffer.from(content.replace(/^\\x/, ""), "hex")
+    : Buffer.from((content as { $b64: string }).$b64, "base64");
+}
 
 /** The place's head as the API resolves it: latest version per id, removes dropped. */
 export function office() {
@@ -55,8 +59,7 @@ export function office() {
     } as unknown as Element);
   }
   const previews = new Map<number, Buffer>();
-  for (const r of rows.scene_previews ?? [])
-    previews.set(r.version as number, Buffer.from((r.content as { $b64: string }).$b64, "base64"));
+  for (const r of rows.scene_previews ?? []) previews.set(r.version as number, bytes(r.content));
   const raw = rows.scenes![0]!;
   const scene = {
     id: raw.id as string,

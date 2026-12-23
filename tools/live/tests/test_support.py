@@ -10,9 +10,14 @@ from change.support import support
 from change.tiles import Tiles
 from protocol import Packet
 
-OFFICE = (
-    Path.home() / "Documents/claude-ops/agent-harness-run/office/prod-copy/office-dump.jsonl.gz"
-)
+OFFICE = Path.home() / ".cache/live-reality-tools/tmp/office/office.jsonl.gz"
+
+
+def cell(content):
+    """A bytea cell: Postgres hex text (\\x...) or {"$b64": ...}."""
+    if isinstance(content, str):
+        return bytes.fromhex(content.removeprefix("\\x"))
+    return base64.b64decode(content["$b64"])
 
 
 def quad(origin, a, b, steps=6, anchor=0):
@@ -89,7 +94,7 @@ def test_office_prod_copy():
         elif d["table"] == "scene_elements" and row["data"]["layer"] == "mesh":
             chunks[row["id"]] = max(row["version"], chunks.get(row["id"], 0))
         elif d["table"] == "scene_previews":
-            previews[row["version"]] = base64.b64decode(row["content"]["$b64"])
+            previews[row["version"]] = cell(row["content"])
     mesh = [Packet.decode(previews[v]) for k, v in chunks.items() if last.get(k) == (v, "upsert")]
     tiles = support(mesh)
     # One corner: the ceiling and two walls are fitted, the unseen floor inferred.
