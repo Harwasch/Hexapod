@@ -11,7 +11,7 @@ import aiohttp
 
 from agent.compute import modal_plan
 from agent.evidence import Row
-from agent.room import Room
+from agent.room import AgentStopped, Room
 from agent.runner import tick
 from agent.workspace import Blocked
 from link import scene_headers
@@ -48,14 +48,23 @@ async def run() -> None:
                     response.raise_for_status()
                     data = await response.json()
                 for entry in [data] if explicit else data:
+                    url = explicit or base + "/scenes/" + str(UUID(entry["id"]))
+                    if not entry.get("agentEnabled", True):
+                        # Re-enabling need not change the version or task queue.
+                        previous.pop(url, None)
+                        blocked.pop(url, None)
+                        continue
                     if (not explicit and not entry.get("thumbnailVersion")) or (
                         entry["stoppedAt"] and not entry["keepImproving"]
                     ):
                         continue
-                    url = explicit or base + "/scenes/" + str(UUID(entry["id"]))
                     async with http.get(url + "/agent") as response:
                         response.raise_for_status()
                         status = await response.json()
+                    if not status.get("agentEnabled", True):
+                        previous.pop(url, None)
+                        blocked.pop(url, None)
+                        continue
                     now = datetime.now(UTC)
                     expiry = status["retryAt"] or (status["lease"] or {}).get("expires")
                     if expiry and datetime.fromisoformat(expiry) > now:
@@ -73,9 +82,13 @@ async def run() -> None:
                     if previous.get(url) == stamp:
                         continue
                     previous.pop(url, None)
-                    async with Room(url) as room:
-                        if not await tick(room):
-                            previous[url] = stamp
+                    try:
+                        async with Room(url) as room:
+                            if not await tick(room):
+                                previous[url] = stamp
+                    except AgentStopped:
+                        # Disabled after polling but before claiming the lease.
+                        continue
             except Exception as exc:  # noqa: BLE001 - reconnect on transport and native RTC failures
                 print("agent poll blocked", type(exc).__name__, flush=True)
                 if args.once:

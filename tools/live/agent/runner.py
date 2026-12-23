@@ -15,7 +15,7 @@ from agent.compute import Compute, modal_plan
 from agent.evidence import Row, Window, decode, simulated_sensors
 from agent.judge import improves
 from agent.models import Models
-from agent.room import Room
+from agent.room import AgentStopped, Room
 from agent.scan_assets import prepare
 from agent.tools import Studio, review_tools, studio_tools
 from agent.workspace import Blocked, Workspace
@@ -350,11 +350,16 @@ class Job:
         while True:
             await asyncio.sleep(2)
             head = await self.room.api("")
+            if not head.get("agentEnabled", True):
+                raise AgentStopped
             if head.get("stoppedAt") and not head.get("keepImproving"):
                 raise Blocked("paused")
             current = await self.room.api("/agent")
-            if (current.get("lease") or {}).get("id") != self.lease["id"]:
-                raise Blocked("lease replaced")
+            if (
+                not current.get("agentEnabled", True)
+                or (current.get("lease") or {}).get("id") != self.lease["id"]
+            ):
+                raise AgentStopped
 
     async def execute(self) -> None:
         try:
@@ -372,10 +377,15 @@ class Job:
                         for task in (worker, monitor):
                             task.cancel()
                         await asyncio.gather(worker, monitor, return_exceptions=True)
+        except AgentStopped:
+            return
         except Exception as exc:  # noqa: BLE001 - record any failed job without leaking raw diagnostics
             reason = str(exc) if isinstance(exc, Blocked) else type(exc).__name__
+            try:
+                await self.step("blocked", reason=reason)
+            except AgentStopped:
+                return
             print(json.dumps({"event": "agent blocked", "reason": reason}), flush=True)
-            await self.step("blocked", reason=reason)
         finally:
             print(
                 json.dumps(
@@ -393,6 +403,8 @@ class Job:
 async def tick(room: Room) -> bool:
     snapshot = await room.api("/snapshot")
     status = await room.api("/agent")
+    if not status.get("agentEnabled", True):
+        raise AgentStopped
     scans = snapshot.get("scans", [])
     key = scans[-1]["id"] if scans else snapshot["scene"]["id"]
     try:

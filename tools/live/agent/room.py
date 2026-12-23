@@ -8,6 +8,10 @@ from livekit import rtc
 from link import join, scene_headers
 
 
+class AgentStopped(Exception):
+    """The operator or API revoked this job. There is no lease to release."""
+
+
 class Room:
     def __init__(self, url: str):
         self.url = url.rstrip("/")
@@ -17,6 +21,10 @@ class Room:
         async with self.http.request(
             "GET" if data is None else "POST", self.url + path, json=data
         ) as r:
+            if r.status == 409 and path.startswith("/agent/"):
+                problem = await r.json()
+                if problem.get("code") in ("agent_disabled", "agent_lease_lost"):
+                    raise AgentStopped
             r.raise_for_status()
             return await r.json()
 
