@@ -35,38 +35,82 @@ def notice(stamp: int, y: np.ndarray, rotation: int = 90) -> bytes:
     return json.dumps(body).encode()
 
 
-def scan(n: int, speed: float = 4) -> tuple[Camera, list[tuple[int, np.ndarray]]]:
-    """A handheld-speed sim scan: notices and poses first, video turned 90 by WebRTC."""
-    camera = Camera()
-    camera.scanning = True
-    # Use the phone's preview rate and codec. Feed the original luma codes
-    # directly into I420 so there is no RGB/video-range round trip.
+def vp8_layer(images: list[np.ndarray], height: int, kbps: int) -> list[np.ndarray]:
+    """Start a VP8 stream at a layer boundary, preserving full-range Y codes."""
+    width = height * 16 // 9
     encoder = av.CodecContext.create("libvpx", "w")
     decoder = av.CodecContext.create("vp8", "r")
-    encoder.width, encoder.height = 640, 360
+    encoder.width, encoder.height = width, height
     encoder.time_base = Fraction(1, 15)
     encoder.pix_fmt = "yuv420p"
-    encoder.bit_rate = 900_000
+    encoder.bit_rate = kbps * 1000
     encoder.thread_count = decoder.thread_count = 1
     encoder.options = {"deadline": "realtime", "lag-in-frames": "0"}
-    video = []
-    for i in range(n):
-        stamp = 10_000 + i * PERIOD
-        pose = path(i * PERIOD / 1000 * speed)
-        rgb, _ = render(BASE, pose, 360)
-        y = full_range_y(rgb)
-        camera.update("pose", Packet("pose", stamp, pose).encode())
-        camera.update("frame", notice(stamp, y))
-        i420 = np.vstack((y, np.full((180, 640), 128, np.uint8)))
+    planes = []
+    for i, rgb in enumerate(images):
+        scaled = cv2.resize(rgb, (width, height), interpolation=cv2.INTER_AREA)
+        y, cr, cb = cv2.split(cv2.cvtColor(scaled, cv2.COLOR_RGB2YCrCb))
+        chroma = [
+            cv2.resize(c, (width // 2, height // 2), interpolation=cv2.INTER_AREA) for c in (cb, cr)
+        ]
+        i420 = np.vstack((y, np.vstack(chroma).reshape(height // 2, width)), dtype=np.uint8)
         frame = av.VideoFrame.from_ndarray(i420, format="yuv420p")
         frame.pts = i
         (packet,) = encoder.encode(frame)
         (decoded,) = decoder.decode(packet)
-        plane = decoded.to_ndarray(format="yuv420p")[:360]
-        data = np.rot90(plane, -1).tobytes() + bytes([128]) * (180 * 640)
-        received = rtc.VideoFrame(360, 640, rtc.VideoBufferType.I420, data)
-        video.append((stamp, yuv_planes(received)[0]))
-    return camera, video
+        raw = decoded.to_ndarray(format="yuv420p")
+        uv = raw[height:].reshape(2, height // 2, width // 2)
+        data = b"".join(np.rot90(p, -1).tobytes() for p in (raw[:height], *uv))
+        received = rtc.VideoFrame(height, width, rtc.VideoBufferType.I420, data)
+        planes.append(yuv_planes(received)[0])
+    return planes
+
+
+def source(n: int, speed: float, height: int) -> tuple[Camera, list[np.ndarray]]:
+    camera = Camera(scanning=True)
+    images = []
+    for i in range(n):
+        stamp = 10_000 + i * PERIOD
+        pose = path(i * PERIOD / 1000 * speed)
+        rgb, _ = render(BASE, pose, height)
+        camera.update("pose", Packet("pose", stamp, pose).encode())
+        camera.update("frame", notice(stamp, full_range_y(rgb)))
+        images.append(rgb)
+    return camera, images
+
+
+def scan(n: int, speed: float = 4) -> tuple[Camera, list[tuple[int, np.ndarray]]]:
+    """A handheld-speed sim scan: notices and poses first, video turned 90 by WebRTC."""
+    camera, images = source(n, speed, 360)
+    video = vp8_layer(images, 360, 900)
+    return camera, [(n[0], y) for n, y in zip(camera.notices, video, strict=True)]
+
+
+def degraded(rgb: np.ndarray) -> np.ndarray:
+    y = cv2.GaussianBlur(full_range_y(rgb), (9, 9), 2)
+    small = cv2.resize(y, (320, 180), interpolation=cv2.INTER_AREA)
+    quantized = (small // 4) * 4 + 2
+    ok, jpeg = cv2.imencode(".jpg", quantized, [cv2.IMWRITE_JPEG_QUALITY, 35])
+    assert ok
+    decoded = cv2.imdecode(jpeg, cv2.IMREAD_GRAYSCALE)
+    assert decoded is not None
+    return np.rot90(decoded, -1)
+
+
+def test_adaptive_vp8_and_degraded_frames_match_the_original_notice() -> None:
+    camera, images = source(20, speed=1, height=720)
+    # Keep the same notice history across resolution switches in both directions
+    # and a bitrate-only switch. The real phone currently disables simulcast.
+    layers = [(720, 900), (360, 150), (360, 60), (180, 60), (720, 900)]
+    received = []
+    for i, (height, kbps) in enumerate(layers):
+        received.extend(vp8_layer(images[i * 4 : i * 4 + 4], height, kbps))
+    for video in (received, [degraded(image) for image in images]):
+        for (stamp, _, _, expected), y in zip(camera.notices, video, strict=True):
+            assert expected is not None
+            score = np.abs(luma_print(np.rot90(y)).astype(float) - expected).mean()
+            assert score <= MATCH
+            assert camera.pair(y, pending=False) == stamp
 
 
 def test_print_matches_livelink_byte_for_byte() -> None:
