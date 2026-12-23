@@ -133,6 +133,10 @@ nav button[aria-pressed="true"] {
 nav button[aria-pressed="true"] svg {
   color: #6aa4ff;
 }
+/* No agent model committed yet: the Agent model chip (the box icon) stays, dimmed. */
+#root:has(.stage[data-agent-empty="true"]) nav button:has(> .lucide-box) {
+  opacity: 0.45;
+}
 main {
   position: relative;
   background: radial-gradient(ellipse at 48% 52%, #232d39, #10151c 74%);

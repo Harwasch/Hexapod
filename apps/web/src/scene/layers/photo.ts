@@ -4,6 +4,7 @@ import type { SparkRenderer, SplatMesh } from "@sparkjsdev/spark";
 import type { Snapshot } from "../store";
 import type { Factory } from "./layer";
 import { projection } from "./patch";
+import { splatCut } from "./splatCut";
 
 type Element = Snapshot["elements"][number];
 type Patch = Awaited<ReturnType<typeof projection>>;
@@ -46,11 +47,15 @@ export const photo: Factory = ({ state, preview, renderer, invalidate, camera, l
   let library: Promise<typeof LiveSpark> | undefined;
   const streaming = () => (library ??= import("../../view/liveSpark"));
   let spark: SparkRenderer | undefined;
+  let settled: typeof LiveSpark.sparkSettled;
   let closed = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
+  const cutSplats = splatCut(group, cutaway, invalidate, stats);
 
   function drawn() {
-    if (!spark?.activeSplats) return;
+    if (!spark) return;
+    stats.splatSettled = String(settled(spark));
+    if (!spark.activeSplats) return;
     if (!stats.splatAt) {
       stats.splatAt = String(Date.now());
       stats.firstSplats = String(spark.activeSplats);
@@ -88,13 +93,15 @@ export const photo: Factory = ({ state, preview, renderer, invalidate, camera, l
         },
       };
     }
-    const { consoleSpark, consoleSplat } = await streaming();
+    const { consoleSpark, consoleSplat, sparkSettled } = await streaming();
     signal.throwIfAborted();
     if (!spark) {
+      settled = sparkSettled;
       spark = consoleSpark(renderer, "full");
       spark.onDirty = invalidate;
       spark.onAfterRender = drawn;
       group.add(spark);
+      cutSplats.start();
     }
     const tile = consoleSplat(new Uint8Array(data), "full");
     try {
@@ -242,6 +249,7 @@ export const photo: Factory = ({ state, preview, renderer, invalidate, camera, l
     },
     async dispose() {
       closed = true;
+      cutSplats.dispose();
       clearTimeout(retry);
       for (const request of loading.values()) request.abort.abort();
       if (spark) {

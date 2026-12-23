@@ -2,8 +2,8 @@
 
 import asyncio
 import json
-import logging
 import os
+import struct
 import tempfile
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -15,11 +15,13 @@ import aiohttp
 from livekit import rtc
 
 from change.engine import Engine
-from change.rebuild import conditional, displacement, intersects, move_instance, moved_preview
+from change.rebuild import conditional, displacement, intersects, moved_preview
+from change.support import placed_chunk, support
 from change.tiles import ChangeSignal, Tile, Tiles
 from change.view import Frame, Renderer
 from link import join
 from movers.track import Tracker
+from protocol import Packet
 from refine import Scheduler, Signal
 from supervisor.jobs import scene_job
 
@@ -39,6 +41,20 @@ def event(kind: str, key: str, ms: int, **payload: Any) -> Message:
         "op": "event",
         "event": {"kind": kind, "elementRefs": [key], "time": instant(ms), "payload": payload},
     }
+
+
+class ObservationTiles(Tiles):
+    """A phone's y origin can put its ceiling in the furniture height range."""
+
+    def __init__(self, tiles: list[Tile]):
+        self.overhead = [part for t in tiles if t.name == "ceiling" for part in t.parts]
+        super().__init__([t for t in tiles if t.name != "ceiling"])
+
+    def refresh(self) -> None:
+        super().refresh()
+        # Keep renderer ids aligned with the change engine's active tile order.
+        # Overhead geometry contributes depth but is never a movable object.
+        self.boxes.extend(self.overhead)
 
 
 class Reality:
@@ -147,6 +163,7 @@ class Writer:
             headers={"Authorization": "Bearer " + token} if token else {}
         )
         self.room = rtc.Room()
+        self.chunks: dict[int, Packet] = {}
 
     async def request(self, path: str, body: Any = None, method: str = "POST") -> Any:
         async with self.http.request(method, self.scene + path, json=body) as response:
@@ -157,6 +174,35 @@ class Writer:
         grant = await self.request("/token", {"role": "worker"})
         await join(self.room, grant, "change", rtc.RoomOptions(auto_subscribe=subscribe))
 
+    async def mesh(self, snapshot: Message) -> list[Packet]:
+        """The scene's stored mesh chunks (layer mesh), each read once per version."""
+        rows = {
+            e["version"]: e
+            for e in snapshot["elements"]
+            if e["layer"] == "mesh" and e["class"] == "chunk"
+        }
+        self.chunks = {v: p for v, p in self.chunks.items() if v in rows}
+
+        async def read(version: int) -> None:
+            async with self.http.get(self.scene + "/previews/" + str(version)) as r:
+                if r.status == 404:
+                    return  # Missing preview or a concurrent scan removal.
+                r.raise_for_status()
+                try:
+                    self.chunks[version] = placed_chunk(await r.read(), rows[version]["pose"])
+                except (ValueError, struct.error):
+                    return
+
+        missing = [v for v in rows if v not in self.chunks]
+        for i in range(0, len(missing), 4):
+            results = await asyncio.gather(
+                *(read(v) for v in missing[i : i + 4]), return_exceptions=True
+            )
+            for result in results:
+                if isinstance(result, BaseException):
+                    raise result
+        return [self.chunks[v] for v in rows if v in self.chunks]
+
     async def load(self) -> Reality:
         snapshot = await self.request("/snapshot", method="GET")
         tiles = [
@@ -166,16 +212,11 @@ class Writer:
             if snapshot["scene"].get("stoppedAt") or any(
                 scan.get("stoppedAt") for scan in snapshot.get("scans", [])
             ):
-                tiles.extend(
-                    Tile.read(e)
-                    for e in snapshot["elements"]
-                    if e["layer"] == "agent/shell"
-                    and e["class"] in ("floor", "wall", "ceiling")
-                    and e.get("parts")
-                )
+                # A phone scan has no tiles: fit them to its stored mesh chunks.
+                tiles.extend(await asyncio.to_thread(support, await self.mesh(snapshot)))
             if not any(t.name == "floor" for t in tiles):
                 raise BaselinePending("Observe requires a measured floor")
-        reality = Reality(Tiles(tiles))
+        reality = Reality(ObservationTiles(tiles))
         if self.queue is None:
             folder = Path(os.getenv("LIVE_STATE", tempfile.gettempdir()))
             self.queue = Scheduler(folder / f"refine-{UUID(self.scene.rsplit('/', 1)[1])}.sqlite")
@@ -246,30 +287,12 @@ class Writer:
             finally:
                 queue.finish(lease, committed=ok)
 
-    async def move_agent(self, row: Message) -> None:
-        before, after = displacement(row)
-        for _ in range(3):
-            rows = await self.request("/elements", method="GET")
-            item = move_instance(rows, before, after, row["payload"]["evidenceRefs"])
-            if not item:
-                return
-            try:
-                await self.commit([conditional(item)])
-                return
-            except aiohttp.ClientResponseError as exc:
-                if exc.status != 409:
-                    raise
-                # Recompute from fresh evidence. An independent observer may
-                # already have moved this instance out of the old volume.
-        logging.getLogger(__name__).warning("Agent move superseded by concurrent updates")
-
     @scene_job
     async def publish(self, ops: list[Message]) -> None:
         moves = [o["event"] for o in ops if o.get("event", {}).get("kind") == "moved"]
         if ops:
             await self.commit(ops)
-        for row in moves:
-            await self.move_agent(row)
+        # Observations drive photo refinement. Only the model can revise its objects.
         if moves or (self.retry_at and asyncio.get_running_loop().time() >= self.retry_at):
             self.retry_at = 0.0
             await self.refine()

@@ -42,7 +42,7 @@ export function compound(e: Pick<Element, "parts" | "provenance">, ghost = false
   return group;
 }
 
-export const tiles: Factory = ({ state }) => {
+export const tiles: Factory = ({ state, cutaway }) => {
   const group = new T.Group();
   const visible = new Map<string, { group: T.Group; version: number }>();
   return {
@@ -56,6 +56,10 @@ export const tiles: Factory = ({ state }) => {
         if (old?.version === e.version) continue;
         if (old) release(old.group);
         const model = compound(e);
+        model.traverse((node) => {
+          if (node instanceof T.Mesh || node instanceof T.Line)
+            cutaway?.apply((node as T.Mesh).material as T.Material);
+        });
         group.add(model);
         visible.set(e.id, { group: model, version: e.version });
       }
