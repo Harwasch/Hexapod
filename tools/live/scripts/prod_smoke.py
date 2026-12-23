@@ -106,10 +106,7 @@ async def wait_for_geometry(
                     if not await r.read():
                         raise ValueError("Empty splat")
                 report["firstSplatSeconds"] = elapsed
-            if row["layer"] == "agent/shell":
-                report.setdefault("firstShellSeconds", elapsed)
-        if "firstShellSeconds" in report and "firstSplatSeconds" in report:
-            return
+                return
         await asyncio.sleep(0.5)
 
 

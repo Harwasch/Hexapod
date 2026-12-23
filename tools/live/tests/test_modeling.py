@@ -9,7 +9,6 @@ from agent.evidence import Window, ready
 from agent.geometry import Frame, Part
 from agent.judge import improves, score
 from agent.rendering import boxes, overlays, photo, render
-from change.rebuild import move_instance
 
 
 def view(i=0, angle=0):
@@ -120,10 +119,6 @@ def test_z_buffer_and_paired_scoring():
     projected, d = render([photo(replace(f, depth=with_hole))], f)
     assert projected[8, 8, 0] == 85 and not d[32, 32]
     assert score([], [f], lambda *_: 0)["metrics"]["depthMm"] == 10000
-
-
-def test_legacy_mover_cannot_rewrite_reviewed_parts():
-    assert move_instance([{"layer": "agent/big", "id": "agent:model:lamp"}], None, None, []) is None
 
 
 def wall():

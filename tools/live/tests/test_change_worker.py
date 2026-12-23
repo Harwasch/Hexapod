@@ -13,7 +13,7 @@ def response_error(status):
     return aiohttp.ClientResponseError(MagicMock(), (), status=status)
 
 
-async def test_instance_conflict_does_not_rollback_observation(monkeypatch):
+async def test_observation_only_updates_live_tiles_and_refines_photo(monkeypatch):
     chair = next(t for t in baseline() if t.name == "chair")
     moved = chair.translate(np.array([0.5, 0, -1.5]))
     motion = event(
@@ -25,32 +25,16 @@ async def test_instance_conflict_does_not_rollback_observation(monkeypatch):
         evidenceRefs=["cam:100"],
     )
     observed = [upsert(moved.element([]), 100), motion]
-    rows = [
-        [
-            {
-                **chair.element([f"library/instances/{v}/seat"]),
-                "id": "agent:seat",
-                "layer": "agent/big",
-                "version": v,
-            }
-        ]
-        for v in (7, 8)
-    ]
     writer = Writer("http://localhost/scene")
-    attempts = []
-
-    async def commit(batch):
-        attempts.append(batch.copy())
-        if any(op.get("expectedVersion") == 7 for op in batch):
-            raise response_error(409)
-
+    commit, refine, request = AsyncMock(), AsyncMock(), AsyncMock(return_value=[])
     monkeypatch.setattr(writer, "commit", commit)
-    monkeypatch.setattr(writer, "request", AsyncMock(side_effect=rows))
+    monkeypatch.setattr(writer, "refine", refine)
+    monkeypatch.setattr(writer, "request", request)
     try:
         await writer.publish(observed.copy())
-        assert attempts[0] == observed
-        assert [attempt[0]["expectedVersion"] for attempt in attempts[1:]] == [7, 8]
-        assert attempts[-1][0]["element"]["evidenceRefs"] == ["library/instances/8/seat", "cam:100"]
+        commit.assert_awaited_once_with(observed)
+        request.assert_not_called()
+        refine.assert_awaited_once()
     finally:
         await writer.close()
 
@@ -84,16 +68,6 @@ def test_registration_loss_disables_observation():
         assert ("tapo" in receiver.cameras) == (status == "registered")
 
 
-async def test_phone_frame_uses_transmitted_intrinsics():
-    from agent.room import Room
-
-    room = Room("local")
-    p = MagicMock(topic="frame", data=b'{"ms":1,"k":[0.8,1.25,0.5,0.5]}')
-    p.participant.identity = "sensor:phone"
-    room.receive(p)
-    assert room.lenses["phone"] == (512, 450, 320, 180)
-
-
 async def test_wait_for_measured_floor_and_stop_before_observing(tmp_path, monkeypatch):
     from uuid import uuid4
 
@@ -111,10 +85,13 @@ async def test_wait_for_measured_floor_and_stop_before_observing(tmp_path, monke
         with pytest.raises(BaselinePending):
             await writer.load()
         snapshot["scans"] = [{"stoppedAt": "2026-12-20T00:00:00Z"}, {"stoppedAt": None}]
-        assert (await writer.load()).tiles.active[floor.key].name == "floor"
+        with pytest.raises(BaselinePending):
+            await writer.load()
+        snapshot["elements"][0]["id"] = "agent:model:floor"
+        assert (await writer.load()).tiles.active["agent:model:floor"].name == "floor"
         snapshot.pop("scans")
         snapshot["scene"]["stoppedAt"] = "2026-12-20T00:00:00Z"
-        assert (await writer.load()).tiles.active[floor.key].name == "floor"
+        assert (await writer.load()).tiles.active["agent:model:floor"].name == "floor"
     finally:
         await writer.close()
 

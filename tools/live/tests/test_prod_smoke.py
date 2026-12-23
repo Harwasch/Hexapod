@@ -57,7 +57,7 @@ async def test_join_cleans_even_on_failure(monkeypatch, fail):
     room.disconnect.assert_awaited_once()
 
 
-async def test_milestones_require_splat_and_shell(monkeypatch):
+async def test_geometry_requires_a_splat_without_waiting_for_a_model(monkeypatch):
     http = MagicMock()
 
     def reply(rows):
@@ -70,13 +70,13 @@ async def test_milestones_require_splat_and_shell(monkeypatch):
 
     http.get.side_effect = [
         reply([{"layer": "photo", "class": "keyframe"}]),
-        reply([{"layer": "agent/shell"}, {"layer": "photo", "class": "spz", "version": 5}]),
+        reply([{"layer": "photo", "class": "spz", "version": 5}]),
         reply(None),
     ]
     monkeypatch.setattr(smoke.asyncio, "sleep", AsyncMock())
     report = {}
     await smoke.wait_for_geometry(http, "local", smoke.time.monotonic(), report)
-    assert set(report) == {"firstSplatSeconds", "firstShellSeconds"}
+    assert set(report) == {"firstSplatSeconds"}
     assert http.get.call_args.args == ("local/previews/5",)
 
 
