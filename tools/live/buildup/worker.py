@@ -24,7 +24,15 @@ from livekit import rtc
 from livekit.rtc.participant import PublishDataError
 from PIL import Image
 
-from buildup.geometry import Cloud, Frame, Selector, fit, supported_depth
+from buildup.geometry import (
+    Cloud,
+    Frame,
+    Selector,
+    fit,
+    full_range_rgb,
+    supported_depth,
+    to_sensor,
+)
 from buildup.mesh import MeshArchive
 from link import join, ms, post, scene_headers
 from protocol import Packet
@@ -64,6 +72,8 @@ class Camera:
     depths: deque[Packet] = field(default_factory=lambda: deque(maxlen=24))
     selector: Selector = field(default_factory=Selector)
     k: np.ndarray | None = None
+    # Clockwise rotation the phone last published with its video, if it says.
+    rotation: int | None = None
     last_frame: int = 0
     received: int = 0
     scanning: bool = False
@@ -79,6 +89,8 @@ class Camera:
         elif topic == "frame":
             timing = json.loads(data)
             self.k = intrinsics(timing)
+            turn = timing.get("rotation")
+            self.rotation = turn if turn in (0, 90, 180, 270) else None
             self.last_frame = int(timing["ms"])
             self.received = ms()
         elif topic == "budget":
@@ -127,6 +139,32 @@ class Camera:
                 return None
             rgb = np.asarray(image.convert("RGB"))
         return Frame(sid, stamp, pose, intrinsics(timing), mm, rgb, ms())
+
+
+def sensor_pixels(
+    frame: rtc.VideoFrame, k: np.ndarray, pose: np.ndarray, turned: int | None = None
+) -> np.ndarray:
+    """A received video frame as a 640-wide RGB image in the camera's own orientation.
+
+    ARKit writes full-range YCbCr, but WebRTC carries no range flag and LiveKit's
+    RGB conversion assumes video range, which clips highlights and deepens
+    colour. Decode the planes as full range instead. The phone's rotation
+    metadata reaches this worker already applied to the pixels (`turned`
+    degrees clockwise, or from the pose when unknown), so turn them back to
+    match `k` and the depth grid.
+    """
+    i420 = frame.convert(rtc.VideoBufferType.I420)
+    w, h = i420.width, i420.height
+    cw, ch = (w + 1) // 2, (h + 1) // 2
+    planes = [i420.get_plane(i) for i in range(3)]
+    if any(p is None for p in planes):
+        raise ValueError("Missing video plane")
+    y = np.frombuffer(planes[0], np.uint8).reshape(h, w)  # type: ignore[arg-type]
+    u = np.frombuffer(planes[1], np.uint8).reshape(ch, cw)  # type: ignore[arg-type]
+    v = np.frombuffer(planes[2], np.uint8).reshape(ch, cw)  # type: ignore[arg-type]
+    rgb = to_sensor(full_range_rgb(y, u, v), k, pose, turned)
+    h, w = rgb.shape[:2]
+    return cv2.resize(rgb, (640, round(640 * h / w)), interpolation=cv2.INTER_AREA)
 
 
 def bounds(points: np.ndarray) -> list[float]:
@@ -352,15 +390,9 @@ async def run(
                 if not match or camera.k is None:
                     continue
                 stamp, pose, depth = match
-                image = event.frame.convert(rtc.VideoBufferType.RGB24)
-                rgb: np.ndarray = np.frombuffer(image.data, np.uint8).reshape(
-                    image.height, image.width, 3
-                )
-                rgb = cv2.resize(
-                    rgb,
-                    (640, round(640 * image.height / image.width)),
-                    interpolation=cv2.INTER_AREA,
-                )
+                # A frame still carrying rotation metadata was never turned.
+                turned = 0 if event.rotation else camera.rotation
+                rgb = sensor_pixels(event.frame, camera.k, pose, turned)
                 frame = Frame(sid, stamp, pose, camera.k, depth, rgb, ms())
                 if camera.selector.accept(frame):
                     await add(frame)
