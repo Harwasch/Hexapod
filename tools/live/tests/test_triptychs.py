@@ -25,7 +25,7 @@ def test_worst_candidate_views_include_the_same_camera_before_and_after(monkeypa
     proposed_error = [20, 100, 40, 80]
     old = [{"key": "parent"}] if parent else []
     new = [{"key": "proposal"}]
-    monkeypatch.setattr(judge, "photo", lambda f: "photo")
+    monkeypatch.setattr(judge, "classical", lambda frames: ["photo"])
     monkeypatch.setattr(judge, "geometry", lambda objects: [objects[0]["key"]])
     rendered = []
 

@@ -67,3 +67,53 @@ def test_photo_validation_and_caps():
             [dict(obj, key=str(i), meshFormat="triangles-v1") for i in range(4)],
             lambda _: bytes(48 * 20000),
         )
+
+
+def test_budgeted_import_matches_first_judge_and_replay_pixel_for_pixel(tmp_path, monkeypatch):
+    from agent import judge, replay
+    from agent.evidence import Window
+    from agent.scan_assets import prepare
+    from agent.scene_parts import Scene
+
+    # A native asset fits alone, but six exceed the aggregate photo budget.
+    # Overlap the cameras so this exercises draw order as well as texture resizing.
+    rng = np.random.default_rng(20)
+    frames = [
+        Frame(
+            str(i),
+            (0.04 * i, 0, 0, 0, 0, 0, 1),
+            (450, 450, 256, 192),
+            rng.integers(0, 256, (384, 512, 3), dtype=np.uint8),
+            np.full((60, 80), 2000, np.uint16),
+        )
+        for i in range(7)
+    ]
+    train, held = frames[:-1], frames[-1:]
+    prepare(train, tmp_path)
+    scene = Scene([])
+    report = scene.import_scan(kind="photo", folder=tmp_path)
+    assert all(row["size"] != row["original"] for row in report["added"])
+    model = validate(scene.rows, scene.data)
+    expected = render(geometry(model), held[0])
+    assert not np.array_equal(expected[0], render([photo(f) for f in train], held[0])[0])
+
+    renders = []
+
+    def record(scene, frame):
+        result = render(scene, frame)
+        renders.append(result)
+        return result
+
+    def distance(x, y):
+        return float(np.abs(x - y).mean())
+
+    monkeypatch.setattr(judge, "render", record)
+    monkeypatch.setattr(replay, "perceptual", lambda: distance)
+    result = judge.evaluate(train, held, [], model, distance)
+    scores = replay.compare(Window(train, held), [model])
+    assert len(renders) == 4
+    for rgb, depth in renders:
+        np.testing.assert_array_equal(rgb, expected[0])
+        np.testing.assert_array_equal(depth, expected[1])
+    assert result["before"] == result["score"] == scores["classical"]
+    assert scores["versions"] == [{"metrics": scores["classical"], "improved": False}]

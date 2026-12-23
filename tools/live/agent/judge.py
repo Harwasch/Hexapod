@@ -6,7 +6,8 @@ from typing import Any
 import numpy as np
 
 from agent.geometry import Frame
-from agent.rendering import Geometry, depth_errors, geometry, photo, render
+from agent.rendering import Geometry, depth_errors, geometry, render
+from agent.scan_assets import default_photos, photo_catalog
 from agent.vision import jpeg
 
 Distance = Callable[[np.ndarray, np.ndarray], float]
@@ -87,6 +88,11 @@ def score(scene: list[Geometry], held: list[Frame], distance: Distance) -> dict[
     return scores.result()
 
 
+def classical(train: list[Frame]) -> list[Geometry]:
+    """Replay the publishable default photo mesh when there is no prebuilt catalog."""
+    return geometry(default_photos(*photo_catalog(train)))
+
+
 def evaluate(
     train: list[Frame],
     held: list[Frame],
@@ -97,7 +103,7 @@ def evaluate(
     if not train or {f.ref for f in train} & {f.ref for f in held}:
         raise ValueError("invalid partition")
     distance = distance or perceptual()
-    baseline = geometry(old) if old else [photo(f) for f in train]
+    baseline = geometry(old) if old else classical(train)
     candidate = geometry(new)
     previous, proposal = _Scores(), _Scores()
     for frame in held:

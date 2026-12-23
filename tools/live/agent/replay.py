@@ -9,8 +9,8 @@ import aiohttp
 
 from agent.analysis_tools import validate
 from agent.evidence import Row, Window, decode, simulated_sensors
-from agent.judge import improves, perceptual, score
-from agent.rendering import geometry, photo
+from agent.judge import classical, improves, perceptual, score
+from agent.rendering import geometry
 from link import scene_headers
 
 
@@ -18,8 +18,8 @@ def compare(views: Window, versions: list[list[Row]]) -> Row:
     if not views.training or not views.held:
         raise ValueError("not enough distinct RGB-D observations")
     distance = perceptual()
-    classical = score([photo(f) for f in views.training], views.held, distance)["metrics"]
-    previous = classical
+    baseline = score(classical(views.training), views.held, distance)["metrics"]
+    previous = baseline
     steps = []
     for objects in versions:
         metrics = score(geometry(validate(objects)), views.held, distance)["metrics"]
@@ -29,7 +29,7 @@ def compare(views: Window, versions: list[list[Row]]) -> Row:
         "training": len(views.training),
         "held": len(views.held),
         "simulated": any(f.simulated for f in views.training + views.held),
-        "classical": classical,
+        "classical": baseline,
         "versions": steps,
         "modalCents": 0,
     }
