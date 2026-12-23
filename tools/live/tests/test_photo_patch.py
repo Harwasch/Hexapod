@@ -111,9 +111,11 @@ def test_budgeted_import_matches_first_judge_and_replay_pixel_for_pixel(tmp_path
     monkeypatch.setattr(replay, "perceptual", lambda: distance)
     result = judge.evaluate(train, held, [], model, distance)
     scores = replay.compare(Window(train, held), [model])
-    assert len(renders) == 4
+    assert len(renders) == 6
     for rgb, depth in renders:
         np.testing.assert_array_equal(rgb, expected[0])
         np.testing.assert_array_equal(depth, expected[1])
     assert result["before"] == result["score"] == scores["classical"]
-    assert scores["versions"] == [{"metrics": scores["classical"], "improved": False}]
+    (step,) = scores["versions"]
+    assert step["metrics"] == scores["classical"] and not step["improved"]
+    assert all(m["verdict"] == "within" and m["noise"] == 0 for m in step["comparison"].values())

@@ -7,7 +7,8 @@ from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 
 from agent.evidence import Window, ready
 from agent.geometry import Frame, Part
-from agent.judge import improves, score
+from agent.judge import score
+from agent.model_ratchet import assess
 from agent.rendering import boxes, overlays, photo, render
 
 
@@ -102,15 +103,20 @@ def test_z_buffer_and_paired_scoring():
     assert not overlays(f, image, z)[1].any()
     same = score(mesh, [f], lambda a, b: np.abs(a - b).mean())["metrics"]
     assert same["psnr"] == 120 and same["lpips"] == 0
-    assert improves(dict(same, psnr=90), same)
+
+    def compare(old, new):
+        return assess([{"ref": f.ref, "before": old, "repeat": old, "score": new}], [f.ref])
+
+    assert compare(dict(same, psnr=90), same).improved
     for bad in (
         same,
         dict(same, lpips=1, psnr=121),
         dict(same, depthMm=1, psnr=121),
-        dict(same, lpips=float("nan")),
-        dict(same, psnr=float("inf")),
     ):
-        assert not improves(same, bad)
+        assert not compare(same, bad).improved
+    for invalid in (dict(same, lpips=float("nan")), dict(same, psnr=float("inf"))):
+        with pytest.raises(ValueError):
+            compare(same, invalid)
     for held in ([], [f]):
         with pytest.raises(ValueError):
             score(mesh, held, lambda *_: float("nan"))
@@ -306,11 +312,11 @@ async def test_two_contexts_per_edit_and_only_reviewed_writes(monkeypatch, tmp_p
         else:
             assert payload["old"] == drafts[-1]["objects"]
         before = {"psnr": 20 + len(drafts), "lpips": 0.1, "depthMm": 10}
+        after = dict(before, psnr=before["psnr"] + 1, depthMm=11 if reject == "numeric" else 10)
         return {
             "before": before,
-            "score": dict(
-                before, psnr=before["psnr"] + 1, depthMm=11 if reject == "numeric" else 10
-            ),
+            "score": after,
+            "samples": [{"ref": "kf:cam:85", "before": before, "repeat": before, "score": after}],
             "worst": [jpeg(view(85).image)],
         }
 
@@ -465,14 +471,19 @@ async def test_touches_have_separate_limits_but_still_need_both_gates(
     )
     before = {"psnr": 20, "lpips": 0.1, "depthMm": 10}
     better = dict(before, psnr=21)
+
+    def measurement(old, new):
+        return {
+            "before": old,
+            "score": new,
+            "samples": [{"ref": "kf:cam:85", "before": old, "repeat": old, "score": new}],
+            "worst": [jpeg(view(85).image)],
+        }
+
     job.compute = AsyncMock(
         side_effect=[
-            {"before": before, "score": better, "worst": [jpeg(view(85).image)]},
-            {
-                "before": better,
-                "score": before if outcome == "numeric" else dict(better, psnr=22),
-                "worst": [jpeg(view(85).image)],
-            },
+            measurement(before, better),
+            measurement(better, before if outcome == "numeric" else dict(better, psnr=22)),
         ]
     )
     job.compute.check_judge = MagicMock()

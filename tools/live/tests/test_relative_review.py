@@ -21,10 +21,16 @@ async def test_review_is_relative_and_logs_the_decision(
 ):
     monkeypatch.delenv("AGENT_EVIDENCE_DIR", raising=False)
     room = MagicMock(api=AsyncMock(return_value={"revisions": []}))
-    job = Job(room, {}, {"lease": {"id": "job"}}, Window([], []))
+    job = Job(room, {}, {"lease": {"id": "job"}}, Window([], [MagicMock(ref="held")]))
     before = {"psnr": 12, "lpips": 0.4, "depthMm": 500}
+    score = dict(before, lpips=0.3)
     job.compute = AsyncMock(
-        return_value={"before": before, "score": dict(before, lpips=0.3), "worst": ["YQ==", "Yg=="]}
+        return_value={
+            "before": before,
+            "score": score,
+            "samples": [{"ref": "held", "before": before, "repeat": before, "score": score}],
+            "worst": ["YQ==", "Yg=="],
+        }
     )
     reviewer = "astra" if author == "opus" else "opus"
 

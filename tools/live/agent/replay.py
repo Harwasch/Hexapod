@@ -9,8 +9,8 @@ import aiohttp
 
 from agent.analysis_tools import validate
 from agent.evidence import Row, Window, decode, simulated_sensors
-from agent.judge import classical, improves, perceptual, score
-from agent.rendering import geometry
+from agent.judge import classical, evaluate, perceptual, score
+from agent.model_ratchet import assess
 from link import scene_headers
 
 
@@ -18,13 +18,25 @@ def compare(views: Window, versions: list[list[Row]]) -> Row:
     if not views.training or not views.held:
         raise ValueError("not enough distinct RGB-D observations")
     distance = perceptual()
-    baseline = score(classical(views.training), views.held, distance)["metrics"]
-    previous = baseline
+    previous: list[Row] = []
+    baseline = None
     steps = []
     for objects in versions:
-        metrics = score(geometry(validate(objects)), views.held, distance)["metrics"]
-        steps.append({"metrics": metrics, "improved": improves(previous, metrics)})
-        previous = metrics
+        candidate = validate(objects)
+        result = evaluate(views.training, views.held, previous, candidate, distance)
+        decision = assess(result["samples"], [f.ref for f in views.held])
+        if baseline is None:
+            baseline = decision.before
+        steps.append(
+            {
+                "metrics": decision.score,
+                "improved": decision.improved,
+                "comparison": decision.comparison,
+            }
+        )
+        previous = candidate
+    if baseline is None:
+        baseline = score(classical(views.training), views.held, distance)["metrics"]
     return {
         "training": len(views.training),
         "held": len(views.held),

@@ -13,7 +13,7 @@ import aiohttp
 
 from agent.compute import Compute, modal_plan
 from agent.evidence import Row, Window, decode, simulated_sensors
-from agent.judge import improves
+from agent.model_ratchet import assess
 from agent.models import Models
 from agent.room import AgentStopped, Room
 from agent.scan_assets import prepare
@@ -51,7 +51,14 @@ def keep_evidence(author: str, result: Row) -> None:
     out = Path(root) / f"{datetime.now(UTC):%Y%m%dT%H%M%S}-{author}"
     out.mkdir(parents=True, exist_ok=True)
     (out / "scores.json").write_text(
-        json.dumps({"before": result["before"], "score": result["score"]}, indent=2)
+        json.dumps(
+            {
+                key: result[key]
+                for key in ("before", "score", "samples", "comparison")
+                if key in result
+            },
+            indent=2,
+        )
     )
     for kind in ("worst", "baselineWorst"):
         for i, image in enumerate(result.get(kind, [])):
@@ -150,13 +157,19 @@ class Job:
                 "new": studio.proposed,
             },
         )
-        before, score = result["before"], result["score"]
+        held = [f.ref for f in self.views.held]
+        if not result.get("samples"):
+            raise Blocked("judge missing per-camera measurements")
+        decision = assess(result["samples"], held)
+        before, score, comparison = decision
+        if before != result["before"] or score != result["score"]:
+            raise Blocked("inconsistent judge measurements")
         print(
-            json.dumps({"event": "judged", "author": author, "before": before, "score": score}),
+            json.dumps({"event": "judged", "author": author, **decision._asdict()}),
             flush=True,
         )
-        keep_evidence(author, result)
-        if not improves(before, score):
+        keep_evidence(author, {**result, "comparison": comparison})
+        if not decision.improved:
             return False
         worst = result["worst"]
         if not worst:
@@ -202,7 +215,8 @@ class Job:
             "reviewer": reviewer,
             "approved": True,
             "evidence": list(studio.frames),
-            "held": [f.ref for f in self.views.held],
+            "held": held,
+            "samples": result["samples"],
             "before": before,
             "score": score,
             "objects": studio.proposed,

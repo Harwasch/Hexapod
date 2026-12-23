@@ -1,6 +1,7 @@
 """Paired, full-view scoring ported from codex/model-scan-mode scan-to-scene/refine.py."""
 
 from collections.abc import Callable
+from statistics import fmean
 from typing import Any
 
 import numpy as np
@@ -30,21 +31,11 @@ def perceptual() -> Distance:
     return distance
 
 
-def improves(old: dict[str, float], new: dict[str, float]) -> bool:
-    return (
-        old.keys() == new.keys() == {"psnr", "lpips", "depthMm"}
-        and bool(np.isfinite([*old.values(), *new.values()]).all())
-        and old != new
-        and new["psnr"] >= old["psnr"]
-        and new["lpips"] <= old["lpips"]
-        and new["depthMm"] <= old["depthMm"]
-    )
-
-
 class _Scores:
     """Aggregate all cameras, keeping only the three highest-LPIPS comparisons."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, evidence: bool = True) -> None:
+        self.evidence = evidence
         self.samples: list[dict[str, float]] = []
         self.worst: list[tuple[float, str]] = []
 
@@ -57,7 +48,7 @@ class _Scores:
         x, y = (np.asarray(i, dtype=np.float32) / 255 for i in (f.image, rendered))
         mse = float(np.mean((x - y) ** 2, dtype=np.float64))
         metrics = {
-            "psnr": float(-10 * np.log10(max(mse, 1e-12))),
+            "psnr": min(120.0, float(-10 * np.log10(mse))) if mse else 120.0,
             "lpips": float(distance(x, y)),
             "depthMm": float(np.nanmean(depth_errors(f, depth), dtype=np.float64)),
         }
@@ -65,7 +56,7 @@ class _Scores:
             raise ValueError("nonfinite evaluation")
         self.samples.append(metrics)
         error = metrics["lpips"]
-        if len(self.worst) < 3 or error > self.worst[-1][0]:
+        if self.evidence and (len(self.worst) < 3 or error > self.worst[-1][0]):
             panels = (f.image, rendered) if current is None else (f.image, current, rendered)
             self.worst.append((error, jpeg(np.hstack(panels))))
             self.worst.sort(key=lambda entry: -entry[0])
@@ -76,7 +67,7 @@ class _Scores:
         if not self.samples:
             raise ValueError("no evaluation")
         return {
-            "metrics": {k: float(np.mean([m[k] for m in self.samples])) for k in self.samples[0]},
+            "metrics": {k: fmean(m[k] for m in self.samples) for k in self.samples[0]},
             "worst": [image for _, image in self.worst],
         }
 
@@ -105,16 +96,25 @@ def evaluate(
     distance = distance or perceptual()
     baseline = geometry(old) if old else classical(train)
     candidate = geometry(new)
-    previous, proposal = _Scores(), _Scores()
+    previous, repeat, proposal = _Scores(), _Scores(evidence=False), _Scores()
     for frame in held:
         # Rank by candidate LPIPS to inspect the largest remaining discrepancies.
         # Reuse this exact camera's full-resolution render before JPEG encoding.
         current = previous.measure(baseline, frame, distance)
+        # Render and score again from the exact same decoded reference. No
+        # extra Modal invocation, texture import, or second set of review images.
+        repeat.measure(baseline, frame, distance)
         proposal.measure(candidate, frame, distance, current)
     before, after = previous.result(), proposal.result()
     return {
         "before": before["metrics"],
         "score": after["metrics"],
+        "samples": [
+            {"ref": frame.ref, "before": a, "repeat": b, "score": c}
+            for frame, a, b, c in zip(
+                held, previous.samples, repeat.samples, proposal.samples, strict=True
+            )
+        ],
         "worst": after["worst"],
         "baselineWorst": before["worst"],
     }
