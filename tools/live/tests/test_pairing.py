@@ -8,12 +8,15 @@ the phone's own startup views, paired on the phone, sit at 0-4 px.
 
 import base64
 import json
+from fractions import Fraction
 
+import av
 import cv2
 import numpy as np
+from livekit import rtc
 
 from buildup.pairing import MATCH, best, decode_print, luma_print
-from buildup.worker import DEPTH_MS, Camera
+from buildup.worker import DEPTH_MS, Camera, yuv_planes
 from protocol import Packet
 from sim.lidar import LENS
 from sim.room import BASE, path, render
@@ -23,14 +26,6 @@ PERIOD = 67  # ms between published frames at 15 fps
 
 def full_range_y(rgb: np.ndarray) -> np.ndarray:
     return cv2.cvtColor(rgb, cv2.COLOR_RGB2YCrCb)[..., 0]
-
-
-def through_codec(y: np.ndarray) -> np.ndarray:
-    """A lossy stand-in for VP8 at preview bitrates (it blurs and blocks)."""
-    _, jpg = cv2.imencode(".jpg", y, [cv2.IMWRITE_JPEG_QUALITY, 30])
-    out = cv2.imdecode(jpg, cv2.IMREAD_GRAYSCALE)
-    assert out is not None
-    return np.asarray(out, np.uint8)
 
 
 def notice(stamp: int, y: np.ndarray, rotation: int = 90) -> bytes:
@@ -43,6 +38,16 @@ def scan(n: int, speed: float = 4) -> tuple[Camera, list[tuple[int, np.ndarray]]
     """A handheld-speed sim scan: notices and poses first, video turned 90 by WebRTC."""
     camera = Camera()
     camera.scanning = True
+    # Use the phone's preview rate and codec. Feed the original luma codes
+    # directly into I420 so there is no RGB/video-range round trip.
+    encoder = av.CodecContext.create("libvpx", "w")
+    decoder = av.CodecContext.create("vp8", "r")
+    encoder.width, encoder.height = 640, 360
+    encoder.time_base = Fraction(1, 15)
+    encoder.pix_fmt = "yuv420p"
+    encoder.bit_rate = 900_000
+    encoder.thread_count = decoder.thread_count = 1
+    encoder.options = {"deadline": "realtime", "lag-in-frames": "0"}
     video = []
     for i in range(n):
         stamp = 10_000 + i * PERIOD
@@ -51,19 +56,34 @@ def scan(n: int, speed: float = 4) -> tuple[Camera, list[tuple[int, np.ndarray]]
         y = full_range_y(rgb)
         camera.update("pose", Packet("pose", stamp, pose).encode())
         camera.update("frame", notice(stamp, y))
-        video.append((stamp, np.ascontiguousarray(np.rot90(through_codec(y), -1))))
+        i420 = np.vstack((y, np.full((180, 640), 128, np.uint8)))
+        frame = av.VideoFrame.from_ndarray(i420, format="yuv420p")
+        frame.pts = i
+        (packet,) = encoder.encode(frame)
+        (decoded,) = decoder.decode(packet)
+        plane = decoded.to_ndarray(format="yuv420p")[:360]
+        data = np.rot90(plane, -1).tobytes() + bytes([128]) * (180 * 640)
+        received = rtc.VideoFrame(360, 640, rtc.VideoBufferType.I420, data)
+        video.append((stamp, yuv_planes(received)[0]))
     return camera, video
 
 
 def test_print_matches_livelink_byte_for_byte() -> None:
-    # Same plane and expectations as LiveLink's lumaPrintAveragesCellsRowByRow.
-    y, x = np.indices((36, 64))
-    plane = ((x * 3 + y * 5) % 256).astype(np.uint8)
-    p = luma_print(plane)
-    assert p.shape == (18, 32) and p[0, 0] == 4
-    last = [(xx * 3 + yy * 5) % 256 for xx in (62, 63) for yy in (34, 35)]
-    assert p[17, 31] == (sum(last) + 2) // 4
-    assert decode_print(base64.b64encode(p.tobytes()).decode()) is not None
+    # Swift uses integer cell edges and rounds halves up. Include the padded
+    # test vector from PreviewTests.swift and non-divisible 4:3 preview rows.
+    for h, w in [(36, 64), (480, 640)]:
+        y, x = np.indices((h, w + 8))
+        plane = ((x * 3 + y * 5) % 256).astype(np.uint8)[:, :w]
+        expected = []
+        for row in range(18):
+            for col in range(32):
+                cell = plane[
+                    row * h // 18 : (row + 1) * h // 18, col * w // 32 : (col + 1) * w // 32
+                ]
+                expected.append((int(cell.sum()) + cell.size // 2) // cell.size)
+        p = luma_print(plane)
+        assert p.shape == (18, 32) and p.tobytes() == bytes(expected)
+        assert np.array_equal(decode_print(base64.b64encode(bytes(expected)).decode()), p)
     assert decode_print(base64.b64encode(b"short").decode()) is None
     assert decode_print(None) is None
 
@@ -106,3 +126,22 @@ def test_paired_frames_take_depth_from_the_same_capture() -> None:
     camera.update("depth", Packet("depth", stamp, width=1, height=1, indices=(900,)).encode())
     match = camera.match(stamp)
     assert match is not None and match[0] == stamp
+
+
+def test_contradicted_turn_uses_each_notices_gravity() -> None:
+    # Both notices say landscape but the decoded plane is portrait. Opposite
+    # poses resolve to opposite sensor turns even with the same announced turn.
+    camera = Camera()
+    y = np.arange(64 * 36, dtype=np.uint8).reshape(36, 64)
+    for stamp, sign in [(1000, -1), (1067, 1)]:
+        pose = (0, 0, 0, 0, 0, sign * 0.707107, 0.707107)
+        camera.update("pose", Packet("pose", stamp, pose).encode())
+        camera.update("frame", notice(stamp, y, rotation=0))
+    assert camera.pair(np.rot90(y, 1), pending=False) == 1067
+
+
+def test_undersized_plane_drops_one_frame_without_ending_the_track() -> None:
+    camera, video = scan(1)
+    stamp, y = video[0]
+    assert camera.pair(y[:16, :16], pending=False) is None
+    assert camera.pair(y, pending=False) == stamp

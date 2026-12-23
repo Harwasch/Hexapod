@@ -33,16 +33,11 @@ def luma_print(y: np.ndarray) -> np.ndarray:
     h, w = y.shape
     if w < COLUMNS or h < ROWS:
         raise ValueError("Plane smaller than the print grid")
-    total = np.zeros((h + 1, w + 1), np.int64)
-    total[1:, 1:] = y.astype(np.int64).cumsum(0).cumsum(1)
     ys = np.arange(ROWS + 1) * h // ROWS
     xs = np.arange(COLUMNS + 1) * w // COLUMNS
-    sums = (
-        total[ys[1:, None], xs[None, 1:]]
-        - total[ys[:-1, None], xs[None, 1:]]
-        - total[ys[1:, None], xs[None, :-1]]
-        + total[ys[:-1, None], xs[None, :-1]]
-    )
+    # Sum strips first so the intermediate is only ROWS x width.
+    strips = np.add.reduceat(y, ys[:-1], axis=0, dtype=np.int64)
+    sums = np.add.reduceat(strips, xs[:-1], axis=1)
     area = np.diff(ys)[:, None] * np.diff(xs)[None, :]
     return ((sums + area // 2) // area).astype(np.uint8)
 

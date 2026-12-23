@@ -31,11 +31,13 @@ from buildup.geometry import (
     Selector,
     fit,
     full_range_rgb,
+    inverted,
     supported_depth,
     to_sensor,
+    upright,
 )
 from buildup.mesh import MeshArchive
-from buildup.pairing import best, decode_print, luma_print
+from buildup.pairing import COLUMNS, ROWS, best, decode_print, luma_print
 from link import join, ms, post, scene_headers
 from protocol import Packet
 
@@ -71,7 +73,6 @@ def valid_depth(packet: Packet) -> np.ndarray | None:
 # One ARKit frame is 16.7 ms. Depth from a neighbouring frame is tolerated, nothing older.
 DEPTH_MS = 20
 POSE_MS = 60
-IDENTITY = np.array([0, 0, 0, 0, 0, 0, 1.0])
 
 
 @dataclass
@@ -136,21 +137,26 @@ class Camera:
         `y` is as received. Each candidate is compared in its own sensor
         orientation (its notice's rotation, gravity when it gave none).
         """
-        prints: dict[tuple[int | None, int], np.ndarray] = {}
+        prints: dict[int, np.ndarray] = {}
         scores = []
         for stamp, k, rotation, expected in self.notices:
             if expected is None:
                 continue
             turn = 0 if pending else rotation
-            pose = self.pose_at(stamp)
-            if turn is None and pose is None:
-                continue
-            # to_sensor falls back to gravity for a missing or contradicted turn.
-            sensor = to_sensor(y, k, pose if pose is not None else IDENTITY, turn)
-            key = (turn, stamp if turn is None else 0)
-            if key not in prints:
-                prints[key] = luma_print(sensor).astype(np.float32)
-            scores.append((stamp, float(np.abs(prints[key] - expected).mean())))
+            # Cache by the turn actually applied by to_sensor, including its
+            # gravity fallback when the notice contradicts the frame shape.
+            turned = inverted(y.shape[1], y.shape[0], k)
+            if turn is None or (turn % 180 == 90) != turned:
+                pose = self.pose_at(stamp)
+                if pose is None:
+                    continue
+                turn = upright(pose, turned)
+            if turn not in prints:
+                sensor = np.rot90(y, turn // 90)
+                if sensor.shape[0] < ROWS or sensor.shape[1] < COLUMNS:
+                    continue
+                prints[turn] = luma_print(sensor).astype(np.float32)
+            scores.append((stamp, float(np.abs(prints[turn] - expected).mean())))
 
         def same(a: int, b: int) -> bool:
             pa, pb = self.pose_at(a), self.pose_at(b)
