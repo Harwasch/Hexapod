@@ -120,6 +120,7 @@ class Job:
         key = self.lease.get("scan") or snapshot.get("scene", {}).get("id")
         self.compute = Compute(self.reserve, status.get("reservedCents", {}).get(key, 0))
         self.models = Models()
+        self.baseline: list[Row] = []
 
     async def step(self, action: str, **kwargs: Any) -> None:
         await self.room.api("/agent/steps", {"lease": self.lease["id"], "action": action, **kwargs})
@@ -145,7 +146,7 @@ class Job:
             {
                 "train": self.views.training,
                 "held": self.views.held,
-                "old": old,
+                "old": old if parent else self.baseline,
                 "new": studio.proposed,
             },
         )
@@ -219,7 +220,9 @@ class Job:
         work = Workspace(path)
         with TemporaryDirectory() as training:
             work.training = Path(training)
-            await asyncio.to_thread(prepare, self.views.training, work.training)
+            # Freeze the default import before any model runs. A remote judge must
+            # use these exact bytes even if its image codecs differ from the runner's.
+            self.baseline = await asyncio.to_thread(prepare, self.views.training, work.training)
             await self.build(work)
 
     async def build(self, work: Workspace) -> None:

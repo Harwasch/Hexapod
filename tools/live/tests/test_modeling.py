@@ -229,9 +229,11 @@ async def test_model_boundary_and_quotas(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("reject", ["", "numeric", "review", "unseen", "last_call"])
 async def test_two_contexts_per_edit_and_only_reviewed_writes(monkeypatch, tmp_path, reject):
+    import base64
     import json
     from unittest.mock import AsyncMock, MagicMock
 
+    from agent.rendering import encode_photo
     from agent.runner import Job
     from agent.vision import jpeg
     from agent.workspace import Workspace
@@ -300,6 +302,14 @@ async def test_two_contexts_per_edit_and_only_reviewed_writes(monkeypatch, tmp_p
         self.cents += 500 if reject == "last_call" else 50
         order.append("judge")
         assert op == "judge" and payload["held"][0].ref == "kf:cam:85"
+        if not drafts:
+            # The runner freezes its own training import even when the builder
+            # proposes a box with no scan assets. A touch must use v1 instead.
+            (baseline,) = payload["old"]
+            assert baseline["meshFormat"] == "photo-v1"
+            assert base64.b64decode(baseline["meshBase64"]) == encode_photo(view(4))
+        else:
+            assert payload["old"] == drafts[-1]["objects"]
         before = {"psnr": 20 + len(drafts), "lpips": 0.1, "depthMm": 10}
         return {
             "before": before,
