@@ -1,5 +1,6 @@
 """Bake a read-only job catalog. The only input is the builder's training frames."""
 
+import base64
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -10,6 +11,7 @@ import numpy as np
 from agent.analysis_tools import training_cloud
 from agent.geometry import Frame
 from agent.rendering import encode_photo, photo
+from agent.scene_parts import PHOTO_BUDGET, select_assets
 
 
 def footprints(frames: list[Frame]) -> tuple[bytes, int]:
@@ -36,15 +38,16 @@ def footprints(frames: list[Frame]) -> tuple[bytes, int]:
     return records.tobytes(), count
 
 
-def prepare(frames: list[Frame], folder: Path) -> None:
+def photo_catalog(frames: list[Frame]) -> tuple[dict, dict[str, bytes]]:
     """Keep the native RGB where it fits. Only reduce texture resolution, never depth."""
+    files: dict[str, bytes] = {}
     photos = []
     # Keep room for edits. A builder may select a subset for a larger window.
     # Leave four object slots for additions. Account for the uncompressed
     # grid before sizing the texture, even for 160 x 120 observations.
     largest = max((f.depth.size for f in frames if f.depth is not None), default=0)
-    limit = min(60, 2_700_000 // (3 * largest + 4096))
-    budget = min(1_000_000, 2_700_000 // min(limit, max(1, len(frames))))
+    limit = min(60, PHOTO_BUDGET // (3 * largest + 4096))
+    budget = min(1_000_000, PHOTO_BUDGET // min(limit, max(1, len(frames))))
     for i, frame in enumerate(frames):
         if frame.depth is None or not len(photo(frame).faces):
             continue
@@ -63,7 +66,7 @@ def prepare(frames: list[Frame], folder: Path) -> None:
             current = replace(frame, image=image, k=tuple(k))
             data = encode_photo(current)
         name = f"photo_{i}.atx"
-        (folder / name).write_bytes(data)
+        files[name] = data
         entry = {
             "file": name,
             "ref": frame.ref,
@@ -73,10 +76,32 @@ def prepare(frames: list[Frame], folder: Path) -> None:
         if current is not frame and len(native) <= 1_000_000:
             # A selected view can use the original texture even when a full window cannot.
             full = f"native_{i}.atx"
-            (folder / full).write_bytes(native)
+            files[full] = native
             entry["native"] = full
         photos.append(entry)
-    catalog: dict = {"photo": photos, "splat": [], "limit": limit}
+    return {"photo": photos, "splat": [], "limit": limit}, files
+
+
+def default_photos(catalog: dict, files: dict[str, bytes]) -> list[dict]:
+    """Renderer inputs for the unedited default import, independent of the proposal."""
+    selected = select_assets(catalog["photo"], catalog["limit"], lambda name: len(files[name]))
+    return [
+        {
+            "key": f"scan_{i}",
+            "meshFormat": "photo-v1",
+            "meshBase64": base64.b64encode(files[entry["file"]]).decode(),
+        }
+        for i, entry in selected
+    ]
+
+
+def prepare(frames: list[Frame], folder: Path) -> list[dict]:
+    catalog, files = photo_catalog(frames)
+    for name, data in files.items():
+        (folder / name).write_bytes(data)
+    baseline = default_photos(catalog, files)
+    del files
+
     if any(f.depth is not None and np.any((f.depth >= 150) & (f.depth <= 10000)) for f in frames):
         raw, count = footprints(frames)
         catalog["fitted"] = count
@@ -87,3 +112,4 @@ def prepare(frames: list[Frame], folder: Path) -> None:
             (folder / name).write_bytes(raw[i : i + chunk])
             catalog["splat"].append({"file": name})
     (folder / "index.json").write_text(json.dumps(catalog))
+    return baseline

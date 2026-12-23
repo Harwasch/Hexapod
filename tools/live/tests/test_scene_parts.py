@@ -205,12 +205,15 @@ def test_large_catalog_and_local_splat_import_stay_within_caps(tmp_path):
     from agent.scan_assets import prepare
     from agent.scene_parts import Scene
 
-    prepare([camera(str(i), [i, 30, 40]) for i in range(80)], tmp_path)
+    baseline = prepare([camera(str(i), [i, 30, 40]) for i in range(80)], tmp_path)
     scene = Scene([])
     report = scene.import_scan(folder=tmp_path)
     assert report["available"] == 80
     assert 1 < len(scene.rows) < 64
     assert report["added"][-1]["ref"] == "79"
+    assert [obj["meshBase64"] for obj in baseline] == [
+        obj["meshBase64"] for obj in validate(scene.rows, scene.data)
+    ]
     scene.import_scan("splat", "detail", folder=tmp_path, bounds=[-1, -1, -3, 0, 1, -1])
     model = validate(scene.rows, scene.data)
     detail = geometry(model)[-1]

@@ -9,6 +9,8 @@ from pathlib import Path
 
 from agent.photo_patch import Patch
 
+PHOTO_BUDGET = 2_700_000
+
 
 def valid_box(bounds: list[float]) -> bool:
     return (
@@ -169,6 +171,27 @@ def fill(p: Patch, bounds: list[float], radius: int) -> int:
     return count
 
 
+def select_assets(
+    entries: list[dict], limit: int, size: Callable[[str], int], refs: list[str] | None = None
+) -> list[tuple[int, dict]]:
+    """Choose the same ordered files for a sandbox import and the trusted baseline."""
+    selected = list(range(len(entries)))
+    if refs:
+        selected = [i for i in selected if entries[i]["ref"] in refs]
+    elif len(entries) > limit:
+        selected = [round(i * (len(entries) - 1) / (limit - 1)) for i in range(limit)]
+    full_size = sum(size(entries[i].get("native", entries[i]["file"])) for i in selected)
+    result = []
+    for i in selected:
+        entry = dict(entries[i])
+        native = entry.pop("native", None)
+        if native and full_size <= PHOTO_BUDGET:
+            entry["file"] = native
+            entry["size"] = entry["original"]
+        result.append((i, entry))
+    return result
+
+
 class Scene:
     """Editable scene.json plus lazy local assets. save() writes in the sandbox only."""
 
@@ -223,22 +246,10 @@ class Scene:
             raise ValueError("Unknown training photo")
         if bounds is not None and not valid_box(bounds):
             raise ValueError("Invalid bounds")
-        keep = min(len(entries), catalog["limit"])
-        selected = list(range(len(entries)))
-        if not refs and len(entries) > keep:
-            selected = [round(i * (len(entries) - 1) / (keep - 1)) for i in range(keep)]
-        if refs:
-            selected = [i for i in selected if entries[i]["ref"] in refs]
-        full_size = sum(
-            (folder / entries[i].get("native", entries[i]["file"])).stat().st_size for i in selected
-        )
         added = []
-        for i in selected:
-            entry = dict(entries[i])
-            native = entry.pop("native", None)
-            if native and full_size <= 2_700_000:
-                entry["file"] = native
-                entry["size"] = entry["original"]
+        for i, entry in select_assets(
+            entries, catalog["limit"], lambda name: (folder / name).stat().st_size, refs
+        ):
             asset_key = f"{key}_{i}"
             raw = (folder / entry["file"]).read_bytes()
             if bounds is not None:
