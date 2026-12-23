@@ -1,8 +1,15 @@
 import { expect, test, vi } from "vitest";
-import { PerspectiveCamera, type WebGLRenderer, LineSegments } from "three";
-import { encode } from "@twin/live";
+import {
+  PerspectiveCamera,
+  type InterleavedBufferAttribute,
+  type WebGLRenderer,
+  LineSegments,
+  Vector3,
+} from "three";
+import type { Line2 } from "three/examples/jsm/lines/Line2.js";
+import { encode, type Packet } from "@twin/live";
 import { memory, type Element } from "../store";
-import { cameras } from "./cameras";
+import { cameras, trail } from "./cameras";
 import { mesh } from "./mesh";
 import { live } from "./live";
 
@@ -46,19 +53,43 @@ function fixture() {
   return { state, context, push };
 }
 
-test("each recorded pose has a frustum and paths never jump between phones", () => {
+test("the camera path is one glowing line per phone with a frustum at the current pose", () => {
   const { context, push } = fixture();
   const layer = cameras(context);
   push(1, "kf:a:0");
   push(2, "kf:b:0");
   push(3, "kf:a:1");
+  push(4, "kf:a:2");
+  layer.frame?.(4);
+  expect(layer.group.userData.keyframes).toBe(4);
+  const frustums = layer.group.children.filter((child) => child instanceof LineSegments);
+  expect(frustums.map((f) => f.name).sort()).toEqual(["pose:a", "pose:b"]);
+  // The frustum sits at the newest pose of its phone, never at older ones.
+  expect(layer.group.getObjectByName("pose:a")?.position.x).toBe(4);
+  // b has one pose: no line. a's line never jumps to b's pose (x = 2).
+  expect(layer.group.getObjectByName("trail:b")).toBeUndefined();
+  const line = layer.group.getObjectByName("trail:a") as Line2;
+  const xs = ["instanceStart", "instanceEnd"].flatMap((name) => {
+    const ends = line.geometry.getAttribute(name) as InterleavedBufferAttribute;
+    return Array.from({ length: ends.count }, (_, i) => ends.getX(i));
+  });
+  expect(Math.min(...xs)).toBeCloseTo(1);
+  expect(Math.max(...xs)).toBeCloseTo(4);
+  expect(layer.group.getObjectByName("halo:a")).toBeDefined();
+  // Scrubbing back redraws the path as it was.
   layer.frame?.(3);
-  expect(layer.group.userData.keyframes).toBe(3);
-  const lines = layer.group.children.find((child) => child instanceof LineSegments) as LineSegments;
-  expect(lines?.geometry.getAttribute("position").count).toBe(3 * 16 + 2);
-  layer.frame?.(2);
-  expect(lines?.geometry.getAttribute("position").count).toBe(2 * 16);
+  expect(layer.group.getObjectByName("pose:a")?.position.x).toBe(3);
+  layer.frame?.(1);
+  expect(layer.group.getObjectByName("trail:a")).toBeUndefined();
+  expect(layer.group.children).toHaveLength(1);
   void layer.dispose?.();
+});
+test("the trail fades from the first pose to the newest", () => {
+  const { colors } = trail([0, 1, 2, 3].map((x) => new Vector3(x, 0, 0)));
+  const brightness = (i: number) => colors[i * 3 + 2] ?? 0;
+  const last = colors.length / 3 - 1;
+  expect(brightness(0)).toBeLessThan(0.1 * brightness(last));
+  for (let i = 1; i <= last; i++) expect(brightness(i)).toBeGreaterThanOrEqual(brightness(i - 1));
 });
 test("saved chunks survive late join and are removed by revisions", async () => {
   const { context, push, state } = fixture();
@@ -232,15 +263,14 @@ test("the coarse level shares the manifest's fallback budget", async () => {
   }
 });
 
-const liveChunk = (anchor: number) =>
-  ({
-    kind: "add",
-    anchor,
-    color: 0,
-    ms: 2,
-    values: [0, 0, 0, 1, 0, 0, 0, 1, 0],
-    indices: [0, 1, 2],
-  }) as const;
+const liveChunk = (anchor: number): Packet => ({
+  kind: "add",
+  anchor,
+  color: 0,
+  ms: 2,
+  values: [0, 0, 0, 1, 0, 0, 0, 1, 0],
+  indices: [0, 1, 2],
+});
 
 test("a phone that leaves keeps its live mesh on screen until each stored chunk draws", async () => {
   const { context, push } = fixture();

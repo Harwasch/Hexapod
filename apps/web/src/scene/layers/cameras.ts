@@ -1,5 +1,7 @@
 import * as T from "three";
-import { provenance } from "../store";
+import { Line2 } from "three/examples/jsm/lines/Line2.js";
+import { LineGeometry } from "three/examples/jsm/lines/LineGeometry.js";
+import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import type { Factory } from "./layer";
 
 function camera(color: number) {
@@ -47,26 +49,80 @@ function camera(color: number) {
     },
   };
 }
-// Batch all historical frustums and trails in a single draw. Snapshot rows
-// arrive in id order, which is not capture order (e.g. start10 and start2).
-export const cameras: Factory = ({ state }) => {
+// The recorded path is one glowing line per phone, brightest at the newest pose
+// and fading toward the first, with a single small frustum at the current pose.
+// Snapshot rows arrive in id order, which is not capture order (start10, start2).
+const GLOW = new T.Color(0x7fd4ff);
+const SAMPLES = 8; // points per keyframe gap along the smoothed path
+
+function glowMaterial(linewidth: number, opacity: number) {
+  return new LineMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    linewidth,
+    transparent: true,
+    opacity,
+    depthTest: false,
+    depthWrite: false,
+    blending: T.AdditiveBlending,
+  });
+}
+
+/** Points along the path and their fade, oldest dim, newest full. */
+export function trail(poses: T.Vector3[]) {
+  const curve = poses.length > 2 ? new T.CatmullRomCurve3(poses, false, "centripetal") : null;
+  const points = curve ? curve.getPoints((poses.length - 1) * SAMPLES) : poses;
+  const positions = points.flatMap((v) => [v.x, v.y, v.z]);
+  const colors = points.flatMap((_, i) => {
+    const t = points.length > 1 ? i / (points.length - 1) : 1;
+    const fade = 0.06 + 0.94 * t * t;
+    return [GLOW.r * fade, GLOW.g * fade, GLOW.b * fade];
+  });
+  return { positions, colors };
+}
+
+export const cameras: Factory = ({ state, renderer }) => {
   const group = new T.Group();
-  const markers = new T.LineSegments(
-    new T.BufferGeometry(),
-    new T.LineBasicMaterial({
-      color: provenance.observed,
-      depthTest: false,
-      depthWrite: false,
-      transparent: true,
-      opacity: 0.82,
-    }),
-  );
-  markers.renderOrder = 5;
-  group.add(markers);
+  const core = glowMaterial(2.5, 1);
+  const halo = glowMaterial(9, 0.28);
+  const frustumMaterial = new T.LineBasicMaterial({
+    color: GLOW,
+    depthTest: false,
+    depthWrite: false,
+    transparent: true,
+    blending: T.AdditiveBlending,
+  });
+  const frustumGeometry = (() => {
+    const corners = [
+      [-0.16, 0.09, -0.23],
+      [0.16, 0.09, -0.23],
+      [0.16, -0.09, -0.23],
+      [-0.16, -0.09, -0.23],
+    ];
+    const geometry = new T.BufferGeometry();
+    geometry.setAttribute(
+      "position",
+      new T.Float32BufferAttribute([0, 0, 0, ...corners.flat()], 3),
+    );
+    geometry.setIndex([0, 1, 0, 2, 0, 3, 0, 4, 1, 2, 2, 3, 3, 4, 4, 1]);
+    return geometry;
+  })();
+  const drawn: { dispose: () => void }[] = [];
+  const size = new T.Vector2();
+  function clear() {
+    drawn.splice(0).forEach((part) => part.dispose());
+  }
   let marked = "";
   return {
     group,
     frame(ms) {
+      const canvas = renderer.domElement;
+      size.set(
+        Math.max(1, canvas.clientWidth || canvas.width),
+        Math.max(1, canvas.clientHeight || canvas.height),
+      );
+      core.resolution.copy(size);
+      halo.resolution.copy(size);
       const frames = state
         .at(ms)
         .elements.filter((e) => e.layer === "photo" && e.class === "keyframe");
@@ -74,39 +130,55 @@ export const cameras: Factory = ({ state }) => {
       if (key === marked) return;
       marked = key;
       group.userData.keyframes = frames.length;
-      const paths = new Map<string, T.Vector3>();
-      const points: T.Vector3[] = [];
       frames.sort(
         (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.version - b.version,
       );
+      const paths = new Map<string, { poses: T.Vector3[]; last: number[] }>();
       for (const e of frames) {
-        const origin = new T.Vector3().fromArray(e.pose);
-        const rotation = new T.Quaternion().fromArray(e.pose, 3).normalize();
-        const corners = (
-          [
-            [-1, 1],
-            [1, 1],
-            [1, -1],
-            [-1, -1],
-          ] as const
-        ).map(([x, y]) =>
-          new T.Vector3(x * 0.16, y * 0.09, -0.23).applyQuaternion(rotation).add(origin),
-        );
-        corners.forEach((corner, i) =>
-          points.push(origin, corner, corner, corners[(i + 1) % 4] ?? corner),
-        );
         const id = e.id.startsWith("kf:") ? e.id.split(":")[1] : e.evidenceRefs[0];
         if (!id) continue;
-        const previous = paths.get(id);
-        if (previous) points.push(previous, origin);
-        paths.set(id, origin);
+        const path = paths.get(id) ?? { poses: [], last: e.pose };
+        path.poses.push(new T.Vector3().fromArray(e.pose));
+        path.last = e.pose;
+        paths.set(id, path);
       }
-      markers.geometry.dispose();
-      markers.geometry = new T.BufferGeometry().setFromPoints(points);
+      clear();
+      for (const [id, { poses, last }] of paths) {
+        const frustum = new T.LineSegments(frustumGeometry, frustumMaterial);
+        frustum.name = "pose:" + id;
+        frustum.position.fromArray(last);
+        frustum.quaternion.fromArray(last, 3).normalize();
+        frustum.renderOrder = 6;
+        group.add(frustum);
+        drawn.push({ dispose: () => frustum.removeFromParent() });
+        if (poses.length < 2) continue;
+        const { positions, colors } = trail(poses);
+        const geometry = new LineGeometry();
+        geometry.setPositions(positions);
+        geometry.setColors(colors);
+        for (const material of [halo, core]) {
+          const line = new Line2(geometry, material);
+          line.name = (material === core ? "trail:" : "halo:") + id;
+          line.frustumCulled = false;
+          line.renderOrder = 5;
+          group.add(line);
+        }
+        drawn.push({
+          dispose() {
+            group.children
+              .filter((child) => child instanceof Line2 && child.geometry === geometry)
+              .forEach((child) => child.removeFromParent());
+            geometry.dispose();
+          },
+        });
+      }
     },
     dispose() {
-      markers.geometry.dispose();
-      markers.material.dispose();
+      clear();
+      core.dispose();
+      halo.dispose();
+      frustumMaterial.dispose();
+      frustumGeometry.dispose();
     },
   };
 };
