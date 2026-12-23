@@ -221,7 +221,8 @@
           report = 0
         }
         if let image = frame.image {
-          // Rotation metadata only: the worker keeps sensor-space pixels and intrinsics.
+          // Viewers show this rotation. LiveKit applies it to the pixels the worker
+          // receives, so the frame notice says how to turn them back to sensor space.
           let degrees = PreviewRotation.degrees(upX: transform.columns.0.y, upY: transform.columns.1.y,
             previous: rotation)
           rotation = degrees
@@ -245,7 +246,8 @@
             capturer = buffer
           }
           try await local.publish(
-            data: JSONEncoder().encode(frame.timing), options: DataPublishOptions(topic: "frame"))
+            data: JSONEncoder().encode(FrameNotice(timing: frame.timing, rotation: degrees)),
+            options: DataPublishOptions(topic: "frame"))
         }
         if ms >= report {
           let state: [String: Any] = [

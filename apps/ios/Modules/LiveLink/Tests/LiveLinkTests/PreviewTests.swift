@@ -131,3 +131,12 @@ import Testing
   let next = gate.take(at: 1.04, recording: true)
   #expect(next?.video == true && next?.depth == true)
 }
+
+// Office: keyframes were stored turned because the worker could not tell how.
+@Test func frameNoticeCarriesThePublishedRotation() throws {
+  let timing = PreviewTiming(ms: 7, fx: 2, fy: 1, cx: 1, cy: 0.5, width: 2, height: 1)
+  let encoder = JSONEncoder()
+  encoder.outputFormatting = .sortedKeys
+  let body = try encoder.encode(FrameNotice(timing: timing, rotation: 90))
+  #expect(String(decoding: body, as: UTF8.self) == #"{"k":[1,1,0.5,0.5],"ms":7,"rotation":90}"#)
+}

@@ -151,6 +151,20 @@ public struct PreviewTiming: Encodable, Sendable {
   }
 }
 
+/// The `frame` notice sent with each video frame. `rotation` is the clockwise
+/// WebRTC rotation published with it: LiveKit delivers the pixels already
+/// turned, so the worker turns them back to match `k` and the depth grid.
+public struct FrameNotice: Encodable, Sendable {
+  public let ms: UInt64
+  public let k: [Float]
+  public let rotation: Int
+
+  public init(timing: PreviewTiming, rotation: Int) {
+    ms = timing.ms
+    k = timing.k
+    self.rotation = rotation
+  }
+}
 
 /// Reliable first views while the video decoder is starting.
 public struct ScanStill: Encodable, Sendable {
