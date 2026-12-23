@@ -72,8 +72,10 @@ class Camera:
     depths: deque[Packet] = field(default_factory=lambda: deque(maxlen=24))
     selector: Selector = field(default_factory=Selector)
     k: np.ndarray | None = None
-    # Clockwise rotation the phone last published with its video, if it says.
-    rotation: int | None = None
+    # Notices and video can arrive out of order. Retain a short sensor-clock history.
+    notices: deque[tuple[int, np.ndarray, int | None]] = field(
+        default_factory=lambda: deque(maxlen=24)
+    )
     last_frame: int = 0
     received: int = 0
     scanning: bool = False
@@ -90,11 +92,28 @@ class Camera:
             timing = json.loads(data)
             self.k = intrinsics(timing)
             turn = timing.get("rotation")
-            self.rotation = turn if turn in (0, 90, 180, 270) else None
             self.last_frame = int(timing["ms"])
+            rotation = turn if type(turn) is int and turn in (0, 90, 180, 270) else None
+            self.notices.append((self.last_frame, self.k, rotation))
             self.received = ms()
         elif topic == "budget":
             self.scanning = json.loads(data)["level"] == "Scan"
+
+    @property
+    def rotation(self) -> int | None:
+        return self.notices[-1][2] if self.notices else None
+
+    def calibration(self, stamp: int, pending: bool) -> tuple[np.ndarray, int | None]:
+        # LiveKit's nonzero enum is a display turn still to be applied. Its
+        # buffer remains in sensor space. Zero may mean WebRTC baked in the
+        # turn, so use this frame's notice, falling back to gravity if lost.
+        for timestamp, k, rotation in reversed(self.notices):
+            if timestamp == stamp:
+                return k, 0 if pending else rotation
+        # match() requires at least one notice. For an unmatched timestamp
+        # use the last lens, but do not borrow a different frame's rotation.
+        assert self.k is not None
+        return self.k, 0 if pending else None
 
     def match(self, timestamp: int) -> tuple[int, np.ndarray, np.ndarray] | None:
         if not self.scanning or self.k is None or not self.depths or not self.poses:
@@ -390,10 +409,9 @@ async def run(
                 if not match or camera.k is None:
                     continue
                 stamp, pose, depth = match
-                # A frame still carrying rotation metadata was never turned.
-                turned = 0 if event.rotation else camera.rotation
-                rgb = sensor_pixels(event.frame, camera.k, pose, turned)
-                frame = Frame(sid, stamp, pose, camera.k, depth, rgb, ms())
+                k, turned = camera.calibration(stamp, pending=bool(event.rotation))
+                rgb = sensor_pixels(event.frame, k, pose, turned)
+                frame = Frame(sid, stamp, pose, k, depth, rgb, ms())
                 if camera.selector.accept(frame):
                     await add(frame)
         finally:

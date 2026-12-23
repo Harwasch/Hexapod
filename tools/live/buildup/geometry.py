@@ -57,7 +57,9 @@ def to_sensor(
     """
     h, w = rgb.shape[:2]
     turned = inverted(w, h, k)
-    if degrees not in (0, 90, 180, 270) or (degrees % 180 == 90) != turned:
+    # A square sensor provides no aspect evidence against an explicit turn.
+    directional = abs(math.log(k[1] / k[0])) > 0.15 and w != h
+    if degrees not in (0, 90, 180, 270) or (directional and (degrees % 180 == 90) != turned):
         degrees = upright(pose, turned)
     # np.rot90 turns counter-clockwise, undoing a clockwise turn.
     return np.ascontiguousarray(np.rot90(rgb, degrees // 90)) if degrees else rgb

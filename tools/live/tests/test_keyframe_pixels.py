@@ -97,3 +97,40 @@ def test_frame_notice_rotation_and_write_time_check() -> None:
     assert SENSOR_MARK in jpeg[:64]
     image = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
     assert image.shape == (360, 640, 3)
+
+
+@pytest.mark.parametrize("turn", [0, 90, 180, 270])
+def test_displayed_and_pending_rotations(turn: int) -> None:
+    sensor = scene()
+    angle = math.radians(-turn) / 2
+    pose = np.array([0, 0, 0, 0, 0, math.sin(angle), math.cos(angle)])
+    shown = np.rot90(sensor, -(turn // 90))
+    for notice in (None, turn):
+        assert np.array_equal(to_sensor(shown, LENS, pose, notice), sensor)
+    # A later notice can arrive before the matching video frame. In particular
+    # the shape cannot disambiguate opposite landscape or portrait rotations.
+    camera = Camera()
+    for stamp, degrees in [(100, turn), (150, (turn + 180) % 360)]:
+        k = LENS if stamp == 100 else LENS * 0.9
+        camera.update(
+            "frame", json.dumps({"ms": stamp, "k": k.tolist(), "rotation": degrees}).encode()
+        )
+    lens, applied = camera.calibration(100, pending=False)
+    assert np.array_equal(lens, LENS) and applied == turn
+    if turn:
+        # Nonzero SDK enums mean the display rotation is still pending.
+        _, pending = camera.calibration(100, pending=True)
+        assert pending == 0
+        assert np.array_equal(to_sensor(sensor, LENS, pose, pending), sensor)
+
+
+def test_explicit_rotation_wins_for_square_camera() -> None:
+    sensor = scene()[:, :360]
+    k = np.array([1, 1, 0.5, 0.5])
+    assert np.array_equal(to_sensor(np.rot90(sensor, 1), k, PORTRAIT, 270), sensor)
+
+
+def test_noninteger_notice_cannot_break_video_loop() -> None:
+    camera = Camera()
+    camera.update("frame", json.dumps({"ms": 1, "k": LENS.tolist(), "rotation": 90.0}).encode())
+    assert camera.rotation is None
