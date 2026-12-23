@@ -13,7 +13,7 @@ def response_error(status):
     return aiohttp.ClientResponseError(MagicMock(), (), status=status)
 
 
-async def test_instance_conflict_does_not_rollback_observation(monkeypatch):
+async def test_observation_never_overwrites_a_model_commit(monkeypatch):
     chair = next(t for t in baseline() if t.name == "chair")
     moved = chair.translate(np.array([0.5, 0, -1.5]))
     motion = event(
@@ -25,32 +25,20 @@ async def test_instance_conflict_does_not_rollback_observation(monkeypatch):
         evidenceRefs=["cam:100"],
     )
     observed = [upsert(moved.element([]), 100), motion]
-    rows = [
-        [
-            {
-                **chair.element([f"library/instances/{v}/seat"]),
-                "id": "agent:seat",
-                "layer": "agent/big",
-                "version": v,
-            }
-        ]
-        for v in (7, 8)
-    ]
+    model = {
+        **chair.element(["kf:phone:42"]),
+        "id": "agent:model:seat",
+        "layer": "agent/big",
+        "version": 7,
+    }
     writer = Writer("http://localhost/scene")
-    attempts = []
-
-    async def commit(batch):
-        attempts.append(batch.copy())
-        if any(op.get("expectedVersion") == 7 for op in batch):
-            raise response_error(409)
-
-    monkeypatch.setattr(writer, "commit", commit)
-    monkeypatch.setattr(writer, "request", AsyncMock(side_effect=rows))
+    monkeypatch.setattr(writer, "commit", AsyncMock())
+    monkeypatch.setattr(writer, "request", AsyncMock(return_value=[model]))
+    monkeypatch.setattr(writer, "refine", AsyncMock())
     try:
         await writer.publish(observed.copy())
-        assert attempts[0] == observed
-        assert [attempt[0]["expectedVersion"] for attempt in attempts[1:]] == [7, 8]
-        assert attempts[-1][0]["element"]["evidenceRefs"] == ["library/instances/8/seat", "cam:100"]
+        writer.commit.assert_awaited_once_with(observed)
+        writer.refine.assert_awaited_once()
     finally:
         await writer.close()
 
