@@ -31,11 +31,13 @@ from buildup.geometry import (
     Selector,
     fit,
     full_range_rgb,
+    inverted,
     supported_depth,
     to_sensor,
+    upright,
 )
 from buildup.mesh import MeshArchive
-from buildup.pairing import best, decode_print, luma_print
+from buildup.pairing import COLUMNS, ROWS, TIE_MS, best, decode_print, luma_print
 from link import join, ms, post, scene_headers
 from protocol import Packet
 
@@ -68,10 +70,10 @@ def valid_depth(packet: Packet) -> np.ndarray | None:
     return mm if np.any((mm >= 150) & (mm <= 10000)) else None
 
 
-# One ARKit frame is 16.7 ms. Depth from a neighbouring frame is tolerated, nothing older.
+# Scan requests both the image and sceneDepth at 15 Hz with the same stamp.
+# Allow at most one 60 Hz AR frame of skew, never a whole preview interval.
 DEPTH_MS = 20
 POSE_MS = 60
-IDENTITY = np.array([0, 0, 0, 0, 0, 0, 1.0])
 
 
 @dataclass
@@ -90,6 +92,10 @@ class Camera:
     # A pin overrides ObserveDial even when recording changes. Until an
     # unpinned budget arrives, verify removes against the scan roster.
     mesh_scanning: bool | None = None
+    # Capability lasts until the participant disconnects, even if unprinted
+    # notices eventually evict every printed one.
+    printing: bool = False
+    geometry_received: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
 
     def update(self, topic: str, data: bytes) -> None:
         if topic in ("pose", "depth"):
@@ -97,17 +103,24 @@ class Camera:
             if topic == "pose" and p.kind == topic:
                 if valid_pose(np.array(p.values)):
                     self.poses.append(p)
+                    self.geometry_received.set()
             elif topic == "depth" and p.kind == topic and p.width and p.height:
                 self.depths.append(p)
+                self.geometry_received.set()
         elif topic == "frame":
             timing = json.loads(data)
-            self.k = intrinsics(timing)
+            k = intrinsics(timing)
+            stamp = int(timing["ms"])
             turn = timing.get("rotation")
-            self.last_frame = int(timing["ms"])
             rotation = turn if type(turn) is int and turn in (0, 90, 180, 270) else None
-            self.notices.append(
-                (self.last_frame, self.k, rotation, decode_print(timing.get("print")))
-            )
+            expected = decode_print(timing.get("print"))
+            if "print" in timing:
+                self.printing = True
+                if expected is None or stamp <= 0:
+                    return  # malformed, never a legacy notice
+            self.k = k
+            self.last_frame = stamp
+            self.notices.append((stamp, k, rotation, expected))
             self.received = ms()
         elif topic == "budget":
             budget = json.loads(data)
@@ -130,32 +143,32 @@ class Camera:
         assert self.k is not None
         return self.k, 0 if pending else None
 
-    @property
-    def printing(self) -> bool:
-        """This phone prints its notices, so its video can be paired exactly."""
-        return any(n[3] is not None for n in self.notices)
-
-    def pair(self, y: np.ndarray, pending: bool) -> int | None:
-        """The notice this decoded luma plane belongs to, or None to drop the frame.
+    def pair(self, y: np.ndarray, pending: bool, *, near: int | None = None) -> int | None:
+        """Return a print match, or None when the track must use its timing fallback.
 
         `y` is as received. Each candidate is compared in its own sensor
         orientation (its notice's rotation, gravity when it gave none).
         """
-        prints: dict[tuple[int | None, int], np.ndarray] = {}
+        prints: dict[int, np.ndarray] = {}
         scores = []
         for stamp, k, rotation, expected in self.notices:
             if expected is None:
                 continue
             turn = 0 if pending else rotation
-            pose = self.pose_at(stamp)
-            if turn is None and pose is None:
-                continue
-            # to_sensor falls back to gravity for a missing or contradicted turn.
-            sensor = to_sensor(y, k, pose if pose is not None else IDENTITY, turn)
-            key = (turn, stamp if turn is None else 0)
-            if key not in prints:
-                prints[key] = luma_print(sensor).astype(np.float32)
-            scores.append((stamp, float(np.abs(prints[key] - expected).mean())))
+            # Cache by the turn actually applied by to_sensor, including its
+            # gravity fallback when the notice contradicts the frame shape.
+            turned = inverted(y.shape[1], y.shape[0], k)
+            if turn is None or (turn % 180 == 90) != turned:
+                pose = self.pose_at(stamp)
+                if pose is None:
+                    continue
+                turn = upright(pose, turned)
+            if turn not in prints:
+                sensor = np.rot90(y, turn // 90)
+                if sensor.shape[0] < ROWS or sensor.shape[1] < COLUMNS:
+                    continue
+                prints[turn] = luma_print(sensor).astype(np.float32)
+            scores.append((stamp, float(np.abs(prints[turn] - expected).mean())))
 
         def same(a: int, b: int) -> bool:
             pa, pb = self.pose_at(a), self.pose_at(b)
@@ -174,13 +187,28 @@ class Camera:
             )
             return bool(np.linalg.norm(pa[:3] - pb[:3]) < 0.01 and turn < 0.5)
 
-        return best(scores, same)
+        return best(scores, same, near=near)
 
     def pose_at(self, stamp: int) -> np.ndarray | None:
         if not self.poses:
             return None
         pose = min(self.poses, key=lambda p: abs(p.ms - stamp))
         return np.array(pose.values) if abs(pose.ms - stamp) <= POSE_MS else None
+
+    async def match_video(self, stamp: int) -> tuple[int, np.ndarray, np.ndarray] | None:
+        # The phone publishes pose and reliable depth after handing off video.
+        # Give them one preview interval to catch up. Only the current frame
+        # waits, and the SDK queue holds at most one newer frame.
+        if stamp and self.scanning:
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(1 / 15):
+                    while self.scanning and (
+                        not any(d.ms >= stamp for d in reversed(self.depths))
+                        or not any(p.ms >= stamp for p in reversed(self.poses))
+                    ):
+                        self.geometry_received.clear()
+                        await self.geometry_received.wait()
+        return self.match(stamp)
 
     def match(self, timestamp: int) -> tuple[int, np.ndarray, np.ndarray] | None:
         """Depth and pose for a video frame captured at `timestamp` (0: unknown)."""
@@ -190,8 +218,8 @@ class Camera:
         if ms() - self.received > 500:
             return None
         if timestamp:
-            # Capture time known (video metadata, or a paired print): the same
-            # ARKit frame's depth, or one frame either side, and the image's pose.
+            # A fallback notice is already approximate. Keep the same tight
+            # depth and pose windows as for a printed or timestamped frame.
             stamp, depth_ms = timestamp, DEPTH_MS
         else:
             # An older phone: only the latest notice, which can be frames away.
@@ -273,6 +301,70 @@ def sensor_rgb(
     rgb = to_sensor(full_range_rgb(*planes), k, pose, turned)
     h, w = rgb.shape[:2]
     return cv2.resize(rgb, (640, round(640 * h / w)), interpolation=cv2.INTER_AREA)
+
+
+@dataclass
+class VideoPairing:
+    """Clock anchor and cumulative counters for one subscribed video track."""
+
+    sensor: str
+    anchor: tuple[int, int] | None = None
+    attempts: int = 0
+    fallbacks: int = 0
+    arrival: int = 0
+    reported: int = 0
+
+    def resolve(
+        self, camera: Camera, event: rtc.VideoFrameEvent
+    ) -> tuple[int, tuple[np.ndarray, np.ndarray, np.ndarray] | None]:
+        metadata_ms = event.metadata.user_timestamp if event.metadata else 0
+        if metadata_ms or not camera.printing:
+            return metadata_ms, None
+
+        planes = yuv_planes(event.frame)
+        self.attempts += 1
+        near = None
+        if self.anchor:
+            previous_us, previous_ms = self.anchor
+            if event.timestamp_us > previous_us and any(
+                n[0] == previous_ms for n in camera.notices
+            ):
+                near = previous_ms + (event.timestamp_us - previous_us) // 1000
+            else:
+                self.anchor = None
+
+        stamp = camera.pair(planes[0], pending=bool(event.rotation), near=near)
+        if stamp is not None:
+            self.anchor = (event.timestamp_us, stamp) if event.timestamp_us > 0 else None
+        else:
+            # Never train the clock on a guess. Snap a plausible estimate to
+            # a real notice so calibration, depth and pose share its clock.
+            self.fallbacks += 1
+            if near is not None:
+                stamp = min((n[0] for n in camera.notices), key=lambda t: abs(t - near))
+                if abs(stamp - near) > TIE_MS:
+                    stamp = None
+                    self.anchor = None
+            if stamp is None:
+                self.arrival += 1
+                stamp = camera.last_frame
+            if self.fallbacks == 1:
+                self.report()
+        if self.attempts % 60 == 0:
+            self.report()
+        return stamp, planes
+
+    def report(self) -> None:
+        if self.attempts != self.reported:
+            self.reported = self.attempts
+            event = {
+                "event": "video_pairing",
+                "sensor": self.sensor,
+                "attempts": self.attempts,
+                "fallbacks": self.fallbacks,
+                "arrival": self.arrival,
+            }
+            print(json.dumps(event), flush=True)
 
 
 def bounds(points: np.ndarray) -> list[float]:
@@ -543,19 +635,13 @@ async def run(
 
     async def video(track: rtc.Track, sid: str, camera: Camera) -> None:
         stream = rtc.VideoStream(track, capacity=1)
+        pairing = VideoPairing(sid)
         try:
             async for event in stream:
                 if not camera.scanning or camera.k is None:
                     continue
-                stamp = event.metadata.user_timestamp if event.metadata else 0
-                planes = None
-                if not stamp and camera.printing:
-                    planes = yuv_planes(event.frame)
-                    paired = camera.pair(planes[0], pending=bool(event.rotation))
-                    if paired is None:
-                        continue  # drop rather than pair with the wrong depth
-                    stamp = paired
-                match = camera.match(stamp)
+                stamp, planes = pairing.resolve(camera, event)
+                match = await camera.match_video(stamp)
                 if not match:
                     continue
                 stamp, pose, depth = match
@@ -565,6 +651,7 @@ async def run(
                 if camera.selector.accept(frame):
                     await add(frame)
         finally:
+            pairing.report()
             await stream.aclose()
 
     def subscribed(

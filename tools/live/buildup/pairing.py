@@ -33,39 +33,47 @@ def luma_print(y: np.ndarray) -> np.ndarray:
     h, w = y.shape
     if w < COLUMNS or h < ROWS:
         raise ValueError("Plane smaller than the print grid")
-    total = np.zeros((h + 1, w + 1), np.int64)
-    total[1:, 1:] = y.astype(np.int64).cumsum(0).cumsum(1)
     ys = np.arange(ROWS + 1) * h // ROWS
     xs = np.arange(COLUMNS + 1) * w // COLUMNS
-    sums = (
-        total[ys[1:, None], xs[None, 1:]]
-        - total[ys[:-1, None], xs[None, 1:]]
-        - total[ys[1:, None], xs[None, :-1]]
-        + total[ys[:-1, None], xs[None, :-1]]
-    )
+    # Sum strips first so the intermediate is only ROWS x width.
+    strips = np.add.reduceat(y, ys[:-1], axis=0, dtype=np.int64)
+    sums = np.add.reduceat(strips, xs[:-1], axis=1)
     area = np.diff(ys)[:, None] * np.diff(xs)[None, :]
     return ((sums + area // 2) // area).astype(np.uint8)
 
 
-def decode_print(data: str | None) -> np.ndarray | None:
+def decode_print(data: object) -> np.ndarray | None:
     """The notice's base64 print, or None for an older phone or a malformed one."""
-    if not isinstance(data, str):
+    if not isinstance(data, str) or len(data) != ROWS * COLUMNS * 4 // 3:
         return None
-    raw = base64.b64decode(data, validate=True)
+    try:
+        raw = base64.b64decode(data, validate=True)
+    except ValueError:
+        return None
     if len(raw) != ROWS * COLUMNS:
         return None
     return np.frombuffer(raw, np.uint8).reshape(ROWS, COLUMNS)
 
 
 def best(
-    scores: list[tuple[int, float]], same: Callable[[int, int], bool] = lambda a, b: False
+    scores: list[tuple[int, float]],
+    same: Callable[[int, int], bool] = lambda a, b: False,
+    *,
+    near: int | None = None,
 ) -> int | None:
     """The notice whose print matches, or None when nothing or more than one capture does."""
     if not scores:
         return None
-    stamp, score = min(scores, key=lambda s: s[1])
+    # Receiver time is noisy. Use it only to break ties, never to overrule
+    # a better print. Without an anchor prefer the latest sensor time.
+    target = max(t for t, _ in scores) if near is None else near
+    stamp, score = min(scores, key=lambda s: (s[1], abs(s[0] - target), -s[0]))
     if score > MATCH:
         return None
+    # A static sequence has no distinguishing print at all. A missing
+    # pose anywhere in the history must not suppress the entire sequence.
+    if all(s == score for _, s in scores):
+        return stamp
     margin = score + max(TIE, score)
     if any(
         abs(other - stamp) > TIE_MS and s <= margin and not same(stamp, other)
