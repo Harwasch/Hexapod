@@ -37,7 +37,7 @@ from buildup.geometry import (
     upright,
 )
 from buildup.mesh import MeshArchive
-from buildup.pairing import COLUMNS, ROWS, best, decode_print, luma_print
+from buildup.pairing import COLUMNS, ROWS, TIE_MS, best, decode_print, luma_print
 from link import join, ms, post, scene_headers
 from protocol import Packet
 
@@ -139,7 +139,7 @@ class Camera:
         return self.k, 0 if pending else None
 
     def pair(self, y: np.ndarray, pending: bool, *, near: int | None = None) -> int | None:
-        """The notice this decoded luma plane belongs to, or None to drop the frame.
+        """Return a print match, or None when the track must use its timing fallback.
 
         `y` is as received. Each candidate is compared in its own sensor
         orientation (its notice's rotation, gravity when it gave none).
@@ -213,8 +213,8 @@ class Camera:
         if ms() - self.received > 500:
             return None
         if timestamp:
-            # Capture time known (video metadata, or a paired print): the same
-            # ARKit frame's depth, or one frame either side, and the image's pose.
+            # A fallback notice is already approximate. Keep the same tight
+            # depth and pose windows as for a printed or timestamped frame.
             stamp, depth_ms = timestamp, DEPTH_MS
         else:
             # An older phone: only the latest notice, which can be frames away.
@@ -296,6 +296,70 @@ def sensor_rgb(
     rgb = to_sensor(full_range_rgb(*planes), k, pose, turned)
     h, w = rgb.shape[:2]
     return cv2.resize(rgb, (640, round(640 * h / w)), interpolation=cv2.INTER_AREA)
+
+
+@dataclass
+class VideoPairing:
+    """Clock anchor and cumulative counters for one subscribed video track."""
+
+    sensor: str
+    anchor: tuple[int, int] | None = None
+    attempts: int = 0
+    fallbacks: int = 0
+    arrival: int = 0
+    reported: int = 0
+
+    def resolve(
+        self, camera: Camera, event: rtc.VideoFrameEvent
+    ) -> tuple[int, tuple[np.ndarray, np.ndarray, np.ndarray] | None]:
+        metadata_ms = event.metadata.user_timestamp if event.metadata else 0
+        if metadata_ms or not camera.printing:
+            return metadata_ms, None
+
+        planes = yuv_planes(event.frame)
+        self.attempts += 1
+        near = None
+        if self.anchor:
+            previous_us, previous_ms = self.anchor
+            if event.timestamp_us > previous_us and any(
+                n[0] == previous_ms for n in camera.notices
+            ):
+                near = previous_ms + (event.timestamp_us - previous_us) // 1000
+            else:
+                self.anchor = None
+
+        stamp = camera.pair(planes[0], pending=bool(event.rotation), near=near)
+        if stamp is not None:
+            self.anchor = (event.timestamp_us, stamp) if event.timestamp_us > 0 else None
+        else:
+            # Never train the clock on a guess. Snap a plausible estimate to
+            # a real notice so calibration, depth and pose share its clock.
+            self.fallbacks += 1
+            if near is not None:
+                stamp = min((n[0] for n in camera.notices), key=lambda t: abs(t - near))
+                if abs(stamp - near) > TIE_MS:
+                    stamp = None
+                    self.anchor = None
+            if stamp is None:
+                self.arrival += 1
+                stamp = camera.last_frame
+            if self.fallbacks == 1:
+                self.report()
+        if self.attempts % 60 == 0:
+            self.report()
+        return stamp, planes
+
+    def report(self) -> None:
+        if self.attempts != self.reported:
+            self.reported = self.attempts
+            event = {
+                "event": "video_pairing",
+                "sensor": self.sensor,
+                "attempts": self.attempts,
+                "fallbacks": self.fallbacks,
+                "arrival": self.arrival,
+            }
+            print(json.dumps(event), flush=True)
 
 
 def bounds(points: np.ndarray) -> list[float]:
@@ -515,25 +579,12 @@ async def run(
 
     async def video(track: rtc.Track, sid: str, camera: Camera) -> None:
         stream = rtc.VideoStream(track, capacity=1)
-        anchor: tuple[int, int] | None = None
+        pairing = VideoPairing(sid)
         try:
             async for event in stream:
                 if not camera.scanning or camera.k is None:
                     continue
-                stamp = event.metadata.user_timestamp if event.metadata else 0
-                planes = None
-                if not stamp and camera.printing:
-                    planes = yuv_planes(event.frame)
-                    # Only relative video time, anchored on this track, can
-                    # approximate sensor time for visually identical frames.
-                    near = None
-                    if anchor and event.timestamp_us > anchor[0]:
-                        near = anchor[1] + (event.timestamp_us - anchor[0]) // 1000
-                    paired = camera.pair(planes[0], pending=bool(event.rotation), near=near)
-                    if paired is None:
-                        continue  # drop rather than pair with the wrong depth
-                    stamp = paired
-                    anchor = (event.timestamp_us, stamp)
+                stamp, planes = pairing.resolve(camera, event)
                 match = await camera.match_video(stamp)
                 if not match:
                     continue
@@ -544,6 +595,7 @@ async def run(
                 if camera.selector.accept(frame):
                     await add(frame)
         finally:
+            pairing.report()
             await stream.aclose()
 
     def subscribed(

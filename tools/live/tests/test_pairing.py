@@ -1,4 +1,4 @@
-"""Decoded phone video pairs with its own notice, depth and pose, or is dropped.
+"""Pair phone video by print, with a counted timing fallback and strict geometry gates.
 
 Office (2026-12-23): with no per-frame video timestamp the worker paired each
 decoded frame with the latest notice. Searching each keyframe's image against
@@ -17,7 +17,7 @@ import numpy as np
 from livekit import rtc
 
 from buildup.pairing import MATCH, best, decode_print, luma_print
-from buildup.worker import DEPTH_MS, Camera, yuv_planes
+from buildup.worker import DEPTH_MS, Camera, VideoPairing, yuv_planes
 from protocol import Packet
 from sim.lidar import LENS
 from sim.room import BASE, path, render
@@ -143,7 +143,7 @@ def test_late_video_pairs_with_its_own_notice_not_the_latest() -> None:
         assert camera.pair(y, pending=False) == stamp
 
 
-def test_lost_notice_drops_frame_when_neighbours_are_distinct() -> None:
+def test_lost_notice_has_no_print_match_when_neighbours_are_distinct() -> None:
     camera, video = scan(12)
     stamp, y = video[6]
     camera.notices = type(camera.notices)(
@@ -286,3 +286,108 @@ def test_known_timestamp_windows_are_relative_to_video() -> None:
     camera.update("pose", Packet("pose", stamp - 60, path(1)).encode())
     match = camera.match(stamp)
     assert match is not None and np.allclose(match[1], path(1))
+
+
+def video_event(y: np.ndarray, timestamp_us: int) -> rtc.VideoFrameEvent:
+    h, w = y.shape
+    frame = rtc.VideoFrame(
+        w, h, rtc.VideoBufferType.I420, y.tobytes() + bytes([128]) * (w * h // 2)
+    )
+    # LiveKit types the rotation field as the enum wrapper instead of its value.
+    rotation = rtc.VideoRotation.VIDEO_ROTATION_0
+    return rtc.VideoFrameEvent(frame, timestamp_us, rotation)  # type: ignore[arg-type]
+
+
+async def test_high_score_uses_arrival_but_never_relaxes_geometry_windows(capsys) -> None:
+    camera, video = scan(3)
+    track = VideoPairing("phone")
+    last, y = video[-1]
+    rejected = np.zeros_like(y)
+    assert camera.pair(rejected, False) is None
+    stamp, planes = track.resolve(camera, video_event(rejected, 100_000))
+    assert stamp == last and planes is not None and np.array_equal(planes[0], rejected)
+    event = json.loads(capsys.readouterr().out)
+    assert event["event"] == "video_pairing" and event["attempts"] == 1
+    assert event["fallbacks"] == event["arrival"] == 1
+    camera.update("depth", Packet("depth", last + 21, width=1, height=1, indices=(900,)).encode())
+    assert await camera.match_video(stamp) is None
+    camera.update("depth", Packet("depth", last, width=1, height=1, indices=(901,)).encode())
+    camera.poses.clear()
+    camera.update("pose", Packet("pose", last + 61, path(0)).encode())
+    assert await camera.match_video(stamp) is None
+    camera.update("pose", Packet("pose", last, path(0)).encode())
+    assert await camera.match_video(stamp) is not None
+
+
+def test_ambiguous_print_uses_relative_time_without_retraining_the_clock(capsys) -> None:
+    camera = Camera(scanning=True)
+    track = VideoPairing("phone")
+    # A distinct anchor, then two similar views from different poses.
+    for i, level in enumerate([40, 100, 101, 180]):
+        stamp = 10_000 + i * PERIOD
+        camera.update("frame", notice(stamp, np.full((36, 64), level, np.uint8), rotation=0))
+        camera.update("pose", Packet("pose", stamp, path(i)).encode())
+    start = 1_000_000
+    anchor = np.full((36, 64), 40, np.uint8)
+    assert track.resolve(camera, video_event(anchor, start))[0] == 10_000
+    between = np.full_like(anchor, 100)
+    between[:18] = 101
+    assert camera.pair(between, False) is None
+    assert track.resolve(camera, video_event(between, start + 90_000))[0] == 10_067
+    event = json.loads(capsys.readouterr().out)
+    assert event["attempts"] == 2 and event["fallbacks"] == 1 and event["arrival"] == 0
+    # The first fallback was delayed 23 ms. Carrying that error forward
+    # would pick 10067 again, instead of 10134.
+    assert track.resolve(camera, video_event(between, start + 115_000))[0] == 10_134
+    # Reset or discontinuous receive clocks must not select a stale notice.
+    for timestamp in (0, start - 1, start + 10_000_000):
+        track.resolve(camera, video_event(anchor, start))
+        assert track.resolve(camera, video_event(between, timestamp))[0] == camera.last_frame
+    track.report()
+    event = json.loads(capsys.readouterr().out)
+    assert event["attempts"] == 9 and event["fallbacks"] == 5 and event["arrival"] == 3
+
+
+def test_real_metadata_and_legacy_phones_do_not_count_as_print_fallbacks(capsys) -> None:
+    track = VideoPairing("phone")
+    camera, video = scan(2)
+    event = video_event(video[0][1], 1_000_000)
+    event.metadata = rtc.FrameMetadata(user_timestamp=1234)
+    assert track.resolve(camera, event) == (1234, None)
+    event.metadata = None
+    legacy = Camera()
+    legacy.update("frame", json.dumps({"ms": 1000, "k": LENS.tolist()}).encode())
+    assert track.resolve(legacy, event) == (0, None)
+    track.report()
+    assert not capsys.readouterr().out
+
+
+def test_pairing_counters_are_bounded_and_include_recoveries(capsys) -> None:
+    camera, video = scan(1)
+    track = VideoPairing("phone")
+    stamp, y = video[0]
+    good = video_event(y, 100_000)
+    bad = video_event(np.zeros_like(y), 0)
+    for i in range(60):
+        assert track.resolve(camera, bad if i < 30 else good)[0] == stamp
+    track.report()
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [(e["attempts"], e["fallbacks"]) for e in events] == [(1, 1), (60, 30)]
+
+
+def test_slow_low_bitrate_scan_keeps_frames_through_ambiguous_prints(capsys) -> None:
+    camera, images = source(20, speed=0.25, height=720)
+    track = VideoPairing("phone")
+    start = 1_000_000
+    # The first distinct frame establishes the offset. At slow speed a
+    # neighbouring print can lie inside the ambiguity margin after compression.
+    first = np.rot90(full_range_y(images[0]), -1)
+    assert track.resolve(camera, video_event(first, start))[0] == 10_000
+    video = vp8_layer(images[1:], 360, 60)
+    for i, y in enumerate(video, 1):
+        event = video_event(y, start + i * PERIOD * 1000)
+        assert track.resolve(camera, event)[0] == 10_000 + i * PERIOD
+    track.report()
+    counters = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert counters["attempts"] == 20 and counters["arrival"] == 0
+    assert counters["fallbacks"] > 0
