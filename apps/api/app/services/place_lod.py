@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 
 from app.models.scene import ScenePreview
 from app.schemas import scene as s
-from app.services.keyframes import comment, mark
+from app.services.keyframes import MAX_EDGE, comment, mark
 from app.services.relocalize import Array, apply, matrix
 from app.services.scene_history import visible_elements
 
@@ -189,7 +189,7 @@ def small_keyframe(patch: bytes, longest: int) -> bytes:
             return patch
         head = 24 + 2 * w * h
         with Image.open(io.BytesIO(patch[head:]), formats=["JPEG"]) as image:
-            if max(image.size) <= longest:
+            if max(image.size) <= longest or max(image.size) > MAX_EDGE:
                 return patch
             image.thumbnail((longest, longest))
             buffer = io.BytesIO()

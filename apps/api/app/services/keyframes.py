@@ -13,8 +13,7 @@ broke that in two ways, and are corrected here on read, never rewritten:
 Keyframes the worker wrote right carry `SENSOR_MARK` in a JPEG comment and
 pass unchanged; ones corrected here carry `READ_FIX_MARK`, so the viewer can
 tell that anything fitted from the stored pixels (the first splat tile) is
-wrong. Also unchanged:
-do the phone's own startup views (`kf:<sensor>:start<n>`) and 320 px stills.
+wrong. The phone's own startup views and 320 px stills need no range fix.
 """
 
 import io
@@ -22,24 +21,28 @@ import math
 import re
 import struct
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from threading import Lock
 
 import numpy as np
-from PIL import Image
+from PIL import Image, JpegImagePlugin
 
 SENSOR_MARK = b"T2KF sensor full-range"
 READ_FIX_MARK = SENSOR_MARK + b" on read"
 # Old video keyframes: `kf:<sensor>:<device ms>`, resized by the worker to 640 px wide.
 _VIDEO_ID = re.compile(r"kf:[^:]+:\d+")
 _VIDEO_WIDTH = 640
+MAX_EDGE = 2048
+# First row of the libjpeg quality-88 luminance table used by Frame.patch.
+# Width and numeric ID alone also match some phone JPEGs.
+_WORKER_LUMA = [4, 3, 2, 4, 6, 10, 12, 15]
 
 
 def _range_fix() -> np.ndarray:
     """RGB decoded as BT.601 video range, back to the full-range RGB it was.
 
     Re-derive the YCbCr the decoder read (the video-range forward matrix), then
-    decode it as full range. Exact up to clipping.
+    decode it as full range. Clipped detail is lost. Neutral 0 and 255 map to 16 and 235.
     """
     kr, kb = 0.299, 0.114
     kg = 1 - kr - kb
@@ -57,8 +60,8 @@ def _range_fix() -> np.ndarray:
     return np.column_stack((full, offset))
 
 
-RANGE_FIX = _range_fix()
-_cache: OrderedDict[tuple[str, int], bytes] = OrderedDict()
+RANGE_FIX = tuple(_range_fix().ravel())
+_cache: OrderedDict[tuple[str, int, int], bytes] = OrderedDict()
 _lock = Lock()
 _CACHE_BYTES = 48 * 1024 * 1024
 
@@ -111,6 +114,8 @@ def sensor_keyframe(patch: bytes, element_id: str | None, pose: Sequence[float] 
         head = 24 + 2 * w * h
         if (
             tag != b"T2KF"
+            or not 0 < w <= 160
+            or not 0 < h <= 120
             or head >= len(patch)
             or not all(map(math.isfinite, k))
             or min(k[:2]) <= 0
@@ -120,41 +125,56 @@ def sensor_keyframe(patch: bytes, element_id: str | None, pose: Sequence[float] 
         if marked(jpeg):
             return patch
         with Image.open(io.BytesIO(jpeg), formats=["JPEG"]) as image:
-            if max(image.size) > 2048:
+            if max(image.size) > MAX_EDGE:
                 return patch
             turned = inverted(image.width, image.height, k)
-            video = bool(element_id and _VIDEO_ID.fullmatch(element_id)) and (
-                image.width == _VIDEO_WIDTH
+            video = (
+                element_id is not None
+                and _VIDEO_ID.fullmatch(element_id) is not None
+                and image.width == _VIDEO_WIDTH
+                and abs(math.log(k[1] / k[0])) > 0.15
+                and abs(math.log(image.width / image.height)) > 0.15
+                and isinstance(image, JpegImagePlugin.JpegImageFile)
+                and "jfif" in image.info
+                and image.quantization.get(0, [])[:8] == _WORKER_LUMA
             )
             if not (turned or video):
                 return patch
-            rgb = np.asarray(image.convert("RGB"))
+            if video and turned:
+                # The old worker enlarged a 360x640 frame to 640x1138. Restore
+                # the sensor resolution before View.read's 1024 px size check.
+                image.thumbnail((_VIDEO_WIDTH, _VIDEO_WIDTH))
+            rgb = image.convert("RGB")
     except (struct.error, OSError, ValueError, Image.DecompressionBombError):
         return patch
     degrees = (
         upright(pose, turned) if pose is not None and len(pose) >= 7 else (90 if turned else 0)
     )
     if degrees:
-        rgb = np.rot90(rgb, degrees // 90)
+        rgb = rgb.rotate(degrees, expand=True)
     if video:
-        flat = rgb.reshape(-1, 3).astype(np.float32)
-        flat = flat @ RANGE_FIX[:, :3].T.astype(np.float32) + RANGE_FIX[:, 3].astype(np.float32)
-        rgb = np.clip(np.rint(flat), 0, 255).astype(np.uint8).reshape(rgb.shape)
+        # Pillow applies the affine transform without full-frame float arrays.
+        rgb = rgb.convert("RGB", RANGE_FIX)
     buffer = io.BytesIO()
-    Image.fromarray(np.ascontiguousarray(rgb)).save(buffer, "JPEG", quality=90)
+    rgb.save(buffer, "JPEG", quality=90)
     return patch[:head] + mark(buffer.getvalue(), READ_FIX_MARK)
 
 
 def cached(
     key: tuple[str, int], patch: bytes, element_id: str | None, pose: Sequence[float] | None
 ) -> bytes:
-    """`sensor_keyframe` for an immutable preview revision, kept under a byte budget."""
+    return variant((*key, 0), patch, lambda: sensor_keyframe(patch, element_id, pose))
+
+
+def variant(key: tuple[str, int, int], patch: bytes, build: Callable[[], bytes]) -> bytes:
+    """Share one byte budget across immutable scene/version/longest-edge variants."""
+
     with _lock:
         hit = _cache.get(key)
         if hit is not None:
             _cache.move_to_end(key)
             return hit
-    out = sensor_keyframe(patch, element_id, pose)
+    out = build()
     if out is patch:
         return out
     with _lock:

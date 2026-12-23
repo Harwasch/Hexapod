@@ -19,6 +19,7 @@ from app.api.v1.scenes import (
     founding,
     mint,
     operator,
+    preview_pixels,
     save,
     scene,
     stop_scan,
@@ -630,7 +631,7 @@ def suggestion_thumbnail(scan_id: UUID, request: Request, db: DbSession) -> Resp
     if not preview:
         raise NotFoundError("thumbnail", scan_id)
     return Response(
-        thumbnail(preview.content, (320, 320)),
+        thumbnail(preview_pixels(db, preview), (320, 320)),
         media_type="image/jpeg",
         headers={"Cache-Control": "private, no-store"},
     )
@@ -639,7 +640,7 @@ def suggestion_thumbnail(scan_id: UUID, request: Request, db: DbSession) -> Resp
 @router.get("/{scene_id}/thumbnail/{version}", dependencies=operator, response_class=Response)
 def cover(scene_id: UUID, version: int, db: DbSession) -> Response:
     preview = visible_preview(db, scene_id, version)
-    data = thumbnail(preview.content)
+    data = thumbnail(preview_pixels(db, preview))
     return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
 
 
