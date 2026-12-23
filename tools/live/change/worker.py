@@ -16,7 +16,7 @@ from livekit import rtc
 
 from change.engine import Engine
 from change.rebuild import conditional, displacement, intersects, moved_preview
-from change.support import support
+from change.support import placed_chunk, support
 from change.tiles import ChangeSignal, Tile, Tiles
 from change.view import Frame, Renderer
 from link import join
@@ -162,18 +162,32 @@ class Writer:
 
     async def mesh(self, snapshot: Message) -> list[Packet]:
         """The scene's stored mesh chunks (layer mesh), each read once per version."""
-        rows = [e for e in snapshot["elements"] if e["layer"] == "mesh" and e["class"] == "chunk"]
-        self.chunks = {v: p for v, p in self.chunks.items() if v in {e["version"] for e in rows}}
-        for e in rows:
-            if e["version"] in self.chunks:
-                continue
-            async with self.http.get(self.scene + "/previews/" + str(e["version"])) as r:
+        rows = {
+            e["version"]: e
+            for e in snapshot["elements"]
+            if e["layer"] == "mesh" and e["class"] == "chunk"
+        }
+        self.chunks = {v: p for v, p in self.chunks.items() if v in rows}
+
+        async def read(version: int) -> None:
+            async with self.http.get(self.scene + "/previews/" + str(version)) as r:
+                if r.status == 404:
+                    return  # Missing preview or a concurrent scan removal.
                 r.raise_for_status()
                 try:
-                    self.chunks[e["version"]] = Packet.decode(await r.read())
+                    self.chunks[version] = placed_chunk(await r.read(), rows[version]["pose"])
                 except (ValueError, struct.error):
-                    continue
-        return list(self.chunks.values())
+                    return
+
+        missing = [v for v in rows if v not in self.chunks]
+        for i in range(0, len(missing), 4):
+            results = await asyncio.gather(
+                *(read(v) for v in missing[i : i + 4]), return_exceptions=True
+            )
+            for result in results:
+                if isinstance(result, BaseException):
+                    raise result
+        return [self.chunks[v] for v in rows if v in self.chunks]
 
     async def load(self) -> Reality:
         snapshot = await self.request("/snapshot", method="GET")
@@ -185,7 +199,7 @@ class Writer:
                 scan.get("stoppedAt") for scan in snapshot.get("scans", [])
             ):
                 # A phone scan has no tiles: fit them to its stored mesh chunks.
-                tiles.extend(support(await self.mesh(snapshot)))
+                tiles.extend(await asyncio.to_thread(support, await self.mesh(snapshot)))
             if not any(t.name == "floor" for t in tiles):
                 raise BaselinePending("Observe requires a measured floor")
         reality = Reality(Tiles(tiles))

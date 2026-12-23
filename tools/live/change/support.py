@@ -13,6 +13,7 @@ at the mesh's lowest point.
 from math import atan2, cos, sin
 
 import numpy as np
+from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 
 from change.geometry import Box
 from change.tiles import Tile
@@ -26,18 +27,35 @@ THICK = 0.025
 COLOR = 0xB6CDE0
 
 
+def placed_chunk(data: bytes, pose: list[float]) -> Packet:
+    """Place transfers rebase the pose, leaving the immutable mesh packet local."""
+    packet = Packet.decode(data)
+    if packet.kind not in ("add", "update") or not packet.indices:
+        raise ValueError("Expected a mesh")
+    if pose != [0, 0, 0, 0, 0, 0, 1]:
+        xyz = np.asarray(packet.values).reshape(-1, 3)
+        world = Rotation.from_quat(pose[3:]).apply(xyz) + pose[:3]
+        packet.values = tuple(world.ravel())
+    return packet
+
+
 def triangles(packets: list[Packet]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Unit normals, centroids, areas and all vertices."""
     normals, centres, areas, vertices = [], [], [], []
     for p in packets:
-        v = np.asarray(p.values, float).reshape(-1, 3)
-        if not len(v) or not p.indices:
+        if p.kind not in ("add", "update") or not p.indices:
             continue
-        vertices.append(v)
-        a, b, c = (v[np.asarray(p.indices).reshape(-1, 3)[:, k]] for k in range(3))
+        v = np.asarray(p.values, float).reshape(-1, 3)
+        if not np.isfinite(v).all() or np.abs(v).max() >= 2000:
+            continue
+        faces = np.asarray(p.indices).reshape(-1, 3)
+        a, b, c = (v[column] for column in faces.T)
         n = np.cross(b - a, c - a)
         area = np.linalg.norm(n, axis=1) / 2
         ok = area > 1e-7
+        if not ok.any():
+            continue
+        vertices.append(v[np.unique(faces[ok])])
         normals.append(n[ok] / (2 * area[ok, None]))
         centres.append(((a + b + c) / 3)[ok])
         areas.append(area[ok])
@@ -58,8 +76,13 @@ def windows(values: np.ndarray, areas: np.ndarray) -> list[tuple[float, float, n
         return []
     keys = np.floor(values / BIN).astype(int)
     out = []
-    for k in np.unique(keys):
-        members = (keys == k) | (keys == k + 1)
+    # Contiguous index slices avoid keeping one full-size boolean mask per bin.
+    order = np.argsort(keys, kind="stable")
+    bins, starts = np.unique(keys[order], return_index=True)
+    ends = np.r_[starts[1:], len(order)]
+    for i, start in enumerate(starts):
+        adjacent = i + 1 < len(bins) and bins[i + 1] == bins[i] + 1
+        members = order[start : ends[i + 1 if adjacent else i]]
         area = float(areas[members].sum())
         out.append((area, float((areas[members] * values[members]).sum() / area), members))
     return sorted(out, key=lambda w: w[1])
@@ -76,10 +99,10 @@ def support(packets: list[Packet]) -> list[Tile]:
     floors = [
         w
         for w in windows(centres[up, 1], areas[up])
-        if w[0] >= PLANE_AREA and (ceiling is None or w[1] < ceiling - ROOM_HEIGHT)
+        if w[0] >= PLANE_AREA and (ceiling is None or ceiling - w[1] >= ROOM_HEIGHT)
     ]
     observed = bool(floors)
-    floor = floors[0][1] if floors else float(np.percentile(vertices[:, 1], 0.5))
+    floor = floors[0][1] if floors else float(vertices[:, 1].min())
     top = ceiling if ceiling is not None and ceiling > floor else float(vertices[:, 1].max())
 
     vertical = np.abs(normals[:, 1]) < 0.3
@@ -107,7 +130,17 @@ def support(packets: list[Packet]) -> list[Tile]:
 
     (x0, z0), (x1, z1) = extent(yaw, vertices)
     cx, cz = place(yaw, (x0 + x1) / 2, (z0 + z1) / 2)
+    # Engine allocates a dense 10 cm grid, 23 cells high, plus per-camera projections.
+    # Stay pending on a line, a tiny fragment or an implausibly large room.
+    width, depth = x1 - x0, z1 - z0
+    if min(width, depth) < 0.1 or width * depth < PLANE_AREA:
+        return []
+    if not observed and top - floor < WALL_SPAN:
+        return []
     box("floor", np.array([cx, floor - THICK / 2, cz]), (x1 - x0, THICK, z1 - z0), yaw)
+    bounds = tiles[0].bounds
+    if (bounds[3] - bounds[0]) * (bounds[5] - bounds[2]) * 100 * 23 > 2_000_000:
+        return []
     if ceiling is not None and ceiling > floor:
         box("ceiling", np.array([cx, ceiling + THICK / 2, cz]), (x1 - x0, THICK, z1 - z0), yaw)
     for axis in (yaw, yaw + np.pi / 2):
@@ -115,17 +148,18 @@ def support(packets: list[Packet]) -> list[Tile]:
         along = normals[:, [0, 2]] @ u
         on = vertical & (np.abs(along) > 0.85)
         offsets = centres[on][:, [0, 2]] @ u
+        on_centres, on_areas, on_along = centres[on], areas[on], along[on]
         kept: list[float] = []
         for area, at, members in sorted(
-            windows(offsets, areas[on]), key=lambda w: w[0], reverse=True
+            windows(offsets, on_areas), key=lambda w: w[0], reverse=True
         ):
             if area < max(PLANE_AREA, 0.05 * total) or any(abs(k - at) < 0.5 for k in kept):
                 continue
-            points = centres[on][members]
+            points = on_centres[members]
             if np.ptp(points[:, 1]) < WALL_SPAN:
                 continue
             kept.append(at)
-            sign = -1.0 if float(areas[on][members] @ along[on][members]) < 0 else 1.0
+            sign = -1.0 if float(on_areas[members] @ on_along[members]) < 0 else 1.0
             n = sign * u
             heading = atan2(n[0], n[1])  # local z along the inward normal
             (lo, _), (hi, _) = extent(heading, points)

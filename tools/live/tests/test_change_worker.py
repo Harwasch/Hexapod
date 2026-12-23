@@ -99,6 +99,8 @@ async def test_wait_for_measured_floor_and_stop_before_observing(tmp_path, monke
     snapshot = {"scene": {}, "elements": [shell, chunk]}
     # A 4 m square of floor, wound to face up.
     room = Packet("add", 0, (0, 0, 0, 0, 0, 4, 4, 0, 4, 4, 0, 0), 1, 0, (0, 1, 2, 0, 2, 3))
+    # A moved scan keeps the original preview but has a new place-space pose.
+    chunk["pose"] = [10, 1, 3, 0, 1, 0, 0]
     previews = []
 
     def preview(url):
@@ -118,6 +120,7 @@ async def test_wait_for_measured_floor_and_stop_before_observing(tmp_path, monke
         snapshot["scans"] = [{"stoppedAt": "2026-12-20T00:00:00Z"}, {"stoppedAt": None}]
         (tile,) = (await writer.load()).tiles.active.values()
         assert tile.name == "floor" and tile.key.startswith("support:")
+        assert tile.bounds[[0, 2, 3, 4, 5]] == pytest.approx([6, -1, 10, 1, 3])
         assert previews == [writer.scene + "/previews/7"]
         snapshot.pop("scans")
         snapshot["scene"]["stoppedAt"] = "2026-12-20T00:00:00Z"
@@ -193,3 +196,30 @@ def test_registered_bridge_is_placed_but_never_used_as_change_evidence():
     assert "bridge" in receiver.placement.latest
     assert set(receiver.pending) == {"other"}
     assert set(receiver.cameras) == {"other"}
+
+
+async def test_mesh_uses_available_previews_and_evicts_old_versions(monkeypatch):
+    from protocol import Packet
+
+    writer = Writer("http://localhost/scene")
+    chunk = {"class": "chunk", "layer": "mesh", "pose": [0, 0, 0, 0, 0, 0, 1]}
+    good = Packet("add", 0, (0, 0, 0, 0, 0, 1, 1, 0, 1), 1, 0, (0, 1, 2))
+    replies = {1: None, 2: b"bad", 3: Packet("pose", 0, (0,) * 7).encode(), 4: good.encode()}
+
+    def preview(url):
+        data = replies[int(url.rsplit("/", 1)[1])]
+        ctx = MagicMock()
+        response = ctx.__aenter__.return_value
+        response.status = 404 if data is None else 200
+        response.raise_for_status = MagicMock(side_effect=response_error(404) if not data else None)
+        response.read = AsyncMock(return_value=data)
+        return ctx
+
+    monkeypatch.setattr(writer.http, "get", preview)
+    try:
+        rows = [dict(chunk, version=v) for v in replies]
+        assert await writer.mesh({"elements": rows}) == [good]
+        assert await writer.mesh({"elements": []}) == []
+        assert not writer.chunks
+    finally:
+        await writer.close()

@@ -102,3 +102,23 @@ def test_office_prod_copy():
     ceiling = next(t for t in tiles if t.name == "ceiling")
     assert 1.3 < ceiling.bounds[1] < 1.45
     Tiles(tiles)
+
+
+def test_incomplete_or_invalid_scans_do_not_seed_an_observation_grid():
+    floor = quad((0, 0, 0), (0, 0, 4), (4, 0, 0))
+    wall = quad((0, 0, 0), (4, 0, 0), (0, 2, 0))
+    assert support([wall]) == []  # no depth to the room
+    assert support([quad((0, 0, 0), (0, 0, 0), (1, 0, 0))]) == []
+    assert support([quad((0, 0, 0), (0, 0, 1e6), (1e6, 0, 0))]) == []
+    assert support([quad((0, 0, 0), (0, 0, 100), (100, 0, 0))]) == []
+    assert support([quad((0, 0, 0), (0, 0, 0.1), (0.1, 0, 0))]) == []
+    assert support([Packet("pose", 0, (0,) * 7), floor]) == support([floor])
+    broken = quad((0, 0, 0), (0, 0, 4), (4, 0, 0))
+    broken.values = (float("nan"), *broken.values[1:])
+    assert support([broken, floor]) == support([floor])
+
+
+def test_exact_room_height_includes_a_measured_floor():
+    floor = quad((0, 0, 0), (0, 0, 4), (4, 0, 0), steps=1)
+    ceiling = quad((0, 1.8, 0), (4, 0, 0), (0, 0, 4), steps=1)
+    assert support([floor, ceiling])[0].key == "support:floor:0"
