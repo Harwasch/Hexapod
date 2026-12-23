@@ -23,7 +23,7 @@ from agent.geometry import Frame
 from agent.rendering import geometry, overlays, render
 from agent.scene_parts import Scene
 from agent.shell import extract
-from agent.spot import spot
+from agent.spatial import spatial
 from agent.vision import jpeg
 from agent.workspace import LIMIT, Blocked, Workspace, download
 from protocol import Packet
@@ -242,7 +242,7 @@ def studio_tools(job: Studio) -> FastMCP:
 
     @mcp.tool()
     async def build(kind: str = "planes", ref: str = "") -> Row:
-        """Plane and furniture seeds (planes), RGB-D image-to-3D (mesh) or Modal image3d."""
+        """Measured planes and unlabeled spatial clusters (planes), RGB-D image-to-3D (mesh) or Modal image3d."""
         job.step("build")
         if kind == "image3d":
             return await job.remote("image3d", {"f": job.frames[ref]})
@@ -250,13 +250,10 @@ def studio_tools(job: Studio) -> FastMCP:
             return mesh(job.frames[ref])
         views = list(job.frames.values())
         surfaces = await asyncio.to_thread(extract, job.chunks, views)
-        items = await asyncio.to_thread(spot, job.chunks, surfaces, views, [[] for f in views])
+        items = await asyncio.to_thread(spatial, job.chunks, surfaces, views)
         return {
             "planes": [{"name": s.name, "part": s.part.data()} for s in surfaces],
-            "objects": [
-                {"name": i.name, "stage": i.stage, "parts": [p.data() for p in i.parts]}
-                for i in items
-            ],
+            "objects": [{"parts": [p.data() for p in cluster]} for cluster in items],
         }
 
     @mcp.tool()

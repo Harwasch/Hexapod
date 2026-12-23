@@ -392,7 +392,6 @@ class Job:
 
 async def tick(room: Room) -> bool:
     snapshot = await room.api("/snapshot")
-    room.refresh(snapshot["sensors"])
     status = await room.api("/agent")
     scans = snapshot.get("scans", [])
     key = scans[-1]["id"] if scans else snapshot["scene"]["id"]

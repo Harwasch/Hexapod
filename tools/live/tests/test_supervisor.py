@@ -120,7 +120,7 @@ def test_dead_worker_logs_only_frames_and_exception_class(tmp_path, capsys):
 def test_stderr_is_bounded_and_removed_with_the_scene(tmp_path, monkeypatch):
     sid = str(uuid4())
     url = "https://api/api/v1/scenes/" + sid
-    path = service.stderr_path(tmp_path, "agent", url)
+    path = service.stderr_path(tmp_path, "change", url)
     monkeypatch.setattr(service, "STDERR_LIMIT", 10)
     path.write_bytes(b"x" * 11)
     service.trim(path)
@@ -156,6 +156,7 @@ def test_worker_stdout_relays_only_structured_events(tmp_path, capsys, monkeypat
         f'{{"event":"room_joined","token":"{secret}"}}\n'.encode(),
         f"a=ice-pwd:{secret}\n".encode(),
         f'{{"candidate": "ufrag {secret}"}}\n'.encode(),
+        b'{"event":"agent_checked","checked":2,"committed":1}\n',
         b'["room_joined"]\n',
         b"\xff\xfe not text\n",
     ]
@@ -170,6 +171,6 @@ def test_worker_stdout_relays_only_structured_events(tmp_path, capsys, monkeypat
     launch = MagicMock()
     launch.return_value.stdout = io.BytesIO(b"ufrag xY89\n")
     monkeypatch.setattr(subprocess, "Popen", launch)
-    service.spawn("agent", url, tmp_path)
+    service.spawn("change", url, tmp_path)
     assert launch.call_args.kwargs["stdout"] is subprocess.PIPE
     assert launch.call_args.kwargs["stderr"] is not None

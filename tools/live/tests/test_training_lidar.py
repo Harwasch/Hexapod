@@ -35,17 +35,19 @@ async def test_fused_anchor_never_reaches_builder_or_geometry_helpers(monkeypatc
     )
     monkeypatch.setattr(Workspace, "start", AsyncMock())
     extract = MagicMock(return_value=[])
-    spot = MagicMock(return_value=[])
+    spatial = MagicMock(return_value=[[]])
     monkeypatch.setattr(tools, "extract", extract)
-    monkeypatch.setattr(tools, "spot", spot)
+    monkeypatch.setattr(tools, "spatial", spatial)
 
     async def ask(role, prompt, mcp):
         result = await mcp.call_tool("see", {"kind": "lidar"})
         chunk = result[1]["chunk"]
         assert chunk["indices"] and set(chunk["values"][2::3]) == {-2}
         assert chunk["ms"] == 1797811200000
-        await mcp.call_tool("build", {})
-        for helper in (extract, spot):
+        result = await mcp.call_tool("build", {})
+        assert result[1]["objects"] == [{"parts": []}]
+        assert not (tmp_path / "scene.json").exists()
+        for helper in (extract, spatial):
             packets = helper.call_args.args[0]
             assert packets
             for packet in packets:
