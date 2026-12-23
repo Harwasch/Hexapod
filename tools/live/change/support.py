@@ -55,7 +55,7 @@ def triangles(packets: list[Packet]) -> tuple[np.ndarray, np.ndarray, np.ndarray
         ok = area > 1e-7
         if not ok.any():
             continue
-        vertices.append(v[np.unique(faces[ok])])
+        vertices.append(v[faces[ok]])
         normals.append(n[ok] / (2 * area[ok, None]))
         centres.append(((a + b + c) / 3)[ok])
         areas.append(area[ok])
@@ -89,7 +89,8 @@ def windows(values: np.ndarray, areas: np.ndarray) -> list[tuple[float, float, n
 
 
 def support(packets: list[Packet]) -> list[Tile]:
-    normals, centres, areas, vertices = triangles(packets)
+    normals, centres, areas, faces = triangles(packets)
+    vertices = faces.reshape(-1, 3)
     if len(vertices) < 3:
         return []
     down = normals[:, 1] < -0.9
@@ -148,14 +149,15 @@ def support(packets: list[Packet]) -> list[Tile]:
         along = normals[:, [0, 2]] @ u
         on = vertical & (np.abs(along) > 0.85)
         offsets = centres[on][:, [0, 2]] @ u
-        on_centres, on_areas, on_along = centres[on], areas[on], along[on]
+        on_faces, on_areas, on_along = faces[on], areas[on], along[on]
         kept: list[float] = []
         for area, at, members in sorted(
             windows(offsets, on_areas), key=lambda w: w[0], reverse=True
         ):
             if area < max(PLANE_AREA, 0.05 * total) or any(abs(k - at) < 0.5 for k in kept):
                 continue
-            points = on_centres[members]
+            # Plane offsets use centroids, but span needs the full triangles.
+            points = on_faces[members].reshape(-1, 3)
             if np.ptp(points[:, 1]) < WALL_SPAN:
                 continue
             kept.append(at)

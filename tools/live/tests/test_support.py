@@ -122,3 +122,11 @@ def test_exact_room_height_includes_a_measured_floor():
     floor = quad((0, 0, 0), (0, 0, 4), (4, 0, 0), steps=1)
     ceiling = quad((0, 1.8, 0), (4, 0, 0), (0, 0, 4), steps=1)
     assert support([floor, ceiling])[0].key == "support:floor:0"
+
+
+def test_a_wall_reduced_to_two_triangles_keeps_its_full_span():
+    floor = quad((0, 0, 0), (0, 0, 4), (4, 0, 0), steps=1)
+    wall = quad((0, 0, 0), (4, 0, 0), (0, 2.5, 0), steps=1)
+    tiles = support([wall, floor])
+    assert names(tiles) == ["floor", "wall"]
+    assert tiles[1].bounds[[0, 1, 3, 4]] == pytest.approx([0, 0, 4, 2.5])
