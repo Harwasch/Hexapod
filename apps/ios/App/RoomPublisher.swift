@@ -221,7 +221,8 @@
           report = 0
         }
         if let image = frame.image {
-          // Rotation metadata only: the worker keeps sensor-space pixels and intrinsics.
+          // Viewers show this rotation. LiveKit applies it to the pixels the worker
+          // receives, so the frame notice says how to turn them back to sensor space.
           let degrees = PreviewRotation.degrees(upX: transform.columns.0.y, upY: transform.columns.1.y,
             previous: rotation)
           rotation = degrees
@@ -245,7 +246,9 @@
             capturer = buffer
           }
           try await local.publish(
-            data: JSONEncoder().encode(frame.timing), options: DataPublishOptions(topic: "frame"))
+            data: JSONEncoder().encode(
+              FrameNotice(timing: frame.timing, rotation: degrees, print: lumaPrint(image.pixels))),
+            options: DataPublishOptions(topic: "frame"))
         }
         if ms >= report {
           let state: [String: Any] = [
@@ -305,6 +308,18 @@
         data.count < 15 * 1024
       else { return nil }
       return data
+    }
+
+    // Sensor-space pixels exactly as handed to the encoder, so the worker can pair video with this notice.
+    private static func lumaPrint(_ image: CVPixelBuffer) -> [UInt8]? {
+      guard CVPixelBufferGetPlaneCount(image) > 0,
+        CVPixelBufferLockBaseAddress(image, .readOnly) == kCVReturnSuccess
+      else { return nil }
+      defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
+      guard let base = CVPixelBufferGetBaseAddressOfPlane(image, 0) else { return nil }
+      let print = LumaPrint.make(base, width: CVPixelBufferGetWidthOfPlane(image, 0),
+        height: CVPixelBufferGetHeightOfPlane(image, 0), stride: CVPixelBufferGetBytesPerRowOfPlane(image, 0))
+      return print.isEmpty ? nil : print
     }
 
     private static func luma(_ image: CVPixelBuffer) -> [UInt8] {

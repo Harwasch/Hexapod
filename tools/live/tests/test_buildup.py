@@ -81,6 +81,9 @@ def test_robust_fit_and_spz_roundtrip() -> None:
     assert cloud.means[0, 0] < samples[:3, 0].mean()
     assert cloud.rgb[0, 0] > 0.9
     assert cloud.scales[1, 0] > cloud.scales[0, 0]
+    # Office: close surfaces drew 1-2 cm splats on a 4 cm grid, a dot grid with gaps.
+    near = fit([np.array([[0, 0, 0, 1, 1, 1, 0.01, 1], [0.04, 0, 0, 1, 1, 1, 0.01, 1]])])
+    assert np.all(near.scales >= 0.5 * np.ptp(near.means[:, 0]))
     assert cloud.opacity[0] > cloud.opacity[1]
     data = splat_tiles.unpack_spz(cloud.spz())
     assert np.allclose(data["x"], cloud.means[:, 0], atol=0.5 / 4096)

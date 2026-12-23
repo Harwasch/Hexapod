@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import logging
+import math
 import signal
 import struct
 from collections import deque
@@ -24,8 +25,17 @@ from livekit import rtc
 from livekit.rtc.participant import PublishDataError
 from PIL import Image
 
-from buildup.geometry import Cloud, Frame, Selector, fit, supported_depth
+from buildup.geometry import (
+    Cloud,
+    Frame,
+    Selector,
+    fit,
+    full_range_rgb,
+    supported_depth,
+    to_sensor,
+)
 from buildup.mesh import MeshArchive
+from buildup.pairing import best, decode_print, luma_print
 from link import join, ms, post, scene_headers
 from protocol import Packet
 
@@ -58,12 +68,22 @@ def valid_depth(packet: Packet) -> np.ndarray | None:
     return mm if np.any((mm >= 150) & (mm <= 10000)) else None
 
 
+# One ARKit frame is 16.7 ms. Depth from a neighbouring frame is tolerated, nothing older.
+DEPTH_MS = 20
+POSE_MS = 60
+IDENTITY = np.array([0, 0, 0, 0, 0, 0, 1.0])
+
+
 @dataclass
 class Camera:
     poses: deque[Packet] = field(default_factory=lambda: deque(maxlen=60))
     depths: deque[Packet] = field(default_factory=lambda: deque(maxlen=24))
     selector: Selector = field(default_factory=Selector)
     k: np.ndarray | None = None
+    # Notices and video can arrive out of order. Retain a short sensor-clock history.
+    notices: deque[tuple[int, np.ndarray, int | None, np.ndarray | None]] = field(
+        default_factory=lambda: deque(maxlen=24)
+    )
     last_frame: int = 0
     received: int = 0
     scanning: bool = False
@@ -82,24 +102,106 @@ class Camera:
         elif topic == "frame":
             timing = json.loads(data)
             self.k = intrinsics(timing)
+            turn = timing.get("rotation")
             self.last_frame = int(timing["ms"])
+            rotation = turn if type(turn) is int and turn in (0, 90, 180, 270) else None
+            self.notices.append(
+                (self.last_frame, self.k, rotation, decode_print(timing.get("print")))
+            )
             self.received = ms()
         elif topic == "budget":
             budget = json.loads(data)
             self.scanning = budget["level"] == "Scan"
             self.mesh_scanning = self.scanning if budget.get("pin") is None else None
 
+    @property
+    def rotation(self) -> int | None:
+        return self.notices[-1][2] if self.notices else None
+
+    def calibration(self, stamp: int, pending: bool) -> tuple[np.ndarray, int | None]:
+        # LiveKit's nonzero enum is a display turn still to be applied. Its
+        # buffer remains in sensor space. Zero may mean WebRTC baked in the
+        # turn, so use this frame's notice, falling back to gravity if lost.
+        for timestamp, k, rotation, _ in reversed(self.notices):
+            if timestamp == stamp:
+                return k, 0 if pending else rotation
+        # match() requires at least one notice. For an unmatched timestamp
+        # use the last lens, but do not borrow a different frame's rotation.
+        assert self.k is not None
+        return self.k, 0 if pending else None
+
+    @property
+    def printing(self) -> bool:
+        """This phone prints its notices, so its video can be paired exactly."""
+        return any(n[3] is not None for n in self.notices)
+
+    def pair(self, y: np.ndarray, pending: bool) -> int | None:
+        """The notice this decoded luma plane belongs to, or None to drop the frame.
+
+        `y` is as received. Each candidate is compared in its own sensor
+        orientation (its notice's rotation, gravity when it gave none).
+        """
+        prints: dict[tuple[int | None, int], np.ndarray] = {}
+        scores = []
+        for stamp, k, rotation, expected in self.notices:
+            if expected is None:
+                continue
+            turn = 0 if pending else rotation
+            pose = self.pose_at(stamp)
+            if turn is None and pose is None:
+                continue
+            # to_sensor falls back to gravity for a missing or contradicted turn.
+            sensor = to_sensor(y, k, pose if pose is not None else IDENTITY, turn)
+            key = (turn, stamp if turn is None else 0)
+            if key not in prints:
+                prints[key] = luma_print(sensor).astype(np.float32)
+            scores.append((stamp, float(np.abs(prints[key] - expected).mean())))
+
+        def same(a: int, b: int) -> bool:
+            pa, pb = self.pose_at(a), self.pose_at(b)
+            if pa is None or pb is None:
+                return False
+            turn = 2 * math.degrees(
+                math.acos(
+                    min(
+                        1.0,
+                        abs(
+                            float(pa[3:] @ pb[3:])
+                            / (np.linalg.norm(pa[3:]) * np.linalg.norm(pb[3:]))
+                        ),
+                    )
+                )
+            )
+            return bool(np.linalg.norm(pa[:3] - pb[:3]) < 0.01 and turn < 0.5)
+
+        return best(scores, same)
+
+    def pose_at(self, stamp: int) -> np.ndarray | None:
+        if not self.poses:
+            return None
+        pose = min(self.poses, key=lambda p: abs(p.ms - stamp))
+        return np.array(pose.values) if abs(pose.ms - stamp) <= POSE_MS else None
+
     def match(self, timestamp: int) -> tuple[int, np.ndarray, np.ndarray] | None:
+        """Depth and pose for a video frame captured at `timestamp` (0: unknown)."""
         if not self.scanning or self.k is None or not self.depths or not self.poses:
             return None
-        # Video metadata when available. Otherwise use the most recent frame notice
-        # on the same sensor clock. Never project stale depth across track switches.
+        # Never project stale depth across track switches.
         if ms() - self.received > 500:
             return None
-        stamp = timestamp or self.last_frame
+        if timestamp:
+            # Capture time known (video metadata, or a paired print): the same
+            # ARKit frame's depth, or one frame either side, and the image's pose.
+            stamp, depth_ms = timestamp, DEPTH_MS
+        else:
+            # An older phone: only the latest notice, which can be frames away.
+            stamp, depth_ms = self.last_frame, 100
         depth = min(self.depths, key=lambda p: abs(p.ms - stamp))
-        pose = min(self.poses, key=lambda p: abs(p.ms - depth.ms))
-        if abs(depth.ms - stamp) > 100 or abs(pose.ms - depth.ms) > 60:
+        pose = min(self.poses, key=lambda p: abs(p.ms - (stamp if timestamp else depth.ms)))
+        if (
+            abs(depth.ms - stamp) > depth_ms
+            or abs(pose.ms - (stamp if timestamp else depth.ms)) > POSE_MS
+        ):
             return None
         values = np.array(pose.values)
         values[3:] /= np.linalg.norm(values[3:])
@@ -132,6 +234,45 @@ class Camera:
                 return None
             rgb = np.asarray(image.convert("RGB"))
         return Frame(sid, stamp, pose, intrinsics(timing), mm, rgb, ms())
+
+
+def sensor_pixels(
+    frame: rtc.VideoFrame, k: np.ndarray, pose: np.ndarray, turned: int | None = None
+) -> np.ndarray:
+    """A received video frame as a 640-wide RGB image in the camera's own orientation.
+
+    ARKit writes full-range YCbCr, but WebRTC carries no range flag and LiveKit's
+    RGB conversion assumes video range, which clips highlights and deepens
+    colour. Decode the planes as full range instead. The phone's rotation
+    metadata reaches this worker already applied to the pixels (`turned`
+    degrees clockwise, or from the pose when unknown), so turn them back to
+    match `k` and the depth grid.
+    """
+    return sensor_rgb(yuv_planes(frame), k, pose, turned)
+
+
+def yuv_planes(frame: rtc.VideoFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    i420 = frame.convert(rtc.VideoBufferType.I420)
+    w, h = i420.width, i420.height
+    cw, ch = (w + 1) // 2, (h + 1) // 2
+    planes = [i420.get_plane(i) for i in range(3)]
+    if any(p is None for p in planes):
+        raise ValueError("Missing video plane")
+    y = np.frombuffer(planes[0], np.uint8).reshape(h, w)  # type: ignore[arg-type]
+    u = np.frombuffer(planes[1], np.uint8).reshape(ch, cw)  # type: ignore[arg-type]
+    v = np.frombuffer(planes[2], np.uint8).reshape(ch, cw)  # type: ignore[arg-type]
+    return y, u, v
+
+
+def sensor_rgb(
+    planes: tuple[np.ndarray, np.ndarray, np.ndarray],
+    k: np.ndarray,
+    pose: np.ndarray,
+    turned: int | None = None,
+) -> np.ndarray:
+    rgb = to_sensor(full_range_rgb(*planes), k, pose, turned)
+    h, w = rgb.shape[:2]
+    return cv2.resize(rgb, (640, round(640 * h / w)), interpolation=cv2.INTER_AREA)
 
 
 def bounds(points: np.ndarray) -> list[float]:
@@ -404,20 +545,23 @@ async def run(
         stream = rtc.VideoStream(track, capacity=1)
         try:
             async for event in stream:
-                match = camera.match(event.metadata.user_timestamp if event.metadata else 0)
-                if not match or camera.k is None:
+                if not camera.scanning or camera.k is None:
+                    continue
+                stamp = event.metadata.user_timestamp if event.metadata else 0
+                planes = None
+                if not stamp and camera.printing:
+                    planes = yuv_planes(event.frame)
+                    paired = camera.pair(planes[0], pending=bool(event.rotation))
+                    if paired is None:
+                        continue  # drop rather than pair with the wrong depth
+                    stamp = paired
+                match = camera.match(stamp)
+                if not match:
                     continue
                 stamp, pose, depth = match
-                image = event.frame.convert(rtc.VideoBufferType.RGB24)
-                rgb: np.ndarray = np.frombuffer(image.data, np.uint8).reshape(
-                    image.height, image.width, 3
-                )
-                rgb = cv2.resize(
-                    rgb,
-                    (640, round(640 * image.height / image.width)),
-                    interpolation=cv2.INTER_AREA,
-                )
-                frame = Frame(sid, stamp, pose, camera.k, depth, rgb, ms())
+                k, turned = camera.calibration(stamp, pending=bool(event.rotation))
+                rgb = sensor_rgb(planes or yuv_planes(event.frame), k, pose, turned)
+                frame = Frame(sid, stamp, pose, k, depth, rgb, ms())
                 if camera.selector.accept(frame):
                     await add(frame)
         finally:

@@ -41,7 +41,58 @@ export function depthPatch(data: ArrayBuffer) {
   geometry.setAttribute("position", new T.Float32BufferAttribute(position, 3));
   geometry.setAttribute("uv", new T.Float32BufferAttribute(uv, 2));
   geometry.setIndex(index);
-  return { geometry, jpeg: data.slice(end) };
+  return { geometry, jpeg: data.slice(end), k: [fx, fy, cx, cy] as const };
+}
+
+/**
+ * The image is turned 90 degrees from the camera its normalized intrinsics
+ * describe (square pixels: width / height = fy / fx). A square camera cannot tell.
+ */
+export function inverted(width: number, height: number, fx: number, fy: number) {
+  const expected = Math.log(fy / fx),
+    actual = Math.log(width / height);
+  return Math.abs(expected) > 0.15 && Math.abs(actual + expected) < Math.abs(actual - expected);
+}
+
+/**
+ * The phone's clockwise video rotation (`PreviewRotation.degrees`) from gravity,
+ * the same rule as the API's `keyframes.upright`: world up along the image's +X
+ * picks 90 or 270 for a turned image, else 0 or 180.
+ */
+export function upright(pose: number[], turned: boolean) {
+  const [x = 0, y = 0, z = 0, w = 1] = pose.slice(3, 7);
+  const n = Math.hypot(x, y, z, w) || 1;
+  const upX = (2 * (x * y + w * z)) / (n * n),
+    upY = 1 - (2 * (x * x + z * z)) / (n * n);
+  if (turned) return upX > 0 ? 270 : 90;
+  return upY < -Math.abs(upX) ? 180 : 0;
+}
+
+/**
+ * Point sensor-space UVs (v down) at an image shown turned `degrees` clockwise.
+ * Old video keyframes were stored that way; the API now turns them back, so
+ * this only guards against an older server.
+ */
+export function turnUv(uv: Float32Array, degrees: number) {
+  for (let i = 0; i < uv.length; i += 2) {
+    const u = uv[i] ?? 0,
+      v = uv[i + 1] ?? 0;
+    if (degrees === 90) [uv[i], uv[i + 1]] = [1 - v, u];
+    else if (degrees === 270) [uv[i], uv[i + 1]] = [v, 1 - u];
+    else if (degrees === 180) [uv[i], uv[i + 1]] = [1 - u, 1 - v];
+  }
+}
+
+/** The API's comment on a keyframe it turned or re-ranged on read (apps/api keyframes.py). */
+const READ_FIX = "T2KF sensor full-range on read";
+
+/**
+ * The stored pixels were wrong and were corrected on read. Anything fitted from
+ * the stored pixels, such as the worker's first splat tile, carries the old error.
+ */
+export function corrected(jpeg: ArrayBuffer) {
+  const head = new Uint8Array(jpeg, 0, Math.min(jpeg.byteLength, 96));
+  return new TextDecoder("latin1").decode(head).includes(READ_FIX);
 }
 
 /**
@@ -52,9 +103,15 @@ export function depthPatch(data: ArrayBuffer) {
 export const PULL = 0.98;
 
 export async function projection(data: ArrayBuffer, pose: number[]) {
-  const { geometry, jpeg } = depthPatch(data);
+  const { geometry, jpeg, k } = depthPatch(data);
   geometry.scale(PULL, PULL, PULL);
   const bitmap = await createImageBitmap(new Blob([jpeg], { type: "image/jpeg" }));
+  const turned = inverted(bitmap.width, bitmap.height, k[0], k[1]);
+  if (turned) {
+    const uv = geometry.getAttribute("uv") as T.BufferAttribute;
+    turnUv(uv.array as Float32Array, upright(pose, true));
+    uv.needsUpdate = true;
+  }
   const map = new T.Texture(bitmap);
   map.flipY = false;
   map.colorSpace = T.SRGBColorSpace;
@@ -68,6 +125,7 @@ export async function projection(data: ArrayBuffer, pose: number[]) {
   mesh.userData.pick = true;
   return {
     mesh,
+    stale: turned || corrected(jpeg),
     dispose() {
       bitmap.close();
       geometry.dispose();

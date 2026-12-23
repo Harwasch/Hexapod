@@ -131,3 +131,30 @@ import Testing
   let next = gate.take(at: 1.04, recording: true)
   #expect(next?.video == true && next?.depth == true)
 }
+
+// Office: keyframes were stored turned because the worker could not tell how.
+@Test func frameNoticeCarriesThePublishedRotation() throws {
+  let timing = PreviewTiming(ms: 7, fx: 2, fy: 1, cx: 1, cy: 0.5, width: 2, height: 1)
+  let encoder = JSONEncoder()
+  encoder.outputFormatting = .sortedKeys
+  let body = try encoder.encode(FrameNotice(timing: timing, rotation: 90))
+  #expect(String(decoding: body, as: UTF8.self) == #"{"k":[1,1,0.5,0.5],"ms":7,"rotation":90}"#)
+  let printed = try encoder.encode(FrameNotice(timing: timing, rotation: 0, print: [0, 255]))
+  #expect(String(decoding: printed, as: UTF8.self).contains(#""print":"AP8=""#))
+}
+
+// The worker pairs decoded video with its notice by this print (tools/live
+// tests/test_pairing.py checks the same plane gives the same bytes).
+@Test func lumaPrintAveragesCellsRowByRow() {
+  let width = 64, height = 36, stride = 72
+  var plane = [UInt8](repeating: 9, count: stride * height)
+  for y in 0..<height { for x in 0..<width { plane[y * stride + x] = UInt8((x * 3 + y * 5) % 256) } }
+  let print = plane.withUnsafeBytes { LumaPrint.make($0.baseAddress!, width: width, height: height, stride: stride) }
+  #expect(print.count == 32 * 18)
+  // Cell (row 0, column 0) covers x 0-1, y 0-1: (0 + 3 + 5 + 8) / 4.
+  #expect(print[0] == 4)
+  // Cell (row 17, column 31): x 62-63, y 34-35.
+  let last = [62, 63].flatMap { x in [34, 35].map { y in (x * 3 + y * 5) % 256 } }
+  #expect(Int(print[575]) == (last.reduce(0, +) + 2) / 4)
+  #expect(LumaPrint.make(plane, width: 8, height: 8, stride: 8).isEmpty)
+}
