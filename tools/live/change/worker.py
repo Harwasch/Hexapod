@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import os
+import struct
 import tempfile
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -16,10 +17,12 @@ from livekit import rtc
 
 from change.engine import Engine
 from change.rebuild import conditional, displacement, intersects, move_instance, moved_preview
+from change.support import support
 from change.tiles import ChangeSignal, Tile, Tiles
 from change.view import Frame, Renderer
 from link import join
 from movers.track import Tracker
+from protocol import Packet
 from refine import Scheduler, Signal
 from supervisor.jobs import scene_job
 
@@ -147,6 +150,7 @@ class Writer:
             headers={"Authorization": "Bearer " + token} if token else {}
         )
         self.room = rtc.Room()
+        self.chunks: dict[int, Packet] = {}
 
     async def request(self, path: str, body: Any = None, method: str = "POST") -> Any:
         async with self.http.request(method, self.scene + path, json=body) as response:
@@ -157,6 +161,21 @@ class Writer:
         grant = await self.request("/token", {"role": "worker"})
         await join(self.room, grant, "change", rtc.RoomOptions(auto_subscribe=subscribe))
 
+    async def mesh(self, snapshot: Message) -> list[Packet]:
+        """The scene's stored mesh chunks (layer mesh), each read once per version."""
+        rows = [e for e in snapshot["elements"] if e["layer"] == "mesh" and e["class"] == "chunk"]
+        self.chunks = {v: p for v, p in self.chunks.items() if v in {e["version"] for e in rows}}
+        for e in rows:
+            if e["version"] in self.chunks:
+                continue
+            async with self.http.get(self.scene + "/previews/" + str(e["version"])) as r:
+                r.raise_for_status()
+                try:
+                    self.chunks[e["version"]] = Packet.decode(await r.read())
+                except (ValueError, struct.error):
+                    continue
+        return list(self.chunks.values())
+
     async def load(self) -> Reality:
         snapshot = await self.request("/snapshot", method="GET")
         tiles = [
@@ -166,13 +185,8 @@ class Writer:
             if snapshot["scene"].get("stoppedAt") or any(
                 scan.get("stoppedAt") for scan in snapshot.get("scans", [])
             ):
-                tiles.extend(
-                    Tile.read(e)
-                    for e in snapshot["elements"]
-                    if e["layer"] == "agent/shell"
-                    and e["class"] in ("floor", "wall", "ceiling")
-                    and e.get("parts")
-                )
+                # A phone scan has no tiles: fit them to its stored mesh chunks.
+                tiles.extend(support(await self.mesh(snapshot)))
             if not any(t.name == "floor" for t in tiles):
                 raise BaselinePending("Observe requires a measured floor")
         reality = Reality(Tiles(tiles))

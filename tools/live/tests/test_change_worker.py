@@ -100,21 +100,45 @@ async def test_wait_for_measured_floor_and_stop_before_observing(tmp_path, monke
     import pytest
 
     from change.worker import BaselinePending
+    from protocol import Packet
 
     monkeypatch.setenv("LIVE_STATE", str(tmp_path))
     writer = Writer("http://localhost/scenes/" + str(uuid4()))
     floor = next(t for t in baseline() if t.name == "floor")
-    snapshot = {"scene": {}, "elements": [dict(floor.element(["frame"]), layer="agent/shell")]}
+    # The rules-based agent's shell is no source of a floor any more.
+    shell = dict(floor.element(["frame"]), layer="agent/shell")
+    chunk = {"id": "mesh:phone:1", "layer": "mesh", "class": "chunk", "version": 7}
+    snapshot = {"scene": {}, "elements": [shell, chunk]}
+    # A 4 m square of floor, wound to face up.
+    room = Packet("add", 0, (0, 0, 0, 0, 0, 4, 4, 0, 4, 4, 0, 0), 1, 0, (0, 1, 2, 0, 2, 3))
+    previews = []
+
+    def preview(url):
+        previews.append(url)
+        ctx = MagicMock()
+        ctx.__aenter__.return_value.raise_for_status = MagicMock()
+        ctx.__aenter__.return_value.read = AsyncMock(return_value=room.encode())
+        return ctx
+
     monkeypatch.setattr(writer, "request", AsyncMock(return_value=snapshot))
     monkeypatch.setattr(writer, "refine", AsyncMock())
+    monkeypatch.setattr(writer.http, "get", preview)
     try:
         with pytest.raises(BaselinePending):
             await writer.load()
+        assert previews == []
         snapshot["scans"] = [{"stoppedAt": "2026-12-20T00:00:00Z"}, {"stoppedAt": None}]
-        assert (await writer.load()).tiles.active[floor.key].name == "floor"
+        (tile,) = (await writer.load()).tiles.active.values()
+        assert tile.name == "floor" and tile.key.startswith("support:")
+        assert previews == [writer.scene + "/previews/7"]
         snapshot.pop("scans")
         snapshot["scene"]["stoppedAt"] = "2026-12-20T00:00:00Z"
-        assert (await writer.load()).tiles.active[floor.key].name == "floor"
+        await writer.load()
+        # Each chunk version is read once.
+        assert len(previews) == 1
+        snapshot["elements"] = [shell]
+        with pytest.raises(BaselinePending):
+            await writer.load()
     finally:
         await writer.close()
 
