@@ -10,7 +10,7 @@ import { photo } from "./layers/photo";
 import type { memory, Snapshot } from "./store";
 import { journal } from "./journal";
 import { tiles } from "./layers/tiles";
-import { cutaway as cutawayShader, hidden } from "./cutaway";
+import { cutaway as cutawayShader, fit, hidden, type Room, type Surface } from "./cutaway";
 import { orbit } from "./orbit";
 
 const factories = { Photo: photo, Mesh: mesh, "Agent model": agent, Cameras: cameras, Live: live };
@@ -34,7 +34,7 @@ export function stage(
   const ray = new T.Raycaster();
   let cut = false;
   let floor = -0.14;
-  let ceiling = 3;
+  let room: Room | null = null;
   /** Nearest visible reconstruction surface under the cursor, skipping cut walls. */
   function pick(ndc: T.Vector2) {
     ray.setFromCamera(ndc, camera);
@@ -42,17 +42,8 @@ export function stage(
     scene.traverseVisible((node) => {
       if (node instanceof T.Mesh && node.userData.pick) surfaces.push(node);
     });
-    const normal = new T.Matrix3();
     for (const hit of ray.intersectObjects(surfaces, false)) {
-      if (cut) {
-        const n = hit.face
-          ? hit.face.normal
-              .clone()
-              .applyMatrix3(normal.getNormalMatrix(hit.object.matrixWorld))
-              .normalize()
-          : null;
-        if (hidden(hit.point, n, camera.position, controls.target, floor, ceiling)) continue;
-      }
+      if (cut && room && hidden(hit.point, camera.position, room)) continue;
       return hit.point.clone();
     }
     // Empty space: the floor, if it is in front of us and not too far.
@@ -115,10 +106,8 @@ export function stage(
       for (const [name, l] of Object.entries(active)) l.frame?.(name === "Live" ? time : head);
       baseline.frame?.(head);
 
-      if (cut) {
-        bounds();
-        cutaway.update(true, camera.position, controls.target, floor, ceiling);
-      } else cutaway.update(false, camera.position, controls.target, floor, ceiling);
+      if (cut) bounds();
+      cutaway.update(cut, camera.position, room);
       renderer.render(scene, camera);
       fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       const drawn = Date.now();
@@ -175,7 +164,7 @@ export function stage(
     ) as Record<LayerName, ReturnType<typeof mesh>>;
   const layersByName = createLayers();
   let measured = "";
-  /** Floor and ceiling from the drawn reconstruction, refreshed when it changes. */
+  /** Floor, ceiling and walls fitted to the reconstruction, refreshed when it changes. */
   function bounds() {
     const active = review ?? layersByName;
     const sources = [active.Mesh.group, active.Photo.group, baseline.group];
@@ -185,6 +174,7 @@ export function stage(
     if (key === measured) return;
     measured = key;
     const box = new T.Box3();
+    const mesh: Surface[] = [];
     for (const group of sources)
       group.traverse((node) => {
         if (!(node instanceof T.Mesh) || !node.userData.pick) return;
@@ -192,12 +182,20 @@ export function stage(
         if (!geometry.boundingBox) geometry.computeBoundingBox();
         if (geometry.boundingBox)
           box.union(geometry.boundingBox.clone().applyMatrix4(node.matrixWorld));
+        // Planes come from the phone's mesh only: photo patches are noisy depth.
+        if (group === active.Mesh.group)
+          mesh.push({
+            position: geometry.getAttribute("position").array,
+            index: geometry.index?.array,
+            matrix: node.matrixWorld,
+          });
       });
     if (box.isEmpty()) return;
-    floor = box.min.y;
-    ceiling = box.max.y;
-    host.dataset.floor = floor.toFixed(2);
-    host.dataset.ceiling = ceiling.toFixed(2);
+    room = fit(mesh, box);
+    floor = room.floor;
+    host.dataset.floor = room.floor.toFixed(2);
+    host.dataset.ceiling = room.ceiling.toFixed(2);
+    host.dataset.walls = String(room.walls.length);
   }
   const layers = Object.values(layersByName);
   const baseline = tiles(context);

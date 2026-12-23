@@ -1,23 +1,123 @@
 import { expect, test } from "vitest";
-import { Vector3 } from "three";
-import { hidden } from "./cutaway";
+import { Box3, Vector3 } from "three";
+import { cutaway, fit, hidden, regions, type Surface } from "./cutaway";
 
-const eye = new Vector3(0, 6, 8);
-const target = new Vector3(0, 1, 0);
 const v = (x: number, y: number, z: number) => new Vector3(x, y, z);
 
-test("the near wall and the ceiling go, the far wall and the floor stay", () => {
-  // Near wall at z = 2, facing +Z toward the camera.
-  expect(hidden(v(0, 1.2, 2), v(0, 0, 1), eye, target, 0, 2.5)).toBe(true);
-  // Winding does not matter.
-  expect(hidden(v(0, 1.2, 2), v(0, 0, -1), eye, target, 0, 2.5)).toBe(true);
-  // Its skirting stays.
-  expect(hidden(v(0, 0.05, 2), v(0, 0, 1), eye, target, 0, 2.5)).toBe(false);
-  expect(hidden(v(0, 1.2, -2), v(0, 0, 1), eye, target, 0, 2.5)).toBe(false);
-  expect(hidden(v(0, 2.45, -2), v(0, -1, 0), eye, target, 0, 2.5)).toBe(true);
-  expect(hidden(v(0, 0, 1), v(0, 1, 0), eye, target, 0, 2.5)).toBe(false);
-  // A table top near the camera stays.
-  expect(hidden(v(0, 0.75, 1.5), v(0, 1, 0), eye, target, 0, 2.5)).toBe(false);
-  // A side wall, parallel to the view, stays.
-  expect(hidden(v(2, 1.2, 1), v(1, 0, 0), eye, target, 0, 2.5)).toBe(false);
+/** A grid of quads on a plane, wound so the normal is `a` x `b`. */
+function quad(origin: Vector3, a: Vector3, b: Vector3, steps = 8): Surface {
+  const position: number[] = [];
+  const index: number[] = [];
+  for (let i = 0; i <= steps; i++)
+    for (let j = 0; j <= steps; j++) {
+      const p = origin
+        .clone()
+        .addScaledVector(a, i / steps)
+        .addScaledVector(b, j / steps);
+      position.push(p.x, p.y, p.z);
+    }
+  const at = (i: number, j: number) => i * (steps + 1) + j;
+  for (let i = 0; i < steps; i++)
+    for (let j = 0; j < steps; j++)
+      index.push(
+        at(i, j),
+        at(i + 1, j),
+        at(i + 1, j + 1),
+        at(i, j),
+        at(i + 1, j + 1),
+        at(i, j + 1),
+      );
+  return { position, index };
+}
+
+// One corner of a room, scanned from inside, as in the Office place: a wall at
+// z = 3 facing -z, a wall at x = 2 facing -x, a ceiling at y = 1.4 facing down,
+// a desk top at y = 0.3 facing up, and no floor.
+const corner = [
+  quad(v(-1, -1.2, 3), v(0, 2.6, 0), v(3, 0, 0)),
+  quad(v(2, -1.2, 0), v(0, 0, 3), v(0, 2.6, 0)),
+  quad(v(-1, 1.4, 0), v(3, 0, 0), v(0, 0, 3)),
+  quad(v(0, 0.3, 1), v(0, 0, 0.6), v(1, 0, 0)),
+];
+const box = new Box3(v(-1, -1.6, 0), v(2, 1.5, 3));
+
+test("a partial scan gives the walls it saw, its ceiling and no floor", () => {
+  const room = fit(corner, box);
+  expect(room.ceiling).toBeCloseTo(1.4, 1);
+  // The desk top is no floor, so the box stands in.
+  expect(room.floor).toBe(-1.6);
+  expect(room.walls).toHaveLength(2);
+  const byAxis = room.walls.map((w) => [Math.round(w.n[0]) + 0, Math.round(w.n[1]) + 0, w.d]);
+  expect(byAxis).toEqual(
+    expect.arrayContaining([
+      [0, -1, expect.closeTo(-3, 1)],
+      [-1, 0, expect.closeTo(-2, 1)],
+    ]),
+  );
+});
+
+test("walls the camera is outside of and the ceiling are cut; the rest stays", () => {
+  const room = fit(corner, box);
+  const outside = v(6, 6, 8);
+  // Both walls face this camera.
+  expect(hidden(v(0.5, 0, 2.95), outside, room)).toBe(true);
+  expect(hidden(v(1.95, 0, 1.5), outside, room)).toBe(true);
+  // The ceiling goes, the desk and the room's middle stay.
+  expect(hidden(v(0.5, 1.39, 1), outside, room)).toBe(true);
+  expect(hidden(v(0.5, 0.3, 1.3), outside, room)).toBe(false);
+  // The skirting stays.
+  expect(hidden(v(0.5, -1.55, 2.95), outside, room)).toBe(false);
+  // From inside the corner no wall faces the camera, so both stay.
+  const inside = v(0.5, 0.5, 1);
+  expect(hidden(v(0.5, 0, 2.95), inside, room)).toBe(false);
+  expect(hidden(v(1.95, 0, 1.5), inside, room)).toBe(false);
+  // Behind one wall only: that one goes.
+  const behind = v(0.5, 0.5, 6);
+  expect(hidden(v(0.5, 0, 2.95), behind, room)).toBe(true);
+  expect(hidden(v(1.95, 0, 1.5), behind, room)).toBe(false);
+});
+
+test("with no wall in the mesh it clips near the bounding planes", () => {
+  const room = fit([], box);
+  expect(room.walls).toHaveLength(4);
+  expect(hidden(v(0.5, 0, 2.9), v(0.5, 2, 9), room)).toBe(true);
+  expect(hidden(v(0.5, 0, 1.5), v(0.5, 2, 9), room)).toBe(false);
+});
+
+test("splat boxes match the shader rule", () => {
+  const room = fit(corner, box);
+  const eye = v(6, 6, 8);
+  const boxes = regions(room, eye);
+  expect(boxes).toHaveLength(3);
+  const inside = (p: Vector3) =>
+    boxes.some(({ center, yaw, half }) => {
+      const d = p.clone().sub(center);
+      const c = Math.cos(yaw),
+        s = Math.sin(yaw);
+      // Local x is the world direction (cos yaw, 0, -sin yaw).
+      const x = d.x * c - d.z * s,
+        z = d.x * s + d.z * c;
+      return Math.abs(x) < half && Math.abs(d.y) < half && Math.abs(z) < half;
+    });
+  for (const p of [
+    v(0.5, 0, 2.95),
+    v(1.95, 0, 1.5),
+    v(0.5, 1.39, 1),
+    v(0.5, 0.3, 1.3),
+    v(0.5, -1.55, 2.95),
+  ])
+    expect(inside(p)).toBe(hidden(p, eye, room));
+});
+
+test("listeners hear only changes of the cut", () => {
+  const cut = cutaway();
+  const room = fit(corner, box);
+  const heard: (number | null)[] = [];
+  cut.listen((r, eye) => heard.push(r ? regions(r, eye).length : null));
+  cut.update(true, v(6, 6, 8), room);
+  cut.update(true, v(6.5, 6, 8), room);
+  cut.update(true, v(0.5, 0.5, 1), room);
+  cut.update(false, v(0.5, 0.5, 1), room);
+  expect(heard).toEqual([3, 1, null]);
+  expect(cut.uniforms.cutOn.value).toBe(0);
 });
