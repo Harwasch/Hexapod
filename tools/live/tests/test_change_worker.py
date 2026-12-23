@@ -223,3 +223,25 @@ async def test_mesh_uses_available_previews_and_evicts_old_versions(monkeypatch)
         assert not writer.chunks
     finally:
         await writer.close()
+
+
+async def test_low_ceiling_is_rendered_but_never_tracked_as_furniture(tmp_path, monkeypatch):
+    from uuid import uuid4
+
+    monkeypatch.setenv("LIVE_STATE", str(tmp_path))
+    floor = next(t for t in baseline() if t.name == "floor")
+    ceiling = floor.translate(np.array([0, 1.4, 0])).element([])
+    ceiling.update({"id": "ceiling", "class": "ceiling"})
+    snapshot = {"scene": {}, "elements": [floor.element([]), ceiling]}
+    writer = Writer("http://localhost/scenes/" + str(uuid4()))
+    monkeypatch.setattr(writer, "request", AsyncMock(return_value=snapshot))
+    monkeypatch.setattr(writer, "refine", AsyncMock())
+    try:
+        tiles = (await writer.load()).tiles
+        for _ in range(2):
+            assert [box.name for box in tiles.boxes] == ["floor", "ceiling"]
+            assert not tiles.shell.furniture
+            assert "ceiling" not in tiles.active
+            tiles.refresh()
+    finally:
+        await writer.close()

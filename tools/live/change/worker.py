@@ -43,6 +43,20 @@ def event(kind: str, key: str, ms: int, **payload: Any) -> Message:
     }
 
 
+class ObservationTiles(Tiles):
+    """A phone's y origin can put its ceiling in the furniture height range."""
+
+    def __init__(self, tiles: list[Tile]):
+        self.overhead = [part for t in tiles if t.name == "ceiling" for part in t.parts]
+        super().__init__([t for t in tiles if t.name != "ceiling"])
+
+    def refresh(self) -> None:
+        super().refresh()
+        # Keep renderer ids aligned with the change engine's active tile order.
+        # Overhead geometry contributes depth but is never a movable object.
+        self.boxes.extend(self.overhead)
+
+
 class Reality:
     def __init__(self, tiles: Tiles, notify: Callable[[ChangeSignal], None] | None = None):
         self.renderer = Renderer(tiles)
@@ -202,7 +216,7 @@ class Writer:
                 tiles.extend(await asyncio.to_thread(support, await self.mesh(snapshot)))
             if not any(t.name == "floor" for t in tiles):
                 raise BaselinePending("Observe requires a measured floor")
-        reality = Reality(Tiles(tiles))
+        reality = Reality(ObservationTiles(tiles))
         if self.queue is None:
             folder = Path(os.getenv("LIVE_STATE", tempfile.gettempdir()))
             self.queue = Scheduler(folder / f"refine-{UUID(self.scene.rsplit('/', 1)[1])}.sqlite")
