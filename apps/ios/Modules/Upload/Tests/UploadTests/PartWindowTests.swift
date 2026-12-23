@@ -286,3 +286,12 @@ private struct Rig {
   await uploader.drained()  // iOS's late drain is harmless.
   #expect(drained == 1)
 }
+
+@Test func aHoleInTheFirstWindowDoesNotOverfillTheLastWindow() throws {
+  var state = try UploadState(name: "Field", totalBytes: 160 * UInt64(mib))
+  state.partSize = UInt64(mib)
+  try state.acknowledge(part: 2, etag: "two")
+  var started = Set(1...128)
+  started.remove(2)
+  #expect(try state.nextWindow(excluding: started) == [129])
+}

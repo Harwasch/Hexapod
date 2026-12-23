@@ -257,7 +257,7 @@ public struct UploadState: Codable, Equatable, Sendable {
     let open = { (part: Int) in !done.contains(part) && !started.contains(part) }
     guard let first = (1...plan.count).first(where: open) else { return [] }
     let last = min(plan.count, first + Self.windowSize - 1)
-    return (first...last).filter(open)
+    return Array((first...last).filter(open).prefix(max(0, PartLedger.stageLimit - started.count)))
   }
 
   public func save(to url: URL) throws {
