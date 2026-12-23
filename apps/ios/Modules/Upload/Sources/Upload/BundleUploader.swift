@@ -23,6 +23,7 @@ private struct Window: Decodable {
   var partSize: UInt64
   var partsTotal: Int
   var parts: [PartURL]
+  var expiresIn: Int?
 }
 struct Begin: Encodable {
   var name: String
@@ -58,10 +59,13 @@ protocol PartSession: Sendable {
   func activeParts() async throws -> Set<Int>
   func submit(_ request: URLRequest, file: URL, part: Int)
   func cancelAll()
+  /// Cancel the given parts' tasks that have not sent a byte; returns the parts cancelled.
+  func cancel(unstarted parts: Set<Int>) async -> Set<Int>
 }
 
 extension PartSession {
   func cancelAll() {}
+  func cancel(unstarted parts: Set<Int>) async -> Set<Int> { [] }
 }
 
 extension URLSession: PartSession {
@@ -82,6 +86,20 @@ extension URLSession: PartSession {
   }
 
   func cancelAll() { invalidateAndCancel() }
+
+  func cancel(unstarted parts: Set<Int>) async -> Set<Int> {
+    let tasks = await withCheckedContinuation { continuation in
+      getAllTasks { continuation.resume(returning: $0) }
+    }
+    var cancelled: Set<Int> = []
+    for task in tasks where task.state == .running || task.state == .suspended {
+      guard task.countOfBytesSent == 0, let part = task.taskDescription.flatMap(Int.init),
+        parts.contains(part) else { continue }
+      task.cancel()
+      cancelled.insert(part)
+    }
+    return cancelled
+  }
 }
 
 /// One durable archive per instance. Recreate with the same directory/base URL and
@@ -96,8 +114,9 @@ public actor BundleUploader {
   public typealias FinishBackgroundTask = @MainActor @Sendable () -> Void
   private let beginBackgroundTask: @MainActor @Sendable () -> FinishBackgroundTask
   private var background: (any PartSession)?
+  private let clock: @Sendable () -> Date
   // A daemon task can disappear from getAllTasks before its delegate event runs.
-  private var outstanding: Set<Int> = []
+  private var ledger = PartLedger()
   private var retrying = false
   private var windowError: UploadError?
   private var phase: UploadDiagnostics.Phase = .begin
@@ -105,13 +124,15 @@ public actor BundleUploader {
   private var pumping = false
   private var pumpAgain = false
   private var eventsFinished: (@MainActor @Sendable () -> Void)?
+  private var eventsSince: Date?
 
   public init(
     directory: URL, archive: URL? = nil, name: String = "Capture", scanID: UUID? = nil,
     placement: BundlePlacementSource = .bundleGPS, siteID: UUID? = nil, apiBase: URL,
     token: @escaping @Sendable () async throws -> String,
     transport: any APITransport = URLSessionAPITransport(),
-    beginBackgroundTask: @escaping @MainActor @Sendable () -> FinishBackgroundTask = { {} }
+    beginBackgroundTask: @escaping @MainActor @Sendable () -> FinishBackgroundTask = { {} },
+    clock: @escaping @Sendable () -> Date = { Date() }
   ) throws {
     guard
       apiBase.scheme == "https"
@@ -122,6 +143,7 @@ public actor BundleUploader {
     self.token = token
     self.transport = transport
     self.beginBackgroundTask = beginBackgroundTask
+    self.clock = clock
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     let stateURL = directory.appendingPathComponent("upload.json")
     let owned = directory.appendingPathComponent("capture.hexcap")
@@ -152,10 +174,11 @@ public actor BundleUploader {
   init(
     directory: URL, apiBase: URL, token: @escaping @Sendable () async throws -> String,
     transport: any APITransport, session: any PartSession,
-    beginBackgroundTask: @escaping @MainActor @Sendable () -> FinishBackgroundTask = { {} }
+    beginBackgroundTask: @escaping @MainActor @Sendable () -> FinishBackgroundTask = { {} },
+    clock: @escaping @Sendable () -> Date = { Date() }
   ) async throws {
     try self.init(directory: directory, apiBase: apiBase, token: token, transport: transport,
-      beginBackgroundTask: beginBackgroundTask)
+      beginBackgroundTask: beginBackgroundTask, clock: clock)
     background = session
   }
 
@@ -168,7 +191,7 @@ public actor BundleUploader {
   public var snapshot: UploadState { state.displaying(sent: inFlight) }
 
   func sent(part: Int, bytes: Int64) {
-    guard bytes > 0, outstanding.contains(part), !state.completed.contains(where: { $0.partNumber == part }),
+    guard bytes > 0, ledger.contains(part), !state.completed.contains(where: { $0.partNumber == part }),
       let size = state.partSize,
       let chunk = try? ChunkPlan(totalBytes: state.totalBytes, partSize: size).chunk(part)
     else { return }
@@ -184,6 +207,7 @@ public actor BundleUploader {
   public func onBackgroundEventsFinished(_ completion: @escaping @MainActor @Sendable () -> Void) {
     if abandoned { Task { @MainActor in completion() }; return }
     let previous = eventsFinished
+    if previous == nil { eventsSince = clock() }
     eventsFinished = { previous?(); completion() }
     _ = session()
   }
@@ -252,11 +276,12 @@ public actor BundleUploader {
     abandoned = true
     if let completion = eventsFinished {
       eventsFinished = nil
+      eventsSince = nil
       Task { @MainActor in completion() }
     }
     background?.cancelAll()
     background = nil
-    outstanding = []
+    ledger.clear()
     inFlight = [:]
     changes.continuation.finish()
   }
@@ -270,11 +295,38 @@ public actor BundleUploader {
       return
     }
     retrying = false
+    await recover()
     try await advance()
   }
 
+  /// advance() waits while parts are outstanding or a wake is draining. A resume re-checks
+  /// both against the session so neither wait outlives its callbacks: an overdue drain is
+  /// finished here, parts the session lost are signed again, and parts whose URLs would
+  /// lapse before they start are cancelled and re-signed now instead of failing later.
+  private func recover() async {
+    guard !abandoned, !pumping else { return }
+    if eventsFinished != nil {
+      guard let since = eventsSince, PartLedger.overdue(since: since, now: clock()) else { return }
+      await drained()
+    }
+    guard !abandoned, !pumping, eventsFinished == nil, !state.uploadComplete else { return }
+    let session = session()
+    let mark = ledger.revision
+    guard let active = try? await session.activeParts(), !abandoned,
+      !pumping, eventsFinished == nil, ledger.revision == mark else { return }
+    // After a relaunch the ledger is empty and advance() adopts the session's tasks.
+    if !ledger.idle {
+      for part in ledger.reconcile(active: active, now: clock()).sorted() {
+        log(UploadError.invalidState, phase: .parts, part: part)
+      }
+    }
+    let stale = PartLedger.stale(active, signedUntil: state.signedUntil ?? [:], now: clock())
+    // A cancelled task stays listed until completed() reports it, which re-signs it.
+    if !stale.isEmpty { _ = await session.cancel(unstarted: stale) }
+  }
+
   private func advance() async throws {
-    guard !abandoned, eventsFinished == nil, outstanding.isEmpty, !state.uploadComplete else { return }
+    guard !abandoned, eventsFinished == nil, ledger.idle, !state.uploadComplete else { return }
     if pumping {
       pumpAgain = true
       return
@@ -294,7 +346,7 @@ public actor BundleUploader {
         guard !abandoned else { return }
         // A delegate callback crossed the task snapshot. Take a fresh one.
         if pumpAgain || eventsFinished != nil { continue }
-        outstanding = active
+        ledger.adopt(active)
         try removeStaleBodies(keeping: active)
         if !active.isEmpty {
           if state.paused == true || state.lastError != nil {
@@ -336,7 +388,7 @@ public actor BundleUploader {
         await finish?()
         throw error
       }
-    } while pumpAgain && outstanding.isEmpty && !state.uploadComplete
+    } while pumpAgain && ledger.idle && !state.uploadComplete
   }
 
   private func partFile(_ part: Int) -> URL {
@@ -417,6 +469,28 @@ public actor BundleUploader {
       try save()
       return
     }
+    // Sign and start windows up to the stage limit, so iOS carries the rest of the upload
+    // with the app suspended or closed instead of waking it for every window.
+    var started: Set<Int> = []
+    var first: Int? = next
+    while let start = first, started.count < PartLedger.stageLimit {
+      do {
+        started.formUnion(try await startWindow(
+          at: start, excluding: started, path: filePath, archive: archive, session: session))
+      } catch {
+        // Parts already running finish on their own; the next pass signs the rest.
+        if started.isEmpty || abandoned { throw error }
+        log(error, phase: .parts)
+        break
+      }
+      first = try state.nextWindow(excluding: started).first
+    }
+  }
+
+  private func startWindow(
+    at next: Int, excluding started: Set<Int>, path filePath: String, archive: URL,
+    session: any PartSession
+  ) async throws -> Set<Int> {
     let window = try await request(
       filePath + "/parts", method: "POST",
       body: Parts(firstPartNumber: next), as: Window.self)
@@ -432,11 +506,14 @@ public actor BundleUploader {
       else { throw UploadError.invalidPlan }
     }
     state.partSize = window.partSize
-    try save()
-    // Validate and stage the entire batch before starting any tasks. No partial
-    // batch can be running if a short read or a disk write fails.
-    let needed = Set(try state.nextWindow())
+    let needed = Set(try state.nextWindow(excluding: started))
     let parts = window.parts.filter { needed.contains($0.partNumber) }
+    if let seconds = window.expiresIn, seconds > 0 {
+      state.signed(parts.map(\.partNumber), until: clock().addingTimeInterval(TimeInterval(seconds)))
+    }
+    try save()
+    // Validate and stage the entire window before starting any of its tasks. No partial
+    // window can be running if a short read or a disk write fails.
     for part in parts {
       try Self.materialize(try plan.chunk(part.partNumber), archive: archive,
         destination: partFile(part.partNumber))
@@ -446,9 +523,10 @@ public actor BundleUploader {
       put.timeoutInterval = 90
       put.httpMethod = "PUT"
       // Never send the API bearer token to the signed object-storage URL.
-      outstanding.insert(part.partNumber)
+      ledger.submitted(part.partNumber)
       session.submit(put, file: partFile(part.partNumber), part: part.partNumber)
     }
+    return Set(parts.map(\.partNumber))
   }
 
   public static func materialize(_ chunk: UploadChunk, archive: URL, destination: URL) throws {
@@ -489,7 +567,7 @@ public actor BundleUploader {
       try? save()
       return
     }
-    outstanding.remove(part)
+    ledger.finished(part)
     if inFlight.removeValue(forKey: part) != nil { changes.continuation.yield() }
     try? FileManager.default.removeItem(at: partFile(part))
     if error == nil, (200..<300).contains(status), let etag, !etag.isEmpty {
@@ -512,12 +590,13 @@ public actor BundleUploader {
         windowError = error != nil || status == 403 ? .http(0) : failure
       }
     }
-    if outstanding.isEmpty { try? await advance() }
+    if ledger.idle { try? await advance() }
   }
 
   func drained() async {
     guard let completion = eventsFinished else { return }
     eventsFinished = nil
+    eventsSince = nil
     try? await advance()
     // UIKit requires its background-session completion handler on the main thread.
     await completion()
