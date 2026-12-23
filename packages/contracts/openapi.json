@@ -3288,6 +3288,34 @@
         "title": "CameraBookmarkRead",
         "type": "object"
       },
+      "CameraSample": {
+        "additionalProperties": false,
+        "properties": {
+          "before": {
+            "$ref": "#/components/schemas/Metrics"
+          },
+          "ref": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Ref",
+            "type": "string"
+          },
+          "repeat": {
+            "$ref": "#/components/schemas/Metrics"
+          },
+          "score": {
+            "$ref": "#/components/schemas/Metrics"
+          }
+        },
+        "required": [
+          "ref",
+          "before",
+          "repeat",
+          "score"
+        ],
+        "title": "CameraSample",
+        "type": "object"
+      },
       "CandidateRequest": {
         "additionalProperties": false,
         "properties": {
@@ -5642,6 +5670,27 @@
           "explanation"
         ],
         "title": "CommandResult",
+        "type": "object"
+      },
+      "Comparison": {
+        "additionalProperties": false,
+        "properties": {
+          "depthMm": {
+            "$ref": "#/components/schemas/MetricDecision"
+          },
+          "lpips": {
+            "$ref": "#/components/schemas/MetricDecision"
+          },
+          "psnr": {
+            "$ref": "#/components/schemas/MetricDecision"
+          }
+        },
+        "required": [
+          "psnr",
+          "lpips",
+          "depthMm"
+        ],
+        "title": "Comparison",
         "type": "object"
       },
       "ConsistencyRequest": {
@@ -17553,6 +17602,45 @@
         "title": "MessageRead",
         "type": "object"
       },
+      "MetricDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "gainThreshold": {
+            "title": "Gainthreshold",
+            "type": "number"
+          },
+          "noise": {
+            "title": "Noise",
+            "type": "number"
+          },
+          "pairedSe": {
+            "title": "Pairedse",
+            "type": "number"
+          },
+          "repeatSpread": {
+            "title": "Repeatspread",
+            "type": "number"
+          },
+          "verdict": {
+            "enum": [
+              "gain",
+              "within",
+              "regression"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repeatSpread",
+          "pairedSe",
+          "noise",
+          "gainThreshold",
+          "verdict"
+        ],
+        "title": "MetricDecision",
+        "type": "object"
+      },
       "Metrics": {
         "additionalProperties": false,
         "properties": {
@@ -17702,6 +17790,15 @@
             "title": "Reviewer",
             "type": "string"
           },
+          "samples": {
+            "items": {
+              "$ref": "#/components/schemas/CameraSample"
+            },
+            "maxItems": 256,
+            "minItems": 1,
+            "title": "Samples",
+            "type": "array"
+          },
           "score": {
             "$ref": "#/components/schemas/Metrics"
           },
@@ -17721,6 +17818,7 @@
           "held",
           "before",
           "score",
+          "samples",
           "objects",
           "source"
         ],
@@ -17752,6 +17850,16 @@
             },
             "title": "Changed",
             "type": "array"
+          },
+          "comparison": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Comparison"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "region": {
             "maxLength": 160,
@@ -28125,6 +28233,116 @@
           "checkedAt"
         ],
         "title": "StorageReconciliation",
+        "type": "object"
+      },
+      "StoredModel": {
+        "additionalProperties": false,
+        "properties": {
+          "approved": {
+            "title": "Approved",
+            "type": "boolean"
+          },
+          "author": {
+            "enum": [
+              "opus",
+              "astra"
+            ],
+            "title": "Author",
+            "type": "string"
+          },
+          "before": {
+            "$ref": "#/components/schemas/Metrics"
+          },
+          "comparison": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Comparison"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "evidence": {
+            "items": {
+              "maxLength": 160,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 256,
+            "minItems": 1,
+            "title": "Evidence",
+            "type": "array"
+          },
+          "held": {
+            "items": {
+              "maxLength": 160,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 256,
+            "minItems": 1,
+            "title": "Held",
+            "type": "array"
+          },
+          "lease": {
+            "format": "uuid",
+            "title": "Lease",
+            "type": "string"
+          },
+          "objects": {
+            "items": {
+              "$ref": "#/components/schemas/ObjectModel"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Objects",
+            "type": "array"
+          },
+          "parent": {
+            "minimum": 0.0,
+            "title": "Parent",
+            "type": "integer"
+          },
+          "reviewer": {
+            "enum": [
+              "opus",
+              "astra"
+            ],
+            "title": "Reviewer",
+            "type": "string"
+          },
+          "samples": {
+            "items": {
+              "$ref": "#/components/schemas/CameraSample"
+            },
+            "maxItems": 256,
+            "title": "Samples",
+            "type": "array"
+          },
+          "score": {
+            "$ref": "#/components/schemas/Metrics"
+          },
+          "source": {
+            "maxLength": 1400000,
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lease",
+          "parent",
+          "author",
+          "reviewer",
+          "approved",
+          "evidence",
+          "held",
+          "before",
+          "score",
+          "objects",
+          "source"
+        ],
+        "title": "StoredModel",
         "type": "object"
       },
       "Suggestion": {
@@ -51428,7 +51646,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ModelDraft"
+                  "$ref": "#/components/schemas/StoredModel"
                 }
               }
             },

@@ -21,13 +21,26 @@ class Metrics(CamelModel):
     lpips: FiniteFloat
     depth_mm: FiniteFloat = Field(ge=0)
 
-    def improves(self, old: "Metrics") -> bool:
-        return (
-            self != old
-            and self.psnr >= old.psnr
-            and self.lpips <= old.lpips
-            and self.depth_mm <= old.depth_mm
-        )
+
+class CameraSample(CamelModel):
+    ref: Name
+    before: Metrics
+    repeat: Metrics
+    score: Metrics
+
+
+class MetricDecision(CamelModel):
+    repeat_spread: FiniteFloat
+    paired_se: FiniteFloat
+    noise: FiniteFloat
+    gain_threshold: FiniteFloat
+    verdict: Literal["gain", "within", "regression"]
+
+
+class Comparison(CamelModel):
+    psnr: MetricDecision
+    lpips: MetricDecision
+    depth_mm: MetricDecision
 
 
 def validate_photo(raw: bytes) -> None:
@@ -136,6 +149,7 @@ class ModelDraft(CamelModel):
     held: list[Name] = Field(min_length=1, max_length=256)
     before: Metrics
     score: Metrics
+    samples: list[CameraSample] = Field(min_length=1, max_length=256)
     objects: list[ObjectModel] = Field(min_length=1, max_length=64)
     # Opaque source and notes restored only inside a new sandbox.
     source: str = Field(max_length=1_400_000)
@@ -145,6 +159,13 @@ class ModelDraft(CamelModel):
         if sum(len(o.mesh_base64 or "") for o in self.objects) > 4_194_304:
             raise ValueError("Oversized model")
         return self
+
+
+class StoredModel(ModelDraft):
+    # Pre-ratchet versions remain readable and restorable. Only new submissions
+    # require samples, and only the server can attach the computed comparison.
+    samples: list[CameraSample] = Field(default_factory=list, max_length=256)
+    comparison: Comparison | None = None
 
 
 class ModelVersion(CamelModel):
@@ -158,6 +179,7 @@ class ModelVersion(CamelModel):
     changed: list[str]
     removed: list[str]
     restored: int | None = None
+    comparison: Comparison | None = None
 
 
 class AgentEnabled(CamelModel):

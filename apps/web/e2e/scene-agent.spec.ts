@@ -80,6 +80,8 @@ test("only a reviewed simulation commit populates the model and survives reload"
       parts: [{ pose: [1.55, 0.47, 0.51, 0, 0, 0, 1], size: [0.96, 0.94, 0.92], color: 0x6392af }],
       bounds: [1.07, 0, 0.05, 2.03, 0.94, 0.97],
     };
+    const before = { psnr: 12, lpips: 0.5, depthMm: 300 };
+    const score = { psnr: 15, lpips: 0.4, depthMm: 200 };
     const draft = {
       lease: lease.id,
       parent: 0,
@@ -88,8 +90,9 @@ test("only a reviewed simulation commit populates the model and survives reload"
       approved: true,
       evidence: [frames[0]!.id],
       held: [frames[1]!.id],
-      before: { psnr: 12, lpips: 0.5, depthMm: 300 },
-      score: { psnr: 15, lpips: 0.4, depthMm: 200 },
+      before,
+      score,
+      samples: [{ ref: frames[1]!.id, before, repeat: before, score }],
       objects: [chair],
       source: "{}",
     };
@@ -98,7 +101,11 @@ test("only a reviewed simulation commit populates the model and survives reload"
       409,
     );
     expect((await snapshot()).elements.some((e) => e.layer.startsWith("agent/"))).toBe(false);
-    expect((await request.post(versions, { data: draft })).ok()).toBe(true);
+    const published = await request.post(versions, { data: draft });
+    expect(published.ok()).toBe(true);
+    expect(await published.json()).toMatchObject({
+      version: { comparison: { psnr: { verdict: "gain" } } },
+    });
     expect(
       (
         await request.post(root + "/agent/steps", { data: { lease: lease.id, action: "done" } })

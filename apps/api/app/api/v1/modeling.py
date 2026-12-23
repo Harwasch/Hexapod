@@ -14,6 +14,7 @@ from app.models.scene_library import LibraryEntry
 from app.schemas import modeling as m
 from app.schemas.scene import ElementCreate, RevisionCreate, RevisionRead
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
+from app.services.model_ratchet import assess
 from app.services.scene_history import MODEL_PREFIX, visible_elements
 
 router = APIRouter(prefix="/scenes/{scene_id}/agent", tags=["scenes"], dependencies=operator)
@@ -160,19 +161,19 @@ def step(scene_id: UUID, value: m.Step, db: DbSession) -> m.AgentStatus:
 
 
 @router.get("/versions/{version}")
-def model(scene_id: UUID, version: int, db: DbSession) -> m.ModelDraft:
+def model(scene_id: UUID, version: int, db: DbSession) -> m.StoredModel:
     scene(db, scene_id)
     record = db.get(LibraryEntry, (scene_id, "agent", "model", version))
     if not record:
         raise NotFoundError("Agent model", version)
-    return m.ModelDraft.model_validate(record.data)
+    return m.StoredModel.model_validate(record.data)
 
 
 def publish(
     db: DbSession,
     head: Scene,
     state: m.AgentStatus,
-    draft: m.ModelDraft,
+    draft: m.StoredModel,
     region: str,
     restored: int | None = None,
 ) -> m.Publication:
@@ -234,6 +235,7 @@ def publish(
         changed=changed,
         removed=removed,
         restored=restored,
+        comparison=draft.comparison,
     )
     db.add(
         LibraryEntry(
@@ -249,44 +251,31 @@ def publish(
     return m.Publication(version=info, revisions=result)
 
 
-def clears_repeat_noise(stored: m.Metrics, repeated: m.Metrics, candidate: m.Metrics) -> bool:
-    """Use the two persisted measurements of the identical parent on these cameras.
-
-    A candidate must beat both measurements without any regression. Require at
-    least one gain over the stored parent larger than that metric's observed
-    run-to-run spread. No device-specific epsilon or slack for regressions.
-    """
-    return candidate.improves(stored) and any(
-        abs(new - old) > abs(repeat - old)
-        for old, repeat, new in (
-            (stored.psnr, repeated.psnr, candidate.psnr),
-            (stored.lpips, repeated.lpips, candidate.lpips),
-            (stored.depth_mm, repeated.depth_mm, candidate.depth_mm),
-        )
-    )
-
-
 @router.post("/versions")
 def commit(scene_id: UUID, value: m.ModelDraft, db: DbSession) -> m.Publication:
     head = enabled_scene(db, scene_id)
     state = status(db, head)
     lease = owner(db, head, state, value.lease)
-    if (
-        not value.approved
-        or value.author == value.reviewer
-        or not value.score.improves(value.before)
-    ):
-        raise ConflictError("Independent review and strict improvement required")
+    if not value.approved or value.author == value.reviewer:
+        raise ConflictError("Independent review required")
+    try:
+        result = assess([row.model_dump(by_alias=True) for row in value.samples], value.held)
+    except (ValueError, OverflowError) as exc:
+        raise ConflictError("Invalid held camera measurements") from exc
+    if result.before != value.before.model_dump(
+        by_alias=True
+    ) or result.score != value.score.model_dump(by_alias=True):
+        raise ConflictError("Scores do not match held camera measurements")
+    if not result.improved:
+        raise ConflictError("No improvement beyond measured noise or a metric regressed")
     if state.versions:
-        last = state.versions[-1]
-        old = model(scene_id, last.version, db)
-        if set(old.held) == set(value.held) and not clears_repeat_noise(
-            old.score, value.before, value.score
-        ):
-            raise ConflictError("No improvement beyond measured parent variation")
+        old = model(scene_id, state.versions[-1].version, db)
         if set(old.held) & set(value.evidence) or set(old.evidence) & set(value.held):
             raise ConflictError("Evidence changed partition")
-    return publish(db, head, state, value, lease.region)
+    stored = m.StoredModel(
+        **value.model_dump(), comparison=m.Comparison.model_validate(result.comparison)
+    )
+    return publish(db, head, state, stored, lease.region)
 
 
 @router.post("/rollback/{version}")

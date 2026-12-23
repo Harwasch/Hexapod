@@ -69,6 +69,7 @@ def test_leased_review_and_history(client: TestClient, monkeypatch: MonkeyPatch)
         held=["kf:2"],
         before=before,
         score=score,
+        samples=[dict(ref="kf:2", before=before, repeat=before, score=score)],
         objects=[box, lamp],
         source="code",
     )
@@ -81,7 +82,11 @@ def test_leased_review_and_history(client: TestClient, monkeypatch: MonkeyPatch)
         dict(score=dict(score, lpips=0.51)),
         dict(score=dict(score, depthMm=21)),
     ):
-        assert client.post(versions, json={**draft, **update}).status_code == 409
+        proposal = {**draft, **update}
+        proposal["samples"] = [
+            dict(ref="kf:2", before=before, repeat=before, score=proposal["score"])
+        ]
+        assert client.post(versions, json=proposal).status_code == 409
     for bad in (
         patch[:-1],
         patch + b"x",
@@ -115,33 +120,31 @@ def test_leased_review_and_history(client: TestClient, monkeypatch: MonkeyPatch)
         before=score,
         score=dict(score, lpips=0.4),
     )
-    # Exercise adjacent floats without using them to calibrate a tolerance.
-    repeated = dict(score, lpips=math.nextafter(score["lpips"], math.inf))
-    touches["before"] = repeated
-    for candidate in (
-        score,  # An apparent improvement over the repeat alone.
-        dict(score, lpips=repeated["lpips"], psnr=11),  # Worse than the stored score.
-        dict(score, lpips=math.nextafter(score["lpips"], 0)),  # Inside the measured spread.
-    ):
-        assert client.post(versions, json=dict(touches, score=candidate)).status_code == 409
-    better_repeat = dict(score, lpips=math.nextafter(score["lpips"], 0))
-    assert (
-        client.post(
-            versions, json=dict(touches, before=better_repeat, score=dict(score, psnr=11))
-        ).status_code
-        == 409
-    )
-    accepted = client.post(versions, json=touches)
+    # Same held camera. A single camera can measure repeat noise only.
+    repeat = dict(score, psnr=11)
+    for candidate in (score, repeat, dict(score, psnr=12, depthMm=21)):
+        samples = [dict(ref="kf:2", before=score, repeat=repeat, score=candidate)]
+        assert (
+            client.post(versions, json=dict(touches, score=candidate, samples=samples)).status_code
+            == 409
+        )
+    candidate = dict(score, psnr=9, lpips=0.4)  # loss at the noise boundary, gain elsewhere
+    samples = [dict(ref="kf:2", before=score, repeat=repeat, score=candidate)]
+    accepted = client.post(versions, json=dict(touches, score=candidate, samples=samples))
     assert accepted.status_code == 200
     assert accepted.json()["revisions"][0]["op"] == "remove"
-    assert client.get(versions + "/2").json()["before"] == repeated
+    compared = client.get(versions + "/2").json()["comparison"]
+    assert compared["psnr"]["verdict"] == "within" and compared["psnr"]["noise"] == 1
+    assert compared["lpips"]["verdict"] == "gain"
     tasks = client.post(
         url + "/steps", json=dict(lease=lease, action="done", scheduleSeconds=180)
     ).json()["tasks"]
     assert len(tasks) == 1 and tasks[0]["id"] != task and tasks[0]["region"] == "west"
     assert client.post(url + "/claim", json=dict(claim, task=tasks[0]["id"])).status_code == 409
     assert client.post(url + "/claim", json=claim).status_code == 409
-    assert client.post(url + "/rollback/1").json()["version"]["version"] == 3
+    restored_version = client.post(url + "/rollback/1").json()["version"]
+    assert restored_version["version"] == 3
+    assert restored_version["comparison"] == first["version"]["comparison"]
     historical = client.get(versions + "/1")
     assert historical.is_success, historical.text
     assert historical.json()["objects"] == [box, lamp]
@@ -291,3 +294,83 @@ def test_agent_switch_requires_operator(client: TestClient, monkeypatch: MonkeyP
     assert client.get(url, headers=auth).json() == {"enabled": True}
     assert client.put(url, json={"enabled": "false"}, headers=auth).status_code == 422
     assert client.put(url, json={"enabled": False}, headers=auth).is_success
+
+
+def test_office_paired_gate_and_evidence(client: TestClient) -> None:
+    """Use the Office aggregate scores with synthetic per-camera variation."""
+    scene = ROOT + "/" + client.post(ROOT, json={"name": "Office"}).json()["id"]
+    pose = [0, 0, 0, 0, 0, 0, 1]
+    bounds = [-1] * 3 + [1] * 3
+    held = ["kf:a", "kf:b", "kf:c", "kf:d"]
+    for ref in ["kf:train", *held]:
+        frame = {
+            "id": ref,
+            "class": "keyframe",
+            "layer": "photo",
+            "pose": pose,
+            "bounds": bounds,
+            "provenance": "observed",
+            "evidenceRefs": [],
+        }
+        assert client.post(scene + "/versions", json=dict(op="upsert", element=frame)).is_success
+    claim = dict(region="room", fingerprint="one", scan=None)
+    lease = client.post(scene + "/agent/claim", json=claim).json()["lease"]["id"]
+    part = dict(pose=pose, size=[1, 1, 1], color=0)
+    wall = dict(key="wall", name="Wall", stage="shell", bounds=bounds, parts=[part])
+    before = dict(psnr=15.45, lpips=0.46623, depthMm=266)
+    score = dict(psnr=15.52, lpips=0.46646, depthMm=251)
+    samples = [
+        dict(ref=ref, before=before, repeat=before, score=dict(score, lpips=score["lpips"] + d))
+        for ref, d in zip(held, [-0.001, 0.001] * 2, strict=True)
+    ]
+    draft = dict(
+        lease=lease,
+        parent=0,
+        author="opus",
+        reviewer="astra",
+        approved=True,
+        evidence=["kf:train"],
+        held=held,
+        before=before,
+        score=score,
+        objects=[wall],
+        samples=samples,
+        source="test",
+    )
+    url = scene + "/agent/versions"
+    # The same aggregate loss with no paired variation is a real regression.
+    flat = [dict(row, score=score) for row in samples]
+    assert client.post(url, json=dict(draft, samples=flat)).status_code == 409
+    assert client.post(url, json=dict(draft, samples=flat, noise={"lpips": 1})).status_code == 422
+    assert client.post(url, json=dict(draft, comparison={})).status_code == 422
+    # A 1 mm mean gain with a paired SE of sqrt(3) mm cannot win by itself.
+    uncertain = [
+        dict(row, score=dict(before, depthMm=depth))
+        for row, depth in zip(samples, [262, 268, 262, 268], strict=True)
+    ]
+    assert (
+        client.post(
+            url, json=dict(draft, score=dict(before, depthMm=265), samples=uncertain)
+        ).status_code
+        == 409
+    )
+    # The repeat floor also applies on the first comparison against the photo mesh.
+    drift = [dict(row, repeat=score) for row in samples]
+    assert client.post(url, json=dict(draft, samples=drift)).status_code == 409
+    assert client.post(url, json=dict(draft, samples=samples[:-1])).status_code == 409
+    assert client.post(url, json=dict(draft, samples=[samples[0]] * 4)).status_code == 409
+    assert client.post(url, json=dict(draft, before=dict(before, psnr=1))).status_code == 409
+    assert client.post(url, json=dict(draft, score=dict(score, psnr=99))).status_code == 409
+    legacy = {k: v for k, v in draft.items() if k != "samples"}
+    assert client.post(url, json=legacy).status_code == 422
+    result = client.post(url, json=draft)
+    assert result.is_success, result.text
+    comparison = result.json()["version"]["comparison"]
+    assert comparison["lpips"]["verdict"] == "within"
+    assert comparison["lpips"]["repeatSpread"] == 0
+    assert math.isclose(comparison["lpips"]["noise"], 0.001 / math.sqrt(3))
+    assert comparison["lpips"]["gainThreshold"] == 2 * comparison["lpips"]["noise"]
+    assert comparison["depthMm"]["verdict"] == comparison["psnr"]["verdict"] == "gain"
+    assert client.get(scene + "/agent").json()["versions"][0]["comparison"] == comparison
+    stored = client.get(url + "/1").json()
+    assert stored["samples"] == samples and stored["comparison"] == comparison

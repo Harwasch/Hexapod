@@ -5764,6 +5764,14 @@ export interface components {
              */
             siteId: string;
         };
+        /** CameraSample */
+        CameraSample: {
+            before: components["schemas"]["Metrics"];
+            /** Ref */
+            ref: string;
+            repeat: components["schemas"]["Metrics"];
+            score: components["schemas"]["Metrics"];
+        };
         /** CandidateRequest */
         CandidateRequest: {
             /**
@@ -6728,6 +6736,12 @@ export interface components {
              * @constant
              */
             source?: "vision-llm";
+        };
+        /** Comparison */
+        Comparison: {
+            depthMm: components["schemas"]["MetricDecision"];
+            lpips: components["schemas"]["MetricDecision"];
+            psnr: components["schemas"]["MetricDecision"];
         };
         /** ConsistencyRequest */
         ConsistencyRequest: {
@@ -10783,6 +10797,22 @@ export interface components {
              */
             role: "user" | "assistant";
         };
+        /** MetricDecision */
+        MetricDecision: {
+            /** Gainthreshold */
+            gainThreshold: number;
+            /** Noise */
+            noise: number;
+            /** Pairedse */
+            pairedSe: number;
+            /** Repeatspread */
+            repeatSpread: number;
+            /**
+             * Verdict
+             * @enum {string}
+             */
+            verdict: "gain" | "within" | "regression";
+        };
         /** Metrics */
         Metrics: {
             /** Depthmm */
@@ -10841,6 +10871,8 @@ export interface components {
              * @enum {string}
              */
             reviewer: "opus" | "astra";
+            /** Samples */
+            samples: components["schemas"]["CameraSample"][];
             score: components["schemas"]["Metrics"];
             /** Source */
             source: string;
@@ -10860,6 +10892,7 @@ export interface components {
             before: components["schemas"]["Metrics"];
             /** Changed */
             changed: string[];
+            comparison?: components["schemas"]["Comparison"] | null;
             /** Region */
             region: string;
             /** Removed */
@@ -14460,6 +14493,41 @@ export interface components {
             /** Truncated */
             truncated: boolean;
         };
+        /** StoredModel */
+        StoredModel: {
+            /** Approved */
+            approved: boolean;
+            /**
+             * Author
+             * @enum {string}
+             */
+            author: "opus" | "astra";
+            before: components["schemas"]["Metrics"];
+            comparison?: components["schemas"]["Comparison"] | null;
+            /** Evidence */
+            evidence: string[];
+            /** Held */
+            held: string[];
+            /**
+             * Lease
+             * Format: uuid
+             */
+            lease: string;
+            /** Objects */
+            objects: components["schemas"]["ObjectModel"][];
+            /** Parent */
+            parent: number;
+            /**
+             * Reviewer
+             * @enum {string}
+             */
+            reviewer: "opus" | "astra";
+            /** Samples */
+            samples?: components["schemas"]["CameraSample"][];
+            score: components["schemas"]["Metrics"];
+            /** Source */
+            source: string;
+        };
         /**
          * Suggestion
          * @description A weak or ambiguous match. The phone shows it and asks Join or New.
@@ -15429,6 +15497,7 @@ export type SchemaCalibrationCreate = components['schemas']['CalibrationCreate']
 export type SchemaCalibrationRead = components['schemas']['CalibrationRead'];
 export type SchemaCameraBookmarkCreate = components['schemas']['CameraBookmarkCreate'];
 export type SchemaCameraBookmarkRead = components['schemas']['CameraBookmarkRead'];
+export type SchemaCameraSample = components['schemas']['CameraSample'];
 export type SchemaCandidateRequest = components['schemas']['CandidateRequest'];
 export type SchemaCandidateResult = components['schemas']['CandidateResult'];
 export type SchemaCapabilities = components['schemas']['Capabilities'];
@@ -15471,6 +15540,7 @@ export type SchemaClarificationOption = components['schemas']['ClarificationOpti
 export type SchemaCoarseLocation = components['schemas']['CoarseLocation'];
 export type SchemaCommandRequest = components['schemas']['CommandRequest'];
 export type SchemaCommandResult = components['schemas']['CommandResult'];
+export type SchemaComparison = components['schemas']['Comparison'];
 export type SchemaConsistencyRequest = components['schemas']['ConsistencyRequest'];
 export type SchemaConsistencyResult = components['schemas']['ConsistencyResult'];
 export type SchemaControlPointFit = components['schemas']['ControlPointFit'];
@@ -15672,6 +15742,7 @@ export type SchemaMemberRead = components['schemas']['MemberRead'];
 export type SchemaMembershipWrite = components['schemas']['MembershipWrite'];
 export type SchemaMemoryQuery = components['schemas']['MemoryQuery'];
 export type SchemaMessageRead = components['schemas']['MessageRead'];
+export type SchemaMetricDecision = components['schemas']['MetricDecision'];
 export type SchemaMetrics = components['schemas']['Metrics'];
 export type SchemaMissingObject = components['schemas']['MissingObject'];
 export type SchemaModelDraft = components['schemas']['ModelDraft'];
@@ -15847,6 +15918,7 @@ export type SchemaStatedAccuracy = components['schemas']['StatedAccuracy'];
 export type SchemaStatusEvent = components['schemas']['StatusEvent'];
 export type SchemaStep = components['schemas']['Step'];
 export type SchemaStorageReconciliation = components['schemas']['StorageReconciliation'];
+export type SchemaStoredModel = components['schemas']['StoredModel'];
 export type SchemaSuggestion = components['schemas']['Suggestion'];
 export type SchemaSurveyCreate = components['schemas']['SurveyCreate'];
 export type SchemaSurveyLocator = components['schemas']['SurveyLocator'];
@@ -28827,7 +28899,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ModelDraft"];
+                    "application/json": components["schemas"]["StoredModel"];
                 };
             };
             /** @description Missing or wrong write token */
