@@ -103,7 +103,14 @@ export function stage(
       // Movers keep wall time so forward predictions stay in the future.
       const head = at ?? Number.POSITIVE_INFINITY;
       const active = review ?? layersByName;
-      for (const [name, l] of Object.entries(active)) l.frame?.(name === "Live" ? time : head);
+      for (const [name, l] of Object.entries(active)) {
+        // mesh.frame skips hidden layers. Still resolve the current anchors for
+        // Photo and Agent cuts, including during a seek with Mesh switched off.
+        const resolveHidden = name === "Mesh" && cut && !l.group.visible;
+        if (resolveHidden) l.group.visible = true;
+        l.frame?.(name === "Live" ? time : head);
+        if (resolveHidden) l.group.visible = false;
+      }
       baseline.frame?.(head);
 
       if (cut) bounds();
@@ -163,40 +170,41 @@ export function stage(
       Object.entries(factories).map(([name, factory]) => [name, factory(source)]),
     ) as Record<LayerName, ReturnType<typeof mesh>>;
   const layersByName = createLayers();
-  let measured = "";
-  /** Floor, ceiling and walls fitted to the reconstruction, refreshed when it changes. */
+  let measured: number[] | undefined;
   function bounds() {
-    const active = review ?? layersByName;
-    const sources = [active.Mesh.group, active.Photo.group, baseline.group];
-    const key =
-      sources.map((g) => String(g.children.length)).join(",") +
-      String(active.Mesh.group.userData.lod ?? 0);
-    if (key === measured) return;
-    measured = key;
+    const group = (review ?? layersByName).Mesh.group;
+    // A replacement anchor or LOD has a new node even when the count is unchanged.
+    const previous = measured;
+    if (
+      previous?.length === group.children.length &&
+      group.children.every((child, i) => previous[i] === child.id)
+    )
+      return;
+    measured = group.children.map((child) => child.id);
     const box = new T.Box3();
-    const mesh: Surface[] = [];
-    for (const group of sources)
-      group.traverse((node) => {
-        if (!(node instanceof T.Mesh) || !node.userData.pick) return;
-        const geometry = node.geometry as T.BufferGeometry;
-        if (!geometry.boundingBox) geometry.computeBoundingBox();
-        if (geometry.boundingBox)
-          box.union(geometry.boundingBox.clone().applyMatrix4(node.matrixWorld));
-        // Planes come from the phone's mesh only: photo patches are noisy depth.
-        if (group === active.Mesh.group)
-          mesh.push({
-            position: geometry.getAttribute("position").array,
-            index: geometry.index?.array,
-            matrix: node.matrixWorld,
-          });
+    const surfaces: Surface[] = [];
+    group.updateWorldMatrix(true, true);
+    group.traverse((node) => {
+      if (!(node instanceof T.Mesh) || !node.userData.pick) return;
+      const geometry = node.geometry as T.BufferGeometry;
+      // Only the fallback keyframe depth grids carry photo UVs. Their noisy
+      // depth must not fabricate room planes or alter the inferred floor.
+      if (geometry.hasAttribute("uv")) return;
+      if (!geometry.boundingBox) geometry.computeBoundingBox();
+      if (geometry.boundingBox)
+        box.union(geometry.boundingBox.clone().applyMatrix4(node.matrixWorld));
+      surfaces.push({
+        position: geometry.getAttribute("position").array,
+        index: geometry.index?.array,
+        matrix: node.matrixWorld,
       });
-    if (box.isEmpty()) return;
-    room = fit(mesh, box);
-    floor = room.floor;
-    host.dataset.floor = room.floor.toFixed(2);
-    if (room.ceiling === null) delete host.dataset.ceiling;
+    });
+    room = box.isEmpty() ? null : fit(surfaces, box);
+    floor = room?.floor ?? grid.position.y;
+    host.dataset.floor = floor.toFixed(2);
+    if (room?.ceiling == null) delete host.dataset.ceiling;
     else host.dataset.ceiling = room.ceiling.toFixed(2);
-    host.dataset.walls = String(room.walls.length);
+    host.dataset.walls = String(room?.walls.length ?? 0);
   }
   const layers = Object.values(layersByName);
   const baseline = tiles(context);
@@ -261,7 +269,6 @@ export function stage(
     /** Hide walls facing the camera and the ceiling. */
     cutaway(on: boolean) {
       cut = on;
-      measured = "";
       host.dataset.cutaway = String(on);
       invalidate();
     },

@@ -118,6 +118,8 @@ test("a place builds up from recorded frames and a live phone", async ({ page })
   await expect(canvas).toHaveAttribute("data-photo-at", /\d+/);
   await expect(stage).toHaveAttribute("data-keyframes", "2");
   await expect(stage).toHaveAttribute("data-mesh", "2");
+  // The Mesh layer is displaying photo depth fallback, not stored room planes.
+  await expect(stage).toHaveAttribute("data-walls", "0");
   await toggle("Cameras");
   await toggle("Live");
   await toggle("Mesh");
@@ -144,6 +146,20 @@ test("a place builds up from recorded frames and a live phone", async ({ page })
     }),
   );
   await expect(stage).toHaveAttribute("data-mesh", "1");
+  await expect(stage).toHaveAttribute("data-walls", "1");
+  // Replacing an anchor in place leaves the child count unchanged.
+  await send(
+    "mesh",
+    encode({
+      kind: "update",
+      anchor: 1,
+      color: 0xa6c6e8,
+      ms: time + 1,
+      values: [-2, 0, 0, 2, 0, 0, 0, 0, -3],
+      indices: [0, 1, 2],
+    }),
+  );
+  await expect(stage).toHaveAttribute("data-walls", "0");
   await toggle("Mesh");
   await toggle("Cameras");
   await drawn("cameras");
