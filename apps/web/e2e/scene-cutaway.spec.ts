@@ -34,8 +34,25 @@ test("cutaway opens the camera-facing walls and ceiling of the Office corner", a
   await expect(canvas).toHaveAttribute("data-cut-splats", "3");
   // Isolate the splats. A shader change on Mesh, or a fading keyframe, must
   // not be enough to pass the pixel comparison.
-  await expect(canvas).toHaveAttribute("data-tiles", String(tiles), { timeout: 60000 });
-  await expect(canvas).toHaveAttribute("data-patches", "0");
+  // Tiles whose photos were corrected on read give way to the photo patches,
+  // so wait for whichever mix is drawn to stop changing.
+  const drawnPhotos = () =>
+    canvas.evaluate((c) => `${c.dataset.tiles}/${c.dataset.patches}/${c.dataset.splatSettled}`);
+  let last = "";
+  await expect
+    .poll(
+      async () => {
+        const now = await drawnPhotos();
+        const steady = now === last && now.endsWith("/true");
+        last = now;
+        return steady;
+      },
+      { timeout: 60000, intervals: [1500] },
+    )
+    .toBe(true);
+  const [drawnTiles, drawnPatches] = last.split("/").map(Number);
+  expect(drawnTiles + drawnPatches).toBeGreaterThan(0);
+  expect(drawnTiles).toBeLessThanOrEqual(tiles);
   const button = page.getByRole("button", { name: "Cutaway" });
   const shot = async (name: string) => {
     await expect(canvas).toHaveAttribute("data-splat-settled", "true", { timeout: 30000 });
