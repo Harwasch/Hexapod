@@ -133,8 +133,8 @@ nav button[aria-pressed="true"] {
 nav button[aria-pressed="true"] svg {
   color: #6aa4ff;
 }
-/* No agent model committed yet: the chip stays, dimmed. */
-#root:has(.stage[data-agent-empty="true"]) nav button[data-layer="Agent model"] {
+/* No agent model committed yet: the Agent model chip (the box icon) stays, dimmed. */
+#root:has(.stage[data-agent-empty="true"]) nav button:has(> .lucide-box) {
   opacity: 0.45;
 }
 main {

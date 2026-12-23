@@ -312,7 +312,6 @@ export default function RoomView({
             return (
               <button
                 key={n}
-                data-layer={n}
                 aria-pressed={active}
                 onClick={() => {
                   // Keep colour-bearing reconstructions separate from the photo.
