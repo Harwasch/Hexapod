@@ -182,10 +182,13 @@ class Cloud:
         )
 
 
+CELL = 0.04  # metres
+
+
 def fit(samples: list[np.ndarray]) -> Cloud:
     """Two robust least-squares sweeps in 4 cm cells. No global scene re-fit."""
     rows = np.concatenate(samples)
-    _, ids = np.unique(np.floor(rows[:, :3] / 0.04), axis=0, return_inverse=True)
+    _, ids = np.unique(np.floor(rows[:, :3] / CELL), axis=0, return_inverse=True)
     ids = ids.reshape(-1)
     weight = rows[:, 7]
     for _ in range(2):
@@ -195,7 +198,8 @@ def fit(samples: list[np.ndarray]) -> Cloud:
         # Robustify mixed depth edges and colour occlusions independently of cell occupancy.
         error = ((residual / [0.02, 0.02, 0.02, 0.12, 0.12, 0.12]) ** 2).sum(axis=1)
         weight = rows[:, 7] / (1 + error)
-    size = np.clip(0.58 * estimate[:, 6:7], 0.006, 0.08)
+    # One splat per cell: never narrower than the cell, or a surface becomes a dot grid.
+    size = np.clip(0.58 * np.maximum(estimate[:, 6:7], CELL), 0.006, 0.08)
     return Cloud(
         estimate[:, :3], estimate[:, 3:6], np.repeat(size, 3, axis=1), 0.22 + 0.7 * estimate[:, 7]
     )
