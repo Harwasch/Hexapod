@@ -23,16 +23,48 @@ export function wakeLive(): Promise<void> {
   );
 }
 
-class SceneError extends Error {
-  constructor(readonly status: number) {
+export class SceneError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code?: string,
+  ) {
     super("Scene unavailable");
+  }
+
+  static async from(response: Response) {
+    if (response.status === 409) {
+      const problem = (await response.json().catch(() => null)) as { code?: string } | null;
+      return new SceneError(response.status, problem?.code);
+    }
+    return new SceneError(response.status);
   }
 }
 
 export async function read<T>(path: string, signal: AbortSignal): Promise<T> {
   const response = await fetch(path, { signal, cache: "no-store", headers: sceneHeaders() });
-  if (!response.ok) throw new SceneError(response.status);
+  if (!response.ok) throw await SceneError.from(response);
   return (await response.json()) as T;
+}
+
+// Local until the AgentEnabled contract from #164 lands.
+interface AgentEnabled {
+  enabled: boolean;
+}
+const agentSwitch = (id: string) => sceneBase(id) + "/agent/enabled";
+
+export function getAgentEnabled(id: string, signal: AbortSignal) {
+  return read<AgentEnabled>(agentSwitch(id), signal);
+}
+
+export async function setAgentEnabled(id: string, enabled: boolean, signal?: AbortSignal) {
+  const response = await fetch(agentSwitch(id), {
+    method: "PUT",
+    signal,
+    headers: { ...sceneHeaders(), "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled } satisfies AgentEnabled),
+  });
+  if (!response.ok) throw await SceneError.from(response);
+  return (await response.json()) as AgentEnabled;
 }
 
 export function failure(error: unknown): Failure {

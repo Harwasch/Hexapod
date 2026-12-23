@@ -60,9 +60,19 @@ test("agent builds shell, furniture and small objects, then restores checked evi
         ),
       });
     });
+    // Collect a full camera sweep (sim.room.path) so the mesh includes both seat and back.
+    const sweepSeconds = Math.ceil((2 * Math.PI) / 0.28);
     const worker = promisify(execFile)(
       resolve(live, ".venv/bin/python"),
-      ["-m", "agent", api + "/scenes/" + scene, "--local", "--once", "--window", "10"],
+      [
+        "-m",
+        "agent",
+        api + "/scenes/" + scene,
+        "--local",
+        "--once",
+        "--window",
+        String(sweepSeconds),
+      ],
       { cwd: live, env, timeout: 80000 },
     );
     const { stdout } = await worker;
@@ -137,4 +147,80 @@ test("agent builds shell, furniture and small objects, then restores checked evi
     await page.close();
     execFileSync(resolve(live, "scripts/dev-down.sh"), [], { env });
   }
+});
+
+test("Model follows the place switch, including a concurrent disable and a missing endpoint", async ({
+  page,
+}) => {
+  const scene = {
+    id: randomUUID(),
+    name: "Studio",
+    version: 1,
+    createdAt: new Date().toISOString(),
+  };
+  const writes: unknown[] = [];
+  let enabled = true;
+  let missing = false;
+  let conflict = "agent_lease_lost";
+  await page.route("**/api/v1/**", (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith("/snapshot"))
+      return route.fulfill({ json: { scene, sensors: [], events: [], elements: [] } });
+    if (path.endsWith("/agent"))
+      return route.fulfill({
+        json: { agentEnabled: enabled, tasks: [], steps: [], versions: [{ n: 1 }, { n: 2 }] },
+      });
+    if (path.endsWith("/agent/enabled")) {
+      if (missing) return route.fulfill({ status: 404 });
+      if (request.method() === "PUT") {
+        writes.push(request.postDataJSON());
+        enabled = (request.postDataJSON() as { enabled: boolean }).enabled;
+      }
+      return route.fulfill({ json: { enabled } });
+    }
+    if (path.endsWith("/agent/tasks")) {
+      if (conflict === "agent_disabled") enabled = false;
+      return route.fulfill({ status: 409, json: { code: conflict } });
+    }
+    if (path.endsWith("/sensors")) return route.fulfill({ json: [] });
+    if (path.endsWith(scene.id)) return route.fulfill({ json: scene });
+    return route.fulfill({ status: 503 });
+  });
+  await page.goto("/scene.html#" + scene.id);
+  const view = (name: string) =>
+    page.locator("nav").getByRole("button", { name, exact: true }).click();
+  await view("Model");
+  const card = page.getByRole("region", { name: "Model agent" });
+  const menu = card.getByLabel("Model menu");
+  const toggle = card.getByRole("switch");
+  await menu.click();
+  await expect(toggle).toBeChecked();
+  await toggle.click();
+  await expect(card).toContainText("Off");
+  await card.getByRole("button", { name: "Start" }).click();
+  await expect(card).toContainText("Done");
+  expect(writes).toEqual([{ enabled: false }, { enabled: true }]);
+
+  await card.getByLabel("Nudge", { exact: true }).fill("Desk");
+  await card.getByLabel("Send nudge").click();
+  await expect(card.getByRole("alert")).toBeVisible();
+  conflict = "agent_disabled";
+  await card.getByLabel("Send nudge").click();
+  await expect(card).toContainText("Off");
+  await expect(card.getByRole("alert")).toHaveCount(0);
+  await menu.click();
+  await expect(toggle).not.toBeChecked();
+
+  await view("Real");
+  missing = true;
+  const response = page.waitForResponse(
+    (r) => r.url().endsWith("/agent/enabled") && r.status() === 404,
+  );
+  await view("Model");
+  await response;
+  await expect(card).toContainText("Off");
+  await menu.click();
+  await expect(toggle).toHaveCount(0);
+  await expect(card.getByText("Restore v1")).toBeVisible();
 });

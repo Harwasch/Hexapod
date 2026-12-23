@@ -4,6 +4,7 @@ interface Score {
   depthMm?: number | null;
 }
 export interface AgentStatus {
+  agentEnabled?: boolean;
   tasks: unknown[];
   steps: { action?: string; reason?: string | null }[];
   versions: { n?: number; version?: number; score?: Score | null; before?: Score | null }[];
@@ -14,6 +15,7 @@ export interface AgentStatus {
 }
 
 export function agentState(status: AgentStatus, now = Date.now()) {
+  if (status.agentEnabled === false) return { label: "Off" };
   if (status.lease && Date.parse(status.lease.expires) > now)
     return { label: "Running", detail: status.lease.region };
   if (status.retryAt && Date.parse(status.retryAt) > now) {

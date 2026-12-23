@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Box, Ellipsis, Play, RotateCcw, Send } from "lucide-react";
-import { sceneBase, sceneHeaders } from "./api";
+import { getAgentEnabled, read, SceneError, sceneBase, sceneHeaders, setAgentEnabled } from "./api";
 import { usePopover } from "./usePopover";
 import { agentState, type AgentStatus } from "./agentStatus";
 
@@ -10,10 +10,18 @@ const metrics = [
   ["depthMm", "Depth (mm)"],
 ] as const;
 
+function missing(error: unknown) {
+  return error instanceof SceneError && error.status === 404;
+}
+
+function disabled(error: unknown) {
+  return error instanceof SceneError && error.status === 409 && error.code === "agent_disabled";
+}
+
 export function AgentCard({ id }: { id: string }) {
   const base = sceneBase(id) + "/agent";
   const [status, setStatus] = useState<AgentStatus>();
-  const [enabled, setEnabled] = useState<boolean>();
+  const [hasSwitch, setHasSwitch] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [busy, setBusy] = useState(false);
   const { ref, open, setOpen } = usePopover<HTMLElement>();
@@ -21,79 +29,105 @@ export function AgentCard({ id }: { id: string }) {
   const [error, setError] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
-    const options = {
-      signal: controller.signal,
-      headers: sceneHeaders(),
-      cache: "no-store",
-    } as const;
+    const { signal } = controller;
     let timer: number | undefined;
     async function poll() {
-      try {
-        const result = await fetch(base, options);
-        if (result.status === 404) {
-          setStatus(undefined);
-          return;
-        }
-        if (!result.ok) throw Error();
-        const data = (await result.json()) as AgentStatus;
-        if (controller.signal.aborted || !Array.isArray(data.versions)) return;
-        setStatus(data);
-        const choice = await fetch(base + "/enabled", options);
-        if (choice.status === 404) setEnabled(undefined);
-        if (choice.ok) {
-          const value = (await choice.json()) as { enabled: boolean };
-          if (!controller.signal.aborted) setEnabled(value.enabled ?? true);
-        }
-      } catch {
-        // The agent may be unavailable while the rest of the place is live.
+      const [agent, choice] = await Promise.allSettled([
+        read<AgentStatus>(base, signal),
+        getAgentEnabled(id, signal),
+      ]);
+      if (signal.aborted) return;
+      if (agent.status === "rejected" && missing(agent.reason)) {
+        setStatus(undefined);
+        return;
       }
-      if (!controller.signal.aborted) timer = window.setTimeout(poll, 5000);
+      if (choice.status === "fulfilled" || disabled(choice.reason)) setHasSwitch(true);
+      else if (missing(choice.reason)) setHasSwitch(false);
+
+      if (
+        (agent.status === "rejected" && disabled(agent.reason)) ||
+        (choice.status === "rejected" && disabled(choice.reason))
+      ) {
+        showOff();
+      } else if (agent.status === "fulfilled" && Array.isArray(agent.value.versions)) {
+        const data = agent.value;
+        const override = choice.status === "fulfilled" ? choice.value.enabled : undefined;
+        const agentEnabled = override ?? data.agentEnabled ?? true;
+        setStatus({ ...data, agentEnabled });
+        if (!agentEnabled) setError(false);
+      }
+      timer = window.setTimeout(poll, 5000);
     }
     void poll();
     return () => {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [base, refresh]);
-  async function change(path: string, body?: object) {
+  }, [base, id, refresh]);
+
+  function showOff() {
+    setStatus((previous) => ({
+      ...(previous ?? { tasks: [], steps: [], versions: [], completed: 0, reservedCents: 0 }),
+      agentEnabled: false,
+    }));
+    setError(false);
+  }
+
+  async function change(request: () => Promise<void>) {
     setError(false);
     setBusy(true);
     try {
-      const result = await fetch(base + path, {
-        method: path === "/enabled" ? "PUT" : "POST",
-        headers: { "Content-Type": "application/json", ...sceneHeaders() },
-        body: JSON.stringify(body),
-      });
-      if (!result.ok) throw Error();
-      if (path === "/tasks") setText("");
+      await request();
       setOpen(false);
       setRefresh((n) => n + 1);
-    } catch {
-      setError(true);
+    } catch (error) {
+      if (disabled(error)) showOff();
+      else setError(true);
     } finally {
       setBusy(false);
     }
   }
+
+  function toggle(enabled: boolean) {
+    return change(async () => {
+      try {
+        const choice = await setAgentEnabled(id, enabled);
+        setStatus((previous) => previous && { ...previous, agentEnabled: choice.enabled });
+      } catch (error) {
+        if (missing(error)) setHasSwitch(false);
+        else throw error;
+      }
+    });
+  }
+
+  function post(path: string, body?: object) {
+    return change(async () => {
+      const result = await fetch(base + path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...sceneHeaders() },
+        body: JSON.stringify(body),
+      });
+      if (!result.ok) throw await SceneError.from(result);
+      if (path === "/tasks") setText("");
+    });
+  }
   if (!status) return null;
   const state = agentState(status);
   const latest = status.versions.at(-1);
-  const start = state.label === "Idle" || enabled === false;
+  const enabled = status.agentEnabled ?? true;
+  const start = hasSwitch && (state.label === "Idle" || !enabled);
   return (
     <section ref={ref} className="model-agent" aria-label="Model agent">
       <div className="agent-line">
         <Box />
         {state.label}
         {start && (
-          <button
-            className="primary"
-            disabled={busy}
-            onClick={() => void change("/enabled", { enabled: true })}
-          >
+          <button className="primary" disabled={busy} onClick={() => void toggle(true)}>
             <Play />
             Start
           </button>
         )}
-        {(enabled !== undefined || status.versions.length > 1) && (
+        {(hasSwitch || status.versions.length > 1) && (
           <button
             aria-label="Model menu"
             title="Model menu"
@@ -107,12 +141,12 @@ export function AgentCard({ id }: { id: string }) {
       {state.detail && <div className="agent-detail">{state.detail}</div>}
       {open && (
         <div className="versions">
-          {enabled !== undefined && (
+          {hasSwitch && (
             <button
               role="switch"
               aria-checked={enabled}
               disabled={busy}
-              onClick={() => void change("/enabled", { enabled: !enabled })}
+              onClick={() => void toggle(!enabled)}
             >
               Enabled <span />
             </button>
@@ -127,7 +161,7 @@ export function AgentCard({ id }: { id: string }) {
                   <button
                     key={n}
                     disabled={busy}
-                    onClick={() => void change("/rollback/" + String(n))}
+                    onClick={() => void post("/rollback/" + String(n))}
                   >
                     <RotateCcw />
                     Restore v{n}
@@ -156,7 +190,7 @@ export function AgentCard({ id }: { id: string }) {
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          if (text.trim()) void change("/tasks", { text: text.trim() });
+          if (text.trim()) void post("/tasks", { text: text.trim() });
         }}
       >
         <input

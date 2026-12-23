@@ -19,3 +19,19 @@ test("lease and retry expire at the boundary, then the last version wins", () =>
   expect(agentState(status, 1000).detail).toBe("plan");
   expect(agentState(status, 2000).label).toBe("Done");
 });
+
+test("Off takes precedence over a stale lease, retry and previous versions", () => {
+  const status = {
+    agentEnabled: false,
+    tasks: [],
+    steps: [{ action: "plan", reason: "Budget" }],
+    versions: [{ n: 1 }],
+    lease: { expires: new Date(1000).toISOString(), region: "Desk" },
+    retryAt: new Date(2000).toISOString(),
+    completed: 0,
+    reservedCents: 0,
+  };
+  expect(agentState(status, 0)).toEqual({ label: "Off" });
+  expect(agentState(status, 1000)).toEqual({ label: "Off" });
+  expect(agentState(status, 2000)).toEqual({ label: "Off" });
+});
