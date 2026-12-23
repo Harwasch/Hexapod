@@ -158,3 +158,30 @@ import Testing
   #expect(Int(print[575]) == (last.reduce(0, +) + 2) / 4)
   #expect(LumaPrint.make(plane, width: 8, height: 8, stride: 8).isEmpty)
 }
+
+@Test func scanResumesWithDepthOnTheVideoTick() {
+  // Watch sent video at 100 ms but last sent depth at 0. Starting Scan on
+  // the next pose tick must not leave the two 15 Hz schedules 33 ms apart.
+  for fps in [30, 60] {
+    var gate = PreviewAdmission()
+    for tick in 0...(fps / 10) {
+      gate.request(.stream(.watch))
+      _ = gate.take(at: Double(tick) / Double(fps), recording: false)
+    }
+    let resume = 0.1 + Level.scan.previewDelay(after: .watch)
+    var pairs = 0
+    for tick in (fps / 10 + 1)...fps {
+      let time = Double(tick) / Double(fps)
+      guard time >= resume else { continue }
+      gate.request(.stream(.scan))
+      if let plan = gate.take(at: time, recording: true) {
+        #expect(plan.video == plan.depth)
+        if plan.video { pairs += 1 }
+      }
+    }
+    #expect(pairs > 0)
+  }
+  #expect(Level.scan.previewDelay(after: nil) == 0)
+  #expect(Level.scan.previewDelay(after: .scan) == 0)
+  #expect(Level.scan.previewDelay(after: .live) == 0)
+}

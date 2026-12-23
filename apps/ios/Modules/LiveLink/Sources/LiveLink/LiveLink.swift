@@ -6,6 +6,13 @@ public enum Level: String, CaseIterable, Sendable, Codable {
   case live = "Live"
   case scan = "Scan"
 
+  /// Watch and Idle schedule depth independently of video. Before requesting
+  /// paired previews again, let both clocks become due on the same AR frame.
+  public func previewDelay(after previous: Level?) -> TimeInterval {
+    guard previous == .watch || previous == .idle, self == .scan || self == .live else { return 0 }
+    return 1 / Double(PreviewAdmission.maxFPS)
+  }
+
   public var preset: Preset {
     switch self {
     case .idle: Preset(kbps: 100, poses: 10, height: 360, fps: 1, depth: 0)

@@ -183,7 +183,13 @@
         let options = DataPublishOptions(topic: packet.topic, reliable: packet.kind != .pose)
         try await local.publish(data: packet.encode(), options: options)
       }
-      while let frame = await preview.next(.stream(controls.pin ?? current ?? .scan), alignment: alignment) {
+      var previousDemand: Level?
+      while true {
+        let demand = controls.pin ?? current ?? .scan
+        let delay = demand.previewDelay(after: previousDemand)
+        if delay > 0 { try await Task.sleep(for: .seconds(delay)) }
+        previousDemand = demand
+        guard let frame = await preview.next(.stream(demand), alignment: alignment) else { break }
         try Task.checkCancellation()
         if room.connectionState == .disconnected { throw URLError(.networkConnectionLost) }
         if room.connectionState != .connected {
