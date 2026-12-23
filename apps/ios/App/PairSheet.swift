@@ -1,9 +1,13 @@
 import SwiftUI
+import VisionKit
 
 /// Type the laptop's pairing code. The Camera app opens `hex://pair` links on its own.
 @MainActor struct PairSheet: View {
   let busy: Bool
   let failed: Bool
+  let scanned: (PairingLink.Destination) -> Void
+  @State private var scanning = false
+  @State private var destination: PairingLink.Destination?
   let submit: (String) -> Void
   @State private var code = ""
   @Environment(\.dismiss) private var dismiss
@@ -15,8 +19,12 @@ import SwiftUI
         Button { dismiss() } label: { RoundIcon(symbol: "xmark", solid: true, size: 15) }
           .accessibilityLabel("Close").accessibilityIdentifier("pair.close")
         Spacer()
-        Image(systemName: "qrcode.viewfinder").font(.system(size: 22, weight: .medium))
-          .foregroundStyle(HexStyle.teal).accessibilityHidden(true)
+        if DataScannerViewController.isSupported && !LaunchMode.current.isUITest {
+          Button { scanning = true } label: {
+            Image(systemName: "qrcode.viewfinder").font(.system(size: 22, weight: .medium))
+              .foregroundStyle(HexStyle.teal).frame(width: 44, height: 44)
+          }.disabled(busy).accessibilityLabel("Scan QR code")
+        }
         Spacer()
         Color.clear.frame(width: 44, height: 44)
       }
@@ -41,5 +49,18 @@ import SwiftUI
       .foregroundStyle(.white).buttonStyle(.plain)
       .presentationDetents([.medium])
       .preferredColorScheme(.dark)
+      .fullScreenCover(isPresented: $scanning, onDismiss: {
+        if let destination {
+          self.destination = nil
+          scanned(destination)
+        }
+      }) {
+        PairScanner(onScan: { destination = $0; scanning = false }, unavailable: { scanning = false })
+          .ignoresSafeArea()
+          .overlay(alignment: .topTrailing) {
+            Button { scanning = false } label: { RoundIcon(symbol: "xmark", solid: true, size: 15) }
+              .accessibilityLabel("Cancel").padding()
+          }
+      }
   }
 }

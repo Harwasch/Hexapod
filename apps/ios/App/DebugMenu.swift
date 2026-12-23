@@ -17,6 +17,7 @@ import Voice
   @State private var camera = false
   private struct BrowserRequest: Identifiable { let id: String }
   @State private var browser: BrowserRequest?
+  @State private var pendingBrowser: BrowserRequest?
   @State private var showPair = false
   @State private var pairing: Task<Void, Never>?
   @State private var pairFailed = false
@@ -57,21 +58,34 @@ import Voice
     .onChange(of: providers) { _, _ in apply() }
     .onChange(of: testFlightDebug) { _, _ in apply() }
     .onOpenURL { url in
-      if let code = PairingLink.code(from: url, host: "authorize") {
-        browser = BrowserRequest(id: code)
-      } else if let code = PairingLink.code(from: url) { pair(code) }
+      if let destination = PairingLink.destination(url) { handle(destination) }
     }
     .sheet(item: $browser) { request in
       BrowserApproval(code: request.id, configuration: registry.configuration)
     }
-    .sheet(isPresented: $showPair, onDismiss: cancelPairing) {
-      PairSheet(busy: pairing != nil, failed: pairFailed) { pair($0) }
+    .sheet(isPresented: $showPair, onDismiss: {
+      cancelPairing()
+      if let pendingBrowser {
+        browser = pendingBrowser
+        self.pendingBrowser = nil
+      }
+    }) {
+      PairSheet(busy: pairing != nil, failed: pairFailed, scanned: handle, submit: pair)
     }
     .navigationDestination(isPresented: $showSettings) {
       SettingsScreen(registry: registry, scanFromStorage: model?.savedCapture == nil ? { row in
         showSettings = false
         open(row, start: true)
       } : nil)
+    }
+  }
+  private func handle(_ destination: PairingLink.Destination) {
+    switch destination {
+    case .pair(let code): pair(code)
+    case .authorize(let code):
+      let request = BrowserRequest(id: code)
+      if showPair { pendingBrowser = request; showPair = false }
+      else { browser = request }
     }
   }
   private func open(_ row: ScanTarget?, start: Bool) {

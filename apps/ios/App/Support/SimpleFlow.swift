@@ -21,11 +21,22 @@ enum CameraExtras {
 /// `hex://pair?code=ABCDEFGH`, the laptop's pairing QR code (live-protocol v1.8).
 enum PairingLink {
   static let scheme = "hex"
+  enum Destination: Equatable {
+    case pair(String)
+    case authorize(String)
+  }
+
+  static func destination(_ url: URL) -> Destination? {
+    if let code = code(from: url, host: "authorize") { return .authorize(code) }
+    if let code = code(from: url) { return .pair(code) }
+    return nil
+  }
 
   static func code(from url: URL, host: String = "pair") -> String? {
     guard url.scheme?.lowercased() == scheme, url.host?.lowercased() == host,
+      url.path.isEmpty, url.user == nil, url.password == nil, url.port == nil, url.fragment == nil,
       let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
-      let raw = items.first(where: { $0.name == "code" })?.value
+      items.count == 1, items.first?.name == "code", let raw = items.first?.value
     else { return nil }
     return normalize(raw)
   }
@@ -61,16 +72,34 @@ enum PairingError: Error, Equatable {
 }
 
 enum PairingHTTP {
-  /// Proposed browser exchange. Send only to the configured server after approval.
-  static func authorize(_ code: String, configuration: ServiceConfiguration,
-    phone: PhoneInstance = .shared,
-    transport: any APITransport = URLSessionAPITransport()) async throws {
+  private struct BrowserDetails: Decodable { let label: String }
+
+  private static func browserRequest(_ action: String, code: String, configuration: ServiceConfiguration,
+    phone: PhoneInstance) throws -> URLRequest {
     guard let value = PairingLink.normalize(code) else { throw PairingError.invalid }
     guard let root = configuration.sceneRoot else { throw PairingError.unavailable }
-    let url = root.deletingLastPathComponent().appendingPathComponent("places/pairing/browser/approve")
+    let url = root.deletingLastPathComponent().appendingPathComponent("places/pairing/browser/" + action)
     var post = SceneHTTP.request(url, token: configuration.writeToken)
     post.setValue(PhoneHistory.instance(for: root, using: phone), forHTTPHeaderField: PhoneHistory.header)
     post.httpBody = try JSONSerialization.data(withJSONObject: ["code": value])
+    return post
+  }
+
+  static func browserLabel(_ code: String, configuration: ServiceConfiguration,
+    phone: PhoneInstance = .shared,
+    transport: any APITransport = URLSessionAPITransport()) async throws -> String {
+    let post = try browserRequest("details", code: code, configuration: configuration, phone: phone)
+    let data = try await SceneHTTP.grant(post, expected: 200, transport: transport)
+    try Task.checkCancellation()
+    return try JSONDecoder().decode(BrowserDetails.self, from: data).label
+  }
+
+  /// Only a tap on Approve can bind the browser to this installation.
+  static func authorize(_ code: String, configuration: ServiceConfiguration,
+    phone: PhoneInstance = .shared,
+    transport: any APITransport = URLSessionAPITransport()) async throws {
+    let post = try browserRequest("approve", code: code, configuration: configuration, phone: phone)
+    try Task.checkCancellation()
     _ = try await SceneHTTP.grant(post, expected: 204, transport: transport)
   }
 

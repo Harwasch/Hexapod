@@ -121,3 +121,22 @@ private func defaults() -> UserDefaults {
   }
   await #expect(throws: CancellationError.self) { try await attempt.value }
 }
+
+@Test func qrRoutingAndBrowserDetailsNeverAutoApprove() async throws {
+  #expect(PairingLink.destination(URL(string: "hex://authorize?code=ABCD2345")!) == .authorize("ABCD2345"))
+  #expect(PairingLink.destination(URL(string: "hex://pair?code=ABCD2345")!) == .pair("ABCD2345"))
+  #expect(PairingLink.destination(URL(string: "https://authorize?code=ABCD2345")!) == nil)
+  #expect(PairingLink.destination(URL(string: "hex://authorize?code=ABCD2345&code=ABCD1234")!) == nil)
+  let laptop = Laptop(status: 200, body: #"{"label":"Safari · Mac"}"#)
+  let configuration = ServiceConfiguration(baseURL: URL(string: "https://api.example.invalid"),
+    writeToken: "key")
+  let label = try await PairingHTTP.browserLabel("ABCD-2345", configuration: configuration,
+    phone: PhoneInstance(store: MemoryInstances()), transport: laptop)
+  #expect(label == "Safari · Mac")
+  let requests = await laptop.requests
+  #expect(requests.count == 1)
+  let request = try #require(requests.first)
+  #expect(request.url?.path == "/api/v1/places/pairing/browser/details")
+  #expect(request.value(forHTTPHeaderField: PhoneHistory.header) != nil)
+  #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer key")
+}
