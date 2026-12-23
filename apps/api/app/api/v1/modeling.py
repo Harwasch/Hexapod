@@ -19,15 +19,28 @@ from app.services.scene_history import MODEL_PREFIX, visible_elements
 router = APIRouter(prefix="/scenes/{scene_id}/agent", tags=["scenes"], dependencies=operator)
 
 
-def status(db: DbSession, sid: UUID) -> m.AgentStatus:
-    record = db.get(LibraryEntry, (sid, "agent", "queue", 1))
-    return m.AgentStatus.model_validate(record.data) if record else m.AgentStatus()
+def status(db: DbSession, head: Scene) -> m.AgentStatus:
+    record = db.get(LibraryEntry, (head.id, "agent", "queue", 1))
+    state = m.AgentStatus.model_validate(record.data) if record else m.AgentStatus()
+    state.agent_enabled = head.agent_enabled
+    return state
+
+
+def enabled_scene(db: DbSession, scene_id: UUID) -> Scene:
+    head = scene(db, scene_id, lock=True)
+    if not head.agent_enabled:
+        raise ConflictError("Scan changed or paused", code="agent_disabled")
+    return head
 
 
 def save(db: DbSession, sid: UUID, state: m.AgentStatus) -> m.AgentStatus:
     db.merge(
         LibraryEntry(
-            scene_id=sid, kind="agent", key="queue", version=1, data=state.model_dump(mode="json")
+            scene_id=sid,
+            kind="agent",
+            key="queue",
+            version=1,
+            data=state.model_dump(mode="json", exclude={"agent_enabled"}),
         )
     )
     db.commit()
@@ -53,7 +66,7 @@ def owner(
 ) -> m.Lease:
     current = state.lease
     if not current or current.id != lease or current.expires <= utcnow():
-        raise ConflictError("Expired agent lease")
+        raise ConflictError("Expired agent lease", code="agent_lease_lost")
     if not releasing:
         check_scan(db, head, current.scan)
     return current
@@ -61,14 +74,33 @@ def owner(
 
 @router.get("")
 def read(scene_id: UUID, db: DbSession) -> m.AgentStatus:
-    scene(db, scene_id)
-    return status(db, scene_id)
+    return status(db, scene(db, scene_id))
+
+
+@router.get("/enabled")
+def get_enabled(scene_id: UUID, db: DbSession) -> m.AgentEnabled:
+    return m.AgentEnabled(enabled=scene(db, scene_id).agent_enabled)
+
+
+@router.put("/enabled")
+def set_enabled(scene_id: UUID, value: m.AgentEnabled, db: DbSession) -> m.AgentEnabled:
+    head = scene(db, scene_id, lock=True)
+    head.agent_enabled = value.enabled
+    if not value.enabled:
+        # Fence even a rapid off/on cycle. Keep pending tasks, scores and reservations.
+        state = status(db, head)
+        if state.lease:
+            state.lease = None
+            save(db, scene_id, state)
+            return value
+    db.commit()
+    return value
 
 
 @router.post("/tasks")
 def nudge(scene_id: UUID, value: m.Nudge, db: DbSession) -> m.AgentStatus:
-    scene(db, scene_id, lock=True)
-    state = status(db, scene_id)
+    head = scene(db, scene_id, lock=True)
+    state = status(db, head)
     if len(state.tasks) >= 100:
         raise ConflictError("Task queue full")
     state.tasks.append(m.Task(id=uuid4(), text=value.text, due=utcnow()))
@@ -77,9 +109,9 @@ def nudge(scene_id: UUID, value: m.Nudge, db: DbSession) -> m.AgentStatus:
 
 @router.post("/claim")
 def claim(scene_id: UUID, value: m.Claim, db: DbSession) -> m.AgentStatus:
-    head = scene(db, scene_id, lock=True)
+    head = enabled_scene(db, scene_id)
     check_scan(db, head, value.scan)
-    state = status(db, scene_id)
+    state = status(db, head)
     now = utcnow()
     if (state.lease and state.lease.expires > now) or (state.retry_at and state.retry_at > now):
         raise ConflictError("Agent busy or blocked")
@@ -98,8 +130,8 @@ def claim(scene_id: UUID, value: m.Claim, db: DbSession) -> m.AgentStatus:
 
 @router.post("/steps")
 def step(scene_id: UUID, value: m.Step, db: DbSession) -> m.AgentStatus:
-    head = scene(db, scene_id, lock=True)
-    state = status(db, scene_id)
+    head = enabled_scene(db, scene_id)
+    state = status(db, head)
     lease = owner(db, head, state, value.lease, releasing=value.action == "blocked")
     if value.action == "reserve":
         key = str(lease.scan or scene_id)
@@ -236,8 +268,8 @@ def clears_repeat_noise(stored: m.Metrics, repeated: m.Metrics, candidate: m.Met
 
 @router.post("/versions")
 def commit(scene_id: UUID, value: m.ModelDraft, db: DbSession) -> m.Publication:
-    head = scene(db, scene_id, lock=True)
-    state = status(db, scene_id)
+    head = enabled_scene(db, scene_id)
+    state = status(db, head)
     lease = owner(db, head, state, value.lease)
     if (
         not value.approved
@@ -261,7 +293,7 @@ def commit(scene_id: UUID, value: m.ModelDraft, db: DbSession) -> m.Publication:
 def rollback(scene_id: UUID, version: int, db: DbSession) -> m.Publication:
     """Explicit operator restore of an already reviewed snapshot. Invalidate pending work."""
     head = scene(db, scene_id, lock=True)
-    state = status(db, scene_id)
+    state = status(db, head)
     draft = model(scene_id, version, db)
     draft.parent = state.versions[-1].version
     state.lease = None

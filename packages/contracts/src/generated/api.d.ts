@@ -2949,6 +2949,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/scenes/{scene_id}/agent/enabled": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Enabled */
+        get: operations["get_enabled_api_v1_scenes__scene_id__agent_enabled_get"];
+        /** Set Enabled */
+        put: operations["set_enabled_api_v1_scenes__scene_id__agent_enabled_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/scenes/{scene_id}/agent/rollback/{version}": {
         parameters: {
             query?: never;
@@ -4720,8 +4738,18 @@ export interface components {
             /** Projectid */
             projectId: string;
         };
+        /** AgentEnabled */
+        AgentEnabled: {
+            /** Enabled */
+            enabled: boolean;
+        };
         /** AgentStatus */
         AgentStatus: {
+            /**
+             * Agentenabled
+             * @default true
+             */
+            agentEnabled?: boolean;
             /**
              * Completed
              * @default {}
@@ -13169,6 +13197,11 @@ export interface components {
         };
         /** SceneRead */
         SceneRead: {
+            /**
+             * Agentenabled
+             * @default true
+             */
+            agentEnabled?: boolean;
             /** Buildjobid */
             buildJobId?: string | null;
             /** Captureid */
@@ -15346,6 +15379,7 @@ export interface components {
 export type SchemaAction = components['schemas']['Action'];
 export type SchemaActionConstraint = components['schemas']['ActionConstraint'];
 export type SchemaActionMissionCreate = components['schemas']['ActionMissionCreate'];
+export type SchemaAgentEnabled = components['schemas']['AgentEnabled'];
 export type SchemaAgentStatus = components['schemas']['AgentStatus'];
 export type SchemaAlignmentCapRead = components['schemas']['AlignmentCapRead'];
 export type SchemaAnchor = components['schemas']['Anchor'];
@@ -28370,6 +28404,126 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AgentStatus"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_enabled_api_v1_scenes__scene_id__agent_enabled_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentEnabled"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    set_enabled_api_v1_scenes__scene_id__agent_enabled_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentEnabled"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentEnabled"];
                 };
             };
             /** @description Missing or wrong write token */

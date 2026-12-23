@@ -7,7 +7,7 @@ import zlib
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, Field, FiniteFloat, model_validator
+from pydantic import AwareDatetime, Field, FiniteFloat, StrictBool, model_validator
 
 from app.schemas.base import CamelModel
 from app.schemas.scene import Name, RevisionRead, TilePart
@@ -160,7 +160,12 @@ class ModelVersion(CamelModel):
     restored: int | None = None
 
 
+class AgentEnabled(CamelModel):
+    enabled: StrictBool
+
+
 class AgentStatus(CamelModel):
+    agent_enabled: bool = True
     tasks: list[Task] = []
     steps: list[Step] = []
     versions: list[ModelVersion] = []

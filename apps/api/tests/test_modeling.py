@@ -91,6 +91,14 @@ def test_leased_review_and_history(client: TestClient, monkeypatch: MonkeyPatch)
     ):
         invalid = dict(lamp, meshBase64=base64.b64encode(bad).decode())
         assert client.post(versions, json=dict(draft, objects=[invalid])).status_code == 422
+    # Disable between review and publication, then re-enable without a worker step.
+    assert client.put(url + "/enabled", json={"enabled": False}).is_success
+    refused = client.post(versions, json=draft)
+    assert refused.status_code == 409 and refused.json()["code"] == "agent_disabled"
+    assert client.put(url + "/enabled", json={"enabled": True}).is_success
+    assert client.post(versions, json=draft).status_code == 409
+    lease = client.post(url + "/claim", json=claim).json()["lease"]["id"]
+    draft["lease"] = lease
     response = client.post(versions, json=draft)
     assert response.is_success
     first = response.json()
@@ -231,3 +239,55 @@ def test_legacy_script_rows_are_hidden_even_in_replay(client: TestClient, db: Se
     replay = client.get(scene + "/snapshot", params={"at": revision["effectiveAt"]})
     assert replay.json()["elements"] == []
     assert len(client.get(scene + "/versions").json()) == 1
+
+
+def test_agent_switch_is_per_place_and_revokes_work(client: TestClient) -> None:
+    place = client.post(ROOT, json={"name": "Desk"}).json()
+    other = client.post(ROOT, json={"name": "Hall"}).json()
+    scene = ROOT + "/" + place["id"]
+    agent = scene + "/agent"
+    switch = agent + "/enabled"
+    assert client.get(switch).json() == {"enabled": True}
+    assert place["agentEnabled"] and client.get(agent).json()["agentEnabled"]
+    task = client.post(agent + "/tasks", json={"text": "Lamp"}).json()["tasks"][0]["id"]
+    claim = dict(region="west", fingerprint="one", scan=None, task=task)
+    lease = client.post(agent + "/claim", json=claim).json()["lease"]["id"]
+    step = dict(lease=lease, action="reserve", reserveCents=25)
+    assert client.post(agent + "/steps", json=step).is_success
+    assert client.put(switch, json={"enabled": False}).json() == {"enabled": False}
+    assert client.get(switch).json() == {"enabled": False}
+    assert client.get(scene).json()["agentEnabled"] is False
+    enabled = {row["id"]: row["agentEnabled"] for row in client.get(ROOT).json()}
+    assert enabled == {place["id"]: False, other["id"]: True}
+    for path, body in (
+        ("/claim", claim),
+        ("/steps", step),
+        ("/steps", dict(step, action="blocked")),
+    ):
+        refused = client.post(agent + path, json=body)
+        assert refused.status_code == 409
+        assert refused.json()["code"] == "agent_disabled"
+    state = client.get(agent).json()
+    assert not state["agentEnabled"] and state["lease"] is None and state["retryAt"] is None
+    assert state["reservedCents"] == {place["id"]: 25}
+    assert not state["completed"] and state["tasks"][0]["id"] == task
+    assert client.put(switch, json={"enabled": True}).json() == {"enabled": True}
+    assert client.post(agent + "/steps", json=step).status_code == 409
+    resumed = client.post(agent + "/claim", json=claim).json()
+    assert resumed["agentEnabled"] and resumed["lease"]["id"] != lease
+    # An idempotent enable must not cancel the new worker.
+    assert client.put(switch, json={"enabled": True}).is_success
+    assert client.get(agent).json()["lease"] == resumed["lease"]
+
+
+def test_agent_switch_requires_operator(client: TestClient, monkeypatch: MonkeyPatch) -> None:
+    scene = ROOT + "/" + client.post(ROOT, json={"name": "Desk"}).json()["id"]
+    url = scene + "/agent/enabled"
+    token = str(uuid4())
+    monkeypatch.setattr(get_settings(), "api_write_token", token)
+    auth = {"Authorization": "Bearer " + token}
+    assert client.get(url).status_code == 401
+    assert client.put(url, json={"enabled": False}).status_code == 401
+    assert client.get(url, headers=auth).json() == {"enabled": True}
+    assert client.put(url, json={"enabled": "false"}, headers=auth).status_code == 422
+    assert client.put(url, json={"enabled": False}, headers=auth).is_success
