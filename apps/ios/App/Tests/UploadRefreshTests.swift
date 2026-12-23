@@ -15,8 +15,7 @@ import Upload
   #expect(!UploadRefresh.needed([UploadState]()))
 }
 
-/// iOS raises at launch if a registered identifier is missing from Info.plist, and a
-/// registration after launch finishes is refused. Neither compiles on Linux, so read them.
+/// Registration requires the permitted identifier and a launch-time handler.
 @Test func refreshIdentifierIsPermittedAndRegisteredAtLaunch() throws {
   let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
   let project = try String(
@@ -25,6 +24,8 @@ import Upload
   #expect(project.contains(
     "        BGTaskSchedulerPermittedIdentifiers:\n          - \(UploadRefresh.identifier)\n"))
   let hex = try String(contentsOf: app.appendingPathComponent("HexApp.swift"), encoding: .utf8)
+  #expect(hex.contains("@UIApplicationDelegateAdaptor(UploadLifecycle.self)"))
+  #expect(hex.contains("didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil"))
   let launch = try #require(hex.range(of: "didFinishLaunchingWithOptions"))
   let body = hex[launch.upperBound...].prefix(200)
   #expect(body.contains("UploadRefresh.register()"))

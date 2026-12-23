@@ -347,3 +347,19 @@ private actor RefreshStore: FixtureCaptureServing {
   await queue.enqueue(capture)
   #expect(queue.hasUnfinishedUploads)
 }
+
+@Test @MainActor func expiredRefreshDoesNotStartMoreArchives() async throws {
+  let library = DecemberLibrary()
+  defer { try? FileManager.default.removeItem(at: library.base) }
+  for i in 1...5 { _ = try library.scan("scan-\(i)", model: false) }
+  let api = RefreshStore()
+  let queue = CaptureUploadQueue(fixtureAPI: api)
+  let work = Task { await queue.resumeQueued(root: library.root, models: ModelQueue(renderer: UnexpectedBuild())) }
+  let deadline = ContinuousClock.now + .seconds(5)
+  while await api.starts < 4 && ContinuousClock.now < deadline { await Task.yield() }
+  #expect(await api.starts == 4)
+  work.cancel()
+  await api.release()
+  await work.value
+  #expect(await api.starts == 4)
+}

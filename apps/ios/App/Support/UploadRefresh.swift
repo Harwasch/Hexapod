@@ -23,9 +23,9 @@ enum UploadRefresh {
 
 #if os(iOS)
   extension UploadRefresh {
-    /// Call before launch finishes. iOS raises if this identifier is missing from Info.plist.
+    /// Register once before launch finishes. A missing Info.plist entry returns false.
     static func register() {
-      _ = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { task in
+      _ = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) { task in
         Self.run(task)
       }
     }
@@ -41,12 +41,12 @@ enum UploadRefresh {
       let finish = RefreshCompletion(task)
       let work = Task { @MainActor in
         await CaptureUploadQueue.shared.resumeQueued(models: .shared)
-        if CaptureUploadQueue.shared.hasUnfinishedUploads { Self.schedule() }
-        finish.complete(success: true)
+        guard !Task.isCancelled else { return }
+        finish.complete(success: true, reschedule: CaptureUploadQueue.shared.hasUnfinishedUploads)
       }
       task.expirationHandler = {
         work.cancel()
-        finish.complete(success: false)
+        finish.complete(success: false, reschedule: true)
       }
     }
   }
@@ -56,12 +56,14 @@ enum UploadRefresh {
     private let lock = NSLock()
     private var task: BGTask?
     init(_ task: BGTask) { self.task = task }
-    func complete(success: Bool) {
+    func complete(success: Bool, reschedule: Bool) {
       lock.lock()
       let task = self.task
       self.task = nil
       lock.unlock()
-      task?.setTaskCompleted(success: success)
+      guard let task else { return }
+      if reschedule { UploadRefresh.schedule() }
+      task.setTaskCompleted(success: success)
     }
   }
 #endif

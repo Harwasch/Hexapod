@@ -387,10 +387,11 @@ import Upload
   }
 
   func resumeQueued(root: URL = LaunchMode.current.captureRoot, models: ModelQueue) async {
-    guard !resuming else { return }
+    guard !resuming, !Task.isCancelled else { return }
     resuming = true
     defer { resuming = false }
     let captures = await models.restore(root: root)
+    guard !Task.isCancelled else { return }
     // Newest first and side by side (at most four control flows at a time), so an
     // old upload can never hold the one just recorded.
     let order = captures.filter { !$0.interrupted }.map { ($0, Self.recorded($0)) }
@@ -399,13 +400,20 @@ import Upload
     var remaining = order.makeIterator()
     let workers = (0..<min(order.count, Self.parallelStarts)).map { _ in
       Task { @MainActor in
-        while let capture = remaining.next() {
+        while !Task.isCancelled, let capture = remaining.next() {
           await start(capture, siteName: nil, siteID: nil)
+          if Task.isCancelled { return }
           if CloudRefineIntent.pending(for: capture) { monitorRefinement(capture) }
         }
       }
     }
-    for worker in workers { await worker.value }
+    // Expiration stops this pass from claiming more captures. Already started uploads
+    // have their own lifetime, including PUTs now owned by the background session.
+    await withTaskCancellationHandler {
+      for worker in workers { await worker.value }
+    } onCancel: {
+      for worker in workers { worker.cancel() }
+    }
     uploadRevision += 1
   }
 
