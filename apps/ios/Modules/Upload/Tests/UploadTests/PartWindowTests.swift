@@ -80,6 +80,8 @@ private actor WindowedTransport: APITransport {
   private(set) var firsts: [Int] = []
   private(set) var completes = 0
   private var refused: Int?
+  private var truncate: URL?
+  func truncateDuringSigning(_ archive: URL) { truncate = archive }
   func refuseWindow(at first: Int) { refused = first }
   func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
     let url = request.url!
@@ -88,6 +90,7 @@ private actor WindowedTransport: APITransport {
     case "bundle-upload":
       json = #"{"id":"file","status":"in_progress","uploadId":"multipart","bytes":\#(partsTotal * mib - mib + 1)}"#
     case "parts":
+      if let truncate { try Data([1]).write(to: truncate) }
       let first = try JSONDecoder().decode([String: Int].self, from: request.httpBody!)["firstPartNumber"]!
       if first == refused {
         refused = nil
@@ -190,6 +193,8 @@ private struct Rig {
   #expect(try UploadState.load(from: rig.stateURL).signedUntil?.count == partsTotal)
   await rig.deliver(uploader, 1...partsTotal)
   #expect(await rig.transport.completes == 1)
+  let names = try FileManager.default.contentsOfDirectory(atPath: rig.directory.path)
+  #expect(!names.contains { $0.hasSuffix(".body") })
   #expect(try UploadState.load(from: rig.stateURL).uploadComplete)
 }
 
@@ -294,4 +299,26 @@ private struct Rig {
   var started = Set(1...128)
   started.remove(2)
   #expect(try state.nextWindow(excluding: started) == [129])
+}
+
+@Test func abandoningAnUploadReclaimsAllStagedBodies() async throws {
+  let rig = try Rig()
+  defer { rig.remove() }
+  let uploader = try await rig.uploader()
+  try await uploader.resume()
+  await uploader.abandon()
+  let names = try FileManager.default.contentsOfDirectory(atPath: rig.directory.path)
+  #expect(!names.contains { $0.hasSuffix(".body") })
+  #expect(names.contains("capture.hexcap") && names.contains("upload.json"))
+}
+
+@Test func aShortReadReclaimsThePartiallyWrittenBody() async throws {
+  let rig = try Rig()
+  defer { rig.remove() }
+  let uploader = try await rig.uploader()
+  await rig.transport.truncateDuringSigning(rig.directory.appendingPathComponent("capture.hexcap"))
+  await #expect(throws: UploadError.self) { try await uploader.resume() }
+  #expect(rig.parts.puts.isEmpty)
+  let names = try FileManager.default.contentsOfDirectory(atPath: rig.directory.path)
+  #expect(!names.contains { $0.hasSuffix(".body") })
 }

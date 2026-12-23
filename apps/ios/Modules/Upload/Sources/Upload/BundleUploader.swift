@@ -271,6 +271,7 @@ public actor BundleUploader {
   /// Stop this upload's part PUTs so a dead upload cannot hold the link or wake
   /// the app again. The durable state and archive stay for a manual retry.
   public func abandon() {
+    guard !abandoned else { return }
     // Cancellation is asynchronous. This directory may immediately belong to a
     // full replacement using the same part numbers and background identifier.
     abandoned = true
@@ -281,6 +282,7 @@ public actor BundleUploader {
     }
     background?.cancelAll()
     background = nil
+    try? removeStaleBodies(keeping: [])
     ledger.clear()
     inFlight = [:]
     changes.continuation.finish()
@@ -514,9 +516,15 @@ public actor BundleUploader {
     try save()
     // Validate and stage the entire window before starting any of its tasks. No partial
     // window can be running if a short read or a disk write fails.
-    for part in parts {
-      try Self.materialize(try plan.chunk(part.partNumber), archive: archive,
-        destination: partFile(part.partNumber))
+    do {
+      for part in parts {
+        try Self.materialize(try plan.chunk(part.partNumber), archive: archive,
+          destination: partFile(part.partNumber))
+      }
+    } catch {
+      // A failed write can fill the volume even if this window never starts.
+      try? removeStaleBodies(keeping: ledger.outstanding)
+      throw error
     }
     for part in parts {
       var put = URLRequest(url: part.url)
