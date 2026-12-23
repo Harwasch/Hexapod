@@ -305,3 +305,61 @@ private actor SlowFirstUpload: FixtureCaptureServing {
   await queue.resumeQueued(root: library.root, models: ModelQueue(renderer: UnexpectedBuild()))
   #expect(await api.overtook)
 }
+
+private actor RefreshStore: FixtureCaptureServing {
+  private(set) var starts = 0
+  var released = false
+  func release() { released = true }
+  func store(_ capture: LocalCapture, siteName: String?, siteID: UUID?) async throws -> UploadState {
+    starts += 1
+    while !released { try await Task.sleep(for: .milliseconds(10)) }
+    throw URLError(.timedOut)
+  }
+  func refine(_ capture: LocalCapture) async throws -> UploadState { throw UploadError.invalidState }
+  func status(_ capture: LocalCapture) async throws -> CatalogCaptureState { throw UploadError.invalidState }
+}
+
+@Test @MainActor func backgroundingDuringPreparationStillRequestsARefresh() async throws {
+  let library = DecemberLibrary()
+  defer { try? FileManager.default.removeItem(at: library.base) }
+  let folder = try library.scan("first", model: false)
+  let api = RefreshStore()
+  let queue = CaptureUploadQueue(fixtureAPI: api)
+  let preparing = Task { await queue.enqueue(LocalCapture(directory: folder, upload: nil)) }
+  let deadline = ContinuousClock.now + .seconds(5)
+  while await api.starts == 0 && ContinuousClock.now < deadline { await Task.yield() }
+  #expect(await api.starts == 1)
+  #expect(queue.hasUnfinishedUploads)
+  await api.release()
+  await preparing.value
+}
+
+@Test @MainActor func aColdRefreshKeepsADeferredUploadEligible() async throws {
+  let library = DecemberLibrary()
+  defer { try? FileManager.default.removeItem(at: library.base) }
+  let folder = try library.scan("deferred", model: false)
+  let state = try UploadState(name: "Office", totalBytes: 716_000_000)
+  let capture = LocalCapture(directory: folder, upload: state)
+  var book = UploadRetryBook(started: Date())
+  book.failed(URLError(.timedOut), now: Date())
+  book.save(capture.uploadDirectory)
+  let queue = CaptureUploadQueue(fixtureAPI: RefreshStore())
+  await queue.enqueue(capture)
+  #expect(queue.hasUnfinishedUploads)
+}
+
+@Test @MainActor func expiredRefreshDoesNotStartMoreArchives() async throws {
+  let library = DecemberLibrary()
+  defer { try? FileManager.default.removeItem(at: library.base) }
+  for i in 1...5 { _ = try library.scan("scan-\(i)", model: false) }
+  let api = RefreshStore()
+  let queue = CaptureUploadQueue(fixtureAPI: api)
+  let work = Task { await queue.resumeQueued(root: library.root, models: ModelQueue(renderer: UnexpectedBuild())) }
+  let deadline = ContinuousClock.now + .seconds(5)
+  while await api.starts < 4 && ContinuousClock.now < deadline { await Task.yield() }
+  #expect(await api.starts == 4)
+  work.cancel()
+  await api.release()
+  await work.value
+  #expect(await api.starts == 4)
+}

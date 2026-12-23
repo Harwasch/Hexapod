@@ -124,6 +124,11 @@ targets:
         NSLocationWhenInUseUsageDescription: Hex places captures at their geographic location.
         UIRequiredDeviceCapabilities:
           - arkit
+        # iOS signs upload part windows again with the app closed (App/Support/UploadRefresh.swift).
+        UIBackgroundModes:
+          - processing
+        BGTaskSchedulerPermittedIdentifiers:
+          - hex.upload.refresh
         UILaunchScreen: {}
         # The laptop's pairing QR code (hex://pair?code=...) opens the app from the Camera app.
         CFBundleURLTypes:
