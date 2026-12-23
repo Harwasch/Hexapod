@@ -6,6 +6,7 @@ its depth puts the best fit a median 14 px (p90 34, max 45) away at 640 px;
 the phone's own startup views, paired on the phone, sit at 0-4 px.
 """
 
+import asyncio
 import base64
 import json
 from fractions import Fraction
@@ -195,3 +196,28 @@ def test_legacy_phone_keeps_latest_notice_and_depth_relative_pose() -> None:
     match = camera.match(0)
     assert match is not None and match[0] == 1067
     assert camera.match(1067) is None
+
+
+async def test_video_can_arrive_before_its_reliable_depth() -> None:
+    camera, video = scan(2)
+    first, stamp = (v[0] for v in video)
+    camera.update("depth", Packet("depth", first, width=1, height=1, indices=(900,)).encode())
+    assert camera.match(stamp) is None
+    # The publisher sends reliable depth after the lossy frame notice.
+    asyncio.get_running_loop().call_soon(
+        camera.update, "depth", Packet("depth", stamp, width=1, height=1, indices=(901,)).encode()
+    )
+    match = await camera.match_video(stamp)
+    assert match is not None and match[0] == stamp and match[2].item() == 901
+
+
+def test_known_timestamp_windows_are_relative_to_video() -> None:
+    camera = Camera(scanning=True)
+    stamp = 1000
+    camera.update("frame", notice(stamp, np.zeros((18, 32), np.uint8)))
+    camera.update("depth", Packet("depth", stamp + 20, width=1, height=1, indices=(900,)).encode())
+    camera.update("pose", Packet("pose", stamp + 61, path(0)).encode())
+    assert camera.match(stamp) is None
+    camera.update("pose", Packet("pose", stamp - 60, path(1)).encode())
+    match = camera.match(stamp)
+    assert match is not None and np.allclose(match[1], path(1))

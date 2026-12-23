@@ -70,7 +70,8 @@ def valid_depth(packet: Packet) -> np.ndarray | None:
     return mm if np.any((mm >= 150) & (mm <= 10000)) else None
 
 
-# One ARKit frame is 16.7 ms. Depth from a neighbouring frame is tolerated, nothing older.
+# Scan requests both the image and sceneDepth at 15 Hz with the same stamp.
+# Allow at most one 60 Hz AR frame of skew, never a whole preview interval.
 DEPTH_MS = 20
 POSE_MS = 60
 
@@ -91,6 +92,7 @@ class Camera:
     # Capability lasts until the participant disconnects, even if unprinted
     # notices eventually evict every printed one.
     printing: bool = False
+    geometry_received: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
 
     def update(self, topic: str, data: bytes) -> None:
         if topic in ("pose", "depth"):
@@ -98,8 +100,10 @@ class Camera:
             if topic == "pose" and p.kind == topic:
                 if valid_pose(np.array(p.values)):
                     self.poses.append(p)
+                    self.geometry_received.set()
             elif topic == "depth" and p.kind == topic and p.width and p.height:
                 self.depths.append(p)
+                self.geometry_received.set()
         elif topic == "frame":
             timing = json.loads(data)
             k = intrinsics(timing)
@@ -185,6 +189,21 @@ class Camera:
             return None
         pose = min(self.poses, key=lambda p: abs(p.ms - stamp))
         return np.array(pose.values) if abs(pose.ms - stamp) <= POSE_MS else None
+
+    async def match_video(self, stamp: int) -> tuple[int, np.ndarray, np.ndarray] | None:
+        # The phone publishes pose and reliable depth after handing off video.
+        # Give them one preview interval to catch up. Only the current frame
+        # waits, and the SDK queue holds at most one newer frame.
+        if stamp and self.scanning:
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(1 / 15):
+                    while self.scanning and (
+                        not any(d.ms >= stamp for d in reversed(self.depths))
+                        or not any(p.ms >= stamp for p in reversed(self.poses))
+                    ):
+                        self.geometry_received.clear()
+                        await self.geometry_received.wait()
+        return self.match(stamp)
 
     def match(self, timestamp: int) -> tuple[int, np.ndarray, np.ndarray] | None:
         """Depth and pose for a video frame captured at `timestamp` (0: unknown)."""
@@ -515,7 +534,7 @@ async def run(
                         continue  # drop rather than pair with the wrong depth
                     stamp = paired
                     anchor = (event.timestamp_us, stamp)
-                match = camera.match(stamp)
+                match = await camera.match_video(stamp)
                 if not match:
                     continue
                 stamp, pose, depth = match
