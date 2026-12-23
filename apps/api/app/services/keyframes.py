@@ -10,7 +10,10 @@ broke that in two ways, and are corrected here on read, never rewritten:
 - LiveKit's RGB conversion read ARKit's full-range YCbCr as video range,
   clipping highlights and boosting colour.
 
-Fixed keyframes carry `SENSOR_MARK` in a JPEG comment and pass unchanged, as
+Keyframes the worker wrote right carry `SENSOR_MARK` in a JPEG comment and
+pass unchanged; ones corrected here carry `READ_FIX_MARK`, so the viewer can
+tell that anything fitted from the stored pixels (the first splat tile) is
+wrong. Also unchanged:
 do the phone's own startup views (`kf:<sensor>:start<n>`) and 320 px stills.
 """
 
@@ -26,6 +29,7 @@ import numpy as np
 from PIL import Image
 
 SENSOR_MARK = b"T2KF sensor full-range"
+READ_FIX_MARK = SENSOR_MARK + b" on read"
 # Old video keyframes: `kf:<sensor>:<device ms>`, resized by the worker to 640 px wide.
 _VIDEO_ID = re.compile(r"kf:[^:]+:\d+")
 _VIDEO_WIDTH = 640
@@ -82,12 +86,21 @@ def upright(pose: Sequence[float], turned: bool) -> int:
     return 180 if up_y < -abs(up_x) else 0
 
 
+def comment(jpeg: bytes) -> bytes | None:
+    """Our sensor comment, when the JPEG carries one right after SOI."""
+    if jpeg[2:4] != b"\xff\xfe" or len(jpeg) < 6:
+        return None
+    (size,) = struct.unpack_from(">H", jpeg, 4)
+    text = jpeg[6 : 4 + size]
+    return text if text.startswith(SENSOR_MARK) else None
+
+
 def marked(jpeg: bytes) -> bool:
-    return SENSOR_MARK in jpeg[:64]
+    return comment(jpeg) is not None
 
 
-def mark(jpeg: bytes) -> bytes:
-    segment = b"\xff\xfe" + struct.pack(">H", len(SENSOR_MARK) + 2) + SENSOR_MARK
+def mark(jpeg: bytes, text: bytes = SENSOR_MARK) -> bytes:
+    segment = b"\xff\xfe" + struct.pack(">H", len(text) + 2) + text
     return jpeg[:2] + segment + jpeg[2:]
 
 
@@ -129,7 +142,7 @@ def sensor_keyframe(patch: bytes, element_id: str | None, pose: Sequence[float] 
         rgb = np.clip(np.rint(flat), 0, 255).astype(np.uint8).reshape(rgb.shape)
     buffer = io.BytesIO()
     Image.fromarray(np.ascontiguousarray(rgb)).save(buffer, "JPEG", quality=90)
-    return patch[:head] + mark(buffer.getvalue())
+    return patch[:head] + mark(buffer.getvalue(), READ_FIX_MARK)
 
 
 def cached(

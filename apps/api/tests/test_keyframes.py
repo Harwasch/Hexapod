@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from app.services import keyframes
-from app.services.keyframes import SENSOR_MARK, inverted, sensor_keyframe, upright
+from app.services.keyframes import READ_FIX_MARK, SENSOR_MARK, inverted, sensor_keyframe, upright
 
 K = (0.679, 1.207, 0.503, 0.506)  # Office's normalized 16:9 intrinsics
 # Held upright: the image's +X points down, so the phone published rotation 90.
@@ -67,7 +67,7 @@ def test_old_video_keyframe_reads_landscape_and_unclipped() -> None:
     sensor = sensor_image()
     stored = blob(stored_video(sensor))
     fixed = sensor_keyframe(stored, "kf:phone:1798042441060", PORTRAIT)
-    assert fixed[:24] == stored[:24] and SENSOR_MARK in fixed[24 + 9600 : 24 + 9600 + 64]
+    assert fixed[:24] == stored[:24] and READ_FIX_MARK in fixed[24 + 9600 : 24 + 9600 + 64]
     out = image(fixed)
     assert out.shape == (640, 1138, 3)  # landscape again, matching K
     out = np.asarray(Image.fromarray(out.astype(np.uint8)).resize((640, 360))).astype(int)
@@ -84,6 +84,9 @@ def test_correct_keyframes_pass_unchanged() -> None:
     still = blob(np.ascontiguousarray(sensor_image()[::2, ::2]))
     assert sensor_keyframe(still, "kf:phone:1798042441060", PORTRAIT) is still
     assert sensor_keyframe(b"not a keyframe", "kf:phone:1", PORTRAIT) == b"not a keyframe"
+    # The fixed worker's video keyframes are marked and already right.
+    worker = start[: 24 + 9600] + keyframes.mark(start[24 + 9600 :], SENSOR_MARK)
+    assert sensor_keyframe(worker, "kf:phone:1798042441060", PORTRAIT) is worker
     # A turned image is turned back whatever wrote it, but keeps its colour.
     portrait_start = blob(np.ascontiguousarray(np.rot90(sensor_image(), -1)))
     out = image(sensor_keyframe(portrait_start, "kf:phone:start1", PORTRAIT))
@@ -114,4 +117,4 @@ def test_preview_endpoint_serves_sensor_pixels(client: TestClient) -> None:
     full = client.get(f"{path}/previews/{version}").content
     assert image(full).shape == (640, 1138, 3)
     small = client.get(f"{path}/previews/{version}", params={"max": 320}).content
-    assert image(small).shape == (180, 320, 3) and SENSOR_MARK in small[9624 : 9624 + 64]
+    assert image(small).shape == (180, 320, 3) and READ_FIX_MARK in small[9624 : 9624 + 64]

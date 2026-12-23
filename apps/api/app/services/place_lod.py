@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 
 from app.models.scene import ScenePreview
 from app.schemas import scene as s
-from app.services.keyframes import mark, marked
+from app.services.keyframes import comment, mark
 from app.services.relocalize import Array, apply, matrix
 from app.services.scene_history import visible_elements
 
@@ -195,6 +195,7 @@ def small_keyframe(patch: bytes, longest: int) -> bytes:
             buffer = io.BytesIO()
             image.convert("RGB").save(buffer, "JPEG", quality=80)
         small = buffer.getvalue()
-        return patch[:head] + (mark(small) if marked(patch[head:]) else small)
+        text = comment(patch[head:])
+        return patch[:head] + (mark(small, text) if text else small)
     except (struct.error, OSError, Image.DecompressionBombError):
         return patch
