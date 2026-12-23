@@ -2,6 +2,7 @@ import type { Sample } from "./sample";
 import * as T from "three";
 import type { Packet } from "@twin/live";
 import type { Context } from "./layers/layer";
+import { scaleBar } from "./scale";
 import { cameras } from "./layers/cameras";
 import { mesh } from "./layers/mesh";
 import { agent } from "./layers/agent";
@@ -93,6 +94,8 @@ export function stage(
   const shown = new Map<string, number>();
   let request = 0;
   let at: number | null = null;
+  let scale: ReturnType<typeof scaleBar> = null;
+  const watchers = new Set<() => void>();
   function invalidate() {
     if (request) return;
     request = requestAnimationFrame(() => {
@@ -120,6 +123,15 @@ export function stage(
         cutaway.update(true, camera.position, controls.target, floor, ceiling);
       } else cutaway.update(false, camera.position, controls.target, floor, ceiling);
       renderer.render(scene, camera);
+      const next = scaleBar(
+        camera.position.distanceTo(controls.target),
+        camera.getEffectiveFOV(),
+        host.clientHeight,
+      );
+      if (next?.width !== scale?.width || next?.label !== scale?.label) {
+        scale = next;
+        watchers.forEach((update) => update());
+      }
       fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       const drawn = Date.now();
       for (const s of queue) {
@@ -222,6 +234,13 @@ export function stage(
   const unsubscribe = state.store.subscribe(invalidate);
   return {
     samples,
+    scale: () => scale,
+    watchScale: (update: () => void) => {
+      watchers.add(update);
+      return () => {
+        watchers.delete(update);
+      };
+    },
     coverage() {
       return {
         frames: Number((review ?? layersByName).Cameras.group.userData.keyframes ?? 0),
