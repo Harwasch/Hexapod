@@ -1,0 +1,43 @@
+import { Ellipsis, Trash2 } from "lucide-react";
+import type { ReactNode } from "react";
+import { usePopover } from "./usePopover";
+
+export function PlaceMenu({
+  name,
+  children,
+  onDelete,
+}: {
+  name?: string;
+  children?: ReactNode;
+  onDelete: () => void;
+}) {
+  const { ref, open, setOpen } = usePopover<HTMLDivElement>();
+  return (
+    <div ref={ref} className="place-menu">
+      <button
+        aria-label={name ? "Options for " + name : "Place menu"}
+        title="Place menu"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        <Ellipsis />
+      </button>
+      {open && (
+        <div className="place-options">
+          {children}
+          <button
+            className="delete-place"
+            aria-label={"Delete " + (name ?? "place")}
+            onClick={() => {
+              setOpen(false);
+              onDelete();
+            }}
+          >
+            <Trash2 />
+            Delete
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
