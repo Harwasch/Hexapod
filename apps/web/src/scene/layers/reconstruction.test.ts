@@ -400,3 +400,32 @@ test("a coarse level releases its live chunk only after the bundle draws", async
   expect(context.preview).not.toHaveBeenCalled();
   void layer.dispose?.();
 });
+
+test("long camera trails bound the draw cost and keep both endpoints", () => {
+  const poses = Array.from({ length: 10001 }, (_, i) => new Vector3(i, 0, 0));
+  const { positions, colors } = trail(poses);
+  expect(positions.length).toBeLessThanOrEqual(4097 * 3);
+  expect(colors.length).toBe(positions.length);
+  expect(positions[0]).toBe(0);
+  expect(positions.at(-3)).toBe(10000);
+});
+
+test("rewinding disposes the shared trail geometry once and retains materials until close", () => {
+  const { context, push } = fixture();
+  const layer = cameras(context);
+  push(1, "kf:a:0");
+  push(2, "kf:a:1");
+  layer.frame?.(2);
+  const line = layer.group.getObjectByName("trail:a") as Line2;
+  const halo = layer.group.getObjectByName("halo:a") as Line2;
+  const dispose = vi.spyOn(line.geometry, "dispose");
+  const materials = [line, halo].map((part) => vi.spyOn(part.material, "dispose"));
+  layer.frame?.(2);
+  expect(dispose).not.toHaveBeenCalled();
+  layer.frame?.(0);
+  expect(layer.group.children).toHaveLength(0);
+  expect(dispose).toHaveBeenCalledOnce();
+  for (const spy of materials) expect(spy).not.toHaveBeenCalled();
+  void layer.dispose?.();
+  for (const spy of materials) expect(spy).toHaveBeenCalledOnce();
+});

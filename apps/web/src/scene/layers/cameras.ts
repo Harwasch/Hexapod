@@ -53,6 +53,8 @@ function camera(color: number) {
 // and fading toward the first, with a single small frustum at the current pose.
 // Snapshot rows arrive in id order, which is not capture order (start10, start2).
 const GLOW = new T.Color(0x7fd4ff);
+// Each segment is drawn twice. Bound both passes when scrubbing long scans.
+const MAX_SEGMENTS = 4096;
 const SAMPLES = 8; // points per keyframe gap along the smoothed path
 
 function glowMaterial(linewidth: number, opacity: number) {
@@ -71,13 +73,19 @@ function glowMaterial(linewidth: number, opacity: number) {
 /** Points along the path and their fade, oldest dim, newest full. */
 export function trail(poses: T.Vector3[]) {
   const curve = poses.length > 2 ? new T.CatmullRomCurve3(poses, false, "centripetal") : null;
-  const points = curve ? curve.getPoints((poses.length - 1) * SAMPLES) : poses;
-  const positions = points.flatMap((v) => [v.x, v.y, v.z]);
-  const colors = points.flatMap((_, i) => {
-    const t = points.length > 1 ? i / (points.length - 1) : 1;
+  const count = curve ? Math.min((poses.length - 1) * SAMPLES, MAX_SEGMENTS) + 1 : poses.length;
+  const positions = new Float32Array(count * 3);
+  const colors = new Float32Array(count * 3);
+  const point = new T.Vector3();
+  for (let i = 0; i < count; i++) {
+    const t = count > 1 ? i / (count - 1) : 1;
+    const v = curve ? curve.getPoint(t, point) : poses[i];
+    v?.toArray(positions, 3 * i);
     const fade = 0.06 + 0.94 * t * t;
-    return [GLOW.r * fade, GLOW.g * fade, GLOW.b * fade];
-  });
+    colors[3 * i] = GLOW.r * fade;
+    colors[3 * i + 1] = GLOW.g * fade;
+    colors[3 * i + 2] = GLOW.b * fade;
+  }
   return { positions, colors };
 }
 
