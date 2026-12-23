@@ -84,7 +84,8 @@ def test_print_matches_livelink_byte_for_byte() -> None:
                 expected.append((int(cell.sum()) + cell.size // 2) // cell.size)
         p = luma_print(plane)
         assert p.shape == (18, 32) and p.tobytes() == bytes(expected)
-        assert np.array_equal(decode_print(base64.b64encode(bytes(expected)).decode()), p)
+        decoded = decode_print(base64.b64encode(bytes(expected)).decode())
+        assert decoded is not None and np.array_equal(decoded, p)
     assert decode_print(base64.b64encode(b"short").decode()) is None
     assert decode_print(None) is None
 
@@ -98,7 +99,7 @@ def test_late_video_pairs_with_its_own_notice_not_the_latest() -> None:
         assert camera.pair(y, pending=False) == stamp
 
 
-def test_a_frame_whose_notice_was_lost_is_dropped() -> None:
+def test_lost_notice_drops_frame_when_neighbours_are_distinct() -> None:
     camera, video = scan(12)
     stamp, y = video[6]
     camera.notices = type(camera.notices)(
@@ -109,6 +110,7 @@ def test_a_frame_whose_notice_was_lost_is_dropped() -> None:
 
 def test_ties_drop_unless_the_poses_agree() -> None:
     assert best([(1, 0.2), (2, 1.5)]) == 1
+    assert best([(1, MATCH)]) == 1
     assert best([(1, MATCH + 0.1)]) is None
     # Two captures 67 ms apart that look the same: only fine if they did not move.
     assert best([(1000, 0.2), (1067, 0.4)]) is None
@@ -127,6 +129,24 @@ def test_paired_frames_take_depth_from_the_same_capture() -> None:
     camera.update("depth", Packet("depth", stamp, width=1, height=1, indices=(900,)).encode())
     match = camera.match(stamp)
     assert match is not None and match[0] == stamp
+
+
+def test_print_tracks_raw_luma_for_applied_and_pending_rotations() -> None:
+    # Exercise both 420f and 420v codes, including highlights and shadows.
+    for black, white in [(0, 255), (16, 235)]:
+        y = np.full((480, 640), black, np.uint8)
+        y[20:320, 70:240] = white
+        for turn in (0, 90, 180, 270):
+            camera = Camera()
+            camera.update("frame", notice(1000, y, rotation=turn))
+            for pending in (False, True):
+                plane = y if pending else np.rot90(y, -(turn // 90))
+                h, w = plane.shape
+                data = plane.tobytes() + bytes([128]) * (w * h // 2)
+                frame = rtc.VideoFrame(w, h, rtc.VideoBufferType.I420, data)
+                received = yuv_planes(frame)[0]
+                assert np.array_equal(received, plane)
+                assert camera.pair(received, pending=pending) == 1000
 
 
 def test_contradicted_turn_uses_each_notices_gravity() -> None:
@@ -172,7 +192,8 @@ def test_malformed_print_cannot_enable_legacy_pairing_or_replace_calibration() -
         assert decode_print(value) is None
         data = json.dumps({"ms": stamp + 100, "k": (LENS * 0.9).tolist(), "print": value})
         camera.update("frame", data.encode())
-        assert camera.last_frame == stamp and np.array_equal(camera.k, LENS)
+        assert camera.last_frame == stamp
+        assert camera.k is not None and np.array_equal(camera.k, LENS)
         first = Camera()
         first.update("frame", data.encode())
         assert first.k is None

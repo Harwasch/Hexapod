@@ -146,17 +146,29 @@ import Testing
 // The worker pairs decoded video with its notice by this print (tools/live
 // tests/test_pairing.py checks the same plane gives the same bytes).
 @Test func lumaPrintAveragesCellsRowByRow() {
-  let width = 64, height = 36, stride = 72
-  var plane = [UInt8](repeating: 9, count: stride * height)
-  for y in 0..<height { for x in 0..<width { plane[y * stride + x] = UInt8((x * 3 + y * 5) % 256) } }
-  let print = plane.withUnsafeBytes { LumaPrint.make($0.baseAddress!, width: width, height: height, stride: stride) }
-  #expect(print.count == 32 * 18)
-  // Cell (row 0, column 0) covers x 0-1, y 0-1: (0 + 3 + 5 + 8) / 4.
-  #expect(print[0] == 4)
-  // Cell (row 17, column 31): x 62-63, y 34-35.
-  let last = [62, 63].flatMap { x in [34, 35].map { y in (x * 3 + y * 5) % 256 } }
-  #expect(Int(print[575]) == (last.reduce(0, +) + 2) / 4)
-  #expect(LumaPrint.make(plane, width: 8, height: 8, stride: 8).isEmpty)
+  for (width, height) in [(64, 36), (640, 480)] {
+    let stride = width + 8
+    var plane = [UInt8](repeating: 9, count: stride * height)
+    var sums = [Int](repeating: 0, count: 32 * 18)
+    var counts = sums
+    // Assign pixels to cells independently of the implementation's edge loops.
+    for y in 0..<height {
+      for x in 0..<width {
+        let value = (x * 3 + y * 5) % 256
+        plane[y * stride + x] = UInt8(value)
+        let row = ((y + 1) * 18 - 1) / height
+        let column = ((x + 1) * 32 - 1) / width
+        sums[row * 32 + column] += value
+        counts[row * 32 + column] += 1
+      }
+    }
+    let expected = zip(sums, counts).map { UInt8((Double($0) / Double($1)).rounded()) }
+    let print = plane.withUnsafeBytes {
+      LumaPrint.make($0.baseAddress!, width: width, height: height, stride: stride)
+    }
+    #expect(print == expected)
+    #expect(LumaPrint.make(plane, width: 8, height: 8, stride: 8).isEmpty)
+  }
 }
 
 @Test func scanResumesWithDepthOnTheVideoTick() {
