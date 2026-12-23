@@ -25,6 +25,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession, RequireWriteOrPhoneKey, RequireWriteToken, SettingsDep
+from app.api.scene_access import RequireBuild, Scope, viewer
 from app.models import Capture
 from app.models.base import utcnow
 from app.models.scene import (
@@ -38,8 +39,8 @@ from app.models.scene import (
     Sensor,
 )
 from app.schemas import scene as s
-from app.services import live_wake, place_lod, place_retention, scan_build
-from app.services.errors import ConflictError, InvalidInputError, NotFoundError
+from app.services import browser_pairing, live_wake, place_lod, place_retention, scan_build
+from app.services.errors import ConflictError, InvalidInputError, NotFoundError, UnauthorizedError
 from app.services.phone_device import check_scan, device_id
 from app.services.scene_history import (
     hidden_publishers,
@@ -174,6 +175,7 @@ def describe(db: Session, row: Scene, scan: SceneScan | None = None) -> s.SceneR
         result.stopped_at = scan.stopped_at
         result.quality = scan.quality
         result.build_job_id = scan.build_job_id
+        result.upgrade_quality = scan_build.pending(db, scan)
     return result
 
 
@@ -196,12 +198,15 @@ def create_scene(value: s.SceneCreate, db: DbSession) -> s.SceneRead:
     return describe(db, row)
 
 
-@router.get("", dependencies=operator)
+@router.get("")
 def scenes(
     db: DbSession,
+    device: Scope,
     capture_id: Annotated[UUID | None, Query(alias="captureId")] = None,
     deleted: bool = False,
 ) -> list[s.SceneRead]:
+    if deleted and device:
+        return []
     if deleted:
         # The restore list: soft-deleted places not yet purged, newest first.
         trash = select(Scene).where(Scene.deleted_at.is_not(None))
@@ -213,6 +218,8 @@ def scenes(
             rows.append(item)
         return rows
     stmt = select(Scene).where(Scene.deleted_at.is_(None)).order_by(Scene.created_at.desc())
+    if device:
+        stmt = stmt.where(Scene.id.in_(browser_pairing.places(device)))
     if capture_id:
         stmt = stmt.join(SceneScan).where(
             SceneScan.capture_id == capture_id, SceneScan.deleted_at.is_(None)
@@ -298,7 +305,7 @@ def scenes(
         item = describe(db, row, selected)
         item.thumbnail_version = covers.get(row.id)
         item.visit_count = counts.get(row.id, 0)
-        if not item.visit_count and row.id in aliases:
+        if not device and not item.visit_count and row.id in aliases:
             item.merged_into = UUID(aliases[row.id])
         rows.append(item)
     return rows
@@ -341,8 +348,9 @@ async def room_sensors(settings: SettingsDep) -> list[tuple[UUID, UUID]]:
     return present
 
 
-@router.get("/active", dependencies=operator)
+@router.get("/active")
 def active_scenes(
+    device: Scope,
     db: DbSession,
     present: Annotated[list[tuple[UUID, UUID]], Depends(room_sensors)],
     response: Response,
@@ -367,6 +375,8 @@ def active_scenes(
         .group_by(Sensor.scene_id)
         .order_by(func.min(Sensor.registered_at), Sensor.scene_id)
     )
+    if device:
+        stmt = stmt.where(Scene.id.in_(browser_pairing.places(device)))
     return list(db.scalars(stmt))
 
 
@@ -378,7 +388,7 @@ def delete_scene(scene_id: UUID, db: DbSession) -> None:
     db.commit()
 
 
-@router.get("/{scene_id}", dependencies=operator)
+@router.get("/{scene_id}", dependencies=viewer)
 def get_scene(scene_id: UUID, db: DbSession) -> s.SceneRead:
     return describe(db, scene(db, scene_id))
 
@@ -395,7 +405,7 @@ def create_sensor(scene_id: UUID, value: s.SensorCreate, db: DbSession) -> s.Sen
     return read(db, row)
 
 
-@router.get("/{scene_id}/sensors", dependencies=operator)
+@router.get("/{scene_id}/sensors", dependencies=viewer)
 def sensors(scene_id: UUID, db: DbSession) -> list[s.SensorRead]:
     scene(db, scene_id)
     stmt = (
@@ -410,7 +420,7 @@ def sensors(scene_id: UUID, db: DbSession) -> list[s.SensorRead]:
     return [read(db, row) for row in db.scalars(stmt)]
 
 
-@router.get("/{scene_id}/sensors/{sensor_id}", dependencies=operator)
+@router.get("/{scene_id}/sensors/{sensor_id}", dependencies=viewer)
 def get_sensor(scene_id: UUID, sensor_id: UUID, db: DbSession) -> s.SensorRead:
     return read(db, sensor(db, scene_id, sensor_id))
 
@@ -449,7 +459,7 @@ def calibrate(
     return calibration_read(cal)
 
 
-@router.get("/{scene_id}/sensors/{sensor_id}/calibration", dependencies=operator)
+@router.get("/{scene_id}/sensors/{sensor_id}/calibration", dependencies=viewer)
 def calibrations(scene_id: UUID, sensor_id: UUID, db: DbSession) -> list[s.CalibrationRead]:
     sensor(db, scene_id, sensor_id)
     stmt = (
@@ -458,7 +468,7 @@ def calibrations(scene_id: UUID, sensor_id: UUID, db: DbSession) -> list[s.Calib
     return [calibration_read(c) for c in db.scalars(stmt)]
 
 
-@router.get("/{scene_id}/elements", dependencies=operator)
+@router.get("/{scene_id}/elements", dependencies=viewer)
 def elements(
     scene_id: UUID,
     db: DbSession,
@@ -469,7 +479,7 @@ def elements(
     return visible_elements(db, scene_id, at or utcnow(), as_believed_at or utcnow())
 
 
-@router.get("/{scene_id}/events", dependencies=operator)
+@router.get("/{scene_id}/events", dependencies=viewer)
 def events(
     scene_id: UUID,
     db: DbSession,
@@ -480,7 +490,7 @@ def events(
     return visible_events(db, scene_id, at, as_believed_at or utcnow())
 
 
-@router.get("/{scene_id}/versions", dependencies=operator)
+@router.get("/{scene_id}/versions", dependencies=viewer)
 def versions(
     scene_id: UUID, db: DbSession, as_believed_at: AwareDatetime | None = None
 ) -> list[s.RevisionRead]:
@@ -619,7 +629,7 @@ def revise(scene_id: UUID, value: s.RevisionCreate, db: DbSession) -> s.Revision
     return batch(scene_id, [value], db)[0]
 
 
-@router.get("/{scene_id}/snapshot", dependencies=operator)
+@router.get("/{scene_id}/snapshot", dependencies=viewer)
 def snapshot(
     scene_id: UUID,
     db: SnapshotReader,
@@ -714,6 +724,7 @@ def snapshot(
     ordered = sorted(records.values(), key=lambda r: r.started_at)
     if at or as_believed_at:
         current = ordered[-1] if ordered else None
+        result.upgrade_quality = None
         result.scan_id = current.id if current else None
         result.stopped_at = current.stopped_at if current else None
         result.capture_id = current.capture_id if current else None
@@ -750,11 +761,13 @@ def mint(settings: SettingsDep, scene_id: UUID, role: str, participant: UUID) ->
     return s.Grant(url=settings.livekit_url, token=token, identity=identity, scene_id=scene_id)
 
 
-@router.post("/{scene_id}/token", dependencies=operator)
+@router.post("/{scene_id}/token", dependencies=viewer)
 def room_grant(
-    scene_id: UUID, value: s.GrantRequest, db: DbSession, settings: SettingsDep
+    scene_id: UUID, value: s.GrantRequest, db: DbSession, settings: SettingsDep, request: Request
 ) -> s.Grant:
     scene(db, scene_id)
+    if getattr(request.state, "browser_device", None) and value.role != "viewer":
+        raise UnauthorizedError("Viewer only")
     participant = uuid4()
     if value.role == "sensor":
         if not value.sensor_id:
@@ -782,7 +795,7 @@ def visible_preview(db: Session, scene_id: UUID, version: int) -> ScenePreview:
 
 @router.get(
     "/{scene_id}/previews/{version}",
-    dependencies=operator,
+    dependencies=viewer,
     response_class=Response,
     responses={200: {"content": {"application/octet-stream": {}}}},
 )
@@ -834,7 +847,7 @@ def stop_scan(scan_id: UUID, request: Request, db: DbSession) -> s.SceneRead:
     return describe(db, head, scan)
 
 
-@router.post("/{scene_id}/build", dependencies=[RequireWriteOrPhoneKey])
+@router.post("/{scene_id}/build", dependencies=[RequireBuild])
 def build_scan(
     scene_id: UUID, value: s.ScanBuild, request: Request, db: DbSession, background: BackgroundTasks
 ) -> s.SceneRead:
@@ -854,8 +867,16 @@ def build_scan(
         raise ConflictError("Build requires scanId or sensorId unless the place has one scan")
     (scan,) = matches
     check_scan(request, scan)
+    if (
+        request.state.api_credential == "browser"
+        and scan.device_hash != request.state.browser_device
+    ):
+        raise NotFoundError("scan", scan.id)
     if not scan.stopped_at:
         raise ConflictError("Scan still recording")
+    if scan.quality == "fast" and value.quality in ("high", "max"):
+        scan_build.upgrade(db, scan, value.quality, background)
+        return describe(db, head, scan)
     if scan.quality and scan.quality != value.quality:
         raise ConflictError("Quality already selected")
     scan.quality = value.quality

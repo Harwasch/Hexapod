@@ -40,7 +40,12 @@ class ScanBuild(CamelModel):
     keep_improving: bool
 
 
+class PlaceUpdate(CamelModel):
+    keep_improving: bool
+
+
 class SceneRead(SceneCreate):
+    upgrade_quality: Literal["high", "max"] | None = None
     # Only on GET /scenes?deleted=true rows. Restore until deletedAt + 7 days.
     deleted_at: AwareDatetime | None = None
     restore_until: AwareDatetime | None = None

@@ -2,6 +2,7 @@
 
 import uuid
 from collections.abc import Iterator
+from typing import Any
 from unittest.mock import Mock
 
 import boto3
@@ -391,15 +392,15 @@ def test_scan_build(app_client: TestClient, db: Session, quality: str, before: b
     assert result.status_code == 200, result.text
     assert result.json()["keepImproving"] and result.json()["captureId"] == cid
     assert app_client.post(url, headers=PHONE, json=data).json() == result.json()
-    assert (
-        app_client.post(
-            url, headers=ADMIN, json={**data, "quality": "max" if quality != "max" else "fast"}
-        ).status_code
-        == 409
-    )
     if quality == "fast":
         assert db.scalar(select(Job)) is None
     else:
+        assert (
+            app_client.post(
+                url, headers=ADMIN, json={**data, "quality": "max" if quality != "max" else "fast"}
+            ).status_code
+            == 409
+        )
         job = db.scalars(select(Job)).one()
         assert str(job.id) == result.json()["buildJobId"]
         assert job.recipe_version == "18"
@@ -461,3 +462,76 @@ def test_phone_room_creation_respects_existing_capture_budget(app_client: TestCl
     upload(app_client)
     payload = {"name": "Room", "scanId": str(uuid.uuid4())}
     assert app_client.post("/api/v1/scenes/phone", headers=PHONE, json=payload).status_code == 409
+
+
+@pytest.mark.parametrize("tier", ["high", "max"])
+def test_upgrade_preserves_fast_until_the_exact_job_completes(
+    app_client: TestClient, db: Session, tier: str
+) -> None:
+    from app.models.base import utcnow
+    from app.models.scene import Scene, SceneScan
+
+    place = Scene(name="Archive", phone_owned=True)
+    db.add(place)
+    db.flush()
+    scan = SceneScan(scene_id=place.id, quality="fast", stopped_at=utcnow())
+    db.add(scan)
+    db.commit()
+    path = f"/api/v1/scenes/{place.id}"
+    payload = {"quality": tier, "keepImproving": False, "scanId": str(scan.id)}
+
+    def request() -> Any:
+        return app_client.post(path + "/build", headers=ADMIN, json=payload)
+
+    assert request().status_code == 409
+    assert db.scalar(select(Job)) is None
+    cid = upload(app_client, scan.id)
+    previous = Job(
+        capture_id=uuid.UUID(cid),
+        recipe="photo-reconstruct",
+        recipe_version="18",
+        status=RunStatus.COMPLETE,
+    )
+    db.add(previous)
+    db.flush()
+    scan.build_job_id = previous.id
+    db.commit()
+    for _ in range(2):
+        response = request()
+        assert response.status_code == 200, response.text
+        head = response.json()
+        assert head["quality"] == "fast" and head["buildJobId"] == str(previous.id)
+        assert head["upgradeQuality"] == tier
+    assert (
+        app_client.post(
+            path + "/build",
+            headers=ADMIN,
+            json={**payload, "quality": "max" if tier == "high" else "high"},
+        ).status_code
+        == 409
+    )
+    job = db.scalars(select(Job).where(Job.id != previous.id)).one()
+    assert job.capture_id == previous.capture_id
+    assert job.params == recipes.scan_params(tier)
+    job.status = RunStatus.ERROR
+    db.commit()
+    current = app_client.get(path, headers=ADMIN).json()
+    assert (
+        current["buildJobId"] == str(previous.id)
+        and current["quality"] == "fast"
+        and current["upgradeQuality"] is None
+    )
+    assert request().status_code == 200
+    retry = db.scalars(select(Job).where(Job.status == RunStatus.NOT_STARTED)).one()
+    assert retry.id != job.id
+    job.status = RunStatus.COMPLETE
+    db.commit()
+    db.expire_all()
+    assert app_client.get(path, headers=ADMIN).json()["quality"] == "fast"
+    retry.status = RunStatus.COMPLETE
+    db.commit()
+    db.expire_all()
+    result = app_client.get(path + "/snapshot", headers=ADMIN).json()["scene"]
+    assert result["quality"] == tier and result["buildJobId"] == str(retry.id)
+    assert result["upgradeQuality"] is None
+    assert db.get(Job, previous.id) is not None

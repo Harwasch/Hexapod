@@ -62,6 +62,12 @@ class SceneScan(UUIDPrimaryKeyMixin, Base):
         ForeignKey("jobs.id", ondelete="SET NULL", deferrable=True, initially="DEFERRED")
     )
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    upgrade_quality: Mapped[Literal["high", "max"] | None]
+    upgrade_job_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("jobs.id", ondelete="SET NULL", deferrable=True, initially="DEFERRED"),
+        unique=True,
+        index=True,
+    )
     # SHA-256 of the phone's X-Hex-Phone-Instance. Never the value itself.
     device_hash: Mapped[str | None] = mapped_column(String(64), index=True)
     # The phone named an existing place. Not a new room for the daily budget.
@@ -173,3 +179,25 @@ class TapoBridge(Base):
         ForeignKey("scenes.id", ondelete="CASCADE"), primary_key=True
     )
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+
+
+class PhonePlace(Base):
+    """Only operator pairing or creating a new place grants visibility. Joining by ID never does."""
+
+    __tablename__ = "phone_places"
+    device_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    scene_id: Mapped[UUID] = mapped_column(
+        ForeignKey("scenes.id", ondelete="CASCADE"), primary_key=True
+    )
+    paired: Mapped[bool]
+
+
+class BrowserSession(UUIDPrimaryKeyMixin, Base):
+    __tablename__ = "browser_sessions"
+    code_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
+    poll_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
+    device_hash: Mapped[str | None] = mapped_column(String(64))
+    token_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
+    label: Mapped[str] = mapped_column(String(64))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    issued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

@@ -6,7 +6,8 @@ from fastapi import APIRouter, Request, Response
 from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession, RequireWriteOrPhoneKey, RequireWriteToken
-from app.api.v1.scenes import SnapshotReader, save, scene
+from app.api.scene_access import viewer
+from app.api.v1.scenes import SnapshotReader, describe, save, scene
 from app.models.base import utcnow
 from app.models.scene import SceneScan
 from app.schemas import scene as s
@@ -78,8 +79,8 @@ scene_router.delete("/{place_id}/scans/{scan_id}", dependencies=operator, status
 scene_router.post("/{place_id}/scans/{scan_id}/restore", dependencies=operator)(restore_scan)
 
 
-@scene_router.get("/{scene_id}/lod", dependencies=operator)
-@router.get("/{scene_id}/lod", dependencies=operator)
+@scene_router.get("/{scene_id}/lod", dependencies=viewer)
+@router.get("/{scene_id}/lod", dependencies=viewer)
 def lod(scene_id: UUID, db: SnapshotReader) -> s.LodManifest:
     """Whole-place mesh levels, coarse first, and the photo thumbnail size."""
     head = scene(db, scene_id)
@@ -88,7 +89,7 @@ def lod(scene_id: UUID, db: SnapshotReader) -> s.LodManifest:
 
 @scene_router.get(
     "/{scene_id}/lod/mesh/{level}",
-    dependencies=operator,
+    dependencies=viewer,
     response_class=Response,
     responses={200: {"content": {"application/octet-stream": {}}}},
 )
@@ -107,3 +108,12 @@ def lod_mesh(scene_id: UUID, level: int, db: SnapshotReader) -> Response:
             "X-Triangles": str(triangles),
         },
     )
+
+
+@scene_router.patch("/{scene_id}", dependencies=viewer)
+@router.patch("/{scene_id}", dependencies=viewer)
+def update_place(scene_id: UUID, value: s.PlaceUpdate, db: DbSession) -> s.SceneRead:
+    place = scene(db, scene_id, lock=True)
+    place.keep_improving = value.keep_improving
+    save(db)
+    return describe(db, place)
