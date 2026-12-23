@@ -38,6 +38,11 @@ def test_lifecycle_and_capacity(tmp_path):
     assert list(sup.groups) == ["b", "c"]
 
 
+def test_no_rules_based_agent_worker():
+    # The Agent model layer takes only agent-model commits.
+    assert "agent" not in service.WORKERS
+
+
 def test_independent_capped_restart(tmp_path):
     start = MagicMock(side_effect=lambda *args: MagicMock(pid=1, poll=MagicMock(return_value=None)))
     sup = service.Supervisor("api", tmp_path, poll=lambda _: ["a"], start=start)
@@ -46,17 +51,17 @@ def test_independent_capped_restart(tmp_path):
     now = 0
     for delay in (1, 2, 4, 8, 16, 32, 60, 60):
         now += 1
-        children["agent"].process.poll.return_value = 1
+        children["refine"].process.poll.return_value = 1
         sup.tick(now)
         sup.tick(now + delay - 0.1)
-        assert children["agent"].process is None
+        assert children["refine"].process is None
         now += delay
         sup.tick(now)
-        assert children["agent"].process
+        assert children["refine"].process
     assert start.call_count == len(service.WORKERS) + 8
-    children["agent"].process.poll.return_value = 0
+    children["refine"].process.poll.return_value = 0
     sup.tick(now + 130)
-    assert children["agent"].retry == now + 131
+    assert children["refine"].retry == now + 131
 
 
 def test_discovery_and_worker_credentials(monkeypatch, tmp_path):
@@ -119,7 +124,7 @@ def test_dead_worker_logs_only_frames_and_exception_class(tmp_path, capsys):
 def test_stderr_is_bounded_and_removed_with_the_scene(tmp_path, monkeypatch):
     sid = str(uuid4())
     url = "https://api/api/v1/scenes/" + sid
-    path = service.stderr_path(tmp_path, "agent", url)
+    path = service.stderr_path(tmp_path, "change", url)
     monkeypatch.setattr(service, "STDERR_LIMIT", 10)
     path.write_bytes(b"x" * 11)
     service.trim(path)
@@ -169,7 +174,7 @@ def test_worker_stdout_relays_only_structured_events(tmp_path, capsys, monkeypat
     launch = MagicMock()
     launch.return_value.stdout = io.BytesIO(b"ufrag xY89\n")
     monkeypatch.setattr(subprocess, "Popen", launch)
-    service.spawn("agent", url, tmp_path)
+    service.spawn("change", url, tmp_path)
     assert launch.call_args.kwargs["stdout"] is subprocess.PIPE
     assert launch.call_args.kwargs["stderr"] is not None
 
@@ -260,7 +265,7 @@ async def test_idle_teardown_does_not_interrupt_an_inflight_scene_job(tmp_path, 
     active = service.Active(["a"])
     sup = idle_supervisor(tmp_path, MagicMock(return_value=active))
     sup.tick(0)
-    child = sup.groups["a"].children["agent"].process
+    child = sup.groups["a"].children["refine"].process
     active.clear()
     sup.tick(1)
 

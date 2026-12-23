@@ -27,7 +27,9 @@ from urllib.request import Request, urlopen
 from uuid import UUID
 
 # change owns mover tracking, registration gating and the refinement consumer.
-WORKERS = ("buildup", "agent", "change", "refine")
+# The rules-based agent worker (python -m agent) is no longer spawned: the Agent
+# model layer is only for an agent model's commits (Harrison, 2026-12-23).
+WORKERS = ("buildup", "change", "refine")
 
 
 def log(event: str, **fields: object) -> None:
