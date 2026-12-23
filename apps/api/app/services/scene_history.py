@@ -15,7 +15,7 @@ _UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 # The retired rules-based worker's ids: agent:shell:<n> planes and agent:<uuid> objects.
 _RULES_ID = re.compile(f"agent:(?:shell:[0-9]+|{_UUID})")
 # Its evidence: <sensor>:<ms> frames (kf:-prefixed in the simulated demo), its library
-# instance and change-worker moves. A harness commit also cites its version and scores.
+# instance and change-worker moves. A model can cite the same frames.
 _RULES_REF = re.compile(f"(?:kf:)?{_UUID}:[0-9]+|library/instances/[0-9]+/{_UUID}|change:.+")
 
 
@@ -38,7 +38,8 @@ def rules_agent(element: s.ElementRead) -> bool:
 
     Identified by that worker's id and evidence scheme together, not by layer:
     the agent harness publishes on the same agent/* layers as agent:model:<key>
-    with kf: keyframe evidence, and a copied harness element keeps its evidence.
+    with potentially just kf: evidence. Preserve that id or an agent/ or judge/
+    reference when copying a model to a new scene.
     """
     return (
         element.layer.startswith("agent/")

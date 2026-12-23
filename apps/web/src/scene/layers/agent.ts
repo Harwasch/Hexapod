@@ -49,7 +49,7 @@ const shell = "agent/shell";
 export const HIDE_RULES_AGENT = true;
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const RULES_ID = new RegExp(`^agent:(?:shell:[0-9]+|${UUID})$`);
-// Frames are kf:-prefixed in the simulated demo; a harness commit also cites its version.
+// Frames are kf:-prefixed in the simulated demo; a model can cite the same frames.
 const RULES_REF = new RegExp(
   `^(?:(?:kf:)?${UUID}:[0-9]+|library/instances/[0-9]+/${UUID}|change:.+)$`,
 );
@@ -192,8 +192,6 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read, prev
   let selected: string | undefined;
   let dirty = true;
   const stages = ["shell", "big", "small", "movers"];
-  const firstSeen = new Map<string, number>();
-  let wake = 0;
   function select(key?: string) {
     selected = key;
     dirty = true;
@@ -302,44 +300,8 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read, prev
       host.dataset.agentEmpty = String(!active.size);
       panel.hidden = !group.visible;
       if (!group.visible) return;
-      // Snapshot recovery can deliver every phase in one frame. Reveal each
-      // phase in order, keeping the scene clock authoritative for removals.
-      const now = performance.now();
-      function refreshAt(time: number) {
-        if (!wake)
-          wake = window.setTimeout(
-            () => {
-              wake = 0;
-              invalidate();
-            },
-            time - now + 1,
-          );
-      }
-      let from = now;
-      for (const stage of stages) {
-        const rows = Array.from(active.values()).filter((e) => e.layer === "agent/" + stage);
-        if (!rows.length) continue;
-        const start = firstSeen.get(stage) ?? from;
-        firstSeen.set(stage, start);
-        if (now < start) {
-          for (const row of rows) active.delete(row.id);
-          refreshAt(start);
-        } else if (stage !== "shell" && now < start + 450) {
-          // Show the actual predicted version even if a commit reached
-          // the store between draws. Never invent a proxy on reload.
-          for (const row of rows) {
-            const prediction = state.store
-              .getState()
-              .elements.findLast(
-                (old) =>
-                  old.id === row.id && old.version < row.version && old.provenance === "predicted",
-              );
-            if (prediction) active.set(row.id, prediction);
-          }
-          refreshAt(start + 450);
-        }
-        from = Math.max(now, start + 650);
-      }
+      // Show only the resolved revisions. Replaying an earlier prediction here
+      // would bypass both the rules filter and the timeline's belief cutoff.
       for (const [id, item] of items) {
         if (active.get(id)?.version !== item.element.version) {
           item.abort?.abort();
@@ -394,7 +356,6 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read, prev
       });
       items.clear();
       highlight.dispose();
-      window.clearTimeout(wake);
       queueMicrotask(() => ui.unmount());
       panel.remove();
     },

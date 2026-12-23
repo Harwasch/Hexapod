@@ -49,8 +49,8 @@ RULES = [
 ]
 # The simulated demo's run of the same worker cites kf: keyframes.
 RULES.append(element("agent:shell:7", "agent/shell", [f"kf:{SENSOR}:1798049971173"]))
-# What the agent harness commits on the same layers: its own id, the mesh format,
-# the keyframes it fit to, the version it belongs to and the judge's scores.
+# Non-mesh harness commits can have just keyframes. A model may also
+# cite a mesh format, version or judge scores.
 HARNESS = element(
     "agent:model:desk",
     "agent/big",
@@ -72,17 +72,20 @@ def test_rules_shapes_hidden_and_harness_commits_shown(
     root = "/api/v1/scenes"
     path = root + "/" + client.post(root, json={"name": "Office"}).json()["id"]
     # A copied harness element gets a fresh agent:<uuid> id but keeps its evidence.
+    plain = element("agent:model:wall", "agent/shell", [f"kf:{SENSOR}:1"])
+    scored = element(f"agent:{uuid4()}", "agent/big", [f"{SENSOR}:2", "judge/score"])
     copied = {**HARNESS, "id": f"agent:{uuid4()}"}
     model = element("agent:model", "agent", ["agent/version/3"], **{"class": "glb"})
     mesh = element(f"mesh:{SENSOR}:14", "mesh", [SENSOR], **{"class": "chunk"})
-    for row in [*RULES, HARNESS, copied, model, mesh]:
+    visible = [HARNESS, plain, scored, copied, model, mesh]
+    for row in [*RULES, *visible]:
         assert client.post(path + "/versions", json={"op": "upsert", "element": row}).is_success
 
     def ids(route: str) -> set[str]:
         body = client.get(path + route).json()
         return {e["id"] for e in (body["elements"] if route == "/snapshot" else body)}
 
-    shown = {HARNESS["id"], copied["id"], model["id"], mesh["id"]}
+    shown = {row["id"] for row in visible}
     assert ids("/snapshot") == ids("/elements") == shown
     # Never deleted: one setting brings them back.
     monkeypatch.setattr(get_settings(), "scene_hide_rules_agent", False)

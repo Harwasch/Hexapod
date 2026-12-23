@@ -121,3 +121,44 @@ test("the rules-based worker's shapes stay hidden; agent-model commits show", ()
   expect(layer.group.children.map((c) => c.name)).toEqual(["agent:model:desk"]);
   expect(host.dataset.agentEmpty).toBe("false");
 });
+
+test("a model commit never replays a retired proxy from the live delta buffer", () => {
+  const state = memory();
+  const host = document.createElement("div");
+  const canvas = document.createElement("canvas");
+  host.append(canvas);
+  const layer = agent({
+    state,
+    renderer: { domElement: canvas } as WebGLRenderer,
+    camera: new PerspectiveCamera(),
+    invalidate: vi.fn(),
+    preview: vi.fn(),
+    read: vi.fn(),
+  });
+  const sensor = "045246d7-0965-4a2f-a877-0c33764a0907";
+  const row = {
+    id: "agent:" + sensor,
+    layer: "agent/big",
+    class: "desk",
+    pose: [0, 0, 0, 0, 0, 0, 1],
+    bounds: [0, 0, 0, 1, 2, 1],
+    evidenceRefs: [sensor + ":1"],
+    provenance: "predicted" as const,
+    version: 1,
+    createdAt: new Date(1).toISOString(),
+    supersededAt: null,
+  };
+  state.apply({ op: "upsert", ms: 1, version: 1, element: row });
+  state.apply({
+    op: "upsert",
+    ms: 2,
+    version: 2,
+    element: { ...row, version: 2, provenance: "inferred", evidenceRefs: ["judge/score"] },
+  });
+  act(() => layer.frame?.(2));
+  expect(host.dataset.agentBig).toBe("1");
+  expect(host.dataset.agentProxies).toBe("0");
+  expect(
+    rulesAgent({ ...row, id: "agent:model:desk", evidenceRefs: ["kf:" + sensor + ":1"] }),
+  ).toBe(false);
+});
