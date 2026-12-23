@@ -30,7 +30,7 @@ from app.api.v1.scenes import (
 from app.models.base import utcnow
 from app.models.scene import Element, Revision, Scene, ScenePreview, SceneScan, Sensor
 from app.schemas import scene as s
-from app.services import live_wake, phone_access, place_pairing, scan_build
+from app.services import keyframes, live_wake, phone_access, place_pairing, scan_build
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.phone_device import check_scan, device_hash
 from app.services.place_transfer import belongs, rebase, without_visit
@@ -143,7 +143,10 @@ def baseline(db: Session, place: UUID, sid: UUID | None = None) -> list[View]:
         stmt.order_by(Element.version.in_(founding).desc(), Element.version.desc()).limit(12)
     ):
         try:
-            views.append(read_view(row.data["pose"], blob))
+            pose = row.data["pose"]
+            views.append(
+                read_view(pose, keyframes.cached((str(place), row.version), blob, row.id, pose))
+            )
         except InvalidInputError:
             continue
     return views

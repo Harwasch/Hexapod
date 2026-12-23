@@ -1,0 +1,151 @@
+"""Read stored T2KF keyframes in the camera's own orientation and colour.
+
+Keyframe pixels must match their intrinsics and depth grid (sensor space).
+Video keyframes written before the worker fix (tools/live buildup, 2026-12-23)
+broke that in two ways, and are corrected here on read, never rewritten:
+
+- LiveKit delivered the phone's video already turned by its rotation
+  metadata, so a phone held upright stored a portrait JPEG against landscape
+  intrinsics (Office: 42 of 45 keyframes, 640x1138 against 16:9).
+- LiveKit's RGB conversion read ARKit's full-range YCbCr as video range,
+  clipping highlights and boosting colour.
+
+Fixed keyframes carry `SENSOR_MARK` in a JPEG comment and pass unchanged, as
+do the phone's own startup views (`kf:<sensor>:start<n>`) and 320 px stills.
+"""
+
+import io
+import math
+import re
+import struct
+from collections import OrderedDict
+from collections.abc import Sequence
+from threading import Lock
+
+import numpy as np
+from PIL import Image
+
+SENSOR_MARK = b"T2KF sensor full-range"
+# Old video keyframes: `kf:<sensor>:<device ms>`, resized by the worker to 640 px wide.
+_VIDEO_ID = re.compile(r"kf:[^:]+:\d+")
+_VIDEO_WIDTH = 640
+
+
+def _range_fix() -> np.ndarray:
+    """RGB decoded as BT.601 video range, back to the full-range RGB it was.
+
+    Re-derive the YCbCr the decoder read (the video-range forward matrix), then
+    decode it as full range. Exact up to clipping.
+    """
+    kr, kb = 0.299, 0.114
+    kg = 1 - kr - kb
+    rgb_to_ycc = np.array(
+        [
+            [kr, kg, kb],
+            [-kr / (2 - 2 * kb), -kg / (2 - 2 * kb), 0.5],
+            [0.5, -kg / (2 - 2 * kr), -kb / (2 - 2 * kr)],
+        ]
+    )
+    # Video range: Y' = 16 + 219 Y, C = 128 + 224 C (on 0-255 codes).
+    video = np.diag([219 / 255, 224 / 255, 224 / 255]) @ rgb_to_ycc
+    full = np.linalg.inv(rgb_to_ycc) @ video
+    offset = np.linalg.inv(rgb_to_ycc) @ np.array([16.0, 0.0, 0.0])
+    return np.column_stack((full, offset))
+
+
+RANGE_FIX = _range_fix()
+_cache: OrderedDict[tuple[str, int], bytes] = OrderedDict()
+_lock = Lock()
+_CACHE_BYTES = 48 * 1024 * 1024
+
+
+def inverted(width: int, height: int, k: Sequence[float]) -> bool:
+    """The image is turned 90 degrees from the camera its normalized intrinsics describe."""
+    expected = math.log(k[1] / k[0])
+    actual = math.log(width / height)
+    return abs(expected) > 0.15 and abs(actual + expected) < abs(actual - expected)
+
+
+def upright(pose: Sequence[float], turned: bool) -> int:
+    """The phone's clockwise video rotation (`PreviewRotation.degrees`) from gravity.
+
+    Same rule as tools/live `buildup.geometry.upright`: world up along the
+    image's +X picks 90 or 270 for a turned image, else 0 or 180.
+    """
+    x, y, z, w = (float(v) for v in pose[3:7])
+    n = math.sqrt(x * x + y * y + z * z + w * w) or 1.0
+    x, y, z, w = x / n, y / n, z / n, w / n
+    up_x = 2 * (x * y + w * z)  # rotation matrix [1][0]
+    up_y = 1 - 2 * (x * x + z * z)  # rotation matrix [1][1]
+    if turned:
+        return 270 if up_x > 0 else 90
+    return 180 if up_y < -abs(up_x) else 0
+
+
+def marked(jpeg: bytes) -> bool:
+    return SENSOR_MARK in jpeg[:64]
+
+
+def mark(jpeg: bytes) -> bytes:
+    segment = b"\xff\xfe" + struct.pack(">H", len(SENSOR_MARK) + 2) + SENSOR_MARK
+    return jpeg[:2] + segment + jpeg[2:]
+
+
+def sensor_keyframe(patch: bytes, element_id: str | None, pose: Sequence[float] | None) -> bytes:
+    """`patch` with its JPEG in sensor orientation and full range. Anything else unchanged."""
+    try:
+        tag, w, h, *k = struct.unpack_from("<4sHH4f", patch)
+        head = 24 + 2 * w * h
+        if (
+            tag != b"T2KF"
+            or head >= len(patch)
+            or not all(map(math.isfinite, k))
+            or min(k[:2]) <= 0
+        ):
+            return patch
+        jpeg = patch[head:]
+        if marked(jpeg):
+            return patch
+        with Image.open(io.BytesIO(jpeg), formats=["JPEG"]) as image:
+            if max(image.size) > 2048:
+                return patch
+            turned = inverted(image.width, image.height, k)
+            video = bool(element_id and _VIDEO_ID.fullmatch(element_id)) and (
+                image.width == _VIDEO_WIDTH
+            )
+            if not (turned or video):
+                return patch
+            rgb = np.asarray(image.convert("RGB"))
+    except (struct.error, OSError, ValueError, Image.DecompressionBombError):
+        return patch
+    degrees = (
+        upright(pose, turned) if pose is not None and len(pose) >= 7 else (90 if turned else 0)
+    )
+    if degrees:
+        rgb = np.rot90(rgb, degrees // 90)
+    if video:
+        flat = rgb.reshape(-1, 3).astype(np.float32)
+        flat = flat @ RANGE_FIX[:, :3].T.astype(np.float32) + RANGE_FIX[:, 3].astype(np.float32)
+        rgb = np.clip(np.rint(flat), 0, 255).astype(np.uint8).reshape(rgb.shape)
+    buffer = io.BytesIO()
+    Image.fromarray(np.ascontiguousarray(rgb)).save(buffer, "JPEG", quality=90)
+    return patch[:head] + mark(buffer.getvalue())
+
+
+def cached(
+    key: tuple[str, int], patch: bytes, element_id: str | None, pose: Sequence[float] | None
+) -> bytes:
+    """`sensor_keyframe` for an immutable preview revision, kept under a byte budget."""
+    with _lock:
+        hit = _cache.get(key)
+        if hit is not None:
+            _cache.move_to_end(key)
+            return hit
+    out = sensor_keyframe(patch, element_id, pose)
+    if out is patch:
+        return out
+    with _lock:
+        _cache[key] = out
+        while sum(map(len, _cache.values())) > _CACHE_BYTES:
+            _cache.popitem(last=False)
+    return out

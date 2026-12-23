@@ -38,7 +38,7 @@ from app.models.scene import (
     Sensor,
 )
 from app.schemas import scene as s
-from app.services import live_wake, place_lod, place_retention, scan_build
+from app.services import keyframes, live_wake, place_lod, place_retention, scan_build
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.phone_device import check_scan, device_id
 from app.services.scene_history import (
@@ -793,8 +793,18 @@ def preview(
     max: Annotated[int | None, Query(ge=32, le=place_lod.PHOTO_MAX)] = None,
 ) -> Response:
     row = visible_preview(db, scene_id, version)
+    content = row.content
+    if content[:4] == b"T2KF":
+        # Old video keyframes are turned and clipped; every reader gets sensor pixels.
+        element = db.scalar(
+            select(Element).where(Element.scene_id == scene_id, Element.version == version)
+        )
+        if element is not None:
+            content = keyframes.cached(
+                (str(scene_id), version), content, element.id, element.data.get("pose")
+            )
     return Response(
-        place_lod.small_keyframe(row.content, max) if max else row.content,
+        place_lod.small_keyframe(content, max) if max else content,
         media_type="application/octet-stream",
         headers={
             "Cache-Control": "private, no-store",
