@@ -208,6 +208,13 @@ _MUTATING = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _PHONE_OPERATION_PATTERNS = tuple(
     (method, compile_path(template)[0]) for method, template in PHONE_OPERATIONS
 )
+# These POSTs authenticate only a random bridge code or credential in tapo.py.
+# Keep them out of PHONE_OPERATIONS: a phone key grants none of these rights.
+_TAPO_BEARER_LENGTHS = {
+    "/api/v1/tapo/exchange": 32,
+    "/api/v1/tapo/publish": 43,
+    "/api/v1/tapo/lease": 43,
+}
 
 
 def _allowed_for_phone(method: str, path: str) -> bool:
@@ -235,7 +242,12 @@ def restrict_phone_routes(request: Request, settings: SettingsDep) -> None:
         return
     if not phone_key.enabled(settings):
         return
-    if _allowed_for_phone(request.method, request.scope.get("path", "")):
+    path = request.scope.get("path", "")
+    if _allowed_for_phone(request.method, path):
+        return
+    # A two-second lease would exhaust the wrong-phone-key bucket for the
+    # entire household. The bridge endpoints still verify the stored digest.
+    if request.method == "POST" and len(supplied) == _TAPO_BEARER_LENGTHS.get(path):
         return
     # Bound password hashing on public endpoints, just as on /phone/check.
     bucket = limits_of(request).phone_key

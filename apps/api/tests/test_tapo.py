@@ -19,10 +19,51 @@ from app.config import get_settings
 from app.main import create_app
 from app.models.base import utcnow
 from app.models.scene import PlacePairing, Scene, Sensor, TapoBridge
+from app.services import phone_key
+from app.services.ratelimit import PHONE_KEY
 
 
 def bearer(value: str) -> dict[str, str]:
     return {"Authorization": "Bearer " + value}
+
+
+def test_bridge_traffic_is_independent_of_the_phone_key_budget(
+    client: TestClient, monkeypatch: MonkeyPatch
+) -> None:
+    settings = get_settings()
+    phone = secrets.token_urlsafe(32).lower()
+    monkeypatch.setattr(settings, "livekit_api_key", secrets.token_hex())
+    monkeypatch.setattr(settings, "livekit_api_secret", secrets.token_hex())
+    monkeypatch.setattr(settings, "livekit_url", "ws://127.0.0.1:1")
+    monkeypatch.setattr(
+        settings,
+        "api_phone_app_key_hash",
+        phone_key.hash_key(phone, salt=secrets.token_bytes(), iterations=1000),
+    )
+    sid = client.post("/api/v1/scenes", json={"name": "Simulated"}).json()["id"]
+    code = client.post(f"/api/v1/scenes/{sid}/tapo").json()["code"]
+    # A phone and bridge may share a public address. Even a depleted phone
+    # bucket must allow pairing, all three publishers and two-second leases.
+    api = "/api/v1/tapo/"
+    check = "/api/v1/phone/check"
+    assert client.post(check, headers=bearer(phone)).status_code == 204
+    wrong = bearer(secrets.token_hex())
+    for _ in range(PHONE_KEY.burst):
+        assert client.post(check, headers=wrong).status_code == 401
+    assert client.post(check, headers=wrong).status_code == 429
+    # Matching the length never authorizes a code or a token.
+    assert (
+        client.post(api + "exchange", headers=bearer(secrets.token_urlsafe(24))).status_code == 401
+    )
+    for action in ("lease", "publish"):
+        assert client.post(api + action, headers=bearer(phone)).status_code == 401
+    exchange = client.post(api + "exchange", headers=bearer(code))
+    assert exchange.status_code == 200
+    bridge = bearer(exchange.json()["token"])
+    for _ in range(3):
+        assert client.post(api + "publish", headers=bridge).status_code == 200
+    for _ in range(PHONE_KEY.burst + 1):
+        assert client.post(api + "lease", headers=bridge).status_code == 204
 
 
 def test_tapo_scope(client: TestClient, db: Session, monkeypatch: MonkeyPatch) -> None:
