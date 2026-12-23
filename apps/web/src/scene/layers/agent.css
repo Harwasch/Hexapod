@@ -14,9 +14,7 @@
 .agent-key span,
 .agent-meta,
 .agent-meta span,
-.agent-key b,
-.agent-photos,
-.agent-score {
+.agent-key b {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -65,33 +63,6 @@
 .agent-meta span:first-child {
   font-family: monospace;
   text-transform: none;
-}
-.agent-photos {
-  margin: 16px 0;
-}
-.agent-photos img {
-  flex: 1;
-  min-width: 0;
-  height: 62px;
-  object-fit: cover;
-  border-radius: 7px;
-  border: 1px solid #ffffff22;
-}
-.agent-score {
-  font-size: 13px;
-  font-weight: 600;
-  gap: 12px;
-}
-.agent-score meter {
-  flex: 1;
-  min-width: 0;
-}
-.agent-score meter::-webkit-meter-bar {
-  background: #35435a;
-  border: 0;
-}
-.agent-score meter::-webkit-meter-optimum-value {
-  background: #669eff;
 }
 @media (max-width: 800px) {
   .agent-key {

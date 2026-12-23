@@ -1,21 +1,21 @@
 import { test, expect } from "@playwright/test";
-import { execFile, execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { promisify } from "node:util";
+import type { Snapshot } from "../src/scene/store";
 import * as T from "three";
 
 const live = resolve(import.meta.dirname, "../../../tools/live");
-const shots = process.env.AGENT_SHOTS === "1";
 test.use({
   viewport: { width: 1440, height: 900 },
-  deviceScaleFactor: shots ? 2 : 1,
+  deviceScaleFactor: 1,
   trace: "off",
 });
 
-test("agent builds shell, furniture and small objects, then restores checked evidence", async ({
+test("only a reviewed simulation commit populates the model and survives reload", async ({
   page,
+  request,
 }) => {
   test.setTimeout(150000);
   const env = {
@@ -50,52 +50,61 @@ test("agent builds shell, furniture and small objects, then restores checked evi
     await page.locator("summary").filter({ hasText: "Agent" }).click();
     await expect(button("Mesh")).toHaveAttribute("aria-pressed", "false");
     const stage = page.locator(".stage");
-    await stage.evaluate((host) => {
-      const order: string[] = [];
-      new MutationObserver(() => {
-        for (const key of ["shell", "big", "small", "proxies", "committed"]) {
-          if (Number(host.getAttribute("data-agent-" + key)) > 0 && !order.includes(key))
-            order.push(key);
-        }
-        host.setAttribute("data-phases", order.join(" "));
-      }).observe(host, {
-        attributes: true,
-        attributeFilter: ["shell", "big", "small", "proxies", "committed"].map(
-          (k) => "data-agent-" + k,
-        ),
-      });
+    await expect(stage).toHaveAttribute("data-agent-committed", "0");
+    await expect(page.getByText("Empty", { exact: true })).toBeVisible();
+
+    // Simulate the two model responses on the loopback stack. Use its real
+    // training and held keyframes, lease, numeric gate and version transaction.
+    const root = api + "/scenes/" + scene;
+    const snapshot = async () => (await (await request.get(root + "/snapshot")).json()) as Snapshot;
+    const photos = (s: Snapshot) =>
+      s.elements.filter((e) => e.layer === "photo" && e.class === "keyframe");
+    await expect
+      .poll(async () => photos(await snapshot()).length, { timeout: 35000 })
+      .toBeGreaterThan(1);
+    const current = await snapshot();
+    const frames = photos(current);
+    const claim = await request.post(root + "/agent/claim", {
+      data: {
+        scan: current.scene.scanId,
+        region: "0,0",
+        fingerprint: "simulated",
+      },
     });
-    const worker = promisify(execFile)(
-      resolve(live, ".venv/bin/python"),
-      ["-m", "sim.legacy_agent", api + "/scenes/" + scene, "--once", "--window", "10"],
-      { cwd: live, env, timeout: 80000 },
+    expect(claim.ok()).toBe(true);
+    const { lease } = (await claim.json()) as { lease: { id: string } };
+    const chair = {
+      key: "chair",
+      name: "chair",
+      stage: "big",
+      parts: [{ pose: [1.55, 0.47, 0.51, 0, 0, 0, 1], size: [0.96, 0.94, 0.92], color: 0x6392af }],
+      bounds: [1.07, 0, 0.05, 2.03, 0.94, 0.97],
+    };
+    const draft = {
+      lease: lease.id,
+      parent: 0,
+      author: "opus",
+      reviewer: "astra",
+      approved: true,
+      evidence: [frames[0]!.id],
+      held: [frames[1]!.id],
+      before: { psnr: 12, lpips: 0.5, depthMm: 300 },
+      score: { psnr: 15, lpips: 0.4, depthMm: 200 },
+      objects: [chair],
+      source: "{}",
+    };
+    const versions = root + "/agent/versions";
+    expect((await request.post(versions, { data: { ...draft, approved: false } })).status()).toBe(
+      409,
     );
-    const { stdout } = await worker;
-    // The worker prints one JSON event per line (room_joined, then agent_checked).
-    const lines = stdout
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as { event?: string; checked: number; committed: number });
-    const result = lines.find((line) => line.event === "agent_checked");
-    if (!result) throw Error("No agent_checked event in " + stdout);
-    expect(result.committed).toBeGreaterThan(1);
-    await expect(stage).toHaveAttribute("data-agent-committed", String(result.committed), {
-      timeout: 30000,
-    });
-    await expect(stage).toHaveAttribute("data-agent-proxies", "0");
-    const phases = (await stage.getAttribute("data-phases"))?.split(" ") ?? [];
-    expect(phases.filter((p) => ["shell", "big", "small"].includes(p))).toEqual([
-      "shell",
-      "big",
-      "small",
-    ]);
-    expect(phases).toContain("proxies");
-    await expect(page.getByText("Simulated")).toHaveCount(2);
-    if (shots)
-      await page.screenshot({
-        path: resolve(live, "../../docs/images/live-reality/agent.jpg"),
-        quality: 78,
-      });
+    expect((await snapshot()).elements.some((e) => e.layer.startsWith("agent/"))).toBe(false);
+    expect((await request.post(versions, { data: draft })).ok()).toBe(true);
+    expect(
+      (
+        await request.post(root + "/agent/steps", { data: { lease: lease.id, action: "done" } })
+      ).ok(),
+    ).toBe(true);
+    await expect(stage).toHaveAttribute("data-agent-committed", "1", { timeout: 30000 });
     // Project the simulated seat centre through the default stage camera.
     const camera = new T.PerspectiveCamera(44, 1126 / 764, 0.025, 150);
     camera.position.set(6.1, 6.3, 8.2);
@@ -107,36 +116,19 @@ test("agent builds shell, furniture and small objects, then restores checked evi
     await pick();
     const panel = page.getByRole("region", { name: "Object inspector" });
     await expect(panel).toContainText("chair");
-    await expect(panel).toContainText("v1");
     await expect(panel).toContainText("inferred");
-    await expect(panel).toContainText("Simulated");
-    await expect(panel.getByRole("meter")).toHaveAttribute("value", /^(0\.[6-9]|1)/);
-    await expect
-      .poll(() =>
-        panel
-          .locator("img")
-          .evaluateAll(
-            (images) => images.filter((img) => (img as HTMLImageElement).naturalWidth > 0).length,
-          ),
-      )
-      .toBeGreaterThan(0);
-    if (shots)
-      await page.screenshot({
-        path: resolve(live, "../../docs/images/live-reality/agent-chair.jpg"),
-        quality: 78,
-      });
-    const instance = await panel.locator("[title]").first().getAttribute("title");
+    await expect(panel.locator("[title]").first()).toHaveAttribute("title", "agent:model:chair");
     await button("Photo").click();
     await expect(panel).toBeHidden();
     await expect(button("Agent model")).toHaveAttribute("aria-pressed", "false");
     await page.reload();
     await expect(page.getByRole("heading", { name: "Living room" })).toBeVisible();
     await button("Agent model").click();
-    await expect(stage).toHaveAttribute("data-agent-committed", String(result.committed), {
+    await expect(stage).toHaveAttribute("data-agent-committed", "1", {
       timeout: 30000,
     });
     await pick();
-    await expect(panel.locator("[title]").first()).toHaveAttribute("title", instance ?? "");
+    await expect(panel.locator("[title]").first()).toHaveAttribute("title", "agent:model:chair");
     expect(errors).toEqual([]);
   } finally {
     await page.close();

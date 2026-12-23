@@ -183,39 +183,43 @@ test("a place builds up from recorded frames and a live phone", async ({ page })
   await toggle("Live");
   await expect(page.locator("video")).toBeHidden();
   await toggle("Agent model");
-  await expect(page.getByText("No agent model yet")).toBeVisible();
+  await expect(page.getByText("Empty", { exact: true })).toBeVisible();
   await shot("agent-empty");
-  const model = {
-    ...element(4, 0),
-    id: "agent:model",
-    class: "scene",
-    layer: "agent",
-    parts: [{ pose: [0, 1, 0, 0, 0, 0, 1], size: [3, 2, 2], color: 0x91bedf }],
-  };
-  await send(
-    "state",
-    new TextEncoder().encode(
-      JSON.stringify({ op: "upsert", ms: time + 4, version: 4, element: model }),
-    ),
-  );
-  await expect(stage).toHaveAttribute("data-agent-model", "4");
-  await drawn("agent");
-
-  // Only the immutable training texture is green. The fallback envelope is blue.
-  const patch = {
+  // An uncommitted worker packet must never populate the Agent model view.
+  const patch: Element = {
     ...element(5, 0),
     id: "agent:model:scan_0",
     layer: "agent/shell",
     class: "wall",
+    provenance: "inferred",
     evidenceRefs: ["agent/photo-v1", elements[0]!.id],
-    parts: model.parts,
+    parts: [{ pose: [0, 1, 0, 0, 0, 0, 1], size: [3, 2, 2], color: 0x91bedf }],
   };
+  const refresh = page.waitForResponse((r) => r.url().includes("/snapshot"));
+  await send(
+    "state",
+    new TextEncoder().encode(
+      JSON.stringify({
+        op: "upsert",
+        ms: time + 4,
+        version: 4,
+        element: { ...patch, version: 4 },
+      }),
+    ),
+  );
+  await refresh;
+  await expect(stage).toHaveAttribute("data-agent-committed", "0");
+  // Simulate the snapshot after publication. Only the ATX texture is green.
+  elements.push(element(3, 1.4), patch);
+  scene.version = 5;
   await send(
     "state",
     new TextEncoder().encode(
       JSON.stringify({ op: "upsert", ms: time + 5, version: 5, element: patch }),
     ),
   );
+  await expect(stage).toHaveAttribute("data-agent-committed", "1");
+  await drawn("agent");
   await expect
     .poll(async () => {
       const png = await canvas.screenshot();

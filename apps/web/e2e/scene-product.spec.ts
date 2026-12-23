@@ -30,7 +30,7 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
   const stage = page.locator(".stage");
   const layer = (name: string) => page.locator("nav").getByRole("button", { name, exact: true });
   const shot = async (name: string) => {
-    if (movie && ["quality", "reality-live", "reality", "history-scan", "objects"].includes(name))
+    if (movie && ["quality", "reality-live", "reality", "history-scan"].includes(name))
       await page.waitForTimeout(1900);
     else if (shots || movie) await page.waitForTimeout(650);
     if (shots)
@@ -103,22 +103,12 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
       await page.mouse.up();
       await page.getByRole("button", { name: "Reset camera" }).click();
     }
-    await expect
-      .poll(async () => (await snapshot()).elements.some((e) => e.layer === "agent/shell"), {
-        intervals: [250],
-        timeout: 35000,
-      })
-      .toBe(true);
     await layer("Agent model").click();
-    await expect(stage).toHaveAttribute("data-agent-shell", /^[1-9]/, { timeout: 35000 });
-    await shot("shell");
-    await expect(stage).toHaveAttribute("data-agent-big", /^[1-9]/);
-    await shot("furniture");
-    await expect(stage).toHaveAttribute("data-agent-small", /^[1-9]/);
-    await expect(stage).toHaveAttribute("data-agent-committed", /^[1-9]/);
-    await shot("objects");
+    await expect(stage).toHaveAttribute("data-agent-committed", "0");
+    await expect(page.getByText("Empty", { exact: true })).toBeVisible();
     await layer("Photo").click();
     const quality = page.getByRole("region", { name: "Quality" });
+    await expect(quality).toBeVisible({ timeout: 35000 });
     await quality.getByRole("radio", { name: /High/ }).check();
     await quality.getByRole("switch").click();
     await shot("quality");
@@ -169,11 +159,8 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
     await expect.poll(async () => (await changed()).length).toBeGreaterThan(0);
     const after = await snapshot();
     expect(after.scene).toMatchObject({ quality: "high", keepImproving: true, buildJobId: null });
-    const chair = before.elements.find((e) => e.class === "chair" && e.layer === "agent/big");
-    expect(chair).toBeDefined();
-    const moved = after.elements.find((e) => e.id === chair?.id);
-    expect(moved?.pose).not.toEqual(chair?.pose);
-    expect(moved?.evidenceRefs[0]).toBe(chair?.evidenceRefs[0]);
+    for (const step of [before, after])
+      expect(step.elements.some((e) => e.layer.startsWith("agent/"))).toBe(false);
     for (const tile of await changed()) {
       const old = before.elements.find((e) => e.id === tile.id);
       expect(old).toBeDefined();
