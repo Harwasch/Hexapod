@@ -56,9 +56,14 @@ Existing versions reopen with their reviewed binary files beside `scene.json`. T
 
 ### Review
 
-The scorer ports the float32 RGB, float64 MSE, PSNR and AlexNet LPIPS calculation from `origin/codex/model-scan-mode:tools/scan-to-scene/refine.py`. Mean axial depth error uses millimetres on valid sensor pixels, charging the full 10 m range for missing geometry. Compare the complete proposed scene against the previous scene on identical held views. The first baseline uses the exact training assets returned by the default photo import. Require at least one strict improvement with no worse mean on any metric. A new camera set re-scores both sides. The trusted worker supplies the scores. The API independently checks the inequality, parent, lease, evidence, distinct roles and approval. Operator rollback is an explicit restore of a previously reviewed version and is identified separately from an improvement.
+The scorer ports the float32 RGB, float64 MSE, PSNR and AlexNet LPIPS calculation from `origin/codex/model-scan-mode:tools/scan-to-scene/refine.py`. Mean axial depth error uses millimetres on valid sensor pixels, charging the full 10 m range for missing geometry. Each comparison scores the parent twice and the proposal once on the same held cameras in one judge call. For the first version the reference is the frozen training-only photo mesh from the default import.
 
-For unchanged held cameras, the API measures repeat variation separately for PSNR, LPIPS and depth on every proposal. The immutable parent records its original `score` and the child records the repeat measurement as `before`. Their absolute difference gives the observed spread for each metric. The candidate must improve on both baselines with zero regression on either. At least one gain over the stored parent must exceed that metric's spread. This avoids a fixed hardware tolerance. No GPU repeatability benchmark was available locally.
+For each metric, the repeat spread is the absolute difference between the two reference means. The paired standard error (SE) is the sample standard deviation of per-camera differences (proposal minus first reference) divided by the square root of the camera count. Pairing removes differences in camera difficulty. A single camera uses only the repeat spread.
+
+- A loss larger than `max(repeat spread, SE)` blocks publication.
+- A gain must exceed `max(repeat spread, 2 × SE)` on at least one metric. This stricter threshold requires stronger evidence to promote a version than to treat a metric as tied. Higher PSNR and lower LPIPS and depth error count as gains.
+
+The runner and API independently compute both thresholds from the trusted judge's samples. The API checks the aggregates, parent, lease, evidence, distinct roles and approval. Each new version stores the samples and the per-metric `comparison`, including thresholds and verdicts. The status history includes the comparison. Operator rollback restores the original evidence. Older versions remain readable without samples. Update the judge, runner and API together because new publications require samples.
 
 ## Read-only replay and local limits
 
