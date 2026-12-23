@@ -12,8 +12,6 @@ private struct RemoteFile: Decodable {
   var status: String
   var bytes: UInt64?
   var uploadId: String?
-  var partsCompleted: Int?
-  var partsTotal: Int?
 }
 private struct PartURL: Decodable {
   var partNumber: Int
@@ -453,7 +451,7 @@ public actor BundleUploader {
     if file.status != "complete", let upload = file.uploadId {
       state.resumeMultipart(upload)
     }
-    state.observe(completed: file.partsCompleted, total: file.partsTotal)
+    // partsCompleted is the highest requested window start minus one, even before any PUT.
     state.clearInterruption()
     if file.status == "complete" { state.storedInCloud = true }
     try save()

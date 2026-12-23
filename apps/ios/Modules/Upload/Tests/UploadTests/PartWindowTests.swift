@@ -88,7 +88,8 @@ private actor WindowedTransport: APITransport {
     let json: String
     switch url.lastPathComponent {
     case "bundle-upload":
-      json = #"{"id":"file","status":"in_progress","uploadId":"multipart","bytes":\#(partsTotal * mib - mib + 1)}"#
+      let highWater = (firsts.max() ?? 1) - 1
+      json = #"{"id":"file","status":"in_progress","partsCompleted":\#(highWater),"partsTotal":33,"uploadId":"multipart","bytes":\#(partsTotal * mib - mib + 1)}"#
     case "parts":
       if let truncate { try Data([1]).write(to: truncate) }
       let first = try JSONDecoder().decode([String: Int].self, from: request.httpBody!)["firstPartNumber"]!
@@ -321,4 +322,16 @@ private struct Rig {
   #expect(rig.parts.puts.isEmpty)
   let names = try FileManager.default.contentsOfDirectory(atPath: rig.directory.path)
   #expect(!names.contains { $0.hasSuffix(".body") })
+}
+
+@Test func presigningTheSecondWindowDoesNotClaimThatTheFirstWasSent() async throws {
+  let rig = try Rig()
+  defer { rig.remove() }
+  let first = try await rig.uploader()
+  try await first.resume()
+  rig.parts.setActive([])  // Force-quit before any PUT finished.
+  let next = try await rig.uploader()
+  try await next.resume()
+  #expect(await next.snapshot.progress == 0)
+  #expect(rig.parts.puts == Array(1...33) + Array(1...33))
 }
