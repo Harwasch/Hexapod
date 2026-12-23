@@ -289,6 +289,12 @@ def test_checked_object_follows_its_only_scan(rooms: TestClient) -> None:
     assert rooms.post(url + "/library/instances", json=instance).status_code == 201
     rooms.post(f"{ROOT}/phone/{scan}/stop")
     assert rooms.post(f"{url}/scans/{scan}/move", json={"sceneId": target}).status_code == 200
+    (placed,) = [
+        row
+        for row in rooms.get(ROOT + "/" + target + "/elements").json()
+        if row["class"] == "chair"
+    ]
+    assert (placed["id"], placed["layer"]) == ("library:" + key, "library/big")
     (checked,) = rooms.get(ROOT + "/" + target + "/library").json()["instances"]
     assert checked["id"] == key and checked["pose"] == pytest.approx([1, *IDENTITY[1:]], abs=1e-6)
     assert rooms.get(url + "/elements").json() == []
