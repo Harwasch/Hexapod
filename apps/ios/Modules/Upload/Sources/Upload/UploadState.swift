@@ -119,6 +119,24 @@ public struct UploadState: Codable, Equatable, Sendable {
   /// would only 403. Cleared per part on acknowledgement.
   public private(set) var signedUntil: [Int: Date]?
 
+  // A late delegate callback must never retire the replacement PUT for the same part.
+  private var attempts: [Int: UUID]?
+
+  mutating func starting(_ parts: [Int]) {
+    if attempts == nil { attempts = [:] }
+    for part in parts { attempts?[part] = UUID() }
+  }
+
+  func taskDescription(for part: Int) -> String {
+    // Older builds put only the part number in the background session.
+    guard let attempt = attempts?[part] else { return String(part) }
+    return "\(part):\(attempt.uuidString)"
+  }
+
+  static func partNumber(_ description: String) -> Int? {
+    Int(description.prefix { $0 != ":" })
+  }
+
   // Persist categories only. Transport errors can include the full signed URL.
   mutating func record(_ error: any Error) {
     // A malformed manifest in the immutable archive cannot recover on retry.
@@ -142,6 +160,7 @@ public struct UploadState: Codable, Equatable, Sendable {
     serverProgress = nil
     partSize = nil
     signedUntil = nil
+    attempts = nil
   }
 
   mutating func signed(_ parts: [Int], until: Date) {
@@ -222,6 +241,7 @@ public struct UploadState: Codable, Equatable, Sendable {
     lastError = try values.decodeIfPresent(String.self, forKey: .lastError)
     archiveIncomplete = try values.decodeIfPresent(Bool.self, forKey: .archiveIncomplete)
     paused = try values.decodeIfPresent(Bool.self, forKey: .paused)
+    attempts = try values.decodeIfPresent([Int: UUID].self, forKey: .attempts)
     signedUntil = try values.decodeIfPresent([Int: Date].self, forKey: .signedUntil)
     enum Counts: CodingKey { case partsCompleted, partsTotal }
     let counts = try decoder.container(keyedBy: Counts.self)
@@ -235,6 +255,8 @@ public struct UploadState: Codable, Equatable, Sendable {
     completed.removeAll { $0.partNumber == part }
     completed.append(CompletedPart(partNumber: part, etag: etag))
     completed.sort { $0.partNumber < $1.partNumber }
+    attempts?[part] = nil
+    if attempts?.isEmpty == true { attempts = nil }
     signedUntil?[part] = nil
     if signedUntil?.isEmpty == true { signedUntil = nil }
     clearInterruption()

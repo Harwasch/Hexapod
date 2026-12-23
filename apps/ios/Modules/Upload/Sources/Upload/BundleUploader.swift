@@ -55,15 +55,15 @@ private struct Complete: Encodable { var parts: [CompletedPart] }
 
 protocol PartSession: Sendable {
   func activeParts() async throws -> Set<Int>
-  func submit(_ request: URLRequest, file: URL, part: Int)
+  func submit(_ request: URLRequest, file: URL, description: String)
   func cancelAll()
   /// Cancel the given parts' tasks that have not sent a byte; returns the parts cancelled.
-  func cancel(unstarted parts: Set<Int>) async -> Set<Int>
+  func cancel(unstarted parts: Set<String>) async -> Set<Int>
 }
 
 extension PartSession {
   func cancelAll() {}
-  func cancel(unstarted parts: Set<Int>) async -> Set<Int> { [] }
+  func cancel(unstarted parts: Set<String>) async -> Set<Int> { [] }
 }
 
 extension URLSession: PartSession {
@@ -72,27 +72,27 @@ extension URLSession: PartSession {
       getAllTasks { continuation.resume(returning: $0) }
     }
     return try Set(tasks.filter { $0.state != .completed }.map { task in
-      guard let number = task.taskDescription.flatMap(Int.init) else { throw UploadError.invalidState }
+      guard let number = task.taskDescription.flatMap(UploadState.partNumber) else { throw UploadError.invalidState }
       return number
     })
   }
 
-  func submit(_ request: URLRequest, file: URL, part: Int) {
+  func submit(_ request: URLRequest, file: URL, description: String) {
     let task = uploadTask(with: request, fromFile: file)
-    task.taskDescription = String(part)
+    task.taskDescription = description
     task.resume()
   }
 
   func cancelAll() { invalidateAndCancel() }
 
-  func cancel(unstarted parts: Set<Int>) async -> Set<Int> {
+  func cancel(unstarted parts: Set<String>) async -> Set<Int> {
     let tasks = await withCheckedContinuation { continuation in
       getAllTasks { continuation.resume(returning: $0) }
     }
     var cancelled: Set<Int> = []
     for task in tasks where task.state == .running || task.state == .suspended {
-      guard task.countOfBytesSent == 0, let part = task.taskDescription.flatMap(Int.init),
-        parts.contains(part) else { continue }
+      guard task.countOfBytesSent == 0, let part = task.taskDescription.flatMap(UploadState.partNumber),
+        let description = task.taskDescription, parts.contains(description) else { continue }
       task.cancel()
       cancelled.insert(part)
     }
@@ -188,8 +188,9 @@ public actor BundleUploader {
   private var inFlight: [Int: UInt64] = [:]
   public var snapshot: UploadState { state.displaying(sent: inFlight) }
 
-  func sent(part: Int, bytes: Int64) {
-    guard bytes > 0, ledger.contains(part), !state.completed.contains(where: { $0.partNumber == part }),
+  func sent(description: String, bytes: Int64) {
+    guard let part = UploadState.partNumber(description), description == state.taskDescription(for: part),
+      bytes > 0, ledger.contains(part), !state.completed.contains(where: { $0.partNumber == part }),
       let size = state.partSize,
       let chunk = try? ChunkPlan(totalBytes: state.totalBytes, partSize: size).chunk(part)
     else { return }
@@ -230,9 +231,9 @@ public actor BundleUploader {
     config.timeoutIntervalForRequest = 90
     config.httpMaximumConnectionsPerHost = 1
     let delegate = TransferDelegate(
-      sent: { [weak self] part, bytes in await self?.sent(part: part, bytes: bytes) },
+      sent: { [weak self] part, bytes in await self?.sent(description: part, bytes: bytes) },
       completed: { [weak self] part, status, etag, error, response in
-        await self?.completed(part: part, status: status, etag: etag, error: error, response: response)
+        await self?.completed(description: part, status: status, etag: etag, error: error, response: response)
       }, drained: { [weak self] in await self?.drained() })
     let queue = OperationQueue()
     queue.maxConcurrentOperationCount = 1
@@ -317,12 +318,13 @@ public actor BundleUploader {
     // After a relaunch the ledger is empty and advance() adopts the session's tasks.
     if !ledger.idle {
       for part in ledger.reconcile(active: active, now: clock()).sorted() {
+        inFlight[part] = nil
         log(UploadError.invalidState, phase: .parts, part: part)
       }
     }
     let stale = PartLedger.stale(active, signedUntil: state.signedUntil ?? [:], now: clock())
     // A cancelled task stays listed until completed() reports it, which re-signs it.
-    if !stale.isEmpty { _ = await session.cancel(unstarted: stale) }
+    if !stale.isEmpty { _ = await session.cancel(unstarted: Set(stale.map(state.taskDescription))) }
   }
 
   private func advance() async throws {
@@ -508,6 +510,7 @@ public actor BundleUploader {
     state.partSize = window.partSize
     let needed = Set(try state.nextWindow(excluding: started))
     let parts = window.parts.filter { needed.contains($0.partNumber) }
+    state.starting(parts.map(\.partNumber))
     if let seconds = window.expiresIn, seconds > 0 {
       state.signed(parts.map(\.partNumber), until: clock().addingTimeInterval(TimeInterval(seconds)))
     }
@@ -530,7 +533,7 @@ public actor BundleUploader {
       put.httpMethod = "PUT"
       // Never send the API bearer token to the signed object-storage URL.
       ledger.submitted(part.partNumber)
-      session.submit(put, file: partFile(part.partNumber), part: part.partNumber)
+      session.submit(put, file: partFile(part.partNumber), description: state.taskDescription(for: part.partNumber))
     }
     return Set(parts.map(\.partNumber))
   }
@@ -564,15 +567,17 @@ public actor BundleUploader {
   }
 
   func completed(
-    part: Int?, status: Int, etag: String?, error: (any Error)? = nil, response: Data? = nil
+    description: String?, status: Int, etag: String?, error: (any Error)? = nil, response: Data? = nil
   ) async {
     guard !abandoned else { return }
-    guard let part else {
+    guard let description, let part = UploadState.partNumber(description) else {
       log(error ?? UploadError.invalidState, phase: .parts, status: status, response: response)
       state.record(UploadError.invalidState)
       try? save()
       return
     }
+    guard description == state.taskDescription(for: part),
+      !state.completed.contains(where: { $0.partNumber == part }) else { return }
     ledger.finished(part)
     if inFlight.removeValue(forKey: part) != nil { changes.continuation.yield() }
     try? FileManager.default.removeItem(at: partFile(part))
@@ -612,14 +617,14 @@ public actor BundleUploader {
 /// URLSession calls delegates on one serial queue; chained tasks preserve event order
 /// while persisting each ETag before allowing the OS completion handler to run.
 private final class TransferDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-  let sent: @Sendable (Int, Int64) async -> Void
-  let completed: @Sendable (Int?, Int, String?, (any Error)?, Data?) async -> Void
+  let sent: @Sendable (String, Int64) async -> Void
+  let completed: @Sendable (String?, Int, String?, (any Error)?, Data?) async -> Void
   let drained: @Sendable () async -> Void
   private var pending: Task<Void, Never>?
   private var responses: [Int: Data] = [:]
   init(
-    sent: @escaping @Sendable (Int, Int64) async -> Void,
-    completed: @escaping @Sendable (Int?, Int, String?, (any Error)?, Data?) async -> Void,
+    sent: @escaping @Sendable (String, Int64) async -> Void,
+    completed: @escaping @Sendable (String?, Int, String?, (any Error)?, Data?) async -> Void,
     drained: @escaping @Sendable () async -> Void
   ) {
     self.sent = sent
@@ -631,7 +636,7 @@ private final class TransferDelegate: NSObject, URLSessionDataDelegate, @uncheck
   {
     let interval: Int64 = 256 * 1024
     guard bytesSent >= 0, totalBytesSent >= bytesSent,
-      let part = task.taskDescription.flatMap(Int.init),
+      let part = task.taskDescription,
       totalBytesSent == totalBytesExpectedToSend ||
         totalBytesSent / interval != (totalBytesSent - bytesSent) / interval else { return }
     let previous = pending
@@ -648,7 +653,7 @@ private final class TransferDelegate: NSObject, URLSessionDataDelegate, @uncheck
     responses[id, default: Data()].append(data.prefix(remaining))
   }
   func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-    let part = task.taskDescription.flatMap(Int.init)
+    let part = task.taskDescription
     let response = task.response as? HTTPURLResponse
     let status = response?.statusCode ?? 0
     let etag = response?.value(forHTTPHeaderField: "ETag")

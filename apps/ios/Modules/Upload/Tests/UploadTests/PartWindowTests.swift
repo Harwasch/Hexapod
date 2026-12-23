@@ -8,6 +8,18 @@ import Testing
 
 @testable import Upload
 
+// Play a callback for the current attempt unless a test explicitly supplies an older one.
+extension BundleUploader {
+  func sent(part: Int, bytes: Int64) {
+    sent(description: snapshot.taskDescription(for: part), bytes: bytes)
+  }
+
+  func completed(part: Int, status: Int, etag: String?, error: (any Error)? = nil, response: Data? = nil) async {
+    await completed(description: snapshot.taskDescription(for: part), status: status, etag: etag,
+      error: error, response: response)
+  }
+}
+
 // MARK: - Ledger and window state
 
 @Test func aMissingPartIsLostOnlyAfterItStaysMissing() {
@@ -79,6 +91,7 @@ private final class TestClock: @unchecked Sendable {
 private actor WindowedTransport: APITransport {
   private(set) var firsts: [Int] = []
   private(set) var completes = 0
+  private(set) var submittedParts: [CompletedPart] = []
   private var refused: Int?
   private var truncate: URL?
   func truncateDuringSigning(_ archive: URL) { truncate = archive }
@@ -104,6 +117,7 @@ private actor WindowedTransport: APITransport {
       json = #"{"partSize":\#(mib),"partsTotal":\#(partsTotal),"expiresIn":3600,"parts":[\#(parts.joined(separator: ","))]}"#
     case "complete":
       completes += 1
+      submittedParts = try JSONDecoder().decode([String: [CompletedPart]].self, from: request.httpBody!)["parts"]!
       json = #"{"id":"file","status":"complete","bytes":\#(partsTotal * mib - mib + 1)}"#
     default:
       Issue.record("unexpected \(url.path)")
@@ -123,7 +137,8 @@ private final class DaemonParts: PartSession, @unchecked Sendable {
   var cancels: [Set<Int>] { lock.withLock { cancelRequests } }
   func setActive(_ parts: Set<Int>) { lock.withLock { running = parts } }
   func activeParts() async throws -> Set<Int> { lock.withLock { running } }
-  func submit(_ request: URLRequest, file: URL, part: Int) {
+  func submit(_ request: URLRequest, file: URL, description: String) {
+    let part = UploadState.partNumber(description)!
     #expect(request.url?.absoluteString == "https://storage.example.test/\(part)")
     #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
     #expect(FileManager.default.fileExists(atPath: file.path))
@@ -132,8 +147,9 @@ private final class DaemonParts: PartSession, @unchecked Sendable {
       running.insert(part)
     }
   }
-  func cancel(unstarted parts: Set<Int>) async -> Set<Int> {
-    lock.withLock {
+  func cancel(unstarted descriptions: Set<String>) async -> Set<Int> {
+    let parts = Set(descriptions.compactMap(UploadState.partNumber))
+    return lock.withLock {
       // Like URLSession, a cancelled task stays listed until its callback runs.
       cancelRequests.append(parts)
       return parts.intersection(running)
@@ -261,6 +277,8 @@ private struct Rig {
   let uploader = try await rig.uploader()
   try await uploader.resume()
   // The daemon drops part 5 with no callback; every other part reports.
+  let old = await uploader.snapshot.taskDescription(for: 5)
+  await uploader.sent(part: 5, bytes: Int64(mib))
   rig.parts.finish(5)
   await rig.deliver(uploader, (1...partsTotal).filter { $0 != 5 })
   try await uploader.resume()  // First miss: its callback may still be coming.
@@ -270,7 +288,15 @@ private struct Rig {
   // Before: advance() returned early on the phantom part forever.
   #expect(rig.parts.puts.last == 5 && rig.parts.puts.count == partsTotal + 1)
   #expect(await rig.transport.firsts == [1, 33, 5])
+  #expect(await uploader.snapshot.progress == Double(31 * mib + 1) / Double(32 * mib + 1))
+  // The previous attempt finally reports after the replacement has started.
+  await uploader.completed(description: old, status: 200, etag: "obsolete")
+  #expect((await uploader.snapshot).completed.count == partsTotal - 1)
+  #expect(FileManager.default.fileExists(atPath: rig.directory.appendingPathComponent("part-5.body").path))
   await rig.deliver(uploader, [5])
+  await uploader.completed(description: old, status: 200, etag: "obsolete")
+  #expect((await uploader.snapshot).completed.first { $0.partNumber == 5 }?.etag == "e5")
+  #expect(await rig.transport.submittedParts == (1...partsTotal).map { CompletedPart(partNumber: $0, etag: "e\($0)") })
   #expect(try UploadState.load(from: rig.stateURL).uploadComplete)
 }
 
@@ -332,6 +358,14 @@ private struct Rig {
   rig.parts.setActive([])  // Force-quit before any PUT finished.
   let next = try await rig.uploader()
   try await next.resume()
-  #expect(await next.snapshot.progress == 0)
+  let latest = await next.snapshot.taskDescription(for: 1)
+  let relaunched = try await rig.uploader()
+  try await relaunched.resume()
+  let old = await first.snapshot.taskDescription(for: 1)
+  await relaunched.completed(description: old, status: 200, etag: "wrong")
+  await relaunched.completed(description: "1", status: 200, etag: "legacy")
+  #expect(await relaunched.snapshot.progress == 0)
+  await relaunched.completed(description: latest, status: 200, etag: "right")
+  #expect(await relaunched.snapshot.completed == [CompletedPart(partNumber: 1, etag: "right")])
   #expect(rig.parts.puts == Array(1...33) + Array(1...33))
 }
