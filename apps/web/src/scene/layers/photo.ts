@@ -39,6 +39,8 @@ export const photo: Factory = ({ state, preview, renderer, invalidate, camera, l
   const loaded = new Map<string, Item>();
   const loading = new Map<string, { version: number; max: number; abort: AbortController }>();
   const failed = new Map<string, number>();
+  // Per tile revision: may it replace its photos? Settled once all of them loaded.
+  const verdicts = new Map<string, boolean>();
   const where = new Vector3();
   let library: Promise<typeof LiveSpark> | undefined;
   const streaming = () => (library ??= import("../../view/liveSpark"));
@@ -147,7 +149,23 @@ export const photo: Factory = ({ state, preview, renderer, invalidate, camera, l
     frame(ms) {
       if (!group.visible) return;
       const rows = state.at(ms).elements.filter((e) => e.layer === "photo");
-      const tiles = rows.filter((e) => e.class === "spz");
+      const photos = new Set(rows.filter((e) => e.class === "keyframe").map((e) => e.id));
+      // A tile fitted from photos the API had to correct on read (old video
+      // keyframes, turned and clipped) keeps their error: those photos stay.
+      // Decide once every photo it covers has loaded, coarse or full.
+      const trusted = (tile: Element) => {
+        const id = key(tile, 0);
+        const known = verdicts.get(id);
+        if (known !== undefined || !tile.evidenceRefs.some((r) => photos.has(r)))
+          return known ?? true;
+        const refs = tile.evidenceRefs
+          .filter((r) => photos.has(r))
+          .map((r) => loaded.get(r)?.patch);
+        if (refs.some((p) => p?.stale)) verdicts.set(id, false);
+        else if (refs.every(Boolean)) verdicts.set(id, true);
+        return verdicts.get(id) ?? false;
+      };
+      const tiles = rows.filter((e) => e.class === "spz" && trusted(e));
       const covered = new Map<string, number | undefined>();
       for (const tile of tiles) {
         const fade = loaded.get(tile.id)?.fade;
