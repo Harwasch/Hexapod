@@ -32,6 +32,11 @@ struct PartLedger: Sendable, Equatable {
     revision += 1
   }
 
+  mutating func sawProgress(_ part: Int) {
+    // A byte callback proves the task survived the earlier snapshot.
+    if missing.removeValue(forKey: part) != nil { revision += 1 }
+  }
+
   mutating func finished(_ part: Int) {
     outstanding.remove(part)
     missing[part] = nil

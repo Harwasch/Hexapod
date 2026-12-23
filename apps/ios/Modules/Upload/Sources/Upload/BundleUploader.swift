@@ -194,6 +194,7 @@ public actor BundleUploader {
       let size = state.partSize,
       let chunk = try? ChunkPlan(totalBytes: state.totalBytes, partSize: size).chunk(part)
     else { return }
+    ledger.sawProgress(part)
     let value = min(chunk.bytes, UInt64(bytes))
     guard value > inFlight[part, default: 0] else { return }
     inFlight[part] = value

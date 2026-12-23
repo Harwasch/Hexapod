@@ -278,10 +278,15 @@ private struct Rig {
   try await uploader.resume()
   // The daemon drops part 5 with no callback; every other part reports.
   let old = await uploader.snapshot.taskDescription(for: 5)
-  await uploader.sent(part: 5, bytes: Int64(mib))
+  await uploader.sent(part: 5, bytes: 1)
   rig.parts.finish(5)
   await rig.deliver(uploader, (1...partsTotal).filter { $0 != 5 })
   try await uploader.resume()  // First miss: its callback may still be coming.
+  #expect(rig.parts.puts.count == partsTotal)
+  rig.clock.advance(PartLedger.lostAfter)
+  // Even a stale daemon snapshot cannot trump a live byte callback.
+  await uploader.sent(part: 5, bytes: Int64(mib))
+  try await uploader.resume()
   #expect(rig.parts.puts.count == partsTotal)
   rig.clock.advance(PartLedger.lostAfter)
   try await uploader.resume()
