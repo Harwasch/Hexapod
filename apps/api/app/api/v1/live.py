@@ -8,11 +8,11 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from app.api.deps import (
     DbSession,
     LimitLiveWake,
-    RequireWriteOrPhoneKey,
     RequireWriteToken,
     SettingsDep,
     Storage,
 )
+from app.api.scene_access import RequireWake
 from app.schemas.live import LiveGpuBudget, LiveGpuCharge, LiveState, LiveWakeRead
 from app.services import live as live_service
 from app.services import live_gpu, live_wake
@@ -122,7 +122,7 @@ def _tile_response(url: str, resolve: bool) -> Response:
 @router.post(
     "/live/wake",
     response_model=LiveWakeRead,
-    dependencies=[RequireWriteOrPhoneKey, LimitLiveWake],
+    dependencies=[RequireWake, LimitLiveWake],
     summary="Start the live room and scene services before a scan",
     description=(
         "Both stop when idle. The phone app calls this when it comes to the foreground and "

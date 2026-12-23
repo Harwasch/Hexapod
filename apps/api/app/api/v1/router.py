@@ -10,6 +10,7 @@ from app.api.v1 import (
     artifacts,
     ask,
     assets,
+    browser_pairing,
     captures,
     imagery,
     ion,
@@ -115,6 +116,7 @@ api_v1.include_router(scenes.router)
 api_v1.include_router(tapo.router)
 api_v1.include_router(scene_library.router)
 api_v1.include_router(places.router)
+api_v1.include_router(browser_pairing.router)
 api_v1.include_router(places.place_router)
 api_v1.include_router(place_records.router)
 api_v1.include_router(place_records.scene_router)

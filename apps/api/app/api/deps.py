@@ -13,7 +13,7 @@ from starlette.routing import compile_path
 
 from app.config import Settings
 from app.db import get_db
-from app.services import handoff, phone_access, phone_device, phone_key
+from app.services import browser_pairing, handoff, phone_access, phone_device, phone_key
 from app.services.errors import UnauthorizedError
 from app.services.ion import IonClient
 from app.services.planner import Planner, build_planner
@@ -179,6 +179,9 @@ PHONE_OPERATIONS = frozenset(
         ("POST", "/api/v1/places/phone/{scan_id}/match"),
         ("POST", "/api/v1/places/phone/history"),
         ("POST", "/api/v1/places/pairing/redeem"),
+        ("POST", "/api/v1/places/pairing/browser/details"),
+        ("POST", "/api/v1/places/pairing/browser/approve"),
+        ("DELETE", "/api/v1/places/pairing/browser/{session_id}"),
         ("POST", "/api/v1/captures/bundles/{bundle_id}/diff"),
         ("PUT", "/api/v1/captures/bundles/{bundle_id}/segments/{segment_id}"),
         ("POST", "/api/v1/captures/bundles/{bundle_id}/segments/{segment_id}/complete"),
@@ -217,6 +220,15 @@ _TAPO_BEARER_LENGTHS = {
 }
 
 
+_BROWSER_WRITES = (
+    ("POST", compile_path("/api/v1/live/wake")[0]),
+    ("POST", compile_path("/api/v1/scenes/{scene_id}/token")[0]),
+    ("POST", compile_path("/api/v1/scenes/{scene_id}/build")[0]),
+    ("PATCH", compile_path("/api/v1/scenes/{scene_id}")[0]),
+    ("PATCH", compile_path("/api/v1/places/{scene_id}")[0]),
+)
+
+
 def _allowed_for_phone(method: str, path: str) -> bool:
     """Whether this method and full path match an operation in PHONE_OPERATIONS.
 
@@ -240,9 +252,18 @@ def restrict_phone_routes(request: Request, settings: SettingsDep) -> None:
         supplied.encode("utf-8"), settings.api_write_token.encode("utf-8")
     ):
         return
+    path = request.scope.get("path", "")
+    if supplied.startswith(browser_pairing.PREFIX):
+        # These handlers independently validate the bearer and its place. Reject
+        # other writes even in the open development configuration.
+        if not any(
+            method == request.method and pattern.fullmatch(path)
+            for method, pattern in _BROWSER_WRITES
+        ):
+            raise UnauthorizedError("Browser operation unavailable")
+        return
     if not phone_key.enabled(settings):
         return
-    path = request.scope.get("path", "")
     if _allowed_for_phone(request.method, path):
         return
     # A two-second lease would exhaust the wrong-phone-key bucket for the

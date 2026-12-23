@@ -162,6 +162,9 @@ class RateLimits:
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self.phone_key = TokenBucket(PHONE_KEY, clock=clock)
         self.pairing = TokenBucket(PAIRING, clock=clock)
+        self.browser_create = TokenBucket(PAIRING, clock=clock)
+        # The browser checks every 1.5s while the phone is deciding.
+        self.browser_poll = TokenBucket(Limit(burst=10, per_minute=60), clock=clock)
         self.reconcile = TokenBucket(RECONCILE, clock=clock)
         self.step_log = TokenBucket(STEP_LOG, clock=clock)
         self.place = TokenBucket(PLACE, clock=clock)

@@ -85,6 +85,7 @@ def _problem(
 #: radius are well under a hundred; a scan request's outline is up to fifty county parcels'
 #: polygons, a few kilobytes each.
 PUBLIC_BODY_LIMITS: dict[str, int] = {
+    "/api/v1/places/pairing/browser": 1024,
     "/api/v1/public/": 4_096,
     "/api/v1/scan-requests": 262_144,
 }
@@ -94,6 +95,8 @@ BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
 #: Each open route's per-client bucket (an attribute of RateLimits), taken in the same middleware
 #: as the body cap: before the body is read, so a malformed body spends a token like any other.
 PUBLIC_RATE_LIMITS: dict[str, str] = {
+    "/api/v1/places/pairing/browser": "browser_create",
+    "/api/v1/places/pairing/browser/poll": "browser_poll",
     "/api/v1/public/parcels/near": "public_parcels",
     "/api/v1/scan-requests": "scan_requests",
 }

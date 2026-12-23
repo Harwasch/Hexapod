@@ -35,6 +35,8 @@ GATING_SCHEMES = {
     "uploadToken",
     "phoneKey",
     "writeOrPhoneKey",
+    "sceneViewer",
+    "sceneBuilder",
     "tapoCode",
     "tapoBridge",
 }
@@ -45,7 +47,12 @@ GATING_SCHEMES = {
 #: POST only because its body is a GeoJSON point; it reads county services and writes nothing.
 #: `POST /scan-requests` is the landing page's request form, approved by Harrison on 2026-10-20
 #: ("scan requests go to our own API and database"); its list is read with the write token.
-PUBLIC_OPERATIONS = {"POST /api/v1/public/parcels/near", "POST /api/v1/scan-requests"}
+PUBLIC_OPERATIONS = {
+    "POST /api/v1/places/pairing/browser",
+    "POST /api/v1/places/pairing/browser/poll",
+    "POST /api/v1/public/parcels/near",
+    "POST /api/v1/scan-requests",
+}
 
 
 def no_tiles_source(**overrides: object) -> Settings:
@@ -379,6 +386,8 @@ def test_the_phone_key_opens_the_phone_routes_and_nothing_else(client: TestClien
         if any("phoneKey" in entry for entry in operation.get("security", []))
     }
     assert accepts_phone_key == {
+        "POST /api/v1/places/pairing/browser/details",
+        "POST /api/v1/places/pairing/browser/approve",
         "POST /api/v1/phone/check",
         "POST /api/v1/phone/captures",
         "POST /api/v1/phone/captures/{capture_id}/process",

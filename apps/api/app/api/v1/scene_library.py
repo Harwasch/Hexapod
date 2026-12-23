@@ -7,6 +7,7 @@ from fastapi import APIRouter
 from sqlalchemy import select
 
 from app.api.deps import DbSession
+from app.api.scene_access import viewer
 from app.api.v1.scenes import SnapshotReader, operator, revise, scene
 from app.models.base import utcnow
 from app.models.scene_library import LibraryEntry
@@ -28,7 +29,7 @@ def entries(db: DbSession, scene_id: UUID, kind: str) -> list[LibraryEntry]:
     return list(db.scalars(stmt))
 
 
-@router.get("", dependencies=operator)
+@router.get("", dependencies=viewer)
 def library(scene_id: UUID, db: SnapshotReader) -> ObjectLibrary:
     scene(db, scene_id)
     now = utcnow()
@@ -45,7 +46,7 @@ def library(scene_id: UUID, db: SnapshotReader) -> ObjectLibrary:
     )
 
 
-@router.get("/{kind}/{version}/{key}", dependencies=operator)
+@router.get("/{kind}/{version}/{key}", dependencies=viewer)
 def historical(
     scene_id: UUID, kind: Literal["classes", "instances"], version: int, key: str, db: DbSession
 ) -> ObjectClass | ObjectInstance:

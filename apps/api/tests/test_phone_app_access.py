@@ -45,6 +45,9 @@ ALLOW = {
     ("POST", "/api/v1/places/phone/history"),
     # Pairing: a phone spends a laptop code to learn a place id (decision: simple flow).
     ("POST", "/api/v1/places/pairing/redeem"),
+    ("POST", "/api/v1/places/pairing/browser/details"),
+    ("POST", "/api/v1/places/pairing/browser/approve"),
+    ("DELETE", "/api/v1/places/pairing/browser/{session_id}"),
     ("POST", "/api/v1/captures/bundles/{bundle_id}/diff"),
     ("PUT", "/api/v1/captures/bundles/{bundle_id}/segments/{segment_id}"),
     ("POST", "/api/v1/captures/bundles/{bundle_id}/segments/{segment_id}/complete"),
@@ -158,6 +161,9 @@ def test_every_allowed_route_accepts_phone_key(app_client: TestClient, db: Sessi
     assert call("POST", "/api/v1/live/wake", 200) == {"room": "unmanaged", "services": "unmanaged"}
     call("POST", "/api/v1/places/phone/history", 200, {})
     call("POST", "/api/v1/places/pairing/redeem", 404, {"code": "AAAA-AAAA"})
+    for action in ("details", "approve"):
+        call("POST", "/api/v1/places/pairing/browser/" + action, 401, {"code": "AAAA-AAAA"})
+    call("DELETE", "/api/v1/places/pairing/browser/{session_id}", 401, session_id=str(uuid.uuid4()))
     call(
         "POST",
         "/api/v1/captures/bundles/{bundle_id}/diff",

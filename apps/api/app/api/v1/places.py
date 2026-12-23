@@ -14,6 +14,7 @@ from sqlalchemy import String, cast, func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession, LimitPairing, RequireWriteOrPhoneKey, SettingsDep
+from app.api.scene_access import viewer
 from app.api.v1.scenes import (
     append,
     founding,
@@ -30,7 +31,7 @@ from app.api.v1.scenes import (
 from app.models.base import utcnow
 from app.models.scene import Element, Revision, Scene, ScenePreview, SceneScan, Sensor
 from app.schemas import scene as s
-from app.services import live_wake, phone_access, place_pairing, scan_build
+from app.services import browser_pairing, live_wake, phone_access, place_pairing, scan_build
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.phone_device import check_scan, device_hash
 from app.services.place_transfer import belongs, rebase, without_visit
@@ -495,11 +496,14 @@ def pair_place(place_id: UUID, db: DbSession, response: Response) -> s.PairingRe
 @place_router.post("/pairing/redeem", dependencies=[RequireWriteOrPhoneKey, LimitPairing])
 def redeem_pairing(value: s.PairingRedeem, request: Request, db: DbSession) -> s.PairedPlace:
     """Spend a code once. The phone then names `placeId` on `POST /places/phone`."""
-    place_id = place_pairing.redeem(db, value.code, device_hash(request))
+    device = device_hash(request)
+    place_id = place_pairing.redeem(db, value.code, device)
     # A hidden place must not disclose its UUID through a scene lookup error.
     place = db.get(Scene, place_id, populate_existing=True)
     if place is None or place.deleted_at is not None or not place.phone_owned:
         raise NotFoundError("pairing", "code")
+    if device:
+        browser_pairing.remember(db, device, place.id, paired=True)
     result = s.PairedPlace(place_id=place.id, name=place.name)
     save(db)
     return result
@@ -545,6 +549,8 @@ def start_phone(
         )
         db.add_all([source, device])
         db.flush()
+        if phone and digest and value.place_id is None:
+            browser_pairing.remember(db, digest, source.id, paired=False)
         scan = SceneScan(
             id=value.scan_id,
             scene_id=source.id,
@@ -633,7 +639,7 @@ def suggestion_thumbnail(scan_id: UUID, request: Request, db: DbSession) -> Resp
     )
 
 
-@router.get("/{scene_id}/thumbnail/{version}", dependencies=operator, response_class=Response)
+@router.get("/{scene_id}/thumbnail/{version}", dependencies=viewer, response_class=Response)
 def cover(scene_id: UUID, version: int, db: DbSession) -> Response:
     preview = visible_preview(db, scene_id, version)
     data = thumbnail(preview.content)

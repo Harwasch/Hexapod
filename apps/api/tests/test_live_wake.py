@@ -377,9 +377,17 @@ def test_camera_grant_wakes_services_but_worker_does_not(monkeypatch: pytest.Mon
     monkeypatch.setattr(live_wake.WAKER, "nudge", nudge)
     monkeypatch.setattr(scenes, "scene", Mock())
     monkeypatch.setattr(scenes, "sensor", Mock(return_value=SimpleNamespace(id=device)))
-    scenes.room_grant(scene, GrantRequest(role="worker"), Mock(), config)
+    scenes.room_grant(
+        scene, GrantRequest(role="worker"), Mock(), config, Mock(state=SimpleNamespace())
+    )
     nudge.assert_not_called()
-    scenes.room_grant(scene, GrantRequest(role="sensor", sensor_id=device), Mock(), config)
+    scenes.room_grant(
+        scene,
+        GrantRequest(role="sensor", sensor_id=device),
+        Mock(),
+        config,
+        Mock(state=SimpleNamespace()),
+    )
     nudge.assert_called_once_with(config)
 
 
