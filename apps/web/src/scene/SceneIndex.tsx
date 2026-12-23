@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { RotateCcw, ScanLine, Trash2 } from "lucide-react";
 import { daysLeft, trash, UNDO_KEY } from "./trash";
 import { Confirm, Undo } from "./Confirm";
+import { PlaceMenu } from "./PlaceMenu";
+import { markVisit } from "./follow";
 import { NewPlace } from "./Pairing";
 import type { Capture, SiteSummary } from "@twin/contracts";
 import { apiBase, failure, read, sceneHeaders, sceneBase, type Failure } from "./api";
@@ -74,7 +76,11 @@ async function thumbnails(scenes: Scene[], signal: AbortSignal) {
   return images;
 }
 
-function useActive(enabled: boolean, onFailure: (failure: Failure) => void) {
+function useActive(
+  enabled: boolean,
+  onLive: (rows: Scene[]) => void,
+  onFailure: (failure: Failure) => void,
+) {
   const [active, setActive] = useState<string[]>([]);
   useEffect(() => {
     if (!enabled) return;
@@ -84,7 +90,19 @@ function useActive(enabled: boolean, onFailure: (failure: Failure) => void) {
       const { signal } = (request = new AbortController());
       try {
         const ids = await read<string[]>(apiBase + "/scenes/active", signal);
-        if (!signal.aborted) setActive(ids);
+        if (signal.aborted) return;
+        setActive(ids);
+        if (ids.length) {
+          // A first scan can create the place. A parked phone can start a new visit.
+          const rows = await read<Scene[]>(apiBase + "/scenes", signal);
+          if (signal.aborted) return;
+          onLive(rows);
+          const recording = rows.find(
+            (row) => ids.includes(row.id) && row.scanId && !row.stoppedAt && !row.deletedAt,
+          );
+          if (recording?.scanId && markVisit(recording.id, recording.scanId))
+            location.hash = encodeURIComponent(recording.id);
+        }
       } catch (error) {
         if (signal.aborted) return;
         if (failure(error) === "token") return onFailure("token");
@@ -107,7 +125,7 @@ function useActive(enabled: boolean, onFailure: (failure: Failure) => void) {
       stop();
       document.removeEventListener("visibilitychange", visibility);
     };
-  }, [enabled, onFailure]);
+  }, [enabled, onLive, onFailure]);
   return active;
 }
 
@@ -115,7 +133,33 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
   const [scenes, setScenes] = useState<Scene[]>();
   const [images, setImages] = useState(new Map<string, string>());
   const [simulated, setSimulated] = useState(new Set<string>());
-  const active = useActive(!!scenes?.length, onFailure);
+
+  const updateRows = useCallback((rows: Scene[]) => {
+    const next = rows
+      .filter((row) => !row.deletedAt)
+      .sort(
+        (a, b) => Date.parse(b.updatedAt ?? b.createdAt) - Date.parse(a.updatedAt ?? a.createdAt),
+      );
+    // Do not refetch the entire roster for every new frame of the same visit.
+    setScenes((current) =>
+      current?.length === next.length &&
+      current.every((row, i) => {
+        const other = next[i];
+        return (
+          row.id === other?.id &&
+          row.scanId === other.scanId &&
+          row.stoppedAt === other.stoppedAt &&
+          row.name === other.name &&
+          row.mergedInto === other.mergedInto &&
+          row.visitCount === other.visitCount &&
+          !!row.thumbnailVersion === !!other.thumbnailVersion
+        );
+      })
+        ? current
+        : next,
+    );
+  }, []);
+  const active = useActive(!!scenes, updateRows, onFailure);
   const [deleting, setDeleting] = useState<Scene>();
   const [deleted, setDeleted] = useState<Scene[]>([]);
   const [undo, setUndo] = useState<Scene | undefined>(() => {
@@ -144,15 +188,20 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
     const controller = new AbortController();
     const { signal } = controller;
     async function load() {
-      const rows = (await read<Scene[]>(apiBase + "/scenes", signal)).filter(
-        (row) => !row.deletedAt,
-      );
-      if (signal.aborted) return;
-      setScenes(
-        rows.sort(
-          (a, b) => Date.parse(b.updatedAt ?? b.createdAt) - Date.parse(a.updatedAt ?? a.createdAt),
-        ),
-      );
+      const rows = await read<Scene[]>(apiBase + "/scenes", signal);
+      if (!signal.aborted) updateRows(rows);
+    }
+    void load().catch((error: unknown) => {
+      if (!signal.aborted) onFailure(failure(error));
+    });
+    return () => controller.abort();
+  }, [onFailure, generation, updateRows]);
+  useEffect(() => {
+    if (!scenes) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const rows = scenes;
+    async function details() {
       void thumbnails(rows, signal)
         .then(setImages)
         .catch(() => {
@@ -170,11 +219,11 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
       }
       await Promise.all(Array.from({ length: Math.min(rows.length, 4) }, rosters));
     }
-    void load().catch((error: unknown) => {
-      if (!signal.aborted) onFailure(failure(error));
+    void details().catch((error: unknown) => {
+      if (!signal.aborted && failure(error) === "token") onFailure("token");
     });
     return () => controller.abort();
-  }, [onFailure, generation]);
+  }, [onFailure, scenes]);
 
   if (!scenes) return <div className="scene-status">Connecting…</div>;
   const extras = (
@@ -281,13 +330,7 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
                   )}
                 </div>
               </a>
-              <button
-                className="scene-delete"
-                aria-label={"Delete " + scene.name}
-                onClick={() => setDeleting(scene)}
-              >
-                <Trash2 />
-              </button>
+              <PlaceMenu name={scene.name} onDelete={() => setDeleting(scene)} />
               {archives.has(scene.id) && (
                 <details className="merged-visits">
                   <summary>Merged visits</summary>

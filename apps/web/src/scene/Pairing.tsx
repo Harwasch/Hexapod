@@ -1,13 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Plus, QrCode, RotateCw, Smartphone, X } from "lucide-react";
-import { clock, kept, left, PAIRED, pairing, PairingError, type Pairing } from "./pairing";
-
-// Segno omits the namespace for inline HTML. Restore it for a standalone
-// image so cached markup never becomes active content in the operator page.
-function qrImage(svg: string) {
-  const document = svg.replace(/^<svg(?![^>]*\sxmlns=)/, '<svg xmlns="http://www.w3.org/2000/svg"');
-  return "data:image/svg+xml," + encodeURIComponent(document);
-}
+import { Check, Plus, QrCode, RotateCw, Smartphone, X } from "lucide-react";
+import { clock, qrImage, kept, left, PAIRED, pairing, PairingError, type Pairing } from "./pairing";
 
 /** The QR code a phone scans to stream into this place. `fallback` for operator places. */
 export function PairCode({
@@ -90,7 +83,7 @@ export function PairCode({
   );
 }
 
-/** "+" on the index: name a new place, then open it with its pairing code showing. */
+/** "+" on the index: name a new place, then open it. */
 export function NewPlace() {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -108,7 +101,7 @@ export function NewPlace() {
         title="New place"
         onClick={() => setOpen(true)}
       >
-        <Plus />
+        <Plus /> New place
       </button>
       {open && (
         <dialog
@@ -152,8 +145,8 @@ export function NewPlace() {
               <button type="button" aria-label="Cancel" onClick={() => setOpen(false)}>
                 <X />
               </button>
-              <button type="submit" aria-label="Pair phone" disabled={busy}>
-                {failed ? <RotateCw /> : <QrCode />}
+              <button type="submit" aria-label="Create" disabled={busy}>
+                {failed ? <RotateCw /> : <Check />}
               </button>
             </footer>
           </form>

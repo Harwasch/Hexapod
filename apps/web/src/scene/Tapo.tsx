@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ArrowRight, ClipboardPaste, Copy, Monitor, Video } from "lucide-react";
 import type { components } from "@twin/contracts";
 import { sceneBase, sceneHeaders } from "./api";
 
@@ -39,6 +40,7 @@ export function Tapo({ id, paired }: { id: string; paired: boolean }) {
   return (
     <div className="tapo">
       <button disabled={busy} onClick={() => void change()}>
+        <Video />
         {revoke ? "Revoke Tapo" : "Pair Tapo"}
       </button>
       {pair && !revoke && (
@@ -57,9 +59,15 @@ export function Tapo({ id, paired }: { id: string; paired: boolean }) {
               )
             }
           >
+            <Copy />
             Copy
           </button>
           <small>3 min</small>
+          <div className="bridge-step">
+            <Monitor />
+            WorldOps Bridge <ArrowRight /> <ClipboardPaste />
+            Paste code
+          </div>
         </>
       )}
       {message && <span role="status">{message}</span>}

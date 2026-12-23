@@ -13,6 +13,8 @@ test("pairing stays out of the URL and revoke targets this place", async () => {
   const view = render(<Tapo id="studio" paired={false} />);
   fireEvent.click(screen.getByText("Pair Tapo"));
   expect(await screen.findByLabelText("Pairing code")).toHaveValue(code);
+  expect(screen.getByText(/WorldOps Bridge/)).toBeVisible();
+  expect(screen.getByText(/Paste code/)).toBeVisible();
   expect(request).toHaveBeenCalledWith(
     "/api/v1/scenes/studio/tapo",
     expect.objectContaining({ method: "POST" }),
