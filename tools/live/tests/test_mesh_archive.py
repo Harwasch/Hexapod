@@ -37,7 +37,9 @@ class FakeWriter:
         self.writes.append((element["id"], expected, blob))
         return current + 10
 
-    async def remove(self, key: str) -> int:
+    async def remove(self, key: str, expected: int | None = None) -> int:
+        if expected is not None and expected != self.stored.get(key, 0):
+            raise aiohttp.ClientResponseError(None, (), status=409)  # type: ignore[arg-type]
         self.removed.append(key)
         self.stored.pop(key, None)
         return 1
@@ -49,6 +51,12 @@ class FakeWriter:
         """Atomic, like POST /versions/batch: one stale version refuses them all."""
         self.batches.append(len(values))
         for value in values:
+            if (
+                value["op"] == "remove"
+                and value.get("expectedVersion") is not None
+                and value["expectedVersion"] != self.stored.get(value["id"], 0)
+            ):
+                raise aiohttp.ClientResponseError(None, (), status=409)  # type: ignore[arg-type]
             if (
                 value["op"] == "upsert"
                 and self.stored.get(value["element"]["id"], 0) != value["expectedVersion"]
@@ -285,10 +293,12 @@ async def test_a_flush_writes_the_mesh_in_a_few_batch_requests() -> None:
 
 
 @pytest.mark.asyncio
-async def test_writer_batch_posts_once_and_announces_each_revision() -> None:
+@pytest.mark.parametrize("lost", [False, True])
+async def test_writer_batch_posts_once_and_announces_each_revision(lost: bool) -> None:
     from unittest.mock import AsyncMock, MagicMock
 
     from aiohttp import web
+    from livekit.rtc.participant import PublishDataError
 
     from buildup.worker import Writer
 
@@ -314,12 +324,15 @@ async def test_writer_batch_posts_once_and_announces_each_revision() -> None:
     room = MagicMock()
     room.isconnected.return_value = True
     room.local_participant.publish_data = AsyncMock()
+    if lost:
+        room.local_participant.publish_data.side_effect = [PublishDataError("offline"), None]
     try:
         writer = Writer(f"http://127.0.0.1:{port}/scene", room)
         archive = MeshArchive(writer)
         archive.offer("phone", chunk(1, 0))
         archive.offer("phone", remove(2))
         await archive.flush()
+        assert not archive.pending
     finally:
         await runner.cleanup()
     assert len(seen) == 1 and [v["op"] for v in seen[0]] == ["upsert", "remove"]
@@ -373,3 +386,63 @@ async def test_leave_during_a_flush_discards_only_unsent_removes() -> None:
     archive.offer("phone", chunk(2, 0))
     await archive.flush()
     assert not writer.removed and len(writer.stored) == 33
+
+
+async def test_timeout_after_commit_does_not_replay_the_group() -> None:
+    class LostResponse(FakeWriter):
+        last: dict
+
+        async def batch(self, values: list[dict]) -> list[dict]:
+            results = await super().batch(values)
+            if len(self.batches) == 1:
+                self.last = values[0]["element"]
+                raise TimeoutError
+            return results
+
+        async def elements(self) -> list[dict]:
+            return [dict(self.last, version=10)]
+
+    writer = LostResponse()
+    archive = MeshArchive(writer)
+    archive.offer("phone", chunk(1, 0))
+    archive.offer("phone", remove(2))
+    await archive.flush()
+    await archive.drain(pause=0)
+    assert len(writer.writes) == 1 and writer.removed == ["mesh:phone:2"]
+    assert archive.versions == {"mesh:phone:1": 10}
+
+
+@pytest.mark.parametrize("status", [404, 405, 409, 413, 422])
+async def test_cancelled_fallback_never_repeats_confirmed_singles(status: int) -> None:
+    class Older(FakeWriter):
+        cancelled = False
+
+        async def batch(self, values: list[dict]) -> list[dict]:
+            raise aiohttp.ClientResponseError(None, (), status=status)  # type: ignore[arg-type]
+
+        async def commit(self, element: dict, blob: bytes, expected: int = 0) -> int:
+            if element["id"].endswith(":2") and not self.cancelled:
+                self.cancelled = True
+                raise asyncio.CancelledError
+            return await super().commit(element, blob, expected)
+
+    writer = Older()
+    archive = MeshArchive(writer)
+    archive.offer("phone", chunk(1, 1))
+    archive.offer("phone", chunk(2, 2))
+    with pytest.raises(asyncio.CancelledError):
+        await archive.flush()
+    assert list(archive.pending) == ["mesh:phone:2"]
+    await archive.drain(pause=0)
+    assert [k for k, _, _ in writer.writes] == ["mesh:phone:1", "mesh:phone:2"]
+
+
+async def test_conflict_does_not_delete_a_newer_chunk() -> None:
+    writer = FakeWriter()
+    archive = MeshArchive(writer)
+    await scanned(writer, archive, 2)
+    writer.stored["mesh:phone:1"] = 30
+    archive.offer("phone", remove(1))
+    archive.offer("phone", chunk(0, 8))
+    await archive.drain(pause=0)
+    assert writer.stored == {"mesh:phone:0": 20, "mesh:phone:1": 30}

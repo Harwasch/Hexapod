@@ -78,6 +78,7 @@ class Change:
     verify: bool = False
     # A refused remove must leave even the most recent unflushed bytes intact.
     previous: Change | None = None
+    uncertain: bool = False
 
 
 @dataclass
@@ -160,6 +161,14 @@ class MeshArchive:
         self.refused = {}
 
     async def flush(self) -> None:
+        # A timeout (including cancellation while announcing) can happen
+        # after the server committed. Reconcile before sending anything again.
+        if any(value.uncertain for value in self.pending.values()):
+            try:
+                await self.resync()
+            except (aiohttp.ClientError, TimeoutError):
+                logger.warning("Mesh resync unavailable, retrying")
+                return
         await self.verify_pins()
         self.guard()
         # Keep changes visible to left() and newer offers until acknowledged.
@@ -178,7 +187,7 @@ class MeshArchive:
     async def write_group(self, group: list[tuple[str, Change]]) -> None:
         """One atomic batch request. A conflict or an old API falls back to single writes."""
         values = [
-            {"op": "remove", "id": key}
+            {"op": "remove", "id": key, "expectedVersion": self.versions.get(key)}
             if change.item is None
             else {
                 "op": "upsert",
@@ -192,12 +201,21 @@ class MeshArchive:
             results = await self.writer.batch(values)  # type: ignore[attr-defined]
         except aiohttp.ClientResponseError as exc:
             if exc.status >= 500 or exc.status in (408, 429):
+                for _, change in group:
+                    change.uncertain = True
+                return
+            if exc.status not in (400, 404, 405, 409, 413, 422):
+                logger.warning("Mesh batch unavailable (%s)", exc.status)
                 return
             for key, change in group:
                 if self.pending.get(key) is change:
                     await self.write(key, change)
             return
-        except (aiohttp.ClientError, PublishDataError, TimeoutError):
+        except (asyncio.CancelledError, aiohttp.ClientError, PublishDataError, TimeoutError) as exc:
+            for _, change in group:
+                change.uncertain = True
+            if isinstance(exc, asyncio.CancelledError):
+                raise
             logger.warning("Mesh batch unavailable, retrying")
             return
         for (key, change), result in zip(group, results, strict=True):
@@ -210,7 +228,7 @@ class MeshArchive:
     async def write(self, key: str, change: Change) -> None:
         try:
             if change.item is None:
-                await self.writer.remove(key)  # type: ignore[attr-defined]
+                await self.writer.remove(key, self.versions.get(key))  # type: ignore[attr-defined]
                 self.versions.pop(key, None)
             else:
                 self.versions[key] = await self.writer.commit(  # type: ignore[attr-defined]
@@ -218,22 +236,45 @@ class MeshArchive:
                 )
         except aiohttp.ClientResponseError as exc:
             if exc.status == 409:
+                change.uncertain = True
                 try:
                     await self.resync()
                 except (aiohttp.ClientError, TimeoutError):
                     logger.warning("Mesh resync unavailable, retrying")
                 return
             if exc.status >= 500 or exc.status in (408, 429):
+                change.uncertain = True
                 return
             logger.warning("Mesh chunk unavailable (%s)", exc.status)
-        except (aiohttp.ClientError, PublishDataError, TimeoutError):
+        except (asyncio.CancelledError, aiohttp.ClientError, PublishDataError, TimeoutError) as exc:
+            change.uncertain = True
+            if isinstance(exc, asyncio.CancelledError):
+                raise
             logger.warning("Mesh chunk unavailable, retrying")
             return
         self.acknowledge(key, change)
 
     async def resync(self) -> None:
         rows = await self.writer.elements()  # type: ignore[attr-defined]
-        self.versions = {row["id"]: row["version"] for row in rows if row["id"].startswith("mesh:")}
+        current = {row["id"]: row for row in rows if row["id"].startswith("mesh:")}
+        for key, change in list(self.pending.items()):
+            row = current.get(key)
+            if change.item is None:
+                # A missing head already satisfies the remove. A different
+                # live version belongs to a later writer and must survive.
+                if (not row and change.uncertain) or (
+                    row and key in self.versions and row["version"] != self.versions[key]
+                ):
+                    self.acknowledge(key, change)
+            elif row and row.get("receivedMs") is not None:
+                received = row["receivedMs"]
+                offered = change.item["receivedMs"]
+                if received > offered or (
+                    received == offered and row.get("deviceMs") == change.item["deviceMs"]
+                ):
+                    self.acknowledge(key, change)
+            change.uncertain = False
+        self.versions = {key: row["version"] for key, row in current.items()}
 
     async def drain(self, pause: float = 0.2) -> None:
         """Flush until nothing is pending. Retryable failures try again."""

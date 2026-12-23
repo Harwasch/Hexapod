@@ -171,9 +171,12 @@ class Writer:
             await self.announce(delta)
             return version
 
-    async def remove(self, key: str) -> int:
+    async def remove(self, key: str, expected: int | None = None) -> int:
         async with self.lock:
-            result = await post(self.scene + "/versions", {"op": "remove", "id": key})
+            payload: dict[str, Any] = {"op": "remove", "id": key}
+            if expected is not None:
+                payload["expectedVersion"] = expected
+            result = await post(self.scene + "/versions", payload)
             created = result["createdAt"]
             delta = {
                 "op": "remove",
@@ -222,9 +225,14 @@ class Writer:
         # nobody is listening here; viewers read it from the snapshot.
         if not self.room.isconnected():
             return
-        await self.room.local_participant.publish_data(
-            json.dumps(delta), topic="state", reliable=True
-        )
+        try:
+            await self.room.local_participant.publish_data(
+                json.dumps(delta), topic="state", reliable=True
+            )
+        except (PublishDataError, TimeoutError):
+            # The next version gap triggers a snapshot. Never retry a committed
+            # HTTP write or suppress the rest of the batch for a room failure.
+            logger.warning("Scene revision stored but not announced")
 
     async def recording_sensors(self) -> set[str]:
         async with (
