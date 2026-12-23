@@ -4,7 +4,7 @@ import { join, type Sensor } from "./room";
 import type { LayerName } from "./stage";
 import type { Snapshot } from "./store";
 import { Timeline } from "./timeline";
-import type { Failure } from "./api";
+import { isBrowserSession, type Failure } from "./api";
 import { devices } from "./devices";
 import { trash, UNDO_KEY } from "./trash";
 import { Confirm } from "./Confirm";
@@ -139,12 +139,15 @@ export default function RoomView({
             scene={model.scene}
             session={session}
             keep={improvement.keep}
+            saving={improvement.busy}
           />
         )}
       </main>
       <aside data-count={count}>
         {on.includes("Agent model") && <AgentCard id={model.scene.id} />}
-        {!history && <AddDevice id={model.scene.id} paired={model.sensors.some((s) => s.bridge)} />}
+        {!history && !isBrowserSession() && (
+          <AddDevice id={model.scene.id} paired={model.sensors.some((s) => s.bridge)} />
+        )}
         <h2>
           Sensors <b>{count}</b>
         </h2>

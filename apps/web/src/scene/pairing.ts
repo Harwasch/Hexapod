@@ -1,3 +1,4 @@
+import type { components } from "@twin/contracts";
 import { apiBase, sceneHeaders } from "./api";
 
 /**
@@ -94,16 +95,16 @@ export function qrImage(svg: string) {
   return "data:image/svg+xml," + encodeURIComponent(document);
 }
 
-// Proposed reverse pairing. Only the public code goes in hex://authorize.
+// Browser sign-in. Only the public code goes in hex://authorize.
 // The browser's one-time redemption secret never appears in a URL or storage.
-export type Challenge = Pick<Pairing, "code" | "expiresAt" | "qrSvg"> & { pollToken: string };
+export type Challenge = components["schemas"]["BrowserChallenge"];
 export async function browserPairing(signal: AbortSignal, pollToken?: string) {
   const response = await fetch(apiBase + "/places/pairing/browser" + (pollToken ? "/poll" : ""), {
     method: "POST",
     cache: "no-store",
     signal,
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ pollToken }),
+    body: JSON.stringify(pollToken ? { pollToken } : {}),
   });
   if (!response.ok) throw new PairingError(response.status);
   return response;

@@ -1,5 +1,6 @@
 import { Ellipsis, Trash2 } from "lucide-react";
 import type { ReactNode } from "react";
+import { isBrowserSession } from "./api";
 import { usePopover } from "./usePopover";
 
 export function PlaceMenu({
@@ -12,6 +13,8 @@ export function PlaceMenu({
   onDelete: () => void;
 }) {
   const { ref, open, setOpen } = usePopover<HTMLDivElement>();
+  const scoped = isBrowserSession();
+  if (scoped && !children) return null;
   return (
     <div ref={ref} className="place-menu">
       <button
@@ -25,17 +28,19 @@ export function PlaceMenu({
       {open && (
         <div className="place-options">
           {children}
-          <button
-            className="delete-place"
-            aria-label={"Delete " + (name ?? "place")}
-            onClick={() => {
-              setOpen(false);
-              onDelete();
-            }}
-          >
-            <Trash2 />
-            Delete
-          </button>
+          {!scoped && (
+            <button
+              className="delete-place"
+              aria-label={"Delete " + (name ?? "place")}
+              onClick={() => {
+                setOpen(false);
+                onDelete();
+              }}
+            >
+              <Trash2 />
+              Delete
+            </button>
+          )}
         </div>
       )}
     </div>

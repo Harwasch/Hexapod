@@ -423,3 +423,71 @@ test("only the development picker includes JSON observations", async () => {
   fireEvent.click(await screen.findByText("Device"));
   expect(screen.getByLabelText("Observations")).toHaveAttribute("type", "file");
 });
+
+test("an expired browser exchange stops polling without replacing a credential", async () => {
+  vi.useFakeTimers();
+  const request = setup();
+  vi.stubEnv("PROD", true);
+  request.mockImplementation((url) =>
+    url.endsWith("/browser")
+      ? json({
+          code: "ABCD-2345",
+          qrSvg: "<svg/>",
+          pollToken: "poll-secret",
+          expiresAt: new Date(Date.now() + 120000).toISOString(),
+        })
+      : Promise.resolve(new Response(null, { status: 410 })),
+  );
+  render(<App />);
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  await act(() => vi.advanceTimersByTimeAsync(10000));
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenLastCalledWith(
+    "/api/v1/places/pairing/browser/poll",
+    expect.objectContaining({ body: JSON.stringify({ pollToken: "poll-secret" }) }),
+  );
+  expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+  expect(useSettings.getState().writeToken).toBeFalsy();
+  fireEvent.click(screen.getByText("Use token"));
+  expect(screen.getByLabelText("Write token")).toBeVisible();
+});
+
+test("a committed Fast scan can upgrade once and keeps its result during the rebuild", async () => {
+  const request = setup("#one");
+  const fast = {
+    ...scene,
+    scanId: "a",
+    stoppedAt: scene.createdAt,
+    quality: "fast",
+    keepImproving: true,
+  };
+  request.mockImplementation(() => json({ ...snapshot, scene: fast }));
+  const submitted = Promise.resolve();
+  const build = vi.fn(() => submitted);
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: /Make it better/ }));
+  const session = vi.mocked(join).mock.results[0]?.value as ReturnType<typeof join>;
+  session.build = build;
+  fireEvent.click(screen.getByRole("button", { name: /Max/ }));
+  expect(build).toHaveBeenCalledWith({ quality: "max", keepImproving: true });
+  const update = vi.mocked(join).mock.calls[0]![2];
+  await act(async () => {
+    await submitted;
+    update(scene.name, [], "Online", { ...fast, quality: "fast", upgradeQuality: "max" });
+  });
+  expect(screen.queryByRole("button", { name: /Make it better/ })).toBeNull();
+  expect(document.querySelector(".stage")).toBeVisible();
+  act(() => update(scene.name, [], "Online", { ...fast, quality: "fast" }));
+  expect(screen.getByRole("button", { name: /Make it better/ })).toBeVisible();
+});
+
+test("phone-authorized browsers only see the place actions they can use", async () => {
+  setup("#one");
+  useSettings.getState().set({ writeToken: "hex_browser_" + crypto.randomUUID() });
+  render(<App />);
+  await screen.findByRole("heading", { name: "Studio" });
+  expect(screen.queryByRole("button", { name: "Device" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Place menu" }));
+  expect(screen.queryByRole("button", { name: /Delete/ })).toBeNull();
+  expect(screen.getByRole("switch", { name: "Keep improving" })).toBeVisible();
+});

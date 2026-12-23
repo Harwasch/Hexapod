@@ -4,6 +4,11 @@ export type Failure = "token" | "missing" | "offline";
 export const apiBase = (import.meta.env.VITE_API_BASE_URL ?? "") + "/api/v1";
 export const sceneBase = (id: string) => apiBase + "/scenes/" + encodeURIComponent(id);
 
+// UI hint only. The API checks every permission against the stored grant.
+export function isBrowserSession() {
+  return useSettings.getState().writeToken.trim().startsWith("hex_browser_");
+}
+
 export function sceneHeaders(): Record<string, string> {
   const token = useSettings.getState().writeToken.trim();
   return token ? { Authorization: "Bearer " + token } : {};

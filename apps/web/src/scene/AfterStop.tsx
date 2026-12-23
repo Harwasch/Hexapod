@@ -12,10 +12,12 @@ export function AfterStop({
   scene,
   session,
   keep,
+  saving,
 }: {
   scene: Snapshot["scene"];
   session: ReturnType<typeof join>;
   keep: boolean;
+  saving: boolean;
 }) {
   const { ref, open, setOpen } = usePopover<HTMLElement>();
   const [busy, setBusy] = useState(false);
@@ -32,13 +34,14 @@ export function AfterStop({
       setBusy(false);
     }
   }
-  if (!scene.stoppedAt || scene.quality) return null;
+  if (!scene.stoppedAt || (scene.quality && scene.quality !== "fast") || scene.upgradeQuality)
+    return null;
   return (
     <section ref={ref} className="after-stop" aria-label="Improve scan">
       {open && (
         <div className="prices">
           {choices.map(([key, label, cost]) => (
-            <button disabled={busy} key={key} onClick={() => void build(key)}>
+            <button disabled={busy || saving} key={key} onClick={() => void build(key)}>
               {label}
               <span>{cost}</span>
             </button>
@@ -49,7 +52,7 @@ export function AfterStop({
       <button
         className="primary"
         aria-expanded={open}
-        disabled={busy}
+        disabled={busy || saving}
         onClick={() => setOpen(!open)}
       >
         <Sparkles />

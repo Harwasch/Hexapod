@@ -6,7 +6,15 @@ import { PlaceMenu } from "./PlaceMenu";
 import { markVisit } from "./follow";
 import { NewPlace } from "./Pairing";
 import type { Capture, SiteSummary } from "@twin/contracts";
-import { apiBase, failure, read, sceneHeaders, sceneBase, type Failure } from "./api";
+import {
+  apiBase,
+  failure,
+  isBrowserSession,
+  read,
+  sceneHeaders,
+  sceneBase,
+  type Failure,
+} from "./api";
 import type { Snapshot } from "./store";
 
 type Scene = Snapshot["scene"] & { deletedAt?: string | null; restoreUntil?: string | null };
@@ -275,9 +283,7 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
     return (
       <>
         <h1 className="scene-prompt">No places</h1>
-        <div className="scene-new">
-          <NewPlace />
-        </div>
+        <div className="scene-new">{!isBrowserSession() && <NewPlace />}</div>
         {extras}
       </>
     );
@@ -299,7 +305,7 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
           </span>
           Places
         </h1>
-        <NewPlace />
+        {!isBrowserSession() && <NewPlace />}
       </div>
       <ul className="scene-cards">
         {places.map((scene) => {

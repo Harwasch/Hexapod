@@ -184,7 +184,7 @@ print(segno.make("hex://authorize?code=ABCD2345",error="m").svg_inline(border=2,
           code: "ABCD-2345",
           qrSvg,
           pollToken,
-          expiresAt: new Date(Date.now() + 60000).toISOString(),
+          expiresAt: new Date(Date.now() + 120000).toISOString(),
         },
       });
     if (req.url().endsWith("/poll")) {

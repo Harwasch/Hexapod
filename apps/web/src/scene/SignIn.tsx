@@ -1,3 +1,4 @@
+import type { components } from "@twin/contracts";
 import { useEffect, useState } from "react";
 import { QrCode, RotateCw, Smartphone } from "lucide-react";
 import { useSettings } from "@/state/settings";
@@ -22,7 +23,8 @@ function BrowserCode({ retry }: { retry: () => void }) {
     async function start() {
       const challenge = (await (await browserPairing(signal)).json()) as Challenge;
       if (signal.aborted) return;
-      if (!challenge.pollToken || !challenge.qrSvg || !left(challenge)) throw Error();
+      if (!challenge.code || !challenge.pollToken || !challenge.qrSvg || !left(challenge))
+        throw Error();
       setValue(challenge);
       setSeconds(left(challenge));
       countdown = window.setInterval(() => {
@@ -39,7 +41,8 @@ function BrowserCode({ retry }: { retry: () => void }) {
         const response = await browserPairing(signal, challenge.pollToken);
         if (signal.aborted) return;
         if (response.status === 202) return schedule();
-        const result = (await response.json()) as { token: string };
+        if (response.status !== 200 || !left(challenge)) throw Error();
+        const result = (await response.json()) as components["schemas"]["BrowserToken"];
         if (!signal.aborted && !remember(result.token, retry)) throw Error();
       }
       function schedule() {

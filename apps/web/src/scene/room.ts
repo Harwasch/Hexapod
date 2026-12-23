@@ -78,10 +78,15 @@ export function join(
   let admitted = new Set<string>();
   const retired = new Set<string>();
   const previous = new Map<string, { time: number; bytes: number }>();
-  async function api<T>(path: string, body?: object, signal = abort.signal): Promise<T> {
+  async function api<T>(
+    path: string,
+    body?: object,
+    signal = abort.signal,
+    method = body ? "POST" : "GET",
+  ): Promise<T> {
     const result = await fetch(base + path, {
       signal,
-      method: body ? "POST" : "GET",
+      method,
       body: body ? JSON.stringify(body) : undefined,
       headers: {
         ...(body ? { "Content-Type": "application/json" } : {}),
@@ -494,6 +499,13 @@ export function join(
     async restoreScan(scanId: string) {
       await trash.restoreScan(initial.scene.id, scanId);
       await reload();
+    },
+    async setImprovement(keepImproving: boolean) {
+      const patch: components["schemas"]["PlaceUpdate"] = { keepImproving };
+      const updated = await api<Snapshot["scene"]>("", patch, abort.signal, "PATCH");
+      scene = { ...scene, keepImproving: updated.keepImproving };
+      generation++;
+      notify();
     },
     async build(choice: components["schemas"]["ScanBuild"]) {
       scene = await api<Snapshot["scene"]>("/build", { ...choice, scanId: scene.scanId });

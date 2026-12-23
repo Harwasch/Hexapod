@@ -63,6 +63,11 @@ test("Stop offers an independent quality decision while the calibrated room stay
     await expect(improve).not.toBeChecked();
     await improve.click();
     await expect(improve).toBeChecked();
+    expect(await (await request.get(path)).json()).toMatchObject({
+      keepImproving: true,
+      quality: null,
+      buildJobId: null,
+    });
     await menu.click();
     await quality.getByRole("button", { name: /Make it better/ }).click();
     await expect(quality.getByRole("button", { name: /Max.*4–12/ })).toBeVisible();

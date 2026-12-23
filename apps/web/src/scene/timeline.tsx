@@ -12,7 +12,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { Confirm, Undo } from "./Confirm";
-import { apiBase, read } from "./api";
+import { apiBase, isBrowserSession, read } from "./api";
 import { provenance, type Event, type Snapshot } from "./store";
 import type { join } from "./room";
 
@@ -105,7 +105,7 @@ function Scans({
                   {scan.stoppedAt ? format(Date.parse(scan.stoppedAt)) : "Now"}
                 </time>
               </button>
-              {!history && scan.stoppedAt && scan.sensorId && (
+              {!history && !isBrowserSession() && scan.stoppedAt && scan.sensorId && (
                 <button
                   disabled={busy}
                   aria-label={"Move scan " + String(index + 1)}
@@ -119,7 +119,7 @@ function Scans({
                   <ArrowRightLeft />
                 </button>
               )}
-              {!history && scan.stoppedAt && (
+              {!history && !isBrowserSession() && scan.stoppedAt && (
                 <button
                   aria-label={"Delete scan " + String(index + 1)}
                   title="Delete scan"
