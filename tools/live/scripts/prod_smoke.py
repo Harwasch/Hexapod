@@ -2,8 +2,8 @@
 
 Scan-start metrics (seconds): `viewerJoinedSeconds` and `roomJoinedSeconds` from the
 first request to the viewer's and the phone's room join; `firstLiveElementSeconds`,
-`firstSplatSeconds` and `firstShellSeconds` from the phone's join to the first worker
-delta a viewer receives, the first splat tile and the first agent shell.
+`firstSplatSeconds` and `firstMeshSeconds` from the phone's join to the first worker
+delta a viewer receives, the first splat tile and the first stored mesh chunk.
 
 `--cold` measures the first scan after the app opens with everything idle-stopped: it
 checks both apps with flyctl (FLY_API_TOKEN, never printed) and waits for idle stop, then does what the app does on foreground (POST
@@ -120,9 +120,9 @@ async def wait_for_geometry(
                     if not await r.read():
                         raise ValueError("Empty splat")
                 report["firstSplatSeconds"] = elapsed
-            if row["layer"] == "agent/shell":
-                report.setdefault("firstShellSeconds", elapsed)
-        if "firstShellSeconds" in report and "firstSplatSeconds" in report:
+            if row["layer"] == "mesh" and row["class"] == "chunk":
+                report.setdefault("firstMeshSeconds", elapsed)
+        if "firstMeshSeconds" in report and "firstSplatSeconds" in report:
             return
         await asyncio.sleep(0.5)
 

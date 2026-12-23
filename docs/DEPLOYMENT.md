@@ -657,7 +657,7 @@ Measure scan start from cold with `scene-room.yml` and `full_smoke=true`,
 `cold_smoke=true`: the smoke skips deployment, waits up to 15 minutes for both
 apps to stop naturally, wakes them once as the app does, starts the scan at once and reports
 `wake`, `roomJoinedSeconds`, `firstLiveElementSeconds`, `firstSplatSeconds` and
-`firstShellSeconds`. A run without `cold_smoke` gives the warm figures.
+`firstMeshSeconds`. A run without `cold_smoke` gives the warm figures.
 
 ### Cost and rollback
 
