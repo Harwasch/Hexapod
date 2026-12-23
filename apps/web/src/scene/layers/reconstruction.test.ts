@@ -2,6 +2,9 @@ import { expect, test, vi } from "vitest";
 import {
   PerspectiveCamera,
   type InterleavedBufferAttribute,
+  type Mesh,
+  type Material,
+  type BufferGeometry,
   type WebGLRenderer,
   LineSegments,
   Vector3,
@@ -317,4 +320,83 @@ test("a removed live anchor with no stored chunk goes after a short grace", () =
   } finally {
     vi.useRealTimers();
   }
+});
+
+test("a non-mesh preview cannot release the live copy and duplicates cannot extend the hold", async () => {
+  vi.useFakeTimers();
+  try {
+    const { context, push } = fixture();
+    push(1, "mesh:phone:1", "mesh");
+    const remove = { kind: "remove", anchor: 1, ms: 3 } as const;
+    context.preview.mockResolvedValue(encode(remove).slice().buffer);
+    const layer = mesh(context);
+    layer.packet?.("phone", liveChunk(1), 0);
+    layer.leave?.("phone");
+    layer.frame?.(Infinity);
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(layer.group.children).toHaveLength(1);
+    layer.packet?.("phone", remove, 0);
+    layer.group.visible = false;
+    vi.advanceTimersByTime(5000);
+    expect(layer.group.children).toHaveLength(0);
+    void layer.dispose?.();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("disposal cancels holds and frees the live surface and wire once", () => {
+  vi.useFakeTimers();
+  try {
+    const { context } = fixture();
+    const layer = mesh(context);
+    layer.packet?.("phone", liveChunk(1), 0);
+    layer.leave?.("phone");
+    const surface = layer.group.children[0] as Mesh<BufferGeometry, Material>;
+    const wire = surface.children[0] as LineSegments<BufferGeometry, Material>;
+    const disposals = [surface.geometry, surface.material, wire.geometry, wire.material].map(
+      (resource) => vi.spyOn(resource, "dispose"),
+    );
+    void layer.dispose?.();
+    for (const spy of disposals) expect(spy).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a newer stored version arriving after handoff swaps surfaces without a blank frame", async () => {
+  const { context, push } = fixture();
+  const layer = mesh(context);
+  push(1, "mesh:phone:1", "mesh");
+  layer.packet?.("phone", liveChunk(1), 0);
+  layer.leave?.("phone");
+  layer.frame?.(Infinity);
+  await vi.waitFor(() => expect(layer.group.children[0]?.position.x).toBe(1));
+  push(2, "mesh:phone:1", "mesh");
+  layer.frame?.(Infinity);
+  expect(layer.group.children[0]?.position.x).toBe(1);
+  await vi.waitFor(() => expect(layer.group.children[0]?.position.x).toBe(2));
+  expect(layer.group.children).toHaveLength(1);
+  void layer.dispose?.();
+});
+
+test("a coarse level releases its live chunk only after the bundle draws", async () => {
+  const { context, push } = fixture();
+  push(1, "mesh:phone:1", "mesh");
+  const layer = mesh({
+    ...context,
+    bytes: () => Promise.resolve(triangle(1, 0).slice().buffer),
+    lod: Promise.resolve({ version: 1, mesh: [{ level: 0, triangles: 1, path: "/lod/mesh/0" }] }),
+  });
+  layer.packet?.("phone", liveChunk(1), 0);
+  layer.leave?.("phone");
+  layer.frame?.(Infinity);
+  expect(layer.group.children).toHaveLength(1);
+  await vi.waitFor(() => expect(layer.group.userData.lod).toBe(1));
+  layer.frame?.(Infinity);
+  expect(layer.group.children.map((child) => child.name)).toEqual(["lod"]);
+  expect(context.preview).not.toHaveBeenCalled();
+  void layer.dispose?.();
 });

@@ -78,6 +78,7 @@ export const mesh: Factory = ({
   }
   function draw(key: string, geometry: T.BufferGeometry, color: number, pose?: number[]) {
     const part = surface(geometry, color, pose);
+    anchors.get(key)?.();
     group.add(part.node);
     anchors.set(key, () => part.dispose());
   }
@@ -85,18 +86,29 @@ export const mesh: Factory = ({
   let pending = 0;
   let closed = false;
   const raw = new Set<string>();
-  const held = new Map<string, number>();
+  const held = new Map<string, { since: number; cancel: () => void }>();
   function hold(key: string) {
-    raw.delete(key);
-    if (!anchors.has(key)) return;
-    held.set(key, Date.now());
-    for (const wait of [GRACE_MS, HOLD_MS])
-      setTimeout(() => {
-        if (!closed && held.has(key)) invalidate();
-      }, wait + 1);
+    if (!raw.delete(key) || !anchors.has(key)) return;
+    const grace = setTimeout(invalidate, GRACE_MS);
+    // The live layer may be hidden or detached during a timeline review.
+    // Its frame callback cannot be relied on to enforce the upper bound.
+    const limit = setTimeout(() => {
+      release(key);
+      invalidate();
+    }, HOLD_MS);
+    held.set(key, {
+      since: Date.now(),
+      cancel() {
+        clearTimeout(grace);
+        clearTimeout(limit);
+      },
+    });
   }
   function release(key: string) {
-    if (!held.delete(key)) return;
+    const hold = held.get(key);
+    if (!hold) return;
+    hold.cancel();
+    held.delete(key);
     anchors.get(key)?.();
     anchors.delete(key);
   }
@@ -201,21 +213,26 @@ export const mesh: Factory = ({
       const stored = held.size
         ? new Map(rows.filter((e) => e.layer === "mesh").map((e) => [e.id, e]))
         : undefined;
-      for (const [key, since] of held) {
+      for (const [key, { since }] of held) {
         const id = "mesh:" + key.slice("\0live:".length);
         const row = stored?.get(id);
         const drawn = anchors.has(id) || (!!row && !!coarse && row.version <= covered);
-        if (drawn || now - since > HOLD_MS || (!row && now - since > GRACE_MS)) release(key);
+        if (drawn || now - since >= HOLD_MS || (!row && now - since >= GRACE_MS)) release(key);
       }
       for (const [id, job] of saved)
         if (wanted.get(id)?.version !== job.version) {
           job.abort.abort();
+          // At the live head a queued replacement can take several frames.
+          // Keep the old surface until draw swaps it. Never do this on rewind.
+          if (ms === Infinity && wanted.get(id)?.layer === "mesh" && anchors.has(id)) continue;
           saved.delete(id);
           anchors.get(id)?.();
           anchors.delete(id);
         }
       // Nearest first, so the view the user is looking at fills in first.
-      const queue = Array.from(wanted.values()).filter((e) => !saved.has(e.id));
+      const queue = Array.from(wanted.values()).filter(
+        (e) => saved.get(e.id)?.version !== e.version,
+      );
       const distance = (pose: number[]) =>
         where.fromArray(pose).distanceToSquared(camera.position) || 0;
       if (queue.length > CONCURRENT - pending)
@@ -232,10 +249,11 @@ export const mesh: Factory = ({
             if (e.layer === "photo") draw(id, depthPatch(data).geometry, 0xb4c6d8, e.pose);
             else {
               const p = decode(new Uint8Array(data));
-              if (p.kind === "add" || p.kind === "update") draw(id, triangles(p), p.color, e.pose);
+              if ((p.kind !== "add" && p.kind !== "update") || !p.indices.length) return;
+              draw(id, triangles(p), p.color, e.pose);
+              const key = liveKey(id);
+              if (key) release(key);
             }
-            const key = liveKey(id);
-            if (key) release(key);
           })
           .catch(() => {
             /* A corrupt revision must not break the remaining anchors. */
@@ -254,9 +272,7 @@ export const mesh: Factory = ({
         if (!closed) invalidate();
         return;
       }
-      held.delete(key);
-      anchors.get(key)?.();
-      anchors.delete(key);
+      release(key);
       // The room copy is newer than the saved revision of the same anchor.
       const stored = "mesh:" + id + ":" + String(p.anchor);
       anchors.get(stored)?.();
@@ -276,7 +292,10 @@ export const mesh: Factory = ({
       lodAbort.abort();
       coarse?.dispose();
       saved.forEach((job) => job.abort.abort());
+      held.forEach((hold) => hold.cancel());
+      held.clear();
       anchors.forEach((remove) => remove());
+      anchors.clear();
       edgeMaterial.dispose();
     },
   };
