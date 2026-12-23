@@ -45,7 +45,7 @@ class Studio:
     proposed: list[Row] | None = None
     source: str = ""
     schedule: int | None = None
-    remaining: int = 24
+    remaining: int = 40
     calls: list[str] = field(default_factory=list)
 
     def step(self, tool: str) -> None:

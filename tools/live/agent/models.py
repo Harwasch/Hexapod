@@ -99,7 +99,7 @@ def codex(url: str) -> list[str]:
 class Models:
     # The build shares turns with its first review. Touches give Codex a separate
     # completed-item limit so it cannot consume the Opus review allowance.
-    turns: int = 32
+    turns: int = 48
     opus_budget: float = 3.0
     items: int | None = None
 

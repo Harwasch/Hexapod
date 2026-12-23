@@ -300,7 +300,10 @@ class Job:
             "behind gaps. Avoid covering good textures with boxes. Inspect /training/index.json "
             "and use from agent.scene_parts import Scene for scripted edits. Use posed RGB-D, "
             "write reproducible scene code and assets, check training views, update notes, then "
-            "call act(action='propose') for a complete scene. No proposal means no change.",
+            "call act(action='propose') for a complete scene. No proposal means no change. "
+            f"You have {studio.remaining} scene tool calls in total: propose a complete scene "
+            "within the first half, keep edits small, and stop editing once proposed. "
+            "Never leave scene.json invalid; revert a failing edit at once.",
             studio_tools(studio),
         )
 
