@@ -254,7 +254,15 @@ export function cutaway() {
           .replace("void main() {", "varying vec3 vCutWorld;\nvoid main() {")
           .replace(
             "#include <project_vertex>",
-            "#include <project_vertex>\nvCutWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;",
+            `#include <project_vertex>
+            vec4 cutPosition = vec4(transformed, 1.0);
+            #ifdef USE_BATCHING
+              cutPosition = batchingMatrix * cutPosition;
+            #endif
+            #ifdef USE_INSTANCING
+              cutPosition = instanceMatrix * cutPosition;
+            #endif
+            vCutWorld = (modelMatrix * cutPosition).xyz;`,
           );
         shader.fragmentShader = shader.fragmentShader.replace("void main() {", fragment);
       };

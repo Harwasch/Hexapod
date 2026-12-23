@@ -1,6 +1,7 @@
 import { act } from "react";
 import { expect, test, vi } from "vitest";
 import { PerspectiveCamera, type WebGLRenderer, Mesh } from "three";
+import { cutaway } from "../cutaway";
 import { memory } from "../store";
 import { agent, artifact, rulesAgent } from "./agent";
 
@@ -9,7 +10,10 @@ test("the versioned agent slot goes from empty to a model and back on removal", 
   const host = document.createElement("div");
   const canvas = document.createElement("canvas");
   host.append(canvas);
+  const cut = cutaway();
+  const apply = vi.spyOn(cut, "apply");
   const layer = agent({
+    cutaway: cut,
     state,
     renderer: { domElement: canvas } as WebGLRenderer,
     camera: new PerspectiveCamera(),
@@ -43,6 +47,11 @@ test("the versioned agent slot goes from empty to a model and back on removal", 
   expect(host.dataset.agentEmpty).toBe("false");
   const model = layer.group.getObjectByName("agent:model");
   expect(model?.children[0]).toBeInstanceOf(Mesh);
+  // Both the solid model and its provenance outline must disappear together.
+  const surface = model?.children[0] as Mesh;
+  const applied = apply.mock.calls.map(([material]) => material);
+  expect(applied).toContain(surface.material);
+  expect(applied).toContain((surface.children[0] as Mesh).material);
   expect(model?.children[0]?.position.toArray()).toEqual([1, 2, 3]);
   state.apply({ op: "remove", version: 2, id: "agent:model", ms: 2 });
   act(() => layer.frame?.(2));

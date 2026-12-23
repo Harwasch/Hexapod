@@ -5,7 +5,7 @@ import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeom
 import { provenance } from "../store";
 import { AgentPanel, type Entry, type Instance, type Item } from "./AgentPanel";
 import type { Factory } from "./layer";
-import type { Cutaway } from "../cutaway";
+import { hidden, type Cutaway } from "../cutaway";
 
 type Drawn = Item & { node: T.Group; abort?: AbortController; status?: string };
 
@@ -130,6 +130,7 @@ function draw(item: Item, cut?: Cutaway) {
         depthWrite: false,
       }),
     );
+    cut?.apply(lines.material, true);
     surface.add(lines);
     group.add(surface);
   }
@@ -152,6 +153,7 @@ function draw(item: Item, cut?: Cutaway) {
     );
     footprint.position.fromArray(instance.pose);
     footprint.quaternion.fromArray(instance.pose, 3);
+    cut?.apply(footprint.material, true);
     group.add(footprint);
   }
   group.name = e.id;
@@ -161,9 +163,8 @@ function draw(item: Item, cut?: Cutaway) {
 function release(node: T.Group) {
   node.removeFromParent();
   node.traverse((child) => {
-    if (child instanceof T.Mesh || child instanceof T.Line) {
-      const resource = child as
-        T.Mesh<T.BufferGeometry, T.Material> | T.Line<T.BufferGeometry, T.Material>;
+    if (child instanceof T.Mesh || child instanceof T.Line || child instanceof T.Points) {
+      const resource = child as T.Mesh | T.Line | T.Points;
       resource.geometry.dispose();
       const materials: T.Material[] = Array.isArray(resource.material)
         ? resource.material
@@ -187,6 +188,7 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read, prev
   const ui = createRoot(panel);
   const items = new Map<string, Drawn>();
   const highlight = new T.Box3Helper(new T.Box3(), 0x85baff);
+  cutaway?.apply(highlight.material as T.Material, true);
   const ray = new T.Raycaster();
   const start = new T.Vector2();
   let selected: string | undefined;
@@ -215,10 +217,15 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read, prev
       ),
       camera,
     );
-    const hits = ray.intersectObjects(
-      Array.from(items.values()).flatMap((v) => v.node.children.filter((c) => c instanceof T.Mesh)),
-      false,
-    );
+    const room = cutaway?.on ? cutaway.room : null;
+    const hits = ray
+      .intersectObjects(
+        Array.from(items.values()).flatMap((v) =>
+          v.node.children.filter((c) => c instanceof T.Mesh),
+        ),
+        false,
+      )
+      .filter((hit) => !room || !hidden(hit.point, camera.position, room));
     const target =
       hits.find((h) => items.get(h.object.parent?.name ?? "")?.element.layer !== shell) ?? hits[0];
     select(target?.object.parent?.name);
@@ -248,9 +255,10 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read, prev
             return;
           }
           model.traverse((node) => {
-            if (!(node instanceof T.Mesh)) return;
-            const mesh = node as T.Mesh;
-            for (const material of ([] as T.Material[]).concat(mesh.material))
+            if (!(node instanceof T.Mesh || node instanceof T.Line || node instanceof T.Points))
+              return;
+            const primitive = node as T.Mesh | T.Line | T.Points;
+            for (const material of ([] as T.Material[]).concat(primitive.material))
               cutaway?.apply(material);
           });
           row.node.add(model);

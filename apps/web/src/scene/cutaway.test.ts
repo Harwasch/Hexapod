@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { Box3, Vector3 } from "three";
+import { Box3, Vector3, MeshStandardMaterial, ShaderLib, type WebGLRenderer } from "three";
 import { cutaway, fit, hidden, regions, type Surface } from "./cutaway";
 
 const v = (x: number, y: number, z: number) => new Vector3(x, y, z);
@@ -169,5 +169,24 @@ test("from any orbit angle the walls between camera and room go, and follow the 
     // A wall goes exactly when the camera is beyond it.
     expect(hidden(near.z, eye, room)).toBe(eye.z > 3);
     expect(hidden(near.x, eye, room)).toBe(eye.x > 2);
+  }
+});
+
+test("Three surface, line and point programs share the cut in world coordinates", () => {
+  const cut = cutaway();
+  const material = new MeshStandardMaterial();
+  cut.apply(material);
+  for (const program of [
+    ShaderLib.basic,
+    ShaderLib.standard,
+    ShaderLib.physical,
+    ShaderLib.points,
+  ]) {
+    const shader = { ...program, uniforms: {} } as Parameters<typeof material.onBeforeCompile>[0];
+    material.onBeforeCompile(shader, {} as WebGLRenderer);
+    expect(shader.uniforms.cutOn).toBe(cut.uniforms.cutOn);
+    expect(shader.vertexShader).toContain("instanceMatrix");
+    expect(shader.vertexShader).toContain("vCutWorld =");
+    expect(shader.fragmentShader).toContain("if (cutOn > 0.5");
   }
 });
