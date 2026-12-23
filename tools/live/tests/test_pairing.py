@@ -145,3 +145,20 @@ def test_undersized_plane_drops_one_frame_without_ending_the_track() -> None:
     stamp, y = video[0]
     assert camera.pair(y[:16, :16], pending=False) is None
     assert camera.pair(y, pending=False) == stamp
+
+
+def test_static_video_uses_recent_sensor_time_even_with_missing_poses() -> None:
+    camera, video = scan(24, speed=0)
+    stamp, y = video[-1]
+    assert camera.pair(y, pending=False) == stamp
+    # Pose loss on an old notice must not veto every frame for the next 1.6 s.
+    camera.poses.popleft()
+    assert camera.pair(y, pending=False) == stamp
+    # With a previous video-to-sensor time anchor prefer the nearby capture.
+    assert camera.pair(y, pending=False, near=video[-4][0] + 9) == video[-4][0]
+
+
+def test_time_breaks_only_indistinguishable_ties() -> None:
+    assert best([(1067, 0.2), (1000, 0.2), (1134, 0.2)]) == 1134
+    assert best([(1000, 0.2), (1067, 0.2), (1134, 2)]) is None
+    assert best([(1000, MATCH + 1), (1067, MATCH + 1)]) is None

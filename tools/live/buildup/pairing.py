@@ -53,14 +53,24 @@ def decode_print(data: str | None) -> np.ndarray | None:
 
 
 def best(
-    scores: list[tuple[int, float]], same: Callable[[int, int], bool] = lambda a, b: False
+    scores: list[tuple[int, float]],
+    same: Callable[[int, int], bool] = lambda a, b: False,
+    *,
+    near: int | None = None,
 ) -> int | None:
     """The notice whose print matches, or None when nothing or more than one capture does."""
     if not scores:
         return None
-    stamp, score = min(scores, key=lambda s: s[1])
+    # Receiver time is noisy. Use it only to break ties, never to overrule
+    # a better print. Without an anchor prefer the latest sensor time.
+    target = max(t for t, _ in scores) if near is None else near
+    stamp, score = min(scores, key=lambda s: (s[1], abs(s[0] - target), -s[0]))
     if score > MATCH:
         return None
+    # A static sequence has no distinguishing print at all. A missing
+    # pose anywhere in the history must not suppress the entire sequence.
+    if all(s == score for _, s in scores):
+        return stamp
     margin = score + max(TIE, score)
     if any(
         abs(other - stamp) > TIE_MS and s <= margin and not same(stamp, other)

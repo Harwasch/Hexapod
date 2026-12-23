@@ -131,7 +131,7 @@ class Camera:
         """This phone prints its notices, so its video can be paired exactly."""
         return any(n[3] is not None for n in self.notices)
 
-    def pair(self, y: np.ndarray, pending: bool) -> int | None:
+    def pair(self, y: np.ndarray, pending: bool, *, near: int | None = None) -> int | None:
         """The notice this decoded luma plane belongs to, or None to drop the frame.
 
         `y` is as received. Each candidate is compared in its own sensor
@@ -175,7 +175,7 @@ class Camera:
             )
             return bool(np.linalg.norm(pa[:3] - pb[:3]) < 0.01 and turn < 0.5)
 
-        return best(scores, same)
+        return best(scores, same, near=near)
 
     def pose_at(self, stamp: int) -> np.ndarray | None:
         if not self.poses:
@@ -493,6 +493,7 @@ async def run(
 
     async def video(track: rtc.Track, sid: str, camera: Camera) -> None:
         stream = rtc.VideoStream(track, capacity=1)
+        anchor: tuple[int, int] | None = None
         try:
             async for event in stream:
                 if not camera.scanning or camera.k is None:
@@ -501,10 +502,16 @@ async def run(
                 planes = None
                 if not stamp and camera.printing:
                     planes = yuv_planes(event.frame)
-                    paired = camera.pair(planes[0], pending=bool(event.rotation))
+                    # Only relative video time, anchored on this track, can
+                    # approximate sensor time for visually identical frames.
+                    near = None
+                    if anchor and event.timestamp_us > anchor[0]:
+                        near = anchor[1] + (event.timestamp_us - anchor[0]) // 1000
+                    paired = camera.pair(planes[0], pending=bool(event.rotation), near=near)
                     if paired is None:
                         continue  # drop rather than pair with the wrong depth
                     stamp = paired
+                    anchor = (event.timestamp_us, stamp)
                 match = camera.match(stamp)
                 if not match:
                     continue
