@@ -194,7 +194,8 @@ export function stage(
     room = fit(mesh, box);
     floor = room.floor;
     host.dataset.floor = room.floor.toFixed(2);
-    host.dataset.ceiling = room.ceiling.toFixed(2);
+    if (room.ceiling === null) delete host.dataset.ceiling;
+    else host.dataset.ceiling = room.ceiling.toFixed(2);
     host.dataset.walls = String(room.walls.length);
   }
   const layers = Object.values(layersByName);

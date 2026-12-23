@@ -17,7 +17,7 @@ export interface Wall {
 /** The room the reconstruction shows, from plane fits of the stored mesh. */
 export interface Room {
   floor: number;
-  ceiling: number;
+  ceiling: number | null;
   walls: Wall[];
 }
 
@@ -40,6 +40,8 @@ interface Triangle {
   n: T.Vector3;
   c: T.Vector3;
   area: number;
+  low: number;
+  high: number;
 }
 
 /** Area-weighted 10 cm windows over 5 cm bins of `value`, low to high. */
@@ -85,6 +87,8 @@ function triangles(surfaces: Surface[]) {
         n: n.divideScalar(2 * area),
         c: a.clone().add(b).add(c).divideScalar(3),
         area: area * stride,
+        low: Math.min(a.y, b.y, c.y),
+        high: Math.max(a.y, b.y, c.y),
       });
     }
   }
@@ -93,10 +97,9 @@ function triangles(surfaces: Surface[]) {
 
 /**
  * Floor, ceiling and walls from the mesh's triangles. Walls are the dominant
- * vertical planes on the room's two horizontal axes; each points inward the way
- * its triangles face (ARKit faces them toward where the phone was). A plane with
+ * vertical planes on the room's two horizontal axes. A plane with
  * too little support is not reported, so a partial scan (one corner) gives just
- * the walls it saw, and `box` stands in for an unseen floor or ceiling.
+ * the walls it saw, and `box` stands in for an unseen floor.
  */
 export function fit(surfaces: Surface[], box: T.Box3): Room {
   const all = triangles(surfaces);
@@ -111,9 +114,9 @@ export function fit(surfaces: Surface[], box: T.Box3): Room {
   const floorPlane = windows(
     all.filter((t) => t.n.y > 0.9),
     (t) => t.c.y,
-  ).find((w) => w.area >= PLANE_AREA && (!ceilingPlane || w.at < ceilingPlane.at - ROOM_HEIGHT));
+  ).find((w) => w.area >= PLANE_AREA && (!ceilingPlane || ceilingPlane.at - w.at >= ROOM_HEIGHT));
   const floor = floorPlane?.at ?? box.min.y;
-  const ceiling = ceilingPlane && ceilingPlane.at > floor ? ceilingPlane.at : box.max.y;
+  const ceiling = ceilingPlane && ceilingPlane.at > floor ? ceilingPlane.at : null;
 
   const vertical = all.filter((t) => Math.abs(t.n.y) < 0.3);
   let re = 0,
@@ -129,6 +132,15 @@ export function fit(surfaces: Surface[], box: T.Box3): Room {
   for (const axis of [yaw, yaw + Math.PI / 2]) {
     const u: [number, number] = [Math.sin(axis), Math.cos(axis)];
     const along = (v: T.Vector3) => v.x * u[0] + v.z * u[1];
+    // Some LODs reorder indices. Use the scanned extent to orient boundary
+    // walls, keeping winding for isolated planes and interior partitions.
+    let low = Infinity,
+      high = -Infinity;
+    for (const t of all) {
+      const d = along(t.c);
+      low = Math.min(low, d);
+      high = Math.max(high, d);
+    }
     const peaks = windows(
       vertical.filter((t) => Math.abs(along(t.n)) > 0.85),
       (t) => along(t.c),
@@ -138,26 +150,21 @@ export function fit(surfaces: Surface[], box: T.Box3): Room {
     const kept: typeof peaks = [];
     for (const peak of peaks) {
       if (kept.some((k) => Math.abs(k.at - peak.at) < 0.5)) continue;
-      const ys = peak.members.map((t) => t.c.y);
       const span =
-        ys.reduce((x, y) => Math.max(x, y), -Infinity) -
-        ys.reduce((x, y) => Math.min(x, y), Infinity);
+        peak.members.reduce((x, t) => Math.max(x, t.high), -Infinity) -
+        peak.members.reduce((x, t) => Math.min(x, t.low), Infinity);
       if (span < WALL_SPAN) continue;
       kept.push(peak);
       const facing = peak.members.reduce((sum, t) => sum + t.area * along(t.n), 0);
-      const sign = facing < 0 ? -1 : 1;
+      let sign = facing < 0 ? -1 : 1;
+      if (high - low > 2 * WALL_BAND) {
+        if (peak.at - low < WALL_BAND) sign = 1;
+        else if (high - peak.at < WALL_BAND) sign = -1;
+      }
       walls.push({ n: [sign * u[0], sign * u[1]], d: sign * peak.at, area: peak.area });
     }
   }
   walls.sort((x, y) => y.area - x.area);
-  if (!walls.length && !box.isEmpty())
-    // No wall seen: clip near the reconstruction's bounding planes instead.
-    walls.push(
-      { n: [1, 0], d: box.min.x, area: 0 },
-      { n: [-1, 0], d: -box.max.x, area: 0 },
-      { n: [0, 1], d: box.min.z, area: 0 },
-      { n: [0, -1], d: -box.max.z, area: 0 },
-    );
   return { floor, ceiling, walls: walls.slice(0, MAX_WALLS).map(({ n, d }) => ({ n, d })) };
 }
 
@@ -168,13 +175,14 @@ export function facing(room: Room, eye: T.Vector3) {
 
 /** The ceiling is cut when the camera is above it, looking down into the room. */
 export function above(room: Room, eye: T.Vector3) {
-  return eye.y > room.ceiling - CEILING_BAND;
+  return room.ceiling !== null && eye.y > room.ceiling;
 }
 
 /** The rule the shader applies, in plain code for picking and tests. */
 export function hidden(point: T.Vector3, eye: T.Vector3, room: Room) {
   if (point.y <= room.floor + SKIRT) return false;
-  if (above(room, eye) && point.y > room.ceiling - CEILING_BAND) return true;
+  if (room.ceiling !== null && above(room, eye) && point.y > room.ceiling - CEILING_BAND)
+    return true;
   return facing(room, eye).some((w) => w.n[0] * point.x + w.n[1] * point.z < w.d + WALL_BAND);
 }
 
@@ -194,7 +202,7 @@ export function regions(room: Room, eye: T.Vector3, half = 60) {
       half,
     };
   });
-  if (above(room, eye))
+  if (room.ceiling !== null && above(room, eye))
     out.push({
       center: new T.Vector3(0, Math.max(base, room.ceiling - CEILING_BAND) + half, 0),
       yaw: 0,
@@ -260,10 +268,10 @@ export function cutaway() {
     update(on: boolean, eye: T.Vector3, next: Room | null) {
       room = next;
       const cut = on && next ? facing(next, eye) : [];
-      uniforms.cutOn.value = on && next ? 1 : 0;
       uniforms.cutFloor.value = next?.floor ?? -1e6;
       const roof = on && next ? above(next, eye) : false;
-      uniforms.cutCeiling.value = next && roof ? next.ceiling : 1e6;
+      uniforms.cutOn.value = cut.length || roof ? 1 : 0;
+      uniforms.cutCeiling.value = next && roof ? (next.ceiling ?? 1e6) : 1e6;
       uniforms.cutWalls.value.forEach((v, i) => {
         const w = cut[i];
         v.set(w?.n[0] ?? 0, w?.n[1] ?? 0, w?.d ?? 0, w ? 1 : 0);

@@ -79,11 +79,43 @@ test("walls the camera is outside of and the ceiling are cut; the rest stays", (
   expect(hidden(v(1.95, 0, 1.5), behind, room)).toBe(false);
 });
 
-test("with no wall in the mesh it clips near the bounding planes", () => {
-  const room = fit([], box);
-  expect(room.walls).toHaveLength(4);
-  expect(hidden(v(0.5, 0, 2.9), v(0.5, 2, 9), room)).toBe(true);
-  expect(hidden(v(0.5, 0, 1.5), v(0.5, 2, 9), room)).toBe(false);
+test("empty, sub-threshold and floor-only scans never clip bounding planes", () => {
+  const eye = v(6, 6, 8);
+  const cut = cutaway();
+  for (const surfaces of [
+    [],
+    [quad(v(0, 0, 0), v(0, 0.1, 0), v(0.1, 0, 0))],
+    [quad(v(0, 0, 0), v(0, 0, 4), v(4, 0, 0))],
+  ]) {
+    const room = fit(surfaces, box);
+    expect(room.walls).toEqual([]);
+    expect(regions(room, eye)).toEqual([]);
+    expect(hidden(v(2, 1.45, 3), eye, room)).toBe(false);
+    cut.update(true, eye, room);
+    expect(cut.on).toBe(false);
+  }
+});
+
+test("the ceiling band clips geometry only after the eye crosses the plane", () => {
+  const room = fit(corner, box);
+  for (const y of [1.2, 1.41]) {
+    const eye = v(0, y, 1);
+    expect(hidden(v(0, 1.39, 1), eye, room)).toBe(y > 1.4);
+    expect(regions(room, eye)).toHaveLength(y > 1.4 ? 1 : 0);
+  }
+});
+
+test("opposing walls face inward even when wound alike or reduced to a single quad", () => {
+  const walls = [-2, 2].map((z) => quad(v(-2, 0, z), v(4, 0, 0), v(0, 2.5, 0), 1));
+  const room = fit(walls, box);
+  expect(room.walls).toHaveLength(2);
+  for (const z of [-6, 6]) {
+    const eye = v(0, 4, z);
+    expect(hidden(v(0, 2.4, Math.sign(z) * 2), eye, room)).toBe(true);
+    expect(hidden(v(0, 2.4, -Math.sign(z) * 2), eye, room)).toBe(false);
+    expect(hidden(v(0, 1, 0), eye, room)).toBe(false);
+    expect(regions(room, eye)).toHaveLength(1);
+  }
 });
 
 test("splat boxes match the shader rule", () => {
