@@ -46,15 +46,45 @@ test("cutaway opens the camera-facing walls and ceiling of the Office corner", a
     // Exclude controls, especially the Cutaway button whose colour also changes.
     return canvas.screenshot({ style: "main > :not(.stage) {visibility:hidden !important}" });
   };
+  // Fraction of pixels that differ by more than a little in any channel.
+  // GPU sort order under load can shift a few splats, so no byte equality.
+  const differ = (a: Buffer, b: Buffer) =>
+    page.evaluate(
+      async ([x, y]) => {
+        const read = async (b64: string) => {
+          const bitmap = await createImageBitmap(
+            await (await fetch("data:image/png;base64," + b64)).blob(),
+          );
+          const c = new OffscreenCanvas(bitmap.width, bitmap.height);
+          const g = c.getContext("2d")!;
+          g.drawImage(bitmap, 0, 0);
+          return g.getImageData(0, 0, c.width, c.height).data;
+        };
+        const [p, q] = await Promise.all([read(x), read(y)]);
+        if (p.length !== q.length) return 1;
+        let n = 0;
+        for (let i = 0; i < p.length; i += 4)
+          if (
+            Math.abs(p[i] - q[i]) > 8 ||
+            Math.abs(p[i + 1] - q[i + 1]) > 8 ||
+            Math.abs(p[i + 2] - q[i + 2]) > 8
+          )
+            n++;
+        return n / (p.length / 4);
+      },
+      [a.toString("base64"), b.toString("base64")] as const,
+    );
   const on = await shot("office-cutaway-on");
   await button.click();
   await expect(button).toHaveAttribute("aria-pressed", "false");
   await expect(canvas).toHaveAttribute("data-cut-splats", "0");
   const off = await shot("office-cutaway-off");
-  expect(on.equals(off)).toBe(false);
+  const opened = await differ(on, off);
+  expect(opened).toBeGreaterThan(0.02);
   await button.click();
   await expect(canvas).toHaveAttribute("data-cut-splats", "3");
-  expect((await shot("restored")).equals(on)).toBe(true);
+  const restored = await differ(await shot("restored"), on);
+  expect(restored).toBeLessThan(Math.min(0.01, opened / 5));
   // Orbit while enabled. Only one of the two walls still faces the camera.
   await canvas.focus();
   for (let i = 0; i < 4; i++) await page.keyboard.press("Shift+ArrowLeft");
