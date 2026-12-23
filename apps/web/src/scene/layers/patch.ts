@@ -106,7 +106,8 @@ export async function projection(data: ArrayBuffer, pose: number[]) {
   const { geometry, jpeg, k } = depthPatch(data);
   geometry.scale(PULL, PULL, PULL);
   const bitmap = await createImageBitmap(new Blob([jpeg], { type: "image/jpeg" }));
-  if (inverted(bitmap.width, bitmap.height, k[0], k[1])) {
+  const turned = inverted(bitmap.width, bitmap.height, k[0], k[1]);
+  if (turned) {
     const uv = geometry.getAttribute("uv") as T.BufferAttribute;
     turnUv(uv.array as Float32Array, upright(pose, true));
     uv.needsUpdate = true;
@@ -124,7 +125,7 @@ export async function projection(data: ArrayBuffer, pose: number[]) {
   mesh.userData.pick = true;
   return {
     mesh,
-    stale: corrected(jpeg),
+    stale: turned || corrected(jpeg),
     dispose() {
       bitmap.close();
       geometry.dispose();
