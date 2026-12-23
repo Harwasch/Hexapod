@@ -20,6 +20,7 @@ vi.mock("../../view/liveSpark", () => ({
       dispose: vi.fn(),
       initialized: Promise.resolve(),
     }),
+  sparkSettled: () => true,
   quiesceSpark: () => Promise.resolve(),
 }));
 

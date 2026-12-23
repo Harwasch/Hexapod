@@ -23,14 +23,16 @@ export function splatCut(
     const { SplatEdit, SplatEditSdf, SplatEditSdfType, SplatEditRgbaBlendMode } =
       await import("@sparkjsdev/spark");
     if (closed) return;
-    if (!edit) {
-      edit = new SplatEdit({ rgbaBlendMode: SplatEditRgbaBlendMode.MULTIPLY, sdfs: [] });
-      group.add(edit);
+    const boxes = cut.room ? regions(cut.room, cut.eye) : [];
+    stats.cutSplats = String(boxes.length);
+    stats.splatSettled = "false";
+    if (!boxes.length) {
+      edit?.removeFromParent();
+      invalidate();
+      return;
     }
-    // One far-off box when nothing is cut keeps Spark's edit table one shape.
-    const boxes = cut.room
-      ? regions(cut.room, cut.eye)
-      : [{ center: new Vector3(0, -1e5, 0), yaw: 0, half: 1 }];
+    edit ??= new SplatEdit({ rgbaBlendMode: SplatEditRgbaBlendMode.MULTIPLY, sdfs: [] });
+    if (!edit.parent) group.add(edit);
     edit.sdfs = boxes.map(({ center, yaw, half }) => {
       const sdf = new SplatEditSdf({ type: SplatEditSdfType.BOX, opacity: 0 });
       sdf.position.copy(center);
@@ -38,7 +40,6 @@ export function splatCut(
       sdf.scale.setScalar(half);
       return sdf;
     });
-    stats.cutSplats = String(cut.room ? boxes.length : 0);
     invalidate();
   }
   const unlisten = cutaway?.listen((room, eye) => {
@@ -54,6 +55,7 @@ export function splatCut(
     dispose() {
       closed = true;
       unlisten?.();
+      edit?.removeFromParent();
     },
   };
 }
