@@ -42,6 +42,8 @@ from app.services import place_lod, place_retention, scan_build
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.phone_device import check_scan, device_id
 from app.services.scene_history import (
+    MODEL_PREFIX,
+    agent_layer,
     hidden_publishers,
     publisher,
     visible_elements,
@@ -445,7 +447,23 @@ def versions(
     return [s.RevisionRead.model_validate(row) for row in db.scalars(stmt)]
 
 
-def append(db: DbSession, head: Scene, value: s.RevisionCreate, now: datetime) -> Revision:
+def append(
+    db: DbSession,
+    head: Scene,
+    value: s.RevisionCreate,
+    now: datetime,
+    *,
+    model_publication: bool = False,
+) -> Revision:
+    # All callers, including internal scan transfers, pass this boundary.
+    # Only modeling.publish opts in, inside its version/rollback transaction.
+    if value.op in ("upsert", "remove"):
+        element = value.element if value.op == "upsert" else None
+        target = element.id if element else value.id or ""
+        if target.startswith(MODEL_PREFIX) != model_publication or (
+            element is not None and agent_layer(element.layer) != model_publication
+        ):
+            raise InvalidInputError("Reserved model element")
     scene_id = head.id
     head.version += 1
     effective = value.effective_at or now
@@ -563,13 +581,6 @@ def batch(
         now = utcnow()
         if any(value.event and value.event.kind in {"departed", "arrived"} for value in values):
             raise InvalidInputError("Reserved scan event")
-        if any(
-            (
-                value.element.id if value.op == "upsert" and value.element else value.id or ""
-            ).startswith("agent:model:")
-            for value in values
-        ):
-            raise InvalidInputError("Reserved model element")
         result = [s.RevisionRead.model_validate(append(db, head, value, now)) for value in values]
     db.commit()
     return result

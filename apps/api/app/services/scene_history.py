@@ -9,6 +9,12 @@ from sqlalchemy.orm import Session
 from app.models.scene import Element, Revision, SceneEvent, SceneScan
 from app.schemas import scene as s
 
+MODEL_PREFIX = "agent:model:"
+
+
+def agent_layer(layer: str) -> bool:
+    return layer == "agent" or layer.startswith("agent/")
+
 
 def publisher(element_id: str) -> str | None:
     """The sensor whose evidence an element belongs to, from its stable id.
@@ -85,6 +91,8 @@ def visible_elements(
         s.ElementRead(**e.data, version=e.version, created_at=e.created_at, superseded_at=end)
         for e, end in rows
         if publisher(e.id) not in hidden
+        # Keep historical rows intact, but never replay the retired scripted layer.
+        and (not agent_layer(e.data["layer"]) or e.id.startswith(MODEL_PREFIX))
     ]
 
 

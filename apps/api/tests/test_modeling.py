@@ -2,10 +2,11 @@ import base64
 import math
 import struct
 import zlib
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
 from pytest import MonkeyPatch
+from sqlalchemy.orm import Session
 
 from app.config import get_settings
 
@@ -177,3 +178,56 @@ def test_agent_claim_uses_only_visible_visits(client: TestClient) -> None:
     assert client.get(scene + "/snapshot").json()["scans"] == []
     claim = dict(region="east", fingerprint="first", scan=None)
     assert client.post(scene + "/agent/claim", json=claim).is_success
+
+
+def test_agent_namespace_requires_model_publication(client: TestClient) -> None:
+    scene = ROOT + "/" + client.post(ROOT, json={"name": "Desk"}).json()["id"]
+    element = {
+        "id": "ordinary",
+        "class": "chair",
+        "layer": "tiles",
+        "pose": [0, 0, 0, 0, 0, 0, 1],
+        "bounds": [-1] * 3 + [1] * 3,
+        "provenance": "inferred",
+        "evidenceRefs": ["agent/photo-v1"],
+    }
+    for key, layer in (
+        ("ordinary", "agent/shell"),
+        ("chair", "agent/big"),
+        ("agent:seat", "agent/small"),
+        ("person", "agent/movers"),
+        ("other", "agent/future"),
+        ("scene", "agent"),
+        ("agent:model:seat", "tiles"),
+    ):
+        write = dict(op="upsert", element=dict(element, id=key, layer=layer))
+        assert client.post(scene + "/versions", json=write).status_code == 422
+        batch = [dict(op="upsert", element=element), write]
+        assert client.post(scene + "/versions/batch", json=batch).status_code == 422
+    assert client.get(scene + "/versions").json() == []
+    assert client.get(scene + "/elements").json() == []
+
+
+def test_legacy_script_rows_are_hidden_even_in_replay(client: TestClient, db: Session) -> None:
+    from app.models.scene import Element
+
+    scene = ROOT + "/" + client.post(ROOT, json={"name": "Legacy"}).json()["id"]
+    item = {
+        "id": "agent:shell:5",
+        "class": "wall",
+        "layer": "tiles",
+        "pose": [0, 0, 0, 0, 0, 0, 1],
+        "bounds": [-1] * 3 + [1] * 3,
+        "provenance": "inferred",
+        "evidenceRefs": [],
+    }
+    revision = client.post(scene + "/versions", json=dict(op="upsert", element=item)).json()
+    # Simulate a row written before the namespace was reserved.
+    row = db.get(Element, (UUID(scene.rsplit("/", 1)[1]), item["id"], revision["version"]))
+    assert row
+    row.data = dict(row.data, layer="agent/shell")
+    db.commit()
+    assert client.get(scene + "/elements").json() == []
+    replay = client.get(scene + "/snapshot", params={"at": revision["effectiveAt"]})
+    assert replay.json()["elements"] == []
+    assert len(client.get(scene + "/versions").json()) == 1

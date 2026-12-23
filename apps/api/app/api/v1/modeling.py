@@ -14,10 +14,9 @@ from app.models.scene_library import LibraryEntry
 from app.schemas import modeling as m
 from app.schemas.scene import ElementCreate, RevisionCreate, RevisionRead
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
-from app.services.scene_history import visible_elements
+from app.services.scene_history import MODEL_PREFIX, visible_elements
 
 router = APIRouter(prefix="/scenes/{scene_id}/agent", tags=["scenes"], dependencies=operator)
-PREFIX = "agent:model:"
 
 
 def status(db: DbSession, sid: UUID) -> m.AgentStatus:
@@ -166,7 +165,7 @@ def publish(
         raise ConflictError("Empty diff")
     result = []
     for key in changed + removed:
-        eid = PREFIX + key
+        eid = MODEL_PREFIX + key
         expected = active[eid].version if eid in active else 0
         if key in removed:
             write = RevisionCreate(op="remove", id=eid, expected_version=expected)
@@ -189,7 +188,9 @@ def publish(
                     else draft.evidence,
                 ),
             )
-        result.append(RevisionRead.model_validate(append(db, head, write, now)))
+        result.append(
+            RevisionRead.model_validate(append(db, head, write, now, model_publication=True))
+        )
     info = m.ModelVersion(
         version=parent + 1,
         region=region,
