@@ -166,17 +166,23 @@ export function facing(room: Room, eye: T.Vector3) {
   return room.walls.filter((w) => w.n[0] * eye.x + w.n[1] * eye.z < w.d);
 }
 
+/** The ceiling is cut when the camera is above it, looking down into the room. */
+export function above(room: Room, eye: T.Vector3) {
+  return eye.y > room.ceiling - CEILING_BAND;
+}
+
 /** The rule the shader applies, in plain code for picking and tests. */
 export function hidden(point: T.Vector3, eye: T.Vector3, room: Room) {
   if (point.y <= room.floor + SKIRT) return false;
-  if (point.y > room.ceiling - CEILING_BAND) return true;
+  if (above(room, eye) && point.y > room.ceiling - CEILING_BAND) return true;
   return facing(room, eye).some((w) => w.n[0] * point.x + w.n[1] * point.z < w.d + WALL_BAND);
 }
 
 /**
  * The same cut as boxes, for Spark's splat edits (which take signed distance
  * shapes, not shaders): one half-space slab per cut wall above the skirting,
- * and one above the ceiling band. `half` is each box's half size.
+ * and one above the ceiling band when the camera is above it. `half` is each
+ * box's half size.
  */
 export function regions(room: Room, eye: T.Vector3, half = 60) {
   const base = room.floor + SKIRT;
@@ -188,11 +194,12 @@ export function regions(room: Room, eye: T.Vector3, half = 60) {
       half,
     };
   });
-  out.push({
-    center: new T.Vector3(0, Math.max(base, room.ceiling - CEILING_BAND) + half, 0),
-    yaw: 0,
-    half,
-  });
+  if (above(room, eye))
+    out.push({
+      center: new T.Vector3(0, Math.max(base, room.ceiling - CEILING_BAND) + half, 0),
+      yaw: 0,
+      half,
+    });
   return out;
 }
 
@@ -255,12 +262,13 @@ export function cutaway() {
       const cut = on && next ? facing(next, eye) : [];
       uniforms.cutOn.value = on && next ? 1 : 0;
       uniforms.cutFloor.value = next?.floor ?? -1e6;
-      uniforms.cutCeiling.value = next?.ceiling ?? 1e6;
+      const roof = on && next ? above(next, eye) : false;
+      uniforms.cutCeiling.value = next && roof ? next.ceiling : 1e6;
       uniforms.cutWalls.value.forEach((v, i) => {
         const w = cut[i];
         v.set(w?.n[0] ?? 0, w?.n[1] ?? 0, w?.d ?? 0, w ? 1 : 0);
       });
-      const state = JSON.stringify([on && next ? next.floor : null, next?.ceiling, cut]);
+      const state = JSON.stringify([on && next ? next.floor : null, next?.ceiling, roof, cut]);
       if (state === key) return;
       key = state;
       listeners.forEach((fn) => fn(on ? next : null, eye));

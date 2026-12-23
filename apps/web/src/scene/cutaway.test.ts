@@ -71,6 +71,8 @@ test("walls the camera is outside of and the ceiling are cut; the rest stays", (
   const inside = v(0.5, 0.5, 1);
   expect(hidden(v(0.5, 0, 2.95), inside, room)).toBe(false);
   expect(hidden(v(1.95, 0, 1.5), inside, room)).toBe(false);
+  // Nor is the ceiling between this camera and the room.
+  expect(hidden(v(0.5, 1.39, 1), inside, room)).toBe(false);
   // Behind one wall only: that one goes.
   const behind = v(0.5, 0.5, 6);
   expect(hidden(v(0.5, 0, 2.95), behind, room)).toBe(true);
@@ -118,6 +120,22 @@ test("listeners hear only changes of the cut", () => {
   cut.update(true, v(6.5, 6, 8), room);
   cut.update(true, v(0.5, 0.5, 1), room);
   cut.update(false, v(0.5, 0.5, 1), room);
-  expect(heard).toEqual([3, 1, null]);
+  expect(heard).toEqual([3, 0, null]);
   expect(cut.uniforms.cutOn.value).toBe(0);
+});
+
+test("from any orbit angle the walls between camera and room go, and follow the camera", () => {
+  const room = fit(corner, box);
+  const centre = v(0.5, 0, 1.5);
+  const near = { z: v(0.5, 0, 2.95), x: v(1.95, 0, 1.5) };
+  for (let deg = 0; deg < 360; deg += 15) {
+    const a = (deg * Math.PI) / 180;
+    const eye = v(0.5 + 8 * Math.sin(a), 6, 1.5 + 8 * Math.cos(a));
+    // The ceiling goes from above; the middle of the room never does.
+    expect(hidden(v(0.5, 1.39, 1), eye, room)).toBe(true);
+    expect(hidden(centre, eye, room)).toBe(false);
+    // A wall goes exactly when the camera is beyond it.
+    expect(hidden(near.z, eye, room)).toBe(eye.z > 3);
+    expect(hidden(near.x, eye, room)).toBe(eye.x > 2);
+  }
 });
