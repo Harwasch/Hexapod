@@ -14,12 +14,24 @@ public struct MeshSchedule: Sendable {
   private var sent = Set<UInt32>()
   private var serial: UInt32 = 0
   private var cursor = 0
+  /// Fewest anchors that can vanish in one frame as a reset rather than merges.
+  public static let burst = 4
   public init() {}
 
-  public mutating func next(_ counts: [UUID: Int]) -> (removed: [UInt32], batch: Batch?) {
+  /// Removes come only from ARKit dropping an anchor while the scan records (a merge).
+  /// After Stop (`scanning` false) the stored mesh is final, so nothing is sent at all.
+  /// A frame that loses every anchor, or most of them at once, is a reset or re-run
+  /// session, not a merge: those anchors are forgotten without a remove.
+  public mutating func next(_ counts: [UUID: Int], scanning: Bool = true)
+    -> (removed: [UInt32], batch: Batch?)
+  {
+    guard scanning else { return ([], nil) }
     var removed: [UInt32] = []
-    for id in Array(parts.keys) where counts[id] == nil {
-      removed += parts.removeValue(forKey: id) ?? []
+    let gone = parts.keys.filter { counts[$0] == nil }
+    let wholesale = counts.isEmpty || (gone.count >= Self.burst && gone.count * 2 > parts.count)
+    for id in gone {
+      let keys = parts.removeValue(forKey: id) ?? []
+      if wholesale { sent.subtract(keys) } else { removed += keys }
     }
     // 300 unshared triangles occupy 12,622 bytes including header and indices.
     var queue: [Batch] = []
