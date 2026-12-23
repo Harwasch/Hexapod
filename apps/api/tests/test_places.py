@@ -250,7 +250,12 @@ def test_rebase_metric_splat() -> None:
     assert result[25:32] == raw[25:32]
 
 
-def test_checked_object_follows_its_only_scan(rooms: TestClient) -> None:
+def test_checked_object_follows_its_only_scan(
+    rooms: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The library route writes the retired rules-based worker's id and evidence
+    # scheme, which reads hide by default; this checks the move itself.
+    monkeypatch.setattr(get_settings(), "scene_hide_rules_agent", False)
     scan, source = start(rooms, [observation()])
     _, target = start(rooms, [observation(offset=1)], choice="new")
     url = ROOT + "/" + source
