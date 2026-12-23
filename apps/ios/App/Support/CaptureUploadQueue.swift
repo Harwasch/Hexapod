@@ -177,6 +177,8 @@ import Upload
       }
       return true
     case .wait:
+      // A cold processing wake during back-off must still schedule the next attempt.
+      if states[id] == nil { states[id] = state }
       if issues[id] == nil { issues[id] = "Retry upload" }
       return false
     case .failed(let reason):
@@ -543,7 +545,11 @@ import Upload
   }
 
   /// Whether iOS should be asked to sign windows again while the app is closed.
-  var hasUnfinishedUploads: Bool { UploadRefresh.needed(states.values) }
+  var hasUnfinishedUploads: Bool {
+    // Backgrounding can beat inventory restore or the first upload.json write.
+    resuming || !starts.isEmpty || UploadRefresh.needed(
+      states.compactMap { preparationFailures.contains($0.key) ? nil : $0.value })
+  }
 
   nonisolated static func progress(_ state: UploadState?) -> Double {
     state?.progress ?? 0
