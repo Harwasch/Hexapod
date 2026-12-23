@@ -531,6 +531,9 @@ import Upload
     completion()
   }
 
+  /// Whether iOS should be asked to sign windows again while the app is closed.
+  var hasUnfinishedUploads: Bool { UploadRefresh.needed(states.values) }
+
   nonisolated static func progress(_ state: UploadState?) -> Double {
     state?.progress ?? 0
   }

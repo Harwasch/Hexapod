@@ -37,6 +37,10 @@ struct HexApp: App {
         .onChange(of: scenePhase, initial: true) { _, phase in
           ModelQueue.shared.environment(foreground: phase == .active,
             hot: PhoneModel.tooHot)
+          if phase == .background, !LaunchMode.current.isUITest,
+            CaptureUploadQueue.shared.hasUnfinishedUploads {
+            UploadRefresh.schedule()
+          }
           guard phase == .active else { return }
           Task { await CaptureUploadQueue.shared.resumeQueued(models: .shared) }
           // Start the idle-stopped room and scene services before anyone presses Scan.
@@ -49,6 +53,14 @@ struct HexApp: App {
 }
 
 @MainActor final class UploadLifecycle: NSObject, UIApplicationDelegate {
+  func application(
+    _ application: UIApplication,
+    didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+  ) -> Bool {
+    UploadRefresh.register()
+    return true
+  }
+
   func application(
     _ application: UIApplication,
     handleEventsForBackgroundURLSession identifier: String,
