@@ -231,3 +231,60 @@ test("the coarse level shares the manifest's fallback budget", async () => {
     vi.useRealTimers();
   }
 });
+
+const liveChunk = (anchor: number) =>
+  ({
+    kind: "add",
+    anchor,
+    color: 0,
+    ms: 2,
+    values: [0, 0, 0, 1, 0, 0, 0, 1, 0],
+    indices: [0, 1, 2],
+  }) as const;
+
+test("a phone that leaves keeps its live mesh on screen until each stored chunk draws", async () => {
+  const { context, push } = fixture();
+  const reads: (() => void)[] = [];
+  const bytes = await context.preview();
+  context.preview.mockImplementation(() => new Promise((done) => reads.push(() => done(bytes))));
+  const layer = mesh(context);
+  for (const anchor of [1, 2]) {
+    push(anchor, "mesh:phone:" + String(anchor), "mesh");
+    layer.packet?.("phone", liveChunk(anchor), 0);
+  }
+  layer.frame?.(Infinity);
+  expect(layer.group.children).toHaveLength(2);
+  layer.leave?.("phone");
+  layer.frame?.(Infinity);
+  // Nothing vanishes while the stored copies load.
+  expect(reads).toHaveLength(2);
+  expect(layer.group.children).toHaveLength(2);
+  // Stored chunks sit at x = version; live copies at the origin.
+  const xs = () => layer.group.children.map((child) => child.position.x).sort();
+  expect(xs()).toEqual([0, 0]);
+  reads[0]?.();
+  await vi.waitFor(() => expect(xs()).toEqual([0, 1]));
+  reads[1]?.();
+  await vi.waitFor(() => expect(xs()).toEqual([1, 2]));
+  layer.frame?.(Infinity);
+  expect(xs()).toEqual([1, 2]);
+  void layer.dispose?.();
+});
+
+test("a removed live anchor with no stored chunk goes after a short grace", () => {
+  vi.useFakeTimers();
+  try {
+    const { context } = fixture();
+    const layer = mesh(context);
+    layer.packet?.("phone", liveChunk(1), 0);
+    layer.packet?.("phone", { kind: "remove", anchor: 1, ms: 3 }, 0);
+    layer.frame?.(Infinity);
+    expect(layer.group.children).toHaveLength(1);
+    vi.advanceTimersByTime(5001);
+    layer.frame?.(Infinity);
+    expect(layer.group.children).toHaveLength(0);
+    void layer.dispose?.();
+  } finally {
+    vi.useRealTimers();
+  }
+});
