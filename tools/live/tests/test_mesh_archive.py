@@ -1,4 +1,5 @@
 import asyncio
+import json
 
 import aiohttp
 import pytest
@@ -167,3 +168,85 @@ async def test_transient_http_failure_keeps_the_whole_mesh_batch() -> None:
     archive.offer("phone", chunk(8, 1))
     await archive.flush()
     assert len(archive.pending) == 2
+
+
+def remove(anchor: int) -> bytes:
+    p = Packet("remove", 300)
+    p.anchor = anchor
+    return p.encode()
+
+
+def budget(level: str) -> bytes:
+    return json.dumps({"level": level, "pin": None, "simulated": False}).encode()
+
+
+async def scanned(writer: FakeWriter, archive: MeshArchive, chunks: int = 103) -> None:
+    for anchor in range(chunks):
+        archive.offer("phone", chunk(anchor, anchor))
+    await archive.flush()
+    assert len(writer.stored) == chunks
+
+
+@pytest.mark.asyncio
+async def test_scan_then_stop_with_an_empty_frame_keeps_the_stored_head(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The Office scan: Stop, then a reset frame removes every anchor ever sent."""
+    from buildup.worker import Camera
+
+    writer = FakeWriter()
+    archive = MeshArchive(writer)
+    camera = Camera()
+    camera.update("budget", budget("Scan"))
+    await scanned(writer, archive)
+    camera.update("budget", budget("Watch"))  # Stop: the dial leaves Scan at once
+    # An older phone build removes all 103 stored chunks and 220 never stored.
+    for anchor in range(323):
+        archive.offer("phone", remove(anchor), scanning=camera.scanning)
+    await archive.flush()
+    assert len(writer.stored) == 103 and not writer.removed
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert events == [
+        {"event": "mesh_remove_burst_ignored", "reason": "stopped", "removes": 323, "chunks": 103}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_burst_while_still_scanning_keeps_the_stored_chunks(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    writer = FakeWriter()
+    archive = MeshArchive(writer)
+    await scanned(writer, archive, 40)
+    for anchor in range(30):
+        archive.offer("phone", remove(anchor))
+    await archive.flush()
+    assert len(writer.stored) == 40 and not writer.removed
+    (event,) = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert event["reason"] == "burst" and event["removes"] == 30
+
+
+@pytest.mark.asyncio
+async def test_anchor_merges_while_scanning_still_remove() -> None:
+    writer = FakeWriter()
+    archive = MeshArchive(writer)
+    await scanned(writer, archive, 40)
+    for anchor in (3, 4, 5):
+        archive.offer("phone", remove(anchor))
+    archive.offer("phone", chunk(41, 2))  # the merged anchor's new batch
+    await archive.flush()
+    assert sorted(writer.removed) == ["mesh:phone:3", "mesh:phone:4", "mesh:phone:5"]
+    assert "mesh:phone:41" in writer.stored and len(writer.stored) == 38
+
+
+@pytest.mark.asyncio
+async def test_a_phone_that_leaves_takes_no_unwritten_removes() -> None:
+    writer = FakeWriter()
+    archive = MeshArchive(writer)
+    await scanned(writer, archive, 10)
+    archive.offer("phone", remove(1))
+    archive.offer("phone", chunk(11, 0))
+    archive.offer("other", remove(1))
+    archive.left("phone")
+    await archive.flush()
+    assert writer.removed == ["mesh:other:1"] and "mesh:phone:11" in writer.stored

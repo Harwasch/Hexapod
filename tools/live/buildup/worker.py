@@ -319,7 +319,8 @@ async def run(
                 cameras[sid] = Camera()
             camera = cameras[sid]
             if p.topic == "mesh":
-                archive.offer(sid, p.data)
+                # Only a recording scan's removes are ARKit merges (buildup/mesh.py).
+                archive.offer(sid, p.data, scanning=camera.scanning)
                 return
             if p.topic == "still":
                 still = camera.still(sid, p.data)
@@ -376,7 +377,13 @@ async def run(
 
     room.on("track_subscribed", subscribed)
     room.on("data_received", packet)
-    room.on("participant_disconnected", lambda person: cameras.pop(person.identity[7:], None))
+
+    def left(person: rtc.RemoteParticipant) -> None:
+        cameras.pop(person.identity[7:], None)
+        if person.identity.startswith("sensor:"):
+            archive.left(person.identity[7:])
+
+    room.on("participant_disconnected", left)
     await join(room, grant, "buildup", rtc.RoomOptions(auto_subscribe=False))
     if ready:
         ready.touch()
