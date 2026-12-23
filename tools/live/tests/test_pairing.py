@@ -162,3 +162,36 @@ def test_time_breaks_only_indistinguishable_ties() -> None:
     assert best([(1067, 0.2), (1000, 0.2), (1134, 0.2)]) == 1134
     assert best([(1000, 0.2), (1067, 0.2), (1134, 2)]) is None
     assert best([(1000, MATCH + 1), (1067, MATCH + 1)]) is None
+
+
+def test_malformed_print_cannot_enable_legacy_pairing_or_replace_calibration() -> None:
+    camera, _ = scan(1)
+    stamp = camera.last_frame
+    for value in ("!" * 768, "ü" * 768, "YWJj", 1, None):
+        assert decode_print(value) is None
+        data = json.dumps({"ms": stamp + 100, "k": (LENS * 0.9).tolist(), "print": value})
+        camera.update("frame", data.encode())
+        assert camera.last_frame == stamp and np.array_equal(camera.k, LENS)
+        first = Camera()
+        first.update("frame", data.encode())
+        assert first.k is None
+
+
+def test_notice_history_is_bounded_without_forgetting_print_capability() -> None:
+    camera, _ = scan(1)
+    for i in range(100):
+        camera.update("frame", json.dumps({"ms": 11000 + i, "k": LENS.tolist()}).encode())
+    assert len(camera.notices) <= 24
+    assert camera.printing
+
+
+def test_legacy_phone_keeps_latest_notice_and_depth_relative_pose() -> None:
+    camera = Camera(scanning=True)
+    for stamp in (1000, 1067):
+        camera.update("frame", json.dumps({"ms": stamp, "k": LENS.tolist()}).encode())
+    camera.update("pose", Packet("pose", 1000, path(0)).encode())
+    camera.update("depth", Packet("depth", 1000, width=1, height=1, indices=(900,)).encode())
+    assert not camera.printing
+    match = camera.match(0)
+    assert match is not None and match[0] == 1067
+    assert camera.match(1067) is None

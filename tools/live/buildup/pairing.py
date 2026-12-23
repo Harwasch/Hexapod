@@ -42,11 +42,14 @@ def luma_print(y: np.ndarray) -> np.ndarray:
     return ((sums + area // 2) // area).astype(np.uint8)
 
 
-def decode_print(data: str | None) -> np.ndarray | None:
+def decode_print(data: object) -> np.ndarray | None:
     """The notice's base64 print, or None for an older phone or a malformed one."""
-    if not isinstance(data, str):
+    if not isinstance(data, str) or len(data) != ROWS * COLUMNS * 4 // 3:
         return None
-    raw = base64.b64decode(data, validate=True)
+    try:
+        raw = base64.b64decode(data, validate=True)
+    except ValueError:
+        return None
     if len(raw) != ROWS * COLUMNS:
         return None
     return np.frombuffer(raw, np.uint8).reshape(ROWS, COLUMNS)

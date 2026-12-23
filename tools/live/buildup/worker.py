@@ -88,6 +88,9 @@ class Camera:
     last_frame: int = 0
     received: int = 0
     scanning: bool = False
+    # Capability lasts until the participant disconnects, even if unprinted
+    # notices eventually evict every printed one.
+    printing: bool = False
 
     def update(self, topic: str, data: bytes) -> None:
         if topic in ("pose", "depth"):
@@ -99,13 +102,18 @@ class Camera:
                 self.depths.append(p)
         elif topic == "frame":
             timing = json.loads(data)
-            self.k = intrinsics(timing)
+            k = intrinsics(timing)
+            stamp = int(timing["ms"])
             turn = timing.get("rotation")
-            self.last_frame = int(timing["ms"])
             rotation = turn if type(turn) is int and turn in (0, 90, 180, 270) else None
-            self.notices.append(
-                (self.last_frame, self.k, rotation, decode_print(timing.get("print")))
-            )
+            expected = decode_print(timing.get("print"))
+            if "print" in timing:
+                self.printing = True
+                if expected is None or stamp <= 0:
+                    return  # malformed, never a legacy notice
+            self.k = k
+            self.last_frame = stamp
+            self.notices.append((stamp, k, rotation, expected))
             self.received = ms()
         elif topic == "budget":
             self.scanning = json.loads(data)["level"] == "Scan"
@@ -125,11 +133,6 @@ class Camera:
         # use the last lens, but do not borrow a different frame's rotation.
         assert self.k is not None
         return self.k, 0 if pending else None
-
-    @property
-    def printing(self) -> bool:
-        """This phone prints its notices, so its video can be paired exactly."""
-        return any(n[3] is not None for n in self.notices)
 
     def pair(self, y: np.ndarray, pending: bool, *, near: int | None = None) -> int | None:
         """The notice this decoded luma plane belongs to, or None to drop the frame.
