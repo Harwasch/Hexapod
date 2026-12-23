@@ -2,7 +2,7 @@ import { act } from "react";
 import { expect, test, vi } from "vitest";
 import { PerspectiveCamera, type WebGLRenderer, Mesh } from "three";
 import { memory } from "../store";
-import { agent, artifact } from "./agent";
+import { agent, artifact, rulesAgent } from "./agent";
 
 test("the versioned agent slot goes from empty to a model and back on removal", async () => {
   const state = memory();
@@ -18,7 +18,9 @@ test("the versioned agent slot goes from empty to a model and back on removal", 
     read: vi.fn(),
   });
   act(() => layer.frame?.(0));
-  expect(host).toHaveTextContent("No agent model yet");
+  // Empty: no words, just the flag the chip reads.
+  expect(host).toHaveTextContent("");
+  expect(host.dataset.agentEmpty).toBe("true");
   state.apply({
     op: "upsert",
     ms: 1,
@@ -38,12 +40,14 @@ test("the versioned agent slot goes from empty to a model and back on removal", 
     },
   });
   act(() => layer.frame?.(1));
+  expect(host.dataset.agentEmpty).toBe("false");
   const model = layer.group.getObjectByName("agent:model");
   expect(model?.children[0]).toBeInstanceOf(Mesh);
   expect(model?.children[0]?.position.toArray()).toEqual([1, 2, 3]);
   state.apply({ op: "remove", version: 2, id: "agent:model", ms: 2 });
   act(() => layer.frame?.(2));
-  expect(host).toHaveTextContent("No agent model yet");
+  expect(host.textContent).toBe("");
+  expect(host.dataset.agentEmpty).toBe("true");
   expect(layer.group.children).toHaveLength(0);
   await act(async () => {
     await layer.dispose?.();
@@ -64,4 +68,54 @@ test("a self-contained glTF scene uses the imported geometry", async () => {
     new TextEncoder().encode(JSON.stringify(description)).buffer,
   );
   expect(model.children[0]).toBeInstanceOf(Mesh);
+});
+
+test("the rules-based worker's shapes stay hidden; agent-model commits show", () => {
+  const state = memory();
+  const host = document.createElement("div");
+  const canvas = document.createElement("canvas");
+  host.append(canvas);
+  const layer = agent({
+    state,
+    renderer: { domElement: canvas } as WebGLRenderer,
+    camera: new PerspectiveCamera(),
+    invalidate: vi.fn(),
+    preview: vi.fn(),
+    read: vi.fn().mockReturnValue(new Promise(() => undefined)),
+  });
+  const sensor = "045246d7-0965-4a2f-a877-0c33764a0907";
+  const row = (id: string, layer: string, evidenceRefs: string[]) => ({
+    id,
+    layer,
+    class: "wall",
+    pose: [0, 0, 0, 0, 0, 0, 1],
+    bounds: [0, 0, 0, 1, 2, 0.1],
+    evidenceRefs,
+    provenance: "observed" as const,
+    createdAt: new Date(1).toISOString(),
+    supersededAt: null,
+  });
+  // As the old worker wrote them to the Office place.
+  const rules = [
+    row("agent:shell:8", "agent/shell", [`${sensor}:1798042467527`]),
+    row("agent:abbd3d9c-66b8-4763-81fa-b0d1826ec91c", "agent/big", [`${sensor}:1798042467527`]),
+    row("agent:145428c3-1ced-4e19-942c-7287b0d72f0e", "agent/small", [
+      "library/instances/1/145428c3-1ced-4e19-942c-7287b0d72f0e",
+    ]),
+  ];
+  // What the agent harness commits on the same layers.
+  const harness = row("agent:model:desk", "agent/big", [
+    "agent/triangles-v1",
+    `kf:${sensor}:1798042467527`,
+    "agent/version/3",
+    "judge/lpips:0.361",
+  ]);
+  [...rules, harness].forEach((element, i) =>
+    state.apply({ op: "upsert", ms: 1, version: i + 1, element: { ...element, version: i + 1 } }),
+  );
+  expect(rules.map(rulesAgent)).toEqual([true, true, true]);
+  expect(rulesAgent(harness)).toBe(false);
+  act(() => layer.frame?.(1));
+  expect(layer.group.children.map((c) => c.name)).toEqual(["agent:model:desk"]);
+  expect(host.dataset.agentEmpty).toBe("false");
 });

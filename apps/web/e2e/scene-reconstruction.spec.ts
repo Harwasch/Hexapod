@@ -167,7 +167,9 @@ test("a place builds up from recorded frames and a live phone", async ({ page })
   await toggle("Live");
   await expect(page.locator("video")).toBeHidden();
   await toggle("Agent model");
-  await expect(page.getByText("No agent model yet")).toBeVisible();
+  // Empty until an agent model commits: no words, a dimmed chip.
+  await expect(stage).toHaveAttribute("data-agent-empty", "true");
+  await expect(page.locator(".agent-key")).toHaveCount(0);
   await shot("agent-empty");
   const model = {
     ...element(4, 0),
@@ -183,5 +185,6 @@ test("a place builds up from recorded frames and a live phone", async ({ page })
     ),
   );
   await expect(stage).toHaveAttribute("data-agent-model", "4");
+  await expect(stage).toHaveAttribute("data-agent-empty", "false");
   await drawn("agent");
 });

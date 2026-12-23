@@ -5,6 +5,7 @@ import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeom
 import { provenance } from "../store";
 import { AgentPanel, type Entry, type Instance, type Item } from "./AgentPanel";
 import type { Factory } from "./layer";
+import type { Cutaway } from "../cutaway";
 
 type Drawn = Item & { node: T.Group; abort?: AbortController; status?: string };
 
@@ -37,6 +38,27 @@ export async function artifact(kind: string, bytes: ArrayBuffer) {
 }
 const shell = "agent/shell";
 
+/**
+ * The retired rules-based agent worker's walls, floors and boxes stay stored
+ * but are not drawn: the layer is for an agent model's commits. Same test as
+ * the API (app/services/scene_history.py, `rules_agent`), for live deltas from
+ * a worker still running: that worker's id and evidence scheme together, never
+ * the layer, since the agent harness publishes on the same agent/* layers.
+ * The API's SCENE_HIDE_RULES_AGENT=false and this flag undo it.
+ */
+export const HIDE_RULES_AGENT = true;
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const RULES_ID = new RegExp(`^agent:(?:shell:[0-9]+|${UUID})$`);
+const RULES_REF = new RegExp(`^(?:${UUID}:[0-9]+|library/instances/[0-9]+/${UUID}|change:.+)$`);
+export function rulesAgent(e: Pick<Entry, "id" | "layer" | "evidenceRefs">) {
+  return (
+    e.layer.startsWith("agent/") &&
+    RULES_ID.test(e.id) &&
+    e.evidenceRefs.length > 0 &&
+    e.evidenceRefs.every((ref) => RULES_REF.test(ref))
+  );
+}
+
 // Recover local lengths from the v1 world bounds and the absolute rotation.
 // At a singular rotation the proxy uses the world-aligned envelope.
 function envelope(e: Entry) {
@@ -52,7 +74,7 @@ function envelope(e: Entry) {
     : { size, rotation: new T.Quaternion() };
 }
 
-function draw(item: Item) {
+function draw(item: Item, cut?: Cutaway) {
   const { element: e, instance } = item;
   const group = new T.Group();
   const isShell = e.layer === shell,
@@ -85,6 +107,7 @@ function draw(item: Item) {
         opacity: opening ? 0 : isShell ? (e.class === "floor" ? 0.33 : 0.18) : proxy ? 0.55 : 1,
       }),
     );
+    cut?.apply(surface.material);
     surface.position.fromArray(p.pose);
     surface.quaternion.copy(
       instance || e.parts?.length ? new T.Quaternion().fromArray(p.pose, 3) : shape.rotation,
@@ -151,7 +174,7 @@ function release(node: T.Group) {
   });
 }
 
-export const agent: Factory = ({ renderer, camera, state, invalidate, read, preview }) => {
+export const agent: Factory = ({ renderer, camera, state, invalidate, read, preview, cutaway }) => {
   const group = new T.Group(),
     canvas = renderer.domElement;
   const host = canvas.parentElement;
@@ -206,7 +229,7 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read, prev
     const binary =
       element.layer === "agent" &&
       ["glb", "gltf", "usd", "usda", "usdc", "usdz"].includes(element.class);
-    const row: Drawn = { element, node: binary ? new T.Group() : draw({ element }) };
+    const row: Drawn = { element, node: binary ? new T.Group() : draw({ element }, cutaway) };
     group.add(row.node);
     items.set(element.id, row);
     if (binary) {
@@ -223,6 +246,12 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read, prev
             release(model);
             return;
           }
+          model.traverse((node) => {
+            if (!(node instanceof T.Mesh)) return;
+            const mesh = node as T.Mesh;
+            for (const material of ([] as T.Material[]).concat(mesh.material))
+              cutaway?.apply(material);
+          });
           row.node.add(model);
           delete row.status;
         })
@@ -244,7 +273,7 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read, prev
         if (items.get(element.id) !== row || "agent:" + instance.id !== element.id) return;
         release(row.node);
         row.instance = instance;
-        row.node = draw(row);
+        row.node = draw(row, cutaway);
         group.add(row.node);
         dirty = true;
         invalidate();
@@ -256,14 +285,20 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read, prev
   return {
     group,
     frame(ms) {
-      panel.hidden = !group.visible;
-      if (!group.visible) return;
       const active = new Map(
         state
           .at(ms)
-          .elements.filter((e) => e.layer === "agent" || e.layer.startsWith("agent/"))
+          .elements.filter(
+            (e) =>
+              (e.layer === "agent" || e.layer.startsWith("agent/")) &&
+              !(HIDE_RULES_AGENT && rulesAgent(e)),
+          )
           .map((e) => [e.id, e]),
       );
+      // Read even while hidden, so the layer's chip can show it is empty.
+      host.dataset.agentEmpty = String(!active.size);
+      panel.hidden = !group.visible;
+      if (!group.visible) return;
       // Snapshot recovery can deliver every phase in one frame. Reveal each
       // phase in order, keeping the scene clock authoritative for removals.
       const now = performance.now();
@@ -337,11 +372,14 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read, prev
       );
       const model = list.find((item) => item.element.layer === "agent");
       host.dataset.agentModel = String(model && !model.status ? model.element.version : 0);
-      const status = !list.length ? "No agent model yet" : model?.status;
+      // Empty until an agent model commits: nothing drawn, no words.
+      const status = model?.status;
       ui.render(
-        status
-          ? createElement("div", { className: "agent-key", role: "status" }, status)
-          : createElement(AgentPanel, { items: list, active: current, close: () => select() }),
+        !list.length
+          ? null
+          : status
+            ? createElement("div", { className: "agent-key", role: "status" }, status)
+            : createElement(AgentPanel, { items: list, active: current, close: () => select() }),
       );
     },
     dispose() {
