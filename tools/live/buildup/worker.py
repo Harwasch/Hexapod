@@ -179,6 +179,39 @@ class Writer:
             await self.announce(delta)
             return int(result["version"])
 
+    async def batch(self, values: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Many upserts and removes in one atomic request (POST /versions/batch)."""
+        async with self.lock:
+            async with (
+                aiohttp.ClientSession(headers=scene_headers()) as http,
+                http.post(self.scene + "/versions/batch", json=values) as response,
+            ):
+                response.raise_for_status()
+                results: list[dict[str, Any]] = await response.json()
+            await self.announce_all(values, results)
+        return results
+
+    async def announce_all(
+        self, values: list[dict[str, Any]], results: list[dict[str, Any]]
+    ) -> None:
+        for value, result in zip(values, results, strict=True):
+            created = result["createdAt"]
+            delta: dict[str, Any] = {
+                "op": value["op"],
+                "version": result["version"],
+                "ms": int(datetime.fromisoformat(created).timestamp() * 1000),
+            }
+            if value["op"] == "remove":
+                delta["id"] = value["id"]
+            else:
+                delta["element"] = dict(
+                    value["element"],
+                    version=result["version"],
+                    createdAt=created,
+                    supersededAt=None,
+                )
+            await self.announce(delta)
+
     async def announce(self, delta: dict[str, Any]) -> None:
         # The write is already persisted. With the room gone (a final drain),
         # nobody is listening here; viewers read it from the snapshot.

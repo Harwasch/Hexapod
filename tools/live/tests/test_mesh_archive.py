@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 
 import aiohttp
@@ -23,6 +24,7 @@ class FakeWriter:
         self.removed: list[str] = []
         self.stored: dict[str, int] = {}
         self.fail_once = False
+        self.batches: list[int] = []
 
     async def commit(self, element: dict, blob: bytes, expected: int = 0) -> int:
         if self.fail_once:
@@ -42,6 +44,25 @@ class FakeWriter:
 
     async def elements(self) -> list[dict]:
         return [{"id": k, "version": v} for k, v in self.stored.items()]
+
+    async def batch(self, values: list[dict]) -> list[dict]:
+        """Atomic, like POST /versions/batch: one stale version refuses them all."""
+        self.batches.append(len(values))
+        for value in values:
+            if (
+                value["op"] == "upsert"
+                and self.stored.get(value["element"]["id"], 0) != value["expectedVersion"]
+            ):
+                raise aiohttp.ClientResponseError(None, (), status=409)  # type: ignore[arg-type]
+        results = []
+        for value in values:
+            if value["op"] == "remove":
+                results.append({"version": await self.remove(value["id"])})
+            else:
+                blob = base64.b64decode(value["previewBase64"])
+                version = await self.commit(value["element"], blob, value["expectedVersion"])
+                results.append({"version": version})
+        return results
 
 
 @pytest.mark.asyncio
@@ -250,3 +271,59 @@ async def test_a_phone_that_leaves_takes_no_unwritten_removes() -> None:
     archive.left("phone")
     await archive.flush()
     assert writer.removed == ["mesh:other:1"] and "mesh:phone:11" in writer.stored
+
+
+@pytest.mark.asyncio
+async def test_a_flush_writes_the_mesh_in_a_few_batch_requests() -> None:
+    writer = FakeWriter()
+    archive = MeshArchive(writer)
+    for anchor in range(100):
+        archive.offer("phone", chunk(anchor, anchor))
+    await archive.flush()
+    assert writer.batches == [32, 32, 32, 4] and len(writer.stored) == 100
+    assert archive.versions["mesh:phone:7"] == 10
+
+
+@pytest.mark.asyncio
+async def test_writer_batch_posts_once_and_announces_each_revision() -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    from aiohttp import web
+
+    from buildup.worker import Writer
+
+    seen: list[list[dict]] = []
+
+    async def batch(request: web.Request) -> web.Response:
+        values = await request.json()
+        seen.append(values)
+        return web.json_response(
+            [
+                {"version": 5 + i, "createdAt": "2026-12-23T16:14:32+00:00", "op": v["op"]}
+                for i, v in enumerate(values)
+            ]
+        )
+
+    app = web.Application()
+    app.router.add_post("/scene/versions/batch", batch)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+    room = MagicMock()
+    room.isconnected.return_value = True
+    room.local_participant.publish_data = AsyncMock()
+    try:
+        writer = Writer(f"http://127.0.0.1:{port}/scene", room)
+        archive = MeshArchive(writer)
+        archive.offer("phone", chunk(1, 0))
+        archive.offer("phone", remove(2))
+        await archive.flush()
+    finally:
+        await runner.cleanup()
+    assert len(seen) == 1 and [v["op"] for v in seen[0]] == ["upsert", "remove"]
+    assert seen[0][0]["expectedVersion"] == 0 and archive.versions == {"mesh:phone:1": 5}
+    deltas = [json.loads(c.args[0]) for c in room.local_participant.publish_data.call_args_list]
+    assert [(d["op"], d["version"]) for d in deltas] == [("upsert", 5), ("remove", 6)]
+    assert deltas[0]["element"]["id"] == "mesh:phone:1" and deltas[1]["id"] == "mesh:phone:2"

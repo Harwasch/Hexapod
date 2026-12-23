@@ -14,6 +14,7 @@ a sensor's chunks at once (a reset session), the stored chunks are kept.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 from dataclasses import dataclass, field
@@ -26,6 +27,10 @@ from link import ms
 from protocol import Packet
 
 logger = logging.getLogger(__name__)
+
+# Chunks per POST /versions/batch. One request per group, not per chunk: the
+# Office scan's one-at-a-time writes stored its mesh 38 s (median) after receipt.
+GROUP = 32
 
 # A flush that would tombstone at least BURST chunks, and more than half of the
 # sensor's known chunks, is a reset, never a run of ARKit merges.
@@ -122,15 +127,53 @@ class MeshArchive:
         items = list(batch.items())
         done = 0
         try:
-            for key, (item, data) in items:
-                await self.write(key, item, data)
-                done += 1
+            for start in range(0, len(items), GROUP):
+                group = items[start : start + GROUP]
+                await self.write_group(group)
+                done += len(group)
         except (asyncio.CancelledError, Exception):
             # A disconnect or failed resync interrupts the periodic flush mid-batch. Keep what was
             # not confirmed (newer offers win) so the final drain writes it.
             for key, value in items[done:]:
                 self.pending.setdefault(key, value)
             raise
+
+    async def write_group(self, group: list[tuple[str, tuple[dict | None, bytes]]]) -> None:
+        """One atomic batch request. A conflict or an old API falls back to single writes."""
+        values = [
+            {"op": "remove", "id": key}
+            if item is None
+            else {
+                "op": "upsert",
+                "element": item,
+                "previewBase64": base64.b64encode(data).decode(),
+                "expectedVersion": self.versions.get(key, 0),
+            }
+            for key, (item, data) in group
+        ]
+        try:
+            results = await self.writer.batch(values)  # type: ignore[attr-defined]
+        except aiohttp.ClientResponseError as exc:
+            if exc.status not in (404, 405, 409, 422):
+                if exc.status >= 500 or exc.status in (408, 429):
+                    for key, value in group:
+                        self.pending.setdefault(key, value)
+                else:
+                    logger.warning("Mesh batch unavailable (%s)", exc.status)
+                return
+            for key, (item, data) in group:
+                await self.write(key, item, data)
+            return
+        except (aiohttp.ClientError, PublishDataError, TimeoutError):
+            logger.warning("Mesh batch unavailable, retrying")
+            for key, value in group:
+                self.pending.setdefault(key, value)
+            return
+        for (key, (item, _)), result in zip(group, results, strict=True):
+            if item is None:
+                self.versions.pop(key, None)
+            else:
+                self.versions[key] = int(result["version"])
 
     async def write(self, key: str, item: dict | None, data: bytes) -> None:
         try:
