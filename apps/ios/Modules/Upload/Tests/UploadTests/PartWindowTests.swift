@@ -132,12 +132,17 @@ private final class DaemonParts: PartSession, @unchecked Sendable {
   private let lock = NSLock()
   private var submitted: [Int] = []
   private var running: Set<Int> = []
+  private var held: Set<Int> = []
+  var suspended: Set<Int> { lock.withLock { held } }
+  func setSuspended(_ value: Bool) async {
+    lock.withLock { held = value ? running : [] }
+  }
   private var cancelRequests: [Set<Int>] = []
   var puts: [Int] { lock.withLock { submitted } }
   var cancels: [Set<Int>] { lock.withLock { cancelRequests } }
   func setActive(_ parts: Set<Int>) { lock.withLock { running = parts } }
   func activeParts() async throws -> Set<Int> { lock.withLock { running } }
-  func submit(_ request: URLRequest, file: URL, description: String) {
+  func submit(_ request: URLRequest, file: URL, description: String, suspended: Bool) {
     let part = UploadState.partNumber(description)!
     #expect(request.url?.absoluteString == "https://storage.example.test/\(part)")
     #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
@@ -145,6 +150,7 @@ private final class DaemonParts: PartSession, @unchecked Sendable {
     lock.withLock {
       submitted.append(part)
       running.insert(part)
+      if suspended { held.insert(part) }
     }
   }
   func cancel(unstarted descriptions: Set<String>) async -> Set<Int> {
@@ -373,4 +379,26 @@ private struct Rig {
   await relaunched.completed(description: latest, status: 200, etag: "right")
   #expect(await relaunched.snapshot.completed == [CompletedPart(partNumber: 1, etag: "right")])
   #expect(rig.parts.puts == Array(1...33) + Array(1...33))
+}
+
+@Test func livePreviewHoldsExistingAndNewPUTsUntilTheLinkIsFree() async throws {
+  let rig = try Rig()
+  defer { rig.remove() }
+  let uploader = try await rig.uploader()
+  await uploader.setLivePriority(true)
+  try await uploader.resume()
+  #expect(rig.parts.suspended == Set(1...partsTotal))
+  await uploader.setLivePriority(false)
+  #expect(rig.parts.suspended.isEmpty)
+  await uploader.setLivePriority(true)
+  #expect(rig.parts.suspended == Set(1...partsTotal))
+  // A new process has no live preview, even if the last one died mid-stream.
+  let restored = try await rig.uploader()
+  try await restored.resume()
+  #expect(rig.parts.suspended.isEmpty)
+  #expect(rig.parts.puts.count == partsTotal)
+  await restored.setLivePriority(true)
+  rig.clock.advance(3600)
+  await restored.setLivePriority(false)
+  #expect(rig.parts.cancels == [Set(1...partsTotal)])
 }

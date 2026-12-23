@@ -115,11 +115,12 @@ private final class RecordedParts: PartSession, @unchecked Sendable {
   private var active: Set<Int> = []
   private var cancelled = 0
   var cancels: Int { lock.withLock { cancelled } }
+  func setSuspended(_ value: Bool) async {}
   func cancelAll() { lock.withLock { cancelled += 1 } }
   var puts: [Int] { lock.withLock { submitted } }
   func setActive(_ parts: Set<Int>) { lock.withLock { active = parts } }
   func activeParts() async throws -> Set<Int> { lock.withLock { active } }
-  func submit(_ request: URLRequest, file: URL, description: String) {
+  func submit(_ request: URLRequest, file: URL, description: String, suspended: Bool) {
     let part = UploadState.partNumber(description)!
     #expect(request.httpMethod == "PUT")
     #expect(request.url?.absoluteString == "https://storage.example.test/\(part)")

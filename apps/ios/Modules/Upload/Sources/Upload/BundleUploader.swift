@@ -55,7 +55,8 @@ private struct Complete: Encodable { var parts: [CompletedPart] }
 
 protocol PartSession: Sendable {
   func activeParts() async throws -> Set<Int>
-  func submit(_ request: URLRequest, file: URL, description: String)
+  func submit(_ request: URLRequest, file: URL, description: String, suspended: Bool)
+  func setSuspended(_ value: Bool) async
   func cancelAll()
   /// Cancel the given parts' tasks that have not sent a byte; returns the parts cancelled.
   func cancel(unstarted parts: Set<String>) async -> Set<Int>
@@ -77,10 +78,20 @@ extension URLSession: PartSession {
     })
   }
 
-  func submit(_ request: URLRequest, file: URL, description: String) {
+  func submit(_ request: URLRequest, file: URL, description: String, suspended: Bool) {
     let task = uploadTask(with: request, fromFile: file)
     task.taskDescription = description
-    task.resume()
+    if !suspended { task.resume() }
+  }
+
+  func setSuspended(_ value: Bool) async {
+    let tasks = await withCheckedContinuation { continuation in
+      getAllTasks { continuation.resume(returning: $0) }
+    }
+    for task in tasks {
+      if value && task.state == .running { task.suspend() }
+      if !value && task.state == .suspended { task.resume() }
+    }
   }
 
   func cancelAll() { invalidateAndCancel() }
@@ -115,6 +126,8 @@ public actor BundleUploader {
   private let clock: @Sendable () -> Date
   // A daemon task can disappear from getAllTasks before its delegate event runs.
   private var ledger = PartLedger()
+  private var livePriority: Bool?
+  private var changingPriority = false
   private var retrying = false
   private var windowError: UploadError?
   private var phase: UploadDiagnostics.Phase = .begin
@@ -288,6 +301,26 @@ public actor BundleUploader {
     changes.continuation.finish()
   }
 
+  /// The per-host connection limit cannot reserve bandwidth for another scan's live room.
+  /// Hold already queued PUTs as well as those submitted while the room is active.
+  public func setLivePriority(_ active: Bool) async {
+    guard !abandoned, !state.uploadComplete, livePriority != active else { return }
+    let wasHeld = livePriority == true
+    livePriority = active
+    guard !changingPriority else { return }
+    changingPriority = true
+    defer { changingPriority = false }
+    let transfers = session()
+    var hold = active
+    repeat {
+      if !hold && wasHeld { await recover() }
+      await transfers.setSuspended(hold)
+      guard !abandoned, let current = livePriority, current != hold else { return }
+      // A room change crossed the session snapshot. Apply the latest choice.
+      hold = current
+    } while true
+  }
+
   public func resume() async throws {
     guard !abandoned else { throw CancellationError() }
     if state.archiveIncomplete == true { throw UploadError.archiveIncomplete }
@@ -298,6 +331,7 @@ public actor BundleUploader {
     }
     retrying = false
     await recover()
+    if livePriority == nil { await setLivePriority(false) }
     try await advance()
   }
 
@@ -534,7 +568,8 @@ public actor BundleUploader {
       put.httpMethod = "PUT"
       // Never send the API bearer token to the signed object-storage URL.
       ledger.submitted(part.partNumber)
-      session.submit(put, file: partFile(part.partNumber), description: state.taskDescription(for: part.partNumber))
+      session.submit(put, file: partFile(part.partNumber),
+        description: state.taskDescription(for: part.partNumber), suspended: livePriority == true)
     }
     return Set(parts.map(\.partNumber))
   }

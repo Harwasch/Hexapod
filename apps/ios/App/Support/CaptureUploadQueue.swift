@@ -37,6 +37,15 @@ import Upload
   #endif
   private(set) var offline = false
   private var resuming = false
+  private var livePriority = false
+
+  func setLivePriority(_ active: Bool) {
+    livePriority = active
+    for uploader in uploaders.values {
+      Task { await uploader.setLivePriority(livePriority) }
+    }
+  }
+
   private var preparationFailures: Set<String> = []
   private let fixtureAPI: (any FixtureCaptureServing)?
   init(fixtureAPI: (any FixtureCaptureServing)? = LaunchMode.current.captureAPI) {
@@ -320,6 +329,7 @@ import Upload
       }
       issues[id] = nil
       do {
+        if livePriority { await uploader.setLivePriority(true) }
         try await uploader.resume()
       } catch UploadError.archiveIncomplete {
         return true
@@ -522,6 +532,7 @@ import Upload
           self?.uploadRevision += 1
           completion()
         }
+        await uploader.setLivePriority(livePriority)
         return
       } catch {
         UploadDiagnostics.record(error, in: capture.uploadDirectory,
