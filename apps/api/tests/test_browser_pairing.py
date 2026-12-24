@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.models.base import utcnow
 from app.models.scene import BrowserSession
 from app.services import browser_pairing
@@ -160,6 +161,25 @@ def test_installation_scope_and_viewer_grants(keys: TestClient) -> None:
         assert result.status_code == (200 if device == owner else 404)
     assert keys.delete(PATH + "/" + session, headers=ADMIN).status_code == 204
     assert keys.post(path + "/token", json={"role": "viewer"}, headers=browser).status_code == 401
+
+
+def test_browser_cannot_operate_modeling(keys: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    owner, place = paired(keys)
+    browser = sign_in(keys, owner)
+    agent = f"{ROOT}/{place}/agent"
+    for path in ("", "/enabled"):
+        assert keys.get(agent + path, headers=browser).status_code == 401
+    # Even a development server with open anonymous writes must scope an explicit bearer.
+    for token in (get_settings().api_write_token, None):
+        monkeypatch.setattr(get_settings(), "api_write_token", token)
+        for space in (" ", "  "):
+            headers = {"Authorization": browser["Authorization"].replace(" ", space)}
+            assert (
+                keys.put(agent + "/enabled", json={"enabled": False}, headers=headers).status_code
+                == 401
+            )
+            for path in ("tasks", "claim", "steps", "versions", "rollback/1"):
+                assert keys.post(f"{agent}/{path}", headers=headers, json={}).status_code == 401
 
 
 def test_corrected_previews_stay_scoped_after_cache_warmup(keys: TestClient) -> None:

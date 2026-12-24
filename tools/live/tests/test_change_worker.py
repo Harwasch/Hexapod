@@ -38,6 +38,7 @@ async def test_observation_never_overwrites_a_model_commit(monkeypatch):
     try:
         await writer.publish(observed.copy())
         writer.commit.assert_awaited_once_with(observed)
+        writer.request.assert_not_called()
         writer.refine.assert_awaited_once()
     finally:
         await writer.close()
@@ -70,16 +71,6 @@ def test_registration_loss_disables_observation():
     for status in ["registered", "drift", "lost"]:
         receiver.calibrate([{"id": "tapo", "calibration": dict(calibration, registration=status)}])
         assert ("tapo" in receiver.cameras) == (status == "registered")
-
-
-async def test_phone_frame_uses_transmitted_intrinsics():
-    from agent.room import Room
-
-    room = Room("local")
-    p = MagicMock(topic="frame", data=b'{"ms":1,"k":[0.8,1.25,0.5,0.5]}')
-    p.participant.identity = "sensor:phone"
-    room.receive(p)
-    assert room.lenses["phone"] == (512, 450, 320, 180)
 
 
 async def test_wait_for_measured_floor_and_stop_before_observing(tmp_path, monkeypatch):

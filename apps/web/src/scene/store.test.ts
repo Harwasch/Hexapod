@@ -1,5 +1,5 @@
 import { test, expect } from "vitest";
-import { memory } from "./store";
+import { memory, type Element } from "./store";
 test("observations survive removal and a revision gap requests a snapshot", () => {
   const m = memory();
   expect(
@@ -63,4 +63,26 @@ test("a corrected event replaces its predecessor without changing the replay sna
   m.store.setState({ review: null });
   expect(m.at(15).events.map((e) => e.kind)).toEqual(["occluded"]);
   expect(m.apply({ op: "version", version: 3, ms: 40, refresh: true })).toBe(false);
+});
+
+test("worker model messages request the authoritative snapshot without changing the head", () => {
+  const m = memory();
+  const element: Element = {
+    id: "agent:model:chair",
+    layer: "agent/big",
+    class: "chair",
+    version: 1,
+    pose: [],
+    bounds: [],
+    createdAt: new Date(1).toISOString(),
+    supersededAt: null,
+    evidenceRefs: [],
+    provenance: "inferred",
+  };
+  for (const item of [element, { ...element, layer: "tiles" }, { ...element, id: "other" }]) {
+    expect(m.apply({ op: "upsert", version: 1, ms: 1, element: item })).toBe(false);
+  }
+  expect(m.apply({ op: "remove", id: element.id, version: 1, ms: 1 })).toBe(false);
+  expect(m.store.getState().version).toBe(0);
+  expect(m.at(2).elements).toEqual([]);
 });

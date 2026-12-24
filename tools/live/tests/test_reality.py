@@ -66,6 +66,7 @@ def test_replay_and_held_out_prediction() -> None:
     [
         ("addition", ["added"]),
         ("removal", ["removed"]),
+        ("reviewed", []),
         ("lighting", []),
         ("one", []),
         ("transient", []),
@@ -73,13 +74,16 @@ def test_replay_and_held_out_prediction() -> None:
     ],
 )
 def test_independent_persistent_votes(scenario: str, expected: list[str]) -> None:
-    tiles = Tiles(baseline())
+    priors = baseline()
+    if scenario == "reviewed":
+        priors = [replace(t, key="agent:model:chair") if t.name == "chair" else t for t in priors]
+    tiles = Tiles(priors)
     signals: list[ChangeSignal] = []
     world = Reality(tiles, signals.append)
     boxes = list(tiles.boxes)
     if scenario == "addition":
         boxes.append(Box("crate", (0, 0.45, 0), (0.7, 0.9, 0.6), 0x118A56))
-    if scenario == "removal":
+    if scenario in {"removal", "reviewed"}:
         boxes = [b for b in boxes if b.name != "chair"]
     frames = []
     for i, camera in enumerate(CAMERAS):
@@ -150,11 +154,11 @@ def test_room_frame_alignment() -> None:
     assert not receiver.pending
 
 
-def test_rigid_rebuild_keeps_unrelated_gaussians_and_agent_identity():
+def test_rigid_rebuild_keeps_unrelated_gaussians():
     import gzip
 
     from buildup.geometry import Cloud, splat_tiles
-    from change.rebuild import move_instance, moved_preview
+    from change.rebuild import moved_preview
 
     chair = next(t for t in baseline() if t.name == "chair")
     delta = np.array([0.5, 0, -1.5])
@@ -172,12 +176,3 @@ def test_rigid_rebuild_keeps_unrelated_gaussians_and_agent_identity():
     assert bounds[0] == -1
     assert gzip.decompress(new)[25:] == gzip.decompress(old)[25:]
     assert splat_tiles.unpack_spz(new)["x"][0] - splat_tiles.unpack_spz(old)["x"][0] == 0.5
-    agent = {
-        **chair.element(["library/instances/1/seat"]),
-        "id": "agent:seat",
-        "layer": "agent/big",
-    }
-    updated = move_instance([agent], chair, moved, ["camera:44"])
-    assert updated and updated["id"] == agent["id"]
-    assert updated["evidenceRefs"] == ["library/instances/1/seat", "camera:44"]
-    assert updated["pose"] == moved.element([])["pose"]

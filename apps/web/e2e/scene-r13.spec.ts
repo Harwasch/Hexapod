@@ -3,6 +3,7 @@ import { encode } from "@twin/live";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { randomUUID } from "node:crypto";
+import type { components } from "@twin/contracts";
 import type { Element } from "../src/scene/store";
 
 // Screenshots for review: R13_SHOTS=<directory>.
@@ -406,6 +407,8 @@ test("one iPhone is one sensor, and its portrait video stands upright", async ({
   await expect(aside.locator("article")).toHaveCount(1);
   await expect(aside.locator("article").getByText("Simulated")).toBeVisible();
   const preview = aside.locator(".preview");
+  // The pose can arrive before video metadata makes the preview measurable.
+  await expect(preview).toBeVisible();
   await expect(preview).toHaveAttribute("data-rotation", "0");
   const s = Math.SQRT1_2;
   await send("pose", encode({ kind: "pose", ms: Date.now(), values: [0, 1.4, 1.5, 0, 0, -s, s] }));
@@ -465,7 +468,23 @@ test("Model manages a place agent and tolerates missing routes", async ({ page }
   const { scene } = await place(page);
   const mutations: string[] = [];
   let enabled = false;
-  let started = false;
+  const before = { psnr: 17, lpips: 0.21, depthMm: 9 };
+  const score = { psnr: 21, lpips: 0.11, depthMm: 4 };
+  const model = {
+    region: "0,0",
+    at: new Date().toISOString(),
+    author: "opus",
+    reviewer: "astra",
+    before,
+    score,
+    changed: ["desk"],
+    removed: [],
+  } satisfies Omit<components["schemas"]["ModelVersion"], "version">;
+  const versions: components["schemas"]["ModelVersion"][] = [
+    { ...model, version: 1, restored: null },
+    { ...model, version: 2, restored: null },
+  ];
+  const tasks: { id: string; text: string; due: string }[] = [];
   let missing = false;
   await page.route(/\/scenes\/[^/]+\/agent(\/.*)?$/, (route) => {
     const req = route.request();
@@ -476,17 +495,26 @@ test("Model manages a place agent and tolerates missing routes", async ({ page }
     if (path === "/enabled") {
       if (req.method() === "PUT") {
         enabled = (req.postDataJSON() as { enabled: boolean }).enabled;
-        started = true;
       }
       return route.fulfill({ json: { enabled } });
     }
+    if (path === "/tasks")
+      tasks.push({ id: randomUUID(), text: "Desk", due: new Date().toISOString() });
+    if (path === "/rollback/1") {
+      const version = { ...model, version: 3, restored: 1 };
+      versions.push(version);
+      return route.fulfill({ json: { version, revisions: [] } });
+    }
     return route.fulfill({
       json: {
-        tasks: [],
+        agentEnabled: enabled,
+        tasks,
         steps: [],
-        versions: started
-          ? [{ n: 1 }, { n: 2, before: { psnr: 17 }, score: { psnr: 21, lpips: 0.11, depthMm: 4 } }]
-          : [],
+        lease: null,
+        completed: {},
+        reservedCents: {},
+        retryAt: null,
+        versions,
       },
     });
   });
@@ -507,6 +535,8 @@ test("Model manages a place agent and tolerates missing routes", async ({ page }
   await expect
     .poll(() => mutations)
     .toEqual(['PUT /enabled {"enabled":true}', 'POST /tasks {"text":"Desk"}', "POST /rollback/1 "]);
+  // Finish the post-restore status read before simulating a missing route.
+  await expect(agent.getByText("v3", { exact: true })).toBeVisible();
   await pick("Real");
   missing = true;
   const result = page.waitForResponse((response) => response.url().endsWith("/agent"));

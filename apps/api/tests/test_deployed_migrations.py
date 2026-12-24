@@ -151,6 +151,7 @@ def test_released_0043_data_upgrades_to_head(
         legacy_scene(db, id=k["after"], name="After", scan_id=k["after_scan"])
         after = visit(db, k["after_scan"])
         assert after is not None and after["scene_id"] == k["after"]
+        assert db.execute(text("SELECT bool_and(agent_enabled) FROM scenes")).scalar_one() is True
         assert db.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
-            "0051_scan_upgrades"
+            "0052_scan_upgrades"
         )

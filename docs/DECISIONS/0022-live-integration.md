@@ -11,14 +11,9 @@ would require a separate migration plan.
 
 Stop leaves the raw archive alone. A build choice and Keep improving have separate
 meanings. A simulated High choice stores the decision without a paid job. During
-observation, movers, checked agent instances, the room geometry and photo previews
-share scene elements, clock and provenance. The observer commits the moved compound, event and live tracks together.
-An unambiguous matching agent element gets its own conditional write.
-Conflicts retry against the latest library evidence. A superseded move
-cannot roll back the observations. The first library
-reference continues to identify the original checked instance. Its visual parts
-translate with the revised scene pose. A static upright fragment alone cannot
-establish a person in an uncoloured scan.
+observation, the observer commits the moved tile, event and live tracks together.
+It can refine photo previews. Only the [modeling harness](../agent-runner.md)
+can update the Agent model.
 
 ## Recovery and replay
 
@@ -50,10 +45,9 @@ truth. The solve still needs approximate mount candidates and intrinsics.
 The observation replay uses an authored floor and rigid box compounds as its
 expected scene. The replay omits the central table and its books. A successful
 chair move demonstrates correction of an existing prior. It does not establish
-automatic construction of that prior from a new room. The agent infers its own
-objects from unlabelled triangles and projected colour. The deterministic local
-E1 test supplies a catalogue of swatches. Field acceptance still needs surveyed
-cameras, a real phone scan and a separate model run.
+automatic construction of that prior from a new room. The simulation leaves the
+Agent model empty. The agent browser test separately simulates a reviewed
+publication through the modeling API.
 
 ## Reproduction
 

@@ -8,13 +8,14 @@ from typing import Annotated
 
 from fastapi import Depends, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.security.utils import get_authorization_scheme_param
 from sqlalchemy.orm import Session
 from starlette.routing import compile_path
 
 from app.config import Settings
 from app.db import get_db
 from app.services import browser_pairing, handoff, phone_access, phone_device, phone_key
-from app.services.errors import UnauthorizedError
+from app.services.errors import ForbiddenError, UnauthorizedError
 from app.services.ion import IonClient
 from app.services.planner import Planner, build_planner
 from app.services.ratelimit import client_key, limits_of
@@ -98,6 +99,73 @@ def require_write_token(
 
 #: Spelled once so every mutating route reads `dependencies=[RequireWriteToken]`.
 RequireWriteToken = Depends(require_write_token)
+
+
+# Only the canonical API, never /v1 aliases. Typed slots keep literal siblings
+# such as /scenes/active outside the grant.
+_AGENT_SCENE = "/api/v1/scenes/{scene_id:uuid}"
+_AGENT_OPERATIONS = {
+    "GET": (
+        "/api/v1/scenes",
+        _AGENT_SCENE,
+        _AGENT_SCENE + "/snapshot",
+        _AGENT_SCENE + "/previews/{version:int}",
+        _AGENT_SCENE + "/library",
+        _AGENT_SCENE + "/agent",
+        _AGENT_SCENE + "/agent/versions/{version:int}",
+    ),
+    "POST": (
+        _AGENT_SCENE + "/agent/claim",
+        _AGENT_SCENE + "/agent/steps",
+        _AGENT_SCENE + "/agent/versions",
+        _AGENT_SCENE + "/token",  # room_grant further restricts the role
+    ),
+}
+_AGENT_PATTERNS = {
+    method: tuple(compile_path(path)[0] for path in paths)
+    for method, paths in _AGENT_OPERATIONS.items()
+}
+
+
+def scope_agent_request(request: Request, settings: Settings) -> bool:
+    """Consume the modeling bearer before validation or any other auth scheme.
+
+    Even public writes and routes with no dependencies must refuse it. Unlisted
+    reads retain anonymous access only. Only the scene dependency grants rights.
+    """
+    token = settings.agent_write_token
+    if not token:
+        return True
+    headers = request.headers.getlist("authorization")
+    for header in headers:
+        scheme, supplied = get_authorization_scheme_param(header)
+        if scheme.lower() == "bearer" and hmac.compare_digest(supplied.encode(), token.encode()):
+            request.state.api_credential = "agent"
+            if len(headers) != 1:
+                return False
+            # Downstream HTTPBearer (including phone and upload auth) must never
+            # receive this credential. The ASGI state survives the middleware.
+            request.scope["headers"] = [
+                pair for pair in request.scope["headers"] if pair[0] != b"authorization"
+            ]
+            request.state.agent_allowed = any(
+                pattern.fullmatch(request.scope["path"])
+                for pattern in _AGENT_PATTERNS.get(request.method, ())
+            )
+            return request.method in {"GET", "HEAD", "OPTIONS"} or request.state.agent_allowed
+    return True
+
+
+def require_scene_operator(
+    request: Request,
+    settings: SettingsDep,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(write_token_scheme)],
+) -> None:
+    if getattr(request.state, "api_credential", None) == "agent":
+        if not request.state.agent_allowed:
+            raise ForbiddenError("Outside the modeling worker's scope.")
+        return
+    require_write_token(settings, credentials)
 
 
 write_or_phone_key_scheme = HTTPBearer(
@@ -245,7 +313,7 @@ def restrict_phone_routes(request: Request, settings: SettingsDep) -> None:
     # key hash, and spend the phone-key rate limit, on every bearer read.
     if request.method not in _MUTATING:
         return
-    scheme, _, supplied = request.headers.get("authorization", "").partition(" ")
+    scheme, supplied = get_authorization_scheme_param(request.headers.get("authorization"))
     if scheme.lower() != "bearer" or not supplied:
         return
     if settings.api_write_token and hmac.compare_digest(

@@ -55,9 +55,8 @@ test("cutaway opens the camera-facing walls and ceiling of the Office corner", a
       { timeout: 60000, intervals: [1500] },
     )
     .toBe(true);
-  const [tileCount, patchCount] = last.split("/");
-  const drawnTiles = Number(tileCount);
-  const drawnPatches = Number(patchCount);
+  const [drawnTiles, drawnPatches] = last.split("/").map(Number);
+  if (drawnTiles === undefined || drawnPatches === undefined) throw Error("Missing photo counts");
   expect(drawnTiles + drawnPatches).toBeGreaterThan(0);
   expect(drawnTiles).toBeLessThanOrEqual(tiles);
   const button = page.getByRole("button", { name: "Cutaway" });
@@ -86,6 +85,7 @@ test("cutaway opens the camera-facing walls and ceiling of the Office corner", a
         };
         const [p, q] = await Promise.all([read(x), read(y)]);
         if (p.length !== q.length) return 1;
+        // Both ImageData arrays contain complete RGBA pixels of equal length.
         let n = 0;
         for (let i = 0; i < p.length; i += 4)
           if (

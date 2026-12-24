@@ -64,6 +64,8 @@ def test_checked_instance_survives_a_move_and_keeps_its_evidence(
     assert current["classes"][0]["version"] == 2
     assert current["instances"] == [moved]
     (element,) = client.get(path + "/snapshot").json()["elements"]
+    assert element["layer"] == "library/big"
+    assert element["id"] == "library:" + str(instance["id"])
     assert element["pose"] == moved["pose"]
     assert element["provenance"] == "inferred"
     assert client.get(path + "/" + element["evidenceRefs"][0]).json() == moved

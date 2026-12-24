@@ -7,12 +7,6 @@ from pathlib import Path
 
 import numpy as np
 
-from agent.build import build
-from agent.geometry import Frame as View
-from agent.refine import Observation
-from agent.room import Room
-from agent.spot import Library
-from agent.vision import Local
 from buildup.geometry import Frame, supported_depth
 from buildup.worker import Builder
 from buildup.worker import Writer as PhotoWriter
@@ -43,60 +37,32 @@ async def run(scene: str, state: Path, interactive: bool) -> None:
         source = await asyncio.to_thread(baseline)
         sweep = await asyncio.to_thread(scan_frames, source)
         chunks = Chunks()
-        views = []
         rng = np.random.default_rng(56)
-        async with Room(scene) as agent:
-            for i in range(25):
-                stamp = ms()
-                if i < 20:
-                    pose = path(i)
-                    rgb, mm = render(BASE, pose, 540)
-                    noisy, confidence = returns(mm, rgb, rng)
-                    f = Frame(
-                        phone.sid, stamp, np.array(reported(pose, i * 0.45)), LENS, noisy, rgb
-                    )
-                    chunks.integrate(f, confidence)
-                    f.depth = supported_depth(noisy)
-                    views.append(
-                        View(f.id, tuple(f.pose), (691.2, 691.2, 480.0, 270.0), rgb, f.depth, True)
-                    )
-                else:
-                    f = sweep[i - 20]
-                    f.ms = stamp
-                    f.sensor = phone.sid
-                await phone.update()
-                await phone.send(Packet("pose", stamp, tuple(f.pose)))
-                await phone.frame(f.rgb, stamp)
-                await phone.send(
-                    Packet("depth", stamp, indices=tuple(f.depth.flat), width=80, height=60)
-                )
-                await builder.add(f)
-                for _ in range(6):
-                    packet = chunks.next(ms())
-                    if packet:
-                        await phone.send(packet)
-                    await asyncio.sleep(0.06)
-            mesh = [chunks.packet(k, ms()) for k in chunks.cells]
-            # Give the demo time to display each completed stage.
-            # Only the interactive demo is paced. The experiments time native work.
-            shown: set[str] = set()
-
-            async def display(route: str, data: dict) -> None:
-                layer = data.get("element", {}).get("layer")
-                if interactive and layer in ("agent/big", "agent/small") and layer not in shown:
-                    shown.add(layer)
-                    await asyncio.sleep(1.8)
-                await agent.write(route, data)
-
-            await build(
-                mesh,
-                views[::3],
-                views[1::3],
-                Library(),
-                Local(),
-                display,
-                Observation(ms(), "demo"),
+        for i in range(25):
+            stamp = ms()
+            if i < 20:
+                pose = path(i)
+                rgb, mm = render(BASE, pose, 540)
+                noisy, confidence = returns(mm, rgb, rng)
+                f = Frame(phone.sid, stamp, np.array(reported(pose, i * 0.45)), LENS, noisy, rgb)
+                chunks.integrate(f, confidence)
+                f.depth = supported_depth(noisy)
+            else:
+                f = sweep[i - 20]
+                f.ms = stamp
+                f.sensor = phone.sid
+            await phone.update()
+            await phone.send(Packet("pose", stamp, tuple(f.pose)))
+            await phone.frame(f.rgb, stamp)
+            await phone.send(
+                Packet("depth", stamp, indices=tuple(f.depth.flat), width=80, height=60)
             )
+            await builder.add(f)
+            for _ in range(6):
+                packet = chunks.next(ms())
+                if packet:
+                    await phone.send(packet)
+                await asyncio.sleep(0.06)
         head = await writer.request("", method="GET")
         await post(scene.rsplit("/", 1)[0] + "/phone/" + head["scanId"] + "/stop", {})
         phone.native_height = HEIGHT

@@ -34,14 +34,14 @@ def library(scene_id: UUID, db: SnapshotReader) -> ObjectLibrary:
     scene(db, scene_id)
     now = utcnow()
     active = {
-        r.id for r in visible_elements(db, scene_id, now, now) if r.layer.startswith("agent/")
+        r.id for r in visible_elements(db, scene_id, now, now) if r.layer.startswith("library/")
     }
     return ObjectLibrary(
         classes=[ObjectClass.model_validate(e.data) for e in entries(db, scene_id, "classes")],
         instances=[
             ObjectInstance.model_validate(e.data)
             for e in entries(db, scene_id, "instances")
-            if "agent:" + e.key in active
+            if "library:" + e.key in active
         ],
     )
 
@@ -102,9 +102,9 @@ def commit(scene_id: UUID, value: ObjectInstance, db: DbSession) -> RevisionRead
     key = str(value.id)
     append(db, scene_id, "instances", key, value)
     element = ElementCreate(
-        id="agent:" + key,
+        id="library:" + key,
         class_name=value.class_name,
-        layer="agent/" + value.stage,
+        layer="library/" + value.stage,
         pose=value.pose,
         bounds=value.bounds,
         provenance="inferred",

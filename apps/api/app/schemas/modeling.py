@@ -1,0 +1,202 @@
+"""The trusted runner submits data, never executable instructions for the API."""
+
+import base64
+import math
+import struct
+import zlib
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import AwareDatetime, Field, FiniteFloat, StrictBool, model_validator
+
+from app.schemas.base import CamelModel
+from app.schemas.scene import Name, RevisionRead, TilePart
+
+Role = Literal["opus", "astra"]
+Key = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
+
+
+class Metrics(CamelModel):
+    psnr: FiniteFloat
+    lpips: FiniteFloat
+    depth_mm: FiniteFloat = Field(ge=0)
+
+
+class CameraSample(CamelModel):
+    ref: Name
+    before: Metrics
+    repeat: Metrics
+    score: Metrics
+
+
+class MetricDecision(CamelModel):
+    repeat_spread: FiniteFloat
+    paired_se: FiniteFloat
+    noise: FiniteFloat
+    gain_threshold: FiniteFloat
+    verdict: Literal["gain", "within", "regression"]
+
+
+class Comparison(CamelModel):
+    psnr: MetricDecision
+    lpips: MetricDecision
+    depth_mm: MetricDecision
+
+
+def validate_photo(raw: bytes) -> None:
+    """ATX1 has fixed-size grid data and exactly one bounded zlib RGB stream."""
+    header = struct.Struct("<4s4H11d")
+    if len(raw) < header.size:
+        raise ValueError("Truncated photo")
+    magic, w, h, width, height, *camera = header.unpack_from(raw)
+    if (
+        magic != b"ATX1"
+        or not (2 <= w <= 160 and 2 <= h <= 120)
+        or not (1 <= width <= 1920 and 1 <= height <= 1920 and width * height <= 2073600)
+        or not all(math.isfinite(x) and abs(x) <= 1e7 for x in camera)
+        or not any(camera[3:7])
+        or min(camera[7:9]) < 1
+    ):
+        raise ValueError("Invalid photo camera")
+    start = header.size + 2 * w * h
+    end = start + (w - 1) * (h - 1)
+    mask = raw[start:end]
+    if end >= len(raw) or not any(mask) or max(mask) > 3:
+        raise ValueError("Invalid face mask")
+    depth = struct.unpack_from(f"<{w * h}H", raw, header.size)
+    for i, flags in enumerate(mask):
+        a = i + i // (w - 1)
+        for bit, corner in ((1, a), (2, a + w + 1)):
+            if flags & bit and not all(150 <= depth[j] <= 10000 for j in (corner, a + 1, a + w)):
+                raise ValueError("Invalid face depth")
+    size = width * height * 3
+    stream = zlib.decompressobj()
+    try:
+        rgb = stream.decompress(raw[end:], size + 1)
+    except zlib.error as exc:
+        raise ValueError("Invalid texture") from exc
+    if len(rgb) != size or not stream.eof or stream.unused_data:
+        raise ValueError("Invalid texture length")
+
+
+class ObjectModel(CamelModel):
+    mesh_format: Literal["triangles-v1", "photo-v1"] = "triangles-v1"
+    mesh_base64: str | None = Field(default=None, max_length=1_400_000)
+
+    @model_validator(mode="after")
+    def check_mesh(self) -> "ObjectModel":
+        if self.mesh_base64 is None:
+            if self.mesh_format == "photo-v1":
+                raise ValueError("Missing photo")
+            return self
+        raw = base64.b64decode(self.mesh_base64, validate=True)
+        if not raw or len(raw) > 1_000_000:
+            raise ValueError("Invalid mesh size")
+        if self.mesh_format == "photo-v1":
+            validate_photo(raw)
+        elif len(raw) % 48 or not all(
+            math.isfinite(v) for xyz in struct.iter_unpack("<3f4x", raw) for v in xyz
+        ):
+            raise ValueError("Invalid triangle preview")
+        return self
+
+    key: Key
+    stage: Literal["shell", "big", "small", "movers"]
+    name: Name
+    parts: list[TilePart] = Field(min_length=1, max_length=100)
+    bounds: list[FiniteFloat] = Field(min_length=6, max_length=6)
+
+
+class Nudge(CamelModel):
+    text: str = Field(min_length=1, max_length=500)
+
+
+class Task(Nudge):
+    region: Name | None = None
+    id: UUID
+    due: AwareDatetime
+
+
+class Claim(CamelModel):
+    region: Name
+    fingerprint: Key
+    scan: UUID | None
+    task: UUID | None = None
+
+
+class Lease(Claim):
+    id: UUID
+    expires: AwareDatetime
+
+
+class Step(CamelModel):
+    lease: UUID
+    action: Literal[
+        "building", "checking", "reviewing", "touches", "blocked", "rejected", "done", "reserve"
+    ]
+    reason: Name | None = None
+    reserve_cents: int = Field(default=0, ge=0, le=500)
+    schedule_seconds: int | None = Field(default=None, ge=60, le=86400)
+
+
+class ModelDraft(CamelModel):
+    lease: UUID
+    parent: int = Field(ge=0)
+    author: Role
+    reviewer: Role
+    approved: bool
+    evidence: list[Name] = Field(min_length=1, max_length=256)
+    held: list[Name] = Field(min_length=1, max_length=256)
+    before: Metrics
+    score: Metrics
+    samples: list[CameraSample] = Field(min_length=1, max_length=256)
+    objects: list[ObjectModel] = Field(min_length=1, max_length=64)
+    # Opaque source and notes restored only inside a new sandbox.
+    source: str = Field(max_length=1_400_000)
+
+    @model_validator(mode="after")
+    def size_limit(self) -> "ModelDraft":
+        if sum(len(o.mesh_base64 or "") for o in self.objects) > 4_194_304:
+            raise ValueError("Oversized model")
+        return self
+
+
+class StoredModel(ModelDraft):
+    # Pre-ratchet versions remain readable and restorable. Only new submissions
+    # require samples, and only the server can attach the computed comparison.
+    samples: list[CameraSample] = Field(default_factory=list, max_length=256)
+    comparison: Comparison | None = None
+
+
+class ModelVersion(CamelModel):
+    version: int
+    region: Name
+    at: AwareDatetime
+    author: Role
+    reviewer: Role
+    score: Metrics
+    before: Metrics
+    changed: list[str]
+    removed: list[str]
+    restored: int | None = None
+    comparison: Comparison | None = None
+
+
+class AgentEnabled(CamelModel):
+    enabled: StrictBool
+
+
+class AgentStatus(CamelModel):
+    agent_enabled: bool = True
+    tasks: list[Task] = []
+    steps: list[Step] = []
+    versions: list[ModelVersion] = []
+    lease: Lease | None = None
+    completed: dict[str, str] = {}
+    retry_at: AwareDatetime | None = None
+    reserved_cents: dict[str, int] = {}
+
+
+class Publication(CamelModel):
+    version: ModelVersion
+    revisions: list[RevisionRead]

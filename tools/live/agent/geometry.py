@@ -34,6 +34,7 @@ class Frame:
     image: np.ndarray
     depth: np.ndarray | None = None
     simulated: bool = False
+    created_at: str = ""
 
     @property
     def rotation(self) -> np.ndarray:
@@ -65,48 +66,17 @@ class Part:
     size: np.ndarray
     rotation: np.ndarray
     color: int
-    primitive: str = "box"
-    source: tuple[int, int] = (-1, 0)  # transient packet and component, never persisted
 
     @property
     def vertices(self) -> np.ndarray:
         return (CORNERS * self.size) @ self.rotation.T + self.center
 
     def faces(self) -> list[np.ndarray]:
-        if self.primitive == "box":
-            return list(self.vertices[FACES])
-        # Revolve a vertical profile. The cross-section can be elliptical.
-        ring = np.arange(16) * np.pi / 8
-        profile = [(-0.5, 1.0), (0.5, 1.0)]
-        if self.primitive == "capsule":
-            cap = min(0.5, self.size[0] / (2 * self.size[1]))
-            profile = [
-                (side * (0.5 - cap + cap * np.sin(t)), np.cos(t))
-                for side in (-1, 1)
-                for t in np.linspace(0, np.pi / 2, 5)[::side]
-            ]
-        rings = [
-            np.column_stack([r * np.cos(ring) / 2, np.full(len(ring), y), r * np.sin(ring) / 2])
-            * self.size
-            @ self.rotation.T
-            + self.center
-            for y, r in profile
-        ]
-        faces = [rings[0], rings[-1][::-1]] if self.primitive == "cylinder" else []
-        for i, low in enumerate(rings[:-1]):
-            high = rings[i + 1]
-            for j in range(len(ring)):
-                faces.append(np.array([low[j - 1], high[j - 1], high[j], low[j]]))
-        return faces
+        return list(self.vertices[FACES])
 
     @property
     def pose(self) -> list[float]:
         return [*self.center.tolist(), *Rotation.from_matrix(self.rotation).as_quat().tolist()]
-
-    @property
-    def bounds(self) -> list[float]:
-        p = self.vertices
-        return [*p.min(0).tolist(), *p.max(0).tolist()]
 
     def data(self) -> dict[str, Any]:
         return {"pose": self.pose, "size": self.size.tolist(), "color": self.color}
@@ -134,26 +104,6 @@ def fit(points: np.ndarray, color: int) -> Part:
         basis,
         color,
     )
-
-
-def components(packet: Packet) -> list[np.ndarray]:
-    """Split disconnected triangles, even when a sensor batches several objects."""
-    vertices = np.array(packet.values).reshape(-1, 3)
-    parent = np.arange(len(vertices))
-
-    def root(i: int) -> int:
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
-    for a, b, c in np.array(packet.indices, dtype=int).reshape(-1, 3):
-        parent[root(b)] = root(a)
-        parent[root(c)] = root(a)
-    groups: dict[int, list[int]] = {}
-    for i in set(packet.indices):
-        groups.setdefault(root(i), []).append(i)
-    return [vertices[g] for g in groups.values()]
 
 
 def sample(mesh: list[Packet], frames: list[Frame]) -> np.ndarray:

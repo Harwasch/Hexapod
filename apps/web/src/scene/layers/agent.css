@@ -1,7 +1,10 @@
-.agent-card,
-.agent-key {
+.agent-card {
   position: absolute;
   left: 22px;
+  bottom: 78px;
+  width: 268px;
+  padding: 16px;
+  font-weight: 500;
   border-radius: 14px;
   background: #161c25ed;
   border: 1px solid #36404e;
@@ -10,40 +13,12 @@
   backdrop-filter: blur(16px);
   font-variant-numeric: tabular-nums;
 }
-.agent-key,
-.agent-key span,
 .agent-meta,
-.agent-meta span,
-.agent-key b,
-.agent-photos,
-.agent-score {
+.agent-meta span {
   display: flex;
   align-items: center;
   gap: 7px;
   text-transform: capitalize;
-}
-.agent-key {
-  top: 22px;
-  gap: 16px;
-  padding: 9px 12px 9px 16px;
-  font-size: 12px;
-  pointer-events: none;
-  color: #c3cddd;
-}
-.agent-key b {
-  color: #c1d9ff;
-  background: #223755;
-  font-weight: 600;
-  gap: 4px;
-}
-.agent-key svg {
-  width: 14px;
-}
-.agent-card {
-  bottom: 78px;
-  width: 268px;
-  padding: 16px;
-  font-weight: 500;
 }
 .agent-card h3 {
   text-transform: capitalize;
@@ -66,41 +41,7 @@
   font-family: monospace;
   text-transform: none;
 }
-.agent-photos {
-  margin: 16px 0;
-}
-.agent-photos img {
-  flex: 1;
-  min-width: 0;
-  height: 62px;
-  object-fit: cover;
-  border-radius: 7px;
-  border: 1px solid #ffffff22;
-}
-.agent-score {
-  font-size: 13px;
-  font-weight: 600;
-  gap: 12px;
-}
-.agent-score meter {
-  flex: 1;
-  min-width: 0;
-}
-.agent-score meter::-webkit-meter-bar {
-  background: #35435a;
-  border: 0;
-}
-.agent-score meter::-webkit-meter-optimum-value {
-  background: #669eff;
-}
 @media (max-width: 800px) {
-  .agent-key {
-    top: 8px;
-    left: 8px;
-    gap: 7px;
-    font-size: 10px;
-    padding: 6px;
-  }
   .agent-card {
     bottom: 8px;
     left: 8px;

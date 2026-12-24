@@ -22,7 +22,7 @@ export interface Context {
   lodDeadline?: number;
   cutaway?: Cutaway;
 
-  read: <T>(path: string) => Promise<T>;
+  read: <T>(path: string, body?: object) => Promise<T>;
 }
 export interface Layer {
   group: Group;

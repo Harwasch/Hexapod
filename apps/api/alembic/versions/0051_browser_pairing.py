@@ -6,8 +6,8 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision = "0050_browser_pairing"
-down_revision = "0049_tapo_bridge"
+revision = "0051_browser_pairing"
+down_revision = "0050_agent_enabled"
 branch_labels = None
 depends_on = None
 
@@ -42,6 +42,6 @@ def downgrade() -> None:
     if os.environ.get("HEX_ALLOW_LOSSY_DOWNGRADE") != "1" and op.get_bind().scalar(
         sa.text("SELECT EXISTS (SELECT FROM browser_sessions WHERE token_hash IS NOT NULL)")
     ):
-        raise RuntimeError("0050 downgrade would revoke browser credentials")
+        raise RuntimeError("0051 downgrade would revoke browser credentials")
     op.drop_table("browser_sessions")
     op.drop_table("phone_places")

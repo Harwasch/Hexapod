@@ -1,170 +1,51 @@
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import * as T from "three";
-import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
-import { provenance } from "../store";
-import { AgentPanel, type Entry, type Instance, type Item } from "./AgentPanel";
-import type { Factory } from "./layer";
+import { agentPhoto } from "./agentPhoto";
 import { hidden, type Cutaway } from "../cutaway";
+import { modelPrefix } from "../store";
+import { AgentPanel, type Entry, type Item } from "./AgentPanel";
+import type { Factory } from "./layer";
 
-type Drawn = Item & { node: T.Group; abort?: AbortController; status?: string };
-
-// Binary artifacts are immutable v1 preview bytes. Resolve resources only
-// inside the file, never relative to the operator's authenticated page.
-export async function artifact(kind: string, bytes: ArrayBuffer) {
-  const manager = new T.LoadingManager();
-  manager.setURLModifier((url) => {
-    if (!url.startsWith("blob:") && !url.startsWith("data:")) throw Error("External resource");
-    return url;
-  });
-  if (kind === "glb" || kind === "gltf") {
-    const { GLTFLoader } = await import("three/examples/jsm/loaders/GLTFLoader.js");
-    return (
-      await new GLTFLoader(manager).parseAsync(
-        kind === "gltf" ? new TextDecoder().decode(bytes) : bytes,
-        "",
-      )
-    ).scene;
-  }
-  const { USDLoader } = await import("three/examples/jsm/loaders/USDLoader.js");
-  return new Promise<T.Group>((resolve, reject) => {
-    new USDLoader(manager).parse(
-      kind === "usda" ? new TextDecoder().decode(bytes) : bytes,
-      "",
-      resolve,
-      reject,
-    );
-  });
-}
+type Drawn = Item & { node: T.Group; abort?: AbortController };
 const shell = "agent/shell";
+const stages = new Set([shell, "agent/big", "agent/small", "agent/movers"]);
 
-/**
- * The retired rules-based agent worker's walls, floors and boxes stay stored
- * but are not drawn: the layer is for an agent model's commits. Same test as
- * the API (app/services/scene_history.py, `rules_agent`), for live deltas from
- * a worker still running: that worker's id and evidence scheme together, never
- * the layer, since the agent harness publishes on the same agent/* layers.
- * The API's SCENE_HIDE_RULES_AGENT=false and this flag undo it.
- */
-export const HIDE_RULES_AGENT = true;
-const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
-const RULES_ID = new RegExp(`^agent:(?:shell:[0-9]+|${UUID})$`);
-// Frames are kf:-prefixed in the simulated demo; a model can cite the same frames.
-const RULES_REF = new RegExp(
-  `^(?:(?:kf:)?${UUID}:[0-9]+|library/instances/[0-9]+/${UUID}|change:.+)$`,
-);
-export function rulesAgent(e: Pick<Entry, "id" | "layer" | "evidenceRefs">) {
+// Match the API's reserved publication IDs even on cached snapshots. Legacy
+// shell and UUID rows may cite exactly the same keyframes as a reviewed model.
+function committed(e: Entry) {
   return (
-    e.layer.startsWith("agent/") &&
-    RULES_ID.test(e.id) &&
-    e.evidenceRefs.length > 0 &&
-    e.evidenceRefs.every((ref) => RULES_REF.test(ref))
+    e.id.startsWith(modelPrefix) &&
+    e.id.length > modelPrefix.length &&
+    stages.has(e.layer) &&
+    e.provenance === "inferred" &&
+    !!e.parts?.length
   );
 }
 
-// Recover local lengths from the v1 world bounds and the absolute rotation.
-// At a singular rotation the proxy uses the world-aligned envelope.
-function envelope(e: Entry) {
-  const size = new T.Vector3().fromArray(e.bounds, 3).sub(new T.Vector3().fromArray(e.bounds));
-  const rotation = new T.Quaternion().fromArray(e.pose, 3);
-  const basis = new T.Matrix3().setFromMatrix4(
-    new T.Matrix4().makeRotationFromQuaternion(rotation),
-  );
-  basis.elements = basis.elements.map(Math.abs) as typeof basis.elements;
-  const local = size.clone().applyMatrix3(basis.invert());
-  return Math.min(local.x, local.y, local.z) > 0
-    ? { size: local, rotation }
-    : { size, rotation: new T.Quaternion() };
-}
-
-function draw(item: Item, cut?: Cutaway) {
-  const { element: e, instance } = item;
+function draw(e: Entry, cutaway?: Cutaway) {
   const group = new T.Group();
-  const isShell = e.layer === shell,
-    opening = e.class === "opening";
-  const edge = provenance[e.provenance];
-  const proxy = e.provenance === "predicted";
-  const shape = envelope(e);
-  const parts = e.parts?.length
-    ? e.parts
-    : instance?.parts.length
-      ? instance.parts
-      : [{ pose: e.pose, color: isShell ? 0xafc4d7 : 0x96aec6, size: shape.size.toArray() }];
-  for (const p of parts) {
-    const { x, y, z } = new T.Vector3().fromArray(p.size);
-    let geometry: T.BufferGeometry;
-    if (proxy && e.class === "plant")
-      geometry = new T.CylinderGeometry(0.5, 0.5, 1, 20).scale(x, y, z);
-    else if (proxy && e.class === "person")
-      geometry = new T.CapsuleGeometry(0.5, Math.max(0, y / x - 1), 6, 16).scale(x, x, z);
-    else if (instance)
-      geometry = new RoundedBoxGeometry(x, y, z, 2, Math.min(0.042, Math.min(x, y, z) * 0.15));
-    else geometry = new T.BoxGeometry(x, y, z);
+  group.name = e.id;
+  for (const part of e.parts ?? []) {
+    const [x, y, z] = part.size;
     const surface = new T.Mesh(
-      geometry,
-      new T.MeshStandardMaterial({
-        color: p.color,
-        roughness: 0.82,
-        transparent: isShell || proxy,
-        depthWrite: !isShell && !proxy,
-        opacity: opening ? 0 : isShell ? (e.class === "floor" ? 0.33 : 0.18) : proxy ? 0.55 : 1,
-      }),
+      new T.BoxGeometry(x, y, z),
+      new T.MeshBasicMaterial({ color: part.color, side: T.DoubleSide }),
     );
-    cut?.apply(surface.material);
-    surface.position.fromArray(p.pose);
-    surface.quaternion.copy(
-      instance || e.parts?.length ? new T.Quaternion().fromArray(p.pose, 3) : shape.rotation,
-    );
-    // Rounded bevels have no sharp edges. Keep the provenance colour
-    // on a single footprint instead of outlining every bevel segment.
-    if (instance) {
-      group.add(surface);
-      continue;
-    }
-    const lines = new T.LineSegments(
-      new T.EdgesGeometry(geometry, 16),
-      new T.LineBasicMaterial({
-        color: edge,
-        transparent: true,
-        opacity: isShell ? 0.42 : proxy ? 1 : 0.32,
-        depthWrite: false,
-      }),
-    );
-    cut?.apply(lines.material, true);
-    surface.add(lines);
+    cutaway?.apply(surface.material);
+    surface.position.fromArray(part.pose);
+    surface.quaternion.fromArray(part.pose, 3);
     group.add(surface);
   }
-  if (instance) {
-    // A rigid scene correction retains the immutable library evidence.
-    group.position.fromArray(e.pose).sub(new T.Vector3().fromArray(instance.pose));
-    const [w, h, d] = instance.size;
-    const footprint = new T.LineLoop(
-      new T.BufferGeometry().setFromPoints(
-        (
-          [
-            [-1, -1],
-            [1, -1],
-            [1, 1],
-            [-1, 1],
-          ] as const
-        ).map(([x, z]) => new T.Vector3(x * (w / 2 + 0.012), -h / 2 + 0.01, z * (d / 2 + 0.012))),
-      ),
-      new T.LineBasicMaterial({ color: edge, transparent: true, opacity: 0.78, depthWrite: false }),
-    );
-    footprint.position.fromArray(instance.pose);
-    footprint.quaternion.fromArray(instance.pose, 3);
-    cut?.apply(footprint.material, true);
-    group.add(footprint);
-  }
-  group.name = e.id;
   return group;
 }
 
-function release(node: T.Group) {
+function release(node: T.Object3D) {
   node.removeFromParent();
   node.traverse((child) => {
-    if (child instanceof T.Mesh || child instanceof T.Line || child instanceof T.Points) {
-      const resource = child as T.Mesh | T.Line | T.Points;
+    if (child instanceof T.Mesh || child instanceof T.Line) {
+      const resource = child as
+        T.Mesh<T.BufferGeometry, T.Material> | T.Line<T.BufferGeometry, T.Material>;
       resource.geometry.dispose();
       const materials: T.Material[] = Array.isArray(resource.material)
         ? resource.material
@@ -178,7 +59,34 @@ function release(node: T.Group) {
   });
 }
 
-export const agent: Factory = ({ renderer, camera, state, invalidate, read, preview, cutaway }) => {
+export function triangles(data: ArrayBuffer) {
+  if (!data.byteLength || data.byteLength % 48) throw Error("Invalid model mesh");
+  const reader = new DataView(data);
+  const positions = new Float32Array((data.byteLength / 16) * 3);
+  const colors = new Float32Array(positions.length);
+  const tint = new T.Color();
+  for (let offset = 0, i = 0; offset < data.byteLength; offset += 16, i += 3) {
+    for (let axis = 0; axis < 3; axis++) {
+      const value = reader.getFloat32(offset + axis * 4, true);
+      if (!Number.isFinite(value)) throw Error("Invalid vertex");
+      positions[i + axis] = value;
+    }
+    tint
+      .setRGB(
+        reader.getUint8(offset + 12) / 255,
+        reader.getUint8(offset + 13) / 255,
+        reader.getUint8(offset + 14) / 255,
+        T.SRGBColorSpace,
+      )
+      .toArray(colors, i);
+  }
+  const geometry = new T.BufferGeometry();
+  geometry.setAttribute("position", new T.BufferAttribute(positions, 3));
+  geometry.setAttribute("color", new T.BufferAttribute(colors, 3));
+  return new T.Mesh(geometry, new T.MeshBasicMaterial({ vertexColors: true, side: T.DoubleSide }));
+}
+
+export const agent: Factory = ({ renderer, camera, state, invalidate, preview, cutaway }) => {
   const group = new T.Group(),
     canvas = renderer.domElement;
   const host = canvas.parentElement;
@@ -188,12 +96,11 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read, prev
   const ui = createRoot(panel);
   const items = new Map<string, Drawn>();
   const highlight = new T.Box3Helper(new T.Box3(), 0x85baff);
-  cutaway?.apply(highlight.material as T.Material, true);
+  if (highlight.material instanceof T.Material) cutaway?.apply(highlight.material, true);
   const ray = new T.Raycaster();
   const start = new T.Vector2();
   let selected: string | undefined;
   let dirty = true;
-  const stages = ["shell", "big", "small", "movers"];
   function select(key?: string) {
     selected = key;
     dirty = true;
@@ -217,7 +124,6 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read, prev
       ),
       camera,
     );
-    const room = cutaway?.on ? cutaway.room : null;
     const hits = ray
       .intersectObjects(
         Array.from(items.values()).flatMap((v) =>
@@ -225,7 +131,9 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read, prev
         ),
         false,
       )
-      .filter((hit) => !room || !hidden(hit.point, camera.position, room));
+      .filter(
+        (hit) => !cutaway?.on || !cutaway.room || !hidden(hit.point, camera.position, cutaway.room),
+      );
     const target =
       hits.find((h) => items.get(h.object.parent?.name ?? "")?.element.layer !== shell) ?? hits[0];
     select(target?.object.parent?.name);
@@ -234,62 +142,33 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read, prev
   canvas.addEventListener("click", pick);
 
   function add(element: Entry) {
-    const binary =
-      element.layer === "agent" &&
-      ["glb", "gltf", "usd", "usda", "usdc", "usdz"].includes(element.class);
-    const row: Drawn = { element, node: binary ? new T.Group() : draw({ element }, cutaway) };
+    const row: Drawn = { element, node: draw(element, cutaway) };
     group.add(row.node);
     items.set(element.id, row);
-    if (binary) {
-      const abort = new AbortController();
-      row.abort = abort;
-      row.status = "Loading model…";
-      row.node.name = element.id;
-      row.node.position.fromArray(element.pose);
-      row.node.quaternion.fromArray(element.pose, 3).normalize();
-      void preview(element.version, abort.signal)
-        .then((bytes) => artifact(element.class, bytes))
-        .then((model) => {
-          if (abort.signal.aborted) {
-            release(model);
+    const ref = element.evidenceRefs[0];
+    if (ref === "agent/triangles-v1" || ref === "agent/photo-v1") {
+      row.abort = new AbortController();
+      void preview(element.version, row.abort.signal)
+        .then(async (data) => {
+          if (items.get(element.id) !== row) return;
+          const surface = ref === "agent/photo-v1" ? await agentPhoto(data) : triangles(data);
+          if (items.get(element.id) !== row) {
+            release(surface);
             return;
           }
-          model.traverse((node) => {
-            if (!(node instanceof T.Mesh || node instanceof T.Line || node instanceof T.Points))
-              return;
-            const primitive = node as T.Mesh | T.Line | T.Points;
-            for (const material of ([] as T.Material[]).concat(primitive.material))
-              cutaway?.apply(material);
-          });
-          row.node.add(model);
-          delete row.status;
+          cutaway?.apply(surface.material);
+          release(row.node);
+          row.node = new T.Group();
+          row.node.name = element.id;
+          row.node.add(surface);
+          group.add(row.node);
+          dirty = true;
+          invalidate();
         })
         .catch(() => {
-          row.status = "Model unavailable";
-        })
-        .finally(() => {
-          if (!abort.signal.aborted) {
-            dirty = true;
-            invalidate();
-          }
+          /* Retain the versioned envelope while unavailable. */
         });
-      return;
     }
-    const ref = element.evidenceRefs[0];
-    if (!ref || !/^library\/instances\/\d+\/[\da-f-]{36}$/.test(ref)) return;
-    void read<Instance>("/" + ref)
-      .then((instance) => {
-        if (items.get(element.id) !== row || "agent:" + instance.id !== element.id) return;
-        release(row.node);
-        row.instance = instance;
-        row.node = draw(row, cutaway);
-        group.add(row.node);
-        dirty = true;
-        invalidate();
-      })
-      .catch(() => {
-        /* Keep the envelope if the evidence server is offline. */
-      });
   }
   return {
     group,
@@ -297,19 +176,13 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read, prev
       const active = new Map(
         state
           .at(ms)
-          .elements.filter(
-            (e) =>
-              (e.layer === "agent" || e.layer.startsWith("agent/")) &&
-              !(HIDE_RULES_AGENT && rulesAgent(e)),
-          )
+          .elements.filter(committed)
           .map((e) => [e.id, e]),
       );
-      // Read even while hidden, so the layer's chip can show it is empty.
+      // The dimmed chip reflects the current belief even while this layer is off.
       host.dataset.agentEmpty = String(!active.size);
       panel.hidden = !group.visible;
       if (!group.visible) return;
-      // Show only the resolved revisions. Replaying an earlier prediction here
-      // would bypass both the rules filter and the timeline's belief cutoff.
       for (const [id, item] of items) {
         if (active.get(id)?.version !== item.element.version) {
           item.abort?.abort();
@@ -335,24 +208,16 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read, prev
       }
       for (const stage of stages) {
         host.setAttribute(
-          "data-agent-" + stage,
-          String(list.filter((x) => x.element.layer === "agent/" + stage).length),
+          "data-agent-" + stage.slice("agent/".length),
+          String(list.filter((x) => x.element.layer === stage).length),
         );
       }
-      host.dataset.agentCommitted = String(list.filter((x) => x.instance).length);
-      host.dataset.agentProxies = String(
-        list.filter((x) => x.element.provenance === "predicted").length,
-      );
-      const model = list.find((item) => item.element.layer === "agent");
-      host.dataset.agentModel = String(model && !model.status ? model.element.version : 0);
-      // Empty until an agent model commits: nothing drawn, no words.
-      const status = model?.status;
+      host.dataset.agentCommitted = String(list.length);
       ui.render(
-        !list.length
-          ? null
-          : status
-            ? createElement("div", { className: "agent-key", role: "status" }, status)
-            : createElement(AgentPanel, { items: list, active: current, close: () => select() }),
+        createElement(AgentPanel, {
+          active: current,
+          close: () => select(),
+        }),
       );
     },
     dispose() {

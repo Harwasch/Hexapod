@@ -205,7 +205,8 @@ committed.
 | Secret                                                    | Notes                                                                        |
 | --------------------------------------------------------- | ---------------------------------------------------------------------------- |
 | `DATABASE_URL`                                            | `postgresql+psycopg://…` with PostGIS enabled                                |
-| `API_WRITE_TOKEN`                                         | **required**: the shared token every write must carry                        |
+| `API_WRITE_TOKEN`                                         | **required** for full operator access                                        |
+| `AGENT_WRITE_TOKEN`                                       | optional, scoped to the HWGeekom modeling service                            |
 | `API_HANDOFF_SECRET`                                      | signing key for phone-handoff tokens; set it explicitly once >1 process      |
 | `API_CORS_ORIGINS`                                        | your Pages origin, exact scheme + host, comma-separated                      |
 | `OBJECT_STORAGE_ENDPOINT_URL`                             | `https://<account-id>.r2.cloudflarestorage.com` (the S3 API domain)          |
@@ -225,7 +226,7 @@ committed.
 
 ### Production refuses to start when it cannot do its job
 
-Three startup guards, all in `app/main.py`, all deliberate:
+The startup checks live in `app/main.py`.
 
 1. **No `API_WRITE_TOKEN`.** An unset token means writes are open, which is how a fresh
    checkout runs. `APP_ENV=production` plus an empty token raises at startup rather than
@@ -250,6 +251,9 @@ Three startup guards, all in `app/main.py`, all deliberate:
    `OBJECT_STORAGE_PUBLIC_BUCKET` raises. This is the guard with the widest blast radius
    and the quietest failure: a deployment that gets it wrong works perfectly. See
    **Two buckets, one key scheme** below for why.
+
+4. **Invalid modeling credential.** When configured, `AGENT_WRITE_TOKEN` must be
+   at least 32 bytes in production. It must always differ from `API_WRITE_TOKEN`.
 
 On Fly a failed guard means the machine exits, the health check never passes and
 `fly deploy` rolls back with the old version still serving. The failure is at deploy time,
@@ -609,10 +613,14 @@ Independent archived captures and their R2 objects survive scene deletion.
   to 2. Check JSON `scene_start`, `worker_start`, `worker_exit`, `scene_stop`
   and `discovery_failed` lines. Worker retries back off to 60 seconds.
   The supervised workers are `buildup`, `change` and `refine`. The Agent model
-  layer stays empty until a model publishes. To inspect archived rules-based
-  shapes again, set `SCENE_HIDE_RULES_AGENT=false` on the API and rebuild the
-  viewer with `HIDE_RULES_AGENT` set to `false` in `scene/layers/agent.ts`.
-  Neither switch restarts the retired worker.
+  layer stays empty until a reviewed harness version publishes. Archived scripted
+  shapes stay stored and hidden. [Modeling](agent-runner.md) runs separately as
+  the HWGeekom user service `scene-modeling.service`.
+  Generate a separate random value with `openssl rand -hex 32` and store it as the
+  `AGENT_WRITE_TOKEN` Fly secret on `twin-api`. On HWGeekom set the same
+  `AGENT_WRITE_TOKEN` and `API_BASE_URL=https://twin-api.fly.dev/api/v1` in
+  `~/.config/hexapod/modeling.env` (mode `0600`). Keep `API_WRITE_TOKEN` off
+  HWGeekom. Restart the user service after rotating the secret on both sides.
 - The change process tracks movers, checks registration and consumes the
   refinement listener's per-scene queue. It uses the floor tile when available.
   After a phone scan stops, it can fit the room from stored mesh chunks and

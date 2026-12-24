@@ -6,8 +6,8 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision = "0051_scan_upgrades"
-down_revision = "0050_browser_pairing"
+revision = "0052_scan_upgrades"
+down_revision = "0051_browser_pairing"
 branch_labels = None
 depends_on = None
 
@@ -39,7 +39,7 @@ def downgrade() -> None:
     if os.environ.get("HEX_ALLOW_LOSSY_DOWNGRADE") != "1" and op.get_bind().scalar(
         sa.text("SELECT EXISTS (SELECT FROM scene_scans WHERE upgrade_job_id IS NOT NULL)")
     ):
-        raise RuntimeError("0051 downgrade would detach a pending rebuild")
+        raise RuntimeError("0052 downgrade would detach a pending rebuild")
     op.execute(
         "DROP TRIGGER IF EXISTS complete_scan_upgrade ON jobs; DROP FUNCTION IF EXISTS complete_scan_upgrade()"
     )

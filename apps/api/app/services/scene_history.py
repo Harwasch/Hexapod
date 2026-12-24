@@ -1,22 +1,19 @@
 """Resolve valid time only after excluding revisions unknown at the belief cutoff."""
 
-import re
 from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.orm import Session
 
-from app.config import get_settings
 from app.models.scene import Element, Revision, SceneEvent, SceneScan
 from app.schemas import scene as s
 
-_UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-# The retired rules-based worker's ids: agent:shell:<n> planes and agent:<uuid> objects.
-_RULES_ID = re.compile(f"agent:(?:shell:[0-9]+|{_UUID})")
-# Its evidence: <sensor>:<ms> frames (kf:-prefixed in the simulated demo), its library
-# instance and change-worker moves. A model can cite the same frames.
-_RULES_REF = re.compile(f"(?:kf:)?{_UUID}:[0-9]+|library/instances/[0-9]+/{_UUID}|change:.+")
+MODEL_PREFIX = "agent:model:"
+
+
+def agent_layer(layer: str) -> bool:
+    return layer == "agent" or layer.startswith("agent/")
 
 
 def publisher(element_id: str) -> str | None:
@@ -31,22 +28,6 @@ def publisher(element_id: str) -> str | None:
     if parts[0] in ("kf", "mesh") and len(parts) > 2:
         return parts[1]
     return None
-
-
-def rules_agent(element: s.ElementRead) -> bool:
-    """Written by the retired rules-based agent worker, not by an agent model.
-
-    Identified by that worker's id and evidence scheme together, not by layer:
-    the agent harness publishes on the same agent/* layers as agent:model:<key>
-    with potentially just kf: evidence. Preserve that id or an agent/ or judge/
-    reference when copying a model to a new scene.
-    """
-    return (
-        element.layer.startswith("agent/")
-        and _RULES_ID.fullmatch(element.id) is not None
-        and bool(element.evidence_refs)
-        and all(_RULES_REF.fullmatch(ref) for ref in element.evidence_refs)
-    )
 
 
 def hidden_publishers(
@@ -106,13 +87,14 @@ def visible_elements(
         .order_by(Element.id)
     )
     hidden = hidden_publishers(db, scene_id, include_unregistered=include_unregistered)
-    rules = get_settings().scene_hide_rules_agent
-    elements = (
+    return [
         s.ElementRead(**e.data, version=e.version, created_at=e.created_at, superseded_at=end)
         for e, end in rows
         if publisher(e.id) not in hidden
-    )
-    return [e for e in elements if not (rules and rules_agent(e))]
+        # Only harness publications own this prefix. Legacy shell and UUID rows
+        # can share their keyframe evidence, so evidence cannot identify a model.
+        and (not agent_layer(e.data["layer"]) or e.id.startswith(MODEL_PREFIX))
+    ]
 
 
 def visible_events(

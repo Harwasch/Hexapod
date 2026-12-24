@@ -55,6 +55,7 @@ class SceneRead(SceneCreate):
     thumbnail_version: int | None = None
     stopped_at: AwareDatetime | None = None
     quality: Quality | None = None
+    agent_enabled: bool = True
     keep_improving: bool = False
     build_job_id: UUID | None = None
     id: UUID

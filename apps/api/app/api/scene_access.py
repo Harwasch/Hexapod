@@ -6,7 +6,7 @@ from uuid import UUID
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from app.api.deps import DbSession, SettingsDep, require_write_or_phone_key, require_write_token
+from app.api.deps import DbSession, SettingsDep, require_scene_operator, require_write_or_phone_key
 from app.models.scene import PhonePlace
 from app.services import browser_pairing, phone_key
 from app.services.errors import NotFoundError, UnauthorizedError
@@ -59,7 +59,7 @@ def collection(
 ) -> str | None:
     device = browser(request, settings, db, credentials)
     if not device:
-        require_write_token(settings, credentials)
+        require_scene_operator(request, settings, credentials)
     return device
 
 

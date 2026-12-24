@@ -14,20 +14,16 @@ function missing(error: unknown) {
   return error instanceof SceneError && error.status === 404;
 }
 
-function disabled(error: unknown) {
-  return error instanceof SceneError && error.status === 409 && error.code === "agent_disabled";
-}
-
 export function AgentCard({ id }: { id: string }) {
   const base = sceneBase(id) + "/agent";
   const [status, setStatus] = useState<AgentStatus>();
   const [hasSwitch, setHasSwitch] = useState(false);
-  const [refresh, setRefresh] = useState(0);
   const [busy, setBusy] = useState(false);
   const { ref, open, setOpen } = usePopover<HTMLElement>();
   const [text, setText] = useState("");
   const [error, setError] = useState(false);
   useEffect(() => {
+    if (busy) return;
     const controller = new AbortController();
     const { signal } = controller;
     let timer: number | undefined;
@@ -41,20 +37,13 @@ export function AgentCard({ id }: { id: string }) {
         setStatus(undefined);
         return;
       }
-      if (choice.status === "fulfilled" || disabled(choice.reason)) setHasSwitch(true);
+      if (choice.status === "fulfilled") setHasSwitch(true);
       else if (missing(choice.reason)) setHasSwitch(false);
 
-      if (
-        (agent.status === "rejected" && disabled(agent.reason)) ||
-        (choice.status === "rejected" && disabled(choice.reason))
-      ) {
-        showOff();
-      } else if (agent.status === "fulfilled" && Array.isArray(agent.value.versions)) {
-        const data = agent.value;
-        const override = choice.status === "fulfilled" ? choice.value.enabled : undefined;
-        const agentEnabled = override ?? data.agentEnabled ?? true;
-        setStatus({ ...data, agentEnabled });
-        if (!agentEnabled) setError(false);
+      if (agent.status === "fulfilled" && Array.isArray(agent.value.versions)) {
+        const agentEnabled =
+          choice.status === "fulfilled" ? choice.value.enabled : agent.value.agentEnabled;
+        setStatus({ ...agent.value, agentEnabled });
       }
       timer = window.setTimeout(poll, 5000);
     }
@@ -63,15 +52,7 @@ export function AgentCard({ id }: { id: string }) {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [base, id, refresh]);
-
-  function showOff() {
-    setStatus((previous) => ({
-      ...(previous ?? { tasks: [], steps: [], versions: [], completed: 0, reservedCents: 0 }),
-      agentEnabled: false,
-    }));
-    setError(false);
-  }
+  }, [base, id, busy]);
 
   async function change(request: () => Promise<void>) {
     setError(false);
@@ -79,10 +60,8 @@ export function AgentCard({ id }: { id: string }) {
     try {
       await request();
       setOpen(false);
-      setRefresh((n) => n + 1);
-    } catch (error) {
-      if (disabled(error)) showOff();
-      else setError(true);
+    } catch {
+      setError(true);
     } finally {
       setBusy(false);
     }
@@ -107,27 +86,29 @@ export function AgentCard({ id }: { id: string }) {
         headers: { "Content-Type": "application/json", ...sceneHeaders() },
         body: JSON.stringify(body),
       });
-      if (!result.ok) throw await SceneError.from(result);
+      if (!result.ok) throw new SceneError(result.status);
       if (path === "/tasks") setText("");
     });
   }
   if (!status) return null;
   const state = agentState(status);
-  const latest = status.versions.at(-1);
+  const versions = status.versions ?? [];
+  const latest = versions.at(-1);
   const enabled = status.agentEnabled ?? true;
-  const start = hasSwitch && (state.label === "Idle" || !enabled);
+  const start = hasSwitch && !enabled;
   return (
     <section ref={ref} className="model-agent" aria-label="Model agent">
       <div className="agent-line">
         <Box />
         {state.label}
+        {latest && <span>v{latest.version}</span>}
         {start && (
           <button className="primary" disabled={busy} onClick={() => void toggle(true)}>
             <Play />
             Start
           </button>
         )}
-        {(hasSwitch || status.versions.length > 1) && (
+        {(hasSwitch || versions.length > 1 || !!status.steps?.length) && (
           <button
             aria-label="Model menu"
             title="Model menu"
@@ -138,6 +119,7 @@ export function AgentCard({ id }: { id: string }) {
           </button>
         )}
       </div>
+      {!!status.tasks?.length && <div>Queued · {status.tasks.length}</div>}
       {state.detail && <div className="agent-detail">{state.detail}</div>}
       {open && (
         <div className="versions">
@@ -151,23 +133,27 @@ export function AgentCard({ id }: { id: string }) {
               Enabled <span />
             </button>
           )}
-          {status.versions
+          {status.steps?.slice(-4).map((step, i) => (
+            <div key={i}>
+              {step.action} {step.reason}
+            </div>
+          ))}
+          {versions
             .slice(0, -1)
             .reverse()
-            .map((version) => version.n ?? version.version)
-            .map(
-              (n) =>
-                n != null && (
-                  <button
-                    key={n}
-                    disabled={busy}
-                    onClick={() => void post("/rollback/" + String(n))}
-                  >
-                    <RotateCcw />
-                    Restore v{n}
-                  </button>
-                ),
-            )}
+            .map(({ version, score, restored }) => (
+              <div key={version}>
+                <button disabled={busy} onClick={() => void post("/rollback/" + String(version))}>
+                  <RotateCcw />
+                  Restore v{version}
+                </button>
+                {restored && " ↶ " + String(restored)}
+                <div>
+                  {score.psnr.toFixed(1)} dB · LPIPS {score.lpips.toFixed(3)} ·{" "}
+                  {Math.round(score.depthMm)} mm
+                </div>
+              </div>
+            ))}
         </div>
       )}
       {latest?.score && (
@@ -196,6 +182,7 @@ export function AgentCard({ id }: { id: string }) {
         <input
           aria-label="Nudge"
           placeholder="Nudge"
+          maxLength={500}
           value={text}
           disabled={busy}
           onChange={(event) => setText(event.target.value)}

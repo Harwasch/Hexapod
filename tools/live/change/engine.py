@@ -174,7 +174,7 @@ class Engine:
         for tile in self.tiles.active.values():
             start = index
             index += len(tile.parts)
-            if tile.name in ("floor", "wall", "rug"):
+            if tile.key.startswith("agent:model:") or tile.name in ("floor", "wall", "rug"):
                 continue
             b = tile.bounds
             if not np.any(((cloud >= b[:3] - 0.05) & (cloud <= b[3:] + 0.05)).all(1)):

@@ -1,3 +1,4 @@
+import type { components } from "@twin/contracts";
 import { useSettings } from "@/state/settings";
 
 export type Failure = "token" | "missing" | "offline";
@@ -24,32 +25,18 @@ export function wakeLive(): Promise<void> {
 }
 
 export class SceneError extends Error {
-  constructor(
-    readonly status: number,
-    readonly code?: string,
-  ) {
+  constructor(readonly status: number) {
     super("Scene unavailable");
-  }
-
-  static async from(response: Response) {
-    if (response.status === 409) {
-      const problem = (await response.json().catch(() => null)) as { code?: string } | null;
-      return new SceneError(response.status, problem?.code);
-    }
-    return new SceneError(response.status);
   }
 }
 
 export async function read<T>(path: string, signal: AbortSignal): Promise<T> {
   const response = await fetch(path, { signal, cache: "no-store", headers: sceneHeaders() });
-  if (!response.ok) throw await SceneError.from(response);
+  if (!response.ok) throw new SceneError(response.status);
   return (await response.json()) as T;
 }
 
-// Local until the AgentEnabled contract from #164 lands.
-interface AgentEnabled {
-  enabled: boolean;
-}
+type AgentEnabled = components["schemas"]["AgentEnabled"];
 const agentSwitch = (id: string) => sceneBase(id) + "/agent/enabled";
 
 export function getAgentEnabled(id: string, signal: AbortSignal) {
@@ -63,7 +50,7 @@ export async function setAgentEnabled(id: string, enabled: boolean, signal?: Abo
     headers: { ...sceneHeaders(), "Content-Type": "application/json" },
     body: JSON.stringify({ enabled } satisfies AgentEnabled),
   });
-  if (!response.ok) throw await SceneError.from(response);
+  if (!response.ok) throw new SceneError(response.status);
   return (await response.json()) as AgentEnabled;
 }
 

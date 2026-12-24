@@ -144,7 +144,7 @@ export default function RoomView({
         )}
       </main>
       <aside data-count={count}>
-        {on.includes("Agent model") && <AgentCard id={model.scene.id} />}
+        {on.includes("Agent model") && !isBrowserSession() && <AgentCard id={model.scene.id} />}
         {!history && !isBrowserSession() && (
           <AddDevice id={model.scene.id} paired={model.sensors.some((s) => s.bridge)} />
         )}

@@ -1,4 +1,4 @@
-"""Dominant support planes, wall voids and outdoor strips."""
+"""Fit support planes and wall voids on request from the harness."""
 
 import itertools
 from dataclasses import dataclass
@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from agent.geometry import Frame, Part, components, fit, sample
+from agent.geometry import Frame, Part, sample
 from protocol import Packet
 
 
@@ -100,7 +100,7 @@ def wall_panels(part: Part, local: np.ndarray) -> list[Surface]:
     return out
 
 
-def extract(mesh: list[Packet], frames: list[Frame], outdoors: bool = False) -> list[Surface]:
+def extract(mesh: list[Packet], frames: list[Frame]) -> list[Surface]:
     raw = planes(sample(mesh, frames))
     if not raw:
         return []
@@ -114,7 +114,7 @@ def extract(mesh: list[Packet], frames: list[Frame], outdoors: bool = False) -> 
             x = np.array([1.0, 0.0, 0.0]) - n * n[0]
             x /= np.linalg.norm(x)
             basis = np.column_stack([x, n, np.cross(x, n)])
-        elif abs(n[1]) < 0.12 and not outdoors:
+        elif abs(n[1]) < 0.12:
             x = np.cross([0, 1, 0], n)
             x /= np.linalg.norm(x)
             basis = np.column_stack([x, np.cross(n, x), n])
@@ -139,9 +139,7 @@ def extract(mesh: list[Packet], frames: list[Frame], outdoors: bool = False) -> 
         if horizontal:
             if min(size[0], size[2]) < 1.5 or size[0] * size[2] < 6:
                 continue
-            if outdoors:
-                name = "ground" if n[1] > 0.996 else "slope"
-            elif part.center[1] - floor_y > 1.9:
+            if part.center[1] - floor_y > 1.9:
                 name = "ceiling"
             elif part.center[1] - floor_y < 0.25:
                 name = "floor"
@@ -162,16 +160,4 @@ def extract(mesh: list[Packet], frames: list[Frame], outdoors: bool = False) -> 
             result.extend(wall_panels(part, local - center))
         else:
             result.append(Surface(name, part, len(points)))
-    if outdoors:
-        for p in mesh:
-            for verts in components(p):
-                strip = fit(verts, p.color)
-                w, h, d = strip.size
-                if w > 2 * d and d > 0.4 and h < 0.15 and any(on_plane(verts, s) for s in result):
-                    result.append(Surface("path", strip, len(verts)))
     return result
-
-
-def on_plane(points: np.ndarray, s: Surface) -> bool:
-    axis = 2 if s.name in ("wall", "opening") else 1
-    return bool(np.max(np.abs((points - s.part.center) @ s.part.rotation[:, axis])) < 0.16)

@@ -1130,9 +1130,6 @@ article h3 small {
   max-height: 180px;
   overflow: auto;
 }
-.stage .agent-key[role="status"] {
-  display: none;
-}
 .device-name {
   overflow: hidden;
   text-overflow: ellipsis;

@@ -24,7 +24,7 @@ from sqlalchemy import String, cast, func, select, text, tuple_
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.deps import DbSession, RequireWriteOrPhoneKey, RequireWriteToken, SettingsDep
+from app.api.deps import DbSession, RequireWriteOrPhoneKey, SettingsDep, require_scene_operator
 from app.api.scene_access import RequireBuild, Scope, viewer
 from app.models import Capture
 from app.models.base import utcnow
@@ -47,9 +47,17 @@ from app.services import (
     place_retention,
     scan_build,
 )
-from app.services.errors import ConflictError, InvalidInputError, NotFoundError, UnauthorizedError
+from app.services.errors import (
+    ConflictError,
+    ForbiddenError,
+    InvalidInputError,
+    NotFoundError,
+    UnauthorizedError,
+)
 from app.services.phone_device import check_scan, device_id
 from app.services.scene_history import (
+    MODEL_PREFIX,
+    agent_layer,
     hidden_publishers,
     publisher,
     visible_elements,
@@ -57,7 +65,7 @@ from app.services.scene_history import (
 )
 
 router = APIRouter(prefix="/scenes", tags=["scenes"])
-operator = [RequireWriteToken]
+operator = [Depends(require_scene_operator)]
 
 
 def snapshot_reader(db: DbSession) -> Iterator[Session]:
@@ -508,7 +516,23 @@ def versions(
     return [s.RevisionRead.model_validate(row) for row in db.scalars(stmt)]
 
 
-def append(db: DbSession, head: Scene, value: s.RevisionCreate, now: datetime) -> Revision:
+def append(
+    db: DbSession,
+    head: Scene,
+    value: s.RevisionCreate,
+    now: datetime,
+    *,
+    model_publication: bool = False,
+) -> Revision:
+    # All callers, including internal scan transfers, pass this boundary.
+    # Only modeling.publish opts in, inside its version/rollback transaction.
+    if value.op in ("upsert", "remove"):
+        element = value.element if value.op == "upsert" else None
+        target = element.id if element else value.id or ""
+        if target.startswith(MODEL_PREFIX) != model_publication or (
+            element is not None and agent_layer(element.layer) != model_publication
+        ):
+            raise InvalidInputError("Reserved model element")
     scene_id = head.id
     head.version += 1
     effective = value.effective_at or now
@@ -746,13 +770,21 @@ def snapshot(
     )
 
 
-def mint(settings: SettingsDep, scene_id: UUID, role: str, participant: UUID) -> s.Grant:
+def mint(
+    settings: SettingsDep,
+    scene_id: UUID,
+    role: str,
+    participant: UUID,
+    *,
+    can_subscribe: bool = True,
+) -> s.Grant:
     if not settings.livekit_url or not settings.livekit_api_key or not settings.livekit_api_secret:
         raise HTTPException(503, "Room unavailable")
     identity = f"{role}:{participant}"
     grants = api.VideoGrants(
         room_join=True,
         room=f"scene-{scene_id}",
+        can_subscribe=can_subscribe,
         can_publish=role == "sensor",
         can_publish_sources=["camera"] if role == "sensor" else None,
         can_publish_data=True,
@@ -772,6 +804,9 @@ def mint(settings: SettingsDep, scene_id: UUID, role: str, participant: UUID) ->
 def room_grant(
     scene_id: UUID, value: s.GrantRequest, db: DbSession, settings: SettingsDep, request: Request
 ) -> s.Grant:
+    agent = getattr(request.state, "api_credential", None) == "agent"
+    if agent and (value.role != "worker" or value.sensor_id is not None):
+        raise ForbiddenError("Modeling can only join as a worker.")
     scene(db, scene_id)
     if getattr(request.state, "browser_device", None) and value.role != "viewer":
         raise UnauthorizedError("Viewer only")
@@ -780,7 +815,7 @@ def room_grant(
         if not value.sensor_id:
             raise InvalidInputError("Missing sensorId")
         participant = sensor(db, scene_id, value.sensor_id).id
-    grant = mint(settings, scene_id, value.role, participant)
+    grant = mint(settings, scene_id, value.role, participant, can_subscribe=not agent)
     if value.role == "sensor":
         # A fixed camera can reconnect long after the supervisor went to sleep.
         live_wake.WAKER.nudge(settings)

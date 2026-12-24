@@ -27,8 +27,7 @@ from urllib.request import Request, urlopen
 from uuid import UUID
 
 # change owns mover tracking, registration gating and the refinement consumer.
-# The rules-based agent worker (python -m agent) is no longer spawned: the Agent
-# model layer is only for an agent model's commits (Harrison, 2026-12-23).
+# Modeling runs separately under scene-modeling.service on HWGeekom.
 WORKERS = ("buildup", "change", "refine")
 
 
@@ -73,7 +72,6 @@ _EXCEPTION = re.compile(
 _EVENT_FIELDS = {
     "room_joined": {"worker", "scene", "path"},
     "room_join_failed": {"worker", "scene", "stage", "reason"},
-    "agent_checked": {"checked", "committed"},
     "gpu_budget": {"state"},
     "mesh_remove_burst_ignored": {"reason", "removes", "chunks"},
 }

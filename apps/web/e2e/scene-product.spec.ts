@@ -32,7 +32,7 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
   const stage = page.locator(".stage");
   const layer = (name: string) => page.locator("nav").getByRole("button", { name, exact: true });
   const shot = async (name: string) => {
-    if (movie && ["quality", "reality-live", "reality", "history-scan", "objects"].includes(name))
+    if (movie && ["quality", "reality-live", "reality", "history-scan"].includes(name))
       await page.waitForTimeout(1900);
     else if (shots || movie) await page.waitForTimeout(650);
     if (shots)
@@ -50,10 +50,6 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
     let empty = shots;
     await page.route(/\/api\/v1\/(?:scenes\/|live\/wake$)/, async (route) => {
       const url = new URL(route.request().url());
-      if (url.pathname.endsWith("/agent"))
-        return route.fulfill({ json: { tasks: [], steps: [], versions: [] } });
-      if (url.pathname.endsWith("/agent/enabled"))
-        return route.fulfill({ json: { enabled: true } });
       const response = await route.fetch({
         url: api + url.pathname.slice("/api/v1".length) + url.search,
       });
@@ -116,17 +112,16 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
       await page.mouse.up();
       await page.getByRole("button", { name: "Reset camera" }).click();
     }
-    // Stop follows the demo's agent pass. Its retired shell no longer appears in snapshots.
     await expect
       .poll(async () => (await snapshot()).scene.stoppedAt, {
         intervals: [250],
         timeout: 35000,
       })
       .toBeTruthy();
-    // The demo still runs the old rules-based agent pass. Its shapes are stored
-    // but never shown: the Agent model layer waits for an agent model's commit.
     await layer("Model").click();
+    await expect(stage).toHaveAttribute("data-agent-committed", "0");
     await expect(stage).toHaveAttribute("data-agent-empty", "true");
+    await expect(page.locator(".agent-key")).toHaveCount(0);
     await shot("objects");
     await layer("Real").click();
     const quality = page.getByRole("region", { name: "Improve scan" });
@@ -183,6 +178,8 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
     await expect.poll(async () => (await changed()).length).toBeGreaterThan(0);
     const after = await snapshot();
     expect(after.scene).toMatchObject({ quality: "high", keepImproving: true, buildJobId: null });
+    for (const step of [before, after])
+      expect(step.elements.some((e) => e.layer.startsWith("agent/"))).toBe(false);
     for (const tile of await changed()) {
       const old = before.elements.find((e) => e.id === tile.id);
       expect(old).toBeDefined();
@@ -203,7 +200,6 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
     await shot("history-scan");
     await page.getByRole("button", { name: "Now", exact: true }).click();
     await expect(stage).toHaveAttribute("data-moved", "1");
-    // By now the demo's rules-based pass has written its shapes; none are served.
     expect((await snapshot()).elements.filter((e) => e.layer.startsWith("agent"))).toEqual([]);
     await expect(stage).toHaveAttribute("data-agent-empty", "true");
     if (movie) await cdp.send("Page.stopScreencast");

@@ -58,7 +58,7 @@ def belongs(item: s.ElementRead, sensor: UUID) -> bool:
         refs = [item.id] if item.class_name == "keyframe" else refs
         return bool(refs) and all(ref.startswith(f"kf:{sensor}:") for ref in refs)
     return (
-        (item.layer.startswith("agent/") or item.layer == "tiles")
+        (item.layer.startswith("library/") or item.layer == "tiles")
         and bool(refs)
         and all(ref.startswith(f"{sensor}:") for ref in refs)
     )
@@ -99,7 +99,7 @@ def transfer_instance(
         db.add(class_entry)
         db.flush()
     instance.class_version = class_entry.version
-    key = item.id.removeprefix("agent:")
+    key = item.id.removeprefix("library:")
     instance.id = UUID(key)
     previous = db.scalar(
         select(LibraryEntry.version)
@@ -168,7 +168,9 @@ def rebase(
         if same:
             item.id = same[0].id
         elif any(other.id == item.id for other in existing):
-            item.id = f"agent:{uuid4()}" if item.layer.startswith("agent/") else f"tile:{uuid4()}"
+            item.id = (
+                f"library:{uuid4()}" if item.layer.startswith("library/") else f"tile:{uuid4()}"
+            )
         if item.evidence_refs[0].startswith("library/instances/"):
             transfer_instance(db, source, dest, item, transform)
     return s.RevisionCreate(

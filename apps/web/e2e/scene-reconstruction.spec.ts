@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { encode } from "@twin/live";
 import { resolve } from "node:path";
+import { deflateSync } from "node:zlib";
 import { randomUUID } from "node:crypto";
 import type { Element } from "../src/scene/store";
 
@@ -87,8 +88,25 @@ test("a place builds up from recorded frames and a live phone", async ({ page })
   );
   await page.route("**/api/v1/scenes/**", (route) => {
     const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/previews/5")) {
+      const header = Buffer.alloc(109);
+      header.write("ATX1");
+      for (let i = 0; i < 4; i++) {
+        header.writeUInt16LE(2, 4 + 2 * i);
+        header.writeUInt16LE(2000, 100 + 2 * i);
+      }
+      [0, 1.5, 4, 0, 0, 0, 1, 1, 1, 1, 1].forEach((v, i) => header.writeDoubleLE(v, 12 + 8 * i));
+      header[108] = 3;
+      const rgb = Buffer.from([0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255, 0]);
+      return route.fulfill({
+        body: Buffer.concat([header, deflateSync(rgb)]),
+        contentType: "application/octet-stream",
+      });
+    }
     if (path.includes("/previews/"))
       return route.fulfill({ body: bytes, contentType: "application/octet-stream" });
+    if (path.endsWith("/agent") || path.endsWith("/agent/enabled"))
+      return route.fulfill({ status: 404 });
     if (path.endsWith("/token")) return route.fulfill({ json: {} });
     if (path.endsWith("/snapshot"))
       return route.fulfill({ json: { scene, sensors: [sensor], elements, events: [] } });
@@ -193,20 +211,57 @@ test("a place builds up from recorded frames and a live phone", async ({ page })
   await expect(stage).toHaveAttribute("data-agent-empty", "true");
   await expect(page.locator(".agent-key")).toHaveCount(0);
   await shot("agent-empty");
-  const model = {
-    ...element(4, 0),
-    id: "agent:model",
-    class: "scene",
-    layer: "agent",
+  // An uncommitted worker packet must never populate the Agent model view.
+  const patch: Element = {
+    ...element(5, 0),
+    id: "agent:model:scan_0",
+    layer: "agent/shell",
+    class: "wall",
+    provenance: "inferred",
+    evidenceRefs: ["agent/photo-v1", elements[0]!.id],
     parts: [{ pose: [0, 1, 0, 0, 0, 0, 1], size: [3, 2, 2], color: 0x91bedf }],
   };
+  const refresh = page.waitForResponse((r) => r.url().includes("/snapshot"));
   await send(
     "state",
     new TextEncoder().encode(
-      JSON.stringify({ op: "upsert", ms: time + 4, version: 4, element: model }),
+      JSON.stringify({
+        op: "upsert",
+        ms: time + 4,
+        version: 4,
+        element: { ...patch, version: 4 },
+      }),
     ),
   );
-  await expect(stage).toHaveAttribute("data-agent-model", "4");
+  await refresh;
+  await expect(stage).toHaveAttribute("data-agent-committed", "0");
+  // Simulate the snapshot after publication. Only the ATX texture is green.
+  elements.push(element(3, 1.4), patch);
+  scene.version = 5;
+  await send(
+    "state",
+    new TextEncoder().encode(
+      JSON.stringify({ op: "upsert", ms: time + 5, version: 5, element: patch }),
+    ),
+  );
+  await expect(stage).toHaveAttribute("data-agent-committed", "1");
   await expect(stage).toHaveAttribute("data-agent-empty", "false");
   await drawn("agent");
+  await expect
+    .poll(async () => {
+      const png = await canvas.screenshot();
+      return page.evaluate(async (payload) => {
+        const image = new Image();
+        image.src = "data:image/png;base64," + payload;
+        await image.decode();
+        const c = document.createElement("canvas");
+        const ctx = c.getContext("2d")!;
+        ctx.drawImage(image, 0, 0, c.width, c.height);
+        const { data } = ctx.getImageData(0, 0, c.width, c.height);
+        for (let i = 0; i < data.length; i += 4)
+          if (data[i] === 0 && data[i + 1] === 255 && data[i + 2] === 0) return true;
+        return false;
+      }, png.toString("base64"));
+    })
+    .toBe(true);
 });
