@@ -10,7 +10,8 @@ import { photo } from "./layers/photo";
 import type { memory, Snapshot } from "./store";
 import { journal } from "./journal";
 import { tiles } from "./layers/tiles";
-import { SETTLE_ITEMS, waking } from "./layers/waking";
+import type { Rotation } from "./orientation";
+import { waking } from "./layers/waking";
 import { cutaway as cutawayShader, fit, hidden, type Room, type Surface } from "./cutaway";
 import { orbit } from "./orbit";
 
@@ -83,10 +84,11 @@ export function stage(
   const samples: Sample[] = [];
   const packets = journal();
   const shown = new Map<string, number>();
+  let disposed = false;
   let request = 0;
   let at: number | null = null;
   function invalidate() {
-    if (request) return;
+    if (disposed || request) return;
     request = requestAnimationFrame(() => {
       request = 0;
       // Coalesce incoming poses while the last draw is still in flight. In
@@ -116,8 +118,10 @@ export function stage(
       // Waking feedback belongs to the live head only, and follows the Live switch.
       wake.group.visible = at === null && layersByName.Live.group.visible;
       const phase = wake.frame();
-      if (phase && at === null) host.dataset.waking = phase;
-      else delete host.dataset.waking;
+      if (phase !== (host.dataset.waking ?? null)) {
+        if (phase) host.dataset.waking = phase;
+        else delete host.dataset.waking;
+      }
 
       if (cut) bounds();
       cutaway.update(cut, camera.position, room);
@@ -215,15 +219,7 @@ export function stage(
   const layers = Object.values(layersByName);
   const baseline = tiles(context);
   scene.add(baseline.group);
-  // Reconstruction the phone's waking marker waits for: drawn mesh chunks, and
-  // photo items and baseline tiles, each of which carries as much colour as
-  // SETTLE_ITEMS chunks.
-  const wake = waking(
-    context,
-    () =>
-      layersByName.Mesh.group.children.length +
-      SETTLE_ITEMS * (layersByName.Photo.group.children.length + baseline.group.children.length),
-  );
+  const wake = waking(context, () => layersByName.Mesh.group.children.length > 0);
   scene.add(wake.group);
   let review: ReturnType<typeof createLayers> | null = null;
   function clearReview() {
@@ -296,20 +292,24 @@ export function stage(
       invalidate();
     },
     /** A phone entered the room, before its first pose. */
-    join(id: string) {
-      wake.join(id);
+    join(id: string, confirmed: boolean) {
+      wake.join(id, performance.now(), confirmed);
     },
-    packet(id: string, p: Packet, color: number, received: number) {
+    cancelWake(id: string) {
+      wake.leave(id);
+      invalidate();
+    },
+    packet(id: string, p: Packet, color: number, received: number, rotation?: Rotation) {
       packets.record(id, p, color);
       layers.forEach((l) => l.packet?.(id, p, color));
-      wake.packet(id, p, color);
+      wake.packet(id, p, color, rotation);
       if (p.kind !== "depth" && at === null) {
         queue.push({ topic: p.kind === "pose" ? "pose" : "mesh", ms: p.ms, received, drawn: 0 });
         invalidate();
       }
     },
-    video(id: string, v: HTMLVideoElement) {
-      layers.forEach((l) => l.video?.(id, v));
+    video(id: string, v?: HTMLVideoElement) {
+      if (v) layers.forEach((l) => l.video?.(id, v));
       wake.video(id, v);
     },
     leave(id: string) {
@@ -318,6 +318,8 @@ export function stage(
       invalidate();
     },
     dispose() {
+      disposed = true;
+      delete host.dataset.waking;
       unsubscribe();
       resize.disconnect();
       controls.dispose();

@@ -77,7 +77,7 @@ test("a joining phone wakes the view before its first mesh, then settles", async
     await expect.poll(() => stage.getAttribute("data-mesh").then(Number)).toBeGreaterThan(0);
     await expect(stage).not.toHaveAttribute("data-waking", { timeout: 30_000 });
     const marks = await page.evaluate(() => (window as unknown as { marks: Mark[] }).marks);
-    const first = (match: (m: Mark) => boolean) => {
+    const first = (match: (m: Mark, i: number) => boolean) => {
       const m = marks.find(match);
       return m ? m.at - spawned : null;
     };
@@ -86,7 +86,7 @@ test("a joining phone wakes the view before its first mesh, then settles", async
       pose: first((m) => m.waking === "pose"),
       coarse: first((m) => m.waking === "coarse"),
       mesh: first((m) => m.mesh > 0),
-      settled: first((m, i = marks.indexOf(m)) => i > 0 && !m.waking && !!marks[i - 1]?.waking),
+      settled: first((m, i) => i > 0 && !m.waking && !!marks[i - 1]?.waking),
     };
     console.info("WAKING", JSON.stringify(timings));
     const woke = first((m) => m.waking !== null);
@@ -100,6 +100,77 @@ test("a joining phone wakes the view before its first mesh, then settles", async
     expect(timings.pose ?? timings.coarse).not.toBeNull();
     expect(timings.settled).not.toBeNull();
     expect(errors).toEqual([]);
+  } finally {
+    phone?.kill();
+    await page.close();
+    execFileSync(resolve(live, "scripts/dev-down.sh"), [], { env });
+  }
+});
+
+test("a preview-only phone follows Live and the timeline, then leaves", async ({ page }) => {
+  const env = {
+    ...process.env,
+    LIVE_STATE: resolve(tmpdir(), "room-" + randomUUID()),
+    API_WRITE_TOKEN: "",
+  };
+  let phone: ChildProcess | undefined;
+  try {
+    const { api, scene } = JSON.parse(
+      execFileSync(resolve(live, "scripts/dev-up.sh"), ["--synthetic", "--no-workers"], {
+        env,
+        encoding: "utf8",
+      }),
+    ) as { api: string; scene: string };
+    await page.route("**/api/v1/scenes/**", async (route) => {
+      const url = new URL(route.request().url());
+      const response = await route.fetch({
+        url: api + url.pathname.slice("/api/v1".length) + url.search,
+      });
+      await route.fulfill({ response });
+    });
+    // Watch publishes real preview and pose packets without building mesh.
+    phone = spawn(
+      resolve(live, ".venv/bin/python"),
+      [
+        "-c",
+        `
+import asyncio, sys
+from link import Publisher
+from sim.__main__ import publish
+async def watch():
+    link = Publisher(sys.argv[1], "Watch", True)
+    link.dial.pin = "Watch"
+    await link.connect("iPhone", "phone")
+    await publish(link, [])
+asyncio.run(watch())
+`,
+        api + "/scenes/" + scene,
+      ],
+      { cwd: live, env, stdio: "ignore" },
+    );
+    await page.goto("/scene.html#" + scene);
+    const stage = page.locator(".stage");
+    await expect(stage).toHaveAttribute("data-waking", "coarse");
+    if (shots) {
+      mkdirSync(shots, { recursive: true });
+      // Capture the preview after its 500 ms opacity ramp.
+      await page.waitForTimeout(750);
+      await page.screenshot({ path: resolve(shots, "preview.png"), scale: "css" });
+    }
+    const toggle = page.locator("nav").getByRole("button", { name: "Live", exact: true });
+    await toggle.click();
+    await expect(stage).not.toHaveAttribute("data-waking");
+    await toggle.click();
+    await expect(stage).toHaveAttribute("data-waking", "coarse");
+    await page.getByRole("slider", { name: "Time" }).press("Home");
+    await expect(stage).toHaveAttribute("data-at", /^\d+$/);
+    await expect(stage).not.toHaveAttribute("data-waking");
+    await page.getByRole("button", { name: "Now", exact: true }).click();
+    await expect(stage).toHaveAttribute("data-waking", "coarse");
+    // asyncio cancellation runs the publisher's LiveKit disconnect handler.
+    phone.kill("SIGINT");
+    await expect(stage).toHaveAttribute("data-cameras", "0");
+    await expect(stage).not.toHaveAttribute("data-waking");
   } finally {
     phone?.kill();
     await page.close();
