@@ -13,6 +13,8 @@ from app.models.base import utcnow
 from app.models.scene import BrowserSession
 from app.services import browser_pairing
 from app.services.errors import GoneError
+from app.services.keyframes import READ_FIX_MARK
+from tests.test_keyframes import video_revision
 from tests.test_phone_app_access import ADMIN, PHONE
 from tests.test_place_pairing import REDEEM, pair, phone
 from tests.test_place_pairing import keys as keys
@@ -158,6 +160,23 @@ def test_installation_scope_and_viewer_grants(keys: TestClient) -> None:
         assert result.status_code == (200 if device == owner else 404)
     assert keys.delete(PATH + "/" + session, headers=ADMIN).status_code == 204
     assert keys.post(path + "/token", json={"role": "viewer"}, headers=browser).status_code == 401
+
+
+def test_corrected_previews_stay_scoped_after_cache_warmup(keys: TestClient) -> None:
+    owner, place = paired(keys)
+    other, _ = paired(keys)
+    browser = sign_in(keys, owner)
+    foreign = sign_in(keys, other)
+    path = f"{ROOT}/{place}"
+    version = keys.post(path + "/versions", headers=ADMIN, json=video_revision()).json()["version"]
+    for suffix in (f"previews/{version}", f"previews/{version}?max=320", f"thumbnail/{version}"):
+        url = f"{path}/{suffix}"
+        response = keys.get(url, headers=browser)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "private, no-store"
+        if suffix.startswith("previews"):
+            assert READ_FIX_MARK in response.content
+        assert keys.get(url, headers=foreign).status_code == 404
 
 
 def test_browser_creation_and_poll_limits(keys: TestClient) -> None:

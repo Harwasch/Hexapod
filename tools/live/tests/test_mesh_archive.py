@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import json
 
 import aiohttp
 import pytest
@@ -22,6 +24,7 @@ class FakeWriter:
         self.removed: list[str] = []
         self.stored: dict[str, int] = {}
         self.fail_once = False
+        self.batches: list[int] = []
 
     async def commit(self, element: dict, blob: bytes, expected: int = 0) -> int:
         if self.fail_once:
@@ -34,13 +37,40 @@ class FakeWriter:
         self.writes.append((element["id"], expected, blob))
         return current + 10
 
-    async def remove(self, key: str) -> int:
+    async def remove(self, key: str, expected: int | None = None) -> int:
+        if expected is not None and expected != self.stored.get(key, 0):
+            raise aiohttp.ClientResponseError(None, (), status=409)  # type: ignore[arg-type]
         self.removed.append(key)
         self.stored.pop(key, None)
         return 1
 
     async def elements(self) -> list[dict]:
         return [{"id": k, "version": v} for k, v in self.stored.items()]
+
+    async def batch(self, values: list[dict]) -> list[dict]:
+        """Atomic, like POST /versions/batch: one stale version refuses them all."""
+        self.batches.append(len(values))
+        for value in values:
+            if (
+                value["op"] == "remove"
+                and value.get("expectedVersion") is not None
+                and value["expectedVersion"] != self.stored.get(value["id"], 0)
+            ):
+                raise aiohttp.ClientResponseError(None, (), status=409)  # type: ignore[arg-type]
+            if (
+                value["op"] == "upsert"
+                and self.stored.get(value["element"]["id"], 0) != value["expectedVersion"]
+            ):
+                raise aiohttp.ClientResponseError(None, (), status=409)  # type: ignore[arg-type]
+        results = []
+        for value in values:
+            if value["op"] == "remove":
+                results.append({"version": await self.remove(value["id"])})
+            else:
+                blob = base64.b64decode(value["previewBase64"])
+                version = await self.commit(value["element"], blob, value["expectedVersion"])
+                results.append({"version": version})
+        return results
 
 
 @pytest.mark.asyncio
@@ -167,3 +197,252 @@ async def test_transient_http_failure_keeps_the_whole_mesh_batch() -> None:
     archive.offer("phone", chunk(8, 1))
     await archive.flush()
     assert len(archive.pending) == 2
+
+
+def remove(anchor: int) -> bytes:
+    p = Packet("remove", 300)
+    p.anchor = anchor
+    return p.encode()
+
+
+def budget(level: str) -> bytes:
+    return json.dumps({"level": level, "pin": None, "simulated": False}).encode()
+
+
+async def scanned(writer: FakeWriter, archive: MeshArchive, chunks: int = 103) -> None:
+    for anchor in range(chunks):
+        archive.offer("phone", chunk(anchor, anchor))
+    await archive.flush()
+    assert len(writer.stored) == chunks
+
+
+@pytest.mark.asyncio
+async def test_scan_then_stop_with_an_empty_frame_keeps_the_stored_head(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The Office scan: Stop, then a reset frame removes every anchor ever sent."""
+    from buildup.worker import Camera
+
+    writer = FakeWriter()
+    archive = MeshArchive(writer)
+    camera = Camera()
+    camera.update("budget", budget("Scan"))
+    await scanned(writer, archive)
+    camera.update("budget", budget("Watch"))  # Stop: the dial leaves Scan at once
+    # An older phone build removes all 103 stored chunks and 220 never stored.
+    for anchor in range(323):
+        archive.offer("phone", remove(anchor), scanning=camera.scanning)
+    await archive.flush()
+    assert len(writer.stored) == 103 and not writer.removed
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert events == [
+        {"event": "mesh_remove_burst_ignored", "reason": "stopped", "removes": 323, "chunks": 103}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_burst_while_still_scanning_keeps_the_stored_chunks(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    writer = FakeWriter()
+    archive = MeshArchive(writer)
+    await scanned(writer, archive, 40)
+    for anchor in range(30):
+        archive.offer("phone", remove(anchor))
+    await archive.flush()
+    assert len(writer.stored) == 40 and not writer.removed
+    (event,) = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert event["reason"] == "burst" and event["removes"] == 30
+
+
+@pytest.mark.asyncio
+async def test_anchor_merges_while_scanning_still_remove() -> None:
+    writer = FakeWriter()
+    archive = MeshArchive(writer)
+    await scanned(writer, archive, 40)
+    for anchor in (3, 4, 5):
+        archive.offer("phone", remove(anchor))
+    archive.offer("phone", chunk(41, 2))  # the merged anchor's new batch
+    await archive.flush()
+    assert sorted(writer.removed) == ["mesh:phone:3", "mesh:phone:4", "mesh:phone:5"]
+    assert "mesh:phone:41" in writer.stored and len(writer.stored) == 38
+
+
+@pytest.mark.asyncio
+async def test_a_phone_that_leaves_takes_no_unwritten_removes() -> None:
+    writer = FakeWriter()
+    archive = MeshArchive(writer)
+    await scanned(writer, archive, 10)
+    archive.offer("phone", remove(1))
+    archive.offer("phone", chunk(11, 0))
+    archive.offer("other", remove(1))
+    archive.left("phone")
+    await archive.flush()
+    assert writer.removed == ["mesh:other:1"] and "mesh:phone:11" in writer.stored
+
+
+@pytest.mark.asyncio
+async def test_a_flush_writes_the_mesh_in_a_few_batch_requests() -> None:
+    writer = FakeWriter()
+    archive = MeshArchive(writer)
+    for anchor in range(100):
+        archive.offer("phone", chunk(anchor, anchor))
+    await archive.flush()
+    assert writer.batches == [32, 32, 32, 4] and len(writer.stored) == 100
+    assert archive.versions["mesh:phone:7"] == 10
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost", [False, True])
+async def test_writer_batch_posts_once_and_announces_each_revision(lost: bool) -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    from aiohttp import web
+    from livekit.rtc.participant import PublishDataError
+
+    from buildup.worker import Writer
+
+    seen: list[list[dict]] = []
+
+    async def batch(request: web.Request) -> web.Response:
+        values = await request.json()
+        seen.append(values)
+        return web.json_response(
+            [
+                {"version": 5 + i, "createdAt": "2026-12-23T16:14:32+00:00", "op": v["op"]}
+                for i, v in enumerate(values)
+            ]
+        )
+
+    app = web.Application()
+    app.router.add_post("/scene/versions/batch", batch)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+    room = MagicMock()
+    room.isconnected.return_value = True
+    room.local_participant.publish_data = AsyncMock()
+    if lost:
+        room.local_participant.publish_data.side_effect = [PublishDataError("offline"), None]
+    try:
+        writer = Writer(f"http://127.0.0.1:{port}/scene", room)
+        archive = MeshArchive(writer)
+        archive.offer("phone", chunk(1, 0))
+        archive.offer("phone", remove(2))
+        await archive.flush()
+        assert not archive.pending
+    finally:
+        await runner.cleanup()
+    assert len(seen) == 1 and [v["op"] for v in seen[0]] == ["upsert", "remove"]
+    assert seen[0][0]["expectedVersion"] == 0 and archive.versions == {"mesh:phone:1": 5}
+    deltas = [json.loads(c.args[0]) for c in room.local_participant.publish_data.call_args_list]
+    assert [(d["op"], d["version"]) for d in deltas] == [("upsert", 5), ("remove", 6)]
+    assert deltas[0]["element"]["id"] == "mesh:phone:1" and deltas[1]["id"] == "mesh:phone:2"
+
+
+@pytest.mark.parametrize("leave", [True, False])
+async def test_refused_removes_preserve_unwritten_bytes(leave: bool) -> None:
+    writer = FakeWriter()
+    archive = MeshArchive(writer)
+    for i in range(20):
+        archive.offer("phone", chunk(i, i))
+        archive.offer("phone", remove(i))
+    if leave:
+        archive.left("phone")
+    await archive.flush()
+    assert not writer.removed and len(writer.stored) == 20
+
+
+async def test_pin_is_a_stream_setting_and_cannot_establish_recording() -> None:
+    from buildup.worker import Camera
+
+    class Pinned(FakeWriter):
+        async def recording_sensors(self) -> set[str]:
+            return {"recording"}
+
+    writer = Pinned()
+    archive = MeshArchive(writer)
+    camera = Camera()
+    for sid, level in [("recording", "Live"), ("stopped", "Scan")]:
+        camera.update("budget", json.dumps({"level": level, "pin": level}).encode())
+        archive.offer(sid, remove(1), scanning=camera.mesh_scanning)
+    await archive.flush()
+    assert writer.removed == ["mesh:recording:1"]
+
+
+async def test_leave_during_a_flush_discards_only_unsent_removes() -> None:
+    class Disconnect(FakeWriter):
+        async def batch(self, values: list[dict]) -> list[dict]:
+            archive.left("phone")
+            return await super().batch(values)
+
+    writer = Disconnect()
+    archive = MeshArchive(writer)
+    for i in range(32):
+        archive.offer("other", chunk(i, i))
+    archive.offer("phone", remove(1))
+    archive.offer("phone", chunk(2, 0))
+    await archive.flush()
+    assert not writer.removed and len(writer.stored) == 33
+
+
+async def test_timeout_after_commit_does_not_replay_the_group() -> None:
+    class LostResponse(FakeWriter):
+        last: dict
+
+        async def batch(self, values: list[dict]) -> list[dict]:
+            results = await super().batch(values)
+            if len(self.batches) == 1:
+                self.last = values[0]["element"]
+                raise TimeoutError
+            return results
+
+        async def elements(self) -> list[dict]:
+            return [dict(self.last, version=10)]
+
+    writer = LostResponse()
+    archive = MeshArchive(writer)
+    archive.offer("phone", chunk(1, 0))
+    archive.offer("phone", remove(2))
+    await archive.flush()
+    await archive.drain(pause=0)
+    assert len(writer.writes) == 1 and writer.removed == ["mesh:phone:2"]
+    assert archive.versions == {"mesh:phone:1": 10}
+
+
+@pytest.mark.parametrize("status", [404, 405, 409, 413, 422])
+async def test_cancelled_fallback_never_repeats_confirmed_singles(status: int) -> None:
+    class Older(FakeWriter):
+        cancelled = False
+
+        async def batch(self, values: list[dict]) -> list[dict]:
+            raise aiohttp.ClientResponseError(None, (), status=status)  # type: ignore[arg-type]
+
+        async def commit(self, element: dict, blob: bytes, expected: int = 0) -> int:
+            if element["id"].endswith(":2") and not self.cancelled:
+                self.cancelled = True
+                raise asyncio.CancelledError
+            return await super().commit(element, blob, expected)
+
+    writer = Older()
+    archive = MeshArchive(writer)
+    archive.offer("phone", chunk(1, 1))
+    archive.offer("phone", chunk(2, 2))
+    with pytest.raises(asyncio.CancelledError):
+        await archive.flush()
+    assert list(archive.pending) == ["mesh:phone:2"]
+    await archive.drain(pause=0)
+    assert [k for k, _, _ in writer.writes] == ["mesh:phone:1", "mesh:phone:2"]
+
+
+async def test_conflict_does_not_delete_a_newer_chunk() -> None:
+    writer = FakeWriter()
+    archive = MeshArchive(writer)
+    await scanned(writer, archive, 2)
+    writer.stored["mesh:phone:1"] = 30
+    archive.offer("phone", remove(1))
+    archive.offer("phone", chunk(0, 8))
+    await archive.drain(pause=0)
+    assert writer.stored == {"mesh:phone:0": 20, "mesh:phone:1": 30}

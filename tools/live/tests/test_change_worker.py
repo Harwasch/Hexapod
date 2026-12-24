@@ -13,7 +13,7 @@ def response_error(status):
     return aiohttp.ClientResponseError(MagicMock(), (), status=status)
 
 
-async def test_instance_conflict_does_not_rollback_observation(monkeypatch):
+async def test_observation_never_overwrites_a_model_commit(monkeypatch):
     chair = next(t for t in baseline() if t.name == "chair")
     moved = chair.translate(np.array([0.5, 0, -1.5]))
     motion = event(
@@ -25,32 +25,20 @@ async def test_instance_conflict_does_not_rollback_observation(monkeypatch):
         evidenceRefs=["cam:100"],
     )
     observed = [upsert(moved.element([]), 100), motion]
-    rows = [
-        [
-            {
-                **chair.element([f"library/instances/{v}/seat"]),
-                "id": "agent:seat",
-                "layer": "agent/big",
-                "version": v,
-            }
-        ]
-        for v in (7, 8)
-    ]
+    model = {
+        **chair.element(["kf:phone:42"]),
+        "id": "agent:model:seat",
+        "layer": "agent/big",
+        "version": 7,
+    }
     writer = Writer("http://localhost/scene")
-    attempts = []
-
-    async def commit(batch):
-        attempts.append(batch.copy())
-        if any(op.get("expectedVersion") == 7 for op in batch):
-            raise response_error(409)
-
-    monkeypatch.setattr(writer, "commit", commit)
-    monkeypatch.setattr(writer, "request", AsyncMock(side_effect=rows))
+    monkeypatch.setattr(writer, "commit", AsyncMock())
+    monkeypatch.setattr(writer, "request", AsyncMock(return_value=[model]))
+    monkeypatch.setattr(writer, "refine", AsyncMock())
     try:
         await writer.publish(observed.copy())
-        assert attempts[0] == observed
-        assert [attempt[0]["expectedVersion"] for attempt in attempts[1:]] == [7, 8]
-        assert attempts[-1][0]["element"]["evidenceRefs"] == ["library/instances/8/seat", "cam:100"]
+        writer.commit.assert_awaited_once_with(observed)
+        writer.refine.assert_awaited_once()
     finally:
         await writer.close()
 
@@ -100,21 +88,48 @@ async def test_wait_for_measured_floor_and_stop_before_observing(tmp_path, monke
     import pytest
 
     from change.worker import BaselinePending
+    from protocol import Packet
 
     monkeypatch.setenv("LIVE_STATE", str(tmp_path))
     writer = Writer("http://localhost/scenes/" + str(uuid4()))
     floor = next(t for t in baseline() if t.name == "floor")
-    snapshot = {"scene": {}, "elements": [dict(floor.element(["frame"]), layer="agent/shell")]}
+    # The rules-based agent's shell is no source of a floor any more.
+    shell = dict(floor.element(["frame"]), layer="agent/shell")
+    chunk = {"id": "mesh:phone:1", "layer": "mesh", "class": "chunk", "version": 7}
+    snapshot = {"scene": {}, "elements": [shell, chunk]}
+    # A 4 m square of floor, wound to face up.
+    room = Packet("add", 0, (0, 0, 0, 0, 0, 4, 4, 0, 4, 4, 0, 0), 1, 0, (0, 1, 2, 0, 2, 3))
+    # A moved scan keeps the original preview but has a new place-space pose.
+    chunk["pose"] = [10, 1, 3, 0, 1, 0, 0]
+    previews = []
+
+    def preview(url):
+        previews.append(url)
+        ctx = MagicMock()
+        ctx.__aenter__.return_value.raise_for_status = MagicMock()
+        ctx.__aenter__.return_value.read = AsyncMock(return_value=room.encode())
+        return ctx
+
     monkeypatch.setattr(writer, "request", AsyncMock(return_value=snapshot))
     monkeypatch.setattr(writer, "refine", AsyncMock())
+    monkeypatch.setattr(writer.http, "get", preview)
     try:
         with pytest.raises(BaselinePending):
             await writer.load()
+        assert previews == []
         snapshot["scans"] = [{"stoppedAt": "2026-12-20T00:00:00Z"}, {"stoppedAt": None}]
-        assert (await writer.load()).tiles.active[floor.key].name == "floor"
+        (tile,) = (await writer.load()).tiles.active.values()
+        assert tile.name == "floor" and tile.key.startswith("support:")
+        assert tile.bounds[[0, 2, 3, 4, 5]] == pytest.approx([6, -1, 10, 1, 3])
+        assert previews == [writer.scene + "/previews/7"]
         snapshot.pop("scans")
         snapshot["scene"]["stoppedAt"] = "2026-12-20T00:00:00Z"
-        assert (await writer.load()).tiles.active[floor.key].name == "floor"
+        await writer.load()
+        # Each chunk version is read once.
+        assert len(previews) == 1
+        snapshot["elements"] = [shell]
+        with pytest.raises(BaselinePending):
+            await writer.load()
     finally:
         await writer.close()
 
@@ -181,3 +196,52 @@ def test_registered_bridge_is_placed_but_never_used_as_change_evidence():
     assert "bridge" in receiver.placement.latest
     assert set(receiver.pending) == {"other"}
     assert set(receiver.cameras) == {"other"}
+
+
+async def test_mesh_uses_available_previews_and_evicts_old_versions(monkeypatch):
+    from protocol import Packet
+
+    writer = Writer("http://localhost/scene")
+    chunk = {"class": "chunk", "layer": "mesh", "pose": [0, 0, 0, 0, 0, 0, 1]}
+    good = Packet("add", 0, (0, 0, 0, 0, 0, 1, 1, 0, 1), 1, 0, (0, 1, 2))
+    replies = {1: None, 2: b"bad", 3: Packet("pose", 0, (0,) * 7).encode(), 4: good.encode()}
+
+    def preview(url):
+        data = replies[int(url.rsplit("/", 1)[1])]
+        ctx = MagicMock()
+        response = ctx.__aenter__.return_value
+        response.status = 404 if data is None else 200
+        response.raise_for_status = MagicMock(side_effect=response_error(404) if not data else None)
+        response.read = AsyncMock(return_value=data)
+        return ctx
+
+    monkeypatch.setattr(writer.http, "get", preview)
+    try:
+        rows = [dict(chunk, version=v) for v in replies]
+        assert await writer.mesh({"elements": rows}) == [good]
+        assert await writer.mesh({"elements": []}) == []
+        assert not writer.chunks
+    finally:
+        await writer.close()
+
+
+async def test_low_ceiling_is_rendered_but_never_tracked_as_furniture(tmp_path, monkeypatch):
+    from uuid import uuid4
+
+    monkeypatch.setenv("LIVE_STATE", str(tmp_path))
+    floor = next(t for t in baseline() if t.name == "floor")
+    ceiling = floor.translate(np.array([0, 1.4, 0])).element([])
+    ceiling.update({"id": "ceiling", "class": "ceiling"})
+    snapshot = {"scene": {}, "elements": [floor.element([]), ceiling]}
+    writer = Writer("http://localhost/scenes/" + str(uuid4()))
+    monkeypatch.setattr(writer, "request", AsyncMock(return_value=snapshot))
+    monkeypatch.setattr(writer, "refine", AsyncMock())
+    try:
+        tiles = (await writer.load()).tiles
+        for _ in range(2):
+            assert [box.name for box in tiles.boxes] == ["floor", "ceiling"]
+            assert not tiles.shell.furniture
+            assert "ceiling" not in tiles.active
+            tiles.refresh()
+    finally:
+        await writer.close()

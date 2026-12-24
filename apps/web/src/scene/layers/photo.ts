@@ -4,6 +4,7 @@ import type { SparkRenderer, SplatMesh } from "@sparkjsdev/spark";
 import type { Snapshot } from "../store";
 import type { Factory } from "./layer";
 import { projection } from "./patch";
+import { splatCut } from "./splatCut";
 
 type Element = Snapshot["elements"][number];
 type Patch = Awaited<ReturnType<typeof projection>>;
@@ -39,15 +40,22 @@ export const photo: Factory = ({ state, preview, renderer, invalidate, camera, l
   const loaded = new Map<string, Item>();
   const loading = new Map<string, { version: number; max: number; abort: AbortController }>();
   const failed = new Map<string, number>();
+  // Keep the decision after a drawn tile releases its photo textures. A seek
+  // or a new photo revision must never inherit another revision's decision.
+  const corrected = new Map<number, boolean>();
   const where = new Vector3();
   let library: Promise<typeof LiveSpark> | undefined;
   const streaming = () => (library ??= import("../../view/liveSpark"));
   let spark: SparkRenderer | undefined;
+  let settled: typeof LiveSpark.sparkSettled;
   let closed = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
+  const cutSplats = splatCut(group, cutaway, invalidate, stats);
 
   function drawn() {
-    if (!spark?.activeSplats) return;
+    if (!spark) return;
+    stats.splatSettled = String(settled(spark));
+    if (!spark.activeSplats) return;
     if (!stats.splatAt) {
       stats.splatAt = String(Date.now());
       stats.firstSplats = String(spark.activeSplats);
@@ -85,13 +93,15 @@ export const photo: Factory = ({ state, preview, renderer, invalidate, camera, l
         },
       };
     }
-    const { consoleSpark, consoleSplat } = await streaming();
+    const { consoleSpark, consoleSplat, sparkSettled } = await streaming();
     signal.throwIfAborted();
     if (!spark) {
+      settled = sparkSettled;
       spark = consoleSpark(renderer, "full");
       spark.onDirty = invalidate;
       spark.onAfterRender = drawn;
       group.add(spark);
+      cutSplats.start();
     }
     const tile = consoleSplat(new Uint8Array(data), "full");
     try {
@@ -123,7 +133,10 @@ export const photo: Factory = ({ state, preview, renderer, invalidate, camera, l
         }
         loaded.get(e.id)?.dispose();
         loaded.set(e.id, item);
-        if (item.patch) group.add(item.patch.mesh);
+        if (item.patch) {
+          corrected.set(item.version, item.patch.stale);
+          group.add(item.patch.mesh);
+        }
         if (item.tile) group.add(item.tile);
         failed.delete(key(e, max));
       })
@@ -147,12 +160,27 @@ export const photo: Factory = ({ state, preview, renderer, invalidate, camera, l
     frame(ms) {
       if (!group.visible) return;
       const rows = state.at(ms).elements.filter((e) => e.layer === "photo");
-      const tiles = rows.filter((e) => e.class === "spz");
+      const photos = new Map(rows.filter((e) => e.class === "keyframe").map((e) => [e.id, e]));
+      const current = new Set([...photos.values()].map((e) => e.version));
+      for (const version of corrected.keys()) if (!current.has(version)) corrected.delete(version);
+      const coarse = photoMax ?? 0;
       const covered = new Map<string, number | undefined>();
-      for (const tile of tiles) {
-        const fade = loaded.get(tile.id)?.fade;
-        for (const id of tile.evidenceRefs) covered.set(id, fade);
-      }
+      const tiles = rows.filter((tile) => {
+        if (tile.class !== "spz") return false;
+        const refs = tile.evidenceRefs.flatMap((id) => photos.get(id) ?? []);
+        if (refs.some((e) => corrected.get(e.version))) return false;
+        if (!refs.every((e) => corrected.has(e.version))) {
+          // With no drawable photo, keep an existing tile or fall back to it
+          // after failed reads. Never fade or stop retrying those photos.
+          return loaded.has(tile.id) || refs.every((e) => failed.has(key(e, coarse)));
+        }
+        const item = loaded.get(tile.id);
+        const fade = item?.version === tile.version ? item.fade : undefined;
+        for (const e of refs) {
+          if (!covered.has(e.id) || fade !== undefined) covered.set(e.id, fade);
+        }
+        return true;
+      });
       const wanted = new Map(tiles.map((e) => [e.id, e]));
       let patches = 0;
       for (const row of rows) {
@@ -189,7 +217,6 @@ export const photo: Factory = ({ state, preview, renderer, invalidate, camera, l
       if (ready) {
         // Coarse photos everywhere first, then tiles, then full frames for
         // photos no tile replaces. Nearest the camera first within each pass.
-        const coarse = photoMax ?? 0;
         const distance = (e: Element) =>
           where.fromArray(e.pose).distanceToSquared(camera.position) || 0;
         const passes: [Element[], number, number][] = [];
@@ -205,7 +232,7 @@ export const photo: Factory = ({ state, preview, renderer, invalidate, camera, l
           else if (item.max && !covered.has(e.id)) sharpen.push(e);
         }
         passes.push([missing, coarse, COARSE], [splats, 0, FINE]);
-        if (!missing.length) passes.push([sharpen, 0, FINE]);
+        if (!missing.some((e) => !failed.has(key(e, coarse)))) passes.push([sharpen, 0, FINE]);
         for (const [list, max, limit] of passes) {
           list.sort((a, b) => distance(a) - distance(b));
           for (const e of list) {
@@ -222,6 +249,7 @@ export const photo: Factory = ({ state, preview, renderer, invalidate, camera, l
     },
     async dispose() {
       closed = true;
+      cutSplats.dispose();
       clearTimeout(retry);
       for (const request of loading.values()) request.abort.abort();
       if (spark) {

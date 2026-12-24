@@ -11,7 +11,7 @@ import { photo } from "./layers/photo";
 import type { memory, Snapshot } from "./store";
 import { journal } from "./journal";
 import { tiles } from "./layers/tiles";
-import { cutaway as cutawayShader, hidden } from "./cutaway";
+import { cutaway as cutawayShader, fit, hidden, type Room, type Surface } from "./cutaway";
 import { orbit } from "./orbit";
 
 const factories = { Photo: photo, Mesh: mesh, "Agent model": agent, Cameras: cameras, Live: live };
@@ -35,7 +35,7 @@ export function stage(
   const ray = new T.Raycaster();
   let cut = false;
   let floor = -0.14;
-  let ceiling = 3;
+  let room: Room | null = null;
   /** Nearest visible reconstruction surface under the cursor, skipping cut walls. */
   function pick(ndc: T.Vector2) {
     ray.setFromCamera(ndc, camera);
@@ -43,17 +43,8 @@ export function stage(
     scene.traverseVisible((node) => {
       if (node instanceof T.Mesh && node.userData.pick) surfaces.push(node);
     });
-    const normal = new T.Matrix3();
     for (const hit of ray.intersectObjects(surfaces, false)) {
-      if (cut) {
-        const n = hit.face
-          ? hit.face.normal
-              .clone()
-              .applyMatrix3(normal.getNormalMatrix(hit.object.matrixWorld))
-              .normalize()
-          : null;
-        if (hidden(hit.point, n, camera.position, controls.target, floor, ceiling)) continue;
-      }
+      if (cut && room && hidden(hit.point, camera.position, room)) continue;
       return hit.point.clone();
     }
     // Empty space: the floor, if it is in front of us and not too far.
@@ -115,13 +106,18 @@ export function stage(
       // Movers keep wall time so forward predictions stay in the future.
       const head = at ?? Number.POSITIVE_INFINITY;
       const active = review ?? layersByName;
-      for (const [name, l] of Object.entries(active)) l.frame?.(name === "Live" ? time : head);
+      for (const [name, l] of Object.entries(active)) {
+        // mesh.frame skips hidden layers. Still resolve the current anchors for
+        // Photo and Agent cuts, including during a seek with Mesh switched off.
+        const resolveHidden = name === "Mesh" && cut && !l.group.visible;
+        if (resolveHidden) l.group.visible = true;
+        l.frame?.(name === "Live" ? time : head);
+        if (resolveHidden) l.group.visible = false;
+      }
       baseline.frame?.(head);
 
-      if (cut) {
-        bounds();
-        cutaway.update(true, camera.position, controls.target, floor, ceiling);
-      } else cutaway.update(false, camera.position, controls.target, floor, ceiling);
+      if (cut) bounds();
+      cutaway.update(cut, camera.position, room);
       renderer.render(scene, camera);
       const next = scaleBar(
         camera.position.distanceTo(controls.target),
@@ -186,30 +182,41 @@ export function stage(
       Object.entries(factories).map(([name, factory]) => [name, factory(source)]),
     ) as Record<LayerName, ReturnType<typeof mesh>>;
   const layersByName = createLayers();
-  let measured = "";
-  /** Floor and ceiling from the drawn reconstruction, refreshed when it changes. */
+  let measured: number[] | undefined;
   function bounds() {
-    const active = review ?? layersByName;
-    const sources = [active.Mesh.group, active.Photo.group, baseline.group];
-    const key =
-      sources.map((g) => String(g.children.length)).join(",") +
-      String(active.Mesh.group.userData.lod ?? 0);
-    if (key === measured) return;
-    measured = key;
+    const group = (review ?? layersByName).Mesh.group;
+    // A replacement anchor or LOD has a new node even when the count is unchanged.
+    const previous = measured;
+    if (
+      previous?.length === group.children.length &&
+      group.children.every((child, i) => previous[i] === child.id)
+    )
+      return;
+    measured = group.children.map((child) => child.id);
     const box = new T.Box3();
-    for (const group of sources)
-      group.traverse((node) => {
-        if (!(node instanceof T.Mesh) || !node.userData.pick) return;
-        const geometry = node.geometry as T.BufferGeometry;
-        if (!geometry.boundingBox) geometry.computeBoundingBox();
-        if (geometry.boundingBox)
-          box.union(geometry.boundingBox.clone().applyMatrix4(node.matrixWorld));
+    const surfaces: Surface[] = [];
+    group.updateWorldMatrix(true, true);
+    group.traverse((node) => {
+      if (!(node instanceof T.Mesh) || !node.userData.pick) return;
+      const geometry = node.geometry as T.BufferGeometry;
+      // Only the fallback keyframe depth grids carry photo UVs. Their noisy
+      // depth must not fabricate room planes or alter the inferred floor.
+      if (geometry.hasAttribute("uv")) return;
+      if (!geometry.boundingBox) geometry.computeBoundingBox();
+      if (geometry.boundingBox)
+        box.union(geometry.boundingBox.clone().applyMatrix4(node.matrixWorld));
+      surfaces.push({
+        position: geometry.getAttribute("position").array,
+        index: geometry.index?.array,
+        matrix: node.matrixWorld,
       });
-    if (box.isEmpty()) return;
-    floor = box.min.y;
-    ceiling = box.max.y;
+    });
+    room = box.isEmpty() ? null : fit(surfaces, box);
+    floor = room?.floor ?? grid.position.y;
     host.dataset.floor = floor.toFixed(2);
-    host.dataset.ceiling = ceiling.toFixed(2);
+    if (room?.ceiling == null) delete host.dataset.ceiling;
+    else host.dataset.ceiling = room.ceiling.toFixed(2);
+    host.dataset.walls = String(room?.walls.length ?? 0);
   }
   const layers = Object.values(layersByName);
   const baseline = tiles(context);
@@ -281,7 +288,6 @@ export function stage(
     /** Hide walls facing the camera and the ceiling. */
     cutaway(on: boolean) {
       cut = on;
-      measured = "";
       host.dataset.cutaway = String(on);
       invalidate();
     },

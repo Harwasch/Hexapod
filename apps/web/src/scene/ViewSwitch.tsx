@@ -21,6 +21,7 @@ export function ViewSwitch({
         {views.map(([layer, label, Icon]) => (
           <button
             key={layer}
+            data-layer={layer}
             aria-pressed={on.includes(layer)}
             title={
               layer === "Photo" && coverage

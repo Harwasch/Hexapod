@@ -16,8 +16,79 @@ final class Vectors: XCTestCase {
     XCTAssertEqual(result.batch?.id, first.id)
     XCTAssertEqual(result.batch?.kind, .update)
     XCTAssertEqual(result.removed, [last.id])
-    XCTAssertEqual(schedule.next([:]).removed, [first.id])
+    // A merge drops one anchor while another stays.
+    let other = UUID()
+    _ = schedule.next([id: 3, other: 3])
+    XCTAssertEqual(schedule.next([other: 3]).removed, [first.id])
   }
+  func testStopAndEmptyFramesNeverRemove() throws {
+    var schedule = MeshSchedule()
+    let ids = (0..<6).map { _ in UUID() }
+    let counts = Dictionary(uniqueKeysWithValues: ids.map { ($0, 600) })
+    for _ in 0..<12 { _ = schedule.next(counts) }
+    // A paused or re-run session delivers a frame with no mesh anchors.
+    XCTAssertEqual(schedule.next([:]).removed, [])
+    XCTAssertEqual(schedule.next(counts).removed, [])
+    // After Stop, a reset (every anchor gone) sends nothing at all.
+    let stopped = schedule.next([:], scanning: false)
+    XCTAssertEqual(stopped.removed, [])
+    XCTAssertNil(stopped.batch)
+    XCTAssertNil(schedule.next(counts, scanning: false).batch)
+  }
+  func testResetForgetsAnchorsWithoutRemoves() throws {
+    var schedule = MeshSchedule()
+    let ids = (0..<8).map { _ in UUID() }
+    let counts = Dictionary(uniqueKeysWithValues: ids.map { ($0, 300) })
+    for _ in 0..<8 { _ = schedule.next(counts) }
+    // Most anchors vanish in one frame: a reset, not a merge.
+    let kept = Array(ids.prefix(2))
+    let fresh = UUID()
+    var next = Dictionary(uniqueKeysWithValues: kept.map { ($0, 300) })
+    next[fresh] = 300
+    XCTAssertEqual(schedule.next(next).removed, [])
+    // Real merges still remove afterwards, judged against the anchors left.
+    let merged = try XCTUnwrap(kept.first)
+    next[merged] = nil
+    XCTAssertEqual(schedule.next(next).removed.count, 1)
+  }
+  func testTransientLossKeepsWireIDsAndOnlySentPartsCanBeRemoved() throws {
+    var schedule = MeshSchedule()
+    let id = UUID()
+    let first = try XCTUnwrap(schedule.next([id: 900]).batch)
+    XCTAssertTrue(schedule.next([:]).removed.isEmpty)
+    let next = schedule.next([id: 1])
+    XCTAssertTrue(next.removed.isEmpty)
+    XCTAssertEqual(next.batch?.id, first.id)
+    XCTAssertEqual(next.batch?.kind, .update)
+    XCTAssertTrue(schedule.next([id: 0]).removed.isEmpty)
+    XCTAssertEqual(schedule.next([id: 1]).batch?.id, first.id)
+  }
+
+  func testLargeMergeRequiresContinuityBeforeRetiringSentParts() throws {
+    var schedule = MeshSchedule()
+    let ids = (0..<6).map { _ in UUID() }
+    let counts = Dictionary(uniqueKeysWithValues: ids.map { ($0, 300) })
+    var original = Set<UInt32>()
+    for _ in ids { original.insert(try XCTUnwrap(schedule.next(counts).batch).id) }
+    let smaller = [ids[0]: 300]
+    XCTAssertTrue(schedule.next(smaller).removed.isEmpty)
+    for _ in ids {
+      let batch = try XCTUnwrap(schedule.next(counts).batch)
+      XCTAssertTrue(original.contains(batch.id))
+    }
+    // A surviving anchor may shrink on the same frame as a mass loss.
+    var grown = counts
+    grown[ids[0]] = 600
+    for _ in 0..<7 { _ = schedule.next(grown) }
+    XCTAssertTrue(schedule.next(smaller).removed.isEmpty)
+    XCTAssertEqual(schedule.next(counts).removed.count, 1)
+    let first = schedule.next(smaller)
+    XCTAssertTrue(first.removed.isEmpty)
+    original.remove(try XCTUnwrap(first.batch).id)
+    XCTAssertEqual(Set(schedule.next(smaller).removed), original)
+    XCTAssertTrue(schedule.next(smaller).removed.isEmpty)
+  }
+
   func testSharedVerticesKeepBothFaces() throws {
     var packet = Packet(.update, ms: 10)
     packet.values = [0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0]

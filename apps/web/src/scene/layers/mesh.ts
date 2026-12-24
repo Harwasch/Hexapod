@@ -20,6 +20,11 @@ function liveKey(id: string) {
 
 // Enough parallel reads to fill a link without starving Photo.
 const CONCURRENT = 6;
+// A live copy whose phone left or removed it stays drawn until the stored chunk
+// for the same anchor draws, never longer than HOLD_MS, and only GRACE_MS when
+// the stored head has no such chunk (a real merge).
+const HOLD_MS = 20000;
+const GRACE_MS = 5000;
 
 export const mesh: Factory = ({
   state,
@@ -73,6 +78,7 @@ export const mesh: Factory = ({
   }
   function draw(key: string, geometry: T.BufferGeometry, color: number, pose?: number[]) {
     const part = surface(geometry, color, pose);
+    anchors.get(key)?.();
     group.add(part.node);
     anchors.set(key, () => part.dispose());
   }
@@ -80,6 +86,32 @@ export const mesh: Factory = ({
   let pending = 0;
   let closed = false;
   const raw = new Set<string>();
+  const held = new Map<string, { since: number; cancel: () => void }>();
+  function hold(key: string) {
+    if (!raw.delete(key) || !anchors.has(key)) return;
+    const grace = setTimeout(invalidate, GRACE_MS);
+    // The live layer may be hidden or detached during a timeline review.
+    // Its frame callback cannot be relied on to enforce the upper bound.
+    const limit = setTimeout(() => {
+      release(key);
+      invalidate();
+    }, HOLD_MS);
+    held.set(key, {
+      since: Date.now(),
+      cancel() {
+        clearTimeout(grace);
+        clearTimeout(limit);
+      },
+    });
+  }
+  function release(key: string) {
+    const hold = held.get(key);
+    if (!hold) return;
+    hold.cancel();
+    held.delete(key);
+    anchors.get(key)?.();
+    anchors.delete(key);
+  }
 
   // Coarse first: the whole place at the lowest level in one read, then finer
   // levels replace it. Chunks committed after the manifest load individually.
@@ -177,15 +209,30 @@ export const mesh: Factory = ({
           : rows.filter((e) => e.layer === "photo" && e.class === "keyframe")
         ).map((e) => [e.id, e]),
       );
+      const now = Date.now();
+      const stored = held.size
+        ? new Map(rows.filter((e) => e.layer === "mesh").map((e) => [e.id, e]))
+        : undefined;
+      for (const [key, { since }] of held) {
+        const id = "mesh:" + key.slice("\0live:".length);
+        const row = stored?.get(id);
+        const drawn = anchors.has(id) || (!!row && !!coarse && row.version <= covered);
+        if (drawn || now - since >= HOLD_MS || (!row && now - since >= GRACE_MS)) release(key);
+      }
       for (const [id, job] of saved)
         if (wanted.get(id)?.version !== job.version) {
           job.abort.abort();
+          // At the live head a queued replacement can take several frames.
+          // Keep the old surface until draw swaps it. Never do this on rewind.
+          if (ms === Infinity && wanted.get(id)?.layer === "mesh" && anchors.has(id)) continue;
           saved.delete(id);
           anchors.get(id)?.();
           anchors.delete(id);
         }
       // Nearest first, so the view the user is looking at fills in first.
-      const queue = Array.from(wanted.values()).filter((e) => !saved.has(e.id));
+      const queue = Array.from(wanted.values()).filter(
+        (e) => saved.get(e.id)?.version !== e.version,
+      );
       const distance = (pose: number[]) =>
         where.fromArray(pose).distanceToSquared(camera.position) || 0;
       if (queue.length > CONCURRENT - pending)
@@ -202,7 +249,10 @@ export const mesh: Factory = ({
             if (e.layer === "photo") draw(id, depthPatch(data).geometry, 0xb4c6d8, e.pose);
             else {
               const p = decode(new Uint8Array(data));
-              if (p.kind === "add" || p.kind === "update") draw(id, triangles(p), p.color, e.pose);
+              if ((p.kind !== "add" && p.kind !== "update") || !p.indices.length) return;
+              draw(id, triangles(p), p.color, e.pose);
+              const key = liveKey(id);
+              if (key) release(key);
             }
           })
           .catch(() => {
@@ -217,12 +267,12 @@ export const mesh: Factory = ({
     packet(id, p) {
       if (!("anchor" in p)) return;
       const key = "\0live:" + id + ":" + String(p.anchor);
-      anchors.get(key)?.();
-      anchors.delete(key);
       if (p.kind === "remove") {
-        raw.delete(key);
+        hold(key);
+        if (!closed) invalidate();
         return;
       }
+      release(key);
       // The room copy is newer than the saved revision of the same anchor.
       const stored = "mesh:" + id + ":" + String(p.anchor);
       anchors.get(stored)?.();
@@ -233,19 +283,19 @@ export const mesh: Factory = ({
       draw(key, triangles(p), p.color);
     },
     leave(id) {
-      for (const key of raw) {
-        if (!key.startsWith("\0live:" + id + ":")) continue;
-        anchors.get(key)?.();
-        anchors.delete(key);
-        raw.delete(key);
-      }
+      // No gap: each live copy goes only once its stored chunk is on screen.
+      for (const key of raw) if (key.startsWith("\0live:" + id + ":")) hold(key);
+      if (!closed) invalidate();
     },
     dispose() {
       closed = true;
       lodAbort.abort();
       coarse?.dispose();
       saved.forEach((job) => job.abort.abort());
+      held.forEach((hold) => hold.cancel());
+      held.clear();
       anchors.forEach((remove) => remove());
+      anchors.clear();
       edgeMaterial.dispose();
     },
   };

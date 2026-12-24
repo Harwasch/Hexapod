@@ -171,6 +171,13 @@ class Settings(BaseSettings):
     text_encoder_dir: Path | None = None
     text_encoder_threads: int = 1
 
+    # Scene reads hide what the retired rules-based agent worker (tools/live/agent, no longer
+    # spawned by the supervisor) wrote to the agent/* layers: its walls, floors and furniture
+    # boxes. They are recognised by that worker's id and evidence scheme
+    # (app/services/scene_history.py, `rules_agent`), never by layer, so the real agent's
+    # commits on the same layers still show. Nothing is deleted: false shows them again.
+    scene_hide_rules_agent: bool = True
+
     cesium_ion_server_token: str | None = None
     cesium_ion_api_base: str = "https://api.cesium.com"
 

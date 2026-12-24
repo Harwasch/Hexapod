@@ -116,19 +116,17 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
       await page.mouse.up();
       await page.getByRole("button", { name: "Reset camera" }).click();
     }
+    // Stop follows the demo's agent pass. Its retired shell no longer appears in snapshots.
     await expect
-      .poll(async () => (await snapshot()).elements.some((e) => e.layer === "agent/shell"), {
+      .poll(async () => (await snapshot()).scene.stoppedAt, {
         intervals: [250],
         timeout: 35000,
       })
-      .toBe(true);
+      .toBeTruthy();
+    // The demo still runs the old rules-based agent pass. Its shapes are stored
+    // but never shown: the Agent model layer waits for an agent model's commit.
     await layer("Model").click();
-    await expect(stage).toHaveAttribute("data-agent-shell", /^[1-9]/, { timeout: 35000 });
-    await shot("shell");
-    await expect(stage).toHaveAttribute("data-agent-big", /^[1-9]/);
-    await shot("furniture");
-    await expect(stage).toHaveAttribute("data-agent-small", /^[1-9]/);
-    await expect(stage).toHaveAttribute("data-agent-committed", /^[1-9]/);
+    await expect(stage).toHaveAttribute("data-agent-empty", "true");
     await shot("objects");
     await layer("Real").click();
     const quality = page.getByRole("region", { name: "Improve scan" });
@@ -185,11 +183,6 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
     await expect.poll(async () => (await changed()).length).toBeGreaterThan(0);
     const after = await snapshot();
     expect(after.scene).toMatchObject({ quality: "high", keepImproving: true, buildJobId: null });
-    const chair = before.elements.find((e) => e.class === "chair" && e.layer === "agent/big");
-    expect(chair).toBeDefined();
-    const moved = after.elements.find((e) => e.id === chair?.id);
-    expect(moved?.pose).not.toEqual(chair?.pose);
-    expect(moved?.evidenceRefs[0]).toBe(chair?.evidenceRefs[0]);
     for (const tile of await changed()) {
       const old = before.elements.find((e) => e.id === tile.id);
       expect(old).toBeDefined();
@@ -210,6 +203,9 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
     await shot("history-scan");
     await page.getByRole("button", { name: "Now", exact: true }).click();
     await expect(stage).toHaveAttribute("data-moved", "1");
+    // By now the demo's rules-based pass has written its shapes; none are served.
+    expect((await snapshot()).elements.filter((e) => e.layer.startsWith("agent"))).toEqual([]);
+    await expect(stage).toHaveAttribute("data-agent-empty", "true");
     if (movie) await cdp.send("Page.stopScreencast");
     expect(errors).toEqual([]);
   } finally {

@@ -66,7 +66,7 @@
         transform: alignment * frame.camera.transform, timing: timing,
         image: plan.video ? copyImage(frame.capturedImage) : nil,
         depth: plan.depth ? frame.sceneDepth.flatMap { depth($0.depthMap, ms: ms) } : nil,
-        mesh: plan.mesh ? anchors.next(frame, alignment: alignment) : []))
+        mesh: plan.mesh ? anchors.next(frame, alignment: alignment, scanning: recording) : []))
     }
 
     // Scale both NV12 planes synchronously. No lazy CIImage or GPU command
@@ -136,12 +136,12 @@
   // Refresh one bounded section each tick, including unchanged geometry for late subscribers.
   private struct AnchorPreview {
     private var schedule = MeshSchedule()
-    mutating func next(_ frame: ARFrame, alignment: simd_float4x4) -> [Packet] {
+    mutating func next(_ frame: ARFrame, alignment: simd_float4x4, scanning: Bool) -> [Packet] {
       let anchors = frame.anchors.compactMap { $0 as? ARMeshAnchor }
       let counts = Dictionary(
         anchors.map { ($0.identifier, $0.geometry.faces.count) },
         uniquingKeysWith: { _, last in last })
-      let (removed, batch) = schedule.next(counts)
+      let (removed, batch) = schedule.next(counts, scanning: scanning)
       var packets = removed.map { key in
         var packet = Packet(.remove, ms: nowMS())
         packet.anchor = key

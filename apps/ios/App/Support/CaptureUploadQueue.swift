@@ -37,6 +37,15 @@ import Upload
   #endif
   private(set) var offline = false
   private var resuming = false
+  private var livePriority = false
+
+  func setLivePriority(_ active: Bool) {
+    livePriority = active
+    for uploader in uploaders.values {
+      Task { await uploader.setLivePriority(livePriority) }
+    }
+  }
+
   private var preparationFailures: Set<String> = []
   private let fixtureAPI: (any FixtureCaptureServing)?
   init(fixtureAPI: (any FixtureCaptureServing)? = LaunchMode.current.captureAPI) {
@@ -168,6 +177,8 @@ import Upload
       }
       return true
     case .wait:
+      // A cold processing wake during back-off must still schedule the next attempt.
+      if states[id] == nil { states[id] = state }
       if issues[id] == nil { issues[id] = "Retry upload" }
       return false
     case .failed(let reason):
@@ -320,6 +331,7 @@ import Upload
       }
       issues[id] = nil
       do {
+        if livePriority { await uploader.setLivePriority(true) }
         try await uploader.resume()
       } catch UploadError.archiveIncomplete {
         return true
@@ -375,10 +387,11 @@ import Upload
   }
 
   func resumeQueued(root: URL = LaunchMode.current.captureRoot, models: ModelQueue) async {
-    guard !resuming else { return }
+    guard !resuming, !Task.isCancelled else { return }
     resuming = true
     defer { resuming = false }
     let captures = await models.restore(root: root)
+    guard !Task.isCancelled else { return }
     // Newest first and side by side (at most four control flows at a time), so an
     // old upload can never hold the one just recorded.
     let order = captures.filter { !$0.interrupted }.map { ($0, Self.recorded($0)) }
@@ -387,13 +400,20 @@ import Upload
     var remaining = order.makeIterator()
     let workers = (0..<min(order.count, Self.parallelStarts)).map { _ in
       Task { @MainActor in
-        while let capture = remaining.next() {
+        while !Task.isCancelled, let capture = remaining.next() {
           await start(capture, siteName: nil, siteID: nil)
+          if Task.isCancelled { return }
           if CloudRefineIntent.pending(for: capture) { monitorRefinement(capture) }
         }
       }
     }
-    for worker in workers { await worker.value }
+    // Expiration stops this pass from claiming more captures. Already started uploads
+    // have their own lifetime, including PUTs now owned by the background session.
+    await withTaskCancellationHandler {
+      for worker in workers { await worker.value }
+    } onCancel: {
+      for worker in workers { worker.cancel() }
+    }
     uploadRevision += 1
   }
 
@@ -522,6 +542,7 @@ import Upload
           self?.uploadRevision += 1
           completion()
         }
+        await uploader.setLivePriority(livePriority)
         return
       } catch {
         UploadDiagnostics.record(error, in: capture.uploadDirectory,
@@ -529,6 +550,13 @@ import Upload
       }
     }
     completion()
+  }
+
+  /// Whether iOS should be asked to sign windows again while the app is closed.
+  var hasUnfinishedUploads: Bool {
+    // Backgrounding can beat inventory restore or the first upload.json write.
+    resuming || !starts.isEmpty || UploadRefresh.needed(
+      states.compactMap { preparationFailures.contains($0.key) ? nil : $0.value })
   }
 
   nonisolated static func progress(_ state: UploadState?) -> Double {

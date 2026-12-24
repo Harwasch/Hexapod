@@ -117,8 +117,13 @@ test("a place builds up from recorded frames and a live phone", async ({ page })
   await expect(page.getByRole("slider", { name: "Time" })).toBeVisible();
   await expect(canvas).toHaveAttribute("data-photo-at", /\d+/);
   await expect(stage).toHaveAttribute("data-keyframes", "2");
+  await expect(stage).toHaveAttribute("data-photo-visible", "true");
   await toggle("Shape");
+  await expect(stage).toHaveAttribute("data-photo-visible", "false");
+  await expect(stage).toHaveAttribute("data-mesh-visible", "true");
   await expect(stage).toHaveAttribute("data-mesh", "2");
+  // The Mesh layer is displaying photo depth fallback, not stored room planes.
+  await expect(stage).toHaveAttribute("data-walls", "0");
   await toggle("Trail");
   await toggle("Live");
   await toggle("Model");
@@ -143,8 +148,24 @@ test("a place builds up from recorded frames and a live phone", async ({ page })
     }),
   );
   await expect(stage).toHaveAttribute("data-mesh", "1");
+  await expect(stage).toHaveAttribute("data-walls", "1");
+  // Replacing an anchor in place leaves the child count unchanged.
+  await send(
+    "mesh",
+    encode({
+      kind: "update",
+      anchor: 1,
+      color: 0xa6c6e8,
+      ms: time + 1,
+      values: [-2, 0, 0, 2, 0, 0, 0, 0, -3],
+      indices: [0, 1, 2],
+    }),
+  );
+  await expect(stage).toHaveAttribute("data-walls", "0");
   await toggle("Model");
   await toggle("Trail");
+  await expect(stage).toHaveAttribute("data-cameras-visible", "true");
+  await expect(stage).toHaveAttribute("data-live-visible", "false");
   await drawn("cameras");
   await send(
     "state",
@@ -165,8 +186,12 @@ test("a place builds up from recorded frames and a live phone", async ({ page })
   await drawn("live");
   await toggle("Live");
   await expect(page.locator("video")).toBeHidden();
-  await toggle("Model");
-  await expect(page.getByRole("button", { name: "Model" })).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    page.locator("nav").getByRole("button", { name: "Model", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  // Empty until an agent model commits: no words, a dimmed chip.
+  await expect(stage).toHaveAttribute("data-agent-empty", "true");
+  await expect(page.locator(".agent-key")).toHaveCount(0);
   await shot("agent-empty");
   const model = {
     ...element(4, 0),
@@ -182,5 +207,6 @@ test("a place builds up from recorded frames and a live phone", async ({ page })
     ),
   );
   await expect(stage).toHaveAttribute("data-agent-model", "4");
+  await expect(stage).toHaveAttribute("data-agent-empty", "false");
   await drawn("agent");
 });

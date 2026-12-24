@@ -27,7 +27,9 @@ from urllib.request import Request, urlopen
 from uuid import UUID
 
 # change owns mover tracking, registration gating and the refinement consumer.
-WORKERS = ("buildup", "agent", "change", "refine")
+# The rules-based agent worker (python -m agent) is no longer spawned: the Agent
+# model layer is only for an agent model's commits (Harrison, 2026-12-23).
+WORKERS = ("buildup", "change", "refine")
 
 
 def log(event: str, **fields: object) -> None:
@@ -73,6 +75,7 @@ _EVENT_FIELDS = {
     "room_join_failed": {"worker", "scene", "stage", "reason"},
     "agent_checked": {"checked", "committed"},
     "gpu_budget": {"state"},
+    "mesh_remove_burst_ignored": {"reason", "removes", "chunks"},
 }
 STDERR_LIMIT = 1 << 20  # bytes kept per worker; older diagnostics are discarded
 

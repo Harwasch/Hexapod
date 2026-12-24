@@ -560,8 +560,8 @@ HEAVY_CPUS=8 heavy uv run python -m scripts.prod_smoke https://twin-api.fly.dev 
 Expect exit zero and one JSON report with `ok`, `joined` and `deleted` true.
 The Simulated phone and subscriber share a monotonic clock. Pose and mesh
 p50/p95 measure send → room → receive in milliseconds. The first SPZ preview
-and shell times include worker startup and API polling. After Stop, the
-fixture solves both mounts against a noisy simulated phone sweep, saves
+and first stored mesh chunk times include worker startup and API polling.
+After Stop, the fixture solves both mounts against a noisy simulated phone sweep, saves
 calibrations and publishes the two Tapos. Check both registration results.
 Use `--join-only` for the workflow's short check. Neither mode creates a capture
 or requests GPU training.
@@ -608,8 +608,16 @@ Independent archived captures and their R2 objects survive scene deletion.
   may continue. Empty scenes retain a slot for 30 seconds. `MAX_SCENES` defaults
   to 2. Check JSON `scene_start`, `worker_start`, `worker_exit`, `scene_stop`
   and `discovery_failed` lines. Worker retries back off to 60 seconds.
+  The supervised workers are `buildup`, `change` and `refine`. The Agent model
+  layer stays empty until a model publishes. To inspect archived rules-based
+  shapes again, set `SCENE_HIDE_RULES_AGENT=false` on the API and rebuild the
+  viewer with `HIDE_RULES_AGENT` set to `false` in `scene/layers/agent.ts`.
+  Neither switch restarts the retired worker.
 - The change process tracks movers, checks registration and consumes the
-  refinement listener's per-scene queue. It waits for a measured floor.
+  refinement listener's per-scene queue. It uses the floor tile when available.
+  After a phone scan stops, it can fit the room from stored mesh chunks and
+  infer a missing floor from the lowest mesh point. Without enough geometry
+  it waits for a usable baseline.
   The home hub still owns RTSP, private baseline files and image-based mount
   solves. Cloud subscribers reject lost or drifting mounts. The scene image
   uses the CPU SPZ path. The separate Modal release handles pipeline jobs.
@@ -657,7 +665,7 @@ Measure scan start from cold with `scene-room.yml` and `full_smoke=true`,
 `cold_smoke=true`: the smoke skips deployment, waits up to 15 minutes for both
 apps to stop naturally, wakes them once as the app does, starts the scan at once and reports
 `wake`, `roomJoinedSeconds`, `firstLiveElementSeconds`, `firstSplatSeconds` and
-`firstShellSeconds`. A run without `cold_smoke` gives the warm figures.
+`firstMeshSeconds`. A run without `cold_smoke` gives the warm figures.
 
 ### Cost and rollback
 

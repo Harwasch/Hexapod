@@ -20,6 +20,7 @@ from app.api.v1.scenes import (
     founding,
     mint,
     operator,
+    preview_pixels,
     save,
     scene,
     stop_scan,
@@ -31,7 +32,14 @@ from app.api.v1.scenes import (
 from app.models.base import utcnow
 from app.models.scene import Element, Revision, Scene, ScenePreview, SceneScan, Sensor
 from app.schemas import scene as s
-from app.services import browser_pairing, live_wake, phone_access, place_pairing, scan_build
+from app.services import (
+    browser_pairing,
+    keyframes,
+    live_wake,
+    phone_access,
+    place_pairing,
+    scan_build,
+)
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.phone_device import check_scan, device_hash
 from app.services.place_transfer import belongs, rebase, without_visit
@@ -144,7 +152,10 @@ def baseline(db: Session, place: UUID, sid: UUID | None = None) -> list[View]:
         stmt.order_by(Element.version.in_(founding).desc(), Element.version.desc()).limit(12)
     ):
         try:
-            views.append(read_view(row.data["pose"], blob))
+            pose = row.data["pose"]
+            views.append(
+                read_view(pose, keyframes.cached((str(place), row.version), blob, row.id, pose))
+            )
         except InvalidInputError:
             continue
     return views
@@ -633,7 +644,7 @@ def suggestion_thumbnail(scan_id: UUID, request: Request, db: DbSession) -> Resp
     if not preview:
         raise NotFoundError("thumbnail", scan_id)
     return Response(
-        thumbnail(preview.content, (320, 320)),
+        thumbnail(preview_pixels(db, preview), (320, 320)),
         media_type="image/jpeg",
         headers={"Cache-Control": "private, no-store"},
     )
@@ -642,7 +653,7 @@ def suggestion_thumbnail(scan_id: UUID, request: Request, db: DbSession) -> Resp
 @router.get("/{scene_id}/thumbnail/{version}", dependencies=viewer, response_class=Response)
 def cover(scene_id: UUID, version: int, db: DbSession) -> Response:
     preview = visible_preview(db, scene_id, version)
-    data = thumbnail(preview.content)
+    data = thumbnail(preview_pixels(db, preview))
     return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
 
 

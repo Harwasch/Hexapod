@@ -39,7 +39,14 @@ from app.models.scene import (
     Sensor,
 )
 from app.schemas import scene as s
-from app.services import browser_pairing, live_wake, place_lod, place_retention, scan_build
+from app.services import (
+    browser_pairing,
+    keyframes,
+    live_wake,
+    place_lod,
+    place_retention,
+    scan_build,
+)
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError, UnauthorizedError
 from app.services.phone_device import check_scan, device_id
 from app.services.scene_history import (
@@ -793,6 +800,21 @@ def visible_preview(db: Session, scene_id: UUID, version: int) -> ScenePreview:
     return row
 
 
+def preview_pixels(db: Session, row: ScenePreview) -> bytes:
+    scene_id, version = row.scene_id, row.version
+    content = row.content
+    if content[:4] == b"T2KF":
+        # Old video keyframes are turned and clipped; every reader gets sensor pixels.
+        element = db.scalar(
+            select(Element).where(Element.scene_id == scene_id, Element.version == version)
+        )
+        if element is not None:
+            content = keyframes.cached(
+                (str(scene_id), version), content, element.id, element.data.get("pose")
+            )
+    return content
+
+
 @router.get(
     "/{scene_id}/previews/{version}",
     dependencies=viewer,
@@ -806,8 +828,16 @@ def preview(
     max: Annotated[int | None, Query(ge=32, le=place_lod.PHOTO_MAX)] = None,
 ) -> Response:
     row = visible_preview(db, scene_id, version)
+    content = preview_pixels(db, row)
+    if max and content.startswith(b"T2KF"):
+        longest = max
+        content = keyframes.variant(
+            (str(scene_id), version, longest),
+            content,
+            lambda: place_lod.small_keyframe(content, longest),
+        )
     return Response(
-        place_lod.small_keyframe(row.content, max) if max else row.content,
+        content,
         media_type="application/octet-stream",
         headers={
             "Cache-Control": "private, no-store",
