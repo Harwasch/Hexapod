@@ -534,3 +534,52 @@ def test_late_conflict_rolls_back_the_entire_publish(
     with pytest.raises(photo.PhotoRefusedError):
         photo.publish(db, scan.capture_id, out)
     assert head.version == version and current(db, head) == before
+
+
+def test_undo_restores_only_the_replaced_layer_and_keeps_history(
+    db: Session, scan_files: tuple[Path, Path, list[dict[str, Any]]]
+) -> None:
+    from app.scripts import fullres_photo as script
+
+    _, out, frames = scan_files
+    head, scan = place(db, frames)
+    assert scan.capture_id is not None
+    before = current(db, head)
+    photo.publish(db, scan.capture_id, out)
+    db.commit()
+    full = current(db, head)
+    assert script.undo(db, scan, apply=False) == 8
+    assert current(db, head) == full
+    assert script.undo(db, scan, apply=True) == 8
+    after = current(db, head)
+    assert before.keys() == after.keys()
+    for key, old in before.items():
+        if key in full:
+            assert after[key] == old
+        else:
+            assert after[key].version > old.version
+            restored = db.get(ScenePreview, (head.id, after[key].version))
+            original = db.get(ScenePreview, (head.id, old.version))
+            assert restored and original and restored.content == original.content
+    for e in full.values():
+        assert db.get(ScenePreview, (head.id, e.version))
+    with pytest.raises(ConflictError):
+        script.undo(db, scan, apply=True)
+
+
+def test_undo_refuses_a_later_edit(
+    db: Session, scan_files: tuple[Path, Path, list[dict[str, Any]]]
+) -> None:
+    from app.scripts import fullres_photo as script
+
+    _, out, frames = scan_files
+    head, scan = place(db, frames)
+    assert scan.capture_id is not None
+    photo.publish(db, scan.capture_id, out)
+    db.commit()
+    edited = next(e for e in current(db, head).values() if e.source == "capture")
+    revise(head.id, s.RevisionCreate(op="remove", id=edited.id), db)
+    before = current(db, head)
+    with pytest.raises(ConflictError):
+        script.undo(db, scan, apply=True)
+    assert current(db, head) == before
