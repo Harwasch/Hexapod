@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Mesh, MeshBasicMaterial, Object3D } from "three";
 import type { Packet } from "@twin/live";
-import { overall, wakeMachine, waking, WAKING_MAX_MS } from "./waking";
+import { overall, SETTLE_ITEMS, wakeMachine, waking, WAKING_MAX_MS } from "./waking";
 
 const pose = (x = 0): Packet => ({ kind: "pose", ms: 0, values: [x, 1, 0, 0, 0, 0, 1] });
 
@@ -18,7 +18,11 @@ describe("wakeMachine", () => {
     expect(m.phase).toBe("coarse");
     m.content(200, 2);
     expect(m.phase).toBe("coarse");
-    m.content(300, 3);
+    // A few slivers of mesh thin the hint but do not end it.
+    m.content(250, 2 + SETTLE_ITEMS / 2);
+    expect(m.phase).toBe("coarse");
+    expect(m.progress(2 + SETTLE_ITEMS / 2)).toBe(0.5);
+    m.content(300, 2 + SETTLE_ITEMS);
     expect(m.phase).toBe("settled");
     m.pose();
     m.coarse();
@@ -55,7 +59,7 @@ describe("wakeMachine", () => {
   it("wakes again after leaving", () => {
     const m = wakeMachine();
     m.join(0, 0);
-    m.content(1, 1);
+    m.content(1, SETTLE_ITEMS);
     expect(m.phase).toBe("settled");
     m.leave();
     expect(m.phase).toBe("idle");
@@ -81,7 +85,7 @@ describe("waking layer", () => {
     let content = 0;
     const invalidate = vi.fn();
     const layer = waking({ invalidate }, () => content);
-    return { layer, invalidate, grow: () => (content += 1) };
+    return { layer, invalidate, grow: () => (content += SETTLE_ITEMS) };
   }
 
   it("shows a shimmering marker at the live pose, then fades it once content arrives", () => {

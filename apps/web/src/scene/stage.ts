@@ -10,7 +10,7 @@ import { photo } from "./layers/photo";
 import type { memory, Snapshot } from "./store";
 import { journal } from "./journal";
 import { tiles } from "./layers/tiles";
-import { waking } from "./layers/waking";
+import { SETTLE_ITEMS, waking } from "./layers/waking";
 import { cutaway as cutawayShader, fit, hidden, type Room, type Surface } from "./cutaway";
 import { orbit } from "./orbit";
 
@@ -215,10 +215,13 @@ export function stage(
   const layers = Object.values(layersByName);
   const baseline = tiles(context);
   scene.add(baseline.group);
-  // Reconstruction the phone's waking marker waits for: drawn mesh and photo items.
+  // Reconstruction the phone's waking marker waits for: drawn mesh chunks, and
+  // photo items, each of which carries as much colour as SETTLE_ITEMS chunks.
   const wake = waking(
     context,
-    () => layersByName.Mesh.group.children.length + layersByName.Photo.group.children.length,
+    () =>
+      layersByName.Mesh.group.children.length +
+      SETTLE_ITEMS * layersByName.Photo.group.children.length,
   );
   scene.add(wake.group);
   let review: ReturnType<typeof createLayers> | null = null;

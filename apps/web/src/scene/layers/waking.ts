@@ -11,6 +11,13 @@ import type { Context } from "./layer";
  */
 export type Phase = "idle" | "joined" | "pose" | "coarse" | "settled";
 
+/**
+ * How much new reconstruction replaces the hint: eight mesh chunks, or one
+ * photo projection (the stage weighs a photo item as eight). The colour hint
+ * thins as this fills, and the phone settles once it is full.
+ */
+export const SETTLE_ITEMS = 8;
+
 /** Give up waiting after this long, so a phone that never builds stops shimmering. */
 export const WAKING_MAX_MS = 60_000;
 
@@ -58,7 +65,12 @@ export function wakeMachine() {
     },
     content(now: number, count: number) {
       if (phase === "idle" || phase === "settled") return;
-      if (count > baseline || now - since > WAKING_MAX_MS) phase = "settled";
+      if (count >= baseline + SETTLE_ITEMS || now - since > WAKING_MAX_MS) phase = "settled";
+    },
+    /** 0 before any new reconstruction, 1 once it is enough to settle. */
+    progress(count: number) {
+      if (phase === "idle") return 0;
+      return Math.min(1, Math.max(0, (count - baseline) / SETTLE_ITEMS));
     },
     leave() {
       phase = "idle";
@@ -92,7 +104,8 @@ const COARSE_H = 27;
 const WHITE = new T.Color(0xffffff);
 const tint = new T.Color();
 
-function radial(size: number, inner: string) {
+/** A soft round spot: `inner` at the centre, held to `hold` of the radius, clear at the edge. */
+function radial(size: number, inner: string, hold = 0) {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = size;
   const g = canvas.getContext("2d");
@@ -100,6 +113,7 @@ function radial(size: number, inner: string) {
     const r = size / 2;
     const fill = g.createRadialGradient(r, r, 0, r, r, r);
     fill.addColorStop(0, inner);
+    if (hold) fill.addColorStop(hold, inner);
     fill.addColorStop(1, "rgba(255,255,255,0)");
     g.fillStyle = fill;
     g.fillRect(0, 0, size, size);
@@ -171,7 +185,7 @@ export function waking(context: Pick<Context, "invalidate">, content: () => numb
         blending: T.AdditiveBlending,
       }),
     );
-    halo.scale.setScalar(0.42);
+    halo.scale.setScalar(0.6);
     halo.renderOrder = 7;
     // Coarse colour: the preview video, drawn small and soft-edged, so it reads
     // as a hint of the room rather than a photo.
@@ -275,7 +289,7 @@ export function waking(context: Pick<Context, "invalidate">, content: () => numb
     );
     return true;
   }
-  const vignette = radial(64, "rgba(255,255,255,1)");
+  const vignette = radial(64, "rgba(255,255,255,1)", 0.5);
   let last: Phase | null = null;
 
   return {
@@ -322,8 +336,7 @@ export function waking(context: Pick<Context, "invalidate">, content: () => numb
         if (current === "settled" && s.settledAt === null) s.settledAt = now;
         // How much of the waking marker is left: 1 while waking, to 0 on settling.
         let left = machine.posed ? 1 : 0;
-        if (s.settledAt !== null)
-          left = still ? 0 : Math.max(0, 1 - (now - s.settledAt) / FADE_MS);
+        if (s.settledAt !== null) left = still ? 0 : Math.max(0, 1 - (now - s.settledAt) / FADE_MS);
         if (current === "idle") left = 0;
         s.root.visible = machine.posed && left > 0;
         if (!s.root.visible) continue;
@@ -333,8 +346,8 @@ export function waking(context: Pick<Context, "invalidate">, content: () => numb
           const line = s.ripples[i];
           if (!line) continue;
           const r = still ? 0.35 : (t + i / 2) % 1;
-          line.scale.setScalar(0.51 * (1 + 0.32 * r));
-          line.material.opacity = left * 0.62 * (1 - r) * (still && i ? 0 : 1);
+          line.scale.setScalar(0.51 * (1 + 0.55 * r));
+          line.material.opacity = left * 0.8 * (1 - r) * (still && i ? 0 : 1);
         }
         const beat = still
           ? 0.5
@@ -343,7 +356,9 @@ export function waking(context: Pick<Context, "invalidate">, content: () => numb
         s.board.visible = s.coarseAt !== null;
         if (s.coarseAt !== null) {
           const rise = still ? 1 : Math.min(1, (now - s.coarseAt) / 500);
-          s.board.material.opacity = 0.62 * rise * left;
+          // The hint thins as real reconstruction takes its place.
+          const room = 1 - 0.7 * machine.progress(count);
+          s.board.material.opacity = 0.78 * rise * left * room;
         }
         animating ||= !still && left > 0;
       }

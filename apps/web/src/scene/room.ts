@@ -301,7 +301,9 @@ export function join(
   function joined(identity: string) {
     if (!identity.startsWith("sensor:")) return;
     const id = identity.slice(7);
-    if (!retired.has(id) && !sensors.get(id)?.bridge) view.join(id);
+    // Only phones wake. A sensor not yet in the roster is a phone joining now.
+    const s = sensors.get(id);
+    if (!retired.has(id) && (!s || (s.color === 0xffb400 && !s.bridge))) view.join(id);
   }
   room.on(RoomEvent.ParticipantConnected, (person) => {
     joined(person.identity);
