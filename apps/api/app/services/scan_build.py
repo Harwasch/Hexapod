@@ -78,7 +78,13 @@ def dispatch_fullres(db: Session, head: SceneScan, background: BackgroundTasks) 
     still missing live segments, another run of the capture in flight): the live
     result simply stays. The job id is deterministic, so this queues at most once.
     """
-    if not head.capture_id or head.quality != "fast" or not head.sensor_id:
+    if (
+        not head.capture_id
+        or head.quality != "fast"
+        or not head.sensor_id
+        or head.stopped_at is None
+        or head.deleted_at is not None
+    ):
         return
     cid = head.capture_id
     try:

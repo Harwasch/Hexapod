@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import gzip
+import io
 import json
 import struct
 import sys
@@ -20,16 +21,18 @@ from uuid import UUID, uuid4
 
 import numpy as np
 import pytest
+from PIL import Image
 from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 import app.worker.pipeline_bridge  # noqa: F401 - puts tools/pipeline on sys.path
-from app.api.v1.scenes import append
+from app.api.v1.scenes import append, revise
 from app.models import Capture, CaptureFile, Job
 from app.models.enums import CaptureKind, RunStatus, UploadStatus
 from app.models.scene import Revision, Scene, ScenePreview, SceneScan, Sensor
 from app.schemas import scene as s
+from app.services.errors import ConflictError
 from app.services.relocalize import matrix, pose_of
 from app.services.scene_history import visible_elements
 from app.storage import S3Storage
@@ -83,6 +86,13 @@ def element(key: str, cls: str, pose: list[float], refs: list[str]) -> s.Element
     )
 
 
+def preview(width: int = 640) -> str:
+    image = io.BytesIO()
+    Image.new("RGB", (width, width * 9 // 16)).save(image, "JPEG", quality=88)
+    header = struct.pack("<4sHH4fH", b"T2KF", 1, 1, 0.78, 1.39, 0.5, 0.5, 2000)
+    return base64.b64encode(header + image.getvalue()).decode()
+
+
 def place(
     db: Session,
     frames: list[dict[str, Any]],
@@ -112,7 +122,7 @@ def place(
     db.flush()
     sid = str(phone.id)
     at = STARTED + timedelta(seconds=30)
-    blob = base64.b64encode(b"T2KF-live-preview").decode()
+    blob = preview()
     rng = np.random.default_rng(7)
 
     def write(value: s.ElementCreate) -> None:
@@ -220,7 +230,7 @@ def test_publish_replaces_live_photos_in_the_place_frame(
     assert live <= past
 
 
-def test_a_rerun_aligns_to_the_previous_full_layer(
+def test_a_rerun_leaves_the_previous_full_layer_unchanged(
     db: Session, scan_files: tuple[Path, Path, list[dict[str, Any]]]
 ) -> None:
     _, out, frames = scan_files
@@ -235,7 +245,7 @@ def test_a_rerun_aligns_to_the_previous_full_layer(
     assert first.keys() == second.keys()
     for key, e in second.items():
         if e.source == "capture":
-            assert e.version > first[key].version
+            assert e == first[key]
             assert np.allclose(e.pose, first[key].pose, atol=1e-6)
 
 
@@ -372,3 +382,155 @@ def test_a_retired_sensor_refuses(
     with pytest.raises(photo.PhotoRefusedError, match="retired"):
         photo.publish(db, scan.capture_id, out)  # type: ignore[arg-type]
     db.rollback()
+
+
+@pytest.mark.parametrize(
+    "problem", ["running", "high", "empty", "sparse", "wrong_pose", "collision"]
+)
+def test_unsafe_replacements_leave_the_scene_alone(
+    db: Session, scan_files: tuple[Path, Path, list[dict[str, Any]]], tmp_path: Path, problem: str
+) -> None:
+    _, out, frames = scan_files
+    head, scan = place(db, frames[:6] if problem == "sparse" else frames)
+    assert scan.capture_id is not None
+    if problem == "running":
+        scan.stopped_at = None
+    elif problem == "high":
+        scan.quality = "high"
+    elif problem == "empty":
+        document = json.loads((out / photo.DOCUMENT).read_text())
+        document.update(keyframes=[], tiles=[])
+        (tmp_path / photo.DOCUMENT).write_text(json.dumps(document))
+        out = tmp_path
+    elif problem == "wrong_pose":
+        scan.pose = pose_of(np.eye(4))
+    elif problem == "collision":
+        entry = json.loads((out / photo.DOCUMENT).read_text())["keyframes"][0]
+        key = f"kf:{scan.sensor_id}:full{entry['index']:05d}"
+        revise(
+            head.id,
+            s.RevisionCreate(
+                op="upsert", element=element(key, "keyframe", pose_of(PLACE), ["other"])
+            ),
+            db,
+        )
+    db.commit()
+    before = current(db, head)
+    with pytest.raises(photo.PhotoRefusedError):
+        photo.publish(db, scan.capture_id, out)
+    db.rollback()
+    assert current(db, head) == before
+
+
+def test_only_video_and_its_own_tiles_are_replaced(
+    db: Session, scan_files: tuple[Path, Path, list[dict[str, Any]]]
+) -> None:
+    _, out, frames = scan_files
+    head, scan = place(db, frames)
+    assert scan.capture_id is not None
+    sid, other = str(scan.sensor_id), str(uuid4())
+    db.add(Sensor(id=UUID(other), scene_id=head.id, name="next", kind="phone", simulated=False))
+    db.flush()
+    db.add(SceneScan(scene_id=head.id, sensor_id=UUID(other)))
+    db.commit()
+    video = sorted(k for k in current(db, head) if k.startswith(f"kf:{sid}:1"))
+    still = f"kf:{sid}:123"
+    extra = [
+        element(still, "keyframe", pose_of(PLACE), [sid]),
+        element(f"kf:{sid}:custom", "keyframe", pose_of(PLACE), [sid]),
+        element(f"kf:{other}:123", "keyframe", pose_of(PLACE), [other]),
+        element(f"tile:{video[1]}", "spz", pose_of(PLACE), [video[1], still]),
+        element(f"tile:{video[2]}", "spz", pose_of(PLACE), [video[2], f"kf:{other}:123"]),
+        element(f"tile:kf:{sid}:custom", "spz", pose_of(PLACE), [video[3]]),
+    ]
+    for item in extra:
+        revise(
+            head.id,
+            s.RevisionCreate(
+                op="upsert",
+                element=item,
+                expected_version=0,
+                preview_base64=preview(320 if item.id == still else 640),
+            ),
+            db,
+        )
+    before = current(db, head)
+    photo.publish(db, scan.capture_id, out)
+    db.commit()
+    after = current(db, head)
+    assert before.keys() - after.keys() == {*video, f"tile:{video[0]}"}
+    for item in extra:
+        assert before[item.id] == after[item.id]
+
+
+@pytest.mark.parametrize("tile", [True, False])
+def test_delayed_buildup_cannot_resurrect_live_layer(
+    db: Session, scan_files: tuple[Path, Path, list[dict[str, Any]]], tile: bool
+) -> None:
+    _, out, frames = scan_files
+    head, scan = place(db, frames)
+    assert scan.capture_id is not None
+    sid = str(scan.sensor_id)
+    first = next(k for k in current(db, head) if k.startswith(f"kf:{sid}:1"))
+    photo.publish(db, scan.capture_id, out)
+    db.commit()
+    item = (
+        element(f"tile:{first}", "spz", pose_of(PLACE), [first])
+        if tile
+        else element(f"kf:{sid}:999", "keyframe", pose_of(PLACE), [sid])
+    )
+    with pytest.raises(ConflictError, match="replaced"):
+        revise(
+            head.id,
+            s.RevisionCreate(
+                op="upsert", element=item, expected_version=0, preview_base64=preview()
+            ),
+            db,
+        )
+
+
+def test_constant_speed_does_not_turn_clock_offset_into_a_place_shift(
+    db: Session, scan_files: tuple[Path, Path, list[dict[str, Any]]], tmp_path: Path
+) -> None:
+    _, out, frames = scan_files
+    # Only the interior of a constant-speed trajectory reached the live worker.
+    # A time shift is indistinguishable from a translation unless the grant is used.
+    linear = [dict(frame, transform=frame["transform"].copy()) for frame in frames]
+    for frame in linear:
+        t = arkit(frame)
+        t[:3, :3] = np.eye(3)
+        frame["transform"] = t.ravel().tolist()
+    head, scan = place(db, linear[6:32])
+    assert scan.capture_id is not None
+    document = json.loads((out / photo.DOCUMENT).read_text())
+    for row in document["trajectory"]:
+        row[5:] = [0, 0, 0, 1]
+    for kf in document["keyframes"]:
+        kf["pose"][3:] = [0, 0, 0, 1]
+    for entry in document["keyframes"] + document["tiles"]:
+        (tmp_path / entry["file"]).symlink_to(out / entry["file"])
+    (tmp_path / photo.DOCUMENT).write_text(json.dumps(document))
+    photo.publish(db, scan.capture_id, tmp_path)
+    db.commit()
+    entry = document["keyframes"][0]
+    kf = current(db, head)[f"kf:{scan.sensor_id}:full{entry['index']:05d}"]
+    assert np.allclose(matrix(kf.pose), PLACE @ matrix(entry["pose"]))
+
+
+def test_late_conflict_rolls_back_the_entire_publish(
+    db: Session, scan_files: tuple[Path, Path, list[dict[str, Any]]]
+) -> None:
+    _, out, frames = scan_files
+    head, scan = place(db, frames)
+    assert scan.capture_id is not None
+    first = json.loads((out / photo.DOCUMENT).read_text())["tiles"][0]["first"]
+    key = f"tile:kf:{scan.sensor_id}:full{first:05d}"
+    revise(
+        head.id,
+        s.RevisionCreate(op="upsert", element=element(key, "spz", pose_of(PLACE), ["other"])),
+        db,
+    )
+    before, version = current(db, head), head.version
+    with pytest.raises(photo.PhotoRefusedError):
+        photo.publish(db, scan.capture_id, out)
+    assert head.version == version and current(db, head) == before

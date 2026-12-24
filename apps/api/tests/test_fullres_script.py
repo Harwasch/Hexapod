@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import Capture, CaptureFile, Job
+from app.models.base import utcnow
 from app.models.enums import CaptureKind, RunStatus, UploadStatus
 from app.models.scene import Scene, SceneScan, Sensor
 from app.scripts import fullres_photo as script
@@ -36,7 +37,12 @@ def office(db: Session) -> tuple[Scene, SceneScan]:
     db.add(phone)
     db.flush()
     scan = SceneScan(
-        id=uuid4(), scene_id=head.id, sensor_id=phone.id, capture_id=capture.id, quality="fast"
+        id=uuid4(),
+        scene_id=head.id,
+        sensor_id=phone.id,
+        capture_id=capture.id,
+        quality="fast",
+        stopped_at=utcnow(),
     )
     db.add(scan)
     db.commit()
@@ -64,3 +70,23 @@ def test_unknown_scan_is_reported(db: Session) -> None:
     head, _ = office(db)
     with pytest.raises(NotFoundError):
         script.scans(db, head.id, uuid4())
+
+
+@pytest.mark.parametrize("reason", ["high", "running", "deleted"])
+def test_ineligible_scans_never_queue(db: Session, reason: str) -> None:
+    from fastapi import BackgroundTasks
+
+    from app.services import scan_build
+
+    head, scan = office(db)
+    if reason == "high":
+        scan.quality = "high"
+    elif reason == "running":
+        scan.stopped_at = None
+    else:
+        scan.deleted_at = utcnow()
+    db.commit()
+    scan_build.dispatch_fullres(db, scan, BackgroundTasks())
+    assert not db.scalar(select(Job))
+    with pytest.raises(NotFoundError):
+        script.scans(db, head.id, scan.id)
