@@ -40,6 +40,7 @@ from sqlalchemy.orm import Session
 from app.models.base import utcnow
 from app.models.scene import SceneScan
 from app.schemas import scene as s
+from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.place_transfer import rebase_tile
 from app.services.relocalize import Array, apply, matrix, pose_of
 from app.services.scene_history import publisher, visible_elements
@@ -237,7 +238,18 @@ def _blob(directory: Path, name: str) -> bytes:
 
 
 def publish(db: Session, capture_id: UUID, directory: Path) -> dict[str, Any]:
-    """Append the layer to the scan's place. The caller commits (with the job)."""
+    """Append the layer to the scan's place. The caller commits (with the job).
+
+    A place deleted, a sensor retired or a photo rewritten under the publish is a
+    refusal like a failed alignment: nothing is written and the live layer stays.
+    """
+    try:
+        return _publish(db, capture_id, directory)
+    except (ConflictError, NotFoundError, InvalidInputError) as error:
+        raise PhotoRefusedError(str(error)) from error
+
+
+def _publish(db: Session, capture_id: UUID, directory: Path) -> dict[str, Any]:
     # Deferred: the scene routes import services that import nothing from the worker.
     from app.api.v1.scenes import append, scene
 

@@ -358,3 +358,17 @@ def test_full_ids_belong_to_the_scan_sensor() -> None:
     sid = str(UUID(int=7))
     assert publisher(f"kf:{sid}:full00012") == sid
     assert publisher(f"tile:kf:{sid}:full00012") == sid
+
+
+def test_a_retired_sensor_refuses(
+    db: Session, scan_files: tuple[Path, Path, list[dict[str, Any]]]
+) -> None:
+    _, out, frames = scan_files
+    _, scan = place(db, frames)
+    phone = db.get(Sensor, scan.sensor_id)
+    assert phone is not None
+    phone.retired = True
+    db.commit()
+    with pytest.raises(photo.PhotoRefusedError, match="retired"):
+        photo.publish(db, scan.capture_id, out)  # type: ignore[arg-type]
+    db.rollback()

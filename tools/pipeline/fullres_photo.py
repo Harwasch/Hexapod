@@ -167,10 +167,36 @@ def output_size(width: int, height: int, max_edge: int) -> tuple[int, int]:
 
 @dataclass(frozen=True)
 class Planes:
+    """One decoded frame, kept as the decoder's samples until it is chosen."""
+
     index: int
-    y: F32
-    cb: F32
-    cr: F32
+    raw: npt.NDArray[Any]
+    width: int
+    height: int
+    divisor: float
+
+    def _plane(self, start: int, stop: int, shape: tuple[int, int]) -> F32:
+        return (self.raw[start:stop].astype(np.float32) / self.divisor).reshape(shape)
+
+    @property
+    def y(self) -> F32:
+        return self._plane(0, self.width * self.height, (self.height, self.width))
+
+    @property
+    def cb(self) -> F32:
+        luma = self.width * self.height
+        return self._plane(luma, luma * 5 // 4, (self.height // 2, self.width // 2))
+
+    @property
+    def cr(self) -> F32:
+        luma = self.width * self.height
+        return self._plane(luma * 5 // 4, luma * 3 // 2, (self.height // 2, self.width // 2))
+
+    def sharpness(self, longest: int = 960) -> float:
+        """Laplacian variance of the luma sampled every few pixels: a rank, not a value."""
+        step = max(1, math.ceil(max(self.width, self.height) / longest))
+        y = self.raw[: self.width * self.height].reshape(self.height, self.width)
+        return video.laplacian_variance(y[::step, ::step].astype(np.float64) / self.divisor)
 
 
 def decode_argv(source: Path, indices: Sequence[int], pixel_format: str, threads: int) -> list[str]:
@@ -235,12 +261,8 @@ def decode(
             data = process.stdout.read(size)
             if len(data) != size:
                 break
-            samples = np.frombuffer(data, dtype=dtype).astype(np.float32) / divisor
-            y = samples[:luma].reshape(height, width)
-            cb = samples[luma : luma + chroma].reshape(height // 2, width // 2)
-            cr = samples[luma + chroma :].reshape(height // 2, width // 2)
             produced += 1
-            yield Planes(index, y, cb, cr)
+            yield Planes(index, np.frombuffer(data, dtype=dtype), width, height, divisor)
     finally:
         process.stdout.close()
         stderr = process.stderr.read().decode(errors="replace") if process.stderr else ""
@@ -511,9 +533,10 @@ def build(
     def finish(window: int) -> None:
         score, planes = best.pop(window)
         frame = by_index[planes.index]
-        y = _resized(planes.y, size)
+        full_y = planes.y
+        y = _resized(full_y, size)
         rgb = ycbcr_to_rgb(y, _resized(planes.cb, size), _resized(planes.cr, size), colour)
-        luma.append(_luma_stats(planes.y))
+        luma.append(_luma_stats(full_y))
         clipped.append(float((rgb == 255).any(axis=2).mean()))
         means.append(rgb.reshape(-1, 3).mean(axis=0))
         z, confidence = read_depth(capture.directory, frame["depth"])
@@ -553,8 +576,7 @@ def build(
     for planes in decode(source, wanted, width, height, pixel_format, settings.threads):
         decoded += 1
         window = owner[planes.index]
-        grey = _resized(planes.y, output_size(width, height, 960))
-        score = video.laplacian_variance(grey)
+        score = planes.sharpness()
         if window not in best or score > best[window][0]:
             best[window] = (score, planes)
         if planes.index == picks[window][-1]:
