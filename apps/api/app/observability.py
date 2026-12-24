@@ -93,6 +93,7 @@ class Redactor:
         return cls(
             [
                 settings.api_write_token,
+                settings.agent_write_token,
                 settings.api_handoff_secret,
                 settings.api_phone_key_hash,
                 settings.api_phone_app_key_hash,

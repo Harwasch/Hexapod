@@ -34,6 +34,10 @@ class GoneError(Exception):
         self.code = code
 
 
+class ForbiddenError(Exception):
+    """An authenticated credential does not grant this operation."""
+
+
 class UnauthorizedError(Exception):
     """Missing or rejected credentials. Clients may act on an explicit reason code."""
 

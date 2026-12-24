@@ -24,7 +24,7 @@ from sqlalchemy import String, cast, func, select, text, tuple_
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.deps import DbSession, RequireWriteOrPhoneKey, RequireWriteToken, SettingsDep
+from app.api.deps import DbSession, RequireWriteOrPhoneKey, SettingsDep, require_scene_operator
 from app.models import Capture
 from app.models.base import utcnow
 from app.models.scene import (
@@ -39,7 +39,7 @@ from app.models.scene import (
 )
 from app.schemas import scene as s
 from app.services import keyframes, live_wake, place_lod, place_retention, scan_build
-from app.services.errors import ConflictError, InvalidInputError, NotFoundError
+from app.services.errors import ConflictError, ForbiddenError, InvalidInputError, NotFoundError
 from app.services.phone_device import check_scan, device_id
 from app.services.scene_history import (
     MODEL_PREFIX,
@@ -51,7 +51,7 @@ from app.services.scene_history import (
 )
 
 router = APIRouter(prefix="/scenes", tags=["scenes"])
-operator = [RequireWriteToken]
+operator = [Depends(require_scene_operator)]
 
 
 def snapshot_reader(db: DbSession) -> Iterator[Session]:
@@ -746,13 +746,21 @@ def snapshot(
     )
 
 
-def mint(settings: SettingsDep, scene_id: UUID, role: str, participant: UUID) -> s.Grant:
+def mint(
+    settings: SettingsDep,
+    scene_id: UUID,
+    role: str,
+    participant: UUID,
+    *,
+    can_subscribe: bool = True,
+) -> s.Grant:
     if not settings.livekit_url or not settings.livekit_api_key or not settings.livekit_api_secret:
         raise HTTPException(503, "Room unavailable")
     identity = f"{role}:{participant}"
     grants = api.VideoGrants(
         room_join=True,
         room=f"scene-{scene_id}",
+        can_subscribe=can_subscribe,
         can_publish=role == "sensor",
         can_publish_sources=["camera"] if role == "sensor" else None,
         can_publish_data=True,
@@ -770,15 +778,18 @@ def mint(settings: SettingsDep, scene_id: UUID, role: str, participant: UUID) ->
 
 @router.post("/{scene_id}/token", dependencies=operator)
 def room_grant(
-    scene_id: UUID, value: s.GrantRequest, db: DbSession, settings: SettingsDep
+    scene_id: UUID, value: s.GrantRequest, db: DbSession, settings: SettingsDep, request: Request
 ) -> s.Grant:
+    agent = getattr(request.state, "api_credential", None) == "agent"
+    if agent and (value.role != "worker" or value.sensor_id is not None):
+        raise ForbiddenError("Modeling can only join as a worker.")
     scene(db, scene_id)
     participant = uuid4()
     if value.role == "sensor":
         if not value.sensor_id:
             raise InvalidInputError("Missing sensorId")
         participant = sensor(db, scene_id, value.sensor_id).id
-    grant = mint(settings, scene_id, value.role, participant)
+    grant = mint(settings, scene_id, value.role, participant, can_subscribe=not agent)
     if value.role == "sensor":
         # A fixed camera can reconnect long after the supervisor went to sleep.
         live_wake.WAKER.nudge(settings)

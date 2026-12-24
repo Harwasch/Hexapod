@@ -296,7 +296,7 @@ def test_agent_switch_requires_operator(client: TestClient, monkeypatch: MonkeyP
     assert client.put(url, json={"enabled": False}, headers=auth).is_success
 
 
-def test_office_paired_gate_and_evidence(client: TestClient) -> None:
+def test_office_paired_gate_and_evidence(client: TestClient, monkeypatch: MonkeyPatch) -> None:
     """Use the Office aggregate scores with synthetic per-camera variation."""
     scene = ROOT + "/" + client.post(ROOT, json={"name": "Office"}).json()["id"]
     pose = [0, 0, 0, 0, 0, 0, 1]
@@ -313,8 +313,15 @@ def test_office_paired_gate_and_evidence(client: TestClient) -> None:
             "evidenceRefs": [],
         }
         assert client.post(scene + "/versions", json=dict(op="upsert", element=frame)).is_success
+    # Only the scoped worker credential from here through publication and readback.
+    token = uuid4().hex
+    monkeypatch.setattr(get_settings(), "agent_write_token", token)
+    monkeypatch.setattr(get_settings(), "api_write_token", uuid4().hex)
+    client.headers.update({"Authorization": "Bearer " + token})
     claim = dict(region="room", fingerprint="one", scan=None)
     lease = client.post(scene + "/agent/claim", json=claim).json()["lease"]["id"]
+    reserve = dict(lease=lease, action="reserve", reserveCents=1)
+    assert client.post(scene + "/agent/steps", json=reserve).is_success
     part = dict(pose=pose, size=[1, 1, 1], color=0)
     wall = dict(key="wall", name="Wall", stage="shell", bounds=bounds, parts=[part])
     before = dict(psnr=15.45, lpips=0.46623, depthMm=266)

@@ -95,7 +95,9 @@ class Settings(BaseSettings):
     # configuration at all -- the same way `object_storage_configured` degrades. That is
     # only tolerable outside production, so `create_app` refuses to start when
     # `is_production` and this is empty; see app/main.py.
-    api_write_token: str | None = None
+    api_write_token: str | None = Field(default=None, repr=False)
+    # Separate credential scoped to the modeling service (app.api.deps).
+    agent_write_token: str | None = Field(default=None, repr=False)
 
     # OIDC workspaces and the legacy single-operator pilot are separate auth modes.
     land_document_workspace_quota_bytes: int = Field(
