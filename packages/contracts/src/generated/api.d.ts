@@ -7526,6 +7526,8 @@ export interface components {
             provenance: "observed" | "inferred" | "predicted" | "unknown";
             /** Receivedms */
             receivedMs?: number | null;
+            /** Source */
+            source?: ("live" | "capture") | null;
         };
         /** ElementRead */
         ElementRead: {
@@ -7557,6 +7559,8 @@ export interface components {
             provenance: "observed" | "inferred" | "predicted" | "unknown";
             /** Receivedms */
             receivedMs?: number | null;
+            /** Source */
+            source?: ("live" | "capture") | null;
             /** Supersededat */
             supersededAt: string | null;
             /** Version */

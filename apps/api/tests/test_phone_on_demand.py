@@ -360,7 +360,9 @@ def test_phone_gate_blocks_legacy_automatic_requests(
     assert db.scalar(select(func.count()).select_from(Job)) == 1
 
 
-@pytest.mark.parametrize("quality,before", [("fast", True), ("high", False), ("max", True)])
+@pytest.mark.parametrize(
+    "quality,before", [("fast", True), ("fast", False), ("high", False), ("max", True)]
+)
 def test_scan_build(app_client: TestClient, db: Session, quality: str, before: bool) -> None:
     import secrets
 
@@ -398,7 +400,12 @@ def test_scan_build(app_client: TestClient, db: Session, quality: str, before: b
         == 409
     )
     if quality == "fast":
-        assert db.scalar(select(Job)) is None
+        # Fast buys only the CPU full-resolution pass, even with Keep improving on, and
+        # it is not the scan's GPU build.
+        job = db.scalars(select(Job)).one()
+        assert job.recipe == "photo-fullres" and job.recipe_version == "1"
+        assert job.id == uuid.uuid5(uuid.UUID(cid), "photo-fullres")
+        assert result.json()["buildJobId"] is None
     else:
         job = db.scalars(select(Job)).one()
         assert str(job.id) == result.json()["buildJobId"]

@@ -12,6 +12,8 @@ from scipy.spatial import cKDTree  # type: ignore[import-untyped]
 from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 
 Array = np.ndarray[Any, Any]
+#: The longest keyframe edge any reader accepts (keyframes.MAX_EDGE).
+MAX_EDGE = 2048
 cv2.setNumThreads(1)
 
 
@@ -65,9 +67,14 @@ class View:
         )
         jpeg = patch[24 + 2 * w * h :]
         with Image.open(io.BytesIO(jpeg), formats=["JPEG"]) as image:
-            if max(image.size) > 1024:
+            if max(image.size) > MAX_EDGE:
                 raise ValueError("Oversized keyframe")
-            gray = np.asarray(image.convert("L"))
+            # Full-resolution keyframes (Quality Fast, up to MAX_EDGE) match at the
+            # 1024 px the live ones were tuned at. Intrinsics are normalized.
+            gray_image = image.convert("L")
+            if max(gray_image.size) > 1024:
+                gray_image.thumbnail((1024, 1024))
+            gray = np.asarray(gray_image)
         transform = matrix(pose)
 
         def lift(uv: Array, z: Array) -> Array:

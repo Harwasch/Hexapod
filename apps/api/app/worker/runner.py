@@ -86,6 +86,7 @@ from app.worker import (
     events,
     outputs,
     params,
+    photo,
     reaper,
     registration,
     retry,
@@ -836,6 +837,20 @@ class JobSupervisor:
     def _finish_complete(
         self, db: Session, job: Job, state: _RunState, stop: threading.Event | None = None
     ) -> Terminal:
+        layer = state.ref(photo.ARTIFACT)
+        if layer is not None:
+            # A Fast scan's full-resolution Photo layer goes into its place, in the same
+            # commit as the job's completion below (app/worker/photo.py).
+            if not self._still_ours(db, job):
+                return "lost"
+            try:
+                summary = photo.publish(
+                    db, job.capture_id, self._config.workdir_for(job.id) / layer.path
+                )
+            except photo.PhotoRefusedError as error:
+                db.rollback()
+                return self._dead_letter(db, job, f"photo layer refused: {error}")
+            log.info("worker: job %s published its photo layer: %s", job.id, summary)
         ref = state.ref("registration.json")
         document = (
             registration.Registration.read(self._config.workdir_for(job.id) / ref.path)

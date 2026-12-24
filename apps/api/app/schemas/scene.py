@@ -113,6 +113,10 @@ class ElementCreate(CamelModel):
     # if the writer omits it, the API. Neither changes createdAt or effectiveAt.
     device_ms: int | None = Field(default=None, ge=0)
     received_ms: int | None = Field(default=None, ge=0)
+    # Which pass wrote it. "capture": rebuilt by the server from the scan's full uploaded
+    # capture (Quality Fast, app/worker/photo.py), replacing the live preview's photos.
+    # Absent: written live.
+    source: Literal["live", "capture"] | None = None
 
 
 class ElementRead(ElementCreate):
