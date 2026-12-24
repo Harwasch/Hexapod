@@ -320,7 +320,7 @@ export function join(
     const registration = s?.calibration?.registration;
     if (
       retired.has(id) ||
-      person.attributes.bridge ||
+      person.attributes?.bridge ||
       s?.bridge ||
       (s?.kind && s.kind !== "phone") ||
       registration === "drift" ||
@@ -335,7 +335,7 @@ export function join(
     // Discovery can beat the roster. Record the baseline and early poses now,
     // but only show them once the roster confirms this is a phone.
     const confirmed = s?.kind === "phone";
-    if (previous?.sid === person.sid && previous.confirmed === confirmed) return;
+    if (previous && previous.sid === person.sid && previous.confirmed === confirmed) return;
     if (previous && previous.sid !== person.sid) leave(id);
     joined.set(id, { sid: person.sid, confirmed });
     view.join(id, confirmed);
