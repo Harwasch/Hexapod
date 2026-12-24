@@ -413,6 +413,9 @@ def test_the_cpu_only_set_is_read_from_the_recipes(tmp_path: Path) -> None:
     recipes = worker_loop.cpu_only_recipes(TEST_RECIPES)
     assert {"splat-ingest", "t-three", "t-slow", "t-ingest"} <= recipes
     assert "photo-reconstruct" not in recipes
+    # Fast is local CPU work, but another 4K decoder and unpacked archive cannot
+    # share the extra ingest slot on the 2 GB worker.
+    assert "photo-fullres" not in recipes
     assert "t-gpu" not in recipes
 
     # A deployment's own recipe of the same name is the one judged, as it is the one run;
