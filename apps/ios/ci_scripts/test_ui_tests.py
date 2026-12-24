@@ -639,7 +639,11 @@ esac
             tests,
         ))
         self.assertGreater(len(used), 25)
-        for identifier in used:
+        # Removed controls stay asserted absent by ID; those IDs need no declaration.
+        tests_without_absent = re.sub(
+            r'XCTAssertFalse\(app\.descendants\(matching: \.any\)\["[^"]+"\]\.exists\)', '', tests)
+        absent_only = {i for i in used if f'"{i}"' not in tests_without_absent}
+        for identifier in used - absent_only:
             with self.subTest(identifier=identifier):
                 # capture.row. is an NSPredicate prefix; all other values are exact IDs.
                 if identifier.endswith('.'):
