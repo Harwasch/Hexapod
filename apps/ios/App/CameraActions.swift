@@ -398,6 +398,12 @@ import simd
   func beginUITestPreview(size: CGSize) {
     previewSize = size
     guard LaunchMode.current.isUITest, !usesLiveCapture else { return }
+    #if DEBUG
+      if LaunchMode.current.showBuild, let source = captureSource.fixtureDirectory {
+        FixtureCaptureRecording.BoardHistory.shared.prepare(source: source.appendingPathComponent("bundle"),
+          root: LaunchMode.current.captureRoot, siteID: siteID)
+      }
+    #endif
     overlay = FakeOverlaySink()
     beginReplay()
   }
@@ -608,15 +614,13 @@ import simd
       let details = CaptureDetails(siteName: siteName, siteID: siteID, duration: captureDuration)
       Task {
         do {
-          let directory = try await FixtureCaptureRecording.save(
-            source: source.appendingPathComponent("bundle"),
-            destination: destination, details: details)
           #if DEBUG
-            if LaunchMode.current.showBuild {
-              try await FixtureCaptureRecording.history(source: source.appendingPathComponent("bundle"),
-                latest: directory, siteID: siteID)
-            }
+            let room = LaunchMode.current.showBuild ? FixtureCaptureRecording.BoardHistory.shared.room : nil
+          #else
+            let room: UUID? = nil
           #endif
+          let directory = try await FixtureCaptureRecording.stop(source: source.appendingPathComponent("bundle"),
+            destination: destination, details: details, room: room)
           capturePhase = .saved(directory)
           latestCapture = directory
           savedCapture = directory

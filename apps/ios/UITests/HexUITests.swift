@@ -126,10 +126,13 @@ import XCTest
     visible("scan.tip")
     screenshot("Scanning")
     tap("scan.stop", shot: "Stopping")
+    // The sheet can open at 0%. In run 51656399423 the main thread missed a
+    // 30 s accessibility query and the next snapshot had the menu but still
+    // showed upload.progress. Wait for the sheet, then storage, before choosing.
+    visible("quality.placeMenu")
     visible("upload.complete")
     waitUntilReady(app.buttons["quality.build"])
     waitFor(NSPredicate(format: "selected == true"), on: app.buttons["quality.high"])
-    visible("quality.placeMenu")
     screenshot("Quality")
     tap("quality.build", shot: "Submitted")
     let progress = app.descendants(matching: .any)["train.progress"].firstMatch

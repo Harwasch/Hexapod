@@ -115,7 +115,35 @@ import Testing
 }
 
 #if DEBUG
-  @Test func boardFixtureHasMultipleVisitsAndSeparatePlaces() async throws {
+  @Test @MainActor func boardStopStoresWhileChoosingWithoutPreparingOlderVisits() async throws {
+    let ios = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let source = ios.appendingPathComponent("Fixtures/bundles/yard-small/bundle")
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let latest = root.appendingPathComponent("Captures/latest")
+    let details = CaptureDetails(siteName: "Living room", siteID: UUID(), duration: 42)
+    let room = UUID()
+    let saved = try await FixtureCaptureRecording.stop(source: source, destination: latest,
+      details: details, room: room)
+    let capture = LocalCapture(directory: saved, upload: nil)
+    try #require(capture.canTrainSplat)
+    var flow = ScanFlow()
+    flow.stop()
+    let queue = CaptureUploadQueue(fixtureAPI: InProcessFixtureCaptureAPI())
+    #expect(queue.presentation(for: capture, backgrounded: false).phase != .stored)
+    await queue.enqueue(capture)
+    #expect(queue.states[capture.id]?.uploadComplete == true)
+    #expect(queue.presentation(for: capture, backgrounded: false).phase == .stored)
+    #expect(flow.phase == .choosing)
+    let visit = try #require(ScanVisit.read(saved))
+    #expect(visit.sceneID == room && visit.quality == nil)
+    // Count work on the Stop path, independent of disk and simulator speed.
+    let scans = try LocalCapture.list(at: latest.deletingLastPathComponent())
+    #expect(scans.count == 1)
+  }
+
+  @Test @MainActor func boardFixtureHasMultipleVisitsAndSeparatePlaces() async throws {
     let ios = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
       .deletingLastPathComponent().deletingLastPathComponent()
     let source = ios.appendingPathComponent("Fixtures/bundles/yard-small/bundle")
@@ -123,8 +151,13 @@ import Testing
     defer { try? FileManager.default.removeItem(at: root) }
     let latest = root.appendingPathComponent("Captures/latest")
     let details = CaptureDetails(siteName: "Living room", siteID: UUID(), duration: 102)
-    _ = try await FixtureCaptureRecording.save(source: source, destination: latest, details: details)
-    try await FixtureCaptureRecording.history(source: source, latest: latest, siteID: details.siteID)
+    let board = FixtureCaptureRecording.BoardHistory()
+    // The preview task restarts on scene activation. Seed just one set of visits.
+    for _ in 0..<2 {
+      board.prepare(source: source, root: latest.deletingLastPathComponent(), siteID: details.siteID)
+    }
+    _ = try await FixtureCaptureRecording.stop(source: source, destination: latest, details: details, room: board.room)
+    try await board.waitUntilReady()
     let places = ScanPlace.grouped(try LocalCapture.list(at: latest.deletingLastPathComponent()).map(CaptureRow.init))
     #expect(places.map(\.name) == ["Living room", "Back garden", "Garage", "Workshop"])
     #expect(places.map { $0.scans.count } == [6, 3, 1, 2])

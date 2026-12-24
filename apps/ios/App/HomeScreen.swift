@@ -173,6 +173,11 @@ enum HexStyle {
     let read = UUID()
     reading = read
     do {
+      #if DEBUG
+        if LaunchMode.current.showBuild {
+          try await FixtureCaptureRecording.BoardHistory.shared.waitUntilReady()
+        }
+      #endif
       let root = CaptureRow.root
       var next = try await Task.detached(priority: .utility) {
         try CaptureInventory.list(at: root, forPlaces: true).map(CaptureRow.init)

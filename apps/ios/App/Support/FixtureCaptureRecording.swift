@@ -6,6 +6,14 @@ import LiveLink
 /// Explicit debug replay only. Exercise the same disk finalizer as the AR recorder,
 /// preserving paired frame/depth records and a real fixture video, without camera permission.
 enum FixtureCaptureRecording {
+  static func stop(source: URL, destination: URL, details: CaptureDetails, room: UUID?) async throws -> URL {
+    let latest = try await save(source: source, destination: destination, details: details)
+    #if DEBUG
+      if let room { try ScanVisit(sceneID: room, name: "Living room").save(latest) }
+    #endif
+    return latest
+  }
+
   static func save(source: URL, destination: URL, details: CaptureDetails,
     startedAt: Date = Date()) async throws -> URL {
     RecordingDirectories.shared.begin(destination)
@@ -53,16 +61,31 @@ enum FixtureCaptureRecording {
   }
 
   #if DEBUG
-    /// Older visits for the board review use the same disk path as a normal fixture recording.
-    static func history(source: URL, latest: URL, siteID: UUID?) async throws {
+    // Run 51656399423 spent 39 s on the saving screen with eleven older visits
+    // ahead of publication. Start them once at preview and join only in Places.
+    @MainActor final class BoardHistory {
+      static let shared = BoardHistory()
       let room = UUID()
-      try ScanVisit(sceneID: room, name: "Living room").save(latest)
+      private var visits: Task<Void, Error>?
+
+      func prepare(source: URL, root: URL, siteID: UUID?) {
+        guard visits == nil else { return }
+        visits = Task(priority: .utility) { [room] in
+          try await history(source: source, root: root, siteID: siteID, room: room)
+        }
+      }
+
+      func waitUntilReady() async throws { try await visits?.value }
+    }
+
+    /// Older visits for the board review use the same disk path as a normal fixture recording.
+    private static func history(source: URL, root: URL, siteID: UUID?, room: UUID) async throws {
       let groups = [("Living room", room, 5), ("Back garden", UUID(), 3),
         ("Garage", UUID(), 1), ("Workshop", UUID(), 2)]
       for (index, group) in groups.enumerated() {
         let (name, scene, count) = group
         for i in 0..<count {
-          let folder = latest.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+          let folder = root.appendingPathComponent(UUID().uuidString)
           let details = CaptureDetails(siteName: name, siteID: siteID, duration: i == 0 ? 130 : 58)
           let day = 1 + index + 6 * i
           _ = try await save(source: source, destination: folder, details: details,
