@@ -1,3 +1,4 @@
+import type { components } from "@twin/contracts";
 import { useSettings } from "@/state/settings";
 
 export type Failure = "token" | "missing" | "offline";
@@ -28,6 +29,24 @@ export async function read<T>(path: string, signal: AbortSignal): Promise<T> {
   const response = await fetch(path, { signal, cache: "no-store", headers: sceneHeaders() });
   if (!response.ok) throw new SceneError(response.status);
   return (await response.json()) as T;
+}
+
+type AgentEnabled = components["schemas"]["AgentEnabled"];
+const agentSwitch = (id: string) => sceneBase(id) + "/agent/enabled";
+
+export function getAgentEnabled(id: string, signal: AbortSignal) {
+  return read<AgentEnabled>(agentSwitch(id), signal);
+}
+
+export async function setAgentEnabled(id: string, enabled: boolean, signal?: AbortSignal) {
+  const response = await fetch(agentSwitch(id), {
+    method: "PUT",
+    signal,
+    headers: { ...sceneHeaders(), "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled } satisfies AgentEnabled),
+  });
+  if (!response.ok) throw new SceneError(response.status);
+  return (await response.json()) as AgentEnabled;
 }
 
 export function failure(error: unknown): Failure {

@@ -51,8 +51,7 @@ The operator upload accepts JSON at `POST /api/v1/places/{place_id}/observations
 
 - LiveKit delivers poses, mesh packets, video and worker state deltas. Snapshot recovery polls every two seconds (`apps/web/src/scene/room.ts:217–277,330–350`). Cameras batches frustums and time-ordered per-sensor trails (`layers/cameras.ts:70–114`). Live controls moving cameras and video, including replay.
 - Mesh reads v1 `mesh` / `chunk` elements with a versioned binary add/update packet in preview bytes and a placement pose. Older scans fall back to triangulated measured depth when no chunks are available (`layers/mesh.ts:54–109`). This derives a depth surface from the frame. The original ARKit anchors may be unavailable.
-- One agent slot per scene uses stable ID `agent:model`, layer `agent`, v1 conditional upsert/remove and the existing scene revision clock. Class `scene` carries JSON `parts` in place coordinates. For self-contained glTF, GLB or USD-family assets, use the file extension as class, the element pose and versioned `previewBase64` (existing 4,194,304-character cap). Legacy `agent/shell` and library instances remain supported. See `layers/agent.ts:13–36,205–240,261–265,339–344` and `apps/api/app/schemas/scene.py:121–127`.
-- **Agent compatibility is partial.** Place/scan UUIDs and versioned T2KF frames preserve evidence, but moved copies get new sensor-prefixed IDs, room anchors are transient (`apps/web/src/scene/journal.ts:12–25`), and no automatic append-only ARKit chunk archive or held-out slice exists.
+- The [modeling harness](../agent-runner.md) supersedes the R12 agent slot. Only committed model revisions appear in the viewer.
 
 ### Verification limits
 

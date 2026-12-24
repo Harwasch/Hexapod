@@ -311,3 +311,27 @@ def test_presence_and_deletion(client: TestClient, monkeypatch: MonkeyPatch, db:
     for table in (Sensor, Element, Revision, SceneEvent, ScenePreview, LibraryEntry):
         assert not db.scalar(select(table).where(table.scene_id == UUID(scene)))
     assert not db.scalar(select(Calibration).where(Calibration.sensor_id == UUID(sid)))
+
+
+def test_rollout_columns_are_preserved_but_not_exposed_as_the_current_visit(
+    client: TestClient, db: Session
+) -> None:
+    root = "/api/v1/scenes"
+    place = client.post(root, json={"name": "Studio"}).json()
+    row = db.get(Scene, UUID(place["id"]))
+    assert row is not None
+    old = uuid4()
+    row.legacy_scan_id = old
+    row.legacy_quality = "max"
+    db.commit()
+    current = client.get(root + "/" + place["id"]).json()
+    # Migration 0044 mirrors old writers into a visit. A subsequent visit
+    # must win even while the legacy columns still point to the first one.
+    assert current["scanId"] == str(old) and current["quality"] == "max"
+    new = uuid4()
+    db.add(SceneScan(id=new, scene_id=row.id))
+    db.commit()
+    current = client.get(root + "/" + place["id"]).json()
+    assert current["scanId"] == str(new) and current["quality"] is None
+    db.expire_all()
+    assert row.legacy_scan_id == old

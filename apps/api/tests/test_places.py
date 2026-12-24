@@ -250,12 +250,7 @@ def test_rebase_metric_splat() -> None:
     assert result[25:32] == raw[25:32]
 
 
-def test_checked_object_follows_its_only_scan(
-    rooms: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # The library route writes the retired rules-based worker's id and evidence
-    # scheme, which reads hide by default; this checks the move itself.
-    monkeypatch.setattr(get_settings(), "scene_hide_rules_agent", False)
+def test_checked_object_follows_its_only_scan(rooms: TestClient) -> None:
     scan, source = start(rooms, [observation()])
     _, target = start(rooms, [observation(offset=1)], choice="new")
     url = ROOT + "/" + source
@@ -294,6 +289,12 @@ def test_checked_object_follows_its_only_scan(
     assert rooms.post(url + "/library/instances", json=instance).status_code == 201
     rooms.post(f"{ROOT}/phone/{scan}/stop")
     assert rooms.post(f"{url}/scans/{scan}/move", json={"sceneId": target}).status_code == 200
+    (placed,) = [
+        row
+        for row in rooms.get(ROOT + "/" + target + "/elements").json()
+        if row["class"] == "chair"
+    ]
+    assert (placed["id"], placed["layer"]) == ("library:" + key, "library/big")
     (checked,) = rooms.get(ROOT + "/" + target + "/library").json()["instances"]
     assert checked["id"] == key and checked["pose"] == pytest.approx([1, *IDENTITY[1:]], abs=1e-6)
     assert rooms.get(url + "/elements").json() == []

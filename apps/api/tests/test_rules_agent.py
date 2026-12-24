@@ -1,12 +1,12 @@
 """The retired rules-based agent worker's shapes stay stored but out of every scene read."""
 
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
-from pytest import MonkeyPatch
+from sqlalchemy.orm import Session
 
-from app.config import get_settings
+from app.models.scene import Element
 
 SENSOR = "045246d7-0965-4a2f-a877-0c33764a0907"
 POSE = [0, 0, 0, 0, 0, 0, 1]
@@ -47,46 +47,60 @@ RULES = [
         **{"class": "book"},
     ),
 ]
-# The simulated demo's run of the same worker cites kf: keyframes.
-RULES.append(element("agent:shell:7", "agent/shell", [f"kf:{SENSOR}:1798049971173"]))
-# Non-mesh harness commits can have just keyframes. A model may also
-# cite a mesh format, version or judge scores.
-HARNESS = element(
-    "agent:model:desk",
-    "agent/big",
-    [
-        "agent/triangles-v1",
-        f"kf:{SENSOR}:1798042467527",
-        "agent/version/3",
-        "judge/lpips:0.361",
-        "judge/psnr:16.38",
-    ],
-    provenance="inferred",
-    **{"class": "desk"},
-)
 
 
-def test_rules_shapes_hidden_and_harness_commits_shown(
-    client: TestClient, monkeypatch: MonkeyPatch
-) -> None:
+def test_rules_shapes_hidden_and_harness_commits_shown(client: TestClient, db: Session) -> None:
     root = "/api/v1/scenes"
-    path = root + "/" + client.post(root, json={"name": "Office"}).json()["id"]
-    # A copied harness element gets a fresh agent:<uuid> id but keeps its evidence.
-    plain = element("agent:model:wall", "agent/shell", [f"kf:{SENSOR}:1"])
-    scored = element(f"agent:{uuid4()}", "agent/big", [f"{SENSOR}:2", "judge/score"])
-    copied = {**HARNESS, "id": f"agent:{uuid4()}"}
-    model = element("agent:model", "agent", ["agent/version/3"], **{"class": "glb"})
-    mesh = element(f"mesh:{SENSOR}:14", "mesh", [SENSOR], **{"class": "chunk"})
-    visible = [HARNESS, plain, scored, copied, model, mesh]
-    for row in [*RULES, *visible]:
-        assert client.post(path + "/versions", json={"op": "upsert", "element": row}).is_success
+    scene = client.post(root, json={"name": "Office"}).json()["id"]
+    path = root + "/" + scene
+    train, held = f"kf:{SENSOR}:1", f"kf:{SENSOR}:2"
+    legacy = [
+        *RULES,
+        element("agent:shell:1", "agent/shell", [train]),
+        element(f"agent:{uuid4()}", "agent/big", [train]),
+        element(f"agent:{uuid4()}", "agent/big", ["judge/score", train]),
+        element("agent:model", "agent", ["agent/version/3"]),
+    ]
+    # Recreate pre-reservation rows in storage without relaxing the upsert guard.
+    for item in legacy:
+        response = client.post(
+            path + "/versions", json=dict(op="upsert", element=dict(item, layer="tiles"))
+        )
+        assert response.is_success
+        row = db.get(Element, (UUID(scene), item["id"], response.json()["version"]))
+        assert row is not None
+        row.data = dict(row.data, layer=item["layer"])
+        db.commit()
 
-    def ids(route: str) -> set[str]:
-        body = client.get(path + route).json()
-        return {e["id"] for e in (body["elements"] if route == "/snapshot" else body)}
-
-    shown = {row["id"] for row in visible}
-    assert ids("/snapshot") == ids("/elements") == shown
-    # Never deleted: one setting brings them back.
-    monkeypatch.setattr(get_settings(), "scene_hide_rules_agent", False)
-    assert ids("/snapshot") == shown | {e["id"] for e in RULES}
+    for key in (train, held):
+        frame = element(key, "photo", [], **{"class": "keyframe"})
+        assert client.post(path + "/versions", json=dict(op="upsert", element=frame)).is_success
+    claim = dict(region="room", fingerprint="scan", scan=None)
+    lease = client.post(path + "/agent/claim", json=claim).json()["lease"]["id"]
+    before = dict(psnr=12, lpips=0.5, depthMm=300)
+    score = dict(before, psnr=15)
+    part = dict(pose=POSE, size=[1, 1, 1], color=0)
+    obj = dict(name="desk", key="desk", stage="big", bounds=BOUNDS, parts=[part])
+    draft = dict(
+        lease=lease,
+        parent=0,
+        author="opus",
+        reviewer="astra",
+        approved=True,
+        evidence=[train],
+        held=[held],
+        before=before,
+        score=score,
+        samples=[dict(ref=held, before=before, repeat=before, score=score)],
+        objects=[obj],
+        source="test",
+    )
+    assert client.post(path + "/agent/versions", json=draft).is_success
+    for rows in (
+        client.get(path + "/snapshot").json()["elements"],
+        client.get(path + "/elements").json(),
+    ):
+        visible = {e["id"]: e for e in rows}
+        assert set(visible) == {train, held, "agent:model:desk"}
+        assert visible["agent:model:desk"]["evidenceRefs"] == [train]
+    assert len(client.get(path + "/versions").json()) == len(legacy) + 3

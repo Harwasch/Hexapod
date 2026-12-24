@@ -193,11 +193,10 @@ vectors include the following optional fields. Unknown fields can be ignored.
 
 ## v1.5 · Object library
 
-Agent objects use the same versioned state, bounds, evidence and provenance
-as Live movers. The layers are `agent/shell`, `agent/big`, `agent/small`
-and `agent/movers`. Committed instances reference an immutable
-`library/instances/<version>/<id>` first. Resolve that revision at replay.
-All additions since v1 are cumulative. Packed messages retain version 1.
+Library placements use IDs `library:<uuid>` and layers `library/<stage>`.
+The first evidence reference identifies the immutable instance at
+`library/instances/<version>/<id>`. A scan transfer preserves this namespace.
+Library data remains available to the builder as a prior.
 
 ## v1.6 · Places and repeated scans
 
@@ -379,6 +378,32 @@ hours is abandoned. Parts and complete then answer 410 `upload_expired`.
 Treat it as final and re-PUT `bundle-upload` with the same bundle id to
 restart on the same row. A different archive size also restarts it. Every
 bundle registration sweeps other stale uploads, so one cannot block the rest.
+
+## Modeling worker extension
+
+Only the modeling harness may write `agent/*` elements, through an independently reviewed version commit or a rollback to a committed version. The reserved IDs are `agent:model:<key>` on `agent/shell`, `agent/big`, `agent/small` and `agent/movers`. Generic revision writes cannot use these IDs or layers. The retired `agent` slot and scripted objects stay hidden on replay.
+
+All `/scenes/{sceneId}/agent` routes require the same HTTP operator credential. GET the root for recent steps, versions, queue and lease. POST `/tasks` with `text` for a nudge. The worker uses POST `/claim`, `/steps` and `/versions`. GET `/versions/{version}` for the immutable proposal, evidence, scores and source. POST `/rollback/{version}` to append a restore and invalidate the lease. Model numbers belong to the place. The accompanying revision numbers belong to the v1 state stream. See the [runner notes](agent-runner.md) for the review rules.
+
+GET or PUT `/scenes/{sceneId}/agent/enabled` uses `{"enabled": true}` or `{"enabled": false}`. The scene list, scene detail and agent status expose `agentEnabled`, which defaults to true. Disabling revokes the lease and returns 409 (`agent_disabled`) on claims, steps and publications. The runner stops without scheduling a retry. Re-enabling allows a fresh claim on the next eligible poll. Pending tasks, reservations and committed versions survive.
+
+Publish reliable v1 deltas only after committing. The viewer treats a model delta as a signal to reload the authoritative API snapshot. When the first evidence reference is `agent/triangles-v1`, fetch the immutable authenticated element preview. Every 48 bytes is one triangle with three little-endian XYZ float32 vertices in scene metres, each followed by four sRGB RGBA bytes (opaque). Parts provide a fallback envelope. Live clients recover missed publications and operator restores from the scene head.
+
+Object field `meshFormat` defaults to `triangles-v1`. For `photo-v1`, the first evidence reference is `agent/photo-v1`. The same authenticated preview endpoint serves an ATX1 file in `meshBase64` after base64 decoding. Keep the envelope until the asset is ready. The pose in the preview places its geometry directly in world space.
+
+| Offset in bytes | Little-endian content                                                                      |
+| --------------- | ------------------------------------------------------------------------------------------ |
+| 0               | ASCII `ATX1`                                                                               |
+| 4               | Four uint16 values for depth width w, depth height h, texture width W and texture height H |
+| 12              | Seven float64 values for camera position XYZ in metres and quaternion XYZW                 |
+| 68              | Four float64 values for fx, fy, cx and cy in texture pixels                                |
+| 100             | w × h uint16 axial depths in mm, row-major                                                 |
+| 100 + 2wh       | (w − 1) × (h − 1) face mask bytes, row-major                                               |
+| After mask      | One zlib stream of exactly 3WH bytes of row-major top-left sRGB RGB8                       |
+
+For depth sample (x,y), use UV ((x+0.5)/w, (y+0.5)/h). Rotate and translate the camera ray ((uW−cx)/fx, (cy−vH)/fy, −1) times axial depth in metres. At top-left index a of each cell, mask bit 0 selects (a, a+w, a+1) and bit 1 selects (a+1, a+w, a+w+1). Other bits are reserved and must be zero. The depth grid is 2×2 to 160×120. Textures have at most 1,920 pixels per side and 2,073,600 pixels total. The checked mesh may contain only triangles passing the classical depth discontinuity rule.
+
+An optional reliable `hint` from a worker carries a JSON `text` string up to 240 characters requesting another view. It never changes recording, quality, billing or permissions. Ignore untrusted senders.
 
 ## v1.8 · Pairing a phone with a place
 

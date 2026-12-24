@@ -64,32 +64,4 @@ def spatial(mesh: list[Packet], shell: list[Surface], views: list[Frame]) -> lis
             groups.extend([[p] for p in fitted])
         else:
             groups.append(fitted)
-    return assemble(groups)
-
-
-def assemble(groups: list[list[Part]]) -> list[list[Part]]:
-    """Join a seat to a similarly wide upright along its edge, across LiDAR holes."""
-    used = set()
-    for cluster in groups:
-        seat = cluster[0]
-        w, h, d = seat.size
-        if not (0.32 < seat.center[1] < 0.62 and 0.45 < w < 1.15 and d > 0.32 and h < 0.55):
-            continue
-        for i, other in enumerate(groups):
-            if other is cluster or i in used:
-                continue
-            back = other[0]
-            x, y, z = abs((back.center - seat.center) @ seat.rotation)
-            if (
-                0.2 < y < 0.7
-                and back.center[1] > seat.center[1]
-                and 0.4 < back.size[0] < 1.25
-                and back.size[1] > 0.35
-                and back.size[2] < 0.32
-                and x <= w / 2 + 0.3
-                and z <= d / 2 + 0.3
-                and max(x, z) > 0.22
-            ):
-                cluster.extend(other)
-                used.add(i)
-    return [g for i, g in enumerate(groups) if i not in used]
+    return groups

@@ -83,18 +83,7 @@ Scene services (pose + mesh fuser, live build-up, movers, agent, full train) →
 
 ## T5 Agent model
 
-- Builds the scene the way a room is built: **shell** first (floor, walls, ceiling, openings; outdoors ground, slope,
-  paths), then **big** objects, then **small**, then **movers**.
-- Per object: **spot** (segment a new thing in any feed) → **match** the library (known / changed / new instance /
-  new class / unsure) → **place a proxy** (right size and pose) → **refine** (shape, texture, joints, physics, each at
-  its own rate) → **check** (render at real sensor poses vs held-out frames) → **commit** a versioned object with its
-  evidence, or reject.
-- Object library with class vs instance knowledge and persistent identity.
-- Property refresh rates: person skeleton 30 Hz, object pose 10 Hz, clothing per move, body shape per visit,
-  furniture shape on change, face/fine detail on close views, mass/friction per event.
-- Experiments: **E1** frontier video model positions vs tape-measure truth (10 objects, 2 Tapos + phone); **E2** spot
-  the moved object (render vs real pairs, hit rate and false alarms); **E3** refine loop held-out score before/after,
-  zero regressions.
+Only the modeling harness may write `agent/*` elements, through an independently reviewed version commit or a rollback to a committed version. See the [runner](agent-runner.md) for training evidence, available tools and the held-out score gate.
 
 ## Plus
 
@@ -117,7 +106,7 @@ register to the baseline) → observe (movers live, changes rebuild locally) →
 | Person or pet appears  | 0.3–1 s     |
 | Photo layer, projected | 0.5–2 s     |
 | Splat preview          | 10–30 s     |
-| Agent proxy object     | 30 s–2 min  |
+| First agent commit     | 30 s–2 min  |
 | Full-quality splat     | 15–40 min   |
 | Agent refined object   | 30 min–10 h |
 

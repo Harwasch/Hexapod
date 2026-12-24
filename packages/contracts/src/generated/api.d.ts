@@ -3018,6 +3018,146 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/scenes/{scene_id}/agent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read */
+        get: operations["read_api_v1_scenes__scene_id__agent_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/scenes/{scene_id}/agent/claim": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Claim */
+        post: operations["claim_api_v1_scenes__scene_id__agent_claim_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/scenes/{scene_id}/agent/enabled": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Enabled */
+        get: operations["get_enabled_api_v1_scenes__scene_id__agent_enabled_get"];
+        /** Set Enabled */
+        put: operations["set_enabled_api_v1_scenes__scene_id__agent_enabled_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/scenes/{scene_id}/agent/rollback/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rollback
+         * @description Explicit operator restore of an already reviewed snapshot. Invalidate pending work.
+         */
+        post: operations["rollback_api_v1_scenes__scene_id__agent_rollback__version__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/scenes/{scene_id}/agent/steps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Step */
+        post: operations["step_api_v1_scenes__scene_id__agent_steps_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/scenes/{scene_id}/agent/tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Nudge */
+        post: operations["nudge_api_v1_scenes__scene_id__agent_tasks_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/scenes/{scene_id}/agent/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Commit */
+        post: operations["commit_api_v1_scenes__scene_id__agent_versions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/scenes/{scene_id}/agent/versions/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Model */
+        get: operations["model_api_v1_scenes__scene_id__agent_versions__version__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/scenes/{scene_id}/build": {
         parameters: {
             query?: never;
@@ -4771,6 +4911,51 @@ export interface components {
             /** Projectid */
             projectId: string;
         };
+        /** AgentEnabled */
+        AgentEnabled: {
+            /** Enabled */
+            enabled: boolean;
+        };
+        /** AgentStatus */
+        AgentStatus: {
+            /**
+             * Agentenabled
+             * @default true
+             */
+            agentEnabled?: boolean;
+            /**
+             * Completed
+             * @default {}
+             */
+            completed?: {
+                [key: string]: string;
+            };
+            lease?: components["schemas"]["Lease"] | null;
+            /**
+             * Reservedcents
+             * @default {}
+             */
+            reservedCents?: {
+                [key: string]: number;
+            };
+            /** Retryat */
+            retryAt?: string | null;
+            /**
+             * Steps
+             * @default []
+             */
+            steps?: components["schemas"]["Step"][];
+            /**
+             * Tasks
+             * @default []
+             */
+            tasks?: components["schemas"]["Task"][];
+            /**
+             * Versions
+             * @default []
+             */
+            versions?: components["schemas"]["ModelVersion"][];
+        };
         /**
          * AlignmentCapRead
          * @description How the epoch's placement capped its scores (ADR 0016, C4): a cell may only claim
@@ -5752,6 +5937,14 @@ export interface components {
              */
             siteId: string;
         };
+        /** CameraSample */
+        CameraSample: {
+            before: components["schemas"]["Metrics"];
+            /** Ref */
+            ref: string;
+            repeat: components["schemas"]["Metrics"];
+            score: components["schemas"]["Metrics"];
+        };
         /** CandidateRequest */
         CandidateRequest: {
             /**
@@ -6611,6 +6804,17 @@ export interface components {
             /** Targets */
             targets: components["schemas"]["CheckTargetCreate"][];
         };
+        /** Claim */
+        Claim: {
+            /** Fingerprint */
+            fingerprint: string;
+            /** Region */
+            region: string;
+            /** Scan */
+            scan: string | null;
+            /** Task */
+            task?: string | null;
+        };
         /**
          * Clarification
          * @description A question the planner asks with a structured answer: a choice (chips), a range
@@ -6705,6 +6909,12 @@ export interface components {
              * @constant
              */
             source?: "vision-llm";
+        };
+        /** Comparison */
+        Comparison: {
+            depthMm: components["schemas"]["MetricDecision"];
+            lpips: components["schemas"]["MetricDecision"];
+            psnr: components["schemas"]["MetricDecision"];
         };
         /** ConsistencyRequest */
         ConsistencyRequest: {
@@ -10119,6 +10329,27 @@ export interface components {
             render?: components["schemas"]["RenderMetadata"] | null;
             temporalExtent?: components["schemas"]["TemporalExtent"] | null;
         };
+        /** Lease */
+        Lease: {
+            /**
+             * Expires
+             * Format: date-time
+             */
+            expires: string;
+            /** Fingerprint */
+            fingerprint: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Region */
+            region: string;
+            /** Scan */
+            scan: string | null;
+            /** Task */
+            task?: string | null;
+        };
         /** LegendEntry */
         LegendEntry: {
             /** Color */
@@ -10804,6 +11035,31 @@ export interface components {
              */
             role: "user" | "assistant";
         };
+        /** MetricDecision */
+        MetricDecision: {
+            /** Gainthreshold */
+            gainThreshold: number;
+            /** Noise */
+            noise: number;
+            /** Pairedse */
+            pairedSe: number;
+            /** Repeatspread */
+            repeatSpread: number;
+            /**
+             * Verdict
+             * @enum {string}
+             */
+            verdict: "gain" | "within" | "regression";
+        };
+        /** Metrics */
+        Metrics: {
+            /** Depthmm */
+            depthMm: number;
+            /** Lpips */
+            lpips: number;
+            /** Psnr */
+            psnr: number;
+        };
         /**
          * MissingObject
          * @description A row whose object is not in the bucket.
@@ -10824,6 +11080,71 @@ export interface components {
             kind: string;
             /** Label */
             label: string;
+        };
+        /** ModelDraft */
+        ModelDraft: {
+            /** Approved */
+            approved: boolean;
+            /**
+             * Author
+             * @enum {string}
+             */
+            author: "opus" | "astra";
+            before: components["schemas"]["Metrics"];
+            /** Evidence */
+            evidence: string[];
+            /** Held */
+            held: string[];
+            /**
+             * Lease
+             * Format: uuid
+             */
+            lease: string;
+            /** Objects */
+            objects: components["schemas"]["ObjectModel"][];
+            /** Parent */
+            parent: number;
+            /**
+             * Reviewer
+             * @enum {string}
+             */
+            reviewer: "opus" | "astra";
+            /** Samples */
+            samples: components["schemas"]["CameraSample"][];
+            score: components["schemas"]["Metrics"];
+            /** Source */
+            source: string;
+        };
+        /** ModelVersion */
+        ModelVersion: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /**
+             * Author
+             * @enum {string}
+             */
+            author: "opus" | "astra";
+            before: components["schemas"]["Metrics"];
+            /** Changed */
+            changed: string[];
+            comparison?: components["schemas"]["Comparison"] | null;
+            /** Region */
+            region: string;
+            /** Removed */
+            removed: string[];
+            /** Restored */
+            restored?: number | null;
+            /**
+             * Reviewer
+             * @enum {string}
+             */
+            reviewer: "opus" | "astra";
+            score: components["schemas"]["Metrics"];
+            /** Version */
+            version: number;
         };
         /** MoveScan */
         MoveScan: {
@@ -10872,6 +11193,11 @@ export interface components {
             reason: string;
             /** Title */
             title: string;
+        };
+        /** Nudge */
+        Nudge: {
+            /** Text */
+            text: string;
         };
         /** ObjectClass */
         ObjectClass: {
@@ -10981,6 +11307,30 @@ export interface components {
             classes: components["schemas"]["ObjectClass"][];
             /** Instances */
             instances: components["schemas"]["ObjectInstance"][];
+        };
+        /** ObjectModel */
+        ObjectModel: {
+            /** Bounds */
+            bounds: number[];
+            /** Key */
+            key: string;
+            /** Meshbase64 */
+            meshBase64?: string | null;
+            /**
+             * Meshformat
+             * @default triangles-v1
+             * @enum {string}
+             */
+            meshFormat?: "triangles-v1" | "photo-v1";
+            /** Name */
+            name: string;
+            /** Parts */
+            parts: components["schemas"]["TilePart"][];
+            /**
+             * Stage
+             * @enum {string}
+             */
+            stage: "shell" | "big" | "small" | "movers";
         };
         /** ObjectPart */
         ObjectPart: {
@@ -12050,6 +12400,12 @@ export interface components {
             };
             /** Usdperhoura100 */
             usdPerHourA100: number;
+        };
+        /** Publication */
+        Publication: {
+            /** Revisions */
+            revisions: components["schemas"]["RevisionRead"][];
+            version: components["schemas"]["ModelVersion"];
         };
         /**
          * PublicParcelRequest
@@ -13174,6 +13530,11 @@ export interface components {
         };
         /** SceneRead */
         SceneRead: {
+            /**
+             * Agentenabled
+             * @default true
+             */
+            agentEnabled?: boolean;
             /** Buildjobid */
             buildJobId?: string | null;
             /** Captureid */
@@ -14386,6 +14747,28 @@ export interface components {
              */
             type: "status";
         };
+        /** Step */
+        Step: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "building" | "checking" | "reviewing" | "touches" | "blocked" | "rejected" | "done" | "reserve";
+            /**
+             * Lease
+             * Format: uuid
+             */
+            lease: string;
+            /** Reason */
+            reason?: string | null;
+            /**
+             * Reservecents
+             * @default 0
+             */
+            reserveCents?: number;
+            /** Scheduleseconds */
+            scheduleSeconds?: number | null;
+        };
         /**
          * StorageReconciliation
          * @description One pass over the prefixes this system owns, against the rows that claim them.
@@ -14414,6 +14797,41 @@ export interface components {
             scanned: number;
             /** Truncated */
             truncated: boolean;
+        };
+        /** StoredModel */
+        StoredModel: {
+            /** Approved */
+            approved: boolean;
+            /**
+             * Author
+             * @enum {string}
+             */
+            author: "opus" | "astra";
+            before: components["schemas"]["Metrics"];
+            comparison?: components["schemas"]["Comparison"] | null;
+            /** Evidence */
+            evidence: string[];
+            /** Held */
+            held: string[];
+            /**
+             * Lease
+             * Format: uuid
+             */
+            lease: string;
+            /** Objects */
+            objects: components["schemas"]["ObjectModel"][];
+            /** Parent */
+            parent: number;
+            /**
+             * Reviewer
+             * @enum {string}
+             */
+            reviewer: "opus" | "astra";
+            /** Samples */
+            samples?: components["schemas"]["CameraSample"][];
+            score: components["schemas"]["Metrics"];
+            /** Source */
+            source: string;
         };
         /**
          * Suggestion
@@ -14676,6 +15094,23 @@ export interface components {
             rows: {
                 [key: string]: string | number | boolean | null;
             }[];
+        };
+        /** Task */
+        Task: {
+            /**
+             * Due
+             * Format: date-time
+             */
+            due: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Region */
+            region?: string | null;
+            /** Text */
+            text: string;
         };
         /** TaxonQuery */
         TaxonQuery: {
@@ -15317,6 +15752,8 @@ export interface components {
 export type SchemaAction = components['schemas']['Action'];
 export type SchemaActionConstraint = components['schemas']['ActionConstraint'];
 export type SchemaActionMissionCreate = components['schemas']['ActionMissionCreate'];
+export type SchemaAgentEnabled = components['schemas']['AgentEnabled'];
+export type SchemaAgentStatus = components['schemas']['AgentStatus'];
 export type SchemaAlignmentCapRead = components['schemas']['AlignmentCapRead'];
 export type SchemaAnchor = components['schemas']['Anchor'];
 export type SchemaAppearancePackage = components['schemas']['AppearancePackage'];
@@ -15365,6 +15802,7 @@ export type SchemaCalibrationCreate = components['schemas']['CalibrationCreate']
 export type SchemaCalibrationRead = components['schemas']['CalibrationRead'];
 export type SchemaCameraBookmarkCreate = components['schemas']['CameraBookmarkCreate'];
 export type SchemaCameraBookmarkRead = components['schemas']['CameraBookmarkRead'];
+export type SchemaCameraSample = components['schemas']['CameraSample'];
 export type SchemaCandidateRequest = components['schemas']['CandidateRequest'];
 export type SchemaCandidateResult = components['schemas']['CandidateResult'];
 export type SchemaCapabilities = components['schemas']['Capabilities'];
@@ -15401,11 +15839,13 @@ export type SchemaCheckTargetCreate = components['schemas']['CheckTargetCreate']
 export type SchemaCheckTargetRead = components['schemas']['CheckTargetRead'];
 export type SchemaCheckTargetRole = components['schemas']['CheckTargetRole'];
 export type SchemaCheckTargetSet = components['schemas']['CheckTargetSet'];
+export type SchemaClaim = components['schemas']['Claim'];
 export type SchemaClarification = components['schemas']['Clarification'];
 export type SchemaClarificationOption = components['schemas']['ClarificationOption'];
 export type SchemaCoarseLocation = components['schemas']['CoarseLocation'];
 export type SchemaCommandRequest = components['schemas']['CommandRequest'];
 export type SchemaCommandResult = components['schemas']['CommandResult'];
+export type SchemaComparison = components['schemas']['Comparison'];
 export type SchemaConsistencyRequest = components['schemas']['ConsistencyRequest'];
 export type SchemaConsistencyResult = components['schemas']['ConsistencyResult'];
 export type SchemaControlPointFit = components['schemas']['ControlPointFit'];
@@ -15569,6 +16009,7 @@ export type SchemaLayerCreate = components['schemas']['LayerCreate'];
 export type SchemaLayerRead = components['schemas']['LayerRead'];
 export type SchemaLayerSourceType = components['schemas']['LayerSourceType'];
 export type SchemaLayerUpdate = components['schemas']['LayerUpdate'];
+export type SchemaLease = components['schemas']['Lease'];
 export type SchemaLegendEntry = components['schemas']['LegendEntry'];
 export type SchemaLegendMetadata = components['schemas']['LegendMetadata'];
 export type SchemaLicenseMetadata = components['schemas']['LicenseMetadata'];
@@ -15610,16 +16051,22 @@ export type SchemaMemberRead = components['schemas']['MemberRead'];
 export type SchemaMembershipWrite = components['schemas']['MembershipWrite'];
 export type SchemaMemoryQuery = components['schemas']['MemoryQuery'];
 export type SchemaMessageRead = components['schemas']['MessageRead'];
+export type SchemaMetricDecision = components['schemas']['MetricDecision'];
+export type SchemaMetrics = components['schemas']['Metrics'];
 export type SchemaMissingObject = components['schemas']['MissingObject'];
+export type SchemaModelDraft = components['schemas']['ModelDraft'];
+export type SchemaModelVersion = components['schemas']['ModelVersion'];
 export type SchemaMoveScan = components['schemas']['MoveScan'];
 export type SchemaMultiPolygon = components['schemas']['MultiPolygon'];
 export type SchemaMvtSource = components['schemas']['MvtSource'];
 export type SchemaNotCountedRead = components['schemas']['NotCountedRead'];
+export type SchemaNudge = components['schemas']['Nudge'];
 export type SchemaObjectClass = components['schemas']['ObjectClass'];
 export type SchemaObjectEvidence = components['schemas']['ObjectEvidence'];
 export type SchemaObjectInstance = components['schemas']['ObjectInstance'];
 export type SchemaObjectiveAssessment = components['schemas']['ObjectiveAssessment'];
 export type SchemaObjectLibrary = components['schemas']['ObjectLibrary'];
+export type SchemaObjectModel = components['schemas']['ObjectModel'];
 export type SchemaObjectPart = components['schemas']['ObjectPart'];
 export type SchemaObservation = components['schemas']['Observation'];
 export type SchemaObservedAtSource = components['schemas']['ObservedAtSource'];
@@ -15675,6 +16122,7 @@ export type SchemaPromptResult = components['schemas']['PromptResult'];
 export type SchemaProposedAction = components['schemas']['ProposedAction'];
 export type SchemaProvenance = components['schemas']['Provenance'];
 export type SchemaProviderRead = components['schemas']['ProviderRead'];
+export type SchemaPublication = components['schemas']['Publication'];
 export type SchemaPublicParcelRequest = components['schemas']['PublicParcelRequest'];
 export type SchemaQualityCounts = components['schemas']['QualityCounts'];
 export type SchemaQualityRoi = components['schemas']['QualityRoi'];
@@ -15783,7 +16231,9 @@ export type SchemaSpeechEvent = components['schemas']['SpeechEvent'];
 export type SchemaStacSource = components['schemas']['StacSource'];
 export type SchemaStatedAccuracy = components['schemas']['StatedAccuracy'];
 export type SchemaStatusEvent = components['schemas']['StatusEvent'];
+export type SchemaStep = components['schemas']['Step'];
 export type SchemaStorageReconciliation = components['schemas']['StorageReconciliation'];
+export type SchemaStoredModel = components['schemas']['StoredModel'];
 export type SchemaSuggestion = components['schemas']['Suggestion'];
 export type SchemaSurveyCreate = components['schemas']['SurveyCreate'];
 export type SchemaSurveyLocator = components['schemas']['SurveyLocator'];
@@ -15795,6 +16245,7 @@ export type SchemaSynthesisRequest = components['schemas']['SynthesisRequest'];
 export type SchemaSynthesisResult = components['schemas']['SynthesisResult'];
 export type SchemaTableColumn = components['schemas']['TableColumn'];
 export type SchemaTableOutput = components['schemas']['TableOutput'];
+export type SchemaTask = components['schemas']['Task'];
 export type SchemaTaxonQuery = components['schemas']['TaxonQuery'];
 export type SchemaTemporalExtent = components['schemas']['TemporalExtent'];
 export type SchemaTextEmbedding = components['schemas']['TextEmbedding'];
@@ -28515,6 +28966,550 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_api_v1_scenes__scene_id__agent_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentStatus"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    claim_api_v1_scenes__scene_id__agent_claim_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Claim"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentStatus"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_enabled_api_v1_scenes__scene_id__agent_enabled_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentEnabled"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    set_enabled_api_v1_scenes__scene_id__agent_enabled_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentEnabled"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentEnabled"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    rollback_api_v1_scenes__scene_id__agent_rollback__version__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Publication"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    step_api_v1_scenes__scene_id__agent_steps_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Step"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentStatus"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    nudge_api_v1_scenes__scene_id__agent_tasks_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Nudge"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentStatus"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    commit_api_v1_scenes__scene_id__agent_versions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelDraft"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Publication"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    model_api_v1_scenes__scene_id__agent_versions__version__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StoredModel"];
+                };
             };
             /** @description Missing or wrong write token */
             401: {

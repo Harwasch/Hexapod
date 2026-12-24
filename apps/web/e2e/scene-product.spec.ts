@@ -31,7 +31,7 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
   const stage = page.locator(".stage");
   const layer = (name: string) => page.locator("nav").getByRole("button", { name, exact: true });
   const shot = async (name: string) => {
-    if (movie && ["quality", "reality-live", "reality", "history-scan", "objects"].includes(name))
+    if (movie && ["quality", "reality-live", "reality", "history-scan"].includes(name))
       await page.waitForTimeout(1900);
     else if (shots || movie) await page.waitForTimeout(650);
     if (shots)
@@ -104,13 +104,14 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
       await page.mouse.up();
       await page.getByRole("button", { name: "Reset camera" }).click();
     }
-    // The demo still runs the old rules-based agent pass. Its shapes are stored
-    // but never shown: the Agent model layer waits for an agent model's commit.
     await layer("Agent model").click();
+    await expect(stage).toHaveAttribute("data-agent-committed", "0");
     await expect(stage).toHaveAttribute("data-agent-empty", "true");
+    await expect(page.getByText("Empty", { exact: true })).toBeVisible();
     await shot("objects");
     await layer("Photo").click();
     const quality = page.getByRole("region", { name: "Quality" });
+    await expect(quality).toBeVisible({ timeout: 35000 });
     await quality.getByRole("radio", { name: /High/ }).check();
     await quality.getByRole("switch").click();
     await shot("quality");
@@ -161,6 +162,8 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
     await expect.poll(async () => (await changed()).length).toBeGreaterThan(0);
     const after = await snapshot();
     expect(after.scene).toMatchObject({ quality: "high", keepImproving: true, buildJobId: null });
+    for (const step of [before, after])
+      expect(step.elements.some((e) => e.layer.startsWith("agent/"))).toBe(false);
     for (const tile of await changed()) {
       const old = before.elements.find((e) => e.id === tile.id);
       expect(old).toBeDefined();

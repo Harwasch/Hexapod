@@ -41,27 +41,6 @@ def moved_preview(data: bytes, before: Tile, after: Tile) -> tuple[bytes, list[f
     return gzip.compress(raw, compresslevel=2, mtime=0), bounds
 
 
-def move_instance(rows: list[Row], before: Tile, after: Tile, evidence: list[str]) -> Row | None:
-    candidates = [
-        e
-        for e in rows
-        if e["layer"].startswith("agent/")
-        and e["class"] == before.name
-        and intersects(e["bounds"], before.bounds)
-    ]
-    if len(candidates) != 1:
-        return None
-    item = candidates[0]
-    shift = np.subtract(after.parts[0].center, before.parts[0].center)
-    return {
-        **item,
-        "pose": [*np.add(item["pose"][:3], shift).tolist(), *item["pose"][3:]],
-        "bounds": np.add(item["bounds"], np.tile(shift, 2)).tolist(),
-        "provenance": "inferred",
-        "evidenceRefs": [*item["evidenceRefs"], *evidence],
-    }
-
-
 def conditional(item: Row, blob: bytes | None = None) -> Row:
     keys = ("id", "class", "layer", "pose", "bounds", "provenance", "evidenceRefs")
     op: Row = {

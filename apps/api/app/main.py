@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import io
 import logging
 import math
@@ -21,7 +22,7 @@ from PIL import Image
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.api.deps import restrict_phone_routes
+from app.api.deps import restrict_phone_routes, scope_agent_request
 from app.api.v1.ask import router as ask_router
 from app.api.v1.places import read_view, thumbnail
 from app.api.v1.places import router as places_router
@@ -34,6 +35,7 @@ from app.observability import configure_logging, init_sentry
 from app.schemas.common import Problem
 from app.services.errors import (
     ConflictError,
+    ForbiddenError,
     GoneError,
     InvalidInputError,
     NotFoundError,
@@ -152,6 +154,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "API_WRITE_TOKEN must be set when APP_ENV=production: refusing to start an "
             "internet-facing API whose writes are open."
         )
+    if settings.agent_write_token is not None:
+        agent = settings.agent_write_token.encode()
+        if settings.is_production and len(agent) < 32:
+            raise RuntimeError("AGENT_WRITE_TOKEN must be at least 32 bytes in production.")
+        if settings.api_write_token and hmac.compare_digest(
+            agent, settings.api_write_token.encode()
+        ):
+            raise RuntimeError("AGENT_WRITE_TOKEN must be distinct from API_WRITE_TOKEN.")
     # The same instinct, one line later. Production with neither TILES_BASE_URL nor a
     # bucket used to log an error and carry on seeding capture URLs against the static
     # mount -- which production disables and this image has no data/tiles to serve
@@ -207,13 +217,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     @app.middleware("http")
-    async def public_body_limit(
+    async def guard_requests(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
-        """Routes open to anyone (PUBLIC_BODY_LIMITS) take bounded bodies only, refused by
+        """Enforce modeling scope before any route parses a request body.
+
+        Routes open to anyone (PUBLIC_BODY_LIMITS) take bounded bodies only, refused by
         their declared length before anything reads them: the body is parsed before a
         route's rate limit runs, so the limit alone does not bound what a request costs.
         Added before CORS, so CORS wraps it and a browser can read the refusal."""
+        if not scope_agent_request(request, settings):
+            return _problem(
+                status.HTTP_403_FORBIDDEN, "Forbidden", "Outside the modeling worker's scope."
+            )
         bucket = PUBLIC_RATE_LIMITS.get(request.url.path)
         if bucket is not None and request.method in BODY_METHODS:
             try:
@@ -292,6 +308,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.exception_handler(GoneError)
     async def gone_handler(_: Request, exc: GoneError) -> JSONResponse:
         return _problem(status.HTTP_410_GONE, "Gone", str(exc), code=exc.code)
+
+    @app.exception_handler(ForbiddenError)
+    async def forbidden_handler(_: Request, exc: ForbiddenError) -> JSONResponse:
+        return _problem(status.HTTP_403_FORBIDDEN, "Forbidden", str(exc))
 
     @app.exception_handler(UnauthorizedError)
     async def unauthorized_handler(_: Request, exc: UnauthorizedError) -> JSONResponse:

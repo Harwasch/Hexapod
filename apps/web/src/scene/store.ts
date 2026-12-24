@@ -16,6 +16,8 @@ export const provenance = {
   predicted: "#ffb400",
   unknown: "#6b7380",
 };
+export const modelPrefix = "agent:model:";
+
 export function memory() {
   const store = createStore(() => ({
     version: 0,
@@ -42,6 +44,13 @@ export function memory() {
     const next = { ...state, version: d.version };
     if (d.op === "upsert" || d.op === "remove") {
       const id = d.op === "upsert" ? d.element.id : d.id;
+      // A room participant cannot certify a commit. Fetch the API snapshot
+      // for model changes, including removals and multi-object publications.
+      if (
+        id.startsWith(modelPrefix) ||
+        (d.op === "upsert" && (d.element.layer === "agent" || d.element.layer.startsWith("agent/")))
+      )
+        return false;
       const time = d.effectiveAt ?? new Date(d.ms).toISOString();
       // A backdated correction can split an interval already superseded here.
       // Reload the resolved head instead of making it the latest pose.
