@@ -62,7 +62,8 @@ import simd
     if cameraReady { toggleRecording() }
   }
 
-  func requestScan(_ row: ScanTarget?) {
+  /// `start: false` opens the camera ready to record (Places' New place) instead of recording.
+  func requestScan(_ row: ScanTarget?, start: Bool = true) {
     placeName = row?.name
     if let row {
       siteName = row.details?.siteName
@@ -72,7 +73,7 @@ import simd
         && (row.sceneID == nil || ModelEngine.selected() != .area)
     }
     recorder.targetScene = row?.sceneID
-    scanRequested = true
+    scanRequested = start
   }
 
   // Read the worker's committed RGB frames off the delegate path.

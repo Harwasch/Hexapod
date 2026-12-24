@@ -34,3 +34,14 @@ apps/ios/Modules/Globe/Sources/Globe/Resources/GlobeWeb
 apps/ios/design/mockup
 apps/ios/design/redesign/*.dc.html
 apps/ios/design/redesign/canvas.json
+# Imported go2rtc assets are hash-checked before launch.
+apps/tapo-relay/player
+apps/worldops-bridge/player
+apps/tapo-relay/viewer.html
+apps/worldops-bridge/viewer.html
+apps/tapo-relay/tests/*.cjs
+apps/tapo-relay/**/obj
+apps/worldops-bridge/**/obj
+apps/tapo-relay/**/bin
+apps/worldops-bridge/**/bin
+.codex-run

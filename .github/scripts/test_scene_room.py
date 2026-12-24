@@ -22,10 +22,17 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class RoomDeployTests(unittest.TestCase):
     def setUp(self):
+        # Tests read stdout for leaks, so keep Actions' masking lines out of it.
+        env = patch.dict(deploy.os.environ, {"GITHUB_ACTIONS": ""})
+        env.start()
+        self.addCleanup(env.stop)
         self.calls = []
         self.apps = {deploy.API}
         self.keys = {}
         self.ips = [{"Type": "shared_v4", "Address": "192.0.2.2"}]
+        self.machines = [{"ID": "iad1", "Region": "iad", "State": "stopped"}, {"ID": "sjc1", "Region": "sjc"}]
+        self.fly_token = "FlyV1 fm2_" + uuid4().hex
+        self.tokens_for = []
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.output = Path(folder.name) / "output"
@@ -35,7 +42,7 @@ class RoomDeployTests(unittest.TestCase):
         )
         self.enterContext(patch.object(deploy, "fly", self.fake))
 
-    def fake(self, family, command, *args):
+    def fake(self, family, command, *args, stdin=None):
         self.calls.append((family, command))
         if family == "apps":
             if command == "list":
@@ -43,6 +50,19 @@ class RoomDeployTests(unittest.TestCase):
             self.apps.add(args[0])
             return
         app = args[args.index("--app") + 1]
+        if family == "machines":
+            self.assertEqual(app, deploy.SERVICES)
+            return json.dumps(self.machines)
+        if family == "machine":
+            self.assertEqual((command, app), ("destroy", deploy.SERVICES))
+            self.assertNotIn("--force", args)
+            self.machines = [m for m in self.machines if m["ID"] != args[0]]
+            return ""
+        if family == "tokens":
+            self.assertEqual((command, args[0]), ("create", "deploy"))
+            self.assertIn(app, (deploy.SERVICES, deploy.ROOM))
+            self.tokens_for.append(app)
+            return self.fly_token + app + "\n"
         if family == "ips":
             self.assertEqual(app, deploy.ROOM)
             if command == "list":
@@ -54,8 +74,36 @@ class RoomDeployTests(unittest.TestCase):
         self.assertEqual(family, "secrets")
         if command == "list":
             return json.dumps([{"name": n} for n in self.keys.get(app, {})])
+        self.assertEqual(command, "import")
         self.assertIn("--stage", args)
-        self.keys[app] = dict(arg.split("=", 1) for arg in args if "=" in arg)
+        # Fly merges staged secrets into the app's existing ones.
+        for line in stdin.splitlines():
+            key, value = line.split("=", 1)
+            self.assertTrue(value.startswith("'") and value.endswith("'"))
+            self.keys.setdefault(app, {})[key] = value[1:-1]
+
+    def test_relocation_requires_a_drained_services_machine(self):
+        for state in ("started", "starting", "stopping", None):
+            self.machines = [{"ID": "iad1", "Region": "iad", "State": state}]
+            with self.assertRaises(SystemExit):
+                deploy.relocate()
+            self.assertNotIn(("machine", "destroy"), self.calls)
+
+    def test_secrets_travel_only_over_stdin(self):
+        with patch.object(deploy, "fly") as fly:
+            deploy.stage(deploy.API, LIVE_ROOM_FLY_TOKEN=self.fly_token)
+            self.assertEqual(fly.call_args.args, ("secrets", "import", "--stage", "--app", deploy.API))
+            self.assertIn(self.fly_token, fly.call_args.kwargs["stdin"])
+            with self.assertRaises(SystemExit):
+                deploy.stage(deploy.API, LIVE_ROOM_FLY_TOKEN="invalid\nOTHER=x")
+
+    def test_mask_only_inside_actions(self):
+        for env, shown in (({"GITHUB_ACTIONS": "true"}, True), ({"GITHUB_ACTIONS": ""}, False)):
+            log = io.StringIO()
+            with patch.dict(deploy.os.environ, env), redirect_stdout(log):
+                deploy.mask("s3cret")
+            self.assertEqual("::add-mask::s3cret" in log.getvalue(), shown)
+            self.assertEqual(log.getvalue().count("s3cret"), int(shown))
 
     def test_bootstrap_and_repeat(self):
         log = io.StringIO()
@@ -64,7 +112,18 @@ class RoomDeployTests(unittest.TestCase):
             deploy.provision("both")
         self.assertEqual(self.calls.count(("ips", "allocate-v4")), 1)
         self.assertEqual(self.calls.count(("apps", "create")), 2)
-        self.assertEqual(self.calls.count(("secrets", "set")), 4)
+        # Room keys to API and room, write token to services twice, one wake token per app.
+        self.assertEqual(self.calls.count(("secrets", "import")), 6)
+        self.assertEqual(self.tokens_for, [deploy.SERVICES, deploy.ROOM])
+        api = self.keys[deploy.API]
+        for app, name in (
+            (deploy.SERVICES, "LIVE_SERVICES_FLY_TOKEN"),
+            (deploy.ROOM, "LIVE_ROOM_FLY_TOKEN"),
+        ):
+            token = self.fly_token + app
+            self.assertEqual(api[name], token)
+            self.assertNotIn(token, log.getvalue())
+        self.assertEqual(self.machines, [{"ID": "sjc1", "Region": "sjc"}])
         self.assertEqual(self.output.read_text(), "ipv4=192.0.2.1\n" * 2)
         api = self.keys[deploy.API]
         key, secret = api["LIVEKIT_API_KEY"], api["LIVEKIT_API_SECRET"]
@@ -72,21 +131,34 @@ class RoomDeployTests(unittest.TestCase):
         self.assertEqual(self.keys[deploy.SERVICES]["API_WRITE_TOKEN"], self.token)
         self.assertNotIn(self.token, log.getvalue())
         for value in (key, secret):
-            self.assertEqual(
-                [line for line in log.getvalue().splitlines() if value in line],
-                ["::add-mask::" + value],
-            )
+            self.assertNotIn(value, log.getvalue())
 
     def test_services_does_not_allocate_or_rotate(self):
-        deploy.provision("services")
-        self.assertEqual(set(self.keys), {deploy.SERVICES})
+        kept = {"LIVE_SERVICES_FLY_TOKEN": "kept", "LIVE_ROOM_FLY_TOKEN": "kept"}
+        self.keys[deploy.API] = dict(kept)
+        with redirect_stdout(io.StringIO()):
+            deploy.provision("services")
+        self.assertEqual(set(self.keys), {deploy.API, deploy.SERVICES})
+        self.assertEqual(self.keys[deploy.API], kept)
         self.assertNotIn(("ips", "allocate-v4"), self.calls)
+        self.assertNotIn(("tokens", "create"), self.calls)
+
+    def test_room_only_release_leaves_services_where_they_are(self):
+        self.keys[deploy.ROOM] = {"LIVEKIT_KEYS": "k: s"}
+        self.keys[deploy.API] = {
+            "LIVEKIT_URL": "u",
+            "LIVEKIT_API_KEY": "k",
+            "LIVEKIT_API_SECRET": "s",
+        }
+        with redirect_stdout(io.StringIO()):
+            deploy.provision("room")
+        self.assertNotIn(("machine", "destroy"), self.calls)
 
     def test_incomplete_existing_install_does_not_rotate(self):
         self.keys[deploy.ROOM] = {"LIVEKIT_KEYS": uuid4().hex}
         with redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
             deploy.provision("room")
-        self.assertNotIn(("secrets", "set"), self.calls)
+        self.assertNotIn(("secrets", "import"), self.calls)
 
     def test_dispatch_and_ports(self):
         flow = yaml.safe_load((ROOT / ".github/workflows/scene-room.yml").read_text())
@@ -97,6 +169,15 @@ class RoomDeployTests(unittest.TestCase):
         self.assertEqual(caller["jobs"]["scene-room"]["uses"], "./.github/workflows/scene-room.yml")
         steps = flow["jobs"]["deploy"]["steps"]
         self.assertIn("API_WRITE_TOKEN", steps[0]["run"])
+        for step in steps:
+            command = step.get("run", "")
+            if any(v in command for v in ("scene_room.py", "flyctl deploy", "fly.dev/")):
+                self.assertIn("inputs.cold_smoke", step["if"])
+            if "scripts.prod_smoke" in command:
+                self.assertIn("inputs.cold_smoke && secrets.FLY_API_TOKEN", step["env"]["FLY_API_TOKEN"])
+                self.assertNotIn("FLY_API_TOKEN", command)
+            if "uv sync" in command:
+                self.assertNotIn("FLY_API_TOKEN", step.get("env", {}))
         commands = [s["run"] for s in steps if "flyctl deploy" in s.get("run", "")]
         self.assertEqual(len(commands), 2)
         self.assertIn("livekit", commands[0])
@@ -105,6 +186,7 @@ class RoomDeployTests(unittest.TestCase):
         self.assertFalse({"services", "http_service"} & services.keys())
         self.assertEqual(services["env"]["API_BASE_URL"], deploy.BASE)
         room = tomllib.loads((ROOT / "infra/livekit/fly.toml").read_text())
+        self.assertEqual(services["primary_region"], room["primary_region"])
         self.assertEqual(
             [(s["protocol"], s["internal_port"], s["ports"][0]["port"]) for s in room["services"]],
             [("tcp", 7880, 443), ("tcp", 7881, 7881), ("udp", 7882, 7882)],
@@ -114,6 +196,27 @@ class RoomDeployTests(unittest.TestCase):
         self.assertEqual(cfg["rtc"]["ips"]["includes"], ["@LOCAL@/32", "@PRIVATE@/128"])
         # IPv4 only: the 6PN host candidate must match no rewrite rule.
         self.assertEqual(cfg["rtc"]["node_ip"], "@PUBLIC@")
+
+
+class IdleStopTests(unittest.TestCase):
+    """Cost cap: both apps stop when idle and something defined starts them again."""
+
+    def test_room_is_stopped_and_started_by_the_proxy(self):
+        room = tomllib.loads((ROOT / "infra/livekit/fly.toml").read_text())
+        tcp = [s for s in room["services"] if s["protocol"] == "tcp"]
+        self.assertEqual(len(tcp), 2)
+        for service in tcp:
+            self.assertEqual(service["auto_stop_machines"], "stop")
+            self.assertIs(service["auto_start_machines"], True)
+            self.assertEqual(service["min_machines_running"], 0)
+        # An auto-stop must not be undone by the restart policy.
+        self.assertEqual([r["policy"] for r in room["restart"]], ["on-failure"])
+
+    def test_services_exit_when_idle_and_stay_stopped(self):
+        services = tomllib.loads((ROOT / "infra/scene-services/fly.toml").read_text())
+        self.assertEqual(services["env"]["SERVICES_IDLE_EXIT_S"], "600")
+        self.assertEqual([r["policy"] for r in services["restart"]], ["on-failure"])
+        self.assertEqual(services["primary_region"], "sjc")
 
 
 class RoomStartTests(unittest.TestCase):

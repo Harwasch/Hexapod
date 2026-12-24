@@ -6,6 +6,13 @@ public enum Level: String, CaseIterable, Sendable, Codable {
   case live = "Live"
   case scan = "Scan"
 
+  /// Watch and Idle schedule depth independently of video. Before requesting
+  /// paired previews again, let both clocks become due on the same AR frame.
+  public func previewDelay(after previous: Level?) -> TimeInterval {
+    guard previous == .watch || previous == .idle, self == .scan || self == .live else { return 0 }
+    return 1 / Double(PreviewAdmission.maxFPS)
+  }
+
   public var preset: Preset {
     switch self {
     case .idle: Preset(kbps: 100, poses: 10, height: 360, fps: 1, depth: 0)
@@ -151,6 +158,53 @@ public struct PreviewTiming: Encodable, Sendable {
   }
 }
 
+/// The `frame` notice sent with each video frame. `rotation` is the clockwise
+/// WebRTC rotation published with it: LiveKit delivers the pixels already
+/// turned, so the worker turns them back to match `k` and the depth grid.
+///
+/// The Swift SDK sends no per-frame user timestamp, and the receiver's frame
+/// time does not follow capture time, so `print` (a `LumaPrint` of the pixels
+/// handed to the encoder) lets the worker find which notice a decoded frame
+/// belongs to. Its depth and pose packets carry the same `ms`.
+public struct FrameNotice: Encodable, Sendable {
+  public let ms: UInt64
+  public let k: [Float]
+  public let rotation: Int
+  public let print: Data?
+
+  public init(timing: PreviewTiming, rotation: Int, print: [UInt8]? = nil) {
+    ms = timing.ms
+    k = timing.k
+    self.rotation = rotation
+    self.print = print.map { Data($0) }
+  }
+}
+
+/// Mean luma of a 32 x 18 grid of cells over a sensor-space 8-bit plane, row
+/// by row. Coarse enough to survive VP8, fine enough to tell frames apart
+/// while the phone moves. tools/live `buildup.pairing.luma_print` is the same.
+public enum LumaPrint {
+  public static let columns = 32, rows = 18
+
+  public static func make(_ base: UnsafeRawPointer, width: Int, height: Int, stride: Int) -> [UInt8] {
+    guard width >= columns, height >= rows, stride >= width else { return [] }
+    var out = [UInt8]()
+    out.reserveCapacity(columns * rows)
+    for row in 0..<rows {
+      let y0 = row * height / rows, y1 = (row + 1) * height / rows
+      for column in 0..<columns {
+        let x0 = column * width / columns, x1 = (column + 1) * width / columns
+        var sum = 0
+        for y in y0..<y1 {
+          let line = base.advanced(by: y * stride)
+          for x in x0..<x1 { sum += Int(line.load(fromByteOffset: x, as: UInt8.self)) }
+        }
+        out.append(UInt8((sum + (x1 - x0) * (y1 - y0) / 2) / ((x1 - x0) * (y1 - y0))))
+      }
+    }
+    return out
+  }
+}
 
 /// Reliable first views while the video decoder is starting.
 public struct ScanStill: Encodable, Sendable {
@@ -179,12 +233,14 @@ public enum RoomLocalError: String, Error { case audioSetup, noBufferCapturer, i
 public struct RoomStartRetry: Sendable {
   private var failures = 0
   private var unknownFailures = 0
-  public init() {}
+  private var deadline: ContinuousClock.Instant?
+  private let unknownWindow: Duration?
+  public init(unknownWindow: Duration? = nil) { self.unknownWindow = unknownWindow }
 
   public mutating func connected(for duration: Duration) {
-    if duration >= .seconds(30) { failures = 0; unknownFailures = 0 }
+    if duration >= .seconds(30) { failures = 0; unknownFailures = 0; deadline = nil }
   }
-  public mutating func next(error: any Error) -> Duration? {
+  public mutating func next(error: any Error, now: ContinuousClock.Instant = .now) -> Duration? {
     if error is RoomLocalError || error is DecodingError || error is CancellationError { return nil }
     if let error = error as? URLError {
       switch error.code {
@@ -194,6 +250,12 @@ public struct RoomStartRetry: Sendable {
       default: return nil
       }
     } else if !(error is RoomResponseError) {
+      if let unknownWindow {
+        let end = deadline ?? now + unknownWindow
+        deadline = end
+        guard now < end, let delay = next(status: nil) else { return nil }
+        return min(delay, now.duration(to: end))
+      }
       guard unknownFailures < 3 else { return nil }
       unknownFailures += 1
     }
@@ -201,12 +263,13 @@ public struct RoomStartRetry: Sendable {
   }
 
   public static func run<Grant>(
+    retry policy: RoomStartRetry = RoomStartRetry(),
     sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
     resolve: () async throws -> Grant,
     stopped: (any Error) -> Void = { _ in },
     attempt: (Grant, (Duration) -> Void) async throws -> Void
   ) async {
-    var retry = RoomStartRetry()
+    var retry = policy
     var resolved: Grant?
     while !Task.isCancelled {
       do {

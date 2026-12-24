@@ -16,6 +16,9 @@ import {
   Smartphone,
   Video,
   Wifi,
+  Upload,
+  Check,
+  CircleAlert,
 } from "lucide-react";
 import { presets, type Level } from "@twin/live";
 import { join, type Sensor } from "./room";
@@ -29,7 +32,9 @@ import { apiBase, sceneHeaders, type Failure } from "./api";
 import { display } from "./orientation";
 import { devices } from "./devices";
 import { trash, UNDO_KEY } from "./trash";
+import { Tapo } from "./Tapo";
 import { Confirm } from "./Confirm";
+import { PairCode } from "./Pairing";
 
 type Session = ReturnType<typeof join>;
 const layers = { Photo: Image, Mesh: Grid3x3, "Agent model": Box, Cameras: Camera, Live: Radio };
@@ -74,6 +79,7 @@ function Tile({
   const frames = useRef<{ ms: number; image: HTMLCanvasElement }[]>([]);
   useEffect(() => {
     const buffer = frames.current;
+    if (!s.replayable) return;
     const timer = setInterval(() => {
       const video = ref.current;
       if (!video || video.readyState < 2) return;
@@ -87,8 +93,11 @@ function Tile({
       buffer.push({ ms: Date.now(), image });
       if (buffer.length > 120) buffer.shift();
     }, 500);
-    return () => clearInterval(timer);
-  }, []);
+    return () => {
+      clearInterval(timer);
+      buffer.length = 0;
+    };
+  }, [s.replayable]);
   useEffect(() => {
     if (cursor === null) return;
     const frame = frames.current.findLast((f) => f.ms <= cursor);
@@ -101,6 +110,7 @@ function Tile({
     context?.clearRect(0, 0, canvas?.width ?? 240, canvas?.height ?? 135);
     if (frame && cursor - frame.ms < 1500) context?.drawImage(frame.image, 0, 0);
   }, [cursor]);
+  const fresh = s.fresh;
   const phone = s.color === 0xffb400;
   return (
     <article hidden={hidden} data-level={s.level} data-sensor={s.name}>
@@ -123,8 +133,14 @@ function Tile({
         />
         {cursor !== null && <canvas ref={replay} width="240" height="135" />}
         <span>
-          <i className={s.track ? "green" : ""} />
-          {cursor === null ? (s.level ?? (s.track ? "Connecting" : "Offline")) : "Replay"}
+          <i aria-label={fresh ? "Online" : "Offline"} className={fresh ? "green" : "red"} />
+          {cursor === null
+            ? fresh
+              ? (s.level ?? "Connecting")
+              : "Offline"
+            : s.bridge
+              ? "Live only"
+              : "Replay"}
         </span>
       </div>
       {cursor === null && (
@@ -158,10 +174,10 @@ function Tile({
     </article>
   );
 }
-function AddVisit({ id, streaming }: { id: string; streaming: boolean }) {
-  const [status, setStatus] = useState("");
+function AddVisit({ id, phone }: { id: string; phone: boolean }) {
+  const [status, setStatus] = useState<"" | "busy" | "done" | "failed">("");
   async function upload(file: File) {
-    setStatus("Uploading…");
+    setStatus("busy");
     try {
       if (file.size > 3_000_000) throw Error();
       const payload: unknown = JSON.parse(await file.text());
@@ -174,24 +190,24 @@ function AddVisit({ id, streaming }: { id: string; streaming: boolean }) {
         },
       );
       if (!response.ok) throw Error();
-      setStatus("Observation added");
+      setStatus("done");
     } catch {
-      setStatus("Upload failed. Check the place and keyframe file.");
+      setStatus("failed");
     }
   }
+  // Ask for a code only once Add is opened: a new code retires the place's last one.
+  const [open, setOpen] = useState(false);
   return (
-    <details className="add-visit">
+    <details className="add-visit" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>Add</summary>
-      <p>{streaming ? "Phone live" : "Waiting for phone"}</p>
-      <p>Select this place on the phone and start streaming.</p>
-      <a href={"scene.html#" + encodeURIComponent(id)}>Place link</a>
-      <code>{id}</code>
+      {open && !phone && <PairCode placeId={id} />}
       <label>
-        Upload posed observations
+        <Upload />
+        Observations
         <input
           type="file"
           accept=".json"
-          disabled={status === "Uploading…"}
+          disabled={status === "busy"}
           onChange={(event) => {
             const file = event.currentTarget.files?.[0];
             if (file) void upload(file);
@@ -199,8 +215,9 @@ function AddVisit({ id, streaming }: { id: string; streaming: boolean }) {
           }}
         />
       </label>
-      <p>JSON with 1–7 RGB-D keyframes in place coordinates.</p>
-      <span role="status">{status}</span>
+      <span role="status" aria-label={status || undefined}>
+        {status === "done" ? <Check /> : status === "failed" ? <CircleAlert /> : null}
+      </span>
     </details>
   );
 }
@@ -324,7 +341,7 @@ export default function RoomView({
         {(!online || (!model.sensors.length && !model.scene.version)) && (
           <div role="status" className="scene-status">
             {online ? (
-              "No sensors"
+              <PairCode placeId={model.scene.id} large fallback="No sensors" />
             ) : model.status === "Offline" ? (
               <button onClick={() => location.reload()}>Reconnect</button>
             ) : (
@@ -393,7 +410,14 @@ export default function RoomView({
         {!history && (
           <AddVisit
             id={model.scene.id}
-            streaming={online && model.sensors.some((s) => s.color === 0xffb400 && !!s.track)}
+            phone={online && model.sensors.some((s) => s.color === 0xffb400 && !!s.track)}
+          />
+        )}
+        {!history && (
+          <Tapo
+            key={String(model.sensors.some((s) => s.bridge))}
+            id={model.scene.id}
+            paired={model.sensors.some((s) => s.bridge)}
           />
         )}
         <h2>

@@ -1,16 +1,20 @@
 import { Room, RoomEvent, Track, type RemoteTrack } from "livekit-client";
 import type { components } from "@twin/contracts";
 import { decode, offset, presets, type Level } from "@twin/live";
-import { sceneBase, sceneHeaders, type Failure } from "./api";
+import { sceneBase, sceneHeaders, wakeLive, type Failure } from "./api";
 import { memory, type Delta, type Snapshot } from "./store";
 import { stage } from "./stage";
 import { previewCache } from "./previews";
 import { upright, type Rotation } from "./orientation";
-import { expandRoster } from "./devices";
+import { expandRoster, receiving } from "./devices";
 import { trash } from "./trash";
 import { isManifest, LOD_FALLBACK_MS, type LodManifest } from "./lod";
 
 export interface Sensor {
+  bridge?: boolean;
+  lastFrame?: number;
+  fresh?: boolean;
+  replayable?: boolean;
   calibration?: components["schemas"]["CalibrationRead"] | null;
   id: string;
   name: string;
@@ -37,6 +41,8 @@ interface Stats {
   kind: string;
 }
 
+// Waits of 1, 2, 4 … 32 s: about a minute in all.
+const JOIN_RETRY_MAX_MS = 32_000;
 const encoder = new TextEncoder(),
   decoder = new TextDecoder();
 export function join(
@@ -45,6 +51,7 @@ export function join(
   update: (name: string, sensors: Sensor[], status: string, scene: Snapshot["scene"]) => void,
   onFailure: (failure: Failure) => void,
 ) {
+  void wakeLive();
   const base = sceneBase(initial.scene.id);
   let scene = initial.scene;
   const state = memory();
@@ -114,9 +121,10 @@ export function join(
     if (!closed)
       update(
         name,
-        Array.from(sensors.values(), (s) => ({ ...s })).sort((a, b) =>
-          a.name.localeCompare(b.name),
-        ),
+        Array.from(sensors.values(), (s) => ({
+          ...s,
+          fresh: status === "Online" && receiving(s, Date.now()),
+        })).sort((a, b) => a.name.localeCompare(b.name)),
         status,
         scene,
       );
@@ -180,6 +188,8 @@ export function join(
       retired.delete(info.id);
       const item = sensor(info.id);
       item.name = info.name;
+      item.bridge = info.bridge;
+      item.replayable = !info.bridge;
       item.simulated = info.simulated ?? false;
       item.color = info.kind === "phone" ? 0xffb400 : 0x4389ff;
       item.deviceId = (info as { deviceId?: string | null }).deviceId ?? null;
@@ -268,6 +278,7 @@ export function join(
     track.detach();
     const s = sensors.get(person.identity.slice(7));
     if (s?.track === track) {
+      s.lastFrame = undefined;
       s.track = undefined;
       s.rate = 0;
       notify();
@@ -280,6 +291,7 @@ export function join(
     const s = sensors.get(id);
     if (s) {
       s.level = undefined;
+      s.lastFrame = undefined;
       s.track = undefined;
       s.rate = 0;
       notify();
@@ -301,12 +313,14 @@ export function join(
       if (retired.has(person.identity.slice(7))) return;
       const s = sensor(person.identity.slice(7));
       s.dataBytes += bytes.length;
+      if (topic === "frame") s.lastFrame = received;
       if (topic === "pose" || topic === "mesh" || topic === "depth") {
         if (
           topic === "pose" &&
           (s.calibration?.registration === "drift" || s.calibration?.registration === "lost")
         )
           return;
+        if (s.bridge) return;
         const p = decode(bytes);
         if ("values" in p && !p.values.every(Number.isFinite)) return;
         if (p.kind === "depth") s.depth++;
@@ -439,7 +453,19 @@ export function join(
     status = "Online";
     await snapshot();
   }
-  void connect().catch(() => {
+  // A room stopped while idle takes a few seconds to start, so keep trying for about a minute.
+  async function connectWithRetry() {
+    for (let wait = 1000; ; wait *= 2) {
+      try {
+        return await connect();
+      } catch (error) {
+        if (closed || wait > JOIN_RETRY_MAX_MS) throw error;
+        await new Promise((resolve) => setTimeout(resolve, wait));
+        if (closed) return;
+      }
+    }
+  }
+  void connectWithRetry().catch(() => {
     status = "Offline";
     pendingSeek?.abort();
     notify();

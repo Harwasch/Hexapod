@@ -6033,6 +6033,20 @@
         "title": "CoverResponse",
         "type": "object"
       },
+      "Credential": {
+        "additionalProperties": false,
+        "properties": {
+          "token": {
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "title": "Credential",
+        "type": "object"
+      },
       "CrsMetadata": {
         "additionalProperties": false,
         "properties": {
@@ -15593,6 +15607,89 @@
         "title": "LiveChunk",
         "type": "object"
       },
+      "LiveGpuBudget": {
+        "additionalProperties": false,
+        "description": "A reserveId request grants one call only on gpu. Otherwise keep the CPU tile.",
+        "properties": {
+          "budgetSeconds": {
+            "title": "Budgetseconds",
+            "type": "number"
+          },
+          "day": {
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "gpu",
+              "capped",
+              "off",
+              "busy"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "usedSeconds": {
+            "title": "Usedseconds",
+            "type": "number"
+          }
+        },
+        "required": [
+          "day",
+          "usedSeconds",
+          "budgetSeconds",
+          "state"
+        ],
+        "title": "LiveGpuBudget",
+        "type": "object"
+      },
+      "LiveGpuCharge": {
+        "additionalProperties": false,
+        "description": "Reserve with reserveId before dispatch. Report seconds once with the same settleId.",
+        "properties": {
+          "calls": {
+            "default": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "title": "Calls",
+            "type": "integer"
+          },
+          "reserveId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reserveid"
+          },
+          "seconds": {
+            "default": 0,
+            "maximum": 3600.0,
+            "minimum": 0.0,
+            "title": "Seconds",
+            "type": "number"
+          },
+          "settleId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settleid"
+          }
+        },
+        "title": "LiveGpuCharge",
+        "type": "object"
+      },
       "LiveKeyframe": {
         "additionalProperties": false,
         "properties": {
@@ -17062,6 +17159,38 @@
           "final"
         ],
         "title": "LiveTrainTiles",
+        "type": "object"
+      },
+      "LiveWakeRead": {
+        "additionalProperties": false,
+        "description": "`POST /live/wake`: the room and scene services, as this call left them.\n\n`starting` means a start is under way (poll again in a few seconds, or just scan: the\nphone's room join retries until the room answers). `unmanaged` means this deployment\ndoes not stop them (development), so there is nothing to wake.",
+        "properties": {
+          "room": {
+            "enum": [
+              "up",
+              "starting",
+              "unavailable",
+              "unmanaged"
+            ],
+            "title": "Room",
+            "type": "string"
+          },
+          "services": {
+            "enum": [
+              "up",
+              "starting",
+              "unavailable",
+              "unmanaged"
+            ],
+            "title": "Services",
+            "type": "string"
+          }
+        },
+        "required": [
+          "room",
+          "services"
+        ],
+        "title": "LiveWakeRead",
         "type": "object"
       },
       "LivenessStatus": {
@@ -18796,6 +18925,135 @@
           "boundaryRevision"
         ],
         "title": "OverviewRequest",
+        "type": "object"
+      },
+      "Paired": {
+        "additionalProperties": false,
+        "properties": {
+          "paired": {
+            "title": "Paired",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "paired"
+        ],
+        "title": "Paired",
+        "type": "object"
+      },
+      "PairedPlace": {
+        "additionalProperties": false,
+        "description": "What a phone learns from a code: the place to name as `placeId` on admission.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "placeId": {
+            "format": "uuid",
+            "title": "Placeid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "placeId",
+          "name"
+        ],
+        "title": "PairedPlace",
+        "type": "object"
+      },
+      "Pairing": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "seconds": {
+            "title": "Seconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "seconds"
+        ],
+        "title": "Pairing",
+        "type": "object"
+      },
+      "PairingCreate": {
+        "additionalProperties": false,
+        "description": "A new phone place for the laptop's pairing view.",
+        "properties": {
+          "name": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "PairingCreate",
+        "type": "object"
+      },
+      "PairingRead": {
+        "additionalProperties": false,
+        "description": "Returned once to the operator. `code` is shown as text, `link` as a QR code.",
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "title": "Expiresat",
+            "type": "string"
+          },
+          "link": {
+            "title": "Link",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "placeId": {
+            "format": "uuid",
+            "title": "Placeid",
+            "type": "string"
+          },
+          "qrSvg": {
+            "title": "Qrsvg",
+            "type": "string"
+          }
+        },
+        "required": [
+          "placeId",
+          "name",
+          "code",
+          "link",
+          "expiresAt",
+          "qrSvg"
+        ],
+        "title": "PairingRead",
+        "type": "object"
+      },
+      "PairingRedeem": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "title": "PairingRedeem",
         "type": "object"
       },
       "ParcelsMultiPolygon": {
@@ -25229,6 +25487,11 @@
             "title": "Aliases",
             "type": "array"
           },
+          "bridge": {
+            "default": false,
+            "title": "Bridge",
+            "type": "boolean"
+          },
           "calibration": {
             "anyOf": [
               {
@@ -30781,6 +31044,14 @@
     "securitySchemes": {
       "phoneKey": {
         "description": "The phone key, as `Authorization: Bearer <key>`, for legacy phone operations.",
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "tapoBridge": {
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "tapoCode": {
         "scheme": "bearer",
         "type": "http"
       },
@@ -45230,6 +45501,150 @@
         ]
       }
     },
+    "/api/v1/live/gpu": {
+      "post": {
+        "description": "Scene workers reserve GPU time before dispatch and settle by ID after success. Only a reservation authorizes work. UTC day, write token only.",
+        "operationId": "charge_live_gpu_api_v1_live_gpu_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LiveGpuCharge"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveGpuBudget"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Charge and check the live-preview GPU's daily budget",
+        "tags": [
+          "live"
+        ]
+      }
+    },
+    "/api/v1/live/wake": {
+      "post": {
+        "description": "Both stop when idle. The phone app calls this when it comes to the foreground and the web viewer when a place opens; the answer is shared between callers for a few seconds, so calling it again is cheap and starts nothing twice. Write token or phone key.",
+        "operationId": "wake_live_api_v1_live_wake_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveWakeRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeOrPhoneKey": []
+          }
+        ],
+        "summary": "Start the live room and scene services before a scan",
+        "tags": [
+          "live"
+        ]
+      }
+    },
     "/api/v1/phone/captures": {
       "post": {
         "operationId": "create_phone_capture_api_v1_phone_captures_post",
@@ -45669,6 +46084,160 @@
         "summary": "Check Key",
         "tags": [
           "phone"
+        ]
+      }
+    },
+    "/api/v1/places/pairing": {
+      "post": {
+        "description": "A new, empty phone place and a code to pair a phone with it.\n\nThe first phone visit sets the place's frame. Phone-owned, so the phone key\ncan join it; the daily new-place budget is not charged (the operator made it).",
+        "operationId": "new_paired_place_api_v1_places_pairing_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairingCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairingRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "New Paired Place",
+        "tags": [
+          "places"
+        ]
+      }
+    },
+    "/api/v1/places/pairing/redeem": {
+      "post": {
+        "description": "Spend a code once. The phone then names `placeId` on `POST /places/phone`.",
+        "operationId": "redeem_pairing_api_v1_places_pairing_redeem_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairingRedeem"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairedPlace"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeOrPhoneKey": []
+          }
+        ],
+        "summary": "Redeem Pairing",
+        "tags": [
+          "places"
         ]
       }
     },
@@ -46218,6 +46787,85 @@
           }
         ],
         "summary": "Upload Views",
+        "tags": [
+          "places"
+        ]
+      }
+    },
+    "/api/v1/places/{place_id}/pairing": {
+      "post": {
+        "description": "A fresh code for an existing phone place. Earlier unused codes stop working.",
+        "operationId": "pair_place_api_v1_places__place_id__pairing_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "place_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Place Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairingRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Pair Place",
         "tags": [
           "places"
         ]
@@ -53488,6 +54136,229 @@
         ]
       }
     },
+    "/api/v1/scenes/{scene_id}/tapo": {
+      "delete": {
+        "operationId": "revoke_api_v1_scenes__scene_id__tapo_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Revoke",
+        "tags": [
+          "scenes"
+        ]
+      },
+      "get": {
+        "operationId": "status_api_v1_scenes__scene_id__tapo_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Paired"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Status",
+        "tags": [
+          "scenes"
+        ]
+      },
+      "post": {
+        "operationId": "pair_api_v1_scenes__scene_id__tapo_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pairing"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Pair",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
     "/api/v1/scenes/{scene_id}/thumbnail/{version}": {
       "get": {
         "operationId": "cover_api_v1_scenes__scene_id__thumbnail__version__get",
@@ -55432,6 +56303,201 @@
         "summary": "Reconcile object storage against the database, in both directions",
         "tags": [
           "storage"
+        ]
+      }
+    },
+    "/api/v1/tapo/exchange": {
+      "post": {
+        "operationId": "exchange_api_v1_tapo_exchange_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Credential"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "tapoCode": []
+          }
+        ],
+        "summary": "Exchange",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/tapo/lease": {
+      "post": {
+        "operationId": "lease_api_v1_tapo_lease_post",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "tapoBridge": []
+          }
+        ],
+        "summary": "Lease",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/tapo/publish": {
+      "post": {
+        "operationId": "publish_api_v1_tapo_publish_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Grant"
+                  },
+                  "title": "Response Publish Api V1 Tapo Publish Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "tapoBridge": []
+          }
+        ],
+        "summary": "Publish",
+        "tags": [
+          "scenes"
         ]
       }
     },

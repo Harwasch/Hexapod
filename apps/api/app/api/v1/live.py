@@ -5,9 +5,17 @@ import uuid
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 
-from app.api.deps import DbSession, Storage
-from app.schemas.live import LiveState
+from app.api.deps import (
+    DbSession,
+    LimitLiveWake,
+    RequireWriteOrPhoneKey,
+    RequireWriteToken,
+    SettingsDep,
+    Storage,
+)
+from app.schemas.live import LiveGpuBudget, LiveGpuCharge, LiveState, LiveWakeRead
 from app.services import live as live_service
+from app.services import live_gpu, live_wake
 
 router = APIRouter(tags=["live"])
 
@@ -109,3 +117,48 @@ def _tile_response(url: str, resolve: bool) -> Response:
         # browser fetch keeps the Pages origin allowed by the existing bucket CORS.
         return JSONResponse({"url": url}, headers=headers)
     return RedirectResponse(url, status_code=302, headers=headers)
+
+
+@router.post(
+    "/live/wake",
+    response_model=LiveWakeRead,
+    dependencies=[RequireWriteOrPhoneKey, LimitLiveWake],
+    summary="Start the live room and scene services before a scan",
+    description=(
+        "Both stop when idle. The phone app calls this when it comes to the foreground and "
+        "the web viewer when a place opens; the answer is shared between callers for a few "
+        "seconds, so calling it again is cheap and starts nothing twice. Write token or "
+        "phone key."
+    ),
+)
+def wake_live(settings: SettingsDep, response: Response) -> LiveWakeRead:
+    response.headers["Cache-Control"] = "no-store"
+    state = live_wake.WAKER.wake(settings)
+    return LiveWakeRead(room=state.room, services=state.services)
+
+
+@router.post(
+    "/live/gpu",
+    response_model=LiveGpuBudget,
+    dependencies=[RequireWriteToken],
+    summary="Charge and check the live-preview GPU's daily budget",
+    description=(
+        "Scene workers reserve GPU time before dispatch and settle by ID after success. "
+        "Only a reservation authorizes work. UTC day, write token only."
+    ),
+)
+def charge_live_gpu(value: LiveGpuCharge, db: DbSession, settings: SettingsDep) -> LiveGpuBudget:
+    budget = live_gpu.charge(
+        db,
+        settings,
+        value.seconds,
+        value.calls,
+        reserve_id=value.reserve_id,
+        settle_id=value.settle_id,
+    )
+    return LiveGpuBudget(
+        day=budget.day,
+        used_seconds=round(budget.used_seconds, 1),
+        budget_seconds=budget.budget_seconds,
+        state=budget.state,
+    )

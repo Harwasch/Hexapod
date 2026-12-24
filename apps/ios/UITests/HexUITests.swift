@@ -16,18 +16,29 @@ import XCTest
     app.terminate()
   }
 
+  /// `settings` sets Settings keys for this launch only (argument domain), such as
+  /// the quality sheet or the talk button that the simple flow moved there.
   private func launch(_ fixture: String, emptyGlobe: Bool = false, resetCaptures: Bool = true,
-    boards: [String] = []) {
+    boards: [String] = [], settings: [String] = []) {
     app.launchArguments = ["-uiTestFixture", fixture] + boards
+      + settings.flatMap { ["-" + $0, "YES"] }
     if emptyGlobe { app.launchArguments.append("-uiTestGlobeEmpty") }
     if resetCaptures { app.launchArguments.append("-uiTestResetCaptures") }
     app.launch()
   }
 
-  private func launchFixture(emptyGlobe: Bool = false) {
-    launch("yard-small", emptyGlobe: emptyGlobe)
-    visible("home.record")
-    visible("fixture.still")
+  /// Places is home. New place opens the camera ready to record.
+  private func launchFixture(emptyGlobe: Bool = false, settings: [String] = []) {
+    launch("yard-small", emptyGlobe: emptyGlobe, settings: settings)
+    visible("places.new")
+    visible("places.pair")
+    screenshot("Places home")
+    openCamera()
+  }
+  private func openCamera(file: StaticString = #filePath, line: UInt = #line) {
+    tap("places.new", shot: "New place", file: file, line: line)
+    visible("home.record", file: file, line: line)
+    visible("fixture.still", file: file, line: line)
     screenshot("Home")
   }
   private func visible(_ id: String, timeout: TimeInterval = 30,
@@ -43,6 +54,18 @@ import XCTest
     waitUntilReady(element, file: file, line: line)
     element.tap()
     screenshot(shot)
+  }
+  /// A started scan renames home.record to scan.stop or covers it with the place
+  /// prompt. Run 50985322710 lost one tap while the simulator stalled (11 s to check
+  /// for interruptions, 15 s to synthesize the event) and the app never saw it, so a
+  /// Record that is still showing after 10 s gets one more tap. An app that ignores
+  /// taps still fails, and the retry cannot stop a scan: home.record is gone by then.
+  private func startRecording(shot: String, file: StaticString = #filePath, line: UInt = #line) {
+    tap("home.record", shot: shot, file: file, line: line)
+    let record = app.buttons["home.record"].firstMatch
+    let started = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: record)
+    guard XCTWaiter.wait(for: [started], timeout: 10) != .completed else { return }
+    tap("home.record", shot: shot + " retry", file: file, line: line)
   }
   private func waitFor(_ predicate: NSPredicate, on element: XCUIElement,
     timeout: TimeInterval = 30, file: StaticString = #filePath, line: UInt = #line) {
@@ -75,7 +98,10 @@ import XCTest
 
   private func openLatestScan() {
     tap("places.hero", shot: "Latest place")
-    visible("place.open")
+    visible("place.record")
+    visible("place.quality")
+    visible("place.improve")
+    visible("place.live")
     let rows = app.descendants(matching: .any).matching(
       NSPredicate(format: "identifier BEGINSWITH %@", "capture.row."))
     waitUntilReady(rows.firstMatch)
@@ -86,11 +112,13 @@ import XCTest
   // The smoke run exports all nine boards. Freeze the prompt and catalog at the
   // fixture boundary so XCTest can wait on content instead of racing animations.
   private func reviewBoards() {
-    launch("yard-small", boards: ["-uiTestPlace", "-uiTestBuilding"])
-    visible("fixture.still")
+    launch("yard-small", boards: ["-uiTestPlace", "-uiTestBuilding"],
+      settings: ["hex.camera.qualitySheet"])
+    visible("places.new")
+    openCamera()
     waitUntilReady(app.buttons["home.record"])
     screenshot("Main")
-    tap("home.record", shot: "Matching")
+    startRecording(shot: "Matching")
     visible("scan.mesh")
     visible("place.join")
     screenshot("Place")
@@ -108,7 +136,7 @@ import XCTest
     waitFor(NSPredicate(format: "value == %@", "46%"), on: progress)
     screenshot("Building")
     tap("building.place", shot: "Opening place")
-    visible("place.open")
+    visible("place.record")
     visible("viewer.canvas")
     screenshot("PlaceDetail")
     tap("place.back", shot: "All places")
@@ -117,9 +145,9 @@ import XCTest
     screenshot("Places")
     app.terminate()
 
-    launch("yard-small", boards: ["-uiTestReconnecting"])
-    visible("fixture.still")
-    tap("home.record", shot: "Network drop")
+    launch("yard-small", boards: ["-uiTestReconnecting"], settings: ["hex.camera.qualitySheet"])
+    openCamera()
+    startRecording(shot: "Network drop")
     visible("scan.mesh")
     visible("scan.reconnecting")
     waitUntilReady(app.buttons["scan.stop"])
@@ -135,19 +163,15 @@ import XCTest
   func testRecordUploadAndOpenCapture() {
     reviewBoards()
     launchFixture()
-    tap("home.record", shot: "Recording")
+    startRecording(shot: "Recording")
     visible("scan.stop")
     visible("scan.mesh")
     visible("scan.tip")
     screenshot("Mesh coverage")
     tap("scan.stop", shot: "Saving")
-    visible("quality.build")
-    visible("upload.complete")
-    XCTAssertTrue(app.switches["Keep improving"].exists)
-    XCTAssertFalse(app.descendants(matching: .any)["result.share"].exists)
-    tap("quality.fast", shot: "Fast selected")
-    tap("quality.build", shot: "Fast")
+    // Stop builds with the Place's remembered choice (Fast) without a sheet.
     visible("result.share", timeout: 60)
+    XCTAssertFalse(app.buttons["quality.build"].exists)
     tap("result.close", shot: "Done")
     tap("home.captures", shot: "Captures")
     openLatestScan()
@@ -176,17 +200,14 @@ import XCTest
     tap("capture.cancelDelete", shot: "Keep local scan")
     tap("capture.delete", shot: "Delete again")
     tap("capture.confirmDelete", shot: "Local scan deleted")
-    visible("captures.back")
+    visible("places.new")
     screenshot("Local fixture removed")
   }
 
   func testPhoneTrainingRefinesThroughTheFixtureAPIAndPersists() {
     launchFixture()
-    tap("home.record", shot: "Training scan started")
+    startRecording(shot: "Training scan started")
     tap("scan.stop", shot: "Training scan saved")
-    visible("upload.complete")
-    tap("quality.fast", shot: "On-device quality")
-    tap("quality.build", shot: "Fast training started")
     visible("result.share", timeout: 60)
     visible("result.orbit")
     XCTAssertTrue(app.staticTexts["Simulated"].exists)
@@ -217,7 +238,8 @@ import XCTest
     screenshot("Both quality badges")
     app.terminate()
     launch("yard-small", resetCaptures: false)
-    tap("home.captures", shot: "Saved training after relaunch")
+    visible("places.hero")
+    screenshot("Saved training after relaunch")
     openLatestScan()
     visible("captures.badge.phone")
     tap("train.start", shot: "Saved phone result opened")
@@ -227,9 +249,26 @@ import XCTest
     screenshot("Saved simulated result")
   }
 
+  func testPairSheetOpensFromPlaces() {
+    launch("yard-small")
+    tap("places.pair", shot: "Pair")
+    visible("pair.code")
+    XCTAssertFalse(app.buttons["pair.join"].isEnabled)
+    let field = app.textFields["pair.code"]
+    field.tap()
+    field.typeText("ABCDEFGH")
+    tap("pair.join", shot: "Pair offline")
+    waitFor(NSPredicate(format: "label == %@", "Retry"), on: app.buttons["pair.join"])
+    tap("pair.close", shot: "Pair closed")
+    openCamera()
+    startRecording(shot: "Scan without pairing")
+    visible("scan.stop")
+  }
+
   func testGlobeSelectsAnotherScan() {
     launchFixture()
-    tap("home.globe", shot: "Globe")
+    tap("home.settings", shot: "Settings")
+    tap("settings.globe", shot: "Globe")
     visible("globe.scanPicker")
     screenshot("Globe loaded")
     XCTAssertEqual(app.navigationBars.count, 0)
@@ -251,7 +290,8 @@ import XCTest
 
   func testGlobeWithoutScansKeepsTheMapAndOneBackControl() {
     launchFixture(emptyGlobe: true)
-    tap("home.globe", shot: "Empty globe")
+    tap("home.settings", shot: "Settings")
+    tap("settings.globe", shot: "Empty globe")
     visible("globe.empty")
     visible("globe.scanPicker")
     XCTAssertEqual(app.navigationBars.count, 0)
@@ -260,12 +300,12 @@ import XCTest
     waitUntilReady(back.element)
     screenshot("Empty globe controls ready")
     back.element.tap()
-    visible("home.globe")
-    screenshot("Home after empty globe")
+    visible("settings.globe")
+    screenshot("Settings after empty globe")
   }
 
   func testAskAnswerAndEntityCard() {
-    launchFixture()
+    launchFixture(settings: ["hex.ask.enabled"])
     visible("ask.microphone")
     let mic = app.descendants(matching: .any)["ask.microphone"].firstMatch
     waitUntilReady(mic)
@@ -332,7 +372,7 @@ import XCTest
   func testProductionProviderSelectionWithQuietRendering() {
     launch("production-providers")
     visible("home.settings")
-    visible("fixture.still")
+    openCamera()
     screenshot("Production providers with quiet rendering")
     // The still image is a fixture even while all selected providers are real.
     XCTAssertTrue(app.staticTexts["Simulated"].exists)

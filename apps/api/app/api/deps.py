@@ -173,10 +173,12 @@ PhoneRead = Depends(optional_phone_read)
 PHONE_OPERATIONS = frozenset(
     {
         ("POST", "/api/v1/phone/check"),
+        ("POST", "/api/v1/live/wake"),
         ("POST", "/api/v1/places/phone"),
         ("POST", "/api/v1/places/phone/{scan_id}/stop"),
         ("POST", "/api/v1/places/phone/{scan_id}/match"),
         ("POST", "/api/v1/places/phone/history"),
+        ("POST", "/api/v1/places/pairing/redeem"),
         ("POST", "/api/v1/captures/bundles/{bundle_id}/diff"),
         ("PUT", "/api/v1/captures/bundles/{bundle_id}/segments/{segment_id}"),
         ("POST", "/api/v1/captures/bundles/{bundle_id}/segments/{segment_id}/complete"),
@@ -206,6 +208,13 @@ _MUTATING = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _PHONE_OPERATION_PATTERNS = tuple(
     (method, compile_path(template)[0]) for method, template in PHONE_OPERATIONS
 )
+# These POSTs authenticate only a random bridge code or credential in tapo.py.
+# Keep them out of PHONE_OPERATIONS: a phone key grants none of these rights.
+_TAPO_BEARER_LENGTHS = {
+    "/api/v1/tapo/exchange": 32,
+    "/api/v1/tapo/publish": 43,
+    "/api/v1/tapo/lease": 43,
+}
 
 
 def _allowed_for_phone(method: str, path: str) -> bool:
@@ -233,7 +242,12 @@ def restrict_phone_routes(request: Request, settings: SettingsDep) -> None:
         return
     if not phone_key.enabled(settings):
         return
-    if _allowed_for_phone(request.method, request.scope.get("path", "")):
+    path = request.scope.get("path", "")
+    if _allowed_for_phone(request.method, path):
+        return
+    # A two-second lease would exhaust the wrong-phone-key bucket for the
+    # entire household. The bridge endpoints still verify the stored digest.
+    if request.method == "POST" and len(supplied) == _TAPO_BEARER_LENGTHS.get(path):
         return
     # Bound password hashing on public endpoints, just as on /phone/check.
     bucket = limits_of(request).phone_key
@@ -387,8 +401,21 @@ def limit_cell_map(request: Request, settings: SettingsDep) -> None:
     limits_of(request).cell_map.take(client_key(request, settings))
 
 
+def limit_pairing(request: Request, settings: SettingsDep) -> None:
+    """One pairing-code redemption per token: see app/services/ratelimit.py. Listed after
+    the phone key on its route, so a request without one is refused first."""
+    limits_of(request).pairing.take(client_key(request, settings))
+
+
+def limit_live_wake(request: Request, settings: SettingsDep) -> None:
+    """Limit live pre-wakes per client IP or IPv6 /64: see app/services/ratelimit.py."""
+    limits_of(request).live_wake.take(client_key(request, settings))
+
+
 LimitReconcile = Depends(limit_reconcile)
+LimitPairing = Depends(limit_pairing)
 LimitStepLog = Depends(limit_step_log)
 LimitPlace = Depends(limit_place)
 LimitTopoTile = Depends(limit_topo_tile)
 LimitCellMap = Depends(limit_cell_map)
+LimitLiveWake = Depends(limit_live_wake)

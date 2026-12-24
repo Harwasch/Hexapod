@@ -1,5 +1,14 @@
-"""One supervisor machine. The API retains the room admin credentials."""
+"""One supervisor machine. The API retains the room admin credentials.
 
+Idle exit (cost cap): with no active scene, no worker group and no recent wake for
+SERVICES_IDLE_EXIT_S, the supervisor exits 0. fly.toml restarts it only on a failure, so
+the machine stays stopped until the API starts it again (POST /live/wake, or a phone
+grant: apps/api/app/services/live_wake.py). The API reports how long ago something
+asked for the live services in the `X-Live-Wanted-Age` header of /scenes/active, so an
+app left open keeps the machine up for the same window after its last wake.
+"""
+
+import fcntl
 import json
 import os
 import re
@@ -8,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,6 +27,7 @@ from urllib.request import Request, urlopen
 from uuid import UUID
 
 # change owns mover tracking, registration gating and the refinement consumer.
+# Modeling runs separately under scene-modeling.service on HWGeekom.
 WORKERS = ("buildup", "change", "refine")
 
 
@@ -24,14 +35,31 @@ def log(event: str, **fields: object) -> None:
     print(json.dumps({"event": event, **fields}), flush=True)
 
 
-def discover(base: str) -> list[str]:
+class Active(list[str]):
+    """Active scene ids, plus seconds since the API last saw a wake (None: never)."""
+
+    wanted_age: float | None = None
+
+
+def wanted_age(value: object) -> float | None:
+    try:
+        age = float(str(value))
+    except (TypeError, ValueError):
+        return None
+    return age if 0 <= age < 1e9 else None
+
+
+def discover(base: str) -> Active:
     request = Request(base + "/scenes/active")
     request.add_unredirected_header("Authorization", "Bearer " + os.environ["API_WRITE_TOKEN"])
     with urlopen(request, timeout=9) as response:
         ids = json.load(response)
+        age = wanted_age(response.headers.get("X-Live-Wanted-Age"))
     if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
         raise ValueError("Invalid scene list")
-    return [str(UUID(i)) for i in ids]
+    active = Active(str(UUID(i)) for i in ids)
+    active.wanted_age = age
+    return active
 
 
 _FRAME = re.compile(r'^\s*File "([^"]+)", line (\d+), in (\w+)')
@@ -44,6 +72,8 @@ _EXCEPTION = re.compile(
 _EVENT_FIELDS = {
     "room_joined": {"worker", "scene", "path"},
     "room_join_failed": {"worker", "scene", "stage", "reason"},
+    "gpu_budget": {"state"},
+    "mesh_remove_burst_ignored": {"reason", "removes", "chunks"},
 }
 STDERR_LIMIT = 1 << 20  # bytes kept per worker; older diagnostics are discarded
 
@@ -177,13 +207,40 @@ class Supervisor:
         grace: float = 30,
         poll: Callable[[str], list[str]] = discover,
         start: Callable[[str, str, Path], subprocess.Popen] = spawn,
+        idle_exit: float = 0,
+        now: float = 0,
     ):
         if limit < 1:
             raise ValueError("MAX_SCENES must be positive")
+        if idle_exit < 0:
+            raise ValueError("SERVICES_IDLE_EXIT_S must not be negative")
         self.base, self.folder = base, folder
         self.limit, self.grace = limit, grace
         self.poll, self.start = poll, start
         self.groups: dict[str, Group] = {}
+        # Booting counts as wanted: whatever started this machine expects it up.
+        self.idle_exit, self.busy = idle_exit, now
+        self.latencies: deque[float] = deque(maxlen=30)
+        self.polls = 0
+
+    def idle(self, now: float) -> bool:
+        """True once nothing has needed the services for `idle_exit` seconds. 0 never."""
+        if self.groups:
+            self.busy = now
+        return self.idle_exit > 0 and now - self.busy >= self.idle_exit
+
+    def measured(self, seconds: float) -> None:
+        """API round trips, logged every 60 polls (~2 min): the region choice's evidence."""
+        self.latencies.append(seconds * 1000)
+        self.polls += 1
+        if self.polls % 60 == 0:
+            ordered = sorted(self.latencies)
+            log(
+                "api_latency",
+                p50_ms=round(ordered[len(ordered) // 2]),
+                max_ms=round(ordered[-1]),
+                samples=len(ordered),
+            )
 
     def stop(self, scene: str) -> None:
         group = self.groups.pop(scene)
@@ -206,19 +263,38 @@ class Supervisor:
         log("scene_stop", scene=scene)
 
     def tick(self, now: float) -> None:
+        if self.groups:
+            self.busy = now
+        began = time.monotonic()
         try:
             active = self.poll(self.base)
         except (OSError, ValueError) as exc:
             log("discovery_failed", error=type(exc).__name__, status=getattr(exc, "code", None))
-            # An API outage is not a negative presence sample.
+            # An API outage is not a negative presence sample. It does not keep the
+            # machine up either: with no group running, the idle clock still runs.
         else:
+            self.measured(time.monotonic() - began)
+            if active:
+                self.busy = now
+            age = getattr(active, "wanted_age", None)
+            if age is not None:
+                self.busy = max(self.busy, now - age)
             for scene, group in list(self.groups.items()):
                 if scene in active:
                     group.idle = None
                 elif group.idle is None:
                     group.idle = now
                 elif now - group.idle >= self.grace:
-                    self.stop(scene)
+                    # Exclude new jobs through termination. Busy workers get another
+                    # poll, and a returning sensor can still reclaim the group.
+                    path = self.folder / f"jobs-{scene}.lock"
+                    with path.open("a") as jobs:
+                        try:
+                            fcntl.flock(jobs, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            continue
+                        self.stop(scene)
+                    path.unlink(missing_ok=True)
             for scene in active:
                 if len(self.groups) >= self.limit:
                     break
@@ -255,11 +331,21 @@ def main() -> None:
         signal.signal(sig, lambda *_: stopped.set())
     with tempfile.TemporaryDirectory() as state:
         supervisor = Supervisor(
-            os.environ["API_BASE_URL"].rstrip("/"), Path(state), int(os.getenv("MAX_SCENES", "2"))
+            os.environ["API_BASE_URL"].rstrip("/"),
+            Path(state),
+            int(os.getenv("MAX_SCENES", "2")),
+            idle_exit=float(os.getenv("SERVICES_IDLE_EXIT_S", "0")),
+            now=time.monotonic(),
         )
         try:
             while not stopped.is_set():
-                supervisor.tick(time.monotonic())
+                now = time.monotonic()
+                supervisor.tick(now)
+                if supervisor.idle(now):
+                    # Exit 0: fly.toml restarts only on failure, so the machine stays
+                    # stopped until the API starts it again.
+                    log("services_idle_exit", idle_seconds=round(now - supervisor.busy))
+                    break
                 stopped.wait(2)
         finally:
             for scene in list(supervisor.groups):

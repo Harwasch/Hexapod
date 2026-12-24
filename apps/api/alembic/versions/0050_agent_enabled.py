@@ -4,8 +4,8 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision = "0046_agent_enabled"
-down_revision = "0045_bundle_segments"
+revision = "0050_agent_enabled"
+down_revision = "0049_tapo_bridge"
 branch_labels = None
 depends_on = None
 

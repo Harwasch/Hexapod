@@ -18,12 +18,14 @@ from change.worker import BaselinePending, Writer
 from link import ms
 from protocol import Packet, offset
 from register.check import drifted
+from register.worker import Placement
 
 
 class Receiver:
     """Join video and recent auxiliary samples by authenticated sensor identity."""
 
     def __init__(self) -> None:
+        self.placement = Placement()
         self.cameras: dict[str, Camera] = {}
         self.fixed: set[str] = set()
         self.phones: set[str] = set()
@@ -36,6 +38,8 @@ class Receiver:
         self.accepted: dict[str, int] = {}
 
     def calibrate(self, roster: list[dict[str, Any]]) -> None:
+        # Placement consumes bridge frames separately. Keep them out of change and mover evidence.
+        roster = [s for s in roster if not s.get("bridge")]
         self.cameras.clear()
         self.fixed.clear()
         self.phones = {
@@ -91,6 +95,7 @@ class Receiver:
             return
 
     def receive(self, sid: str, rgb: np.ndarray, now: int) -> None:
+        self.placement.offer(sid, rgb, now)
         if sid in self.phones:
             current = self.poses.get(sid)
             if (
@@ -168,6 +173,7 @@ async def run(scene: str) -> None:
                 if not connected:
                     await writer.connect(subscribe=True)
                     connected = True
+                    tasks.add(asyncio.create_task(receiver.placement.follow(writer)))
                 if reality is None:
                     reality = await writer.load()
                 if ms() >= refresh:

@@ -404,3 +404,26 @@ Object field `meshFormat` defaults to `triangles-v1`. For `photo-v1`, the first 
 For depth sample (x,y), use UV ((x+0.5)/w, (y+0.5)/h). Rotate and translate the camera ray ((uW−cx)/fx, (cy−vH)/fy, −1) times axial depth in metres. At top-left index a of each cell, mask bit 0 selects (a, a+w, a+1) and bit 1 selects (a+1, a+w, a+w+1). Other bits are reserved and must be zero. The depth grid is 2×2 to 160×120. Textures have at most 1,920 pixels per side and 2,073,600 pixels total. The checked mesh may contain only triangles passing the classical depth discontinuity rule.
 
 An optional reliable `hint` from a worker carries a JSON `text` string up to 240 characters requesting another view. It never changes recording, quality, billing or permissions. Ignore untrusted senders.
+
+## v1.8 · Pairing a phone with a place
+
+HTTP only. Binary packets and the golden vectors stay v1.
+
+- `POST /places/pairing` (operator) with `{name}` makes a new, empty phone place
+  and answers 201 `{placeId, name, code, link, expiresAt}`. `POST
+/places/{placeId}/pairing` (operator) answers the same for an existing phone
+  place; an operator place answers 409 `place_not_phone`, so pairing never
+  opens an operator room to the phone key. Both answer `Cache-Control: no-store`.
+- `code` is eight Crockford base-32 characters shown as `ABCD-EFGH`, valid for
+  ten minutes and once. A new code for a place retires its unused ones. `link`
+  is `hex://pair?code=ABCDEFGH`, also drawn as `qrSvg` (inline SVG). Only a SHA-256 of the code is
+  stored, the code is never in a URL the API serves and no error repeats it.
+- The phone POSTs `/places/pairing/redeem` with `{code}`, its phone key and
+  `X-Hex-Phone-Instance` (required). It answers 200 `{placeId, name}`. Unknown,
+  used and expired codes all answer 404. Redemption is rate limited per client
+  (5 a minute). The phone then names `placeId` on `POST /places/phone`, as for
+  "Scan here".
+- The first visit to a place with no registered visit sets its frame (`result:
+"new"`, method `origin`), on admission with keyframes or at Stop. Later direct
+  visits register against it as before. Without pairing, the same-place match
+  (v1.6) stays the fallback.

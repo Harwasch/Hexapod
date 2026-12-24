@@ -30,7 +30,14 @@ AUTH = {"Authorization": f"Bearer {TOKEN}"}
 #: `writeOrPhoneKey` deliberately admits the hashed phone key on the app's exact
 #: bundle/question/read allowlist, with per-capture/site checks. The exhaustive route
 #: matrix in test_phone_app_access.py verifies it never opens any other operation.
-GATING_SCHEMES = {"writeToken", "uploadToken", "phoneKey", "writeOrPhoneKey"}
+GATING_SCHEMES = {
+    "writeToken",
+    "uploadToken",
+    "phoneKey",
+    "writeOrPhoneKey",
+    "tapoCode",
+    "tapoBridge",
+}
 #: Mutating operations open to anyone, on purpose, each named here with a reviewer attached.
 #: Each is rate-limited per client and body-capped (app/main.py PUBLIC_BODY_LIMITS) instead:
 #: `POST /public/parcels/near` is the landing page's parcel lookup, approved by Harrison on

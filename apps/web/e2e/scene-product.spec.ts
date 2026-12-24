@@ -5,6 +5,7 @@ import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import type { Snapshot } from "../src/scene/store";
+import { trackRoomRetries } from "./sceneOffline";
 
 const live = resolve(import.meta.dirname, "../../../tools/live");
 const shots = process.env.PRODUCT_SHOTS === "1";
@@ -46,7 +47,7 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
     const path = api + "/scenes/" + scene;
     const snapshot = async () => (await (await request.get(path + "/snapshot")).json()) as Snapshot;
     let empty = shots;
-    await page.route("**/api/v1/scenes/**", async (route) => {
+    await page.route(/\/api\/v1\/(?:scenes\/|live\/wake$)/, async (route) => {
       const url = new URL(route.request().url());
       const response = await route.fetch({
         url: api + url.pathname.slice("/api/v1".length) + url.search,
@@ -105,7 +106,9 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
     }
     await layer("Agent model").click();
     await expect(stage).toHaveAttribute("data-agent-committed", "0");
+    await expect(stage).toHaveAttribute("data-agent-empty", "true");
     await expect(page.getByText("Empty", { exact: true })).toBeVisible();
+    await shot("objects");
     await layer("Photo").click();
     const quality = page.getByRole("region", { name: "Quality" });
     await expect(quality).toBeVisible({ timeout: 35000 });
@@ -182,6 +185,9 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
     await shot("history-scan");
     await page.getByRole("button", { name: "Now", exact: true }).click();
     await expect(stage).toHaveAttribute("data-moved", "1");
+    // By now the demo's rules-based pass has written its shapes; none are served.
+    expect((await snapshot()).elements.filter((e) => e.layer.startsWith("agent"))).toEqual([]);
+    await expect(stage).toHaveAttribute("data-agent-empty", "true");
     if (movie) await cdp.send("Page.stopScreencast");
     expect(errors).toEqual([]);
   } finally {
@@ -193,6 +199,7 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
 test("scenes index opens a room and keeps its history available when the live link fails", async ({
   page,
 }) => {
+  const expectOffline = await trackRoomRetries(page);
   const scene = {
     id: randomUUID(),
     name: "Living room",
@@ -241,7 +248,7 @@ test("scenes index opens a room and keeps its history available when the live li
       quality: 70,
     });
   release();
-  await expect(page.getByRole("button", { name: "Reconnect" })).toBeVisible();
+  await expectOffline();
   if (shots)
     await page.screenshot({
       path: resolve(live, "../../docs/images/live-reality/offline.jpg"),
@@ -252,6 +259,7 @@ test("scenes index opens a room and keeps its history available when the live li
     .poll(() => page.locator(".stage canvas").evaluate((el) => el.clientWidth))
     .toBeLessThanOrEqual(390);
   await page.getByRole("button", { name: "Reconnect" }).click();
+  await expectOffline();
   await expect(page.getByText("Offline", { exact: true })).toBeVisible();
   expect(errors).toEqual([]);
 });

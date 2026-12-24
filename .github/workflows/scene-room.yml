@@ -16,6 +16,10 @@ on:
         description: Run the whole Simulated scan, build-up and observe smoke instead of a join
         type: boolean
         default: false
+      cold_smoke:
+        description: Measure after natural idle stop without deploying or interrupting sessions
+        type: boolean
+        default: false
   # deploy.yml calls this with target=scene-room: GitHub only dispatches workflows
   # that already exist on the default branch, and deploy.yml does.
   workflow_call:
@@ -27,6 +31,9 @@ on:
         type: boolean
         default: false
       full_smoke:
+        type: boolean
+        default: false
+      cold_smoke:
         type: boolean
         default: false
     secrets:
@@ -66,6 +73,7 @@ jobs:
           curl -fsSL https://fly.io/install.sh | sh
           echo "$HOME/.fly/bin" >> "$GITHUB_PATH"
       - name: Provision apps, dedicated IPv4 and staged Fly secrets
+        if: ${{ !inputs.cold_smoke }}
         id: setup
         env:
           TARGET: ${{ inputs.target }}
@@ -74,7 +82,7 @@ jobs:
           API_WRITE_TOKEN: ${{ secrets.API_WRITE_TOKEN }}
         run: python3 .github/scripts/scene_room.py
       - name: Deploy single-node LiveKit
-        if: inputs.target != 'services'
+        if: inputs.cold_smoke == false && inputs.target != 'services'
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
           ROOM_PUBLIC_IP: ${{ steps.setup.outputs.ipv4 }}
@@ -82,21 +90,27 @@ jobs:
           flyctl deploy . --remote-only --ha=false --config infra/livekit/fly.toml \
             --env "ROOM_PUBLIC_IP=$ROOM_PUBLIC_IP"
       - name: Check public signaling
+        if: ${{ !inputs.cold_smoke }}
         run: curl --fail --silent --show-error --max-time 10 --retry 8 --retry-all-errors https://hex-scene-room.fly.dev/
       - name: Deploy single supervisor
-        if: inputs.target != 'room'
+        if: inputs.cold_smoke == false && inputs.target != 'room'
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: |
           flyctl deploy . --remote-only --ha=false --config infra/scene-services/fly.toml
       - uses: astral-sh/setup-uv@v6
         if: ${{ !inputs.skip_smoke }}
+      - name: Install smoke dependencies
+        if: ${{ !inputs.skip_smoke }}
+        working-directory: tools/live
+        run: uv sync --frozen --no-dev --python 3.12
       - name: Join with an API-issued grant and delete the Simulated scene
         if: ${{ !inputs.skip_smoke }}
         working-directory: tools/live
         env:
           API_WRITE_TOKEN: ${{ secrets.API_WRITE_TOKEN }}
+          # Only the cold smoke checks machine states; it never prints flyctl output.
+          FLY_API_TOKEN: ${{ inputs.cold_smoke && secrets.FLY_API_TOKEN || '' }}
         run: |
-          uv sync --frozen --no-dev --python 3.12
           .venv/bin/python -m scripts.prod_smoke https://twin-api.fly.dev --expected-room wss://hex-scene-room.fly.dev \
-            ${{ inputs.full_smoke && '--seconds 25' || '--join-only' }}
+            ${{ (inputs.full_smoke || inputs.cold_smoke) && '--seconds 25' || '--join-only' }} ${{ inputs.cold_smoke && '--cold' || '' }}

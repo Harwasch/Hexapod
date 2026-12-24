@@ -17,6 +17,67 @@ from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "captures"))
 import splat_tiles  # type: ignore[import-not-found]
 
+# Readers find this JPEG comment in keyframes whose pixels are sensor-oriented
+# full-range colour. Older video keyframes lack it (see `apps/api` keyframes.py).
+SENSOR_MARK = b"T2KF sensor full-range"
+
+
+def inverted(width: int, height: int, k: np.ndarray) -> bool:
+    """The image is turned 90 degrees from the camera its intrinsics describe.
+
+    `k` is normalized, so square pixels give width / height = fy / fx. Only a
+    clearly non-square camera can tell portrait from landscape.
+    """
+    expected = math.log(k[1] / k[0])
+    actual = math.log(width / height)
+    return abs(expected) > 0.15 and abs(actual + expected) < abs(actual - expected)
+
+
+def upright(pose: np.ndarray, turned: bool) -> int:
+    """The phone's clockwise video rotation (`PreviewRotation.degrees`) from gravity.
+
+    `turned` (the image is portrait against landscape intrinsics) leaves only
+    90 or 270, chosen by the sign of world up along the image's +X. Otherwise
+    0 or 180. Ties keep the phone's defaults.
+    """
+    m = Rotation.from_quat(pose[3:]).as_matrix()
+    up_x, up_y = m[1, 0], m[1, 1]
+    if turned:
+        return 270 if up_x > 0 else 90
+    return 180 if up_y < -abs(up_x) else 0
+
+
+def to_sensor(
+    rgb: np.ndarray, k: np.ndarray, pose: np.ndarray, degrees: int | None = None
+) -> np.ndarray:
+    """Undo a clockwise display rotation so pixels match `k` and the depth grid again.
+
+    `degrees` is the rotation applied to these pixels, when known. One that
+    disagrees with the image's shape is ignored in favour of the pose.
+    """
+    h, w = rgb.shape[:2]
+    turned = inverted(w, h, k)
+    # A square sensor provides no aspect evidence against an explicit turn.
+    directional = abs(math.log(k[1] / k[0])) > 0.15 and w != h
+    if degrees not in (0, 90, 180, 270) or (directional and (degrees % 180 == 90) != turned):
+        degrees = upright(pose, turned)
+    # np.rot90 turns counter-clockwise, undoing a clockwise turn.
+    return np.ascontiguousarray(np.rot90(rgb, degrees // 90)) if degrees else rgb
+
+
+def full_range_rgb(y: np.ndarray, u: np.ndarray, v: np.ndarray) -> np.ndarray:
+    """BT.601 full-range YCbCr (ARKit's 420f) to RGB. Chroma planes at half size."""
+    h, w = y.shape
+    cb = cv2.resize(u, (w, h), interpolation=cv2.INTER_LINEAR)
+    cr = cv2.resize(v, (w, h), interpolation=cv2.INTER_LINEAR)
+    return cv2.cvtColor(np.dstack((y, cr, cb)), cv2.COLOR_YCrCb2RGB)
+
+
+def mark(jpeg: bytes) -> bytes:
+    """Insert the sensor comment right after SOI. Decoders skip COM segments."""
+    segment = b"\xff\xfe" + struct.pack(">H", len(SENSOR_MARK) + 2) + SENSOR_MARK
+    return jpeg[:2] + segment + jpeg[2:]
+
 
 @dataclass
 class Frame:
@@ -35,13 +96,15 @@ class Frame:
 
     def patch(self) -> bytes:
         h, w = self.depth.shape
+        if inverted(self.rgb.shape[1], self.rgb.shape[0], self.k):
+            raise ValueError("Keyframe image is turned from its intrinsics")
         header = struct.pack("<4sHH4f", b"T2KF", w, h, *self.k)
         ok, jpg = cv2.imencode(
             ".jpg", cv2.cvtColor(self.rgb, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 88]
         )
         if not ok:
             raise ValueError("JPEG encoding failed")
-        return header + self.depth.astype("<u2").tobytes() + jpg.tobytes()
+        return header + self.depth.astype("<u2").tobytes() + mark(jpg.tobytes())
 
     def world_to_camera(self) -> np.ndarray:
         # ARKit right/up/back to gsplat right/down/forward.
@@ -121,10 +184,13 @@ class Cloud:
         )
 
 
+CELL = 0.04  # metres
+
+
 def fit(samples: list[np.ndarray]) -> Cloud:
     """Two robust least-squares sweeps in 4 cm cells. No global scene re-fit."""
     rows = np.concatenate(samples)
-    _, ids = np.unique(np.floor(rows[:, :3] / 0.04), axis=0, return_inverse=True)
+    _, ids = np.unique(np.floor(rows[:, :3] / CELL), axis=0, return_inverse=True)
     ids = ids.reshape(-1)
     weight = rows[:, 7]
     for _ in range(2):
@@ -134,7 +200,8 @@ def fit(samples: list[np.ndarray]) -> Cloud:
         # Robustify mixed depth edges and colour occlusions independently of cell occupancy.
         error = ((residual / [0.02, 0.02, 0.02, 0.12, 0.12, 0.12]) ** 2).sum(axis=1)
         weight = rows[:, 7] / (1 + error)
-    size = np.clip(0.58 * estimate[:, 6:7], 0.006, 0.08)
+    # One splat per cell: never narrower than the cell, or a surface becomes a dot grid.
+    size = np.clip(0.58 * np.maximum(estimate[:, 6:7], CELL), 0.006, 0.08)
     return Cloud(
         estimate[:, :3], estimate[:, 3:6], np.repeat(size, 3, axis=1), 0.22 + 0.7 * estimate[:, 7]
     )

@@ -15,3 +15,14 @@ The boards use a 390 × 844 pt canvas. The app uses device imagery and the UI te
 | Settings     | `SettingsScreen`                                            | Fast and Keep improving off preserve the existing opt-in defaults. Live stream controls room video. Place matching and archive uploads remain separate. The extra group retains preview and model settings. Long-press the title for eligible debug and TestFlight controls. |
 
 The smoke tests attach all nine board names in `testRecordUploadAndOpenCapture` and `testSettingsLiveSplatToggle`. The forced states require the Debug yard-small fixture. SwiftUI rendering and screenshot comparison require Xcode and the iOS simulator.
+
+## Simple flow (2026-12)
+
+Places is home: cards and **+** (New place opens the camera ready to record). A Place has Scan, a Live chip
+(stream on or off) and two chips for the next scan's quality and Keep improving, remembered across places. Stop
+saves locally first and builds with those chips; the quality sheet after every Stop is back with Settings ›
+Quality after Stop. Moved to Settings, nothing deleted: Globe, the talk button (Voice), Scan mode (Splat/Mesh) and
+Live splat. The pairing button on Places takes a typed code; the laptop's QR code (`hex://pair?code=…`) opens the
+app from the Camera app. Either way the phone redeems it (`POST /places/pairing/redeem`) and records straight into
+that place. A named place never shows the same-place prompt; without pairing, same-place matching stays the
+fallback.

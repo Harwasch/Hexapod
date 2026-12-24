@@ -21,7 +21,7 @@ from fastapi import (
 from livekit import api
 from pydantic import AwareDatetime
 from sqlalchemy import String, cast, func, select, text, tuple_
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession, RequireWriteOrPhoneKey, RequireWriteToken, SettingsDep
@@ -38,7 +38,7 @@ from app.models.scene import (
     Sensor,
 )
 from app.schemas import scene as s
-from app.services import place_lod, place_retention, scan_build
+from app.services import keyframes, live_wake, place_lod, place_retention, scan_build
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.phone_device import check_scan, device_id
 from app.services.scene_history import (
@@ -106,6 +106,7 @@ def read(db: DbSession, row: Sensor) -> s.SensorRead:
         kind=row.kind,
         name=row.name,
         simulated=row.simulated,
+        bridge=row.bridge_slot is not None,
         device_id=device_id(row.scene_id, row.device_hash) if row.device_hash else None,
         calibration=calibration_read(cal) if cal else None,
     )
@@ -117,6 +118,38 @@ def save(db: DbSession) -> None:
     except IntegrityError as exc:
         db.rollback()
         raise ConflictError("Scan already registered") from exc
+
+
+def lock_scan(db: Session, key: UUID) -> None:
+    # Same order as bundle admission. Serialize retries before the rolling budget lock.
+    stmt = text("SELECT pg_advisory_xact_lock(:key)")
+    params = {"key": int.from_bytes(key.bytes[:8], "big", signed=True)}
+    # Only the first statement of a transaction may be retried. A rollback
+    # after earlier work (a sweep's previous merge) would silently drop it.
+    first = not db.in_transaction()
+    try:
+        db.execute(stmt, params)
+    except DBAPIError as exc:
+        # Pre-ping handles stale checkouts. A disconnect between checkout and
+        # this first statement is also safe to retry. Never replay writes.
+        if not exc.connection_invalidated or not first:
+            raise
+        db.rollback()
+        db.execute(stmt, params)
+
+
+REGISTERED = ("new", "matched", "confirmed", "moved")
+
+
+def founding(db: Session, place: UUID, scan: UUID) -> bool:
+    """No other live visit of `place` has a frame yet, so this one may set it."""
+    other = select(SceneScan.id).where(
+        SceneScan.scene_id == place,
+        SceneScan.id != scan,
+        SceneScan.deleted_at.is_(None),
+        SceneScan.result.in_(REGISTERED),
+    )
+    return db.scalar(other.limit(1)) is None
 
 
 def latest(db: Session, scene_id: UUID) -> SceneScan | None:
@@ -277,6 +310,9 @@ async def room_sensors(settings: SettingsDep) -> list[tuple[UUID, UUID]]:
     """Only sensor presence counts. Workers and viewers must never sustain a room."""
     if not settings.livekit_url or not settings.livekit_api_key or not settings.livekit_api_secret:
         raise HTTPException(503, "Room unavailable")
+    # An idle-stopped room has no sensors. Asking it would start it (live_wake).
+    if await asyncio.to_thread(live_wake.WAKER.room_stopped, settings):
+        return []
     present = []
     try:
         async with (
@@ -309,8 +345,14 @@ async def room_sensors(settings: SettingsDep) -> list[tuple[UUID, UUID]]:
 
 @router.get("/active", dependencies=operator)
 def active_scenes(
-    db: DbSession, present: Annotated[list[tuple[UUID, UUID]], Depends(room_sensors)]
+    db: DbSession,
+    present: Annotated[list[tuple[UUID, UUID]], Depends(room_sensors)],
+    response: Response,
 ) -> list[UUID]:
+    # The supervisor stays up for its idle window after the last wake (live_wake).
+    age = live_wake.WAKER.wanted_age()
+    if age is not None:
+        response.headers["X-Live-Wanted-Age"] = str(int(age))
     # stopped_at ends recording only. A parked phone or fixed camera may still observe.
     if not present:
         return []
@@ -380,6 +422,8 @@ def update_sensor(
     scene_id: UUID, sensor_id: UUID, value: s.SensorCreate, db: DbSession
 ) -> s.SensorRead:
     row = sensor(db, scene_id, sensor_id, lock=True)
+    if row.bridge_slot is not None:
+        raise ConflictError("Managed by Tapo bridge")
     row.name, row.kind, row.simulated = value.name, value.kind, value.simulated
     db.commit()
     return read(db, row)
@@ -388,6 +432,8 @@ def update_sensor(
 @router.delete("/{scene_id}/sensors/{sensor_id}", dependencies=operator, status_code=204)
 def retire(scene_id: UUID, sensor_id: UUID, db: DbSession) -> None:
     row = sensor(db, scene_id, sensor_id, lock=True)
+    if row.bridge_slot is not None:
+        raise ConflictError("Managed by Tapo bridge")
     row.retired = True
     row.retired_at = utcnow()
     db.commit()
@@ -641,6 +687,7 @@ def snapshot(
             name=row.name,
             kind=row.kind,
             simulated=row.simulated,
+            bridge=row.bridge_slot is not None,
             calibration=calibration_read(cal) if cal else None,
             device_id=device_id(scene_id, row.device_hash) if row.device_hash else None,
         )
@@ -731,7 +778,11 @@ def room_grant(
         if not value.sensor_id:
             raise InvalidInputError("Missing sensorId")
         participant = sensor(db, scene_id, value.sensor_id).id
-    return mint(settings, scene_id, value.role, participant)
+    grant = mint(settings, scene_id, value.role, participant)
+    if value.role == "sensor":
+        # A fixed camera can reconnect long after the supervisor went to sleep.
+        live_wake.WAKER.nudge(settings)
+    return grant
 
 
 def visible_preview(db: Session, scene_id: UUID, version: int) -> ScenePreview:
@@ -747,6 +798,21 @@ def visible_preview(db: Session, scene_id: UUID, version: int) -> ScenePreview:
     return row
 
 
+def preview_pixels(db: Session, row: ScenePreview) -> bytes:
+    scene_id, version = row.scene_id, row.version
+    content = row.content
+    if content[:4] == b"T2KF":
+        # Old video keyframes are turned and clipped; every reader gets sensor pixels.
+        element = db.scalar(
+            select(Element).where(Element.scene_id == scene_id, Element.version == version)
+        )
+        if element is not None:
+            content = keyframes.cached(
+                (str(scene_id), version), content, element.id, element.data.get("pose")
+            )
+    return content
+
+
 @router.get(
     "/{scene_id}/previews/{version}",
     dependencies=operator,
@@ -760,8 +826,16 @@ def preview(
     max: Annotated[int | None, Query(ge=32, le=place_lod.PHOTO_MAX)] = None,
 ) -> Response:
     row = visible_preview(db, scene_id, version)
+    content = preview_pixels(db, row)
+    if max and content.startswith(b"T2KF"):
+        longest = max
+        content = keyframes.variant(
+            (str(scene_id), version, longest),
+            content,
+            lambda: place_lod.small_keyframe(content, longest),
+        )
     return Response(
-        place_lod.small_keyframe(row.content, max) if max else row.content,
+        content,
         media_type="application/octet-stream",
         headers={
             "Cache-Control": "private, no-store",
@@ -772,20 +846,30 @@ def preview(
 
 @router.post("/phone/{scan_id}/stop", dependencies=[RequireWriteOrPhoneKey])
 def stop_scan(scan_id: UUID, request: Request, db: DbSession) -> s.SceneRead:
-    scan = db.get(SceneScan, scan_id, with_for_update=True)
+    # Match and transfer take the scan advisory lock, then the place, then
+    # the visit. Serialize the founding decision across visits in that order.
+    lock_scan(db, scan_id)
+    scan = db.get(SceneScan, scan_id)
     if scan is None or scan.deleted_at:
         raise NotFoundError("scan", scan_id)
     check_scan(request, scan)
-    head = scene(db, scan.scene_id)
+    head = scene(db, scan.scene_id, lock=True)
+    db.refresh(scan, with_for_update=True)
+    if scan.deleted_at or scan.scene_id != head.id:
+        raise NotFoundError("scan", scan_id)
     scan_build.authorize(head, phone=request.state.api_credential == "phone")
     if not scan.stopped_at:
         scan.stopped_at = utcnow()
         if scan.result == "pending":
-            # A named place without a fit never became registered. Other
-            # pending scans own their provisional room, as before.
-            scan.result = "unregistered" if scan.method == "direct" else "new"
-            if scan.method == "direct":
-                scan.method = "explicit-unregistered"
+            # A named place without a fit never became registered, unless it
+            # is the place's first visit (a new paired place): that one sets
+            # the frame. Other pending scans own their provisional room.
+            if scan.method != "direct":
+                scan.result = "new"
+            elif founding(db, head.id, scan.id):
+                scan.result, scan.method = "new", "origin"
+            else:
+                scan.result, scan.method = "unregistered", "explicit-unregistered"
             scan.seed = None
         db.commit()
     return describe(db, head, scan)

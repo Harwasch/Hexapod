@@ -82,6 +82,7 @@ class CalibrationRead(CalibrationCreate):
 
 
 class SensorRead(SensorCreate):
+    bridge: bool = False
     id: UUID
     calibration: CalibrationRead | None
     # Snapshot roster only: one row per physical device. `deviceId` is an
@@ -348,3 +349,32 @@ class LodManifest(CamelModel):
     mesh: list[LodLevel]
     # Longest edge that /previews/{version}?max= honours for keyframes.
     photo_max: int | None = None
+
+
+class PairingCreate(CamelModel):
+    """A new phone place for the laptop's pairing view."""
+
+    name: Name
+
+
+class PairingRead(CamelModel):
+    """Returned once to the operator. `code` is shown as text, `link` as a QR code."""
+
+    place_id: UUID
+    name: str
+    code: str
+    link: str
+    expires_at: AwareDatetime
+    # `link` drawn as an inline SVG QR code, as the capture handoff does.
+    qr_svg: str
+
+
+class PairingRedeem(CamelModel):
+    code: Annotated[str, Field(min_length=1, max_length=32)]
+
+
+class PairedPlace(CamelModel):
+    """What a phone learns from a code: the place to name as `placeId` on admission."""
+
+    place_id: UUID
+    name: str

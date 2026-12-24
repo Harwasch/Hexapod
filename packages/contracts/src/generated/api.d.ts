@@ -1992,6 +1992,46 @@ export interface paths {
         patch: operations["update_layer_api_v1_layers__layer_id__patch"];
         trace?: never;
     };
+    "/api/v1/live/gpu": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Charge and check the live-preview GPU's daily budget
+         * @description Scene workers reserve GPU time before dispatch and settle by ID after success. Only a reservation authorizes work. UTC day, write token only.
+         */
+        post: operations["charge_live_gpu_api_v1_live_gpu_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/live/wake": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start the live room and scene services before a scan
+         * @description Both stop when idle. The phone app calls this when it comes to the foreground and the web viewer when a place opens; the answer is shared between callers for a few seconds, so calling it again is cheap and starts nothing twice. Write token or phone key.
+         */
+        post: operations["wake_live_api_v1_live_wake_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/phone/captures": {
         parameters: {
             query?: never;
@@ -2125,6 +2165,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/places/{place_id}/pairing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pair Place
+         * @description A fresh code for an existing phone place. Earlier unused codes stop working.
+         */
+        post: operations["pair_place_api_v1_places__place_id__pairing_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/places/{place_id}/restore": {
         parameters: {
             query?: never;
@@ -2193,6 +2253,49 @@ export interface paths {
         get: operations["lod_api_v1_places__scene_id__lod_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/places/pairing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * New Paired Place
+         * @description A new, empty phone place and a code to pair a phone with it.
+         *
+         *     The first phone visit sets the place's frame. Phone-owned, so the phone key
+         *     can join it; the daily new-place budget is not charged (the operator made it).
+         */
+        post: operations["new_paired_place_api_v1_places_pairing_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/places/pairing/redeem": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Redeem Pairing
+         * @description Spend a code once. The phone then names `placeId` on `POST /places/phone`.
+         */
+        post: operations["redeem_pairing_api_v1_places_pairing_redeem_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3320,6 +3423,25 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/scenes/{scene_id}/tapo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Status */
+        get: operations["status_api_v1_scenes__scene_id__tapo_get"];
+        put?: never;
+        /** Pair */
+        post: operations["pair_api_v1_scenes__scene_id__tapo_post"];
+        /** Revoke */
+        delete: operations["revoke_api_v1_scenes__scene_id__tapo_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/scenes/{scene_id}/thumbnail/{version}": {
         parameters: {
             query?: never;
@@ -3724,6 +3846,57 @@ export interface paths {
          * @description Walks `captures/` and `runs/` and reports **orphans** — objects no row claims, which is what a run that died after uploading leaves behind — then takes every row whose object should exist and reports the **missing** ones. The walk stops at `maxObjects` and says so; the row check asks storage directly, so it is exact either way. Changes nothing, but needs the write token: the answer lists the private bucket, and the walk is costly enough to be rate-limited.
          */
         post: operations["reconcile_storage_api_v1_storage_reconciliation_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tapo/exchange": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Exchange */
+        post: operations["exchange_api_v1_tapo_exchange_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tapo/lease": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Lease */
+        post: operations["lease_api_v1_tapo_lease_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tapo/publish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Publish */
+        post: operations["publish_api_v1_tapo_publish_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6863,6 +7036,11 @@ export interface components {
             evidenceIds?: string[];
             /** Startyear */
             startYear: number;
+        };
+        /** Credential */
+        Credential: {
+            /** Token */
+            token: string;
         };
         /** CrsMetadata */
         CrsMetadata: {
@@ -10259,6 +10437,46 @@ export interface components {
             /** Version */
             version: number;
         };
+        /**
+         * LiveGpuBudget
+         * @description A reserveId request grants one call only on gpu. Otherwise keep the CPU tile.
+         */
+        LiveGpuBudget: {
+            /** Budgetseconds */
+            budgetSeconds: number;
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "gpu" | "capped" | "off" | "busy";
+            /** Usedseconds */
+            usedSeconds: number;
+        };
+        /**
+         * LiveGpuCharge
+         * @description Reserve with reserveId before dispatch. Report seconds once with the same settleId.
+         */
+        LiveGpuCharge: {
+            /**
+             * Calls
+             * @default 0
+             */
+            calls?: number;
+            /** Reserveid */
+            reserveId?: string | null;
+            /**
+             * Seconds
+             * @default 0
+             */
+            seconds?: number;
+            /** Settleid */
+            settleId?: string | null;
+        };
         /** LiveKeyframe */
         LiveKeyframe: {
             /** Id */
@@ -10620,6 +10838,26 @@ export interface components {
             step: number;
             /** Url */
             url: string;
+        };
+        /**
+         * LiveWakeRead
+         * @description `POST /live/wake`: the room and scene services, as this call left them.
+         *
+         *     `starting` means a start is under way (poll again in a few seconds, or just scan: the
+         *     phone's room join retries until the room answers). `unmanaged` means this deployment
+         *     does not stop them (development), so there is nothing to wake.
+         */
+        LiveWakeRead: {
+            /**
+             * Room
+             * @enum {string}
+             */
+            room: "up" | "starting" | "unavailable" | "unmanaged";
+            /**
+             * Services
+             * @enum {string}
+             */
+            services: "up" | "starting" | "unavailable" | "unmanaged";
         };
         /** LodLevel */
         LodLevel: {
@@ -11243,6 +11481,68 @@ export interface components {
         OverviewRequest: {
             /** Boundaryrevision */
             boundaryRevision: number;
+        };
+        /** Paired */
+        Paired: {
+            /** Paired */
+            paired: boolean;
+        };
+        /**
+         * PairedPlace
+         * @description What a phone learns from a code: the place to name as `placeId` on admission.
+         */
+        PairedPlace: {
+            /** Name */
+            name: string;
+            /**
+             * Placeid
+             * Format: uuid
+             */
+            placeId: string;
+        };
+        /** Pairing */
+        Pairing: {
+            /** Code */
+            code: string;
+            /** Seconds */
+            seconds: number;
+        };
+        /**
+         * PairingCreate
+         * @description A new phone place for the laptop's pairing view.
+         */
+        PairingCreate: {
+            /** Name */
+            name: string;
+        };
+        /**
+         * PairingRead
+         * @description Returned once to the operator. `code` is shown as text, `link` as a QR code.
+         */
+        PairingRead: {
+            /** Code */
+            code: string;
+            /**
+             * Expiresat
+             * Format: date-time
+             */
+            expiresAt: string;
+            /** Link */
+            link: string;
+            /** Name */
+            name: string;
+            /**
+             * Placeid
+             * Format: uuid
+             */
+            placeId: string;
+            /** Qrsvg */
+            qrSvg: string;
+        };
+        /** PairingRedeem */
+        PairingRedeem: {
+            /** Code */
+            code: string;
         };
         /**
          * ParcelsMultiPolygon
@@ -13443,6 +13743,11 @@ export interface components {
         SensorRead: {
             /** Aliases */
             aliases?: string[];
+            /**
+             * Bridge
+             * @default false
+             */
+            bridge?: boolean;
             calibration: components["schemas"]["CalibrationRead"] | null;
             /** Deviceid */
             deviceId?: string | null;
@@ -15549,6 +15854,7 @@ export type SchemaCorridorRequest = components['schemas']['CorridorRequest'];
 export type SchemaCoverClass = components['schemas']['CoverClass'];
 export type SchemaCoverProjection = components['schemas']['CoverProjection'];
 export type SchemaCoverResponse = components['schemas']['CoverResponse'];
+export type SchemaCredential = components['schemas']['Credential'];
 export type SchemaCrsMetadata = components['schemas']['CrsMetadata'];
 export type SchemaCzmlSource = components['schemas']['CzmlSource'];
 export type SchemaDatedImageryCatalog = components['schemas']['DatedImageryCatalog'];
@@ -15710,6 +16016,8 @@ export type SchemaLicenseMetadata = components['schemas']['LicenseMetadata'];
 export type SchemaLineString = components['schemas']['LineString'];
 export type SchemaLiveCameras = components['schemas']['LiveCameras'];
 export type SchemaLiveChunk = components['schemas']['LiveChunk'];
+export type SchemaLiveGpuBudget = components['schemas']['LiveGpuBudget'];
+export type SchemaLiveGpuCharge = components['schemas']['LiveGpuCharge'];
 export type SchemaLiveKeyframe = components['schemas']['LiveKeyframe'];
 export type SchemaLivenessStatus = components['schemas']['LivenessStatus'];
 export type SchemaLiveProgress = components['schemas']['LiveProgress'];
@@ -15731,6 +16039,7 @@ export type SchemaLiveTrainSeries = components['schemas']['LiveTrainSeries'];
 export type SchemaLiveTrainSnapshot = components['schemas']['LiveTrainSnapshot'];
 export type SchemaLiveTrainStop = components['schemas']['LiveTrainStop'];
 export type SchemaLiveTrainTiles = components['schemas']['LiveTrainTiles'];
+export type SchemaLiveWakeRead = components['schemas']['LiveWakeRead'];
 export type SchemaLodLevel = components['schemas']['LodLevel'];
 export type SchemaLodManifest = components['schemas']['LodManifest'];
 export type SchemaLonLatGrid = components['schemas']['LonLatGrid'];
@@ -15768,6 +16077,12 @@ export type SchemaOutlinePoint = components['schemas']['OutlinePoint'];
 export type SchemaOutlineRequest = components['schemas']['OutlineRequest'];
 export type SchemaOverviewRead = components['schemas']['OverviewRead'];
 export type SchemaOverviewRequest = components['schemas']['OverviewRequest'];
+export type SchemaPaired = components['schemas']['Paired'];
+export type SchemaPairedPlace = components['schemas']['PairedPlace'];
+export type SchemaPairing = components['schemas']['Pairing'];
+export type SchemaPairingCreate = components['schemas']['PairingCreate'];
+export type SchemaPairingRead = components['schemas']['PairingRead'];
+export type SchemaPairingRedeem = components['schemas']['PairingRedeem'];
 export type SchemaParcelsMultiPolygon = components['schemas']['ParcelsMultiPolygon'];
 export type SchemaPhoneCapture = components['schemas']['PhoneCapture'];
 export type SchemaPhoneCaptureCreate = components['schemas']['PhoneCaptureCreate'];
@@ -24806,6 +25121,122 @@ export interface operations {
             };
         };
     };
+    charge_live_gpu_api_v1_live_gpu_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LiveGpuCharge"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LiveGpuBudget"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    wake_live_api_v1_live_wake_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LiveWakeRead"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     create_phone_capture_api_v1_phone_captures_post: {
         parameters: {
             query?: never;
@@ -25265,6 +25696,64 @@ export interface operations {
             };
         };
     };
+    pair_place_api_v1_places__place_id__pairing_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                place_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairingRead"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     restore_place_api_v1_places__place_id__restore_post: {
         parameters: {
             query?: never;
@@ -25457,6 +25946,126 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LodManifest"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    new_paired_place_api_v1_places_pairing_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PairingCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairingRead"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    redeem_pairing_api_v1_places_pairing_redeem_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PairingRedeem"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairedPlace"];
                 };
             };
             /** @description Missing or wrong write token */
@@ -30090,6 +30699,178 @@ export interface operations {
             };
         };
     };
+    status_api_v1_scenes__scene_id__tapo_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Paired"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    pair_api_v1_scenes__scene_id__tapo_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Pairing"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    revoke_api_v1_scenes__scene_id__tapo_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     cover_api_v1_scenes__scene_id__thumbnail__version__get: {
         parameters: {
             query?: never;
@@ -31705,6 +32486,172 @@ export interface operations {
             };
             /** @description Object storage is not configured */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    exchange_api_v1_tapo_exchange_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Credential"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    lease_api_v1_tapo_lease_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    publish_api_v1_tapo_publish_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Grant"][];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

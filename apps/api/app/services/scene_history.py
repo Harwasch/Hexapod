@@ -91,7 +91,8 @@ def visible_elements(
         s.ElementRead(**e.data, version=e.version, created_at=e.created_at, superseded_at=end)
         for e, end in rows
         if publisher(e.id) not in hidden
-        # Keep historical rows intact, but never replay the retired scripted layer.
+        # Only harness publications own this prefix. Legacy shell and UUID rows
+        # can share their keyframe evidence, so evidence cannot identify a model.
         and (not agent_layer(e.data["layer"]) or e.id.startswith(MODEL_PREFIX))
     ]
 

@@ -10,6 +10,15 @@ export function sceneHeaders(): Record<string, string> {
   return token ? { Authorization: "Bearer " + token } : {};
 }
 
+/** Pre-wake: start the idle-stopped room and scene services when a place opens.
+ * Fire and forget; a failed wake changes nothing in the viewer. */
+export function wakeLive(): Promise<void> {
+  return fetch(apiBase + "/live/wake", { method: "POST", headers: sceneHeaders() }).then(
+    () => undefined,
+    () => undefined,
+  );
+}
+
 class SceneError extends Error {
   constructor(readonly status: number) {
     super("Scene unavailable");

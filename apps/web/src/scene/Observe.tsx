@@ -104,6 +104,7 @@ export function Registration({ sensor }: { sensor: Sensor }) {
     <div className="registration" data-registration={state}>
       <i />
       {state}
+      {sensor.bridge && cal && <span>{Math.round(cal.quality * 100)}%</span>}
       {cal?.residualPx != null && <span>{cal.residualPx.toFixed(2)} px</span>}
     </div>
   );

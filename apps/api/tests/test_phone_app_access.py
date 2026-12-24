@@ -37,10 +37,14 @@ QUESTION = {"id": "q", "question": "What is here?", "keyframes": [], "deviceEnti
 # Independent of production's allowlist. Every schema operation is visited, even public
 # reads and public POSTs, plus the non-schema alias. Updating this is a scope decision.
 ALLOW = {
+    # Pre-wake on app foreground. Starts machines only; reads and writes nothing.
+    ("POST", "/api/v1/live/wake"),
     ("POST", "/api/v1/places/phone"),
     ("POST", "/api/v1/places/phone/{scan_id}/stop"),
     ("POST", "/api/v1/places/phone/{scan_id}/match"),
     ("POST", "/api/v1/places/phone/history"),
+    # Pairing: a phone spends a laptop code to learn a place id (decision: simple flow).
+    ("POST", "/api/v1/places/pairing/redeem"),
     ("POST", "/api/v1/captures/bundles/{bundle_id}/diff"),
     ("PUT", "/api/v1/captures/bundles/{bundle_id}/segments/{segment_id}"),
     ("POST", "/api/v1/captures/bundles/{bundle_id}/segments/{segment_id}/complete"),
@@ -150,7 +154,10 @@ def test_every_allowed_route_accepts_phone_key(app_client: TestClient, db: Sessi
         return response.json() if response.content else None
 
     call("POST", "/api/v1/phone/check", 204)
+    # No Fly token in these settings: answered without a network call.
+    assert call("POST", "/api/v1/live/wake", 200) == {"room": "unmanaged", "services": "unmanaged"}
     call("POST", "/api/v1/places/phone/history", 200, {})
+    call("POST", "/api/v1/places/pairing/redeem", 404, {"code": "AAAA-AAAA"})
     call(
         "POST",
         "/api/v1/captures/bundles/{bundle_id}/diff",

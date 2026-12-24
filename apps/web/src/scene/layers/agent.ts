@@ -2,6 +2,7 @@ import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import * as T from "three";
 import { agentPhoto } from "./agentPhoto";
+import { hidden, type Cutaway } from "../cutaway";
 import { modelPrefix } from "../store";
 import { AgentPanel, type Entry, type Item } from "./AgentPanel";
 import type { Factory } from "./layer";
@@ -10,6 +11,8 @@ type Drawn = Item & { node: T.Group; abort?: AbortController };
 const shell = "agent/shell";
 const stages = new Set([shell, "agent/big", "agent/small", "agent/movers"]);
 
+// Match the API's reserved publication IDs even on cached snapshots. Legacy
+// shell and UUID rows may cite exactly the same keyframes as a reviewed model.
 function committed(e: Entry) {
   return (
     e.id.startsWith(modelPrefix) &&
@@ -20,7 +23,7 @@ function committed(e: Entry) {
   );
 }
 
-function draw(e: Entry) {
+function draw(e: Entry, cutaway?: Cutaway) {
   const group = new T.Group();
   group.name = e.id;
   for (const part of e.parts ?? []) {
@@ -29,6 +32,7 @@ function draw(e: Entry) {
       new T.BoxGeometry(x, y, z),
       new T.MeshBasicMaterial({ color: part.color, side: T.DoubleSide }),
     );
+    cutaway?.apply(surface.material);
     surface.position.fromArray(part.pose);
     surface.quaternion.fromArray(part.pose, 3);
     group.add(surface);
@@ -82,7 +86,7 @@ export function triangles(data: ArrayBuffer) {
   return new T.Mesh(geometry, new T.MeshBasicMaterial({ vertexColors: true, side: T.DoubleSide }));
 }
 
-export const agent: Factory = ({ renderer, camera, state, invalidate, read, preview }) => {
+export const agent: Factory = ({ renderer, camera, state, invalidate, read, preview, cutaway }) => {
   const group = new T.Group(),
     canvas = renderer.domElement;
   const host = canvas.parentElement;
@@ -92,6 +96,7 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read, prev
   const ui = createRoot(panel);
   const items = new Map<string, Drawn>();
   const highlight = new T.Box3Helper(new T.Box3(), 0x85baff);
+  if (highlight.material instanceof T.Material) cutaway?.apply(highlight.material, true);
   const ray = new T.Raycaster();
   const start = new T.Vector2();
   let selected: string | undefined;
@@ -119,10 +124,16 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read, prev
       ),
       camera,
     );
-    const hits = ray.intersectObjects(
-      Array.from(items.values()).flatMap((v) => v.node.children.filter((c) => c instanceof T.Mesh)),
-      false,
-    );
+    const hits = ray
+      .intersectObjects(
+        Array.from(items.values()).flatMap((v) =>
+          v.node.children.filter((c) => c instanceof T.Mesh),
+        ),
+        false,
+      )
+      .filter(
+        (hit) => !cutaway?.on || !cutaway.room || !hidden(hit.point, camera.position, cutaway.room),
+      );
     const target =
       hits.find((h) => items.get(h.object.parent?.name ?? "")?.element.layer !== shell) ?? hits[0];
     select(target?.object.parent?.name);
@@ -131,7 +142,7 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read, prev
   canvas.addEventListener("click", pick);
 
   function add(element: Entry) {
-    const row: Drawn = { element, node: draw(element) };
+    const row: Drawn = { element, node: draw(element, cutaway) };
     group.add(row.node);
     items.set(element.id, row);
     const ref = element.evidenceRefs[0];
@@ -145,6 +156,7 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read, prev
             release(surface);
             return;
           }
+          cutaway?.apply(surface.material);
           release(row.node);
           row.node = new T.Group();
           row.node.name = element.id;
@@ -161,14 +173,16 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read, prev
   return {
     group,
     frame(ms) {
-      panel.hidden = !group.visible;
-      if (!group.visible) return;
       const active = new Map(
         state
           .at(ms)
           .elements.filter(committed)
           .map((e) => [e.id, e]),
       );
+      // The dimmed chip reflects the current belief even while this layer is off.
+      host.dataset.agentEmpty = String(!active.size);
+      panel.hidden = !group.visible;
+      if (!group.visible) return;
       for (const [id, item] of items) {
         if (active.get(id)?.version !== item.element.version) {
           item.abort?.abort();
@@ -191,6 +205,12 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, read, prev
       if (current) {
         highlight.box.setFromObject(current.node).expandByScalar(0.035);
         group.add(highlight);
+      }
+      for (const stage of stages) {
+        host.setAttribute(
+          "data-agent-" + stage.slice("agent/".length),
+          String(list.filter((x) => x.element.layer === stage).length),
+        );
       }
       host.dataset.agentCommitted = String(list.length);
       ui.render(

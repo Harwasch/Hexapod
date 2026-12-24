@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import logging
+import math
 import signal
 import struct
 from collections import deque
@@ -24,8 +25,19 @@ from livekit import rtc
 from livekit.rtc.participant import PublishDataError
 from PIL import Image
 
-from buildup.geometry import Cloud, Frame, Selector, fit, supported_depth
+from buildup.geometry import (
+    Cloud,
+    Frame,
+    Selector,
+    fit,
+    full_range_rgb,
+    inverted,
+    supported_depth,
+    to_sensor,
+    upright,
+)
 from buildup.mesh import MeshArchive
+from buildup.pairing import COLUMNS, ROWS, TIE_MS, best, decode_print, luma_print
 from link import join, ms, post, scene_headers
 from protocol import Packet
 
@@ -58,15 +70,32 @@ def valid_depth(packet: Packet) -> np.ndarray | None:
     return mm if np.any((mm >= 150) & (mm <= 10000)) else None
 
 
+# Scan requests both the image and sceneDepth at 15 Hz with the same stamp.
+# Allow at most one 60 Hz AR frame of skew, never a whole preview interval.
+DEPTH_MS = 20
+POSE_MS = 60
+
+
 @dataclass
 class Camera:
     poses: deque[Packet] = field(default_factory=lambda: deque(maxlen=60))
     depths: deque[Packet] = field(default_factory=lambda: deque(maxlen=24))
     selector: Selector = field(default_factory=Selector)
     k: np.ndarray | None = None
+    # Notices and video can arrive out of order. Retain a short sensor-clock history.
+    notices: deque[tuple[int, np.ndarray, int | None, np.ndarray | None]] = field(
+        default_factory=lambda: deque(maxlen=24)
+    )
     last_frame: int = 0
     received: int = 0
     scanning: bool = False
+    # A pin overrides ObserveDial even when recording changes. Until an
+    # unpinned budget arrives, verify removes against the scan roster.
+    mesh_scanning: bool | None = None
+    # Capability lasts until the participant disconnects, even if unprinted
+    # notices eventually evict every printed one.
+    printing: bool = False
+    geometry_received: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
 
     def update(self, topic: str, data: bytes) -> None:
         if topic in ("pose", "depth"):
@@ -74,27 +103,133 @@ class Camera:
             if topic == "pose" and p.kind == topic:
                 if valid_pose(np.array(p.values)):
                     self.poses.append(p)
+                    self.geometry_received.set()
             elif topic == "depth" and p.kind == topic and p.width and p.height:
                 self.depths.append(p)
+                self.geometry_received.set()
         elif topic == "frame":
             timing = json.loads(data)
-            self.k = intrinsics(timing)
-            self.last_frame = int(timing["ms"])
+            k = intrinsics(timing)
+            stamp = int(timing["ms"])
+            turn = timing.get("rotation")
+            rotation = turn if type(turn) is int and turn in (0, 90, 180, 270) else None
+            expected = decode_print(timing.get("print"))
+            if "print" in timing:
+                self.printing = True
+                if expected is None or stamp <= 0:
+                    return  # malformed, never a legacy notice
+            self.k = k
+            self.last_frame = stamp
+            self.notices.append((stamp, k, rotation, expected))
             self.received = ms()
         elif topic == "budget":
-            self.scanning = json.loads(data)["level"] == "Scan"
+            budget = json.loads(data)
+            self.scanning = budget["level"] == "Scan"
+            self.mesh_scanning = self.scanning if budget.get("pin") is None else None
+
+    @property
+    def rotation(self) -> int | None:
+        return self.notices[-1][2] if self.notices else None
+
+    def calibration(self, stamp: int, pending: bool) -> tuple[np.ndarray, int | None]:
+        # LiveKit's nonzero enum is a display turn still to be applied. Its
+        # buffer remains in sensor space. Zero may mean WebRTC baked in the
+        # turn, so use this frame's notice, falling back to gravity if lost.
+        for timestamp, k, rotation, _ in reversed(self.notices):
+            if timestamp == stamp:
+                return k, 0 if pending else rotation
+        # match() requires at least one notice. For an unmatched timestamp
+        # use the last lens, but do not borrow a different frame's rotation.
+        assert self.k is not None
+        return self.k, 0 if pending else None
+
+    def pair(self, y: np.ndarray, pending: bool, *, near: int | None = None) -> int | None:
+        """Return a print match, or None when the track must use its timing fallback.
+
+        `y` is as received. Each candidate is compared in its own sensor
+        orientation (its notice's rotation, gravity when it gave none).
+        """
+        prints: dict[int, np.ndarray] = {}
+        scores = []
+        for stamp, k, rotation, expected in self.notices:
+            if expected is None:
+                continue
+            turn = 0 if pending else rotation
+            # Cache by the turn actually applied by to_sensor, including its
+            # gravity fallback when the notice contradicts the frame shape.
+            turned = inverted(y.shape[1], y.shape[0], k)
+            if turn is None or (turn % 180 == 90) != turned:
+                pose = self.pose_at(stamp)
+                if pose is None:
+                    continue
+                turn = upright(pose, turned)
+            if turn not in prints:
+                sensor = np.rot90(y, turn // 90)
+                if sensor.shape[0] < ROWS or sensor.shape[1] < COLUMNS:
+                    continue
+                prints[turn] = luma_print(sensor).astype(np.float32)
+            scores.append((stamp, float(np.abs(prints[turn] - expected).mean())))
+
+        def same(a: int, b: int) -> bool:
+            pa, pb = self.pose_at(a), self.pose_at(b)
+            if pa is None or pb is None:
+                return False
+            turn = 2 * math.degrees(
+                math.acos(
+                    min(
+                        1.0,
+                        abs(
+                            float(pa[3:] @ pb[3:])
+                            / (np.linalg.norm(pa[3:]) * np.linalg.norm(pb[3:]))
+                        ),
+                    )
+                )
+            )
+            return bool(np.linalg.norm(pa[:3] - pb[:3]) < 0.01 and turn < 0.5)
+
+        return best(scores, same, near=near)
+
+    def pose_at(self, stamp: int) -> np.ndarray | None:
+        if not self.poses:
+            return None
+        pose = min(self.poses, key=lambda p: abs(p.ms - stamp))
+        return np.array(pose.values) if abs(pose.ms - stamp) <= POSE_MS else None
+
+    async def match_video(self, stamp: int) -> tuple[int, np.ndarray, np.ndarray] | None:
+        # The phone publishes pose and reliable depth after handing off video.
+        # Give them one preview interval to catch up. Only the current frame
+        # waits, and the SDK queue holds at most one newer frame.
+        if stamp and self.scanning:
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(1 / 15):
+                    while self.scanning and (
+                        not any(d.ms >= stamp for d in reversed(self.depths))
+                        or not any(p.ms >= stamp for p in reversed(self.poses))
+                    ):
+                        self.geometry_received.clear()
+                        await self.geometry_received.wait()
+        return self.match(stamp)
 
     def match(self, timestamp: int) -> tuple[int, np.ndarray, np.ndarray] | None:
+        """Depth and pose for a video frame captured at `timestamp` (0: unknown)."""
         if not self.scanning or self.k is None or not self.depths or not self.poses:
             return None
-        # Video metadata when available. Otherwise use the most recent frame notice
-        # on the same sensor clock. Never project stale depth across track switches.
+        # Never project stale depth across track switches.
         if ms() - self.received > 500:
             return None
-        stamp = timestamp or self.last_frame
+        if timestamp:
+            # A fallback notice is already approximate. Keep the same tight
+            # depth and pose windows as for a printed or timestamped frame.
+            stamp, depth_ms = timestamp, DEPTH_MS
+        else:
+            # An older phone: only the latest notice, which can be frames away.
+            stamp, depth_ms = self.last_frame, 100
         depth = min(self.depths, key=lambda p: abs(p.ms - stamp))
-        pose = min(self.poses, key=lambda p: abs(p.ms - depth.ms))
-        if abs(depth.ms - stamp) > 100 or abs(pose.ms - depth.ms) > 60:
+        pose = min(self.poses, key=lambda p: abs(p.ms - (stamp if timestamp else depth.ms)))
+        if (
+            abs(depth.ms - stamp) > depth_ms
+            or abs(pose.ms - (stamp if timestamp else depth.ms)) > POSE_MS
+        ):
             return None
         values = np.array(pose.values)
         values[3:] /= np.linalg.norm(values[3:])
@@ -127,6 +262,109 @@ class Camera:
                 return None
             rgb = np.asarray(image.convert("RGB"))
         return Frame(sid, stamp, pose, intrinsics(timing), mm, rgb, ms())
+
+
+def sensor_pixels(
+    frame: rtc.VideoFrame, k: np.ndarray, pose: np.ndarray, turned: int | None = None
+) -> np.ndarray:
+    """A received video frame as a 640-wide RGB image in the camera's own orientation.
+
+    ARKit writes full-range YCbCr, but WebRTC carries no range flag and LiveKit's
+    RGB conversion assumes video range, which clips highlights and deepens
+    colour. Decode the planes as full range instead. The phone's rotation
+    metadata reaches this worker already applied to the pixels (`turned`
+    degrees clockwise, or from the pose when unknown), so turn them back to
+    match `k` and the depth grid.
+    """
+    return sensor_rgb(yuv_planes(frame), k, pose, turned)
+
+
+def yuv_planes(frame: rtc.VideoFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    i420 = frame.convert(rtc.VideoBufferType.I420)
+    w, h = i420.width, i420.height
+    cw, ch = (w + 1) // 2, (h + 1) // 2
+    planes = [i420.get_plane(i) for i in range(3)]
+    if any(p is None for p in planes):
+        raise ValueError("Missing video plane")
+    y = np.frombuffer(planes[0], np.uint8).reshape(h, w)  # type: ignore[arg-type]
+    u = np.frombuffer(planes[1], np.uint8).reshape(ch, cw)  # type: ignore[arg-type]
+    v = np.frombuffer(planes[2], np.uint8).reshape(ch, cw)  # type: ignore[arg-type]
+    return y, u, v
+
+
+def sensor_rgb(
+    planes: tuple[np.ndarray, np.ndarray, np.ndarray],
+    k: np.ndarray,
+    pose: np.ndarray,
+    turned: int | None = None,
+) -> np.ndarray:
+    rgb = to_sensor(full_range_rgb(*planes), k, pose, turned)
+    h, w = rgb.shape[:2]
+    return cv2.resize(rgb, (640, round(640 * h / w)), interpolation=cv2.INTER_AREA)
+
+
+@dataclass
+class VideoPairing:
+    """Clock anchor and cumulative counters for one subscribed video track."""
+
+    sensor: str
+    anchor: tuple[int, int] | None = None
+    attempts: int = 0
+    fallbacks: int = 0
+    arrival: int = 0
+    reported: int = 0
+
+    def resolve(
+        self, camera: Camera, event: rtc.VideoFrameEvent
+    ) -> tuple[int, tuple[np.ndarray, np.ndarray, np.ndarray] | None]:
+        metadata_ms = event.metadata.user_timestamp if event.metadata else 0
+        if metadata_ms or not camera.printing:
+            return metadata_ms, None
+
+        planes = yuv_planes(event.frame)
+        self.attempts += 1
+        near = None
+        if self.anchor:
+            previous_us, previous_ms = self.anchor
+            if event.timestamp_us > previous_us and any(
+                n[0] == previous_ms for n in camera.notices
+            ):
+                near = previous_ms + (event.timestamp_us - previous_us) // 1000
+            else:
+                self.anchor = None
+
+        stamp = camera.pair(planes[0], pending=bool(event.rotation), near=near)
+        if stamp is not None:
+            self.anchor = (event.timestamp_us, stamp) if event.timestamp_us > 0 else None
+        else:
+            # Never train the clock on a guess. Snap a plausible estimate to
+            # a real notice so calibration, depth and pose share its clock.
+            self.fallbacks += 1
+            if near is not None:
+                stamp = min((n[0] for n in camera.notices), key=lambda t: abs(t - near))
+                if abs(stamp - near) > TIE_MS:
+                    stamp = None
+                    self.anchor = None
+            if stamp is None:
+                self.arrival += 1
+                stamp = camera.last_frame
+            if self.fallbacks == 1:
+                self.report()
+        if self.attempts % 60 == 0:
+            self.report()
+        return stamp, planes
+
+    def report(self) -> None:
+        if self.attempts != self.reported:
+            self.reported = self.attempts
+            event = {
+                "event": "video_pairing",
+                "sensor": self.sensor,
+                "attempts": self.attempts,
+                "fallbacks": self.fallbacks,
+                "arrival": self.arrival,
+            }
+            print(json.dumps(event), flush=True)
 
 
 def bounds(points: np.ndarray) -> list[float]:
@@ -166,9 +404,12 @@ class Writer:
             await self.announce(delta)
             return version
 
-    async def remove(self, key: str) -> int:
+    async def remove(self, key: str, expected: int | None = None) -> int:
         async with self.lock:
-            result = await post(self.scene + "/versions", {"op": "remove", "id": key})
+            payload: dict[str, Any] = {"op": "remove", "id": key}
+            if expected is not None:
+                payload["expectedVersion"] = expected
+            result = await post(self.scene + "/versions", payload)
             created = result["createdAt"]
             delta = {
                 "op": "remove",
@@ -179,14 +420,61 @@ class Writer:
             await self.announce(delta)
             return int(result["version"])
 
+    async def batch(self, values: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Many upserts and removes in one atomic request (POST /versions/batch)."""
+        async with self.lock:
+            async with (
+                aiohttp.ClientSession(headers=scene_headers()) as http,
+                http.post(self.scene + "/versions/batch", json=values) as response,
+            ):
+                response.raise_for_status()
+                results: list[dict[str, Any]] = await response.json()
+            await self.announce_all(values, results)
+        return results
+
+    async def announce_all(
+        self, values: list[dict[str, Any]], results: list[dict[str, Any]]
+    ) -> None:
+        for value, result in zip(values, results, strict=True):
+            created = result["createdAt"]
+            delta: dict[str, Any] = {
+                "op": value["op"],
+                "version": result["version"],
+                "ms": int(datetime.fromisoformat(created).timestamp() * 1000),
+            }
+            if value["op"] == "remove":
+                delta["id"] = value["id"]
+            else:
+                delta["element"] = dict(
+                    value["element"],
+                    version=result["version"],
+                    createdAt=created,
+                    supersededAt=None,
+                )
+            await self.announce(delta)
+
     async def announce(self, delta: dict[str, Any]) -> None:
         # The write is already persisted. With the room gone (a final drain),
         # nobody is listening here; viewers read it from the snapshot.
         if not self.room.isconnected():
             return
-        await self.room.local_participant.publish_data(
-            json.dumps(delta), topic="state", reliable=True
-        )
+        try:
+            await self.room.local_participant.publish_data(
+                json.dumps(delta), topic="state", reliable=True
+            )
+        except (PublishDataError, TimeoutError):
+            # The next version gap triggers a snapshot. Never retry a committed
+            # HTTP write or suppress the rest of the batch for a room failure.
+            logger.warning("Scene revision stored but not announced")
+
+    async def recording_sensors(self) -> set[str]:
+        async with (
+            aiohttp.ClientSession(headers=scene_headers()) as http,
+            http.get(self.scene + "/snapshot") as response,
+        ):
+            response.raise_for_status()
+            rows = (await response.json())["scans"]
+            return {row["sensorId"] for row in rows if row["sensorId"] and not row["stoppedAt"]}
 
     async def elements(self) -> list[dict[str, Any]]:
         async with (
@@ -277,7 +565,12 @@ class Builder:
                 logger.warning("Refinement unavailable or superseded, keeping local preview")
 
 
-async def run(scene: str, ready: Path | None = None, refine: Refine | None = None) -> None:
+async def run(
+    scene: str,
+    ready: Path | None = None,
+    refine: Refine | None = None,
+    listen: Callable[[rtc.DataPacket], None] | None = None,
+) -> None:
     from buildup.places import follow
 
     cv2.setNumThreads(1)
@@ -300,9 +593,13 @@ async def run(scene: str, ready: Path | None = None, refine: Refine | None = Non
         task.add_done_callback(tasks.discard)
 
     def packet(p: rtc.DataPacket) -> None:
+        if listen is not None:
+            listen(p)  # the GPU policy's change bursts (buildup/budget.py)
         if not p.participant or not p.participant.identity.startswith("sensor:") or not p.topic:
             return
         sid = p.participant.identity[7:]
+        if p.participant.attributes.get("bridge") == "tapo":
+            return
         if sid in builder.writer.retired:
             return
         try:
@@ -310,7 +607,8 @@ async def run(scene: str, ready: Path | None = None, refine: Refine | None = Non
                 cameras[sid] = Camera()
             camera = cameras[sid]
             if p.topic == "mesh":
-                archive.offer(sid, p.data)
+                # Only a recording scan's removes are ARKit merges (buildup/mesh.py).
+                archive.offer(sid, p.data, scanning=camera.mesh_scanning)
                 return
             if p.topic == "still":
                 still = camera.still(sid, p.data)
@@ -337,25 +635,23 @@ async def run(scene: str, ready: Path | None = None, refine: Refine | None = Non
 
     async def video(track: rtc.Track, sid: str, camera: Camera) -> None:
         stream = rtc.VideoStream(track, capacity=1)
+        pairing = VideoPairing(sid)
         try:
             async for event in stream:
-                match = camera.match(event.metadata.user_timestamp if event.metadata else 0)
-                if not match or camera.k is None:
+                if not camera.scanning or camera.k is None:
+                    continue
+                stamp, planes = pairing.resolve(camera, event)
+                match = await camera.match_video(stamp)
+                if not match:
                     continue
                 stamp, pose, depth = match
-                image = event.frame.convert(rtc.VideoBufferType.RGB24)
-                rgb: np.ndarray = np.frombuffer(image.data, np.uint8).reshape(
-                    image.height, image.width, 3
-                )
-                rgb = cv2.resize(
-                    rgb,
-                    (640, round(640 * image.height / image.width)),
-                    interpolation=cv2.INTER_AREA,
-                )
-                frame = Frame(sid, stamp, pose, camera.k, depth, rgb, ms())
+                k, turned = camera.calibration(stamp, pending=bool(event.rotation))
+                rgb = sensor_rgb(planes or yuv_planes(event.frame), k, pose, turned)
+                frame = Frame(sid, stamp, pose, k, depth, rgb, ms())
                 if camera.selector.accept(frame):
                     await add(frame)
         finally:
+            pairing.report()
             await stream.aclose()
 
     def subscribed(
@@ -367,7 +663,13 @@ async def run(scene: str, ready: Path | None = None, refine: Refine | None = Non
 
     room.on("track_subscribed", subscribed)
     room.on("data_received", packet)
-    room.on("participant_disconnected", lambda person: cameras.pop(person.identity[7:], None))
+
+    def left(person: rtc.RemoteParticipant) -> None:
+        cameras.pop(person.identity[7:], None)
+        if person.identity.startswith("sensor:"):
+            archive.left(person.identity[7:])
+
+    room.on("participant_disconnected", left)
     await join(room, grant, "buildup", rtc.RoomOptions(auto_subscribe=False))
     if ready:
         ready.touch()

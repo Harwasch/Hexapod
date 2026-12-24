@@ -115,6 +115,27 @@ public struct UploadState: Codable, Equatable, Sendable {
   // A background window can receive the 409 without a waiting resume() caller.
   public private(set) var archiveIncomplete: Bool?
   public private(set) var paused: Bool?
+  /// When each started part's signed URL lapses, so a relaunch can re-sign a part that
+  /// would only 403. Cleared per part on acknowledgement.
+  public private(set) var signedUntil: [Int: Date]?
+
+  // A late delegate callback must never retire the replacement PUT for the same part.
+  private var attempts: [Int: UUID]?
+
+  mutating func starting(_ parts: [Int]) {
+    if attempts == nil { attempts = [:] }
+    for part in parts { attempts?[part] = UUID() }
+  }
+
+  func taskDescription(for part: Int) -> String {
+    // Older builds put only the part number in the background session.
+    guard let attempt = attempts?[part] else { return String(part) }
+    return "\(part):\(attempt.uuidString)"
+  }
+
+  static func partNumber(_ description: String) -> Int? {
+    Int(description.prefix { $0 != ":" })
+  }
 
   // Persist categories only. Transport errors can include the full signed URL.
   mutating func record(_ error: any Error) {
@@ -138,6 +159,14 @@ public struct UploadState: Codable, Equatable, Sendable {
     completed.removeAll()
     serverProgress = nil
     partSize = nil
+    signedUntil = nil
+    attempts = nil
+  }
+
+  mutating func signed(_ parts: [Int], until: Date) {
+    var map = signedUntil ?? [:]
+    for part in parts { map[part] = until }
+    signedUntil = map.isEmpty ? nil : map
   }
 
   mutating func observe(completed: Int?, total: Int?) {
@@ -212,6 +241,8 @@ public struct UploadState: Codable, Equatable, Sendable {
     lastError = try values.decodeIfPresent(String.self, forKey: .lastError)
     archiveIncomplete = try values.decodeIfPresent(Bool.self, forKey: .archiveIncomplete)
     paused = try values.decodeIfPresent(Bool.self, forKey: .paused)
+    attempts = try values.decodeIfPresent([Int: UUID].self, forKey: .attempts)
+    signedUntil = try values.decodeIfPresent([Int: Date].self, forKey: .signedUntil)
     enum Counts: CodingKey { case partsCompleted, partsTotal }
     let counts = try decoder.container(keyedBy: Counts.self)
     observe(completed: try counts.decodeIfPresent(Int.self, forKey: .partsCompleted),
@@ -224,6 +255,10 @@ public struct UploadState: Codable, Equatable, Sendable {
     completed.removeAll { $0.partNumber == part }
     completed.append(CompletedPart(partNumber: part, etag: etag))
     completed.sort { $0.partNumber < $1.partNumber }
+    attempts?[part] = nil
+    if attempts?.isEmpty == true { attempts = nil }
+    signedUntil?[part] = nil
+    if signedUntil?.isEmpty == true { signedUntil = nil }
     clearInterruption()
   }
 
@@ -232,17 +267,19 @@ public struct UploadState: Codable, Equatable, Sendable {
   public func nextPart() throws -> Int? { try nextWindow().first }
 
   // The server signs a contiguous range. Already acknowledged parts within
-  // that range still consume slots, but must not be uploaded again.
-  func nextWindow() throws -> [Int] {
+  // that range still consume slots, but must not be uploaded again. `started`
+  // are parts already running from an earlier window of the same pass.
+  func nextWindow(excluding started: Set<Int> = []) throws -> [Int] {
     guard let partSize else { throw UploadError.invalidState }
     let plan = try ChunkPlan(totalBytes: totalBytes, partSize: partSize)
     let done = Set(completed.map(\.partNumber))
     guard done.count == completed.count,
       completed.allSatisfy({ (1...plan.count).contains($0.partNumber) && !$0.etag.isEmpty })
     else { throw UploadError.invalidState }
-    guard let first = (1...plan.count).first(where: { !done.contains($0) }) else { return [] }
+    let open = { (part: Int) in !done.contains(part) && !started.contains(part) }
+    guard let first = (1...plan.count).first(where: open) else { return [] }
     let last = min(plan.count, first + Self.windowSize - 1)
-    return (first...last).filter { !done.contains($0) }
+    return Array((first...last).filter(open).prefix(max(0, PartLedger.stageLimit - started.count)))
   }
 
   public func save(to url: URL) throws {

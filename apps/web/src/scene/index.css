@@ -195,3 +195,98 @@
 .scene-deleted small {
   color: #7c8796;
 }
+.scene-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.new-place {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: var(--blue);
+  color: white;
+}
+.new-place:hover {
+  background: #064fdc;
+}
+.scene-new {
+  display: flex;
+  justify-content: center;
+  margin-top: 20px;
+}
+.new-place-dialog form {
+  display: grid;
+  gap: 16px;
+}
+.new-place-dialog input {
+  background: #191e26;
+  border: 1px solid #3c4653;
+  border-radius: 9px;
+  padding: 0 12px;
+  height: 42px;
+  color: inherit;
+  font:
+    16px Instrument,
+    sans-serif;
+}
+.pair-code {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  margin: 10px 0;
+}
+.pair-qr {
+  display: grid;
+  place-items: center;
+  width: 160px;
+  aspect-ratio: 1;
+  padding: 8px;
+  border-radius: 12px;
+  background: white;
+}
+.pair-qr.empty {
+  background: #191e26;
+  color: #7c8796;
+}
+.pair-code.large .pair-qr {
+  width: 260px;
+}
+.pair-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #bbc4d1;
+}
+.pair-meta code {
+  font-size: 18px;
+  letter-spacing: 0.08em;
+  color: white;
+}
+.pair-code.large .pair-meta code {
+  font-size: 26px;
+}
+.pair-meta svg {
+  width: 18px;
+  height: 18px;
+}
+.pair-meta time {
+  font-variant-numeric: tabular-nums;
+  color: #7c8796;
+}
+.add-visit label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+.add-visit label svg {
+  width: 16px;
+  height: 16px;
+}
+.new-place-dialog button[type="submit"] {
+  background: var(--blue);
+  border-color: var(--blue);
+}

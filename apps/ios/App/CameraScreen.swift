@@ -13,7 +13,7 @@ import Upload
 
 private typealias CameraStyle = HexStyle
 
-/// Navigation belongs to HomeScreen; the camera remains the full-bleed home surface.
+/// Places opens the camera for a preview or an immediate scan.
 @MainActor struct CameraScreen: View {
   @Environment(\.scenePhase) private var scenePhase
   @State private var model: CameraModel
@@ -74,7 +74,10 @@ private typealias CameraStyle = HexStyle
   }
   @State private var isPressing = false
   @State private var fixtureAnswered = false
-  @AppStorage(ScanPreferences.voice) private var voiceEnabled = true
+  // Voice, the Splat/Mesh switch and the per-Stop quality sheet live in Settings, off by default.
+  @AppStorage(ScanPreferences.voice) private var voiceEnabled = false
+  @AppStorage(CameraExtras.mode) private var modeSwitch = false
+  @AppStorage(CameraExtras.qualitySheet) private var askQuality = false
   @AppStorage(ScanPreferences.stream) private var streamEnabled = true
   @State private var showSites = false
   @State private var cloudBuild: CaptureRow?
@@ -84,17 +87,15 @@ private typealias CameraStyle = HexStyle
   @State private var fixtureBackground: UIImage?
   private let onCaptures: (() -> Void)?
   private let onSettings: (() -> Void)?
-  private let onGlobe: (() -> Void)?
 
   init(
     model: CameraModel, registry: PieceRegistry? = nil, onCaptures: (() -> Void)? = nil,
-    onSettings: (() -> Void)? = nil, onGlobe: (() -> Void)? = nil
+    onSettings: (() -> Void)? = nil
   ) {
     _model = State(initialValue: model)
     self.registry = registry
     self.onCaptures = onCaptures
     self.onSettings = onSettings
-    self.onGlobe = onGlobe
   }
 
   var body: some View {
@@ -156,7 +157,8 @@ private typealias CameraStyle = HexStyle
         let capture = LocalCapture(directory: directory, upload: nil)
         if capture.canTrainSplat {
           ScanQualitySheet(capture: capture, siteName: model.siteName, siteID: model.siteID,
-            onSettings: onSettings, onSite: { showSites = true }, resume: model.resumeScan) { build in
+            onSettings: onSettings, onSite: { showSites = true }, resume: model.resumeScan,
+            automatic: !askQuality) { build in
             model.placeName = ScanVisit.read(directory)?.name
             model.observing = model.usesLiveCapture
             model.dismissCapture()
@@ -205,6 +207,13 @@ private typealias CameraStyle = HexStyle
       if model.recording { await model.followFrameCount() }
       else { fixtureAnswered = false }
     }
+    .onChange(of: model.scanRequested) { _, requested in
+      // A pairing link can arrive while the camera is already on screen.
+      if requested && model.scanRequested && visible && !model.capturePhase.isBusy && !busyArea &&
+        trainCapture == nil && cloudBuild == nil && (model.cameraReady || needsCameraEntry || !allowed) {
+        record()
+      }
+    }
     .onChange(of: model.cameraReady) { _, ready in
       if ready && visible && model.scanRequested && !model.capturePhase.isBusy { record() }
     }
@@ -230,6 +239,9 @@ private typealias CameraStyle = HexStyle
       visible = true
       model.requestedPlace = nil
       permission = AVCaptureDevice.authorizationStatus(for: .video)
+      if !model.scanRequested && allowed && needsCameraEntry && !building && model.savedCapture == nil {
+        openCamera()
+      }
       if model.scanRequested && (building || needsCameraEntry || usesArea || model.cameraReady || !allowed) { record() }
     }
     .onChange(of: scenePhase) { _, phase in
@@ -360,7 +372,7 @@ private typealias CameraStyle = HexStyle
             }) { model.card = nil }.padding(.horizontal, 20)
           } else {
             if model.isTalking { listening }
-            if !model.capturePhase.isBusy && !model.isTalking && model.question.isEmpty {
+            if modeSwitch && !model.capturePhase.isBusy && !model.isTalking && model.question.isEmpty {
               ScanModePill(mesh: $model.modelMode)
                 .accessibilityElement(children: .contain).accessibilityIdentifier("scan.mode")
                 .padding(.bottom, 22)
@@ -398,7 +410,8 @@ private typealias CameraStyle = HexStyle
         .contextMenu { Button("Choose site", systemImage: "map") { showSites = true } }
         .accessibilityAction(named: "Choose site") { showSites = true }
       Spacer(minLength: 0)
-      icon("globe", label: "Globe", action: onGlobe)
+      // The globe moved to Settings. Keep the place chip centred.
+      Color.clear.frame(width: 44, height: 44)
     }.padding(.horizontal, 20)
   }
 
@@ -565,15 +578,6 @@ private typealias CameraStyle = HexStyle
       .accessibilityAction { setPressing(!isPressing) }
       .accessibilityAction(named: "Microphone settings") { openSettings() }
       .allowsHitTesting((model.cameraReady || needsCameraEntry) && scenePhase == .active)
-  }
-
-  private func icon(_ symbol: String, label: String, action: (() -> Void)?) -> some View {
-    Button {
-      action?()
-    } label: {
-      RoundIcon(symbol: symbol, size: 19)
-    }.accessibilityLabel(label).accessibilityIdentifier("home.\(label.lowercased())").disabled(
-      action == nil)
   }
 
   private func setPressing(_ value: Bool) {

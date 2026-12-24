@@ -20,3 +20,18 @@ def test_real_phone_photo_is_shrunk_and_keeps_normalized_intrinsics() -> None:
     h, w = frame.image.shape[:2]
     assert (w, h) == (round(1080 * LONGEST / 1920), LONGEST)
     assert np.allclose(frame.k, [0.68 * w, 1.2 * h, 0.5 * w, 0.5 * h], rtol=1e-6)
+
+
+def test_corrected_sensor_pixels_are_not_turned_again() -> None:
+    # The API serves landscape sensor pixels even when the phone pose is portrait.
+    row = {"id": "kf:s:1", "pose": [0, 0, 0, 0, 0, -0.6, 0.8], "evidenceRefs": ["s"]}
+    for width, height in [(640, 360), (1920, 1080)]:
+        photo = Image.new("RGB", (width, height), "black")
+        photo.paste("white", (0, 0, width // 2, height // 2))
+        jpeg = io.BytesIO()
+        photo.save(jpeg, "JPEG")
+        header = keyframe(width, height)[: 24 + 2 * 60 * 80]
+        image = decode(row, header + jpeg.getvalue()).image
+        assert image.shape[:2] == (min(width, LONGEST) * 9 // 16, min(width, LONGEST))
+        assert image[0, 0].min() == 255
+        assert image[-1, -1].max() == 0

@@ -24,6 +24,8 @@ not cheap, or open to anyone who would abuse them:
 * **Dated imagery** (`/imagery/dated`, `/imagery/usgs-topo/tiles`) asks Planetary Computer,
   The National Map and USGS's sheet bucket on the caller's behalf, before sign-in: public
   data, but not an open proxy either.
+* **Live pre-wakes** (`POST /live/wake`) may call Fly's Machines API. Answers are shared for
+  seconds, so the bucket only stops a loop from pinning Fly's API on the app's behalf.
 * **Confidence maps** (`/sites/{id}/epochs/{id}/weak-areas`, `/sites/{id}/fill-targets`)
   read a grid of up to 2^22 cells a level out of the bucket and polygonise or compare it
   (both behind the write token): cached, but bucketed so a loop cannot pin a CPU.
@@ -64,6 +66,9 @@ class Limit:
 #: Wrong phone keys per client. A person mistyping gets ten tries a minute; a guesser at
 #: ~59 bits of key gets nowhere at 14,400 a day.
 PHONE_KEY = Limit(burst=10, per_minute=10)
+#: Pairing code redemptions per client. A phone scans once; a person typing a code gets a
+#: few tries. A guesser against 40-bit codes that live ten minutes gets nowhere at 5 a minute.
+PAIRING = Limit(burst=5, per_minute=5)
 #: A bucket walk. The console asks only when somebody presses the button.
 RECONCILE = Limit(burst=3, per_minute=4)
 #: Step logs. The console reads one when its drawer opens, and never polls them.
@@ -89,6 +94,10 @@ TOPO_TILE = Limit(burst=200, per_minute=600)
 #: Confidence-map computations. The re-scan flow asks once when an operator presses the
 #: button, and the fill workflow once per scan it fills.
 CELL_MAP = Limit(burst=20, per_minute=60)
+
+#: Live pre-wakes (`POST /live/wake`). The phone asks once per foreground and the web once per
+#: place opened; answers are shared for seconds, so this only stops a loop pinning Fly's API.
+LIVE_WAKE = Limit(burst=10, per_minute=20)
 
 #: Clients remembered per bucket before the least recently seen is forgotten. Forgetting
 #: one only ever gives it a full bucket again, so the bound is on memory, not on safety.
@@ -152,6 +161,7 @@ class RateLimits:
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self.phone_key = TokenBucket(PHONE_KEY, clock=clock)
+        self.pairing = TokenBucket(PAIRING, clock=clock)
         self.reconcile = TokenBucket(RECONCILE, clock=clock)
         self.step_log = TokenBucket(STEP_LOG, clock=clock)
         self.place = TokenBucket(PLACE, clock=clock)
@@ -160,6 +170,7 @@ class RateLimits:
         self.cell_map = TokenBucket(CELL_MAP, clock=clock)
         self.public_parcels = TokenBucket(PUBLIC_PARCELS, clock=clock)
         self.scan_requests = TokenBucket(SCAN_REQUESTS, clock=clock)
+        self.live_wake = TokenBucket(LIVE_WAKE, clock=clock)
 
 
 #: The header Fly's proxy sets on every request, which is `API_CLIENT_IP_HEADER`'s default.

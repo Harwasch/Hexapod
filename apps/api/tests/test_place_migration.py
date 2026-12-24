@@ -200,3 +200,60 @@ def test_place_round_trip(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> No
             db.execute(text("SELECT quality FROM scenes WHERE id=:place"), keys).scalar_one()
             is None
         )
+
+
+def test_pairing_downgrade_excludes_issuers_before_checking_expiry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("HEX_ALLOW_LOSSY_DOWNGRADE", raising=False)
+    migration = load("alembic/versions/0047_place_pairings.py")
+    operations = Mock()
+    monkeypatch.setattr(migration, "op", operations)
+    operations.get_bind.return_value.scalar.return_value = True
+    with pytest.raises(RuntimeError, match="live pairing codes"):
+        migration.downgrade()
+    assert operations.mock_calls[0].args == ("LOCK TABLE place_pairings IN ACCESS EXCLUSIVE MODE",)
+    operations.execute.assert_called_once()
+
+
+def test_bridge_round_trip_preserves_only_phone_codes(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("HEX_ALLOW_LOSSY_DOWNGRADE", raising=False)
+    migration = load("alembic/versions/0049_tapo_bridge.py")
+    ids = {"place": uuid4(), "phone": uuid4(), "bridge": uuid4(), "later": uuid4()}
+    with engine.connect() as db, Operations.context(MigrationContext.configure(db)):
+        migration.downgrade()
+        db.execute(
+            text("""
+            INSERT INTO scenes (id,name,created_at,version,phone_owned,keep_improving)
+            VALUES (:place,'Room',now(),0,true,false)
+            """),
+            ids,
+        )
+        phone = text("""
+            INSERT INTO place_pairings (id,scene_id,code_hash,expires_at)
+            VALUES (:phone,:place,:hash,now()+interval '10 minutes')
+        """)
+        db.execute(phone, dict(ids, hash="a" * 64))
+        rows = text("SELECT * FROM place_pairings WHERE scene_id=:place ORDER BY code_hash")
+        original = db.execute(rows, ids).one()
+        migration.upgrade()
+        # An old writer still gets the phone default during rollout.
+        db.execute(phone, dict(ids, phone=ids["later"], hash="b" * 64))
+        assert [row.kind for row in db.execute(rows, ids)] == ["phone", "phone"]
+        db.execute(
+            text("""
+            INSERT INTO place_pairings (id,scene_id,code_hash,expires_at,kind)
+            VALUES (:bridge,:place,'bridge',now()+interval '3 minutes','bridge')
+            """),
+            ids,
+        )
+        with pytest.raises(RuntimeError, match="live bridge"):
+            migration.downgrade()
+        monkeypatch.setenv("HEX_ALLOW_LOSSY_DOWNGRADE", "1")
+        migration.downgrade()
+        before, later = db.execute(rows, ids).all()
+        assert before == original and later.id == ids["later"]
+        migration.upgrade()
+        assert [row.kind for row in db.execute(rows, ids)] == ["phone", "phone"]

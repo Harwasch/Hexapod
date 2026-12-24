@@ -131,3 +131,69 @@ import Testing
   let next = gate.take(at: 1.04, recording: true)
   #expect(next?.video == true && next?.depth == true)
 }
+
+// Office: keyframes were stored turned because the worker could not tell how.
+@Test func frameNoticeCarriesThePublishedRotation() throws {
+  let timing = PreviewTiming(ms: 7, fx: 2, fy: 1, cx: 1, cy: 0.5, width: 2, height: 1)
+  let encoder = JSONEncoder()
+  encoder.outputFormatting = .sortedKeys
+  let body = try encoder.encode(FrameNotice(timing: timing, rotation: 90))
+  #expect(String(decoding: body, as: UTF8.self) == #"{"k":[1,1,0.5,0.5],"ms":7,"rotation":90}"#)
+  let printed = try encoder.encode(FrameNotice(timing: timing, rotation: 0, print: [0, 255]))
+  #expect(String(decoding: printed, as: UTF8.self).contains(#""print":"AP8=""#))
+}
+
+// The worker pairs decoded video with its notice by this print (tools/live
+// tests/test_pairing.py checks the same plane gives the same bytes).
+@Test func lumaPrintAveragesCellsRowByRow() {
+  for (width, height) in [(64, 36), (640, 480)] {
+    let stride = width + 8
+    var plane = [UInt8](repeating: 9, count: stride * height)
+    var sums = [Int](repeating: 0, count: 32 * 18)
+    var counts = sums
+    // Assign pixels to cells independently of the implementation's edge loops.
+    for y in 0..<height {
+      for x in 0..<width {
+        let value = (x * 3 + y * 5) % 256
+        plane[y * stride + x] = UInt8(value)
+        let row = ((y + 1) * 18 - 1) / height
+        let column = ((x + 1) * 32 - 1) / width
+        sums[row * 32 + column] += value
+        counts[row * 32 + column] += 1
+      }
+    }
+    let expected = zip(sums, counts).map { UInt8((Double($0) / Double($1)).rounded()) }
+    let print = plane.withUnsafeBytes {
+      LumaPrint.make($0.baseAddress!, width: width, height: height, stride: stride)
+    }
+    #expect(print == expected)
+    #expect(LumaPrint.make(plane, width: 8, height: 8, stride: 8).isEmpty)
+  }
+}
+
+@Test func scanResumesWithDepthOnTheVideoTick() {
+  // Watch sent video at 100 ms but last sent depth at 0. Starting Scan on
+  // the next pose tick must not leave the two 15 Hz schedules 33 ms apart.
+  for fps in [30, 60] {
+    var gate = PreviewAdmission()
+    for tick in 0...(fps / 10) {
+      gate.request(.stream(.watch))
+      _ = gate.take(at: Double(tick) / Double(fps), recording: false)
+    }
+    let resume = 0.1 + Level.scan.previewDelay(after: .watch)
+    var pairs = 0
+    for tick in (fps / 10 + 1)...fps {
+      let time = Double(tick) / Double(fps)
+      guard time >= resume else { continue }
+      gate.request(.stream(.scan))
+      if let plan = gate.take(at: time, recording: true) {
+        #expect(plan.video == plan.depth)
+        if plan.video { pairs += 1 }
+      }
+    }
+    #expect(pairs > 0)
+  }
+  #expect(Level.scan.previewDelay(after: nil) == 0)
+  #expect(Level.scan.previewDelay(after: .scan) == 0)
+  #expect(Level.scan.previewDelay(after: .live) == 0)
+}

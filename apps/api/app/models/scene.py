@@ -3,7 +3,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from geoalchemy2 import Geography
-from sqlalchemy import DateTime, ForeignKey, Index, String, true
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, text, true
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -71,6 +71,16 @@ class SceneScan(UUIDPrimaryKeyMixin, Base):
 
 class Sensor(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "scene_sensors"
+    __table_args__ = (
+        Index(
+            "tapo_active_slot",
+            "scene_id",
+            "bridge_slot",
+            unique=True,
+            postgresql_where=text("NOT retired AND bridge_slot IS NOT NULL"),
+        ),
+    )
+    bridge_slot: Mapped[int | None] = mapped_column()
     scene_id: Mapped[UUID] = mapped_column(ForeignKey("scenes.id", ondelete="CASCADE"), index=True)
     name: Mapped[str]
     kind: Mapped[str]
@@ -137,3 +147,30 @@ class ScenePreview(Base):
     )
     version: Mapped[int] = mapped_column(primary_key=True)
     content: Mapped[bytes]
+
+
+class PlacePairing(UUIDPrimaryKeyMixin, Base):
+    """A short-lived, single-use code for a phone or bridge to join a place.
+
+    Only a SHA-256 of the code is stored. The code itself is returned once, to
+    the operator who asked for it, and never logged or echoed again.
+    """
+
+    __tablename__ = "place_pairings"
+    __table_args__ = (CheckConstraint("kind IN ('phone', 'bridge')", name="place_pairings_kind"),)
+    kind: Mapped[str] = mapped_column(String(6), server_default="phone")
+    scene_id: Mapped[UUID] = mapped_column(ForeignKey("scenes.id", ondelete="CASCADE"), index=True)
+    code_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    redeemed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # SHA-256 of the redeeming phone's X-Hex-Phone-Instance, never the value.
+    device_hash: Mapped[str | None] = mapped_column(String(64))
+
+
+class TapoBridge(Base):
+    __tablename__ = "tapo_bridges"
+    scene_id: Mapped[UUID] = mapped_column(
+        ForeignKey("scenes.id", ondelete="CASCADE"), primary_key=True
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)

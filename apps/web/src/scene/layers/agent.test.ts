@@ -1,6 +1,7 @@
 import { act } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import { PerspectiveCamera, type WebGLRenderer, Mesh } from "three";
+import { cutaway } from "../cutaway";
 import { memory, type Element } from "../store";
 import { agent, triangles } from "./agent";
 
@@ -10,7 +11,10 @@ test("only committed harness objects appear in live and historical snapshots", a
   const canvas = document.createElement("canvas");
   host.append(canvas);
   const preview = vi.fn();
+  const cut = cutaway();
+  const apply = vi.spyOn(cut, "apply");
   const layer = agent({
+    cutaway: cut,
     state,
     renderer: { domElement: canvas } as WebGLRenderer,
     camera: new PerspectiveCamera(),
@@ -34,7 +38,8 @@ test("only committed harness objects appear in live and historical snapshots", a
   const legacy: Element[] = [
     { ...wall, id: "agent:model", layer: "agent", class: "glb" },
     { ...wall, id: "agent:shell:1" },
-    { ...wall, id: "agent:seat", layer: "agent/big" },
+    { ...wall, id: "agent:abbd3d9c-66b8-4763-81fa-b0d1826ec91c", layer: "agent/big" },
+    { ...wall, id: "agent:seat", layer: "agent/big", evidenceRefs: ["change:1", "judge/score"] },
     { ...wall, id: "library:seat", layer: "library/big" },
     { ...wall, id: "agent:model:fake", provenance: "predicted" },
     { ...wall, id: "other", layer: "agent/small", evidenceRefs: ["agent/photo-v1"] },
@@ -46,6 +51,10 @@ test("only committed harness objects appear in live and historical snapshots", a
     sensors: [],
   };
   state.load(snapshot);
+  layer.group.visible = false;
+  act(() => layer.frame?.(3));
+  expect(host.dataset.agentEmpty).toBe("true");
+  layer.group.visible = true;
   act(() => layer.frame?.(3));
   expect(layer.group.children).toHaveLength(0);
   expect(host).toHaveTextContent("Empty");
@@ -58,13 +67,18 @@ test("only committed harness objects appear in live and historical snapshots", a
   });
   act(() => layer.frame?.(4));
   expect(host.dataset.agentCommitted).toBe("1");
+  expect(host.dataset.agentEmpty).toBe("false");
+  expect(host.dataset.agentShell).toBe("1");
+  expect(host.dataset.agentBig).toBe("0");
   const model = layer.group.getObjectByName(wall.id);
   expect(model?.children[0]).toBeInstanceOf(Mesh);
   expect(model?.children[0]?.position.toArray()).toEqual([1, 2, 3]);
+  expect(apply).toHaveBeenCalledWith((model?.children[0] as Mesh).material);
   state.store.setState({ review: snapshot });
   act(() => layer.frame?.(3));
   expect(layer.group.children).toHaveLength(0);
   expect(host.dataset.agentCommitted).toBe("0");
+  expect(host.dataset.agentEmpty).toBe("true");
   await act(async () => {
     await layer.dispose?.();
   });

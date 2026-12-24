@@ -10,16 +10,28 @@ from uuid import UUID, uuid4
 import numpy as np
 from fastapi import APIRouter, Request, Response
 from PIL import Image
-from sqlalchemy import String, cast, func, select, text
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy import String, cast, func, select
 from sqlalchemy.orm import Session
 
-from app.api.deps import DbSession, RequireWriteOrPhoneKey, SettingsDep
-from app.api.v1.scenes import append, mint, operator, save, scene, stop_scan, visible_preview
+from app.api.deps import DbSession, LimitPairing, RequireWriteOrPhoneKey, SettingsDep
+from app.api.v1.scenes import (
+    append,
+    founding,
+    mint,
+    operator,
+    preview_pixels,
+    save,
+    scene,
+    stop_scan,
+    visible_preview,
+)
+from app.api.v1.scenes import (
+    lock_scan as lock_scan,
+)
 from app.models.base import utcnow
 from app.models.scene import Element, Revision, Scene, ScenePreview, SceneScan, Sensor
 from app.schemas import scene as s
-from app.services import phone_access, scan_build
+from app.services import keyframes, live_wake, phone_access, place_pairing, scan_build
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.phone_device import check_scan, device_hash
 from app.services.place_transfer import belongs, rebase, without_visit
@@ -30,24 +42,6 @@ place_router = APIRouter(prefix="/places", tags=["places"])
 router = APIRouter(prefix="/scenes", tags=["scenes"])
 phone_auth = [RequireWriteOrPhoneKey]
 place_router.post("/phone/{scan_id}/stop", dependencies=phone_auth)(stop_scan)
-
-
-def lock_scan(db: Session, key: UUID) -> None:
-    # Same order as bundle admission. Serialize retries before the rolling budget lock.
-    stmt = text("SELECT pg_advisory_xact_lock(:key)")
-    params = {"key": int.from_bytes(key.bytes[:8], "big", signed=True)}
-    # Only the first statement of a transaction may be retried. A rollback
-    # after earlier work (a sweep's previous merge) would silently drop it.
-    first = not db.in_transaction()
-    try:
-        db.execute(stmt, params)
-    except DBAPIError as exc:
-        # Pre-ping handles stale checkouts. A disconnect between checkout and
-        # this first statement is also safe to retry. Never replay writes.
-        if not exc.connection_invalidated or not first:
-            raise
-        db.rollback()
-        db.execute(stmt, params)
 
 
 def point(location: s.CoarseLocation) -> str:
@@ -150,7 +144,10 @@ def baseline(db: Session, place: UUID, sid: UUID | None = None) -> list[View]:
         stmt.order_by(Element.version.in_(founding).desc(), Element.version.desc()).limit(12)
     ):
         try:
-            views.append(read_view(row.data["pose"], blob))
+            pose = row.data["pose"]
+            views.append(
+                read_view(pose, keyframes.cached((str(place), row.version), blob, row.id, pose))
+            )
         except InvalidInputError:
             continue
     return views
@@ -302,6 +299,9 @@ def grant_for(settings: SettingsDep, scan: SceneScan, device: Sensor) -> s.Grant
         raise ConflictError("Phone sensor unavailable")
     grant = mint(settings, scan.scene_id, "sensor", device.id)
     grant.pose, grant.result = scan.pose, scan.result
+    # Safety net for a scan that starts long after the app's pre-wake: off the request
+    # path, so a scan never waits on it (the phone's join retries while the room starts).
+    live_wake.WAKER.nudge(settings)
     return grant
 
 
@@ -394,7 +394,17 @@ def direct(db: Session, head: Scene, scan: SceneScan, value: s.MatchScan) -> Non
     # The operator selected membership, not a transform. Never use a weak fit
     # or update the existing centre from a revisit.
     views = observations(value)
-    fit = solve(views, baseline(db, head.id)) if views else None
+    refs = baseline(db, head.id)
+    if not refs and founding(db, head.id, scan.id):
+        # The first visit to an empty place (a new place paired from the
+        # laptop) sets its frame, as an untargeted first scan does.
+        if head.centre is None and value.location:
+            head.centre = point(value.location)
+        scan.result = "new"
+        scan.method = "origin"
+        publish_views(db, head, scan, views, utcnow())
+        return
+    fit = solve(views, refs) if views else None
     if not fit or not fit.automatic:
         # Membership without a transform. The visit stays in its own scan
         # frame: no start views are published and its live keyframes never
@@ -439,6 +449,62 @@ def upload_views(place_id: UUID, value: s.PlaceObservation, db: DbSession) -> s.
     db.flush()
     publish_views(db, head, scan, views, now)
     result = s.ScanRead.model_validate(scan)
+    save(db)
+    return result
+
+
+def pairing_read(place: Scene, code: str, expires: datetime) -> s.PairingRead:
+    link = place_pairing.SCHEME + code
+    return s.PairingRead(
+        place_id=place.id,
+        name=place.name,
+        code=place_pairing.display(code),
+        link=link,
+        expires_at=expires,
+        qr_svg=place_pairing.qr(link),
+    )
+
+
+NO_STORE = {"Cache-Control": "no-store"}
+
+
+@place_router.post("/pairing", dependencies=operator, status_code=201)
+def new_paired_place(value: s.PairingCreate, db: DbSession, response: Response) -> s.PairingRead:
+    """A new, empty phone place and a code to pair a phone with it.
+
+    The first phone visit sets the place's frame. Phone-owned, so the phone key
+    can join it; the daily new-place budget is not charged (the operator made it).
+    """
+    place = Scene(id=uuid4(), name=value.name, phone_owned=True)
+    db.add(place)
+    db.flush()
+    code, expires = place_pairing.issue(db, place)
+    result = pairing_read(place, code, expires)
+    save(db)
+    response.headers.update(NO_STORE)
+    return result
+
+
+@place_router.post("/{place_id}/pairing", dependencies=operator, status_code=201)
+def pair_place(place_id: UUID, db: DbSession, response: Response) -> s.PairingRead:
+    """A fresh code for an existing phone place. Earlier unused codes stop working."""
+    place = scene(db, place_id, lock=True)
+    code, expires = place_pairing.issue(db, place)
+    result = pairing_read(place, code, expires)
+    save(db)
+    response.headers.update(NO_STORE)
+    return result
+
+
+@place_router.post("/pairing/redeem", dependencies=[RequireWriteOrPhoneKey, LimitPairing])
+def redeem_pairing(value: s.PairingRedeem, request: Request, db: DbSession) -> s.PairedPlace:
+    """Spend a code once. The phone then names `placeId` on `POST /places/phone`."""
+    place_id = place_pairing.redeem(db, value.code, device_hash(request))
+    # A hidden place must not disclose its UUID through a scene lookup error.
+    place = db.get(Scene, place_id, populate_existing=True)
+    if place is None or place.deleted_at is not None or not place.phone_owned:
+        raise NotFoundError("pairing", "code")
+    result = s.PairedPlace(place_id=place.id, name=place.name)
     save(db)
     return result
 
@@ -565,7 +631,7 @@ def suggestion_thumbnail(scan_id: UUID, request: Request, db: DbSession) -> Resp
     if not preview:
         raise NotFoundError("thumbnail", scan_id)
     return Response(
-        thumbnail(preview.content, (320, 320)),
+        thumbnail(preview_pixels(db, preview), (320, 320)),
         media_type="image/jpeg",
         headers={"Cache-Control": "private, no-store"},
     )
@@ -574,7 +640,7 @@ def suggestion_thumbnail(scan_id: UUID, request: Request, db: DbSession) -> Resp
 @router.get("/{scene_id}/thumbnail/{version}", dependencies=operator, response_class=Response)
 def cover(scene_id: UUID, version: int, db: DbSession) -> Response:
     preview = visible_preview(db, scene_id, version)
-    data = thumbnail(preview.content)
+    data = thumbnail(preview_pixels(db, preview))
     return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
 
 
