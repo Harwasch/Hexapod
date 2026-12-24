@@ -6,7 +6,9 @@ import io
 import json
 import struct
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -232,3 +234,76 @@ def test_recipe_is_cpu_only() -> None:
     assert [stage.impl for stage in recipe.stages] == ["fullres_photo"]
     assert all(stage.gpu is None for stage in recipe.stages)
     fp.Settings.from_params(recipe.stages[0].params)
+
+
+@pytest.mark.parametrize("transfer", ["arib-std-b67", "smpte2084"])
+def test_hdr_is_tone_mapped_in_sensor_orientation(tmp_path: Path, transfer: str) -> None:
+    root = tmp_path / "bundle"
+    make_scan(root, frames=4)
+    capture = bundle.read_bundle(root)
+    source = root / "rgb.mov"
+    # Keep the display matrix and encode a 10-bit BT.2020 HDR base layer.
+    subprocess.run(
+        [
+            video.ffmpeg_exe(),
+            "-loglevel",
+            "error",
+            "-noautorotate",
+            "-i",
+            str(source),
+            "-c:v",
+            "libx265",
+            "-x265-params",
+            "pools=1:frame-threads=1:log-level=error",
+            "-pix_fmt",
+            "yuv420p10le",
+            "-color_range",
+            "tv",
+            "-colorspace",
+            "bt2020nc",
+            "-color_primaries",
+            "bt2020",
+            "-color_trc",
+            transfer,
+            str(tmp_path / "hdr.mov"),
+        ],
+        check=True,
+    )
+    (tmp_path / "hdr.mov").replace(source)
+    meta = video.probe(source)
+    assert meta.is_hdr and meta.pixel_format == "yuv420p10le"
+    stats = fp.build(capture, tmp_path, fp.Settings())
+    assert stats["colourBt709"] and not stats["colourFull"]
+    assert "sRGB" in str(stats["colourReason"])
+    document = json.loads((tmp_path / fp.DOCUMENT).read_text())
+    (entry,) = document["keyframes"]
+    blob = (tmp_path / entry["file"]).read_bytes()
+    with Image.open(io.BytesIO(blob[24 + 2 * 128 * 96 :])) as image:
+        assert image.size == (320, 180)
+        means = region_means(np.asarray(image))
+    assert means["blue"][2] > means["blue"][0]
+    assert means["red"][0] > means["red"][2]
+
+
+def test_no_usable_depth_cannot_replace_live_photos(tmp_path: Path) -> None:
+    root = tmp_path / "bundle"
+    make_scan(root, frames=4)
+    for path in root.glob("*.u8"):
+        path.write_bytes(bytes(path.stat().st_size))
+    with pytest.raises(ValueError, match="usable depth"):
+        fp.build(bundle.read_bundle(root), tmp_path, fp.Settings())
+
+
+def test_tiles_are_flushed_while_decoding(
+    scan: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = fp.decode
+
+    def stream(*args: Any, **kwargs: Any) -> Iterator[fp.Planes]:
+        yield from original(*args, **kwargs)
+        # Only two frames of samples should ever need to be held in this build.
+        assert len(list(tmp_path.glob("*.spz"))) == 2
+
+    monkeypatch.setattr(fp, "decode", stream)
+    stats = fp.build(bundle.read_bundle(scan), tmp_path, fp.Settings(tile_frames=2))
+    assert stats["tiles"] == 3

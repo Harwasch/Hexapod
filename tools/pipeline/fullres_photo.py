@@ -23,6 +23,7 @@ Two decoding rules are load-bearing (see the live worker's `sensor_pixels` fix):
 * colour: ARKit's `capturedImage` is full-range YCbCr. The decoded planes are converted
   here, with the range the stream declares (`tv` is video range; `pc`, `yuvj*` and an
   untagged stream are full range), never by an implicit swscale conversion.
+  HDR is tone mapped to SDR sRGB first.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ import math
 import shutil
 import struct
 import subprocess
+import tempfile
 import time
 import warnings
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -118,6 +120,12 @@ class Colour:
 
 def colour_of(meta: video.VideoMeta, override: str = "auto") -> Colour:
     """The range and matrix to decode with, and why."""
+    if meta.is_hdr:
+        if video.TONEMAP_NEEDS - video.ffmpeg_filters():
+            raise ValueError("HDR requires zscale and tonemap")
+        return Colour(False, True, f"{meta.color_transfer} tone mapped to sRGB")
+    if meta.color_matrix in ("bt2020nc", "bt2020c") or meta.color_primaries == "bt2020":
+        raise ValueError("unsupported BT.2020 stream without HLG or PQ transfer")
     bt709 = meta.color_matrix == "bt709"
     if override != "auto":
         return Colour(override == "full", bt709, f"override {override}")
@@ -199,15 +207,25 @@ class Planes:
         return video.laplacian_variance(y[::step, ::step].astype(np.float64) / self.divisor)
 
 
-def decode_argv(source: Path, indices: Sequence[int], pixel_format: str, threads: int) -> list[str]:
-    """Only the listed frames, in sensor orientation and the stream's own pixel format.
+def decode_argv(
+    source: Path, indices: Sequence[int], pixel_format: str, threads: int, *, hdr: bool = False
+) -> list[str]:
+    """Only the listed frames in sensor orientation.
 
-    `-noautorotate` ignores the display matrix. Output in the decoder's own format means
-    no swscale conversion runs, so nothing can re-range the samples behind our back.
+    `-noautorotate` ignores the display matrix. SDR stays in the decoder's own format so
+    no swscale conversion can re-range the samples behind our back.
     """
     expression = "+".join(f"eq(n\\,{i})" for i in indices)
+    filters = [f"select='{expression}'"]
+    if hdr:
+        # Reuse normalize's linear-light Hable curve and BT.709 primaries. The JPEG
+        # reader assumes sRGB, so encode that transfer with a limited BT.709 matrix.
+        filters.append(video.TONEMAP_FILTER.replace("t=bt709:", "t=iec61966-2-1:"))
     return [
         video.ffmpeg_exe(),
+        "-xerror",
+        "-filter_threads",
+        "1",
         "-nostdin",
         "-hide_banner",
         "-loglevel",
@@ -220,7 +238,9 @@ def decode_argv(source: Path, indices: Sequence[int], pixel_format: str, threads
         "-map",
         "0:v:0",
         "-vf",
-        f"select='{expression}'",
+        ",".join(filters),
+        "-threads",
+        "1",
         "-fps_mode",
         "passthrough",
         "-pix_fmt",
@@ -238,6 +258,8 @@ def decode(
     height: int,
     pixel_format: str,
     threads: int = 2,
+    *,
+    hdr: bool = False,
 ) -> Iterator[Planes]:
     """The frames `indices` (sorted, unique) as float planes in 8-bit code values."""
     if pixel_format not in PLANAR:
@@ -250,24 +272,27 @@ def decode(
     size = (luma + 2 * chroma) * depth
     dtype = np.dtype("<u2") if depth == 2 else np.dtype(np.uint8)
     divisor = 4.0 if depth == 2 else 1.0
-    argv = decode_argv(source, indices, pixel_format, threads)
-    process = subprocess.Popen(  # noqa: S603 - fixed argv, never a shell
-        argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE
-    )
-    assert process.stdout is not None
-    produced = 0
-    try:
+    argv = decode_argv(source, indices, pixel_format, threads, hdr=hdr)
+    # A corrupt stream can fill an unread stderr pipe and stall the whole worker.
+    with (
+        tempfile.TemporaryFile() as errors,
+        subprocess.Popen(  # noqa: S603
+            argv, stdout=subprocess.PIPE, stderr=errors
+        ) as process,
+    ):
+        assert process.stdout is not None
+        produced = 0
         for index in indices:
             data = process.stdout.read(size)
             if len(data) != size:
                 break
             produced += 1
             yield Planes(index, np.frombuffer(data, dtype=dtype), width, height, divisor)
-    finally:
         process.stdout.close()
-        stderr = process.stderr.read().decode(errors="replace") if process.stderr else ""
         code = process.wait()
-    if produced != len(indices):
+        errors.seek(max(0, errors.tell() - 1024))
+        stderr = errors.read().decode(errors="replace")
+    if code or produced != len(indices):
         raise ValueError(
             f"decoded {produced} of {len(indices)} selected frames at {width}x{height} "
             f"(ffmpeg exit {code}): {stderr.strip()[-400:]}"
@@ -348,6 +373,8 @@ def windows(frames: Sequence[Mapping[str, Any]], settings: Settings) -> list[lis
 
 def read_depth(directory: Path, ref: Mapping[str, Any]) -> tuple[F32, U8]:
     w, h = int(ref["width"]), int(ref["height"])
+    if w > 256 or h > 192:
+        raise ValueError("depth exceeds the phone's 256x192 grid")
     z = np.fromfile(directory / bundle.safe_name(ref["file"]), dtype="<f2", count=w * h)
     c = np.fromfile(directory / bundle.safe_name(ref["confidence"]), dtype=np.uint8, count=w * h)
     if z.size != w * h or c.size != w * h:
@@ -477,10 +504,7 @@ def bounds(points: F64 | F32) -> list[float]:
 @dataclass
 class _Kept:
     index: int
-    t: float
-    transform: F64
     rows: F32
-    entry: dict[str, Any]
 
 
 def _luma_stats(y: F32) -> tuple[float, float, float]:
@@ -511,7 +535,9 @@ def build(
         raise ValueError(
             f"rgb.mov is {meta.width}x{meta.height}, the frame log says {width}x{height}"
         )
-    pixel_format = meta.pixel_format or "yuv420p"
+    if width * height > 3840 * 2160 or meta.pixel_format not in PLANAR:
+        raise ValueError("expected a phone recording up to 4K in planar 4:2:0")
+    pixel_format = "yuv420p" if meta.is_hdr else meta.pixel_format
     colour = colour_of(meta, settings.colour_range)
     log(
         f"fullres: {len(frames)} frames {width}x{height} {pixel_format} "
@@ -520,74 +546,22 @@ def build(
     )
     by_index = {int(f["index"]): f for f in frames}
     picks = windows(frames, settings)
+    if not picks:
+        raise ValueError("no tracked frames with usable depth")
     wanted = sorted({i for window in picks for i in window})
     owner = {i: n for n, window in enumerate(picks) for i in window}
     best: dict[int, tuple[float, Planes]] = {}
     size = output_size(width, height, settings.max_edge)
-    kept: list[_Kept] = []
+    kept: list[dict[str, Any]] = []
+    pending: list[_Kept] = []
     decode_began = time.monotonic()
     luma: list[tuple[float, float, float]] = []
     clipped: list[float] = []
     means: list[F64] = []
 
-    def finish(window: int) -> None:
-        score, planes = best.pop(window)
-        frame = by_index[planes.index]
-        full_y = planes.y
-        y = _resized(full_y, size)
-        rgb = ycbcr_to_rgb(y, _resized(planes.cb, size), _resized(planes.cr, size), colour)
-        luma.append(_luma_stats(full_y))
-        clipped.append(float((rgb == 255).any(axis=2).mean()))
-        means.append(rgb.reshape(-1, 3).mean(axis=0))
-        z, confidence = read_depth(capture.directory, frame["depth"])
-        valid = valid_depth(z, confidence, settings.min_confidence)
-        k = normalized_k(frame)
-        transform = bundle.matrix(frame["transform"], 4)
-        rows = samples(z, valid, confidence, rgb, k, transform)
-        if not len(rows):
-            return
-        name = f"kf_{planes.index:06d}.t2kf"
-        blob = patch(rgb, depth_grid(z, valid), k, settings.jpeg_quality)
-        if len(blob) > MAX_PREVIEW:
-            raise ValueError(f"keyframe {planes.index} is {len(blob)} bytes, past the preview cap")
-        (out / name).write_bytes(blob)
-        kept.append(
-            _Kept(
-                planes.index,
-                float(frame["timestamp"]),
-                transform,
-                rows,
-                {
-                    "index": planes.index,
-                    "t": float(frame["timestamp"]),
-                    "pose": pose7(transform),
-                    "k": list(k),
-                    "width": size[0],
-                    "height": size[1],
-                    "bounds": bounds(rows[:, :3]),
-                    "sharpness": round(score, 3),
-                    "file": name,
-                    "bytes": len(blob),
-                },
-            )
-        )
-
-    decoded = 0
-    for planes in decode(source, wanted, width, height, pixel_format, settings.threads):
-        decoded += 1
-        window = owner[planes.index]
-        score = planes.sharpness()
-        if window not in best or score > best[window][0]:
-            best[window] = (score, planes)
-        if planes.index == picks[window][-1]:
-            finish(window)
-    for window in sorted(best):
-        finish(window)
-    decode_s = time.monotonic() - decode_began
-
     tiles: list[dict[str, Any]] = []
     splats = 0
-    fit_began = time.monotonic()
+    fit_s = 0.0
 
     def emit(group: list[_Kept]) -> None:
         nonlocal splats
@@ -614,9 +588,71 @@ def build(
             }
         )
 
-    for start in range(0, len(kept), settings.tile_frames):
-        emit(kept[start : start + settings.tile_frames])
-    fit_s = time.monotonic() - fit_began
+    def flush_tile() -> None:
+        nonlocal fit_s
+        began = time.monotonic()
+        emit(pending)
+        pending.clear()
+        fit_s += time.monotonic() - began
+
+    def finish(window: int) -> None:
+        score, planes = best.pop(window)
+        frame = by_index[planes.index]
+        full_y = planes.y
+        y = _resized(full_y, size)
+        rgb = ycbcr_to_rgb(y, _resized(planes.cb, size), _resized(planes.cr, size), colour)
+        luma.append(_luma_stats(full_y))
+        clipped.append(float((rgb == 255).any(axis=2).mean()))
+        means.append(rgb.reshape(-1, 3).mean(axis=0))
+        z, confidence = read_depth(capture.directory, frame["depth"])
+        valid = valid_depth(z, confidence, settings.min_confidence)
+        k = normalized_k(frame)
+        transform = bundle.matrix(frame["transform"], 4)
+        rows = samples(z, valid, confidence, rgb, k, transform)
+        grid = depth_grid(z, valid)
+        if not grid.any():
+            return
+        name = f"kf_{planes.index:06d}.t2kf"
+        blob = patch(rgb, grid, k, settings.jpeg_quality)
+        if len(blob) > MAX_PREVIEW:
+            raise ValueError(f"keyframe {planes.index} is {len(blob)} bytes, past the preview cap")
+        (out / name).write_bytes(blob)
+        kept.append(
+            {
+                "index": planes.index,
+                "t": float(frame["timestamp"]),
+                "pose": pose7(transform),
+                "k": list(k),
+                "width": size[0],
+                "height": size[1],
+                "bounds": bounds(rows[:, :3]),
+                "sharpness": round(score, 3),
+                "file": name,
+                "bytes": len(blob),
+            },
+        )
+        pending.append(_Kept(planes.index, rows))
+        if len(pending) == settings.tile_frames:
+            flush_tile()
+
+    decoded = 0
+    for planes in decode(
+        source, wanted, width, height, pixel_format, settings.threads, hdr=meta.is_hdr
+    ):
+        decoded += 1
+        window = owner[planes.index]
+        score = planes.sharpness()
+        if window not in best or score > best[window][0]:
+            best[window] = (score, planes)
+        if planes.index == picks[window][-1]:
+            finish(window)
+    for window in sorted(best):
+        finish(window)
+    if pending:
+        flush_tile()
+    if not kept:
+        raise ValueError("no keyframes with usable depth")
+    decode_s = time.monotonic() - decode_began - fit_s
 
     # Index, seconds from the first frame, ARKit pose: what the API aligns with.
     trajectory = [
@@ -636,7 +672,7 @@ def build(
         "inputHeight": height,
         "outputWidth": size[0],
         "outputHeight": size[1],
-        "pixelFormat": pixel_format,
+        "pixelFormat": meta.pixel_format,
         "colourFull": colour.full,
         "colourBt709": colour.bt709,
         "colourReason": colour.reason,
@@ -659,15 +695,16 @@ def build(
         "source": {
             "width": width,
             "height": height,
-            "pixelFormat": pixel_format,
+            "pixelFormat": meta.pixel_format,
             "colorRange": meta.color_range,
             "colorMatrix": meta.color_matrix,
+            "colorTransfer": meta.color_transfer,
             "rotationDeg": meta.rotation_deg,
         },
         "decode": {"full": colour.full, "bt709": colour.bt709, "reason": colour.reason},
         "cellM": settings.cell_m,
         "trajectory": trajectory,
-        "keyframes": [k.entry for k in kept],
+        "keyframes": kept,
         "tiles": tiles,
         "stats": stats,
     }
