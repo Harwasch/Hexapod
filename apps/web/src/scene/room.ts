@@ -297,7 +297,14 @@ export function join(
       notify();
     }
   });
-  room.on(RoomEvent.ParticipantConnected, () => {
+  /** The earliest sign of a phone: it is in the room, before any pose or frame. */
+  function joined(identity: string) {
+    if (!identity.startsWith("sensor:")) return;
+    const id = identity.slice(7);
+    if (!retired.has(id) && !sensors.get(id)?.bridge) view.join(id);
+  }
+  room.on(RoomEvent.ParticipantConnected, (person) => {
+    joined(person.identity);
     void snapshot().catch(() => undefined);
   });
   room.on(RoomEvent.DataReceived, (bytes, person, _, topic) => {
@@ -451,6 +458,7 @@ export function join(
       return;
     }
     status = "Online";
+    for (const identity of room.remoteParticipants.keys()) joined(identity);
     await snapshot();
   }
   // A room stopped while idle takes a few seconds to start, so keep trying for about a minute.

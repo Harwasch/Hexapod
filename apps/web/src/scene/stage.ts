@@ -10,6 +10,7 @@ import { photo } from "./layers/photo";
 import type { memory, Snapshot } from "./store";
 import { journal } from "./journal";
 import { tiles } from "./layers/tiles";
+import { waking } from "./layers/waking";
 import { cutaway as cutawayShader, fit, hidden, type Room, type Surface } from "./cutaway";
 import { orbit } from "./orbit";
 
@@ -112,6 +113,11 @@ export function stage(
         if (resolveHidden) l.group.visible = false;
       }
       baseline.frame?.(head);
+      // Waking feedback belongs to the live head only, and follows the Live switch.
+      wake.group.visible = at === null && layersByName.Live.group.visible;
+      const phase = wake.frame();
+      if (phase && at === null) host.dataset.waking = phase;
+      else delete host.dataset.waking;
 
       if (cut) bounds();
       cutaway.update(cut, camera.position, room);
@@ -209,6 +215,12 @@ export function stage(
   const layers = Object.values(layersByName);
   const baseline = tiles(context);
   scene.add(baseline.group);
+  // Reconstruction the phone's waking marker waits for: drawn mesh and photo items.
+  const wake = waking(
+    context,
+    () => layersByName.Mesh.group.children.length + layersByName.Photo.group.children.length,
+  );
+  scene.add(wake.group);
   let review: ReturnType<typeof createLayers> | null = null;
   function clearReview() {
     if (review)
@@ -279,9 +291,14 @@ export function stage(
       host.setAttribute("data-" + name.replace(" ", "-").toLowerCase() + "-visible", String(on));
       invalidate();
     },
+    /** A phone entered the room, before its first pose. */
+    join(id: string) {
+      wake.join(id);
+    },
     packet(id: string, p: Packet, color: number, received: number) {
       packets.record(id, p, color);
       layers.forEach((l) => l.packet?.(id, p, color));
+      wake.packet(id, p, color);
       if (p.kind !== "depth" && at === null) {
         queue.push({ topic: p.kind === "pose" ? "pose" : "mesh", ms: p.ms, received, drawn: 0 });
         invalidate();
@@ -289,9 +306,11 @@ export function stage(
     },
     video(id: string, v: HTMLVideoElement) {
       layers.forEach((l) => l.video?.(id, v));
+      wake.video(id, v);
     },
     leave(id: string) {
       layers.forEach((l) => l.leave?.(id));
+      wake.leave(id);
       invalidate();
     },
     dispose() {
@@ -301,6 +320,7 @@ export function stage(
       cancelAnimationFrame(request);
       clearReview();
       void baseline.dispose?.();
+      wake.dispose();
       if (fence) gl.deleteSync(fence);
       void Promise.all(layers.map(async (l) => l.dispose?.())).then(() => renderer.dispose());
       grid.dispose();
