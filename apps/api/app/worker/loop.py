@@ -29,7 +29,8 @@ recipe with no `gpu:` stage -- `splat-ingest`, whose whole run is a minute of pa
 this machine. With one general slot and one of these, an ingest no longer queues behind a
 two-hour training run, and two training runs still never run at once: a second
 concurrent video would be a second GPU billed and a second capture on a 20 GB volume
-sized for one. Which recipes qualify is read from the recipes when the worker starts
+sized for one. Fast photos are also video jobs and run in the general slot, even
+though their stages are entirely local. The worker checks the recipes at startup
 (`cpu_only_recipes`), so a recipe that gains a `gpu:` stage stops qualifying without a
 list to keep in step.
 
@@ -58,6 +59,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings, get_settings
 from app.db import get_session_factory
+from app.services import scan_build
 from app.storage import ObjectStorage, build_storage
 from app.storage.factory import build_publish_storage
 from app.worker import steps
@@ -74,8 +76,7 @@ log = logging.getLogger("app.worker")
 
 
 def cpu_only_recipes(local_dir: Path | None = None) -> frozenset[str]:
-    """Every recipe this worker can run whose stages declare no `gpu:` -- what a CPU-only
-    slot may claim.
+    """Recipes small enough for the extra CPU slot alongside a video job.
 
     Read from the recipes themselves, by the same lookup a job's recipe goes through
     (`child.resolve_recipe`: the deployment's own directory first, then the shipped
@@ -101,7 +102,9 @@ def cpu_only_recipes(local_dir: Path | None = None) -> frozenset[str]:
                 "worker: recipe %s does not load; no CPU-only slot takes it: %s", name, error
             )
             continue
-        if not any(stage.gpu for stage in recipe.stages):
+        # A Fast scan holds both the archive and its unpacked copy and runs a 4K
+        # decoder. Keep it in the single general slot even though it has no GPU.
+        if not any(stage.gpu or stage.impl == "fullres_photo" for stage in recipe.stages):
             found.add(name)
     return frozenset(found)
 
@@ -232,6 +235,8 @@ class Worker:
                 return None
         db = self._sessions()
         try:
+            if resolved.recipes is None and only is None:
+                scan_build.dispatch_waiting_upgrade(db)
             job = claim_next(
                 db,
                 worker_id=resolved.worker_id,

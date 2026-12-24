@@ -33,6 +33,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.models import Job
 from app.models.enums import RunStatus
+from app.services import scan_build
 
 log = logging.getLogger("app.worker")
 
@@ -145,7 +146,7 @@ def claim_next(
 
 
 def anything_claimable(db: Session) -> bool:
-    """Is there a job any worker could claim right now? One `EXISTS`, then commit.
+    """Is there work any worker could claim right now? One query, then commit.
 
     What an idle worker asks immediately before it exits (`loop._Idle`): the last poll
     found nothing, but a job committed between that poll and the exit would otherwise sit
@@ -154,7 +155,9 @@ def anything_claimable(db: Session) -> bool:
     wake call closes the rest (`app/services/worker_wake.py`). Unfiltered by recipe on
     purpose: a worker exits as a whole, so a job any of its slots could take keeps it up.
     """
-    found = bool(db.scalar(select(exists().where(claimable()))))
+    # A photo pass can end between polls, leaving only a deferred upgrade.
+    ready = exists().where(claimable()) | scan_build.waiting_upgrades().exists()
+    found = bool(db.scalar(select(ready)))
     db.commit()
     return found
 

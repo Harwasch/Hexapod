@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import re
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 from typing import Annotated, Any
@@ -650,6 +651,24 @@ def batch(
         now = utcnow()
         if any(value.event and value.event.kind in {"departed", "arrived"} for value in values):
             raise InvalidInputError("Reserved scan event")
+        # A live worker can still have a keyframe or its first tile in flight at
+        # Stop. expectedVersion=0 would succeed even after a remove. Serialize this
+        # check with the swap, only for that phone's numeric live photo namespace.
+        for value in values:
+            item = value.element
+            if value.op != "upsert" or item is None or item.layer != "photo":
+                continue
+            match = re.fullmatch(r"(?:tile:)?kf:([0-9a-f-]{36}):[0-9]+", item.id)
+            if match and db.scalar(
+                select(Element.version)
+                .where(
+                    Element.scene_id == scene_id,
+                    Element.id.like(f"kf:{match[1]}:full%"),
+                    Element.data["source"].as_string() == "capture",
+                )
+                .limit(1)
+            ):
+                raise ConflictError("Live photo layer already replaced")
         result = [s.RevisionRead.model_validate(append(db, head, value, now)) for value in values]
     db.commit()
     return result

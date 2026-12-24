@@ -169,3 +169,36 @@ async def test_pending_tile_cannot_resurrect_a_moved_visit():
         await writer.commit(
             {"id": "tile:place", "evidenceRefs": ["kf:other:1", "kf:phone:2"]}, b"tile"
         )
+
+
+def test_full_resolution_views_are_read_at_1024():
+    """Quality Fast keyframes (apps/api app/worker/photo.py) reach 1920 px."""
+    import pytest
+
+    from buildup.places import unpack
+
+    frame = example()
+    big = Frame(
+        frame.sensor,
+        frame.ms,
+        frame.pose,
+        frame.k,
+        frame.depth,
+        cv2.resize(frame.rgb, (1920, round(1920 * frame.rgb.shape[0] / frame.rgb.shape[1]))),
+    )
+    row = {"pose": frame.pose.tolist(), "evidenceRefs": [frame.sensor]}
+    view = unpack(row, big.patch())
+    assert max(view.rgb.shape[:2]) == 1024
+    assert view.rgb.shape[1] / view.rgb.shape[0] == pytest.approx(
+        frame.rgb.shape[1] / frame.rgb.shape[0], rel=0.01
+    )
+    huge = Frame(
+        frame.sensor,
+        frame.ms,
+        frame.pose,
+        frame.k,
+        frame.depth,
+        cv2.resize(frame.rgb, (2560, 1440)),
+    )
+    with pytest.raises(ValueError, match="Oversized"):
+        unpack(row, huge.patch())

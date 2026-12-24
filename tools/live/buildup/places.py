@@ -25,9 +25,14 @@ def unpack(row: Row, blob: bytes) -> Frame:
         raise ValueError("Invalid registration view")
     depth = np.frombuffer(blob, "<u2", offset=24, count=w * h).reshape(h, w)
     with Image.open(io.BytesIO(blob[24 + 2 * w * h :]), formats=["JPEG"]) as image:
-        if max(image.size) > 1024:
+        if max(image.size) > 2048:
             raise ValueError("Oversized view")
-        rgb = np.asarray(image.convert("RGB"))
+        # Full-resolution keyframes (Quality Fast) reach 2048 px. Normalized
+        # intrinsics keep the camera model when the photo is shrunk.
+        view = image.convert("RGB")
+        if max(view.size) > 1024:
+            view.thumbnail((1024, 1024))
+        rgb = np.asarray(view)
     return Frame(row["evidenceRefs"][0], 0, pose, intrinsics({"k": k}), supported_depth(depth), rgb)
 
 

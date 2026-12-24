@@ -2,6 +2,7 @@
 
 import uuid
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 
@@ -10,7 +11,7 @@ import pytest
 from fastapi import BackgroundTasks, Request
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.api.deps import _db
 from app.api.v1 import captures as capture_routes
@@ -24,6 +25,9 @@ from app.schemas.job import JobCreate
 from app.services import capture_bundles, captures, jobs, phone_access, recipes, worker_wake
 from app.services.errors import ConflictError
 from app.storage import S3Storage, get_storage
+from app.worker.claim import anything_claimable
+from app.worker.config import WorkerConfig
+from app.worker.loop import Worker
 from tests.conftest import WORKER_BUCKET
 from tests.test_phone_app_access import ADMIN, PHONE, settings
 
@@ -361,7 +365,9 @@ def test_phone_gate_blocks_legacy_automatic_requests(
     assert db.scalar(select(func.count()).select_from(Job)) == 1
 
 
-@pytest.mark.parametrize("quality,before", [("fast", True), ("high", False), ("max", True)])
+@pytest.mark.parametrize(
+    "quality,before", [("fast", True), ("fast", False), ("high", False), ("max", True)]
+)
 def test_scan_build(app_client: TestClient, db: Session, quality: str, before: bool) -> None:
     import secrets
 
@@ -393,7 +399,12 @@ def test_scan_build(app_client: TestClient, db: Session, quality: str, before: b
     assert result.json()["keepImproving"] and result.json()["captureId"] == cid
     assert app_client.post(url, headers=PHONE, json=data).json() == result.json()
     if quality == "fast":
-        assert db.scalar(select(Job)) is None
+        # Fast buys only the CPU full-resolution pass, even with Keep improving on, and
+        # it is not the scan's GPU build.
+        job = db.scalars(select(Job)).one()
+        assert job.recipe == "photo-fullres" and job.recipe_version == "1"
+        assert job.id == uuid.uuid5(uuid.UUID(cid), "photo-fullres")
+        assert result.json()["buildJobId"] is None
     else:
         assert (
             app_client.post(
@@ -535,3 +546,83 @@ def test_upgrade_preserves_fast_until_the_exact_job_completes(
     assert result["quality"] == tier and result["buildJobId"] == str(retry.id)
     assert result["upgradeQuality"] is None
     assert db.get(Job, previous.id) is not None
+
+
+@pytest.mark.parametrize(
+    "tier,outcome,late_callback",
+    [
+        ("high", RunStatus.COMPLETE, False),
+        ("high", RunStatus.ERROR, False),
+        ("max", RunStatus.CANCELLED, True),
+    ],
+)
+def test_upgrade_waits_for_fast_photo(
+    app_client: TestClient,
+    db: Session,
+    sessions: sessionmaker[Session],
+    storage: S3Storage,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tier: str,
+    outcome: RunStatus,
+    late_callback: bool,
+) -> None:
+    from app.models.base import utcnow
+    from app.models.scene import Scene, SceneScan, Sensor
+    from app.services import scan_build
+
+    place = Scene(name="Archive", phone_owned=True)
+    db.add(place)
+    db.flush()
+    sensor = Sensor(scene_id=place.id, name="Phone", kind="phone", simulated=False)
+    db.add(sensor)
+    db.flush()
+    scan = SceneScan(scene_id=place.id, sensor_id=sensor.id, stopped_at=utcnow())
+    db.add(scan)
+    db.commit()
+    path = f"/api/v1/scenes/{place.id}"
+    payload = {"quality": "fast", "keepImproving": False, "scanId": str(scan.id)}
+    assert app_client.post(path + "/build", headers=PHONE, json=payload).status_code == 200
+    payload["quality"] = tier
+    with monkeypatch.context() as patch:
+        if late_callback:
+            patch.setattr(scan_build, "archive_ready", Mock())
+        cid = uuid.UUID(upload(app_client, scan.id))
+    if late_callback:
+        # Upgrade wins the scan lock after the file commits but before archive_ready.
+        assert app_client.post(path + "/build", headers=ADMIN, json=payload).status_code == 200
+        scan_build.archive_ready(db, cid, BackgroundTasks())
+        db.commit()
+    photo = db.scalars(select(Job)).one()
+    assert photo.id == uuid.uuid5(cid, "photo-fullres")
+    worker = Worker(sessions, storage, WorkerConfig(workdir_root=tmp_path))
+    for status in (RunStatus.NOT_STARTED, RunStatus.IN_PROGRESS):
+        db.expire_all()
+        assert photo.status == status
+        result = app_client.post(path + "/build", headers=ADMIN, json=payload)
+        assert result.status_code == 200, result.text
+        assert result.json()["upgradeQuality"] == tier
+        assert result.json()["quality"] == "fast" and result.json()["buildJobId"] is None
+        assert scan.upgrade_job_id is None
+        assert db.scalars(select(Job)).one() == photo
+        assert worker.claim() == (photo.id if status == RunStatus.NOT_STARTED else None)
+
+    photo.status = outcome
+    db.commit()
+    assert anything_claimable(db)
+    # A fresh worker picks up the request even if the first one stopped after the pass.
+    next_worker = Worker(sessions, storage, WorkerConfig(workdir_root=tmp_path))
+    job_id = next_worker.claim()
+    assert job_id and job_id != photo.id
+    db.expire_all()
+    job = db.get(Job, job_id)
+    assert job and job.capture_id == cid and job.recipe == "photo-reconstruct"
+    assert job.params == recipes.scan_params(tier)
+    assert scan.upgrade_job_id == job.id and scan.build_job_id is None and scan.quality == "fast"
+    job.status = RunStatus.COMPLETE
+    db.commit()
+    db.expire_all()
+    result = app_client.get(path, headers=ADMIN).json()
+    assert result["quality"] == tier and result["buildJobId"] == str(job_id)
+    assert result["upgradeQuality"] is None
+    assert next_worker.claim() is None

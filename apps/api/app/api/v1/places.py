@@ -63,7 +63,7 @@ def thumbnail(patch: bytes, size: tuple[int, int] = (480, 320)) -> bytes:
         if tag != b"T2KF" or w > 160 or h > 120:
             raise ValueError
         with Image.open(io.BytesIO(patch[24 + 2 * w * h :]), formats=["JPEG"]) as image:
-            if max(image.size) > 1024:
+            if max(image.size) > keyframes.MAX_EDGE:
                 raise ValueError
             image.thumbnail(size)
             buffer = io.BytesIO()

@@ -36,7 +36,7 @@ StageFn = Callable[[StageContext], StageOutcome]
 
 # Modules that register implementations. Imported on first lookup so that importing the
 # registry does not drag in every stage's dependencies.
-_BUILTIN_MODULES = ("stages",)
+_BUILTIN_MODULES = ("stages", "fullres_photo")
 _loaded = False
 
 
