@@ -51,7 +51,6 @@ class WorkflowTests(unittest.TestCase):
     def setUp(self):
         self.workflow = yaml.safe_load((ROOT / ".github/workflows/ios.yml").read_text())
         self.archive = self.workflow["jobs"]["archive"]["steps"]
-        self.upload = self.workflow["jobs"]["testflight"]["steps"]
         self.check = self.archive[0]
         self.names = ("ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_KEY_P8", "APPLE_TEAM_ID")
 
@@ -62,15 +61,20 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.workflow["permissions"], {"contents": "read"})
         job = self.workflow["jobs"]["archive"]
         self.assertEqual(job["if"], "${{ inputs.testflight }}")
-        self.assertEqual(job["needs"], "app")
-        self.assertEqual(job["outputs"]["ready"], "${{ steps.signing.outputs.ready }}")
-        self.assertEqual(self.workflow["jobs"]["testflight"]["needs"], ["archive", "tests", "ui-tests"])
-        self.assertEqual(self.upload[-1]["if"], "${{ always() }}")
+        self.assertEqual(job["needs"], ["app", "tests", "ui-tests"])
+        self.assertNotIn("testflight", self.workflow["jobs"])
+        self.assertEqual(self.archive[-1]["if"], "${{ always() && steps.signing.outputs.ready == 'true' }}")
+        self.assertEqual([step["name"] for step in self.archive[-4:]], [
+            "Archive with an ad hoc signature",
+            "Prepare API key and export options",
+            "Export and upload to TestFlight",
+            "Remove signing material",
+        ])
         for step in self.archive[1:]:
             self.assertIn("steps.signing.outputs.ready == 'true'", step["if"])
         self.assertIn("always()", self.archive[-1]["if"])
         jobs = self.workflow["jobs"]
-        self.assertEqual(set(jobs), {"globe", "app", "tests", "ui-tests", "archive", "testflight"})
+        self.assertEqual(set(jobs), {"globe", "app", "tests", "ui-tests", "archive"})
         self.assertNotIn("needs", jobs["globe"])
         self.assertEqual(jobs["app"]["needs"], "globe")
         self.assertEqual(jobs["tests"]["needs"], "globe")
@@ -82,7 +86,7 @@ class WorkflowTests(unittest.TestCase):
             if name == "globe":
                 self.assertEqual(job["runs-on"], "ubuntu-24.04")
                 continue
-            self.assertEqual(job["timeout-minutes"], {"app": 30, "tests": 45, "ui-tests": 40, "archive": 45, "testflight": 15}[name])
+            self.assertEqual(job["timeout-minutes"], {"app": 30, "tests": 45, "ui-tests": 40, "archive": 60}[name])
             self.assertEqual(job["runs-on"], "macos-26")
             select = next(s for s in job["steps"] if s.get("name") == "Select Xcode 26 explicitly")
             self.assertIn("/Applications/Xcode_26*.app", select["run"])
@@ -97,7 +101,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("grep 'error:'", errors["run"])
         self.assertNotIn("head", errors["run"])
         for name, job in jobs.items():
-            if name in ("testflight", "globe", "ui-tests"):
+            if name in ("globe", "ui-tests"):
                 self.assertFalse(any("cache" in s.get("uses", "") for s in job["steps"]))
                 continue
             cache = next(s for s in job["steps"] if s.get("id") == "swiftpm")
@@ -177,7 +181,7 @@ class WorkflowTests(unittest.TestCase):
                         self.assertIn(f"missing {missing}", result.stdout)
 
     def test_prepare_writes_private_key_and_upload_options(self):
-        step = next(s for s in self.upload if s.get("name") == "Prepare API key and export options")
+        step = next(s for s in self.archive if s.get("name") == "Prepare API key and export options")
         with tempfile.TemporaryDirectory() as directory:
             env = dict(os.environ, RUNNER_TEMP=directory, GITHUB_RUN_ID="123",
                        GITHUB_RUN_ATTEMPT="1", ASC_KEY_P8="fixture-key\n", APPLE_TEAM_ID="TEAM")
@@ -194,7 +198,10 @@ class WorkflowTests(unittest.TestCase):
             self.assertIs(options["manageAppVersionAndBuildNumber"], False)
             self.assertEqual(options["teamID"], "TEAM")
             self.assertEqual(options["signingStyle"], "automatic")
-            subprocess.run(["bash", "-euo", "pipefail", "-c", self.upload[-1]["run"]], env=env, check=True)
+            archive = signing / "Hex.xcarchive/Products/Applications/Hex.app"
+            archive.mkdir(parents=True)
+            (archive / "Hex").write_text("phone credential fixture")
+            subprocess.run(["bash", "-euo", "pipefail", "-c", self.archive[-1]["run"]], env=env, check=True)
             self.assertFalse(signing.exists())
 
     def test_archive_needs_no_device_profile(self):
@@ -205,59 +212,22 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("AD_HOC_CODE_SIGNING_ALLOWED=YES", archive)
         self.assertNotIn("-allowProvisioningUpdates", archive)
         self.assertNotIn("auth[@]", archive)
-        self.assertNotIn("-exportArchive", json.dumps(self.archive))
-        self.assertNotIn("xcodebuild archive", json.dumps(self.upload))
-        export = next(s for s in self.upload if "xcodebuild -exportArchive" in s.get("run", ""))["run"]
+        self.assertNotIn("-exportArchive", archive)
+        export = next(s for s in self.archive if "xcodebuild -exportArchive" in s.get("run", ""))["run"]
+        self.assertNotIn("xcodebuild archive", export)
         self.assertIn("auth[@]", export)
         self.assertIn("-allowProvisioningUpdates", export)
 
-    def test_only_encrypted_archive_crosses_runners_and_preserves_executables(self):
-        share = next(s for s in self.archive if s.get("uses") == "actions/upload-artifact@v4")["with"]
-        fetch = next(s for s in self.upload if s.get("uses") == "actions/download-artifact@v4")["with"]
-        self.assertEqual(share["name"], fetch["name"])
-        self.assertEqual(share["path"], fetch["path"] + "/Hex.tar.gpg")
-        self.assertEqual(share["retention-days"], 1)
-        self.assertEqual(share["if-no-files-found"], "error")
+    def test_release_material_stays_on_archive_runner(self):
+        self.assertNotIn("ios-archive", json.dumps(self.workflow))
+        self.assertFalse(any("gpg" in s.get("run", "") for s in self.archive))
+        self.assertFalse(any("upload-artifact" in s.get("uses", "") for s in self.archive))
         for step in self.archive:
             if "cache" in step.get("uses", ""):
                 self.assertEqual(step["uses"], "actions/cache/restore@v4")
         for job in ("globe", "app", "tests", "ui-tests"):
             self.assertNotIn("secrets.ASC_", json.dumps(self.workflow["jobs"][job]))
             self.assertNotIn("secrets.APPLE_TEAM_ID", json.dumps(self.workflow["jobs"][job]))
-
-        protect = next(s for s in self.archive if s.get("name") == "Protect signed archive")
-        restore = next(s for s in self.upload if s.get("name") == "Restore signed archive")
-        with tempfile.TemporaryDirectory() as directory:
-            env = dict(os.environ, RUNNER_TEMP=directory, GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="1",
-                       GNUPGHOME=directory, ASC_KEY_P8="fixture header\nfixture secret\n")
-            signing = Path(directory) / "hex-signing-123-1"
-            app = signing / "Hex.xcarchive/Products/Applications/Hex.app"
-            app.mkdir(parents=True)
-            (app / "Hex").write_text("phone credential fixture")
-            (app / "Hex").chmod(0o755)
-            (app / "link").symlink_to("Hex")
-
-            def run(step):
-                return subprocess.run(["bash", "-euo", "pipefail", "-c", step["run"]],
-                                      env=env, capture_output=True, check=True)
-
-            run(protect)
-            encrypted = (signing / "Hex.tar.gpg").read_bytes()
-            run(self.archive[-1])
-            self.assertFalse(signing.exists())
-            signing.mkdir()
-            (signing / "Hex.tar.gpg").write_bytes(encrypted)
-            run(restore)
-            self.assertTrue((app / "link").is_symlink())
-            self.assertEqual((app / "Hex").read_text(), "phone credential fixture")
-            self.assertTrue(os.access(app / "Hex", os.X_OK))
-            run(self.upload[-1])
-            signing.mkdir()
-            (signing / "Hex.tar.gpg").write_bytes(encrypted)
-            env["ASC_KEY_P8"] = "fixture header\ndifferent secret\n"
-            with self.assertRaises(subprocess.CalledProcessError):
-                run(restore)
-            self.assertFalse(app.exists())
 
     def test_app_target_is_iphone_only_with_an_icon(self):
         # Run 44597285483: App Store validation wanted iPad icons and orientations because the

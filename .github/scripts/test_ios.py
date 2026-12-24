@@ -57,13 +57,36 @@ class IOSWorkflowTests(unittest.TestCase):
     def test_both_suites_gate_testflight(self):
         jobs = self.workflow["jobs"]
         self.assertNotIn("if", jobs["ui-tests"])
-        self.assertEqual(jobs["archive"]["needs"], "app")
+        self.assertEqual(jobs["archive"]["needs"], ["app", "tests", "ui-tests"])
         self.assertEqual(jobs["archive"]["if"], "${{ inputs.testflight }}")
-        self.assertEqual(jobs["testflight"]["needs"], ["archive", "tests", "ui-tests"])
-        self.assertEqual(jobs["testflight"]["if"], "${{ inputs.testflight && needs.archive.outputs.ready == 'true' }}")
+        self.assertNotIn("testflight", jobs)
         for name in ("tests", "ui-tests", "archive"):
             self.assertFalse(jobs[name].get("continue-on-error", False))
             self.assertFalse(any(step.get("continue-on-error") for step in jobs[name]["steps"]))
+
+    def test_archive_uploads_on_the_same_runner_and_cleans_up(self):
+        archive = self.workflow["jobs"]["archive"]
+        self.assertEqual(archive["timeout-minutes"], 60)
+        steps = archive["steps"]
+        self.assertEqual(steps[0]["name"], "Check signing secrets")
+        for step in steps[1:]:
+            self.assertIn("steps.signing.outputs.ready == 'true'", step["if"])
+        self.assertEqual([step["name"] for step in steps[-4:]], [
+            "Archive with an ad hoc signature",
+            "Prepare API key and export options",
+            "Export and upload to TestFlight",
+            "Remove signing material",
+        ])
+        for step in steps[-4:]:
+            self.assertIn('"$RUNNER_TEMP/hex-signing-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"', step["run"])
+        self.assertIn("umask 077", steps[-3]["run"])
+        self.assertIn('"$signing_dir/AuthKey.p8"', steps[-3]["run"])
+        self.assertIn("xcodebuild -exportArchive", steps[-2]["run"])
+        self.assertEqual(steps[-1]["if"], "${{ always() && steps.signing.outputs.ready == 'true' }}")
+        self.assertIn("rm -rf --", steps[-1]["run"])
+        self.assertNotIn("ios-archive", str(self.workflow))
+        self.assertFalse(any("upload-artifact" in step.get("uses", "") for step in steps))
+        self.assertFalse(any("gpg" in step.get("run", "") for step in steps))
 
     def test_room_package_and_release_origin(self):
         project = yaml.safe_load((Path(__file__).resolve().parents[2] / "apps/ios/project.yml").read_text())

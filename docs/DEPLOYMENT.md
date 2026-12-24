@@ -2287,12 +2287,11 @@ must pass before any push.
    in the step summary. It shares a tar of the simulator products and
    `.xctestrun` as `ios-ui-products` for one day. Rerun `app` if it expires.
 3. After `app` passes, `ui-tests` (40-minute limit) boots the simulator while
-   downloading those products. With `testflight=true`, `archive` starts at the
-   same time (45-minute limit) and creates an ad hoc signed Release archive.
-4. Only `testflight` (15-minute limit) runs the App Store Connect export, which
-   applies the distribution signature and uploads the app and symbols. It requires
-   a successful archive, both shards and the selected UI suite. With the input
-   off, neither release job runs.
+   downloading those products.
+4. With `testflight=true`, `archive` (60-minute limit) waits for `app`, both
+   shards and the selected UI suite. It creates an ad hoc signed Release archive,
+   then exports and uploads the app and symbols on the same runner. The App Store
+   Connect export applies the distribution signature. With the input off, this job skips.
 
 The simulator jobs prefer an available iPhone 17 Pro and fall back to the newest
 available iPhone/runtime. After checking boot readiness, the UI job runs
@@ -2304,11 +2303,9 @@ result bundle, boot log and test log in `ios-ui-result`.
 
 Set `clean_build=true` to bypass SwiftPM and compiler cache restores. Successful
 unsigned builds save fresh entries. The archive job only reuses SwiftPM downloads
-and never caches release outputs. It transfers only the encrypted `Hex.xcarchive` tar file in
-`ios-archive` for one day. The archive can contain the bundled phone key.
-GnuPG uses a passphrase derived from the full `ASC_KEY_P8` and run ID.
-Rerun the archive if the artifact expires or the key changes between jobs.
-Both jobs clean their temporary directories. Missing signing secrets skip
+and never caches release outputs. The archive, which can contain the bundled phone
+key, stays on the runner. Signing material is cleaned up even after failure.
+Missing signing secrets skip
 archiving and upload with a notice. Configure all four repository secrets below.
 Make the key in App Store Connect → Users and Access →
 Integrations → App Store Connect API, with the **Admin** role: Apple lets only Admin keys

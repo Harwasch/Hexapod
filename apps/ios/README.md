@@ -23,8 +23,8 @@ See [testing](TESTING.md#ios-workflow-and-package-timing) for the smoke and
 full UI suites, shard selection and timings. New dispatches cancel older runs
 on the same ref.
 
-Set `testflight=true` and `bundle_id` to archive alongside UI tests.
-Upload waits for both shards, UI tests and the archive. Configure `ASC_KEY_ID`,
+Set `testflight=true` and `bundle_id` to archive and upload on one runner after
+both shards and UI tests pass. Configure `ASC_KEY_ID`,
 `ASC_ISSUER_ID`, `ASC_KEY_P8` (the complete PEM key) and `APPLE_TEAM_ID` as
 [repository secrets](../../docs/DEPLOYMENT.md#iphone-app--testflight-optional). Missing
 secrets skip upload with a notice. The API key needs access to certificates,
@@ -34,10 +34,10 @@ automatic provisioning and signing. No private key is committed or uploaded as a
 artifact. Xcode Cloud runs `ci_scripts/ci_post_clone.sh` after checkout; configure
 its workflow to use this script directory.
 
-With PyYAML, jsonschema, GnuPG, shasum and tar installed, run
-`python3 -m unittest discover -s apps/ios/ci_scripts -v`. These tests validate the
-schema fixture and exercise the workflow's signing checks, encrypted archive
-transfer and cleanup without contacting Apple.
+Run `python3 -m unittest discover -s .github/scripts -p 'test_ios*.py'` with
+PyYAML installed to check the workflow's test gate, upload placement and cleanup.
+With PyYAML and jsonschema installed, run
+`python3 -m unittest discover -s apps/ios/ci_scripts -v` for schema, signing and cleanup checks.
 
 The manifests retain tools version 6.0 and spell the iOS minimum as `.iOS("26.0")`:
 `.iOS(.v26)` requires PackageDescription 6.2 even with a Swift 6.2 compiler.

@@ -322,11 +322,9 @@ jobs:
 
   archive:
     if: ${{ inputs.testflight }}
-    needs: app
-    outputs:
-      ready: ${{ steps.signing.outputs.ready }}
+    needs: [app, tests, ui-tests]
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Check signing secrets
         id: signing
@@ -397,60 +395,8 @@ jobs:
           for line in sys.stdin:
               sys.stdout.write(line.replace(token, "<phone credential>") if token else line)
           '
-      - name: Protect signed archive
-        if: steps.signing.outputs.ready == 'true'
-        env:
-          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
-        shell: bash
-        run: |
-          cd "$RUNNER_TEMP/hex-signing-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          # Preserve modes, symlinks and dSYMs. Info.plist may contain the phone key.
-          # Hash the whole multiline PEM with the run ID before GPG reads one line.
-          tar -cf Hex.tar Hex.xcarchive
-          printf 'hex-archive-%s\n%s' "$GITHUB_RUN_ID" "$ASC_KEY_P8" | shasum -a 256 |
-            gpg --batch --pinentry-mode loopback --passphrase-fd 0 --no-symkey-cache \
-              --s2k-count 65011712 --symmetric --output Hex.tar.gpg Hex.tar
-      - name: Share signed archive
-        if: steps.signing.outputs.ready == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: ios-archive
-          path: ${{ runner.temp }}/hex-signing-${{ github.run_id }}-${{ github.run_attempt }}/Hex.tar.gpg
-          retention-days: 1
-          compression-level: 0
-          overwrite: true
-          if-no-files-found: error
-      - name: Remove signing material
-        if: ${{ always() && steps.signing.outputs.ready == 'true' }}
-        run: rm -rf -- "$RUNNER_TEMP/hex-signing-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-
-  testflight:
-    if: ${{ inputs.testflight && needs.archive.outputs.ready == 'true' }}
-    needs: [archive, tests, ui-tests]
-    runs-on: macos-26
-    timeout-minutes: 15
-    steps:
-      - name: Select Xcode 26 explicitly
-        run: |
-          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
-          sudo xcode-select --switch "$xcode/Contents/Developer"
-          xcodebuild -version
-      - uses: actions/download-artifact@v4
-        with:
-          name: ios-archive
-          path: ${{ runner.temp }}/hex-signing-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Restore signed archive
-        env:
-          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
-        shell: bash
-        run: |
-          cd "$RUNNER_TEMP/hex-signing-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          chmod 700 .
-          printf 'hex-archive-%s\n%s' "$GITHUB_RUN_ID" "$ASC_KEY_P8" | shasum -a 256 |
-            gpg --batch --pinentry-mode loopback --passphrase-fd 0 --no-symkey-cache \
-              --decrypt --output Hex.tar Hex.tar.gpg
-          tar -xf Hex.tar
       - name: Prepare API key and export options
+        if: steps.signing.outputs.ready == 'true'
         env:
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -478,6 +424,7 @@ jobs:
           (directory / "ExportOptions.plist").write_bytes(plistlib.dumps(options))
           PY
       - name: Export and upload to TestFlight
+        if: steps.signing.outputs.ready == 'true'
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
@@ -489,5 +436,5 @@ jobs:
             -exportOptionsPlist "$signing_dir/ExportOptions.plist" \
             -exportPath "$signing_dir/export" "${auth[@]}"
       - name: Remove signing material
-        if: ${{ always() }}
+        if: ${{ always() && steps.signing.outputs.ready == 'true' }}
         run: rm -rf -- "$RUNNER_TEMP/hex-signing-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
