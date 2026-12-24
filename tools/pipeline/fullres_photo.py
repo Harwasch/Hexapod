@@ -596,8 +596,9 @@ def build(
         emit(kept[start : start + settings.tile_frames])
     fit_s = time.monotonic() - fit_began
 
+    # Index, seconds from the first frame, ARKit pose: what the API aligns with.
     trajectory = [
-        [float(f["timestamp"]), *pose7(bundle.matrix(f["transform"], 4))]
+        [int(f["index"]), float(f["timestamp"]), *pose7(bundle.matrix(f["transform"], 4))]
         for f in frames
         if f.get("trackingState") == "normal"
     ]

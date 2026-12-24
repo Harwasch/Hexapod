@@ -131,6 +131,7 @@ def make_scan(
     step_m: float = 0.06,
     depth_size: tuple[int, int] = (256, 192),
     rotation: int = -90,
+    yaw_deg: float = 0.0,
 ) -> list[dict[str, Any]]:
     """Write an unpacked v1 bundle in `root` and return its frame log."""
     root.mkdir(parents=True)
@@ -140,6 +141,12 @@ def make_scan(
     records = []
     for index in range(frames):
         transform = np.eye(4)
+        angle = np.radians(index * yaw_deg)
+        transform[:3, :3] = [
+            [np.cos(angle), 0, np.sin(angle)],
+            [0, 1, 0],
+            [-np.sin(angle), 0, np.cos(angle)],
+        ]
         transform[0, 3] = index * step_m
         depth = f"depth_{index:08d}"
         (root / f"{depth}.f16").write_bytes(np.full(dw * dh, 2.0, "<f2").tobytes())
