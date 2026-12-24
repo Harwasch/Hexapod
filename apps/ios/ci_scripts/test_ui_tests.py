@@ -314,7 +314,7 @@ esac
         for filename in ('HexUITests.xcresult', 'ui-tests.log', 'ui-boot.log'):
             self.assertIn('apps/ios/build/' + filename, result['with']['path'].splitlines())
         self.assertEqual(self.workflow['jobs']['ui-tests']['needs'], 'app')
-        self.assertEqual(self.workflow['jobs']['testflight']['needs'], ['archive', 'tests', 'ui-tests'])
+        self.assertEqual(self.workflow['jobs']['archive']['needs'], ['app', 'tests', 'ui-tests'])
         self.assertFalse(any('ui_tests.py' in s.get('run', '') for s in self.workflow['jobs']['tests']['steps']))
 
     def test_fixture_resources_are_debug_only(self):
