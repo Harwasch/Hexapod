@@ -98,6 +98,7 @@ const HALF_H = 0.203 / 0.51;
 const BILLBOARD = 1.15;
 const SAMPLE_MS = 250;
 const PULSE_MS = 1600;
+const SHIMMER_MS = 40;
 const FADE_MS = 900;
 const COARSE_W = 48;
 const COARSE_H = 27;
@@ -291,6 +292,13 @@ export function waking(context: Pick<Context, "invalidate">, content: () => numb
   }
   const vignette = radial(64, "rgba(255,255,255,1)", 0.5);
   let last: Phase | null = null;
+  // The shimmer is slow and soft: about 25 draws a second is plenty, and leaves
+  // the rest of the frame budget (and software GL in CI) to everything else.
+  let tick: ReturnType<typeof setTimeout> | undefined;
+  const next = () => {
+    tick = undefined;
+    invalidate();
+  };
 
   return {
     group,
@@ -364,11 +372,13 @@ export function waking(context: Pick<Context, "invalidate">, content: () => numb
       }
       group.userData.waking = phase;
       // Keep drawing only while something moves, then fall back to on-demand draws.
-      if (animating || phase !== last) invalidate();
+      if (phase !== last) invalidate();
+      else if (animating) tick ??= setTimeout(next, SHIMMER_MS);
       last = phase;
       return phase;
     },
     dispose() {
+      clearTimeout(tick);
       items.forEach((s) => s.dispose());
       items.clear();
       shell.dispose();

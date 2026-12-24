@@ -216,12 +216,13 @@ export function stage(
   const baseline = tiles(context);
   scene.add(baseline.group);
   // Reconstruction the phone's waking marker waits for: drawn mesh chunks, and
-  // photo items, each of which carries as much colour as SETTLE_ITEMS chunks.
+  // photo items and baseline tiles, each of which carries as much colour as
+  // SETTLE_ITEMS chunks.
   const wake = waking(
     context,
     () =>
       layersByName.Mesh.group.children.length +
-      SETTLE_ITEMS * layersByName.Photo.group.children.length,
+      SETTLE_ITEMS * (layersByName.Photo.group.children.length + baseline.group.children.length),
   );
   scene.add(wake.group);
   let review: ReturnType<typeof createLayers> | null = null;

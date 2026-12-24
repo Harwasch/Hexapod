@@ -102,10 +102,14 @@ describe("waking layer", () => {
     const ripple = root?.children[0] as Mesh;
     const before = ripple.scale.x;
     invalidate.mockClear();
+    vi.useFakeTimers();
     layer.frame(400);
-    // The shimmer moves and asks for the next frame.
+    // The shimmer moves and asks for the next frame, at a gentle rate.
     expect(ripple.scale.x).not.toBe(before);
-    expect(invalidate).toHaveBeenCalled();
+    expect(invalidate).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(50);
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
     grow();
     expect(layer.frame(500)).toBeNull();
     expect(root?.visible).toBe(true);
