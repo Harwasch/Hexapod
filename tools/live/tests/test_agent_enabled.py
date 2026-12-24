@@ -11,6 +11,22 @@ from agent import runner
 from agent.evidence import Window
 from agent.room import AgentStopped, Room
 from agent.workspace import Blocked
+from link import scene_headers
+
+
+def test_modeling_headers_prefer_scoped_token_only_for_agent(monkeypatch):
+    owner, agent = uuid4().hex, uuid4().hex
+    monkeypatch.delenv("API_WRITE_TOKEN", raising=False)
+    monkeypatch.delenv("AGENT_WRITE_TOKEN", raising=False)
+    assert scene_headers(modeling=True) == {}
+    monkeypatch.setenv("API_WRITE_TOKEN", owner)
+    assert scene_headers(modeling=True) == {"Authorization": "Bearer " + owner}
+    monkeypatch.setenv("AGENT_WRITE_TOKEN", agent)
+    assert scene_headers(modeling=True) == {"Authorization": "Bearer " + agent}
+    assert scene_headers() == {"Authorization": "Bearer " + owner}
+    monkeypatch.delenv("API_WRITE_TOKEN")
+    assert scene_headers(modeling=True) == {"Authorization": "Bearer " + agent}
+    assert scene_headers() == {}
 
 
 @pytest.mark.parametrize("explicit", [True, False])
@@ -20,7 +36,9 @@ async def test_poll_skips_disabled_and_wakes_with_unchanged_scene(monkeypatch, e
     url = f"{base}/scenes/{sid}"
     monkeypatch.setattr(sys, "argv", ["agent", url] if explicit else ["agent"])
     monkeypatch.setenv("API_BASE_URL", base)
-    monkeypatch.setenv("API_WRITE_TOKEN", str(uuid4()))
+    token = uuid4().hex
+    monkeypatch.delenv("API_WRITE_TOKEN", raising=False)
+    monkeypatch.setenv("AGENT_WRITE_TOKEN", token)
     monkeypatch.setenv("AGENT_MODAL_APP", "test")
     monkeypatch.setenv("AGENT_MODAL_CALL_CENTS", "10")
     head = {
@@ -66,6 +84,9 @@ async def test_poll_skips_disabled_and_wakes_with_unchanged_scene(monkeypatch, e
     monkeypatch.setattr(service, "asyncio", MagicMock(sleep=sleep))
     with pytest.raises(asyncio.CancelledError):
         await service.run()
+    service.aiohttp.ClientSession.assert_called_once_with(
+        headers={"Authorization": "Bearer " + token}
+    )
     assert reads == [0, 2, 3, 4, 5]
     assert joined == [0, 2, 4]
 

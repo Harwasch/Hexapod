@@ -29,7 +29,7 @@ class Room:
             return await r.json()
 
     async def __aenter__(self) -> Self:
-        self.http = aiohttp.ClientSession(headers=scene_headers())
+        self.http = aiohttp.ClientSession(headers=scene_headers(modeling=True))
         try:
             grant = await self.api("/token", {"role": "worker"})
             await join(self.rtc, grant, "agent", rtc.RoomOptions(auto_subscribe=False))

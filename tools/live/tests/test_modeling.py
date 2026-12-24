@@ -45,10 +45,11 @@ def test_trigger_and_isolation():
     assert split.next_job(snap, state)
 
 
-def test_service_uses_headless_software_rendering():
+def test_service_uses_scoped_credentials_and_headless_software_rendering():
     from pathlib import Path
 
     unit = Path(__file__).resolve().parents[1] / "agent" / "scene-modeling.service"
+    assert "UnsetEnvironment=API_WRITE_TOKEN" in unit.read_text()
     assert "Environment=LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless" in unit.read_text()
 
 
@@ -205,8 +206,10 @@ async def test_model_boundary_and_quotas(monkeypatch, tmp_path):
     monkeypatch.delenv("AGENT_AUTH", raising=False)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "unused")
     monkeypatch.setenv("API_WRITE_TOKEN", "unused")
+    monkeypatch.setenv("AGENT_WRITE_TOKEN", "unused")
     assert "ANTHROPIC_API_KEY" not in environment("opus")
-    assert "API_WRITE_TOKEN" not in environment("astra")
+    for author in ("opus", "astra"):
+        assert {"API_WRITE_TOKEN", "AGENT_WRITE_TOKEN"}.isdisjoint(environment(author))
     assert "gpt-6.3-astra" in codex("http://localhost")
     assert "shell_tool" in codex("http://localhost")
     monkeypatch.setenv("AGENT_AUTH", "keys")

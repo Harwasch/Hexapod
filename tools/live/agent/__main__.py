@@ -36,11 +36,12 @@ async def run() -> None:
     parser.add_argument("--once", action="store_true")
     args = parser.parse_args()
     base = os.getenv("API_BASE_URL", "").rstrip("/")
-    if not args.scene and not (base and os.getenv("API_WRITE_TOKEN")):
-        raise SystemExit("API_BASE_URL and API_WRITE_TOKEN required")
+    headers = scene_headers(modeling=True)
+    if not args.scene and not (base and headers):
+        raise SystemExit("API_BASE_URL and AGENT_WRITE_TOKEN required")
     previous: dict[str, tuple] = {}
     blocked: dict[str, str] = {}
-    async with aiohttp.ClientSession(headers=scene_headers()) as http:
+    async with aiohttp.ClientSession(headers=headers) as http:
         while True:
             try:
                 explicit = args.scene.rstrip("/") if args.scene else None

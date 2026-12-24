@@ -20,8 +20,10 @@ def ms() -> int:
     return time.time_ns() // 1_000_000
 
 
-def scene_headers() -> dict[str, str]:
-    token = os.getenv("API_WRITE_TOKEN")
+def scene_headers(*, modeling: bool = False) -> dict[str, str]:
+    """Only the modeling client may send the scoped bearer to the scene API."""
+    scoped = os.getenv("AGENT_WRITE_TOKEN") if modeling else None
+    token = scoped or os.getenv("API_WRITE_TOKEN")
     return {"Authorization": "Bearer " + token} if token else {}
 
 

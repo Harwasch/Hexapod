@@ -49,7 +49,7 @@ def compare(views: Window, versions: list[list[Row]]) -> Row:
 
 async def replay(source: str, candidates: list[Path]) -> Row:
     remote = source.startswith(("https://", "http://127.0.0.1:", "http://localhost:"))
-    async with aiohttp.ClientSession(headers=scene_headers()) as session:
+    async with aiohttp.ClientSession(headers=scene_headers(modeling=True)) as session:
 
         async def read(path: str) -> bytes:
             if not remote:
