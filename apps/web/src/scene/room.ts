@@ -1,4 +1,4 @@
-import { Room, RoomEvent, Track, type RemoteTrack } from "livekit-client";
+import { Room, RoomEvent, Track, type RemoteParticipant, type RemoteTrack } from "livekit-client";
 import type { components } from "@twin/contracts";
 import { decode, offset, presets, type Level } from "@twin/live";
 import { sceneBase, sceneHeaders, wakeLive, type Failure } from "./api";
@@ -11,6 +11,7 @@ import { trash } from "./trash";
 import { isManifest, LOD_FALLBACK_MS, type LodManifest } from "./lod";
 
 export interface Sensor {
+  kind?: string;
   bridge?: boolean;
   lastFrame?: number;
   fresh?: boolean;
@@ -76,6 +77,9 @@ export function join(
   // publishers whose identity has been retired by a place correction.
   let admitted = new Set<string>();
   const retired = new Set<string>();
+  // Remember settled sessions too. Roster polls and a resumed connection must
+  // not restart a marker unless the publisher actually rejoined.
+  const joined = new Map<string, { sid: string; confirmed: boolean }>();
   const previous = new Map<string, { time: number; bytes: number }>();
   async function api<T>(path: string, body?: object, signal = abort.signal): Promise<T> {
     const result = await fetch(base + path, {
@@ -177,6 +181,7 @@ export function join(
       if (current.has(id)) continue;
       if (admitted.has(id)) retired.add(id);
       if (retired.has(id) || !room.remoteParticipants.has("sensor:" + id)) {
+        joined.delete(id);
         pending.delete(id);
         previous.delete(id);
         view.leave(id);
@@ -187,6 +192,7 @@ export function join(
     for (const info of list) {
       retired.delete(info.id);
       const item = sensor(info.id);
+      item.kind = info.kind;
       item.name = info.name;
       item.bridge = info.bridge;
       item.replayable = !info.bridge;
@@ -216,6 +222,7 @@ export function join(
         );
       }
     }
+    for (const person of room.remoteParticipants.values()) admit(person);
     notify();
   }
   let pendingSeek: AbortController | undefined;
@@ -266,8 +273,9 @@ export function join(
     return signal("pin", { sensorId: id, level }, "sensor:" + id);
   }
   room.on(RoomEvent.TrackSubscribed, (track, _, person) => {
-    if (person.identity.startsWith("sensor:") && track.kind === Track.Kind.Video) {
+    if (!closed && person.identity.startsWith("sensor:") && track.kind === Track.Kind.Video) {
       if (retired.has(person.identity.slice(7))) return;
+      admit(person);
       const s = sensor(person.identity.slice(7));
       s.track = track;
       previous.delete(s.id);
@@ -277,7 +285,8 @@ export function join(
   room.on(RoomEvent.TrackUnsubscribed, (track, _, person) => {
     track.detach();
     const s = sensors.get(person.identity.slice(7));
-    if (s?.track === track) {
+    if (!closed && s?.track === track) {
+      view.video(s.id, undefined);
       s.lastFrame = undefined;
       s.track = undefined;
       s.rate = 0;
@@ -285,8 +294,14 @@ export function join(
     }
   });
   room.on(RoomEvent.ParticipantDisconnected, (person) => {
-    if (!person.identity.startsWith("sensor:")) return;
+    if (closed || !person.identity.startsWith("sensor:")) return;
     const id = person.identity.slice(7);
+    const current = room.remoteParticipants.get(person.identity);
+    if (current && current.sid !== person.sid) return;
+    leave(id);
+  });
+  function leave(id: string) {
+    joined.delete(id);
     view.leave(id);
     const s = sensors.get(id);
     if (s) {
@@ -296,13 +311,49 @@ export function join(
       s.rate = 0;
       notify();
     }
-  });
-  room.on(RoomEvent.ParticipantConnected, () => {
+  }
+  function admit(person: RemoteParticipant) {
+    if (closed || !person.identity.startsWith("sensor:")) return;
+    const id = person.identity.slice(7);
+    const previous = joined.get(id);
+    const s = sensors.get(id);
+    const registration = s?.calibration?.registration;
+    if (
+      retired.has(id) ||
+      person.attributes.bridge ||
+      s?.bridge ||
+      (s?.kind && s.kind !== "phone") ||
+      registration === "drift" ||
+      registration === "lost"
+    ) {
+      if (previous) {
+        joined.delete(id);
+        view.cancelWake(id);
+      }
+      return;
+    }
+    // Discovery can beat the roster. Record the baseline and early poses now,
+    // but only show them once the roster confirms this is a phone.
+    const confirmed = s?.kind === "phone";
+    if (previous?.sid === person.sid && previous.confirmed === confirmed) return;
+    if (previous && previous.sid !== person.sid) leave(id);
+    joined.set(id, { sid: person.sid, confirmed });
+    view.join(id, confirmed);
+  }
+  function reconcile() {
+    for (const id of joined.keys()) {
+      if (!room.remoteParticipants.has("sensor:" + id)) leave(id);
+    }
+    for (const person of room.remoteParticipants.values()) admit(person);
+  }
+  room.on(RoomEvent.ParticipantConnected, (person) => {
+    if (closed) return;
+    admit(person);
     void snapshot().catch(() => undefined);
   });
   room.on(RoomEvent.DataReceived, (bytes, person, _, topic) => {
     const received = Date.now();
-    if (!person || !topic) return;
+    if (closed || !person || !topic) return;
     try {
       if (topic === "state" && person.identity.startsWith("worker:")) {
         const d = JSON.parse(decoder.decode(bytes)) as Delta;
@@ -331,7 +382,7 @@ export function join(
             notify();
           }
         }
-        view.packet(s.id, p, s.color, received);
+        view.packet(s.id, p, s.color, received, s.rotation);
       } else if (topic === "budget") {
         const b = JSON.parse(decoder.decode(bytes)) as {
           level: Level;
@@ -428,6 +479,8 @@ export function join(
     }
   }, 1000);
   room.on(RoomEvent.Disconnected, () => {
+    if (closed) return;
+    for (const id of joined.keys()) leave(id);
     status = "Offline";
     pendingSeek?.abort();
     notify();
@@ -438,6 +491,8 @@ export function join(
     notify();
   });
   room.on(RoomEvent.Reconnected, () => {
+    if (closed) return;
+    reconcile();
     status = "Online";
     void snapshot().catch(() => undefined);
   });
@@ -451,16 +506,20 @@ export function join(
       return;
     }
     status = "Online";
+    reconcile();
     await snapshot();
   }
   // A room stopped while idle takes a few seconds to start, so keep trying for about a minute.
+  let retry: ReturnType<typeof setTimeout> | undefined;
   async function connectWithRetry() {
     for (let wait = 1000; ; wait *= 2) {
       try {
         return await connect();
       } catch (error) {
         if (closed || wait > JOIN_RETRY_MAX_MS) throw error;
-        await new Promise((resolve) => setTimeout(resolve, wait));
+        await new Promise<void>((resolve) => {
+          retry = setTimeout(resolve, wait);
+        });
         if (closed) return;
       }
     }
@@ -497,6 +556,7 @@ export function join(
       notify();
     },
     dispose() {
+      clearTimeout(retry);
       clearInterval(refresh);
       closed = true;
       pendingSeek?.abort();
