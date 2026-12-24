@@ -16,6 +16,7 @@ on:
           - photo-reconstruct
           - model-reconstruct
           - splat-ingest
+          - photo-fullres
       dry_run:
         description: Inspect the capture without queueing a job
         type: boolean
@@ -48,8 +49,12 @@ jobs:
           except ValueError:
               raise SystemExit("::error::capture_id must be a UUID")
           # app.services.recipes reads these names from tools/pipeline/recipes.
-          if os.environ["RECIPE"] not in {"photo-reconstruct", "model-reconstruct", "splat-ingest"}:
-              raise SystemExit("::error::recipe must be photo-reconstruct, model-reconstruct or splat-ingest")
+          if os.environ["RECIPE"] not in {
+              "photo-reconstruct", "model-reconstruct", "splat-ingest", "photo-fullres"
+          }:
+              raise SystemExit(
+                  "::error::recipe must be photo-reconstruct, model-reconstruct, splat-ingest or photo-fullres"
+              )
           if os.environ["DRY_RUN"] not in {"true", "false"}:
               raise SystemExit("::error::dry_run must be true or false")
       - uses: actions/checkout@v4
