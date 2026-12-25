@@ -34,8 +34,9 @@ struct HexApp: App {
           .receive(on: DispatchQueue.main)) { _ in
           ModelQueue.shared.environment(hot: PhoneModel.tooHot)
         }
-        .onChange(of: scenePhase != .background && RoomActivity.shared.scanID != nil
-          && ScanPreferences.enabled(ScanPreferences.stream), initial: true) { _, live in
+        .onChange(of: LivePriority.held(background: scenePhase == .background,
+          recording: RoomActivity.shared.recording,
+          stream: ScanPreferences.enabled(ScanPreferences.stream)), initial: true) { _, live in
           CaptureUploadQueue.shared.setLivePriority(live)
         }
         .onChange(of: scenePhase, initial: true) { _, phase in

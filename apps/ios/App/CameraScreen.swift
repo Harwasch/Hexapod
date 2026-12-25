@@ -66,6 +66,9 @@ private typealias CameraStyle = HexStyle
       let owner = area ?? AreaCapture()
       area = owner
       owner.start(model: model)
+    } else if model.needsPlacePick {
+      // The place is chosen before Scan; the picker's dismissal starts the recording.
+      showPicker = true
     } else { model.toggleRecording() }
   }
 
@@ -73,14 +76,12 @@ private typealias CameraStyle = HexStyle
     if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
   }
   @State private var isPressing = false
-  @State private var fixtureAnswered = false
+  @State private var showPicker = false
   // Voice and the Splat/Mesh switch live in Settings, off by default.
   @AppStorage(ScanPreferences.voice) private var voiceEnabled = false
   @AppStorage(CameraExtras.mode) private var modeSwitch = false
   @AppStorage(ScanPreferences.stream) private var streamEnabled = true
   @State private var showSites = false
-  @State private var cloudBuild: CaptureRow?
-  @State private var trainCapture: LocalCapture?
   private let registry: PieceRegistry?
   @State private var latestThumbnail: UIImage?
   @State private var fixtureBackground: UIImage?
@@ -101,7 +102,7 @@ private typealias CameraStyle = HexStyle
     ZStack {
       CameraStyle.background.ignoresSafeArea()
       cameraSurface
-      if model.savedCapture == nil && trainCapture == nil {
+      if model.savedCapture == nil {
         VStack(spacing: 0) {
           LinearGradient(colors: [HexStyle.shade.opacity(0.8), .clear], startPoint: .top, endPoint: .bottom)
             .frame(height: model.recording ? 150 : 160)
@@ -127,8 +128,8 @@ private typealias CameraStyle = HexStyle
             .accessibilityIdentifier("answer.pin.\(pin.id + 1)")
             .position(x: pin.x, y: pin.y)
         }
-      }.ignoresSafeArea().opacity(trainCapture == nil ? 1 : 0).allowsHitTesting(trainCapture == nil)
-      if model.recording && model.modelMode && !showPrompt {
+      }.ignoresSafeArea()
+      if model.recording && model.modelMode {
         ZStack {
           Circle().stroke(.white.opacity(0.9), lineWidth: 1.3).frame(width: 25, height: 25)
           if model.blurred { Circle().stroke(HexStyle.amber, lineWidth: 2).frame(width: 33, height: 33) }
@@ -144,7 +145,7 @@ private typealias CameraStyle = HexStyle
             }
           }
       }
-      if trainCapture == nil && cloudBuild == nil && !busyArea && model.savedCapture == nil {
+      if !busyArea && model.savedCapture == nil {
         CameraTimeline { date in cameraControls(date) }
       }
       if let area, let session = area.session {
@@ -152,22 +153,21 @@ private typealias CameraStyle = HexStyle
       } else if area?.saving == true {
         CameraStyle.background.ignoresSafeArea().overlay { ProgressView() }
       }
-      if let directory = model.savedCapture, trainCapture == nil {
+      if let directory = model.savedCapture {
         let capture = LocalCapture(directory: directory, upload: nil)
         if capture.canTrainSplat {
-          ScanQualitySheet(capture: capture, siteName: model.siteName, siteID: model.siteID,
-            onSettings: onSettings, onSite: { showSites = true }, resume: model.resumeScan) { build in
-            model.placeName = ScanVisit.read(directory)?.name
-            model.observing = model.usesLiveCapture
-            model.dismissCapture()
-            if build.quality == .fast { trainCapture = capture }
-            else { cloudBuild = CaptureRow(capture) }
-          }.id(directory)
+          ScanBuildSheet(capture: capture, siteName: model.siteName, siteID: model.siteID,
+            focus: model.viewCentre, onSettings: onSettings, onSite: { showSites = true },
+            resume: model.resumeScan, close: model.dismissCapture,
+            open: {
+              model.requestedPlace = capture.id
+              model.dismissCapture()
+              onCaptures?()
+            }).id(directory)
         } else {
           CaptureUploadScreen(
             capture: capture,
             siteName: model.siteName, siteID: model.siteID, duration: model.captureDuration,
-            train: { trainCapture = capture },
             onSettings: onSettings, onSite: { showSites = true }, done: model.dismissCapture,
             leave: {
               model.requestedPlace = capture.id
@@ -177,38 +177,21 @@ private typealias CameraStyle = HexStyle
         }
       }
     }
-    .overlay {
-      if let cloudBuild {
-        CloudBuildScreen(row: cloudBuild, quality: cloudBuild.visit?.quality ?? .high,
-          close: { self.cloudBuild = nil },
-          open: {
-            model.requestedPlace = cloudBuild.id
-            self.cloudBuild = nil
-            onCaptures?()
-          })
-      } else if let trainCapture {
-        TrainingScreen(capture: trainCapture, registry: registry, camera: model, quickBuild: model.savedCapture == nil) {
-          self.trainCapture = nil
-          if model.scanRequested && model.cameraReady { record() }
-        }
-      }
-    }
     .foregroundStyle(CameraStyle.text)
     // Give the screen its own AX container instead of overriding every control's ID.
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("camera.screen")
-    .keepScreenAwake(model.cameraReady && model.canRecord && (model.capturePhase.keepsScreenAwake || model.observing)
-      && model.savedCapture == nil && trainCapture == nil && !showSites)
+    .keepScreenAwake(model.cameraReady && model.canRecord && model.capturePhase.keepsScreenAwake
+      && model.savedCapture == nil && !showSites)
     .toolbar(.hidden, for: .navigationBar)
     .statusBarHidden()
     .task(id: model.recording) {
       if model.recording { await model.followFrameCount() }
-      else { fixtureAnswered = false }
     }
     .onChange(of: model.scanRequested) { _, requested in
       // A pairing link can arrive while the camera is already on screen.
       if requested && model.scanRequested && visible && !model.capturePhase.isBusy && !busyArea &&
-        trainCapture == nil && cloudBuild == nil && (model.cameraReady || needsCameraEntry || !allowed) {
+        !showPicker && (model.cameraReady || needsCameraEntry || !allowed) {
         record()
       }
     }
@@ -216,6 +199,11 @@ private typealias CameraStyle = HexStyle
       if ready && visible && model.scanRequested && !model.capturePhase.isBusy { record() }
     }
     .sheet(isPresented: $showSites) { CameraSitePicker(siteID: model.siteID) { model.chooseSite(id: $0, name: $1) } }
+    .sheet(isPresented: $showPicker, onDismiss: {
+      if model.placePicked && !model.recording && !model.capturePhase.isBusy { record() }
+    }) {
+      ScanPlacePicker { id, name in model.pickPlace(id, name: name) }
+    }
     .task(id: model.latestCapture) {
       if let directory = model.latestCapture {
         if !LaunchMode.current.isUITest {
@@ -304,10 +292,11 @@ private typealias CameraStyle = HexStyle
         }.buttonStyle(.plain).accessibilityLabel("Open camera")
       }
       if allowed && !needsCameraEntry && !busyArea && !usesArea &&
-        visible && !building && !(model.modelMode && model.savedCapture != nil) &&
+        visible && !building && (model.savedCapture == nil || model.holdingCamera) &&
         (!model.usesLiveCapture || ARCameraView.supportsDevice) {
         // ARKit suspends camera access itself. Keep the same session and writer
         // through transient inactivity. Explicit dismissal still tears down both.
+        // Once a scan is saved the camera goes off (after the world map is read).
         ARCameraView(isActive: scenePhase == .active || (model.usesLiveCapture && model.capturePhase.preservesSession),
           model: model).id(cameraAttempt).ignoresSafeArea()
       }
@@ -333,58 +322,37 @@ private typealias CameraStyle = HexStyle
     return model.modelMode ? model.surfaceCredit : model.scanGuidance.fraction
   }
 
-  private var showPrompt: Bool {
-    model.recording && !model.capturePhase.isPaused &&
-      (PlacePrompt.shared.thumbnail != nil || (LaunchMode.current.showPlace && !fixtureAnswered))
-  }
-
   private func cameraControls(_ date: Date) -> some View {
     ZStack {
-      if showPrompt {
-        HexStyle.shade.opacity(0.45)
-        VStack(spacing: 0) {
-          timer(date)
-          Spacer()
-          PlaceChoice(thumbnail: PlacePrompt.shared.thumbnail.flatMap { UIImage(data: $0) } ?? fixtureBackground,
-            overlay: PlacePrompt.shared.offer?.overlay.flatMap { UIImage(data: $0) },
-            name: RoomActivity.shared.suggestionName ?? model.siteName ?? "Places",
-            autoJoin: PlacePrompt.shared.offer?.autoJoin
-              ?? (LaunchMode.current.showPlace ? PlaceAdmission.autoJoinSeconds : nil)) { existing in
-              fixtureAnswered = true
-              PlacePrompt.shared.choose(existing)
-            }
-        }.padding(.top, 58)
-      } else {
-        VStack(spacing: 0) {
-          if model.recording { scanHeader(date) }
-          else { homeHeader.disabled(model.capturePhase.isBusy) }
-          Spacer()
-          if !model.answerEntities.isEmpty {
-            Button { model.clearAnswer() } label: { RoundIcon(symbol: "xmark") }
-              .accessibilityLabel("Clear all").accessibilityIdentifier("answer.clearAll")
-          }
-          if let entity = model.card {
-            EntityCard(entity: entity, compact: true, pin: model.pinCard, ask: {
-              model.card = nil
-              setPressing(true)
-            }) { model.card = nil }.padding(.horizontal, 20)
-          } else {
-            if model.isTalking { listening }
-            if modeSwitch && !model.capturePhase.isBusy && !model.isTalking && model.question.isEmpty {
-              ScanModePill(mesh: $model.modelMode)
-                .accessibilityElement(children: .contain).accessibilityIdentifier("scan.mode")
-                .padding(.bottom, 22)
-            }
-            controls
-          }
-        }.padding(.top, 58).padding(.bottom, 40)
-        if model.recording, recordingChip != .reconnecting, recordingChip != .paused,
-          let tip = model.scanGuidance.tip {
-          Image(systemName: tip == .around ? "chevron.left" : tip.symbol)
-            .font(.system(size: 17, weight: .semibold)).frame(width: 44, height: 44)
-            .cameraGlass(0.6).accessibilityLabel(tip.rawValue).accessibilityIdentifier("scan.tip")
-            .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 24).offset(y: 20)
+      VStack(spacing: 0) {
+        if model.recording { scanHeader(date) }
+        else { homeHeader.disabled(model.capturePhase.isBusy) }
+        Spacer()
+        if !model.answerEntities.isEmpty {
+          Button { model.clearAnswer() } label: { RoundIcon(symbol: "xmark") }
+            .accessibilityLabel("Clear all").accessibilityIdentifier("answer.clearAll")
         }
+        if let entity = model.card {
+          EntityCard(entity: entity, compact: true, pin: model.pinCard, ask: {
+            model.card = nil
+            setPressing(true)
+          }) { model.card = nil }.padding(.horizontal, 20)
+        } else {
+          if model.isTalking { listening }
+          if modeSwitch && !model.capturePhase.isBusy && !model.isTalking && model.question.isEmpty {
+            ScanModePill(mesh: $model.modelMode)
+              .accessibilityElement(children: .contain).accessibilityIdentifier("scan.mode")
+              .padding(.bottom, 22)
+          }
+          controls
+        }
+      }.padding(.top, 58).padding(.bottom, 40)
+      if model.recording, recordingChip != .reconnecting, recordingChip != .paused,
+        let tip = model.scanGuidance.tip {
+        Image(systemName: tip == .around ? "chevron.left" : tip.symbol)
+          .font(.system(size: 17, weight: .semibold)).frame(width: 44, height: 44)
+          .cameraGlass(0.6).accessibilityLabel(tip.rawValue).accessibilityIdentifier("scan.tip")
+          .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 24).offset(y: 20)
       }
     }
     .overlay(alignment: .top) {
@@ -414,7 +382,7 @@ private typealias CameraStyle = HexStyle
   }
 
   private func timer(_ date: Date) -> some View {
-    ScanTimer(elapsed: showPrompt && LaunchMode.current.showPlace ? 3 : model.capturePhase.elapsed(at: date))
+    ScanTimer(elapsed: model.capturePhase.elapsed(at: date))
   }
 
   private func scanHeader(_ date: Date) -> some View {
@@ -592,7 +560,6 @@ private typealias CameraStyle = HexStyle
   let siteName: String?
   let siteID: UUID?
   let duration: TimeInterval
-  let train: () -> Void
   let onSettings: (() -> Void)?
   let onSite: () -> Void
   let done: () -> Void
@@ -645,10 +612,6 @@ private typealias CameraStyle = HexStyle
               Image(systemName: issue == "Sign in" ? "key" :
                 (issue == "Location needed" ? "location.slash" : "arrow.clockwise")).instrument()
             }.accessibilityLabel(issue)
-          }
-          if capture.canTrainSplat {
-            Button(action: train) { Image(systemName: "sparkles").instrument().foregroundStyle(HexStyle.amber) }
-              .accessibilityLabel("Train on phone").accessibilityIdentifier(TrainingID.start)
           }
           if ModelQueue.shared.jobs[capture.id]?.phase == .ready {
             ShareLink(item: ScanSidecars(capture: capture.directory).model) {

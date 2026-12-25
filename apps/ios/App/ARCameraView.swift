@@ -101,6 +101,8 @@
           DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             switch event {
+            case .tracking(let state):
+              self.model.tracking(state)
             case .interrupted:
               self.model.invalidateSplatOrigin()
               self.interrupted = true
@@ -260,7 +262,10 @@
 
   /// Serial delegate ingress. The room may borrow a frame only during offer().
   final class CameraFrameFeed: NSObject, ARSessionDelegate, @unchecked Sendable {
-    enum Event: Sendable { case interrupted, resumed, failed }
+    enum Event: Sendable {
+      case interrupted, resumed, failed
+      case tracking(ARSessionLineage.Tracking)
+    }
     let queue = DispatchQueue(label: "hex.scan.admission", qos: .userInitiated)
     private let ingress: ScanIngress
     private let lock = NSLock()
@@ -315,6 +320,17 @@
       consumers.1?.offer(frame)
       consumers.2?.offer(frame)
       consumers.3?.offer(frame)
+    }
+    func session(_ session: ARSession, cameraDidChangeTrackingState camera: ARCamera) {
+      let state: ARSessionLineage.Tracking
+      switch camera.trackingState {
+      case .normal: state = .normal
+      case .notAvailable: state = .unavailable
+      case .limited(.relocalizing): state = .relocalizing
+      case .limited: state = .limited
+      @unknown default: state = .unavailable
+      }
+      onEvent?(.tracking(state))
     }
     func sessionWasInterrupted(_ session: ARSession) {
       interrupted = true
