@@ -7,6 +7,7 @@ import { failure, type Failure } from "./api";
 import { loadRoomView, openSnapshot, warmSplats } from "./prefetch";
 import { SignIn } from "./SignIn";
 import { SceneIndex } from "./SceneIndex";
+import { Busy } from "./Status";
 import type { Snapshot } from "./store";
 import "./scene.css";
 import "./index.css";
@@ -43,7 +44,7 @@ function Route({ id, retry }: { id: string; retry: () => void }) {
 
   if (snapshot && !error)
     return (
-      <Suspense fallback={<div className="scene-status">Connecting…</div>}>
+      <Suspense fallback={<Busy label="Connecting" />}>
         <RoomView initial={snapshot} onFailure={setError} />
       </Suspense>
     );
@@ -73,7 +74,7 @@ function Route({ id, retry }: { id: string; retry: () => void }) {
           <button onClick={retry}>Reconnect</button>
         </div>
       ) : id ? (
-        <div className="scene-status">Connecting…</div>
+        <Busy label="Connecting" />
       ) : (
         <SceneIndex onFailure={setError} />
       )}

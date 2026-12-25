@@ -54,3 +54,30 @@ test("one agent card shows the ratchet and queues an authenticated nudge", async
     body: JSON.stringify({ text: "Fix lamp" }),
   });
 });
+
+test("the card shows a spinner while it reads and the offline icon when it cannot", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => new Promise<Response>(() => undefined)),
+  );
+  const { unmount } = render(<AgentCard id="desk" />);
+  expect(screen.getByRole("status", { name: "Loading model" })).toBeTruthy();
+  unmount();
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => Promise.reject(new TypeError("offline"))),
+  );
+  render(<AgentCard id="desk" />);
+  expect(await screen.findByLabelText("Offline")).toBeTruthy();
+  expect(screen.queryByRole("status", { name: "Loading model" })).toBeNull();
+});
+
+test("a place without an agent shows no card at all", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => Promise.resolve(new Response(null, { status: 404 }))),
+  );
+  const { container } = render(<AgentCard id="desk" />);
+  await waitFor(() => expect(container.innerHTML).toBe(""));
+});

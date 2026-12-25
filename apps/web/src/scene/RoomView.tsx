@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, Focus, ScanLine, Scissors } from "lucide-react";
+import { ArrowLeft, Focus, Radio, ScanLine, Scissors } from "lucide-react";
 import { join, type Sensor } from "./room";
 import type { LayerName } from "./stage";
 import type { Snapshot } from "./store";
@@ -19,6 +19,7 @@ import { defaults, show } from "./views";
 import { ViewSwitch } from "./ViewSwitch";
 import { useImprovement } from "./useImprovement";
 import { same } from "./same";
+import { Busy, Offline } from "./Status";
 type Session = ReturnType<typeof join>;
 export default function RoomView({
   initial,
@@ -95,16 +96,15 @@ export default function RoomView({
       </header>
       <main>
         <div className="stage" ref={host} />
-        {(!online || (!model.sensors.length && !model.scene.version)) && (
-          <div role="status" className="scene-status">
-            {online ? (
-              "No sensors"
-            ) : model.status === "Offline" ? (
-              <button onClick={() => location.reload()}>Reconnect</button>
-            ) : (
-              <span>Connecting</span>
-            )}
+        {online && !model.sensors.length && !model.scene.version ? (
+          <div role="status" className="scene-status scene-empty">
+            <Radio aria-hidden />
+            No sensors
           </div>
+        ) : model.status === "Offline" ? (
+          <Offline onRetry={() => location.reload()} />
+        ) : (
+          !online && <Busy label="Connecting" />
         )}
         <button aria-label="Reset camera" className="reset" onClick={() => session?.view.reset()}>
           <Focus />

@@ -298,3 +298,47 @@
   left: auto;
   right: 0;
 }
+
+/* No thumbnail: the place icon. Loading: a shimmer, in the thumbnail's place. */
+.scene-cover {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: #4a5668;
+}
+.scene-cover svg {
+  width: 40px;
+  height: 40px;
+}
+.scene-cover.loading,
+.scene-skeleton .scene-meta i {
+  background: linear-gradient(100deg, #1f2631 30%, #2b3441 50%, #1f2631 70%) 0 0 / 300% 100%;
+  animation: shimmer 1.4s linear infinite;
+}
+@keyframes shimmer {
+  to {
+    background-position: -150% 0;
+  }
+}
+.scene-skeleton {
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  background: var(--glass-bg-flat);
+  border: 1px solid var(--glass-border);
+}
+.scene-skeleton .scene-meta i {
+  display: block;
+  height: 14px;
+  width: 60%;
+  border-radius: 7px;
+}
+.scene-skeleton .scene-meta i + i {
+  grid-column: 1;
+  width: 40%;
+}
+.scene-browser h1.scene-prompt svg {
+  width: 23px;
+  height: 23px;
+  color: var(--muted);
+}

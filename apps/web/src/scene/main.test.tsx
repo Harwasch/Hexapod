@@ -125,6 +125,38 @@ test("a place hovered in the list opens on the snapshot read then", async () => 
   expect(reads()).toHaveLength(1);
 });
 
+test("loading and empty states are icons, never blank", async () => {
+  await import("./RoomView");
+  const request = setup();
+  let list!: (response: Response) => void;
+  request.mockImplementation((url) =>
+    url.endsWith("/scenes")
+      ? new Promise<Response>((done) => {
+          list = done;
+        })
+      : json([]),
+  );
+  const { unmount } = render(<App />);
+  expect(await screen.findByRole("status", { name: "Loading places" })).toBeVisible();
+  await act(async () => {
+    list(Response.json([scene]));
+    await Promise.resolve();
+  });
+  const card = within(await screen.findByRole("list")).getByRole("link");
+  // No thumbnail stored: the place icon fills the tile.
+  expect(card.querySelector(".scene-cover svg")).not.toBeNull();
+  unmount();
+
+  setup("#one");
+  render(<App />);
+  await screen.findByRole("heading", { name: scene.name });
+  expect(screen.getByRole("status", { name: "Connecting" })).toBeVisible();
+  const update = vi.mocked(join).mock.calls.at(-1)![2];
+  act(() => update(scene.name, [], "Offline", scene));
+  expect(screen.getByLabelText("Offline")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Reconnect" })).toBeVisible();
+});
+
 test("an empty index never starts a room", async () => {
   setup();
   render(<App />);

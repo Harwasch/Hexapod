@@ -1175,3 +1175,62 @@ article h3 > svg {
     align-self: flex-start;
   }
 }
+
+/* Async states (Status.tsx): one spinner and one offline icon, same size everywhere. */
+.state-busy,
+.state-offline {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+.state-busy svg,
+.state-offline svg {
+  width: 20px;
+  height: 20px;
+  flex: none;
+}
+.state-offline > svg:first-child {
+  color: var(--muted);
+}
+.state-offline button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.state-offline button svg {
+  width: 16px;
+  height: 16px;
+}
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.scene-status.state-busy {
+  padding: 12px;
+  border-radius: 50%;
+}
+.scene-empty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.scene-empty svg {
+  width: 20px;
+  height: 20px;
+  color: var(--muted);
+}
+.agent-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+}
+.agent-state svg {
+  width: 20px;
+  height: 20px;
+}

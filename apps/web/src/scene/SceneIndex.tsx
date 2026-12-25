@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { RotateCcw, ScanLine, Trash2 } from "lucide-react";
 import { daysLeft, trash, UNDO_KEY } from "./trash";
 import { Confirm, Undo } from "./Confirm";
@@ -29,6 +29,9 @@ const date = new Intl.DateTimeFormat(undefined, {
 
 function Cover({ scene, fallback }: { scene: Scene; fallback?: string | undefined }) {
   const [url, setUrl] = useState<string>();
+  // The thumbnail read finished without an image (none stored, or the read failed).
+  const [done, setDone] = useState(false);
+  const [broken, setBroken] = useState(false);
   useEffect(() => {
     if (!scene.thumbnailVersion) return;
     let objectURL: string | undefined;
@@ -44,22 +47,63 @@ function Cover({ scene, fallback }: { scene: Scene; fallback?: string | undefine
         objectURL = URL.createObjectURL(blob);
         setUrl(objectURL);
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        if (!controller.signal.aborted) setDone(true);
+      });
     return () => {
       controller.abort();
       if (objectURL) URL.revokeObjectURL(objectURL);
     };
   }, [scene.id, scene.thumbnailVersion]);
-  return url || fallback ? (
-    <img
-      src={url ?? fallback}
-      alt=""
-      loading="lazy"
-      onError={(event) => {
-        event.currentTarget.hidden = true;
-      }}
-    />
-  ) : null;
+  const src = url ?? fallback;
+  if (src && !broken)
+    return <img src={src} alt="" loading="lazy" onError={() => setBroken(true)} />;
+  // Still reading: a shimmer. Nothing to show: the place icon, never a blank tile.
+  return scene.thumbnailVersion && !done && !broken ? (
+    <span className="scene-cover loading" />
+  ) : (
+    <span className="scene-cover">
+      <ScanLine aria-hidden />
+    </span>
+  );
+}
+
+/** The list's title, the same while loading, so nothing moves when the cards arrive. */
+function Head({ children }: { children?: ReactNode }) {
+  return (
+    <div className="scene-head">
+      <h1>
+        <span className="logo">
+          <ScanLine />
+        </span>
+        Places
+      </h1>
+      {children}
+    </div>
+  );
+}
+
+/** Placeholder cards while the list loads, in the cards' own shape. */
+function Skeleton() {
+  return (
+    <>
+      <Head />
+      <ul className="scene-cards" role="status" aria-label="Loading places">
+        {[0, 1, 2].map((i) => (
+          <li key={i} className="scene-skeleton">
+            <div className="scene-thumbnail">
+              <span className="scene-cover loading" />
+            </div>
+            <div className="scene-meta">
+              <i />
+              <i />
+            </div>
+          </li>
+        ))}
+      </ul>
+    </>
+  );
 }
 
 async function thumbnails(scenes: Scene[], signal: AbortSignal) {
@@ -247,7 +291,7 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
     return () => controller.abort();
   }, [onFailure, scenes]);
 
-  if (!scenes) return <div className="scene-status">Connecting…</div>;
+  if (!scenes) return <Skeleton />;
   const extras = (
     <>
       {deleting && (
@@ -296,7 +340,10 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
   if (!scenes.length)
     return (
       <>
-        <h1 className="scene-prompt">No places</h1>
+        <h1 className="scene-prompt">
+          <ScanLine aria-hidden />
+          No places
+        </h1>
         <div className="scene-new">{!isBrowserSession() && <NewPlace />}</div>
         {extras}
       </>
@@ -312,15 +359,7 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
   });
   return (
     <>
-      <div className="scene-head">
-        <h1>
-          <span className="logo">
-            <ScanLine />
-          </span>
-          Places
-        </h1>
-        {!isBrowserSession() && <NewPlace />}
-      </div>
+      <Head>{!isBrowserSession() && <NewPlace />}</Head>
       <ul className="scene-cards">
         {places.map((scene) => {
           const updated = scene.updatedAt ?? scene.createdAt;
