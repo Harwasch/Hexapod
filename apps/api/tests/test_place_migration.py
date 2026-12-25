@@ -27,12 +27,16 @@ class Places:
     def __init__(self) -> None:
         self.places = load("alembic/versions/0043_places.py")
         self.live = load("alembic/versions/0044_live_r13.py")
+        # 0054's tables reference scene_scans, which 0043's downgrade drops and rebuilds.
+        self.scenes = load("alembic/versions/0054_place_scenes.py")
 
     def upgrade(self) -> None:
         self.places.upgrade()
         self.live.upgrade()
+        self.scenes.upgrade()
 
     def downgrade(self) -> None:
+        self.scenes.downgrade()
         self.live.downgrade()
         self.places.downgrade()
 

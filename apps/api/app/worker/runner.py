@@ -998,9 +998,37 @@ class JobSupervisor:
         job.error = None
         self._close(job)
         db.commit()
+        if layer is not None:
+            self._realign(db, job)
         if self._config.tidy_finished_runs:
             self._tidy(self._config.workdir_for(job.id))
         return "complete"
+
+    def _realign(self, db: Session, job: Job) -> None:
+        """After a scan's photo pass: compare all its keyframes with its whole place and
+        settle the place's scenes (app/services/place_graph.py). Best effort, after the
+        job's own commit, so a refusal never fails a finished run."""
+        from app.services import place_graph
+        from app.services.errors import ConflictError, InvalidInputError, NotFoundError
+
+        try:
+            summary = place_graph.realign_capture(db, job.capture_id)
+            db.commit()
+        except (ConflictError, InvalidInputError, NotFoundError) as error:
+            db.rollback()
+            log.warning("worker: job %s: scene re-align skipped: %s", job.id, error)
+            return
+        except Exception:
+            db.rollback()
+            log.exception("worker: job %s: scene re-align failed", job.id)
+            return
+        if summary is not None:
+            log.info(
+                "worker: job %s re-aligned its scan: %s moves, %s merges",
+                job.id,
+                len(summary["moves"]),
+                len(summary["merged"]),
+            )
 
     def _stopping(self, db: Session, job: Job, stop: threading.Event | None) -> bool:
         """True, having let go of the job, when this worker is shutting down."""
