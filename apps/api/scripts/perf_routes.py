@@ -27,6 +27,7 @@ import base64
 import io
 import json
 import os
+import resource
 import socket
 import statistics
 import struct
@@ -413,18 +414,44 @@ def measure(base: str, runs: int) -> dict[str, Any]:
     return results
 
 
-def import_time() -> dict[str, float]:
-    samples = []
-    for _ in range(3):
-        started = time.perf_counter()
-        subprocess.run(
-            [sys.executable, "-c", "import app.main"],
-            cwd=API_DIR,
-            env=server_env(database_url()),
-            check=True,
-        )
-        samples.append((time.perf_counter() - started) * 1000)
-    return {"import_app_main_ms": round(statistics.median(samples), 1)}
+def import_time(runs: int = 3) -> dict[str, float]:
+    """Seconds a fresh interpreter takes to import the API and the worker: the part of a
+    Fly machine's cold start that is this code's own."""
+    found: dict[str, float] = {}
+    for name, module in (
+        ("import_app_main_ms", "app.main"),
+        ("import_worker_ms", "app.worker.loop"),
+    ):
+        samples, cpu = [], []
+        for _ in range(runs):
+            started = time.perf_counter()
+            used = resource.getrusage(resource.RUSAGE_CHILDREN)
+            subprocess.run(  # noqa: S603 - a fixed module name
+                [sys.executable, "-c", f"import {module}"],
+                cwd=API_DIR,
+                env=server_env(database_url()),
+                check=True,
+            )
+            after = resource.getrusage(resource.RUSAGE_CHILDREN)
+            samples.append((time.perf_counter() - started) * 1000)
+            # CPU seconds, which a busy shared machine inflates far less than wall time.
+            cpu.append((after.ru_utime + after.ru_stime - used.ru_utime - used.ru_stime) * 1000)
+        found[name] = round(statistics.median(samples), 1)
+        found[name.replace("_ms", "_cpu_ms")] = round(statistics.median(cpu), 1)
+    return found
+
+
+def startup(url: str, runs: int) -> dict[str, float]:
+    """Cold start only: the median over `runs` fresh servers, for a noisy shared machine."""
+    samples: dict[str, list[float]] = {}
+    for _ in range(runs):
+        process, cold = start_server(url, free_port())
+        process.terminate()
+        process.wait(10)
+        for key, value in cold.items():
+            samples.setdefault(key, []).append(value)
+    found = {key: round(statistics.median(values), 1) for key, values in samples.items()}
+    return {**import_time(runs), **found}
 
 
 def compare(before_path: Path, after_path: Path) -> None:
@@ -460,12 +487,21 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--preview-width", type=int, default=960)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--compare", nargs=2, type=Path, metavar=("BEFORE", "AFTER"))
+    parser.add_argument(
+        "--startup-only", type=int, metavar="RUNS", help="time cold starts only, RUNS times"
+    )
     args = parser.parse_args(argv)
     if args.compare:
         compare(*args.compare)
         return
     url = database_url()
     seed(url, args.places, args.visits, args.frames, args.preview_width)
+    if args.startup_only:
+        text = json.dumps({"startup": startup(url, args.startup_only)}, indent=2)
+        out(text)
+        if args.out:
+            args.out.write_text(text + "\n")
+        return
     results: dict[str, Any] = {"startup": import_time(), "queries": query_counts(url)}
     port = free_port()
     process, cold = start_server(url, port)
