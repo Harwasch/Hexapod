@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import hmac
 import io
 import logging
@@ -177,11 +178,19 @@ async def warm_routes(app: FastAPI) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    if app.state.settings.api_warm_routes:
+    warm = app.state.settings.api_warm_start
+    if warm:
         await warm_routes(app)
     async with worlds_lifespan(app):
         if app.state.settings.livekit_url:
             await asyncio.to_thread(warm_admission)
+        if warm:
+            # What start-up loaded (~500,000 objects: the modules, the route tables, the
+            # schemas) lives for the whole process, and every full collection walked it:
+            # 130-180 ms each, every few requests on a place with a long history.
+            # Frozen, a full collection only walks what requests allocate (1-5 ms).
+            gc.collect()
+            gc.freeze()
         yield
 
 
