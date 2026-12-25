@@ -8,7 +8,6 @@ import struct
 from uuid import UUID, uuid4
 
 import numpy as np
-from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -21,6 +20,9 @@ from app.services.relocalize import Array, apply, matrix, pose_of
 
 
 def rebase_tile(blob: bytes, transform: Array) -> bytes:
+    # Here, not at module level: scipy is ~0.16 s of every API and worker start.
+    from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
+
     # T2 uses degree-zero SPZ v2. Leave opacity, colour and scale byte-exact.
     try:
         with gzip.GzipFile(fileobj=io.BytesIO(blob)) as stream:
