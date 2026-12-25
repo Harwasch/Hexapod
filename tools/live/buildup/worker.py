@@ -24,6 +24,7 @@ import numpy as np
 from livekit import rtc
 from livekit.rtc.participant import PublishDataError
 from PIL import Image
+from scipy.spatial.transform import Rotation, Slerp  # type: ignore[import-untyped]
 
 from buildup.geometry import (
     Cloud,
@@ -195,6 +196,26 @@ class Camera:
         pose = min(self.poses, key=lambda p: abs(p.ms - stamp))
         return np.array(pose.values) if abs(pose.ms - stamp) <= POSE_MS else None
 
+    def between(self, stamp: int, nearest: np.ndarray) -> np.ndarray:
+        """The pose at `stamp` from the poses either side, when its own was lost.
+
+        Poses travel on the lossy lane with the same stamp as their frame. A
+        dropped one left the nearest neighbour, up to 33 ms (one 30 Hz frame)
+        off, which a turning phone sees as a degree or more of doubling.
+        """
+        before = max((p for p in self.poses if p.ms < stamp), key=lambda p: p.ms, default=None)
+        after = min((p for p in self.poses if p.ms > stamp), key=lambda p: p.ms, default=None)
+        if before is None or after is None or after.ms - before.ms > 2 * POSE_MS:
+            return nearest
+        a, b = np.array(before.values), np.array(after.values)
+        t = (stamp - before.ms) / (after.ms - before.ms)
+        qa, qb = a[3:] / np.linalg.norm(a[3:]), b[3:] / np.linalg.norm(b[3:])
+        if qa @ qb < 0:
+            qb = -qb
+        turn = Rotation.from_quat([qa, qb])
+        q = Slerp([0, 1], turn)([t]).as_quat()[0]
+        return np.concatenate((a[:3] + t * (b[:3] - a[:3]), q))
+
     async def match_video(self, stamp: int) -> tuple[int, np.ndarray, np.ndarray] | None:
         # The phone publishes pose and reliable depth after handing off video.
         # Give them one preview interval to catch up. Only the current frame
@@ -232,6 +253,8 @@ class Camera:
         ):
             return None
         values = np.array(pose.values)
+        if timestamp and pose.ms != stamp:
+            values = self.between(stamp, values)
         values[3:] /= np.linalg.norm(values[3:])
         if not self.selector.candidate(stamp, values):
             return None
