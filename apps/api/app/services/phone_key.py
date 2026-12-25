@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import secrets
 from collections import OrderedDict
 from threading import Lock
 
@@ -42,6 +43,11 @@ def hash_key(key: str, *, salt: bytes, iterations: int = 200_000) -> str:
     return f"{_SCHEME}${iterations}${salt.hex()}${digest.hex()}"
 
 
+# Accepted keys are remembered under a per-process secret, so a memory dump of
+# the memo is no faster to brute-force than guessing keys against the server.
+_MEMO_SECRET = secrets.token_bytes(32)
+
+
 def enabled(settings: Settings) -> bool:
     """Whether any phone key (the general one or the iPhone app's) is configured."""
     return bool(settings.api_phone_key_hash or settings.api_phone_app_key_hash)
@@ -57,7 +63,7 @@ def check(settings: Settings, supplied: str) -> None:
     # Check every configured hash, even after a match, with the same normalization
     # and constant-time digest comparison as the original single-key path.
     typed = supplied.strip().lower()
-    memo = (stored, hashlib.sha256(typed.encode("utf-8")).hexdigest())
+    memo = (stored, hmac.new(_MEMO_SECRET, typed.encode("utf-8"), hashlib.sha256).hexdigest())
     with _accepted_lock:
         if typed and memo in _accepted:
             _accepted.move_to_end(memo)

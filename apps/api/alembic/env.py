@@ -75,6 +75,12 @@ def run_migrations_online() -> None:
             connection=connection, target_metadata=target_metadata, include_object=include_object
         )
         with context.begin_transaction():
+            # Again inside the transaction: through a transaction-mode pooler the
+            # session setting above may sit on another server connection.
+            connection.execute(
+                text("SELECT set_config('lock_timeout', :timeout, true)"),
+                {"timeout": os.environ.get("ALEMBIC_LOCK_TIMEOUT", "15s")},
+            )
             context.run_migrations()
 
 
