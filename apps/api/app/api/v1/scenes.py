@@ -315,13 +315,22 @@ def scenes(
     )
     has_elements = select(1).where(elements.c.op == "upsert").exists()
     stmt = stmt.where(Scene.id.not_in(provisional) | has_elements)
-    current = heads.where(Revision.element_id.like("kf:%")).subquery()
+    # Joined on the element id as well as the version (one element per version, so the
+    # same rows): on version alone the planner, misjudging the keyframe filter as a
+    # handful of rows, merge-joined every keyframe of a place against every other --
+    # 4.9 M comparisons and 286 ms for 5,400 keyframes, growing with the square of a
+    # place's history. With the id it is one ordered pass (25 ms).
+    current = (
+        heads.add_columns(Revision.element_id).where(Revision.element_id.like("kf:%")).subquery()
+    )
     covers = dict(
         db.execute(
             select(Element.scene_id, func.max(Element.version))
             .join(
                 current,
-                (Element.scene_id == current.c.scene_id) & (Element.version == current.c.version),
+                (Element.scene_id == current.c.scene_id)
+                & (Element.id == current.c.element_id)
+                & (Element.version == current.c.version),
             )
             .where(
                 Element.data["class_name"].as_string() == "keyframe",
