@@ -88,3 +88,44 @@ extension PlaceTests {
     XCTAssertNil(prompt.offer)
   }
 }
+
+extension PlaceTests {
+  /// The place-scenes start payload: camelCase, optional, flattened into the start body.
+  func testStartCarriesPlaceGPSHeadingAndARSession() throws {
+    let place = UUID(), scan = UUID(), session = UUID(), previous = UUID()
+    var request = PlaceRequest(location: PlaceLocation(latitude: 45.123456, longitude: -93.5,
+      horizontalAccuracyM: 6, headingDeg: 271.5, headingAccuracyDeg: 12))
+    request.session = ScanSession(arSessionId: session, previousScanId: previous,
+      trackingResets: 2, relocalized: true, relocalizedAt: Date(timeIntervalSince1970: 1_767_000_000))
+    let body = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: request.start(scan, placeID: place)) as? [String: Any])
+    XCTAssertEqual(Set(body.keys), [
+      "scanId", "name", "placeId", "provisional", "location", "keyframes",
+      "arSessionId", "previousScanId", "trackingResets", "relocalized", "relocalizedAt",
+    ])
+    XCTAssertEqual(body["placeId"] as? String, place.uuidString)
+    XCTAssertEqual(body["arSessionId"] as? String, session.uuidString)
+    XCTAssertEqual(body["previousScanId"] as? String, previous.uuidString)
+    XCTAssertEqual(body["trackingResets"] as? Int, 2)
+    XCTAssertEqual(body["relocalized"] as? Bool, true)
+    XCTAssertEqual(body["relocalizedAt"] as? String, "2025-12-29T09:20:00Z")
+    XCTAssertNil(body["walkedM"])
+    let location = try XCTUnwrap(body["location"] as? [String: Any])
+    XCTAssertEqual(Set(location.keys),
+      ["latitude", "longitude", "horizontalAccuracyM", "headingDeg", "headingAccuracyDeg"])
+    XCTAssertEqual(location["latitude"] as? Double, 45.1235)
+    XCTAssertEqual(location["headingDeg"] as? Double, 271.5)
+    // Match never carries the session fields.
+    let match = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any])
+    XCTAssertEqual(Set(match.keys), ["location", "keyframes"])
+  }
+
+  func testHeadingTravelsOnlyWithItsAccuracy() throws {
+    let bare = PlaceLocation(latitude: 1, longitude: 2, headingDeg: 90)
+    XCTAssertNil(bare.headingDeg)
+    let invalid = PlaceLocation(latitude: 1, longitude: 2, headingDeg: 90, headingAccuracyDeg: -1)
+    XCTAssertNil(invalid.headingDeg)
+    let body = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(bare)) as? [String: Any])
+    XCTAssertEqual(Set(body.keys), ["latitude", "longitude"])
+  }
+}

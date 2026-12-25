@@ -221,7 +221,7 @@ public struct ScanStill: Encodable, Sendable {
 }
 
 public struct RoomResponseError: Error {
-  let status: Int
+  public let status: Int
   public init(status: Int) { self.status = status }
 }
 
