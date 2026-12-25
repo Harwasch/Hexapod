@@ -23,7 +23,7 @@ from livekit import api
 from pydantic import AwareDatetime
 from sqlalchemy import String, cast, func, select, text, tuple_
 from sqlalchemy.exc import DBAPIError, IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from app.api.deps import DbSession, RequireWriteOrPhoneKey, SettingsDep, require_scene_operator
 from app.api.scene_access import RequireBuild, Scope, viewer
@@ -900,9 +900,14 @@ def room_grant(
     return grant
 
 
-def visible_preview(db: Session, scene_id: UUID, version: int) -> ScenePreview:
+def visible_preview(
+    db: Session, scene_id: UUID, version: int, *, lazy: bool = False
+) -> ScenePreview:
+    """The preview row if a reader may see it. `lazy`: its bytes load on first use of
+    `content`, so a reader answered from a built variant never reads the blob."""
     scene(db, scene_id)
-    row = db.get(ScenePreview, (scene_id, version))
+    options = [defer(ScenePreview.content)] if lazy else []
+    row = db.get(ScenePreview, (scene_id, version), options=options)
     owner = db.scalar(
         select(Revision.element_id).where(
             Revision.scene_id == scene_id, Revision.version == version
@@ -940,9 +945,10 @@ def preview(
     db: DbSession,
     max: Annotated[int | None, Query(ge=32, le=place_lod.PHOTO_MAX)] = None,
 ) -> Response:
-    row = visible_preview(db, scene_id, version)
-    content = preview_pixels(db, row)
-    if max and content.startswith(b"T2KF"):
+    row = visible_preview(db, scene_id, version, lazy=max is not None)
+    built = keyframes.peek((str(scene_id), version, max)) if max else None
+    content = built if built is not None else preview_pixels(db, row)
+    if built is None and max and content.startswith(b"T2KF"):
         longest = max
         content = keyframes.variant(
             (str(scene_id), version, longest),
