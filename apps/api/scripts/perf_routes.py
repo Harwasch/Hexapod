@@ -251,9 +251,16 @@ def start_server(url: str, port: int) -> tuple[subprocess.Popen[bytes], dict[str
     base = f"http://127.0.0.1:{port}"
     live = wait_for(base + "/healthz", spawned + 120)
     health = wait_for(base + "/api/v1/health", spawned + 120)
+    # What the first visitor after a deploy or restart waits for, on a server that is up.
+    started = time.perf_counter()
+    first = httpx.get(
+        base + "/api/v1/scenes", headers={"Authorization": "Bearer " + WRITE_TOKEN}, timeout=60
+    )
+    assert first.status_code == 200, first.text
     return process, {
         "first_healthz_ms": (live - spawned) * 1000,
         "first_health_db_ms": (health - spawned) * 1000,
+        "first_place_list_ms": (time.perf_counter() - started) * 1000,
     }
 
 

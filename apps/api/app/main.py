@@ -9,9 +9,10 @@ import logging
 import math
 import struct
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, MutableMapping
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
+from typing import Any
 
 from fastapi import Depends, FastAPI, Request, Response, status
 from fastapi.exceptions import RequestValidationError
@@ -22,6 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES
 
 from app.api.deps import restrict_phone_routes, scope_agent_request
@@ -136,8 +138,47 @@ def warm_admission() -> None:
         logger.warning("Admission database warm-up unavailable")
 
 
+async def warm_routes(app: FastAPI) -> None:
+    """Walk every route table once, so the first visitor after a start does not.
+
+    FastAPI builds an included router's matching table on the first request that walks
+    it, and a path that matches nothing walks them all: about 0.6 s here, paid by
+    whoever opened /scene first after a deploy or a restart. Sent to the router alone,
+    without the middleware, so it is not logged or rate limited as a request."""
+    scope: dict[str, Any] = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/__warm__",
+        "raw_path": b"/__warm__",
+        "root_path": "",
+        "query_string": b"",
+        "headers": [],
+        "client": ("127.0.0.1", 0),
+        "server": ("127.0.0.1", 0),
+        "app": app,
+        "state": {},
+    }
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(_: MutableMapping[str, Any]) -> None:
+        return None
+
+    started = time.perf_counter()
+    # The router answers a miss by raising, for the exception middleware to render.
+    with suppress(StarletteHTTPException):
+        await app.router(scope, receive, send)
+    logger.info("route tables built in %.0f ms", (time.perf_counter() - started) * 1000)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    if app.state.settings.api_warm_routes:
+        await warm_routes(app)
     async with worlds_lifespan(app):
         if app.state.settings.livekit_url:
             await asyncio.to_thread(warm_admission)
