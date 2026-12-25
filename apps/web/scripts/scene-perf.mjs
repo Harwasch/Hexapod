@@ -198,6 +198,25 @@ async function once(browser, url, data) {
   // Disk cache on: a second visit is what a returning person feels; this is the first.
   out.listReadyMs = Math.round(await page.evaluate(() => performance.now()));
 
+  // What the list waited on: the document, the last of its code, fonts, and the list itself.
+  out.listWaterfallMs = await page.evaluate(() => {
+    const ends = (test) =>
+      Math.round(
+        Math.max(
+          0,
+          ...performance
+            .getEntriesByType("resource")
+            .filter((e) => test(e.name))
+            .map((e) => e.responseEnd),
+        ),
+      );
+    return {
+      document: Math.round(performance.getEntriesByType("navigation")[0].responseEnd),
+      code: ends((n) => /\.(js|css)$/.test(n)),
+      fonts: ends((n) => /\.(woff2?|ttf)$/.test(n)),
+      list: ends((n) => /\/api\/v1\/scenes$/.test(n)),
+    };
+  });
   // Give the list a moment, as a person would, before choosing a place.
   await page.waitForTimeout(1500);
   // A person points at a card for a moment before clicking it.
