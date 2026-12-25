@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 const live = resolve(import.meta.dirname, "../../../tools/live");
 test.use({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2, trace: "off" });
 
-test("Stop offers an independent quality decision while the calibrated room stays live", async ({
+test("Stop asks no quality question while the calibrated room stays live", async ({
   page,
   request,
 }) => {
@@ -48,9 +48,9 @@ test("Stop offers an independent quality decision while the calibrated room stay
     expect(
       (await request.post(api + "/scenes/phone/" + initial.scanId + "/stop")).ok(),
     ).toBeTruthy();
-    const quality = page.getByRole("region", { name: "Improve scan" });
-    await expect(quality.getByRole("button", { name: /Make it better.*1–12/ })).toBeVisible();
     await expect(phone).toHaveAttribute("data-level", "Watch");
+    // The server builds on its own after Stop: no Fast/High/Max choice in the place.
+    await expect(page.getByRole("button", { name: /^(Fast|High|Max)/ })).toHaveCount(0);
     await expect
       .poll(() =>
         phone.locator("video").evaluate((video) => (video as HTMLVideoElement).readyState),
@@ -69,20 +69,16 @@ test("Stop offers an independent quality decision while the calibrated room stay
       buildJobId: null,
     });
     await menu.click();
-    await quality.getByRole("button", { name: /Make it better/ }).click();
-    await expect(quality.getByRole("button", { name: /Max.*4–12/ })).toBeVisible();
     expect(await (await request.get(path)).json()).toMatchObject({
       quality: null,
       buildJobId: null,
     });
     await page.mouse.move(900, 440);
-    if (process.env.OBSERVE_SHOTS === "1")
-      await page.screenshot({
-        path: resolve(live, "../../docs/images/live-reality/quality.jpg"),
-        quality: 80,
-      });
-    await quality.getByRole("button", { name: /High.*1–4/ }).click();
-    await expect(quality).toBeHidden();
+    // A phone on an older app still asks for High; the API keeps accepting it.
+    const build = await request.post(path + "/build", {
+      data: { scanId: initial.scanId, quality: "high", keepImproving: true },
+    });
+    expect(build.ok()).toBeTruthy();
     await menu.click();
     expect(await (await request.get(path)).json()).toMatchObject({
       quality: "high",

@@ -1,4 +1,5 @@
 import { captureUX } from "./sceneShots";
+import { seekTo } from "./timelineAxis";
 import { expect, test } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -17,7 +18,7 @@ test.use({
   trace: "off",
 });
 
-test("scan, choose High, observe a local rebuild and replay the scan", async ({
+test("scan, build High from an older phone, observe a local rebuild and replay the scan", async ({
   page,
   request,
 }) => {
@@ -63,7 +64,7 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
     await page.goto("/scene.html#" + scene);
     await expect(page.getByRole("slider", { name: "Time" })).toBeVisible();
     if (empty) {
-      await expect(page.getByText("No sensors")).toBeVisible();
+      await expect(page.getByText("Waiting for phone")).toBeVisible();
       await shot("empty");
       empty = false;
       await expect(page.getByText("Simulated")).toBeVisible();
@@ -124,41 +125,20 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
     await expect(page.locator(".agent-key")).toHaveCount(0);
     await shot("objects");
     await layer("Real").click();
-    const quality = page.getByRole("region", { name: "Improve scan" });
-    await expect(quality).toBeVisible();
     const menu = page.getByRole("button", { name: "Place menu" });
     await menu.click();
     await page.getByRole("switch", { name: "Keep improving" }).click();
     await menu.click();
-    await quality.getByRole("button", { name: /Make it better/ }).click();
+    // No quality choice after Stop: the server builds on its own. A phone on an older app
+    // still asks for High, and the API keeps accepting it.
+    await expect(page.getByRole("button", { name: /^(Fast|High|Max)/ })).toHaveCount(0);
     await shot("quality");
-    if (!movie) {
-      // A malformed grant or response must keep the chosen settings available.
-      let fail!: () => void;
-      const interrupted = new Promise<void>((resolve) => {
-        fail = resolve;
-      });
-      await page.route(
-        "**/scenes/*/build",
-        async (route) => {
-          await interrupted;
-          await route.fulfill({ body: "", status: 200 });
-        },
-        { times: 1 },
-      );
-      await quality.getByRole("button", { name: /High/ }).click();
-      await expect(quality.getByText("Building…")).toBeDisabled();
-      await shot("building");
-      fail();
-      await expect(quality.getByRole("alert")).toHaveText("Retry");
-      await expect(quality.getByRole("button", { name: /High/ })).toBeEnabled();
-      await shot("retry");
-    }
     const before = await snapshot();
     await layer("Shape").click();
-    await quality.getByRole("button", { name: /Make it better/ }).click();
-    await quality.getByRole("button", { name: /High/ }).click();
-    await expect(quality).toBeHidden();
+    const build = await request.post(path + "/build", {
+      data: { scanId: before.scene.scanId, quality: "high", keepImproving: true },
+    });
+    expect(build.ok()).toBeTruthy();
     await expect(page.locator('[data-registration="registered"]')).toHaveCount(2, {
       timeout: 30000,
     });
@@ -190,8 +170,11 @@ test("scan, choose High, observe a local rebuild and replay the scan", async ({
     await expect(stage).toHaveAttribute("data-moved", "0");
     await expect(stage).toHaveAttribute("data-movers", /person/);
     await shot("reality");
-    await page.getByRole("slider", { name: "Time" }).fill(String(scanTime));
-    await expect(stage).toHaveAttribute("data-at", String(scanTime));
+    await seekTo(page, scanTime);
+    // The slider moves on a warped axis; the seek still sends a real instant, within a step.
+    await expect
+      .poll(async () => Math.abs(Number(await stage.getAttribute("data-at")) - scanTime))
+      .toBeLessThan(1000);
     await expect(stage).toHaveAttribute("data-movers", "");
     await expect(stage).toHaveAttribute("data-tiles", "0");
     await expect(stage).toHaveAttribute("data-cameras", "1");
