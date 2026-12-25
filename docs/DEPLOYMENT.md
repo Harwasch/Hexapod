@@ -385,7 +385,7 @@ from the job ID, so stored uploads remain stored across app relaunches.
 | ----------------------------- | ---------- | ------- | --------------------------------------------------------------------- |
 | `WORKER_IDLE_S`               | —          | 2       | how often an empty queue is polled at first                           |
 | `WORKER_IDLE_BACKOFF_AFTER_S` | —          | 60      | then doubling once a period: 4, 8, 16 s a minute at a time…           |
-| `WORKER_IDLE_MAX_S`           | —          | 30      | …up to this                                                           |
+| `WORKER_IDLE_MAX_S`           | 4          | 30      | …up to this                                                           |
 | `WORKER_IDLE_EXIT_S`          | 300        | 900     | exit 0 after this long with nothing running or claimed; 0 never exits |
 
 The exit is only ever between jobs — a slot holding a job counts as busy, and the clock

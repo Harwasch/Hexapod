@@ -143,6 +143,12 @@ kill_timeout = "30s"
   # and without it a stopped worker stays stopped until `fly machine start`. "0" polls
   # forever, the old behaviour.
   WORKER_IDLE_EXIT_S = "300"
+  # Poll at most every 4 s inside that window rather than backing off to 30 s: a capture
+  # queued while the worker is still up waits only for its next poll (the API starts a
+  # stopped worker, but has no way to nudge a running one). The backoff is for a worker
+  # that never exits; this one does, and Neon suspends five minutes after the last poll
+  # whatever the interval.
+  WORKER_IDLE_MAX_S = "4"
   RESEARCH_IDLE_EXIT_S = "300"
   # Search by meaning (GET /api/v1/text-embeddings): SigLIP 2's text tower, loaded by the
   # API on the first search (~1 s; ~880 MB resident after, 1.03 GB peak while loading), so
