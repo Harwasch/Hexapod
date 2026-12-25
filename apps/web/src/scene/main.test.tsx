@@ -28,6 +28,10 @@ function setup(hash = "") {
       visible: vi.fn(),
       cutaway: vi.fn(),
       video: vi.fn(),
+      attach: () => ({
+        layer: { scenes: vi.fn(), select: vi.fn(), watch: () => () => undefined },
+        remove: vi.fn(),
+      }),
     },
     state: memory(),
     seek,

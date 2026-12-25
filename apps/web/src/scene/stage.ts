@@ -1,7 +1,7 @@
 import type { Sample } from "./sample";
 import * as T from "three";
 import type { Packet } from "@twin/live";
-import type { Context } from "./layers/layer";
+import type { Context, Layer } from "./layers/layer";
 import { scaleBar } from "./scale";
 import { cameras } from "./layers/cameras";
 import { mesh } from "./layers/mesh";
@@ -90,6 +90,8 @@ export function stage(
   let at: number | null = null;
   let scale: ReturnType<typeof scaleBar> = null;
   const watchers = new Set<() => void>();
+  /** Overlays drawn after the built-in layers (placeScenes/overlay.ts). */
+  const extras = new Set<Layer>();
   function invalidate() {
     if (disposed || request) return;
     request = requestAnimationFrame(() => {
@@ -118,6 +120,7 @@ export function stage(
         if (resolveHidden) l.group.visible = false;
       }
       baseline.frame?.(head);
+      extras.forEach((l) => l.frame?.(head));
       // Waking feedback belongs to the live head only, and follows the Live switch.
       wake.group.visible = at === null && layersByName.Live.group.visible;
       const phase = wake.frame();
@@ -340,8 +343,29 @@ export function stage(
       wake.leave(id);
       invalidate();
     },
+    /**
+     * Draw an overlay after the layers. `surfaces` are the drawn Mesh and Photo groups, so
+     * an overlay can style or move a scan's nodes. Returns its removal.
+     */
+    attach<L extends Layer>(make: (context: Context, surfaces: () => T.Object3D[]) => L) {
+      const layer = make(context, () => {
+        const active = review ?? layersByName;
+        return [active.Mesh.group, active.Photo.group];
+      });
+      extras.add(layer);
+      scene.add(layer.group);
+      invalidate();
+      const remove = () => {
+        extras.delete(layer);
+        scene.remove(layer.group);
+        void layer.dispose?.();
+        invalidate();
+      };
+      return { layer, remove };
+    },
     dispose() {
       disposed = true;
+      extras.forEach((l) => void l.dispose?.());
       delete host.dataset.waking;
       unsubscribe();
       resize.disconnect();
