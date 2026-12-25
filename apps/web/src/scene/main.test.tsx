@@ -6,6 +6,7 @@ import { App } from "./main";
 import { PairCode } from "./Pairing";
 import { keep } from "./pairing";
 import { forgetPrefetched } from "./prefetch";
+import { forgetPlaces } from "./remembered";
 import { join } from "./room";
 import { memory, type Snapshot } from "./store";
 
@@ -37,6 +38,7 @@ function setup(hash = "") {
 }
 afterEach(() => {
   forgetPrefetched();
+  forgetPlaces();
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.clearAllMocks();
@@ -156,6 +158,41 @@ test("loading and empty states are icons, never blank", async () => {
   act(() => update(scene.name, [], "Offline", scene));
   expect(screen.getByLabelText("Offline")).toBeVisible();
   expect(screen.getByRole("button", { name: "Reconnect" })).toBeVisible();
+});
+
+test("Back from a place shows the list at once, then refreshes it", async () => {
+  await import("./RoomView");
+  const request = setup();
+  request.mockImplementation((url) =>
+    json(url.endsWith("/scenes") ? [scene] : url.endsWith("/snapshot") ? snapshot : []),
+  );
+  render(<App />);
+  await within(await screen.findByRole("list")).findByText(scene.name);
+  act(() => {
+    history.replaceState(null, "", "/scene.html#one");
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  });
+  await screen.findByRole("heading", { name: scene.name });
+  let list!: (response: Response) => void;
+  request.mockImplementation((url) =>
+    url.endsWith("/scenes")
+      ? new Promise<Response>((done) => {
+          list = done;
+        })
+      : json([]),
+  );
+  act(() => {
+    history.replaceState(null, "", "/scene.html");
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  });
+  // Shown before the fresh read answers.
+  expect(within(screen.getByRole("list")).getByText(scene.name)).toBeVisible();
+  expect(screen.queryByRole("status", { name: "Loading places" })).toBeNull();
+  await act(async () => {
+    list(Response.json([{ ...scene, name: "Renamed" }]));
+    await Promise.resolve();
+  });
+  expect(await within(screen.getByRole("list")).findByText("Renamed")).toBeVisible();
 });
 
 test("an empty index never starts a room", async () => {

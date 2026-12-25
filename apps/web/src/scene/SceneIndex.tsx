@@ -6,6 +6,7 @@ import { PlaceMenu } from "./PlaceMenu";
 import { markVisit } from "./follow";
 import { NewPlace } from "./Pairing";
 import { loadRoomView, prefetchPlace } from "./prefetch";
+import { remembered } from "./remembered";
 import type { Capture, SiteSummary } from "@twin/contracts";
 import {
   apiBase,
@@ -183,9 +184,13 @@ function useActive(
 }
 
 export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => void }) {
-  const [scenes, setScenes] = useState<Scene[]>();
+  const [scenes, setScenes] = useState(() => remembered.scenes as Scene[] | undefined);
   const [images, setImages] = useState(new Map<string, string>());
-  const [simulated, setSimulated] = useState(new Set<string>());
+  const [simulated, setSimulated] = useState(() => remembered.simulated);
+  useEffect(() => {
+    if (scenes) remembered.scenes = scenes;
+    remembered.simulated = simulated;
+  }, [scenes, simulated]);
 
   const updateRows = useCallback((rows: Scene[]) => {
     const next = rows
