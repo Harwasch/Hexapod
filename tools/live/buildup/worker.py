@@ -507,12 +507,24 @@ Refine = Callable[[Tile, int, Writer], Awaitable[None]]
 
 
 class Builder:
-    def __init__(self, writer: Writer, refine: Refine | None):
+    # Keyframes are gathered this long into one tile, so a room is a few tiles
+    # rather than one per keyframe. A sensor's first tile gathers only briefly
+    # (its first splat came 4.2 to 7.8 s after the first frame), long enough
+    # for the viewer to draw the projected photo before Spark starts loading.
+    GATHER = 2.0
+    FIRST = 1.0
+
+    def __init__(
+        self, writer: Writer, refine: Refine | None, gather: float = GATHER, first: float = FIRST
+    ):
         self.writer = writer
         self.refine = refine
+        self.gather = gather
+        self.first = first
         self.queue: asyncio.Queue[tuple[Tile, int]] = asyncio.Queue(maxsize=2)
         self.available = asyncio.Event()
         self.pending: dict[str, list[tuple[Frame, np.ndarray]]] = {}
+        self.tiled: set[str] = set()
 
     async def add(self, frame: Frame) -> None:
         samples = frame.samples()
@@ -536,10 +548,11 @@ class Builder:
     async def publish(self) -> None:
         while True:
             await self.available.wait()
-            await asyncio.sleep(2)
+            await asyncio.sleep(self.gather if self.pending.keys() <= self.tiled else self.first)
             self.available.clear()
             batches, self.pending = self.pending, {}
-            for batch in batches.values():
+            for sensor, batch in batches.items():
+                self.tiled.add(sensor)
                 try:
                     tile = Tile(
                         [f for f, _ in batch], await asyncio.to_thread(fit, [s for _, s in batch])

@@ -1,9 +1,12 @@
+import asyncio
+import contextlib
 import json
 import struct
 from pathlib import Path
 
 import cv2
 import numpy as np
+import pytest
 
 from buildup.geometry import Frame, Selector, fit, splat_tiles
 from buildup.worker import Camera, Tile
@@ -202,3 +205,48 @@ def test_full_resolution_views_are_read_at_1024():
     )
     with pytest.raises(ValueError, match="Oversized"):
         unpack(row, huge.patch())
+
+
+@pytest.mark.asyncio
+async def test_a_sensors_first_tile_gathers_briefly() -> None:
+    from buildup.worker import Builder
+
+    class Recorder:
+        def __init__(self) -> None:
+            self.committed: list[tuple[str, float]] = []
+
+        async def commit(self, element: dict, blob: bytes, expected: int = 0) -> int:
+            self.committed.append((element["id"], asyncio.get_running_loop().time()))
+            return 1
+
+    writer = Recorder()
+    builder = Builder(writer, None, gather=0.3, first=0.05)  # type: ignore[arg-type]
+    loop = asyncio.get_running_loop()
+    task = asyncio.create_task(builder.publish())
+    try:
+        first = example()
+        start = loop.time()
+        await builder.add(first)
+        async with asyncio.timeout(2):
+            while not any(k.startswith("tile:") for k, _ in writer.committed):
+                await asyncio.sleep(0.005)
+        assert loop.time() - start < 0.2
+        second = example()
+        second.ms = 3000
+        start = loop.time()
+        await builder.add(second)
+        async with asyncio.timeout(2):
+            while sum(k.startswith("tile:") for k, _ in writer.committed) < 2:
+                await asyncio.sleep(0.005)
+        # Later keyframes still gather into a shared tile.
+        assert loop.time() - start >= 0.3
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+    assert [k for k, _ in writer.committed] == [
+        "kf:phone:1000",
+        "tile:kf:phone:1000",
+        "kf:phone:3000",
+        "tile:kf:phone:3000",
+    ]
