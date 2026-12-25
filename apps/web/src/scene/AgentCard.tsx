@@ -3,7 +3,7 @@ import { Box, Ellipsis, Play, RotateCcw, Send } from "lucide-react";
 import { getAgentEnabled, read, SceneError, sceneBase, sceneHeaders, setAgentEnabled } from "./api";
 import { usePopover } from "./usePopover";
 import { agentState, type AgentStatus } from "./agentStatus";
-import { Busy, Offline } from "./Status";
+import { Busy, Failed, Offline } from "./Status";
 
 const metrics = [
   ["psnr", "PSNR"],
@@ -205,7 +205,7 @@ export function AgentCard({ id }: { id: string }) {
           <Send />
         </button>
       </form>
-      {error && <span role="alert">Retry</span>}
+      {error && <Failed />}
     </section>
   );
 }

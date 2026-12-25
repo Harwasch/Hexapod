@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { LoaderCircle, RotateCw, WifiOff } from "lucide-react";
+import { CircleAlert, LoaderCircle, RotateCw, WifiOff } from "lucide-react";
 
 /**
  * The scene app's async states, one look everywhere: a spinner while something loads, the
@@ -34,4 +34,19 @@ export function Offline({
       )}
     </div>
   );
+}
+
+/** An action that did not go through: the alert icon and a one-word prompt. */
+export function Failed({ children = "Retry" }: { children?: ReactNode }) {
+  return (
+    <span role="alert" className="state-failed">
+      <CircleAlert aria-hidden />
+      {children}
+    </span>
+  );
+}
+
+/** A busy action button's icon: the spinner in place of its own icon. */
+export function Spinner() {
+  return <LoaderCircle className="spin" aria-hidden />;
 }

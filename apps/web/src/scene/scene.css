@@ -1234,3 +1234,13 @@ article h3 > svg {
   width: 20px;
   height: 20px;
 }
+.state-failed {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.state-failed svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}

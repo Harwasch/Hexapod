@@ -12,6 +12,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { Confirm, Undo } from "./Confirm";
+import { Failed } from "./Status";
 import { apiBase, isBrowserSession, read } from "./api";
 import { provenance, type Event, type Snapshot } from "./store";
 import type { join } from "./room";
@@ -153,7 +154,7 @@ function Scans({
               )}
             </div>
           ))}
-          {error && <div role="alert">{error}</div>}
+          {error && <Failed>{error}</Failed>}
         </section>
       )}
       {deleting && (

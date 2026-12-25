@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { join } from "./room";
+import { Failed } from "./Status";
 import type { Snapshot } from "./store";
 
 export function useImprovement(scene: Snapshot["scene"], session: ReturnType<typeof join> | null) {
@@ -27,7 +28,7 @@ export function useImprovement(scene: Snapshot["scene"], session: ReturnType<typ
           Keep improving
           <span />
         </button>
-        {failed && <span role="alert">Retry</span>}
+        {failed && <Failed />}
       </>
     ),
   };
