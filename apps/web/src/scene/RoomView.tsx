@@ -20,6 +20,7 @@ import { ViewSwitch } from "./ViewSwitch";
 import { useImprovement } from "./useImprovement";
 import { same } from "./same";
 import { Busy, Offline } from "./Status";
+import { PlaceScenes } from "./placeScenes/PlaceScenes";
 type Session = ReturnType<typeof join>;
 /**
  * Back to the list in this document, as the browser's Back does: no reload, so the list shows
@@ -162,6 +163,7 @@ export default function RoomView({
           />
         )}
         {session && <ScaleBar view={session.view} />}
+        {session && !history && <PlaceScenes session={session} place={model.scene.id} />}
         {session && !history && (
           <AfterStop
             key={model.scene.scanId}
