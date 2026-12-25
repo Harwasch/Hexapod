@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 import {
   ScanLine,
@@ -13,12 +13,52 @@ import {
 } from "lucide-react";
 import { Confirm, Undo } from "./Confirm";
 import { Failed } from "./Status";
-import { apiBase, isBrowserSession, read } from "./api";
+import { apiBase, isBrowserSession, read, SceneError } from "./api";
 import { provenance, type Event, type Snapshot } from "./store";
 import type { join } from "./room";
+import { readActivity, type Activity } from "./progress";
+import { duration, warp } from "./warp";
 
 type Session = ReturnType<typeof join>;
 const format = (ms: number) => new Date(ms).toLocaleTimeString("en-GB", { hour12: false });
+const clock = (ms: number) =>
+  new Date(ms).toLocaleTimeString("en-GB", { hour12: false, hour: "2-digit", minute: "2-digit" });
+/** Slider steps across the whole track: positions, not times. */
+const STEPS = 1_000_000;
+/** A revision this recent counts as data arriving. */
+const ARRIVING_MS = 15000;
+/** Activity re-read while data arrives, and while it does not. */
+const ACTIVITY_LIVE_MS = 5000;
+const ACTIVITY_IDLE_MS = 15000;
+
+/**
+ * The place's busy spans (revision times), re-read on a timer. `null` while unknown, and for
+ * good where the API has no activity route: the track is then linear, as before.
+ */
+function useActivity(place: string, start: number, live: boolean) {
+  const [activity, setActivity] = useState<Activity | null>(null);
+  useEffect(() => {
+    const request = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function tick() {
+      try {
+        const next = await readActivity(place, start, Date.now(), request.signal);
+        if (request.signal.aborted) return;
+        setActivity(next);
+      } catch (error) {
+        if (request.signal.aborted) return;
+        if (error instanceof SceneError && (error.status === 404 || error.status === 405)) return;
+      }
+      timer = setTimeout(() => void tick(), live ? ACTIVITY_LIVE_MS : ACTIVITY_IDLE_MS);
+    }
+    void tick();
+    return () => {
+      request.abort();
+      clearTimeout(timer);
+    };
+  }, [place, start, live]);
+  return activity;
+}
 function source(event: Event) {
   const key = event.payload.provenance;
   return typeof key === "string" && Object.hasOwn(provenance, key)
@@ -175,10 +215,13 @@ function Scans({
 export function Timeline({
   session,
   place,
+  live = false,
   onCursor,
 }: {
   session: Session;
   place: string;
+  /** A scan is recording and its phone is sending now. */
+  live?: boolean;
   onCursor: (t: number | null) => void;
 }) {
   const store = session.state.store;
@@ -198,6 +241,33 @@ export function Timeline({
     const timer = setInterval(() => setNow(Date.now()), 500);
     return () => clearInterval(timer);
   }, []);
+  const activity = useActivity(place, start, live);
+  const lastChange = activity?.lastChangeAt ? Date.parse(activity.lastChangeAt) : null;
+  const arriving = live || (lastChange !== null && now - lastChange < ARRIVING_MS);
+  const spans = useMemo(
+    () =>
+      activity?.spans.map((s) => ({ start: Date.parse(s.start), end: Date.parse(s.end) })) ?? null,
+    [activity],
+  );
+  // Unknown activity: one busy span, a linear track. Data arriving: the last few seconds are
+  // busy too, so Now never sits behind a collapsed gap while the phone sends.
+  const axis = warp(
+    start,
+    end,
+    spans === null
+      ? [{ start, end }]
+      : arriving
+        ? [
+            ...spans,
+            { start: Math.min(Math.max(lastChange ?? 0, end - ARRIVING_MS), end - 1000), end },
+          ]
+        : spans,
+  );
+  const skip = useRef(axis.skip);
+  useEffect(() => {
+    skip.current = axis.skip;
+  });
+  const at = (t: number) => String(100 * axis.toX(t)) + "%";
   useEffect(() => {
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -210,7 +280,8 @@ export function Timeline({
       if (cursor === null || until === null) return;
       timer = setTimeout(
         () => {
-          const t = cursor + Math.round(performance.now() - began);
+          // Playback runs busy time and jumps each collapsed gap.
+          const t = skip.current(cursor + Math.round(performance.now() - began));
           if (t >= until) {
             setUntil(null);
             setCursor(null);
@@ -278,21 +349,41 @@ export function Timeline({
           {play ? <Pause /> : <Play />}
         </button>
         <time>{format(cursor ?? end)}</time>
-        <div className="track">
+        <div
+          className="track"
+          // The axis, for tests that seek to an instant: [t0, t1, x0, x1] per segment.
+          data-axis={JSON.stringify(axis.segments.map((g) => [g.t0, g.t1, g.x0, g.x1]))}
+        >
           <input
             aria-label="Time"
             type="range"
-            min={start}
-            max={end}
-            value={cursor ?? end}
+            min={0}
+            max={STEPS}
+            value={cursor === null ? STEPS : Math.round(axis.toX(cursor) * STEPS)}
             aria-valuetext={format(cursor ?? end)}
-            onChange={(e) => jump(+e.target.value === end ? null : +e.target.value)}
+            onChange={(e) => {
+              const x = +e.target.value;
+              // Seeks send the real instant under the warped position.
+              jump(x >= STEPS ? null : Math.round(axis.toT(x / STEPS)));
+            }}
           />
+          {axis.gaps.map((gap) => (
+            <span
+              key={gap.t0}
+              className="gap"
+              data-gap-ms={gap.t1 - gap.t0}
+              title={format(gap.t0) + " – " + format(gap.t1)}
+              style={{
+                left: String(100 * gap.x0) + "%",
+                width: String(100 * (gap.x1 - gap.x0)) + "%",
+              }}
+            >
+              <b>{duration(gap.t1 - gap.t0)}</b>
+            </span>
+          ))}
           {scans.map((scan, i) => {
-            const left = (100 * (Date.parse(scan.startedAt) - start)) / (end - start);
-            const right = scan.stoppedAt
-              ? (100 * (Date.parse(scan.stoppedAt) - start)) / (end - start)
-              : 100;
+            const left = 100 * axis.toX(Date.parse(scan.startedAt));
+            const right = scan.stoppedAt ? 100 * axis.toX(Date.parse(scan.stoppedAt)) : 100;
             return (
               <button
                 key={scan.id}
@@ -310,16 +401,7 @@ export function Timeline({
               title={source(e) + " · " + e.kind + " · " + format(Date.parse(e.time))}
               aria-label={"Jump to " + e.kind}
               onClick={() => jump(Date.parse(e.time))}
-              style={{
-                left:
-                  String(
-                    Math.min(
-                      100,
-                      Math.max(0, (100 * (Date.parse(e.time) - start)) / (end - start)),
-                    ),
-                  ) + "%",
-                background: provenance[source(e)],
-              }}
+              style={{ left: at(Date.parse(e.time)), background: provenance[source(e)] }}
             />
           ))}
         </div>
@@ -329,8 +411,16 @@ export function Timeline({
             {then ? "As believed" : "Latest"}
           </button>
         )}
-        <button aria-pressed={cursor === null} onClick={() => jump(null)}>
-          <i className="red" /> Now
+        {!arriving && lastChange !== null && (
+          <span className="quiet">No new data since {clock(lastChange)}</span>
+        )}
+        <button
+          className="now"
+          aria-pressed={cursor === null}
+          data-arriving={arriving}
+          onClick={() => jump(null)}
+        >
+          <i className={arriving ? "red pulse" : undefined} /> Now
         </button>
       </footer>
     </>
