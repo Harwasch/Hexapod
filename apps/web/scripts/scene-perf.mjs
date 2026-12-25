@@ -16,7 +16,8 @@
 // - list: navigation start to the first place card on screen (Places list ready to use).
 // - open: from a click on the Office card (hovered 300 ms first), to its first mesh chunk drawn, first splats drawn, and
 //   Spark's sort settled; plus every API request the open made, so duplicate fetches show.
-// - orbit: frame rate and frame times over a 10 s mouse orbit, and React commits during it.
+// - orbit: frame rate, frame times and main-thread script time per frame over a 10 s mouse
+//   orbit, and React commits during it.
 // - idle: React commits during 10 s with the camera still (a poll that re-renders shows here).
 // - heap: JS heap in use after the place settled and after the orbit.
 
@@ -155,10 +156,12 @@ async function route(page, data) {
   return requests;
 }
 
-async function heap(cdp) {
+async function metric(cdp, name) {
   const { metrics } = await cdp.send("Performance.getMetrics");
-  const used = metrics.find((m) => m.name === "JSHeapUsedSize")?.value ?? 0;
-  return Math.round(used / 1e5) / 10;
+  return metrics.find((m) => m.name === name)?.value ?? 0;
+}
+async function heap(cdp) {
+  return Math.round((await metric(cdp, "JSHeapUsedSize")) / 1e5) / 10;
 }
 
 const quantile = (list, q) => {
@@ -278,6 +281,7 @@ async function once(browser, url, data) {
     requestAnimationFrame(step);
   });
   if (profileOut) await cdp.send("Profiler.start");
+  const script0 = await metric(cdp, "ScriptDuration");
   await page.mouse.move(cx, cy);
   await page.mouse.down();
   const start = Date.now();
@@ -288,6 +292,7 @@ async function once(browser, url, data) {
     i++;
   }
   await page.mouse.up();
+  const script = (await metric(cdp, "ScriptDuration")) - script0;
   if (profileOut) {
     const { profile } = await cdp.send("Profiler.stop");
     writeFileSync(profileOut + ".orbit.cpuprofile", JSON.stringify(profile));
@@ -306,6 +311,8 @@ async function once(browser, url, data) {
   out.orbitFrameP95Ms = Math.round(quantile(orbit.frames, 0.95));
   out.orbitLongFrames = orbit.frames.filter((f) => f > 100).length;
   out.orbitCommits = orbit.commits;
+  // Main-thread JavaScript per drawn frame, the part of a frame this code controls.
+  out.orbitScriptMsPerFrame = Math.round((script * 1000 * 100) / orbit.frames.length) / 100;
   out.orbitMoves = i;
   out.heapAfterOrbitMB = await heap(cdp);
   await context.close();

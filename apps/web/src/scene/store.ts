@@ -18,6 +18,26 @@ export const provenance = {
 };
 export const modelPrefix = "agent:model:";
 
+/** Parsed row times, once per row object (rows are replaced, never edited, on change). */
+const parsed = new WeakMap<object, [number, number | null]>();
+function times(e: Element) {
+  let hit = parsed.get(e);
+  if (!hit) {
+    hit = [Date.parse(e.createdAt), e.supersededAt ? Date.parse(e.supersededAt) : null];
+    parsed.set(e, hit);
+  }
+  return hit;
+}
+const eventTimes = new WeakMap<object, number>();
+function eventTime(e: Event) {
+  let hit = eventTimes.get(e);
+  if (hit === undefined) {
+    hit = Date.parse(e.time);
+    eventTimes.set(e, hit);
+  }
+  return hit;
+}
+
 export function memory() {
   const store = createStore(() => ({
     version: 0,
@@ -27,15 +47,24 @@ export function memory() {
     elements: [] as Element[],
     events: [] as Event[],
   }));
+  // Every layer asks for the same instant each frame (the live head, or a seek), so the
+  // answer is kept until the rows or the instant change. Callers only read it.
+  let last: { ms: number; source: object; elements: Element[]; events: Event[] } | undefined;
   const at = (ms: number) => {
-    const { events, elements } = store.getState().review ?? store.getState();
-    return {
-      elements: elements.filter(
-        (e) =>
-          Date.parse(e.createdAt) <= ms && (!e.supersededAt || ms < Date.parse(e.supersededAt)),
-      ),
-      events: events.filter((e) => Date.parse(e.time) <= ms),
-    };
+    const source = store.getState().review ?? store.getState();
+    if (last?.ms !== ms || last.source !== source) {
+      const { events, elements } = source;
+      last = {
+        ms,
+        source,
+        elements: elements.filter((e) => {
+          const [created, superseded] = times(e);
+          return created <= ms && (superseded === null || ms < superseded);
+        }),
+        events: events.filter((e) => eventTime(e) <= ms),
+      };
+    }
+    return { elements: last.elements, events: last.events };
   };
   function apply(d: Delta) {
     const state = store.getState();
