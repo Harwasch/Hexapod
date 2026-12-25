@@ -128,4 +128,21 @@ extension PlaceTests {
     let body = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(bare)) as? [String: Any])
     XCTAssertEqual(Set(body.keys), ["latitude", "longitude"])
   }
+
+  /// Older servers reject extra fields: a nil field is left out, never sent as null.
+  func testStartAndMatchBodiesNeverCarryNullKeys() throws {
+    func text(_ data: Data) -> String { String(decoding: data, as: UTF8.self) }
+    var request = PlaceRequest(location: PlaceLocation(latitude: 1, longitude: 2))
+    request.session = ScanSession(arSessionId: UUID())
+    let start = try request.start(UUID())
+    XCTAssertFalse(text(start).contains("null"), text(start))
+    let body = try XCTUnwrap(JSONSerialization.jsonObject(with: start) as? [String: Any])
+    XCTAssertEqual(Set(body.keys), ["scanId", "name", "provisional", "location", "keyframes", "arSessionId"])
+    let bare = try PlaceRequest(location: nil).start(UUID())
+    XCTAssertFalse(text(bare).contains("null"), text(bare))
+    let bareBody = try XCTUnwrap(JSONSerialization.jsonObject(with: bare) as? [String: Any])
+    XCTAssertEqual(Set(bareBody.keys), ["scanId", "name", "provisional", "keyframes"])
+    let match = try JSONEncoder().encode(PlaceRequest(location: nil))
+    XCTAssertEqual(text(match), #"{"keyframes":[]}"#)
+  }
 }
