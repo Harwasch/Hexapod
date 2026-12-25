@@ -272,7 +272,7 @@ def percentile(values: list[float], fraction: float) -> float:
 def timed(client: httpx.Client, method: str, path: str, runs: int, **kwargs: Any) -> dict[str, Any]:
     samples: list[float] = []
     server: list[float] = []
-    size = 0
+    size = wire = 0
     status = 0
     first = 0.0
     for run in range(runs):
@@ -283,12 +283,15 @@ def timed(client: httpx.Client, method: str, path: str, runs: int, **kwargs: Any
             first = elapsed
         samples.append(elapsed)
         status, size = response.status_code, len(response.content)
+        wire = response.num_bytes_downloaded
         timing = response.headers.get("server-timing", "")
         if "dur=" in timing:
             server.append(float(timing.split("dur=")[1].split(",")[0]))
     return {
         "status": status,
         "bytes": size,
+        # As sent: smaller than `bytes` when the answer was compressed.
+        "wire_bytes": wire,
         "first_ms": round(first, 2),
         "p50_ms": round(statistics.median(samples), 2),
         "p95_ms": round(percentile(samples, 0.95), 2),
@@ -435,7 +438,7 @@ def compare(before_path: Path, after_path: Path) -> None:
             if isinstance(value, dict):
                 found.update(flat(value, name + " / "))
             elif isinstance(value, int | float) and (
-                key.endswith("_ms") or name.startswith("queries")
+                key.endswith(("_ms", "wire_bytes")) or name.startswith("queries")
             ):
                 found[name] = float(value)
         return found
