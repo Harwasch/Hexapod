@@ -55,17 +55,25 @@ import XCTest
     element.tap()
     screenshot(shot)
   }
-  /// A started scan renames home.record to scan.stop or covers it with the place
-  /// prompt. Run 50985322710 lost one tap while the simulator stalled (11 s to check
-  /// for interruptions, 15 s to synthesize the event) and the app never saw it, so a
-  /// Record that is still showing after 10 s gets one more tap. An app that ignores
-  /// taps still fails, and the retry cannot stop a scan: home.record is gone by then.
-  private func startRecording(shot: String, file: StaticString = #filePath, line: UInt = #line) {
+  /// Record opens the place picker first; `place` is the row to tap (New place by default).
+  /// A started scan renames home.record to scan.stop. Run 50985322710 lost one tap while
+  /// the simulator stalled (11 s to check for interruptions, 15 s to synthesize the event)
+  /// and the app never saw it, so a Record that is still showing after 10 s gets one more
+  /// tap. An app that ignores taps still fails, and the retry cannot stop a scan:
+  /// home.record is gone by then.
+  private func startRecording(shot: String, place: String = "picker.new",
+    file: StaticString = #filePath, line: UInt = #line) {
     tap("home.record", shot: shot, file: file, line: line)
+    pickPlace(place, shot: shot, file: file, line: line)
     let record = app.buttons["home.record"].firstMatch
     let started = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: record)
     guard XCTWaiter.wait(for: [started], timeout: 10) != .completed else { return }
     tap("home.record", shot: shot + " retry", file: file, line: line)
+    pickPlace(place, shot: shot + " retry", file: file, line: line)
+  }
+  private func pickPlace(_ place: String, shot: String, file: StaticString = #filePath, line: UInt = #line) {
+    guard app.buttons[place].firstMatch.waitForExistence(timeout: 10) else { return }
+    tap(place, shot: shot + " place", file: file, line: line)
   }
   private func waitFor(_ predicate: NSPredicate, on element: XCUIElement,
     timeout: TimeInterval = 30, file: StaticString = #filePath, line: UInt = #line) {
@@ -117,28 +125,27 @@ import XCTest
     openCamera()
     waitUntilReady(app.buttons["home.record"])
     screenshot("Main")
-    startRecording(shot: "Matching")
-    visible("scan.mesh")
-    visible("place.join")
+    tap("home.record", shot: "Matching")
+    // The place is picked before Scan: no guess and no join prompt during it.
+    visible("picker.new")
     screenshot("Place")
-    tap("place.join", shot: "Match accepted")
+    tap("picker.new", shot: "New place picked")
+    visible("scan.mesh")
+    XCTAssertFalse(app.descendants(matching: .any)["place.join"].exists)
     visible("scan.live")
     visible("scan.tip")
     screenshot("Scanning")
     tap("scan.stop", shot: "Stopping")
-    // The sheet can open at 0%. In run 51656399423 the main thread missed a
-    // 30 s accessibility query and the next snapshot had the menu but still
-    // showed upload.progress. Wait for the sheet, then storage, before choosing.
-    visible("quality.placeMenu")
-    visible("upload.complete")
-    waitUntilReady(app.buttons["quality.build"])
-    waitFor(NSPredicate(format: "selected == true"), on: app.buttons["quality.high"])
+    // No quality choice after Stop: one step bar, in words, then Make it better.
+    visible("build.step")
+    XCTAssertFalse(app.buttons["quality.build"].exists)
+    XCTAssertFalse(app.buttons["train.start"].exists)
     screenshot("Quality")
-    tap("quality.build", shot: "Submitted")
-    let progress = app.descendants(matching: .any)["train.progress"].firstMatch
-    waitFor(NSPredicate(format: "value == %@", "46%"), on: progress)
+    let step = app.descendants(matching: .any)["build.step"].firstMatch
+    waitFor(NSPredicate(format: "value == %@", "Uploading 100%"), on: step)
+    visible("build.improve")
     screenshot("Building")
-    tap("building.place", shot: "Opening place")
+    tap("build.place", shot: "Opening place")
     visible("place.record")
     visible("viewer.canvas")
     screenshot("PlaceDetail")
@@ -157,8 +164,8 @@ import XCTest
     XCTAssertFalse(app.descendants(matching: .any)["scan.live"].exists)
     screenshot("Reconnecting")
     tap("scan.stop", shot: "Saved despite disconnect")
-    visible("quality.resume")
-    tap("quality.resume", shot: "Recording resumed")
+    visible("build.resume")
+    tap("build.resume", shot: "Recording resumed")
     visible("scan.stop")
     app.terminate()
   }
@@ -172,12 +179,10 @@ import XCTest
     visible("scan.tip")
     screenshot("Mesh coverage")
     tap("scan.stop", shot: "Saving")
-    tap("quality.fast", shot: "Fast")
-    tap("quality.build", shot: "Build")
-    visible("result.close", timeout: 60)
-    XCTAssertFalse(app.buttons["result.share"].exists)
-    XCTAssertFalse(app.buttons["quality.build"].exists)
-    tap("result.close", shot: "Done")
+    visible("build.step")
+    XCTAssertFalse(app.buttons["quality.fast"].exists)
+    XCTAssertFalse(app.buttons["train.start"].exists)
+    tap("build.close", shot: "Done")
     tap("home.captures", shot: "Captures")
     openLatestScan()
     screenshot("Capture detail")
@@ -213,8 +218,12 @@ import XCTest
     launchFixture()
     startRecording(shot: "Training scan started")
     tap("scan.stop", shot: "Training scan saved")
-    tap("quality.fast", shot: "Fast")
-    tap("quality.build", shot: "Build")
+    // On-phone training lives on the place detail, not the post-scan screen.
+    tap("build.close", shot: "Post-scan closed")
+    tap("home.captures", shot: "Places")
+    openLatestScan()
+    tap("train.start", shot: "Train on phone")
+    tap("train.begin", shot: "Training started")
     visible("result.close", timeout: 60)
     XCTAssertFalse(app.buttons["result.share"].exists)
     visible("result.orbit")
