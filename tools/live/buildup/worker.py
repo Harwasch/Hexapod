@@ -695,7 +695,7 @@ async def serve(
 ) -> None:
     """Run until the room drops, then persist mesh changes still pending.
 
-    The archive writes every `interval` seconds over HTTP, not the room, so a
+    The archive writes shortly after each change over HTTP, not the room, so a
     disconnect or shutdown inside that window would otherwise lose them.
     """
 
