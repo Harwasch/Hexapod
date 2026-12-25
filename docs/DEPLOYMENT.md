@@ -1102,7 +1102,11 @@ selector), which is **not** the scheme the provider hands you — rewrite it.
 `sslmode` of its own.
 
 Migrations run from `fly.toml`'s `release_command`, so a deploy whose migration fails does
-not replace the running version. Back up with the provider's tooling; the schema is small
+not replace the running version. Every lock a migration waits for is bounded by
+`ALEMBIC_LOCK_TIMEOUT` (default `15s`; `0` waits forever): Postgres queues each later
+reader of a table behind a waiting exclusive lock, so an unbounded wait behind one long
+reader stalled every request touching that table. A release that fails with `lock timeout`
+changed nothing; deploy again. Back up with the provider's tooling; the schema is small
 and the heavy data lives in ion and R2.
 
 Neon scales its compute to zero after five minutes with no queries, which an idle
