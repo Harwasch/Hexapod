@@ -259,6 +259,9 @@ async function once(browser, url, data) {
   const tally = {};
   for (const r of opened) tally[r] = (tally[r] ?? 0) + 1;
   out.openRequests = tally;
+  // The same preview (version and size) asked for twice is a wasted download.
+  const previewReads = requests.slice(before).filter((r) => r.includes("/previews/"));
+  out.duplicatePreviews = previewReads.length - new Set(previewReads).size;
   out.heapSettledMB = await heap(cdp);
 
   // Idle: camera still, polls running.
@@ -277,6 +280,14 @@ async function once(browser, url, data) {
     perf.commits0 = perf.commits;
     let last = performance.now();
     perf.running = true;
+    // Event Timing: how long the page took to handle the press that starts the orbit.
+    perf.input = {};
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) {
+        const took = e.processingEnd - e.processingStart;
+        perf.input[e.name] = Math.max(perf.input[e.name] ?? 0, took);
+      }
+    }).observe({ type: "event", durationThreshold: 16, buffered: false });
     const step = (t) => {
       perf.frames.push(t - last);
       last = t;
@@ -307,6 +318,7 @@ async function once(browser, url, data) {
     return {
       frames: perf.frames.slice(1),
       commits: perf.commits - perf.commits0,
+      input: perf.input,
     };
   });
   const total = orbit.frames.reduce((a, b) => a + b, 0);
@@ -315,6 +327,9 @@ async function once(browser, url, data) {
   out.orbitFrameP95Ms = Math.round(quantile(orbit.frames, 0.95));
   out.orbitLongFrames = orbit.frames.filter((f) => f > 100).length;
   out.orbitCommits = orbit.commits;
+  // Slowest handling of the press and of a drag step (ms; 0 when all were under 16 ms).
+  out.pressHandlerMs = Math.round(orbit.input.pointerdown ?? 0);
+  out.dragHandlerMs = Math.round(orbit.input.pointermove ?? 0);
   // Main-thread JavaScript per drawn frame, the part of a frame this code controls.
   out.orbitScriptMsPerFrame = Math.round((script * 1000 * 100) / orbit.frames.length) / 100;
   out.orbitMoves = i;
