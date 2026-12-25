@@ -138,8 +138,8 @@ import XCTest
     tap("scan.stop", shot: "Stopping")
     // No quality choice after Stop: one step bar, in words, then Make it better.
     visible("build.step")
-    XCTAssertFalse(app.buttons["quality.build"].exists)
-    XCTAssertFalse(app.buttons["train.start"].exists)
+    XCTAssertFalse(app.descendants(matching: .any)["quality.build"].exists)
+    XCTAssertFalse(app.descendants(matching: .any)["train.start"].exists)
     screenshot("Quality")
     let step = app.descendants(matching: .any)["build.step"].firstMatch
     waitFor(NSPredicate(format: "value == %@", "Uploading 100%"), on: step)
@@ -180,8 +180,8 @@ import XCTest
     screenshot("Mesh coverage")
     tap("scan.stop", shot: "Saving")
     visible("build.step")
-    XCTAssertFalse(app.buttons["quality.fast"].exists)
-    XCTAssertFalse(app.buttons["train.start"].exists)
+    XCTAssertFalse(app.descendants(matching: .any)["quality.fast"].exists)
+    XCTAssertFalse(app.descendants(matching: .any)["train.start"].exists)
     tap("build.close", shot: "Done")
     tap("home.captures", shot: "Captures")
     openLatestScan()
