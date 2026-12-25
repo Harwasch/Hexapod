@@ -303,19 +303,119 @@
     "previewVersion": 78
   },
   "upload": {
-    "value": null,
-    "reason": "API storage is S3 only (apps/api/app/storage: s3, null); the local path needs MinIO from infra/docker-compose.yml, and this machine has no docker or minio binary. apps/ios/Modules/Upload needs an S3 endpoint too."
+    "method": "tools/bench/upload_bench.py: real API multipart endpoints (uvicorn, local PostGIS) with S3Storage on moto's S3 server, loopback; web uploader walk (uploads.ts) in Python, one connection, parts in order",
+    "fileMB": 100,
+    "partSizeBytes": 8388608,
+    "parts": 12,
+    "throughputMBps": 105.5,
+    "uploadS": 0.95,
+    "runs": 5,
+    "throughputRangeMBps": [
+      97.1,
+      136.9
+    ],
+    "intactAfterUpload": true,
+    "resume": {
+      "interruptedAtPercent": 50.3,
+      "partsKept": 6,
+      "firstLegS": 0.2,
+      "resumeLegS": 0.59,
+      "resumeToFirstNewPartMs": 47.9,
+      "bytesResent": 0,
+      "intactAfterResume": true
+    }
   },
   "photoQuality": {
-    "value": null,
-    "reason": "PSNR/LPIPS on held-out frames is tools/pipeline/holdout_error.py, which needs CUDA (gsplat has no CPU rasteriser); GPU/Modal not allowed tonight"
+    "method": "tools/bench/photo_build.py + photo_quality.py: Office capture (local .hexcap copy, 2026-12-23), Photo layer built by fullres_photo.build at live (640x360, q88) and Fast (1920x1080, q90) size; every 4th keyframe held out; patches of the 8 nearest kept keyframes rendered from the held-out camera at 960x540 (CPU, viewer's depthPatch mesh); scores over covered pixels",
+    "evalSize": [
+      960,
+      540
+    ],
+    "keyframes": 83,
+    "heldOut": 21,
+    "scored": 21,
+    "coverage": 0.9575,
+    "live": {
+      "psnr": 22.2137,
+      "ssim": 0.806,
+      "lpips": 0.1783
+    },
+    "fast": {
+      "psnr": 21.8958,
+      "ssim": 0.7968,
+      "lpips": 0.1473
+    },
+    "lpipsNet": "alex (lpips 0.1, CPU)",
+    "liveSource": "640x360 q88 keyframes from the .hexcap at the live keyframe rule (no LiveKit compression: an upper bound on the live photo)",
+    "note": "higher PSNR/SSIM and lower LPIPS are better; per-frame rows in the run dir",
+    "recordedLive": {
+      "evalSize": [
+        640,
+        360
+      ],
+      "keyframes": 45,
+      "heldOut": 11,
+      "scored": 11,
+      "coverage": 0.9041,
+      "recorded": {
+        "psnr": 16.0366,
+        "ssim": 0.6231,
+        "lpips": 0.3624
+      },
+      "method": "the keyframes the live worker stored for Office (local dump, API read fix applied), every 4th held out, rendered from the 8 nearest others at their own 640x360; ground truth is the stored live frame itself"
+    }
   },
   "reconstruction": {
-    "value": null,
-    "reason": "Fast/High reconstruction runs on GPU (Modal); not allowed tonight"
+    "fast": {
+      "method": "fullres_photo.build (the photo-fullres recipe, CPU only, threads=2) on the Office .hexcap, under heavy at 4 cores; bundle unpack excluded",
+      "seconds": 33.06,
+      "unpackS": 0.08,
+      "keyframes": 83,
+      "tiles": 11,
+      "splats": 491689,
+      "decodeS": 30.71,
+      "fitS": 2.29,
+      "outputSize": [
+        1920,
+        1080
+      ],
+      "heldOut": {
+        "psnr": 21.8958,
+        "ssim": 0.7968,
+        "lpips": 0.1473
+      }
+    },
+    "high": {
+      "value": null,
+      "reason": "Quality High (photo-reconstruct: gsplat training) runs only on Modal GPU. Its one cheap config, infra/modal/smoke_remote.py, trains on the synthetic tree (not this capture) against a target app that is not deployed (twin-pipeline-gsplat-upgrade-smoke) or, with --force-production, the production twin-pipeline app and R2 bucket. Deploying or writing production storage is outside a measurement run; $0 of Modal spent."
+    }
   },
   "agent": {
-    "value": null,
-    "reason": "time to first committed version and judge score need the agent runtime (paid model calls) in tools/live/agent, which overnight workers must not touch"
+    "timeToFirstCommitS": {
+      "value": 20.1,
+      "byLayer": {
+        "agent/big": 32.2,
+        "agent/shell": 20.1,
+        "agent/small": 20.6
+      },
+      "scanS": 66.4,
+      "method": "recorded Office session 2026-12-23 (local dump): first agent/* element created_at minus scan started_at; not a rerun"
+    },
+    "judge": {
+      "classical": {
+        "psnr": 8.177370294801293,
+        "lpips": 0.7834699511528015,
+        "depthMm": 407.266715932115
+      },
+      "training": 35,
+      "held": 10,
+      "versionsScored": 0,
+      "method": "python -m agent.replay <Office folder> (read-only, CPU LPIPS, EGL), the judge's own scorer; Modal not needed ($0)",
+      "caveat": "the dump has no agent version history (agent/versions is API-only), so only the classical photo-mesh baseline is scored; 42 of 45 stored live keyframes are the pre-fix portrait images (apps/api keyframes.py) and agent.evidence reads them uncorrected, which dominates this score"
+    }
+  },
+  "quality": {
+    "at": "2026-12-25T07:17:03+00:00",
+    "command": "bash tools/bench/quality.sh baseline"
   }
 }
