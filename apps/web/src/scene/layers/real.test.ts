@@ -108,9 +108,10 @@ const settle = (layer: Layer, check: () => void) =>
 test("the live mesh shows the photo that sees it, and reads that photo's full frame at once", async () => {
   const { context, calls, stats } = fixture([{ version: 1, pose: [0, 0, 0, 0, 0, 0, 1] }]);
   // Frames run only when the layer asks for one, as on the stage.
-  let layer: Layer | undefined;
-  context.invalidate.mockImplementation(() => setTimeout(() => layer?.frame?.(Infinity)));
-  layer = real(context);
+  const holder: { layer?: Layer } = {};
+  context.invalidate.mockImplementation(() => setTimeout(() => holder.layer?.frame?.(Infinity)));
+  const layer = real(context);
+  holder.layer = layer;
   layer.frame?.(Infinity);
   await vi.waitFor(() => expect(stats.realTextured).toBe("1"));
   expect(calls).toContain("1@160");
