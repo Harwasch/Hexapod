@@ -523,15 +523,32 @@ async def running(archive: MeshArchive, until, timeout: float = 2.0) -> None:
 @pytest.mark.asyncio
 async def test_a_piece_is_written_shortly_after_it_arrives() -> None:
     writer = FakeWriter()
-    archive = MeshArchive(writer, interval=0.05)
-    archive.offer("phone", chunk(7, 0))
-    start = asyncio.get_running_loop().time()
-    await running(archive, lambda: writer.writes, timeout=1.0)
-    # The old fixed tick waited up to 2 s before the first request.
-    assert asyncio.get_running_loop().time() - start < 0.5
-    archive.offer("phone", chunk(7, 1, "update"))
-    await running(archive, lambda: len(writer.writes) == 2, timeout=1.0)
-    assert writer.batches == [1, 1]
+    archive = MeshArchive(writer, interval=0.05, rewrite=0.3)
+    loop = asyncio.get_running_loop()
+
+    async def until(done) -> float:
+        async with asyncio.timeout(1.0):
+            while not done():
+                await asyncio.sleep(0.005)
+        return loop.time()
+
+    task = asyncio.create_task(archive.run())
+    try:
+        start = loop.time()
+        archive.offer("phone", chunk(7, 0))
+        archive.offer("phone", chunk(8, 0))
+        # The old fixed tick waited up to 2 s before the first request.
+        saved = await until(lambda: writer.writes)
+        assert saved - start < 0.5
+        archive.offer("phone", chunk(9, 0))  # a new chunk: prompt again
+        archive.offer("phone", chunk(7, 1, "update"))  # a rewrite waits `rewrite`
+        assert await until(lambda: len(writer.writes) == 3) - saved < 0.25
+        assert await until(lambda: len(writer.writes) == 4) - saved >= 0.3
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+    assert writer.batches == [2, 1, 1]
 
 
 @pytest.mark.asyncio
@@ -573,3 +590,46 @@ async def test_a_failed_write_waits_for_the_retry_delay() -> None:
     with pytest.raises(TimeoutError):
         await running(archive, lambda: len(writer.batches) > 1, timeout=0.2)
     assert writer.batches == [1]
+
+
+@pytest.mark.asyncio
+async def test_a_steady_trickle_of_merges_is_not_held_forever() -> None:
+    """Removes < settle apart for longer than the maximum hold still get written."""
+    writer = FakeWriter()
+    archive = MeshArchive(writer, interval=0.02, settle=0.1, hold=0.3)
+    await scanned(writer, archive, 100)
+    task = asyncio.create_task(archive.run())
+    try:
+        for anchor in range(12):  # 0.6 s of removes, 50 ms apart
+            archive.offer("phone", remove(anchor))
+            await asyncio.sleep(0.05)
+        # Still arriving, yet the first merges have waited past the 0.3 s hold.
+        assert writer.removed
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+
+@pytest.mark.asyncio
+async def test_a_changing_chunk_is_rewritten_no_more_often_than_the_old_tick() -> None:
+    writer = FakeWriter()
+    archive = MeshArchive(writer, interval=0.01, rewrite=0.3)
+    task = asyncio.create_task(archive.run())
+    try:
+        start = asyncio.get_running_loop().time()
+        for i in range(40):  # one chunk updating every 15 ms for 0.6 s
+            archive.offer("phone", chunk(7, i, "add" if i == 0 else "update"))
+            await asyncio.sleep(0.015)
+        first = writer.writes[0]
+        async with asyncio.timeout(2):
+            while archive.pending:
+                await asyncio.sleep(0.01)
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+    # The first save is prompt; later saves of the same chunk are rewrite apart.
+    assert first[0] == "mesh:phone:7"
+    assert len(writer.writes) <= 1 + (asyncio.get_running_loop().time() - start) / 0.3 + 1
+    assert writer.writes[-1][2] == chunk(7, 39, "update")

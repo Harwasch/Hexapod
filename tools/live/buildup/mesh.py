@@ -98,6 +98,16 @@ class MeshArchive:
     # A sensor's removes wait until none arrived for `settle` seconds, so the
     # burst guard always judges one reset whole, however short `interval` is.
     settle: float = 0.3
+    # ...but no remove waits longer than `hold`, or a steady trickle of merges
+    # would never be written.
+    hold: float = 1.0
+    # A chunk saved less than `rewrite` seconds ago waits for its next save, so
+    # a chunk ARKit keeps refining is stored no more often than the old 2 s tick
+    # (each save is a new revision with the whole packet). A first save is prompt.
+    rewrite: float = 2.0
+    stored_at: dict[str, int] = field(default_factory=dict)
+    # Upserts waiting for `rewrite`, with the worker ms each becomes due.
+    deferred: dict[str, int] = field(default_factory=dict)
     pending: dict[str, Change] = field(default_factory=dict)
     offered: asyncio.Event = field(default_factory=asyncio.Event)
     held: set[str] = field(default_factory=set)
@@ -165,11 +175,12 @@ class MeshArchive:
                 self.discard_remove(key)
                 self.refuse(owner(key), "stopped", 1)
 
-    def guard(self, settle: float = 0.0) -> set[str]:
+    def guard(self, settle: float = 0.0, hold: float = 1.0) -> set[str]:
         """Keep the stored chunks when one flush would remove most of a sensor's mesh.
 
         Returns the removes held back because their sensor's run of removes
-        may still be arriving (newest younger than `settle` seconds).
+        may still be arriving (newest younger than `settle` seconds), unless
+        the oldest has already waited `hold` seconds.
         """
         removes: dict[str, list[str]] = {}
         for key, change in self.pending.items():
@@ -179,7 +190,8 @@ class MeshArchive:
         if settle > 0:
             now = ms()
             for sensor, keys in list(removes.items()):
-                if now - max(self.pending[k].created for k in keys) < settle * 1000:
+                created = [self.pending[k].created for k in keys]
+                if now - max(created) < settle * 1000 and now - min(created) < hold * 1000:
                     held.update(keys)
                     del removes[sensor]
         for sensor, keys in removes.items():
@@ -194,8 +206,9 @@ class MeshArchive:
         self.refused = {}
         return held
 
-    async def flush(self, settle: float = 0.0) -> None:
+    async def flush(self, settle: float = 0.0, rewrite: float = 0.0) -> None:
         self.held = set()
+        self.deferred = {}
         # A timeout (including cancellation while announcing) can happen
         # after the server committed. Reconcile before sending anything again.
         if any(value.uncertain for value in self.pending.values()):
@@ -205,9 +218,19 @@ class MeshArchive:
                 logger.warning("Mesh resync unavailable, retrying")
                 return
         await self.verify_pins()
-        self.held = held = self.guard(settle)
+        self.held = held = self.guard(settle, self.hold)
+        if rewrite > 0:
+            now = ms()
+            for key, change in self.pending.items():
+                due = self.stored_at.get(key, -(10**15)) + int(rewrite * 1000)
+                if change.item is not None and due > now:
+                    self.deferred[key] = due
         # Keep changes visible to left() and newer offers until acknowledged.
-        items = [(k, v) for k, v in self.pending.items() if not v.verify and k not in held]
+        items = [
+            (k, v)
+            for k, v in self.pending.items()
+            if not v.verify and k not in held and k not in self.deferred
+        ]
         for start in range(0, len(items), GROUP):
             group = [(k, v) for k, v in items[start : start + GROUP] if self.pending.get(k) is v]
             if group:
@@ -221,6 +244,10 @@ class MeshArchive:
             "op": "remove" if change.item is None else "upsert",
             "lagMs": ms() - change.since if change.since else None,
         }
+        if change.item is None:
+            self.stored_at.pop(key, None)
+        else:
+            self.stored_at[key] = ms()
         print(json.dumps(line), flush=True)
 
     def acknowledge(self, key: str, change: Change) -> None:
@@ -341,11 +368,14 @@ class MeshArchive:
             await asyncio.sleep(self.interval)
             self.offered.clear()
             attempted = dict(self.pending)
-            await self.flush(self.settle)
+            await self.flush(self.settle, self.rewrite)
             left = {k for k, v in attempted.items() if self.pending.get(k) is v}
-            # Newer offers re-arm `offered`. Removes still settling go next
-            # round; anything else this flush could not store (a failure, an
-            # unverified pin) tries again after `retry`.
+            # Newer offers re-arm `offered`. Removes still settling and chunks
+            # waiting for `rewrite` go when due; anything else this flush could
+            # not store (a failure, an unverified pin) tries again after `retry`.
             if left:
-                await asyncio.sleep(self.retry if left - self.held else self.settle)
+                waits = [self.settle] if left & self.held else []
+                waits += [(due - ms()) / 1000 for k, due in self.deferred.items() if k in left]
+                failed = left - self.held - self.deferred.keys()
+                await asyncio.sleep(self.retry if failed else max(0.0, min(waits)))
                 self.offered.set()
