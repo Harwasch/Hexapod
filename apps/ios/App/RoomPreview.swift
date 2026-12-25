@@ -138,24 +138,38 @@
     private var schedule = MeshSchedule()
     mutating func next(_ frame: ARFrame, alignment: simd_float4x4, scanning: Bool) -> [Packet] {
       let anchors = frame.anchors.compactMap { $0 as? ARMeshAnchor }
-      let counts = Dictionary(
-        anchors.map { ($0.identifier, $0.geometry.faces.count) },
+      // ARKit hands out a new geometry object when an anchor's mesh changes (MeshScan relies
+      // on the same identity). A moved anchor moves its world vertices too.
+      let state = Dictionary(
+        anchors.map { anchor -> (UUID, MeshSchedule.Anchor) in
+          var hasher = Hasher()
+          hasher.combine(ObjectIdentifier(anchor.geometry))
+          hasher.combine(anchor.geometry.faces.count)
+          let c = anchor.transform.columns
+          for column in [c.0, c.1, c.2, c.3] {
+            for axis in 0..<4 { hasher.combine(column[axis].bitPattern) }
+          }
+          return (anchor.identifier,
+            MeshSchedule.Anchor(count: anchor.geometry.faces.count, version: hasher.finalize()))
+        },
         uniquingKeysWith: { _, last in last })
-      let (removed, batch) = schedule.next(counts, scanning: scanning)
-      var packets = removed.map { key in
+      let (removed, batch) = schedule.next(anchors: state, scanning: scanning)
+      // The schedule releases a remove only with or after its replacement batch.
+      // Send that batch first in the same frame, then the removes.
+      let removes = removed.map { key in
         var packet = Packet(.remove, ms: nowMS())
         packet.anchor = key
         return packet
       }
       guard let batch, let anchor = anchors.first(where: { $0.identifier == batch.anchor }) else {
-        return packets
+        return removes
       }
       let range = batch.faces
       let vertices = anchor.geometry.vertices
       let faces = anchor.geometry.faces
       guard vertices.format == .float3, faces.indexCountPerPrimitive == 3,
         [2, 4].contains(faces.bytesPerIndex)
-      else { return packets }
+      else { return removes }
       var packet = Packet(batch.kind, ms: nowMS())
       packet.anchor = batch.id
       packet.color = 0  // Uncoloured spatial geometry.
@@ -166,7 +180,7 @@
           faces.bytesPerIndex == 4
           ? Int(indices.load(fromByteOffset: i * 4, as: UInt32.self))
           : Int(indices.load(fromByteOffset: i * 2, as: UInt16.self))
-        guard index < vertices.count else { return packets }
+        guard index < vertices.count else { return removes }
         if let existing = local[index] {
           packet.indices.append(existing)
           continue
@@ -180,8 +194,7 @@
         packet.indices.append(next)
         packet.values += [v.x, v.y, v.z]
       }
-      packets.append(packet)
-      return packets
+      return [packet] + removes
     }
   }
 #endif
