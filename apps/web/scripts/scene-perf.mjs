@@ -22,6 +22,7 @@
 // - idle: React commits and frames drawn during 10 s with the camera still (a poll that
 //   re-renders, or a loop that never rests, shows here).
 // - heap: JS heap in use after the place settled and after the orbit.
+// - back: from a click on Back to the places list on screen again.
 
 import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
@@ -369,6 +370,13 @@ async function once(browser, url, data) {
   out.orbitScriptMsPerFrame = Math.round((script * 1000 * 100) / orbit.frames.length) / 100;
   out.orbitMoves = i;
   out.heapAfterOrbitMB = await heap(cdp);
+
+  // Back to Places: how long until the list is on screen again.
+  // Timed from here, not in the page: a Back that reloads restarts the page's clock.
+  const back = Date.now();
+  await page.locator("header").getByRole("link", { name: "Places" }).click();
+  await page.locator(".scene-cards a").first().waitFor({ timeout: 30_000 });
+  out.backToListMs = Date.now() - back;
   await context.close();
   return out;
 }

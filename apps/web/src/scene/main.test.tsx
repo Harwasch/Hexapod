@@ -195,6 +195,21 @@ test("Back from a place shows the list at once, then refreshes it", async () => 
   expect(await within(screen.getByRole("list")).findByText("Renamed")).toBeVisible();
 });
 
+test("the Places link goes back without reloading and releases the room", async () => {
+  await import("./RoomView");
+  const request = setup("#one");
+  request.mockImplementation((url) =>
+    json(url.endsWith("/scenes") ? [scene] : url.endsWith("/snapshot") ? snapshot : []),
+  );
+  render(<App />);
+  await screen.findByRole("heading", { name: scene.name });
+  fireEvent.click(screen.getByRole("link", { name: "Places" }));
+  expect(location.hash).toBe("");
+  expect(location.pathname).toBe("/scene.html");
+  expect(await within(await screen.findByRole("list")).findByText(scene.name)).toBeVisible();
+  expect(dispose).toHaveBeenCalledOnce();
+});
+
 test("an empty index never starts a room", async () => {
   setup();
   render(<App />);

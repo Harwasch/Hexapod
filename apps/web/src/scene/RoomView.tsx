@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { ArrowLeft, Focus, Radio, ScanLine, Scissors } from "lucide-react";
 import { join, type Sensor } from "./room";
 import type { LayerName } from "./stage";
@@ -21,6 +21,17 @@ import { useImprovement } from "./useImprovement";
 import { same } from "./same";
 import { Busy, Offline } from "./Status";
 type Session = ReturnType<typeof join>;
+/**
+ * Back to the list in this document, as the browser's Back does: no reload, so the list shows
+ * at once from memory. A modified click (new tab, new window) keeps the plain link.
+ */
+function toPlaces(event: MouseEvent<HTMLAnchorElement>) {
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+    return;
+  event.preventDefault();
+  history.pushState(null, "", "scene.html");
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+}
 export default function RoomView({
   initial,
   onFailure,
@@ -78,7 +89,7 @@ export default function RoomView({
   return (
     <>
       <header>
-        <a aria-label="Places" href="scene.html">
+        <a aria-label="Places" href="scene.html" onClick={toPlaces}>
           <ArrowLeft />
         </a>
         <span className="logo">
