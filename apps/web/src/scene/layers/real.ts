@@ -416,7 +416,12 @@ export const real: Factory = (context) => {
         tiles.set(row.key, { row, node });
       })
       .catch(() => {
-        if (!abort.signal.aborted) failedTiles.set(row.key, Date.now() + RETRY_MS);
+        if (abort.signal.aborted) return;
+        failedTiles.set(row.key, Date.now() + RETRY_MS);
+        // Retry on a frame of its own: a finished scan may never draw another.
+        setTimeout(() => {
+          if (!closed) invalidate();
+        }, RETRY_MS + 10);
       })
       .finally(() => {
         reads.delete(row.key);

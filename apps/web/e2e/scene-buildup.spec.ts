@@ -66,7 +66,7 @@ test("scan projects the phone image onto the LiDAR mesh, then sharpens it", asyn
     await expect(page.locator('[data-sensor="iPhone"]')).toContainText("Simulated");
     await expect(page.getByRole("button", { name: "Real", exact: true })).toHaveAttribute(
       "title",
-      /Inferred/,
+      /Observed · \d+ frames/,
     );
     expect(errors).toEqual([]);
   } finally {

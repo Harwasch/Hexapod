@@ -144,6 +144,10 @@ test("shots: live Real view sharpness after a photo arrives", async ({ page }) =
   await page.waitForTimeout(9000);
   await shot(page, "live-10s");
   await replay;
+  // The same view in Shape: which surfaces the LiDAR mesh has there.
+  await page.getByRole("button", { name: "Shape", exact: true }).click();
+  await page.waitForTimeout(1500);
+  await shot(page, "live-shape");
 });
 
 test("shots: mesh after a mid-scan join while chunks revise", async ({ page }) => {
