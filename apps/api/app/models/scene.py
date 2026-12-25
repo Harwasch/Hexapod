@@ -42,7 +42,10 @@ class Scene(UUIDPrimaryKeyMixin, Base):
 
 class SceneScan(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "scene_scans"
-    __table_args__ = (Index("place_timeline", "scene_id", "started_at"),)
+    __table_args__ = (
+        Index("place_timeline", "scene_id", "started_at"),
+        Index("scene_scans_group", "scene_id", "scene_group"),
+    )
     scene_id: Mapped[UUID] = mapped_column(ForeignKey("scenes.id", ondelete="CASCADE"))
     sensor_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("scene_sensors.id", ondelete="SET NULL"), unique=True
@@ -239,6 +242,7 @@ class PlaceLink(UUIDPrimaryKeyMixin, Base):
     """A measured relation between two scans of one place: a's scan frame to b's."""
 
     __tablename__ = "place_links"
+    __table_args__ = (Index("place_links_place", "scene_id"),)
     scene_id: Mapped[UUID] = mapped_column(ForeignKey("scenes.id", ondelete="CASCADE"))
     a_scan_id: Mapped[UUID] = mapped_column(ForeignKey("scene_scans.id", ondelete="CASCADE"))
     b_scan_id: Mapped[UUID] = mapped_column(ForeignKey("scene_scans.id", ondelete="CASCADE"))
@@ -257,6 +261,10 @@ class ScenePlacement(UUIDPrimaryKeyMixin, Base):
     """One scan's placement before and after one change. A batch undoes as a whole."""
 
     __tablename__ = "scene_placements"
+    __table_args__ = (
+        Index("scene_placements_batch", "scene_id", "batch_id"),
+        Index("scene_placements_scan", "scan_id", "created_at"),
+    )
     scene_id: Mapped[UUID] = mapped_column(ForeignKey("scenes.id", ondelete="CASCADE"))
     batch_id: Mapped[UUID]
     scan_id: Mapped[UUID] = mapped_column(ForeignKey("scene_scans.id", ondelete="CASCADE"))
@@ -271,6 +279,7 @@ class SceneNudge(UUIDPrimaryKeyMixin, Base):
     """A person's placement of a scene that no measurement ties to the place yet."""
 
     __tablename__ = "scene_nudges"
+    __table_args__ = (Index("scene_nudges_group", "scene_id", "scene_group"),)
     scene_id: Mapped[UUID] = mapped_column(ForeignKey("scenes.id", ondelete="CASCADE"))
     scene_group: Mapped[UUID]
     anchor_scan_id: Mapped[UUID] = mapped_column(ForeignKey("scene_scans.id", ondelete="CASCADE"))
