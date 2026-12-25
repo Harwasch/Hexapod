@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { Profiler } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { useSettings } from "@/state/settings";
@@ -37,10 +37,14 @@ function setup(hash = "") {
   vi.stubGlobal("fetch", request);
   return request;
 }
-afterEach(() => {
+afterEach(async () => {
+  // Unmount now and let a place's teardown (it runs after the next paint) finish here, not in
+  // the next test.
+  cleanup();
+  vi.useRealTimers();
+  await new Promise((done) => setTimeout(done, 120));
   forgetPrefetched();
   forgetPlaces();
-  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
@@ -214,8 +218,10 @@ test("the Places link goes back without reloading and releases the room", async 
   fireEvent.click(screen.getByRole("link", { name: "Places" }));
   expect(location.hash).toBe("");
   expect(location.pathname).toBe("/scene.html");
+  // The list first; the place's teardown after it has painted.
+  expect(dispose).not.toHaveBeenCalled();
   expect(await within(await screen.findByRole("list")).findByText(scene.name)).toBeVisible();
-  expect(dispose).toHaveBeenCalledOnce();
+  await waitFor(() => expect(dispose).toHaveBeenCalledOnce());
 });
 
 test("an empty index never starts a room", async () => {
@@ -305,7 +311,7 @@ test("the timeline only mounts online and stops playback on disconnect", async (
     window.dispatchEvent(new HashChangeEvent("hashchange"));
   });
   expect(await screen.findByText("No places")).toBeVisible();
-  expect(dispose).toHaveBeenCalledOnce();
+  await waitFor(() => expect(dispose).toHaveBeenCalledOnce());
 });
 
 test("a poll that changes nothing does not re-render the place", async () => {

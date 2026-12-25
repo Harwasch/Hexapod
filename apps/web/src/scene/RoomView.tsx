@@ -32,6 +32,21 @@ function toPlaces(event: MouseEvent<HTMLAnchorElement>) {
   history.pushState(null, "", "scene.html");
   window.dispatchEvent(new HashChangeEvent("hashchange"));
 }
+/**
+ * Run after the next paint, or within 100 ms where frames do not run (a hidden tab). Leaving a
+ * place tears down WebGL, Spark and the room; a click on Back flushes effects before the
+ * browser paints, so the list waited for that teardown (seconds on a busy GPU) to show.
+ */
+function afterPaint(run: () => void) {
+  let done = false;
+  const once = () => {
+    if (done) return;
+    done = true;
+    run();
+  };
+  requestAnimationFrame(() => setTimeout(once));
+  setTimeout(once, 100);
+}
 export default function RoomView({
   initial,
   onFailure,
@@ -76,7 +91,7 @@ export default function RoomView({
 
     return () => {
       if (import.meta.env.DEV) Reflect.deleteProperty(window, "sceneBench");
-      session.dispose();
+      afterPaint(() => session.dispose());
     };
   }, [initial, onFailure]);
   const improvement = useImprovement(model.scene, session);
