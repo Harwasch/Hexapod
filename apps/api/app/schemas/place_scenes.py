@@ -36,7 +36,7 @@ class PlacementBatch(CamelModel):
     compared: list[dict[str, Any]] = Field(default_factory=list)
 
 
-class SceneRead(CamelModel):
+class PlaceSceneRead(CamelModel):
     scene_group: UUID
     main: bool
     placement: Placement
@@ -45,7 +45,7 @@ class SceneRead(CamelModel):
     scans: list[ScanRead]
 
 
-class LinkRead(CamelModel):
+class PlaceLinkRead(CamelModel):
     a_scan_id: UUID
     b_scan_id: UUID
     kind: Literal["vision", "start", "relocalized"]
@@ -53,13 +53,13 @@ class LinkRead(CamelModel):
     sigma_deg: float
 
 
-class BatchRead(CamelModel):
+class PlacementBatchRead(CamelModel):
     batch: UUID
     reason: str
     created_at: datetime
 
 
 class PlaceScenes(CamelModel):
-    scenes: list[SceneRead]
-    links: list[LinkRead]
-    batches: list[BatchRead]
+    scenes: list[PlaceSceneRead]
+    links: list[PlaceLinkRead]
+    batches: list[PlacementBatchRead]
