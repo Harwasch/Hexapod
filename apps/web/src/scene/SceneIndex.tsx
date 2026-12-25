@@ -6,7 +6,7 @@ import { PlaceMenu } from "./PlaceMenu";
 import { markVisit } from "./follow";
 import { NewPlace } from "./Pairing";
 import { loadRoomView, prefetchPlace } from "./prefetch";
-import { remembered } from "./remembered";
+import { remembered, rememberCover } from "./remembered";
 import type { Capture, SiteSummary } from "@twin/contracts";
 import {
   apiBase,
@@ -29,35 +29,27 @@ const date = new Intl.DateTimeFormat(undefined, {
 });
 
 function Cover({ scene, fallback }: { scene: Scene; fallback?: string | undefined }) {
+  const key = scene.thumbnailVersion ? scene.id + ":" + String(scene.thumbnailVersion) : "";
+  // A thumbnail revision never changes: one read per tab, shown at once on every later visit.
   const [url, setUrl] = useState<string>();
   // The thumbnail read finished without an image (none stored, or the read failed).
   const [done, setDone] = useState(false);
   const [broken, setBroken] = useState(false);
   useEffect(() => {
-    if (!scene.thumbnailVersion) return;
-    let objectURL: string | undefined;
-    const controller = new AbortController();
-    void fetch(sceneBase(scene.id) + "/thumbnail/" + String(scene.thumbnailVersion), {
-      headers: sceneHeaders(),
-      signal: controller.signal,
-    })
-      .then(async (response) => {
-        if (!response.ok) return;
-        const blob = await response.blob();
-        if (controller.signal.aborted) return;
-        objectURL = URL.createObjectURL(blob);
-        setUrl(objectURL);
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        if (!controller.signal.aborted) setDone(true);
-      });
+    if (!key || remembered.covers.has(key)) return;
+    let live = true;
+    void readCover(key, sceneBase(scene.id) + "/thumbnail/" + String(scene.thumbnailVersion)).then(
+      (found) => {
+        if (!live) return;
+        setUrl(found ?? undefined);
+        setDone(true);
+      },
+    );
     return () => {
-      controller.abort();
-      if (objectURL) URL.revokeObjectURL(objectURL);
+      live = false;
     };
-  }, [scene.id, scene.thumbnailVersion]);
-  const src = url ?? fallback;
+  }, [key, scene.id, scene.thumbnailVersion]);
+  const src = (key ? remembered.covers.get(key) : undefined) ?? url ?? fallback;
   if (src && !broken)
     return <img src={src} alt="" loading="lazy" onError={() => setBroken(true)} />;
   // Still reading: a shimmer. Nothing to show: the place icon, never a blank tile.
@@ -68,6 +60,20 @@ function Cover({ scene, fallback }: { scene: Scene; fallback?: string | undefine
       <ScanLine aria-hidden />
     </span>
   );
+}
+
+const reading = new Map<string, Promise<string | null>>();
+/** One read per thumbnail revision, shared by every card that shows it; null when none. */
+function readCover(key: string, path: string) {
+  let read = reading.get(key);
+  if (!read) {
+    read = fetch(path, { headers: sceneHeaders() })
+      .then(async (response) => (response.ok ? rememberCover(key, await response.blob()) : null))
+      .catch(() => null)
+      .finally(() => reading.delete(key));
+    reading.set(key, read);
+  }
+  return read;
 }
 
 /** The list's title, the same while loading, so nothing moves when the cards arrive. */

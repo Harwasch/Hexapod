@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { Profiler } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { useSettings } from "@/state/settings";
@@ -674,4 +674,34 @@ test("phone-authorized browsers only see the place actions they can use", async 
   fireEvent.click(screen.getByRole("button", { name: "Place menu" }));
   expect(screen.queryByRole("button", { name: /Delete/ })).toBeNull();
   expect(screen.getByRole("switch", { name: "Keep improving" })).toBeVisible();
+});
+
+test("a place's thumbnail is read once per tab and shown at once on Back", async () => {
+  await import("./RoomView");
+  vi.stubGlobal(
+    "URL",
+    Object.assign(URL, { createObjectURL: vi.fn(() => "blob:cover"), revokeObjectURL: vi.fn() }),
+  );
+  const pictured = { ...scene, thumbnailVersion: 4 };
+  const request = setup();
+  request.mockImplementation((url) =>
+    url.endsWith("/thumbnail/4")
+      ? Promise.resolve(new Response("jpeg"))
+      : json(url.endsWith("/scenes") ? [pictured] : url.endsWith("/snapshot") ? snapshot : []),
+  );
+  render(<App />);
+  const card = within(await screen.findByRole("list")).getByRole("link");
+  await waitFor(() => expect(card.querySelector("img")).toHaveAttribute("src", "blob:cover"));
+  act(() => {
+    history.replaceState(null, "", "/scene.html#one");
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  });
+  await screen.findByRole("heading", { name: scene.name });
+  act(() => {
+    history.replaceState(null, "", "/scene.html");
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  });
+  const again = within(screen.getByRole("list")).getByRole("link");
+  expect(again.querySelector("img")).toHaveAttribute("src", "blob:cover");
+  expect(request.mock.calls.filter(([url]) => url.endsWith("/thumbnail/4"))).toHaveLength(1);
 });

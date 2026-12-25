@@ -3,12 +3,32 @@
  * once, as it was, while a fresh read replaces it. The page is one document (hash routing),
  * so this survives every open and Back; a reload starts empty.
  */
-export const remembered: { scenes?: unknown[]; simulated: Set<string> } = {
-  simulated: new Set(),
-};
+export const remembered: {
+  scenes?: unknown[];
+  simulated: Set<string>;
+  /** Thumbnail object URLs by place and revision, oldest first. */
+  covers: Map<string, string>;
+} = { simulated: new Set(), covers: new Map() };
+
+/** Covers kept at most: a few MB of small JPEGs. */
+export const COVERS_KEPT = 64;
+
+/** Keep one thumbnail for the tab's life and return its object URL. */
+export function rememberCover(key: string, blob: Blob) {
+  const url = URL.createObjectURL(blob);
+  remembered.covers.set(key, url);
+  for (const [old, oldUrl] of remembered.covers) {
+    if (remembered.covers.size <= COVERS_KEPT) break;
+    remembered.covers.delete(old);
+    URL.revokeObjectURL(oldUrl);
+  }
+  return url;
+}
 
 /** Test hook: forget the remembered list. */
 export function forgetPlaces() {
   remembered.scenes = undefined;
   remembered.simulated = new Set();
+  remembered.covers.forEach((url) => URL.revokeObjectURL(url));
+  remembered.covers = new Map();
 }
