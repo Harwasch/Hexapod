@@ -127,6 +127,23 @@ struct ARSessionLineage: Sendable, Equatable {
     return now.timeIntervalSince(loadedAt) >= Self.relocalizeTimeout
   }
 
+  enum RecordStart: Equatable, Sendable {
+    /// The session is fresh, or already relocalized into the saved map.
+    case keep
+    /// A map is loaded but not relocalized: rerun without it before the first frame.
+    case dropMap
+    /// The session never loaded a map but was prepared for another place: record on it
+    /// as a fresh session for the target.
+    case fresh
+  }
+
+  /// What Record does with the session. The session is never rerun once recording starts.
+  /// A map that is not relocalized, or belongs to another place, goes before the first frame.
+  func atRecord(for target: UUID?) -> RecordStart {
+    if loaded != nil && (!relocalized || place != target) { return .dropMap }
+    return place == target ? .keep : .fresh
+  }
+
   /// The session rerun without the map: a new id, no previous scan, the reset counted.
   /// It is fresh for the map-save rules, so its map may replace the saved one.
   func withoutMap(newID: UUID = UUID()) -> Self {

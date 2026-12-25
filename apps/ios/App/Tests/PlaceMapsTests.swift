@@ -111,3 +111,26 @@ import Testing
   // A session that never loaded a map has nothing to drop.
   #expect(!ARSessionLineage(place: place, loaded: nil).abandonsMap(at: .distantFuture))
 }
+
+@Test func recordDropsAMapNotYetRelocalizedAndNeverLater() {
+  let meta = PlaceMapMeta(arSessionId: UUID(), scanId: UUID(), savedAt: Date())
+  let place = UUID(), start = Date(timeIntervalSince1970: 1000)
+  var waiting = ARSessionLineage(place: place, loaded: meta, loadedAt: start)
+  _ = waiting.observe(.relocalizing, at: start)
+  // Record at 3 s, before the 10 s timer: the map goes now, not mid-scan.
+  #expect(waiting.atRecord(for: place) == .dropMap)
+  let recorded = waiting.withoutMap()
+  #expect(recorded.atRecord(for: place) == .keep && recorded.start.previousScanId == nil)
+
+  var joined = ARSessionLineage(place: place, loaded: meta, loadedAt: start)
+  _ = joined.observe(.relocalizing, at: start)
+  _ = joined.observe(.normal, at: start.addingTimeInterval(2))
+  #expect(joined.atRecord(for: place) == .keep)
+  #expect(joined.start.relocalized == true && joined.start.previousScanId == meta.scanId)
+
+  #expect(ARSessionLineage(place: place, loaded: nil).atRecord(for: place) == .keep)
+  #expect(ARSessionLineage(place: nil, loaded: nil).atRecord(for: place) == .fresh)
+  // Another place's map never carries into this scan, even once relocalized.
+  #expect(ARSessionLineage(place: place, loaded: meta).atRecord(for: nil) == .dropMap)
+  #expect(joined.atRecord(for: UUID()) == .dropMap)
+}

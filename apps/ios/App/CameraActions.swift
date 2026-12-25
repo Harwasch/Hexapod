@@ -71,17 +71,22 @@ import simd
     placePicked = true
     recorder.targetScene = id
     placeName = name
+    // Load the place's map now, so ARKit can relocalize before Record.
+    prepareWorld(for: id)
   }
 
   /// Start the session from the place's saved map when there is one (task 6). The scan
   /// only reports what ARKit says; placing it in the place is the server's job.
   private func prepareWorld(for place: UUID?) {
-    guard usesLiveCapture, let view = arView, lineage.place != place || place == nil else { return }
+    guard usesLiveCapture, beforeRecord, let view = arView, lineage.place != place || place == nil else { return }
     let saved = place.flatMap { PlaceMapStore.shared.load($0) }
     guard let place, let saved,
       let map = try? NSKeyedUnarchiver.unarchivedObject(ofClass: ARWorldMap.self, from: saved.map)
     else {
-      lineage = ARSessionLineage(place: place, loaded: nil, newID: lineage.sessionID)
+      // Another place's map must not stay under this one.
+      if lineage.loaded != nil, beforeRecord { dropMap() }
+      lineage = ARSessionLineage(place: place, loaded: nil, newID: lineage.sessionID,
+        trackingResets: lineage.trackingResets)
       return
     }
     let configuration = scanConfiguration(fourK: runningPlan?.format == .fourK, meshRejected: meshUnavailable)
@@ -98,9 +103,36 @@ import simd
     }
   }
 
+  /// At Record, before the first frame: a map ARKit has not relocalized into yet is
+  /// dropped now, and recording starts on the fresh session. After this, never rerun.
+  private func settleWorld(for place: UUID?) {
+    guard usesLiveCapture else { return }
+    switch lineage.atRecord(for: place) {
+    case .keep: break
+    case .dropMap:
+      dropMap()
+      lineage = ARSessionLineage(place: place, loaded: nil, newID: lineage.sessionID,
+        trackingResets: lineage.trackingResets)
+    case .fresh: lineage = ARSessionLineage(place: place, loaded: nil, newID: lineage.sessionID)
+    }
+  }
+
   /// The loaded map had its time and ARKit never relocalized: run the session fresh.
+  /// Only before Record: a rerun while recording would move the scan's poses to a new frame.
   private func dropMapIfStale() {
-    guard lineage.abandonsMap(at: Date()), usesLiveCapture, let view = arView else { return }
+    guard beforeRecord, lineage.abandonsMap(at: Date()) else { return }
+    dropMap()
+  }
+
+  /// Neither recording nor starting to: the only time the session may be rerun.
+  private var beforeRecord: Bool {
+    if recording { return false }
+    if case .starting = capturePhase { return false }
+    return true
+  }
+
+  private func dropMap() {
+    guard usesLiveCapture, let view = arView else { return }
     let configuration = scanConfiguration(fourK: runningPlan?.format == .fourK, meshRejected: meshUnavailable)
     view.session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
     lineage = lineage.withoutMap()
@@ -710,7 +742,7 @@ import simd
     }
     ModelQueue.shared.environment(camera: true)
     recorder.model = modelMode
-    if !recording { prepareWorld(for: recorder.targetScene) }
+    if !recording { settleWorld(for: recorder.targetScene) }
     recorder.toggleRecording()
   }
 
