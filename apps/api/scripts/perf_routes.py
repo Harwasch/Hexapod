@@ -101,7 +101,7 @@ def keyframe(rng: np.random.Generator, width: int, height: int) -> bytes:
     return head + struct.pack("<H", 3000) * 4800 + jpeg.getvalue()
 
 
-def seed(url: str, places: int, visits: int, frames: int) -> None:
+def seed(url: str, places: int, visits: int, frames: int, width: int = 960) -> None:
     os.environ.update(server_env(url))
     from fastapi.testclient import TestClient
     from sqlalchemy import select, text
@@ -167,7 +167,7 @@ def seed(url: str, places: int, visits: int, frames: int) -> None:
         for n in range(frames):
             sensor = sensors[n % len(sensors)]
             element_id = f"kf:{sensor}:{1_798_000_000_000 + n}"
-            blob = keyframe(rng, 960, 720)
+            blob = keyframe(rng, width, width * 3 // 4)
             body = {
                 "op": "upsert",
                 "expectedVersion": 0,
@@ -456,6 +456,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--visits", type=int, default=40)
     parser.add_argument("--frames", type=int, default=45)
     parser.add_argument("--runs", type=int, default=30)
+    # Smaller photos keep a many-revision dataset (a long-lived place) to a sane size.
+    parser.add_argument("--preview-width", type=int, default=960)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--compare", nargs=2, type=Path, metavar=("BEFORE", "AFTER"))
     args = parser.parse_args(argv)
@@ -463,7 +465,7 @@ def main(argv: list[str] | None = None) -> None:
         compare(*args.compare)
         return
     url = database_url()
-    seed(url, args.places, args.visits, args.frames)
+    seed(url, args.places, args.visits, args.frames, args.preview_width)
     results: dict[str, Any] = {"startup": import_time(), "queries": query_counts(url)}
     port = free_port()
     process, cold = start_server(url, port)
