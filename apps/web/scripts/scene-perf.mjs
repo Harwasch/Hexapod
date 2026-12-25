@@ -5,6 +5,7 @@
 //   pnpm --filter @twin/web build
 //   node apps/web/scripts/scene-perf.mjs                 # reads apps/web/dist, 3 runs
 //   node apps/web/scripts/scene-perf.mjs --runs 5 --json out.json --port 5321
+//   node apps/web/scripts/scene-perf.mjs --cpu 4          # a phone-speed CPU
 //
 // It needs the read-only Office dump (e2e/officeFixture.ts; OFFICE_DUMP overrides the path) and
 // Playwright's Chromium. It serves the build with `vite preview` and answers the API from the dump
@@ -48,6 +49,8 @@ const IDLE_MS = 10_000;
  * a good phone or home connection. The API is answered in-page, so only the build's own files
  * (scripts, styles, Spark's WebAssembly) feel it; that is where code splitting shows.
  */
+/** `--cpu 4`: slow the page's CPU fourfold, about a mid-range phone (1 = this machine). */
+const CPU = Number(option("cpu", "1"));
 /** Time the in-page API takes to answer each request (`--api-ms`), as a nearby server does. */
 const API_MS = Number(option("api-ms", "120"));
 const NET =
@@ -181,6 +184,7 @@ async function once(browser, url, data) {
   const page = await context.newPage();
   const cdp = await context.newCDPSession(page);
   await cdp.send("Performance.enable");
+  if (CPU > 1) await cdp.send("Emulation.setCPUThrottlingRate", { rate: CPU });
   if (NET) {
     await cdp.send("Network.enable");
     await cdp.send("Network.emulateNetworkConditions", NET);
