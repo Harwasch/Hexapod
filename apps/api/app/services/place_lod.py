@@ -109,11 +109,7 @@ def packets(parts: list[Chunk]) -> bytes:
 
 
 def mesh_elements(db: Session, scene_id: UUID, now: datetime) -> list[s.ElementRead]:
-    return [
-        e
-        for e in visible_elements(db, scene_id, now, now)
-        if e.layer == "mesh" and e.class_name == "chunk"
-    ]
+    return visible_elements(db, scene_id, now, now, layer="mesh", class_name="chunk")
 
 
 def _get(key: tuple[UUID, tuple[int, ...], int]) -> tuple[int, bytes] | None:

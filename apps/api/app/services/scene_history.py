@@ -56,7 +56,11 @@ def visible_elements(
     known: datetime,
     *,
     include_unregistered: bool = False,
+    layer: str | None = None,
+    class_name: str | None = None,
 ) -> list[s.ElementRead]:
+    """Elements visible at `at` as believed at `known`; only those of `layer` and
+    `class_name` when given, filtered in the database rather than after reading all."""
     # Include tombstones when building intervals. A late correction splits only
     # its own interval, without hiding subsequent observations of the same id.
     timeline = (
@@ -78,7 +82,7 @@ def visible_elements(
     )
     # Columns, not entities: a place shows thousands of elements, and putting each one
     # through the session's identity map cost more than reading it.
-    rows = db.execute(
+    stmt = (
         select(Element.id, Element.version, Element.created_at, Element.data, timeline.c.end_at)
         .join(timeline, Element.version == timeline.c.version)
         .where(
@@ -88,6 +92,11 @@ def visible_elements(
         )
         .order_by(Element.id)
     )
+    if layer is not None:
+        stmt = stmt.where(Element.data["layer"].as_string() == layer)
+    if class_name is not None:
+        stmt = stmt.where(Element.data["class_name"].as_string() == class_name)
+    rows = db.execute(stmt)
     hidden = hidden_publishers(db, scene_id, include_unregistered=include_unregistered)
     return [
         s.ElementRead(**data, version=version, created_at=created_at, superseded_at=end)
