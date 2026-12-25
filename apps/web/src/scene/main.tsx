@@ -30,10 +30,11 @@ function Route({ id, retry }: { id: string; retry: () => void }) {
     const { signal } = controller;
     // The view's code and the snapshot load side by side, not one after the other.
     void loadRoomView().catch(() => undefined);
-    prefetchLod(id);
     void openSnapshot(id, signal)
       .then((data) => {
         if (signal.aborted) return;
+        // The place exists: its manifest next, before the view mounts (a hover read both).
+        prefetchLod(id);
         warmSplats(data);
         setSnapshot(data);
       })
