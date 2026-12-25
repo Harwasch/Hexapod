@@ -6,7 +6,8 @@ export function scaleBar(distance: number, fovDegrees: number, height: number) {
   const unit = 10 ** Math.floor(Math.log10(max));
   const metres = unit * (max >= 5 * unit ? 5 : max >= 2 * unit ? 2 : 1);
   return {
-    width: metres / perPixel,
+    // Whole pixels: sub-pixel drift during an orbit would otherwise re-render it every frame.
+    width: Math.round(metres / perPixel),
     label:
       metres < 1 ? String(Number((metres * 100).toPrecision(2))) + " cm" : String(metres) + " m",
   };

@@ -295,7 +295,10 @@ async function once(browser, url, data) {
   const orbit = await page.evaluate(() => {
     const perf = window.__scenePerf;
     perf.running = false;
-    return { frames: perf.frames.slice(1), commits: perf.commits - perf.commits0 };
+    return {
+      frames: perf.frames.slice(1),
+      commits: perf.commits - perf.commits0,
+    };
   });
   const total = orbit.frames.reduce((a, b) => a + b, 0);
   out.orbitFps = Math.round((orbit.frames.length / total) * 1000 * 10) / 10;

@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { Profiler } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { useSettings } from "@/state/settings";
 import { App } from "./main";
@@ -212,6 +213,48 @@ test("the timeline only mounts online and stops playback on disconnect", async (
   });
   expect(await screen.findByText("No places")).toBeVisible();
   expect(dispose).toHaveBeenCalledOnce();
+});
+
+test("a poll that changes nothing does not re-render the place", async () => {
+  await import("./RoomView");
+  setup("#one");
+  let commits = 0;
+  render(
+    <Profiler id="place" onRender={() => commits++}>
+      <App />
+    </Profiler>,
+  );
+  await screen.findByRole("heading", { name: scene.name });
+  const update = vi.mocked(join).mock.calls[0]![2];
+  const sensor = {
+    id: "phone",
+    name: "iPhone",
+    kind: "phone",
+    simulated: false,
+    videoBytes: 0,
+    dataBytes: 0,
+    rate: 0,
+    color: 0xffb400,
+    offset: 0,
+    rtt: Infinity,
+    depth: 0,
+    rotation: 0,
+    calibration: null,
+  } as const;
+  // Each poll and stats tick sends fresh copies of the same rows.
+  const tick = (name = scene.name) =>
+    act(() => update(name, [{ ...sensor }], "Online", { ...scene }));
+  tick();
+  await act(async () => {
+    await Promise.resolve();
+  });
+  const settled = commits;
+  tick();
+  tick();
+  expect(commits).toBe(settled);
+  tick("Renamed");
+  expect(commits).toBeGreaterThan(settled);
+  expect(screen.getByRole("heading", { name: "Renamed" })).toBeVisible();
 });
 
 test("a folded visit stays accessible under the surviving place", async () => {

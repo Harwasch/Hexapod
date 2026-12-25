@@ -18,6 +18,7 @@ import { SensorPanel } from "./SensorPanel";
 import { defaults, show } from "./views";
 import { ViewSwitch } from "./ViewSwitch";
 import { useImprovement } from "./useImprovement";
+import { same } from "./same";
 type Session = ReturnType<typeof join>;
 export default function RoomView({
   initial,
@@ -47,7 +48,9 @@ export default function RoomView({
       initial,
       (name, sensors, status, scene) => {
         if (status !== "Online") setCursor(null);
-        setModel({ name, sensors, status, scene });
+        // Keep the old model when a poll changed nothing: no re-render of the whole place.
+        const next = { name, sensors, status, scene };
+        setModel((current) => (same(current, next) ? current : next));
       },
       onFailure,
     );
