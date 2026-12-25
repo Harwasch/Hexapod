@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "0054_place_scenes"
-down_revision = "0052_scan_upgrades"
+down_revision = "0053_auto_mesh"
 branch_labels = None
 depends_on = None
 

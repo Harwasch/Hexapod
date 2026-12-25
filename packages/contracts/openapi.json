@@ -116,6 +116,57 @@
         "title": "ActionMissionCreate",
         "type": "object"
       },
+      "Activity": {
+        "additionalProperties": false,
+        "properties": {
+          "lastChangeAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lastchangeat"
+          },
+          "spans": {
+            "items": {
+              "$ref": "#/components/schemas/ActivitySpan"
+            },
+            "title": "Spans",
+            "type": "array"
+          }
+        },
+        "required": [
+          "spans",
+          "lastChangeAt"
+        ],
+        "title": "Activity",
+        "type": "object"
+      },
+      "ActivitySpan": {
+        "additionalProperties": false,
+        "properties": {
+          "end": {
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "ActivitySpan",
+        "type": "object"
+      },
       "AgentEnabled": {
         "additionalProperties": false,
         "properties": {
@@ -7344,6 +7395,19 @@
             "title": "Layer",
             "type": "string"
           },
+          "lod": {
+            "anyOf": [
+              {
+                "maximum": 16.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lod"
+          },
           "parts": {
             "anyOf": [
               {
@@ -7404,6 +7468,30 @@
               }
             ],
             "title": "Source"
+          },
+          "triangles": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Triangles"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
           }
         },
         "required": [
@@ -7471,6 +7559,19 @@
             "minLength": 1,
             "title": "Layer",
             "type": "string"
+          },
+          "lod": {
+            "anyOf": [
+              {
+                "maximum": 16.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lod"
           },
           "parts": {
             "anyOf": [
@@ -7544,6 +7645,30 @@
               }
             ],
             "title": "Supersededat"
+          },
+          "triangles": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Triangles"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
           },
           "version": {
             "title": "Version",
@@ -9332,6 +9457,49 @@
         "title": "FindingRead",
         "type": "object"
       },
+      "Focus": {
+        "additionalProperties": false,
+        "properties": {
+          "center": {
+            "maxItems": 3,
+            "minItems": 3,
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "title": "Center",
+            "type": "array"
+          },
+          "frame": {
+            "default": "scene",
+            "enum": [
+              "scene",
+              "scan"
+            ],
+            "title": "Frame",
+            "type": "string"
+          },
+          "radiusM": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 50.0,
+            "title": "Radiusm",
+            "type": "number"
+          }
+        },
+        "required": [
+          "center",
+          "radiusM"
+        ],
+        "title": "Focus",
+        "type": "object"
+      },
       "GalleryOutput": {
         "additionalProperties": false,
         "properties": {
@@ -10358,6 +10526,141 @@
           "warnings"
         ],
         "title": "ImageRegistrationResult",
+        "type": "object"
+      },
+      "ImproveAccepted": {
+        "additionalProperties": false,
+        "properties": {
+          "jobId": {
+            "format": "uuid",
+            "title": "Jobid",
+            "type": "string"
+          },
+          "option": {
+            "enum": [
+              "detail",
+              "texture",
+              "area"
+            ],
+            "title": "Option",
+            "type": "string"
+          },
+          "usd": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "title": "Usd",
+            "type": "array"
+          }
+        },
+        "required": [
+          "jobId",
+          "option",
+          "usd"
+        ],
+        "title": "ImproveAccepted",
+        "type": "object"
+      },
+      "ImproveOption": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "enum": [
+              "detail",
+              "texture",
+              "area"
+            ],
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "minutes": {
+            "title": "Minutes",
+            "type": "integer"
+          },
+          "needsFocus": {
+            "default": false,
+            "title": "Needsfocus",
+            "type": "boolean"
+          },
+          "usd": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "title": "Usd",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "usd",
+          "minutes"
+        ],
+        "title": "ImproveOption",
+        "type": "object"
+      },
+      "ImproveOptions": {
+        "additionalProperties": false,
+        "properties": {
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/ImproveOption"
+            },
+            "title": "Options",
+            "type": "array"
+          }
+        },
+        "required": [
+          "options"
+        ],
+        "title": "ImproveOptions",
+        "type": "object"
+      },
+      "ImproveRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "focus": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Focus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "option": {
+            "enum": [
+              "detail",
+              "texture",
+              "area"
+            ],
+            "title": "Option",
+            "type": "string"
+          }
+        },
+        "required": [
+          "option"
+        ],
+        "title": "ImproveRequest",
         "type": "object"
       },
       "IntelligenceRequest": {
@@ -24599,14 +24902,23 @@
         "additionalProperties": false,
         "properties": {
           "keepImproving": {
-            "title": "Keepimproving",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Keepimproving"
           },
           "quality": {
+            "default": "auto",
             "enum": [
               "fast",
               "high",
-              "max"
+              "max",
+              "auto"
             ],
             "title": "Quality",
             "type": "string"
@@ -24636,11 +24948,135 @@
             "title": "Sensorid"
           }
         },
-        "required": [
-          "quality",
-          "keepImproving"
-        ],
         "title": "ScanBuild",
+        "type": "object"
+      },
+      "ScanEvent": {
+        "additionalProperties": false,
+        "description": "POST /scenes/{sceneId}/scans/{scanId}/events: a phone-side event of its own scan.",
+        "properties": {
+          "cameraPose": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 16,
+            "minItems": 16,
+            "title": "Camerapose",
+            "type": "array"
+          },
+          "relocalizedAt": {
+            "format": "date-time",
+            "title": "Relocalizedat",
+            "type": "string"
+          },
+          "type": {
+            "const": "relocalized",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "relocalizedAt",
+          "cameraPose"
+        ],
+        "title": "ScanEvent",
+        "type": "object"
+      },
+      "ScanEventAccepted": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "ScanEventAccepted",
+        "type": "object"
+      },
+      "ScanProgress": {
+        "additionalProperties": false,
+        "description": "One step bar: Uploading 42% -> Aligning photos -> Building mesh -> Texturing -> Ready.",
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "failedStep": {
+            "anyOf": [
+              {
+                "enum": [
+                  "uploading",
+                  "aligning",
+                  "meshing",
+                  "texturing"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failedstep"
+          },
+          "fraction": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fraction"
+          },
+          "improve": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StepProgress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "step": {
+            "enum": [
+              "preparing",
+              "uploading",
+              "aligning",
+              "meshing",
+              "texturing",
+              "ready",
+              "failed"
+            ],
+            "title": "Step",
+            "type": "string"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "title": "Updatedat",
+            "type": "string"
+          }
+        },
+        "required": [
+          "step",
+          "updatedAt"
+        ],
+        "title": "ScanProgress",
         "type": "object"
       },
       "ScanRead": {
@@ -24705,7 +25141,8 @@
                 "enum": [
                   "fast",
                   "high",
-                  "max"
+                  "max",
+                  "auto"
                 ],
                 "type": "string"
               },
@@ -25619,7 +26056,8 @@
                 "enum": [
                   "fast",
                   "high",
-                  "max"
+                  "max",
+                  "auto"
                 ],
                 "type": "string"
               },
@@ -29089,6 +29527,76 @@
         "title": "Step",
         "type": "object"
       },
+      "StepProgress": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "failedStep": {
+            "anyOf": [
+              {
+                "enum": [
+                  "uploading",
+                  "aligning",
+                  "meshing",
+                  "texturing"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failedstep"
+          },
+          "fraction": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fraction"
+          },
+          "step": {
+            "enum": [
+              "preparing",
+              "uploading",
+              "aligning",
+              "meshing",
+              "texturing",
+              "ready",
+              "failed"
+            ],
+            "title": "Step",
+            "type": "string"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "title": "Updatedat",
+            "type": "string"
+          }
+        },
+        "required": [
+          "step",
+          "updatedAt"
+        ],
+        "title": "StepProgress",
+        "type": "object"
+      },
       "StorageReconciliation": {
         "additionalProperties": false,
         "description": "One pass over the prefixes this system owns, against the rows that claim them.",
@@ -30255,6 +30763,22 @@
           "entries"
         ],
         "title": "TimelineOutput",
+        "type": "object"
+      },
+      "UploadProgress": {
+        "additionalProperties": false,
+        "properties": {
+          "fraction": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Fraction",
+            "type": "number"
+          }
+        },
+        "required": [
+          "fraction"
+        ],
+        "title": "UploadProgress",
         "type": "object"
       },
       "UploadStatus": {
@@ -53206,6 +53730,118 @@
         ]
       }
     },
+    "/api/v1/scenes/{scene_id}/activity": {
+      "get": {
+        "operationId": "scene_activity_api_v1_scenes__scene_id__activity_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "From"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "To"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Activity"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "sceneViewer": []
+          }
+        ],
+        "summary": "Scene Activity",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
     "/api/v1/scenes/{scene_id}/agent": {
       "get": {
         "operationId": "read_api_v1_scenes__scene_id__agent_get",
@@ -54929,6 +55565,291 @@
         ]
       }
     },
+    "/api/v1/scenes/{scene_id}/scans/{scan_id}/events": {
+      "post": {
+        "description": "A phone-side event of its own scan, kept as a scene event (kind = type).\n\n`relocalized`: a scan that loaded a saved ARWorldMap found its place in it again.\nUnder the place lock, place_graph.on_relocalized links the scan to the map's scan\n(a no-op when the claim does not hold); the scene event keeps what the phone said,\ncamera pose included (column-major, scan ARKit frame), either way.",
+        "operationId": "scan_event_api_v1_scenes__scene_id__scans__scan_id__events_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scan_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scan Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScanEvent"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScanEventAccepted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "sceneBuilder": []
+          }
+        ],
+        "summary": "Scan Event",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/scans/{scan_id}/improve": {
+      "post": {
+        "operationId": "improve_scan_api_v1_scenes__scene_id__scans__scan_id__improve_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scan_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scan Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImproveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImproveAccepted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "sceneBuilder": []
+          }
+        ],
+        "summary": "Improve Scan",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/scans/{scan_id}/improve-options": {
+      "get": {
+        "operationId": "improve_options_api_v1_scenes__scene_id__scans__scan_id__improve_options_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scan_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scan Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImproveOptions"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "sceneBuilder": []
+          }
+        ],
+        "summary": "Improve Options",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
     "/api/v1/scenes/{scene_id}/scans/{scan_id}/move": {
       "post": {
         "description": "Serialize both heads in UUID order and commit both sides or neither.",
@@ -55023,6 +55944,193 @@
           }
         ],
         "summary": "Move Scan",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/scans/{scan_id}/progress": {
+      "get": {
+        "operationId": "scan_progress_read_api_v1_scenes__scene_id__scans__scan_id__progress_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scan_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scan Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScanProgress"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "sceneBuilder": []
+          }
+        ],
+        "summary": "Scan Progress Read",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/scans/{scan_id}/upload-progress": {
+      "post": {
+        "description": "The phone's count of its bundle upload, at most every 2 s; the last value is served.",
+        "operationId": "upload_progress_api_v1_scenes__scene_id__scans__scan_id__upload_progress_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scan_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scan Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadProgress"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScanProgress"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "sceneBuilder": []
+          }
+        ],
+        "summary": "Upload Progress",
         "tags": [
           "scenes"
         ]

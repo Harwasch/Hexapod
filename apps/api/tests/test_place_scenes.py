@@ -31,6 +31,16 @@ PLACES = "/api/v1/places"
 LIVE = Path(__file__).resolve().parents[3] / "tools" / "live"
 
 
+@pytest.fixture(autouse=True)
+def _explicit_realign(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These walks have no upload, so Stop re-aligns them itself (scenes.stop_scan); the
+    tests here call re-align by hand to read its result (moves, batch), so Stop's own
+    pass is off. tests/test_scan_mesh.py covers the re-align at Stop."""
+    from app.api.v1 import scenes
+
+    monkeypatch.setattr(scenes, "realign_without_upload", lambda db, scan: None)
+
+
 @cache
 def house() -> dict[str, Any]:
     sys.path.insert(0, str(LIVE))

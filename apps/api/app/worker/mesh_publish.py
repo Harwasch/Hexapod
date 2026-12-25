@@ -1,0 +1,165 @@
+"""Publishing a photo-mesh run's GLB levels into its scan's place (contracts §5).
+
+The stage (tools/pipeline/mesh_lods.py) writes `real/real.json` and one GLB per level,
+in the phone's ARKit capture frame. Each level becomes one scene element:
+
+- id `real:<sensor>:lod<n>` for the whole-scan levels, so a newer build of the same scan
+  (the automatic build, then Make it better detail or texture) upserts the same ids and
+  the older versions get `supersededAt`; levels the newer build no longer has are removed;
+- id `real:<sensor>:focus:<job>:lod<n>` for a focus build, a finer tile over its area that
+  supersedes nothing;
+- `layer: "real"`, `class: "mesh-lod"`, `lod`, `triangles`, `bounds` (place frame), `pose`
+  = the scan's capture-to-place transform, and `url`, the element's own preview
+  (`/api/v1/scenes/{scene}/previews/{version}`), which serves the GLB bytes.
+
+The publisher is the scan's sensor (`scene_history.publisher`), so deleting or hiding
+the scan hides its mesh like its photos. Nothing is written when the scan was deleted,
+moved or its sensor retired under the run: the run fails with the reason instead.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.models.base import utcnow
+from app.models.scene import ScenePreview, SceneScan, Sensor
+from app.schemas import scene as s
+from app.services.errors import ConflictError, InvalidInputError, NotFoundError
+from app.services.relocalize import matrix
+from app.services.scene_history import publisher, visible_elements
+from app.worker.photo import _bounds
+
+ARTIFACT = "real"
+DOCUMENT = "real.json"
+SCHEMA = "mesh-lods/1"
+LAYER = "real"
+CLASS = "mesh-lod"
+#: A level larger than this is refused rather than stored (the stage bounds lod 1 at
+#: 1M triangles, about 40-80 MB with its JPEG pages).
+MAX_BYTES = 256 * 1024 * 1024
+
+
+class MeshRefusedError(RuntimeError):
+    """The levels cannot be published safely; the place keeps what it had."""
+
+
+def preview_url(scene_id: UUID, version: int) -> str:
+    return f"/api/v1/scenes/{scene_id}/previews/{version}"
+
+
+def load(directory: Path) -> dict[str, Any]:
+    try:
+        document: dict[str, Any] = json.loads((directory / DOCUMENT).read_text())
+    except (OSError, ValueError) as error:
+        raise MeshRefusedError(f"unreadable {DOCUMENT}: {error}") from error
+    if document.get("schema") != SCHEMA:
+        raise MeshRefusedError(f"unsupported mesh document {document.get('schema')!r}")
+    if not document.get("lods"):
+        raise MeshRefusedError("the run produced no mesh levels")
+    return document
+
+
+def publish(db: Session, capture_id: UUID, job_id: UUID, directory: Path) -> dict[str, Any]:
+    """Append the levels to the scan's place. The caller commits (with the job)."""
+    try:
+        with db.begin_nested():
+            return _publish(db, capture_id, job_id, directory)
+    except (ConflictError, NotFoundError, InvalidInputError) as error:
+        raise MeshRefusedError(str(error)) from error
+
+
+def _publish(db: Session, capture_id: UUID, job_id: UUID, directory: Path) -> dict[str, Any]:
+    # Deferred: the scene routes import services that import nothing from the worker.
+    from app.api.v1.scenes import append, scene
+
+    document = load(directory)
+    scan = db.scalar(select(SceneScan).where(SceneScan.capture_id == capture_id))
+    if scan is None or scan.sensor_id is None:
+        raise MeshRefusedError("this capture is not a live scan")
+    head = scene(db, scan.scene_id, lock=True)
+    db.refresh(scan, with_for_update=True)
+    if scan.deleted_at is not None or scan.scene_id != head.id or scan.capture_id != capture_id:
+        raise MeshRefusedError("the scan was deleted or moved while publishing")
+    phone = db.get(Sensor, scan.sensor_id, populate_existing=True)
+    if not phone or phone.scene_id != head.id or phone.retired:
+        raise MeshRefusedError("phone sensor retired or unavailable")
+    sensor = str(scan.sensor_id)
+    focus = document.get("focus")
+    prefix = f"real:{sensor}:focus:{job_id.hex[:12]}:" if focus else f"real:{sensor}:"
+    transform = matrix(list(scan.pose))
+    pose = list(scan.pose)
+    now = utcnow()
+    current = {
+        e.id: e
+        for e in visible_elements(
+            db, head.id, now, now, include_unregistered=True, layer=LAYER, class_name=CLASS
+        )
+        if publisher(e.id) == sensor
+    }
+    written: list[str] = []
+    for level in document["lods"]:
+        lod = int(level["lod"])
+        name = str(level["file"])
+        if Path(name).name != name or not name.endswith(".glb"):
+            raise MeshRefusedError(f"invalid level file {name!r}")
+        path = directory / name
+        if not path.is_file() or path.stat().st_size > MAX_BYTES:
+            raise MeshRefusedError(f"level {lod} missing or larger than {MAX_BYTES} bytes")
+        blob = path.read_bytes()
+        if blob[:4] != b"glTF":
+            raise MeshRefusedError(f"level {lod} is not a GLB")
+        key = f"{prefix}lod{lod}"
+        previous = current.get(key)
+        version = head.version + 1
+        element = s.ElementCreate(
+            id=key,
+            class_name=CLASS,
+            layer=LAYER,
+            pose=pose,
+            bounds=_bounds(transform, [float(v) for v in level["bounds"]]),
+            provenance="inferred",
+            evidence_refs=[sensor, str(scan.id), str(job_id)],
+            source="capture",
+            lod=lod,
+            url=preview_url(head.id, version),
+            triangles=int(level["triangles"]),
+        )
+        rev = append(
+            db,
+            head,
+            s.RevisionCreate(
+                op="upsert",
+                element=element,
+                expected_version=previous.version if previous else 0,
+            ),
+            now,
+        )
+        if rev.version != version:
+            raise MeshRefusedError("the place version moved under the publish")
+        # Too big for RevisionCreate's base64 preview; the same row a preview would be.
+        db.add(ScenePreview(scene_id=head.id, version=rev.version, content=blob))
+        db.flush()
+        written.append(key)
+    removed = []
+    if not focus:
+        # Whole-scan levels the newer build no longer has (a coarse-only rebuild).
+        for key, e in current.items():
+            if key not in written and ":focus:" not in key:
+                append(
+                    db, head, s.RevisionCreate(op="remove", id=key, expected_version=e.version), now
+                )
+                removed.append(key)
+    db.flush()
+    return {
+        "scene": str(head.id),
+        "version": head.version,
+        "levels": written,
+        "removed": removed,
+        "focus": bool(focus),
+    }

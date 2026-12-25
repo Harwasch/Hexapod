@@ -14,7 +14,7 @@ from recipe import load_recipe, recipe_dir
 from runners import RunnerSet
 
 SPLAT_RECIPES = ["splat-ingest", "photo-reconstruct"]
-RECIPES = [*SPLAT_RECIPES, "model-reconstruct", "photo-fullres"]
+RECIPES = [*SPLAT_RECIPES, "model-reconstruct", "photo-fullres", "photo-mesh"]
 
 
 @pytest.mark.parametrize("name", RECIPES)

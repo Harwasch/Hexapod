@@ -1,0 +1,55 @@
+# The automatic build after Stop (owner decision 2026-12-25): a solid mesh textured with
+# the scan's own photos, not a splat.
+#
+# Frames from the scan video, bounded for a 3-5 minute phone scan (`max_frames`, after a
+# motion gate), ARKit poses refined by COLMAP (the model-reconstruct pose stage), then
+# OpenMVS dense cloud, surface, refinement and texture (`model_scan.openmvs`) packed as web
+# GLB levels (`mesh_lods.py`). The API worker publishes `real/real.json` into the scan's
+# place as `layer: real, class: mesh-lod` elements (apps/api/app/worker/mesh_publish.py).
+#
+# Make it better (apps/api/app/services/scan_improve.py, tools/pipeline/mesh_estimate.py)
+# queues this recipe again with stage overrides: more frames and full-resolution depth
+# (detail), a full-resolution 8K texture (texture) or a focus sphere (area).
+name: photo-mesh
+version: 1
+description: Textured photogrammetry mesh of a phone scan, published as web LODs.
+
+inputs: [upload]
+
+stages:
+  - id: normalize
+    impl: ffmpeg_frames
+    params:
+      capture_bundle: true
+      max_frames: 350
+      min_move_m: 0.05
+      min_turn_deg: 5.0
+
+  - id: pose
+    impl: colmap
+    params:
+      capture_bundle: true
+      arkit_refine: true
+      arkit_shared_lens: true
+      colmap: "4.2"
+    gpu:
+      tier: cpu4
+      preemptible: false
+
+  - id: mesh
+    impl: textured_mesh_lods
+    params:
+      backend: openmvs
+      # Depth at half the 1920x1440 frame; full resolution is the Make it better detail.
+      densify_resolution_level: 1
+      refine_resolution_level: 1
+      texture_resolution_level: 0
+      max_texture_size: 4096
+      coarse_triangles: 50000
+      coarse_texture: 2048
+      coarse_resolution_level: 1
+      fine_triangles: 1000000
+      fine_texture: 4096
+    gpu:
+      tier: l4
+      preemptible: false

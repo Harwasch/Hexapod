@@ -55,6 +55,11 @@ ALLOW = {
     ("POST", "/api/v1/scenes/phone/{scan_id}/stop"),
     ("POST", "/api/v1/scenes/phone/{scan_id}/match"),
     ("POST", "/api/v1/scenes/{scene_id}/build"),
+    # live-clarity (2026-12-25): the phone reports its upload and may ask for Make it
+    # better on its own scan (owned_scan checks the installation).
+    ("POST", "/api/v1/scenes/{scene_id}/scans/{scan_id}/upload-progress"),
+    ("POST", "/api/v1/scenes/{scene_id}/scans/{scan_id}/improve"),
+    ("POST", "/api/v1/scenes/{scene_id}/scans/{scan_id}/events"),
     ("POST", "/v1/scenes/phone"),
     ("POST", "/api/v1/phone/check"),
     ("POST", "/api/v1/phone/captures"),
@@ -190,6 +195,33 @@ def test_every_allowed_route_accepts_phone_key(app_client: TestClient, db: Sessi
         200,
         {"quality": "fast", "keepImproving": False},
         scene_id=stopped["id"],
+    )
+    scan_ids = {"scene_id": stopped["id"], "scan_id": str(scan_id)}
+    call(
+        "POST",
+        "/api/v1/scenes/{scene_id}/scans/{scan_id}/upload-progress",
+        200,
+        {"fraction": 0.5},
+        **scan_ids,
+    )
+    # No archive yet: refused by the route, not by the phone-key allowlist.
+    call(
+        "POST",
+        "/api/v1/scenes/{scene_id}/scans/{scan_id}/improve",
+        409,
+        {"option": "texture"},
+        **scan_ids,
+    )
+    call(
+        "POST",
+        "/api/v1/scenes/{scene_id}/scans/{scan_id}/events",
+        202,
+        {
+            "type": "relocalized",
+            "relocalizedAt": "2026-12-25T20:44:00Z",
+            "cameraPose": [1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0],
+        },
+        **scan_ids,
     )
     phone = call("POST", "/api/v1/phone/captures", 201, {})["capture"]
     uploaded(db, phone["id"])

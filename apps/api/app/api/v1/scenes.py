@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import logging
 import re
 from collections.abc import Iterator, Sequence
 from datetime import datetime, timedelta
@@ -41,12 +42,16 @@ from app.models.scene import (
 )
 from app.schemas import scene as s
 from app.services import (
+    activity,
     browser_pairing,
     keyframes,
     live_wake,
+    place_graph,
     place_lod,
     place_retention,
     scan_build,
+    scan_improve,
+    scan_progress,
 )
 from app.services.errors import (
     ConflictError,
@@ -65,6 +70,7 @@ from app.services.scene_history import (
     visible_events,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/scenes", tags=["scenes"])
 operator = [Depends(require_scene_operator)]
 
@@ -1003,7 +1009,25 @@ def stop_scan(scan_id: UUID, request: Request, db: DbSession) -> s.SceneRead:
                 scan.placement, scan.uncertainty_deg = "approximate", 180.0
             scan.seed = None
         db.commit()
+        if scan.capture_id is None:
+            realign_without_upload(db, scan)
+            head = scene(db, scan.scene_id)
     return describe(db, head, scan)
+
+
+def realign_without_upload(db: Session, scan: SceneScan) -> None:
+    """A scan stopped with no archive gets no photo pass or mesh build, whose finish
+    re-aligns its place (worker/runner.py `_realign`): re-align it now, on its live
+    keyframes. Best effort after the stop's own commit, so a refusal never fails Stop."""
+    try:
+        place_graph.realign(db, scan.scene_id, scan.id)
+        db.commit()
+    except (ConflictError, InvalidInputError, NotFoundError) as error:
+        db.rollback()
+        logger.warning("Scene re-align skipped for scan %s: %s", scan.id, error)
+    except Exception:
+        db.rollback()
+        logger.exception("Scene re-align failed for scan %s", scan.id)
 
 
 @router.post("/{scene_id}/build", dependencies=[RequireBuild])
@@ -1039,7 +1063,121 @@ def build_scan(
     if scan.quality and scan.quality != value.quality:
         raise ConflictError("Quality already selected")
     scan.quality = value.quality
-    head.keep_improving = value.keep_improving
+    if value.keep_improving is not None:
+        head.keep_improving = value.keep_improving
     scan_build.dispatch(db, scan, background)
     db.commit()
     return describe(db, head, scan)
+
+
+def owned_scan(
+    db: Session, request: Request, scene_id: UUID, scan_id: UUID, *, lock: bool = False
+) -> SceneScan:
+    """A visit of this place the caller may act on (the same rules as Build)."""
+    head = scene(db, scene_id, lock=lock)
+    scan_build.authorize(head, phone=request.state.api_credential == "phone")
+    stmt = select(SceneScan).where(
+        SceneScan.id == scan_id, SceneScan.scene_id == scene_id, SceneScan.deleted_at.is_(None)
+    )
+    found = db.scalar(stmt.with_for_update() if lock else stmt)
+    if found is None:
+        raise NotFoundError("scan", scan_id)
+    check_scan(request, found)
+    if (
+        request.state.api_credential == "browser"
+        and found.device_hash != request.state.browser_device
+    ):
+        raise NotFoundError("scan", scan_id)
+    return found
+
+
+@router.get("/{scene_id}/scans/{scan_id}/progress", dependencies=[RequireBuild])
+def scan_progress_read(
+    scene_id: UUID, scan_id: UUID, request: Request, db: DbSession
+) -> s.ScanProgress:
+    return scan_progress.progress(db, owned_scan(db, request, scene_id, scan_id))
+
+
+@router.post("/{scene_id}/scans/{scan_id}/upload-progress", dependencies=[RequireBuild])
+def upload_progress(
+    scene_id: UUID, scan_id: UUID, value: s.UploadProgress, request: Request, db: DbSession
+) -> s.ScanProgress:
+    """The phone's count of its bundle upload, at most every 2 s; the last value is served."""
+    found = owned_scan(db, request, scene_id, scan_id, lock=True)
+    found.upload_fraction = value.fraction
+    found.upload_reported_at = utcnow()
+    db.commit()
+    return scan_progress.progress(db, found)
+
+
+@router.get("/{scene_id}/scans/{scan_id}/improve-options", dependencies=[RequireBuild])
+def improve_options(
+    scene_id: UUID, scan_id: UUID, request: Request, db: DbSession
+) -> s.ImproveOptions:
+    return scan_improve.options(owned_scan(db, request, scene_id, scan_id))
+
+
+@router.post("/{scene_id}/scans/{scan_id}/improve", dependencies=[RequireBuild], status_code=202)
+def improve_scan(
+    scene_id: UUID,
+    scan_id: UUID,
+    value: s.ImproveRequest,
+    request: Request,
+    db: DbSession,
+    settings: SettingsDep,
+    background: BackgroundTasks,
+) -> s.ImproveAccepted:
+    found = owned_scan(db, request, scene_id, scan_id, lock=True)
+    return scan_improve.improve(db, found, value, settings, background)
+
+
+@router.get("/{scene_id}/activity", dependencies=viewer)
+def scene_activity(
+    scene_id: UUID,
+    db: DbSession,
+    start: Annotated[AwareDatetime | None, Query(alias="from")] = None,
+    end: Annotated[AwareDatetime | None, Query(alias="to")] = None,
+) -> s.Activity:
+    scene(db, scene_id)
+    return activity.activity(db, scene_id, start, end)
+
+
+@router.post("/{scene_id}/scans/{scan_id}/events", dependencies=[RequireBuild], status_code=202)
+def scan_event(
+    scene_id: UUID, scan_id: UUID, value: s.ScanEvent, request: Request, db: DbSession
+) -> s.ScanEventAccepted:
+    """A phone-side event of its own scan, kept as a scene event (kind = type).
+
+    `relocalized`: a scan that loaded a saved ARWorldMap found its place in it again.
+    Under the place lock, place_graph.on_relocalized links the scan to the map's scan
+    (a no-op when the claim does not hold); the scene event keeps what the phone said,
+    camera pose included (column-major, scan ARKit frame), either way.
+    """
+    if request.state.api_credential == "browser":
+        raise UnauthorizedError("Phone operation")
+    head = scene(db, scene_id, lock=True)
+    found = owned_scan(db, request, scene_id, scan_id, lock=True)
+    payload = {
+        "scanId": str(found.id),
+        "relocalizedAt": value.relocalized_at.isoformat(),
+        "cameraPose": list(value.camera_pose),
+    }
+    rev = append(
+        db,
+        head,
+        s.RevisionCreate(
+            op="event",
+            event=s.EventCreate(
+                kind=value.type,
+                sensor_id=found.sensor_id,
+                element_refs=[str(found.sensor_id)] if found.sensor_id else [],
+                payload=payload,
+                time=value.relocalized_at,
+            ),
+        ),
+        utcnow(),
+    )
+    place_graph.on_relocalized(db, found, value.relocalized_at, list(value.camera_pose))
+    db.commit()
+    assert rev.event_id is not None
+    return s.ScanEventAccepted(id=rev.event_id)

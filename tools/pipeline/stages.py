@@ -4922,3 +4922,22 @@ def textured_mesh(ctx: StageContext) -> StageOutcome:
     import model_scan
 
     return model_scan.reconstruct(ctx)
+
+
+@stage_impl(
+    "textured_mesh_lods",
+    consumes=("frames", "poses"),
+    produces=(
+        ArtifactDecl(
+            "real",
+            kind="dir",
+            required_members=("real.json",),
+            stub_members=("real.json",),
+        ),
+    ),
+    summary="Reconstruct and texture a scan mesh, then pack web GLB levels of detail",
+)
+def textured_mesh_lods(ctx: StageContext) -> StageOutcome:
+    import mesh_lods
+
+    return mesh_lods.build(ctx)

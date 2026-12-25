@@ -257,6 +257,9 @@ PHONE_OPERATIONS = frozenset(
         ("POST", "/api/v1/scenes/phone/{scan_id}/stop"),
         ("POST", "/api/v1/scenes/phone/{scan_id}/match"),
         ("POST", "/api/v1/scenes/{scene_id}/build"),
+        ("POST", "/api/v1/scenes/{scene_id}/scans/{scan_id}/upload-progress"),
+        ("POST", "/api/v1/scenes/{scene_id}/scans/{scan_id}/improve"),
+        ("POST", "/api/v1/scenes/{scene_id}/scans/{scan_id}/events"),
         ("POST", "/v1/scenes/phone"),
         ("POST", "/api/v1/phone/captures"),
         *(
@@ -292,6 +295,7 @@ _BROWSER_WRITES = (
     ("POST", compile_path("/api/v1/live/wake")[0]),
     ("POST", compile_path("/api/v1/scenes/{scene_id}/token")[0]),
     ("POST", compile_path("/api/v1/scenes/{scene_id}/build")[0]),
+    ("POST", compile_path("/api/v1/scenes/{scene_id}/scans/{scan_id}/improve")[0]),
     ("PATCH", compile_path("/api/v1/scenes/{scene_id}")[0]),
     ("PATCH", compile_path("/api/v1/places/{scene_id}")[0]),
 )

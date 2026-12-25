@@ -42,7 +42,10 @@ class Scene(UUIDPrimaryKeyMixin, Base):
 
 class SceneScan(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "scene_scans"
-    __table_args__ = (Index("place_timeline", "scene_id", "started_at"),)
+    __table_args__ = (
+        Index("place_timeline", "scene_id", "started_at"),
+        Index("scene_scans_group", "scene_id", "scene_group"),
+    )
     scene_id: Mapped[UUID] = mapped_column(ForeignKey("scenes.id", ondelete="CASCADE"))
     sensor_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("scene_sensors.id", ondelete="SET NULL"), unique=True
@@ -55,7 +58,7 @@ class SceneScan(UUIDPrimaryKeyMixin, Base):
     method: Mapped[str] = mapped_column(default="origin")
     seed: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     residuals: Mapped[dict[str, float]] = mapped_column(JSONB, default=dict)
-    quality: Mapped[Literal["fast", "high", "max"] | None]
+    quality: Mapped[Literal["fast", "high", "max", "auto"] | None]
     capture_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("captures.id", ondelete="SET NULL"), unique=True
     )
@@ -73,6 +76,16 @@ class SceneScan(UUIDPrimaryKeyMixin, Base):
     device_hash: Mapped[str | None] = mapped_column(String(64), index=True)
     # The phone named an existing place. Not a new room for the daily budget.
     joined: Mapped[bool] = mapped_column(default=False)
+    # The phone's own count of its bundle upload, 0-1 (POST .../upload-progress).
+    upload_fraction: Mapped[float | None]
+    upload_reported_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The newest Make it better run (photo-mesh with overrides) and which option it was.
+    improve_option: Mapped[Literal["detail", "texture", "area"] | None]
+    improve_job_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("jobs.id", ondelete="SET NULL", deferrable=True, initially="DEFERRED"),
+        unique=True,
+        index=True,
+    )
     # One place, many scenes (app/services/place_graph.py). A scene is a connected group
     # of scans; `placement` says how this scan's pose in the place frame is known.
     scene_group: Mapped[UUID | None] = mapped_column()
@@ -229,6 +242,7 @@ class PlaceLink(UUIDPrimaryKeyMixin, Base):
     """A measured relation between two scans of one place: a's scan frame to b's."""
 
     __tablename__ = "place_links"
+    __table_args__ = (Index("place_links_place", "scene_id"),)
     scene_id: Mapped[UUID] = mapped_column(ForeignKey("scenes.id", ondelete="CASCADE"))
     a_scan_id: Mapped[UUID] = mapped_column(ForeignKey("scene_scans.id", ondelete="CASCADE"))
     b_scan_id: Mapped[UUID] = mapped_column(ForeignKey("scene_scans.id", ondelete="CASCADE"))
@@ -247,6 +261,10 @@ class ScenePlacement(UUIDPrimaryKeyMixin, Base):
     """One scan's placement before and after one change. A batch undoes as a whole."""
 
     __tablename__ = "scene_placements"
+    __table_args__ = (
+        Index("scene_placements_batch", "scene_id", "batch_id"),
+        Index("scene_placements_scan", "scan_id", "created_at"),
+    )
     scene_id: Mapped[UUID] = mapped_column(ForeignKey("scenes.id", ondelete="CASCADE"))
     batch_id: Mapped[UUID]
     scan_id: Mapped[UUID] = mapped_column(ForeignKey("scene_scans.id", ondelete="CASCADE"))
@@ -261,6 +279,7 @@ class SceneNudge(UUIDPrimaryKeyMixin, Base):
     """A person's placement of a scene that no measurement ties to the place yet."""
 
     __tablename__ = "scene_nudges"
+    __table_args__ = (Index("scene_nudges_group", "scene_id", "scene_group"),)
     scene_id: Mapped[UUID] = mapped_column(ForeignKey("scenes.id", ondelete="CASCADE"))
     scene_group: Mapped[UUID]
     anchor_scan_id: Mapped[UUID] = mapped_column(ForeignKey("scene_scans.id", ondelete="CASCADE"))

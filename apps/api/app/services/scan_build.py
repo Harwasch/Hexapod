@@ -8,7 +8,12 @@ What a finished upload buys depends on the quality the phone chose after Stop:
   (tools/pipeline/fullres_photo.py, published by app/worker/photo.py). It never starts
   training, whatever Keep improving says; it is not the scan's `build_job_id`.
 
-Either fires from whichever comes last: the upload completing or the quality choice.
+- Auto (quality omitted, the phone after 2026-12-25): `photo-mesh`, the textured mesh
+  build (tools/pipeline/recipes/photo-mesh.yaml, published by app/worker/mesh_publish.py).
+  It is the scan's `build_job_id`. Make it better queues more photo-mesh runs
+  (app/services/scan_improve.py).
+
+Each fires from whichever comes last: the upload completing or the quality choice.
 An explicit upgrade can follow Fast. While the photo pass owns the capture,
 upgrade_quality records the request and upgrade_job_id stays empty.
 """
@@ -36,6 +41,7 @@ from app.services.errors import (
 logger = logging.getLogger(__name__)
 
 FULLRES_RECIPE = "photo-fullres"
+MESH_RECIPE = "photo-mesh"
 
 
 def authorize(head: Scene, *, phone: bool) -> None:
@@ -52,6 +58,9 @@ def archive_ready(db: Session, capture_id: UUID, background: BackgroundTasks) ->
 def dispatch(db: Session, head: SceneScan, background: BackgroundTasks) -> None:
     if head.quality == "fast":
         dispatch_fullres(db, head, background)
+        return
+    if head.quality == "auto":
+        dispatch_mesh(db, head, background)
         return
     if not head.capture_id or head.quality not in ("high", "max") or head.build_job_id:
         return
@@ -232,5 +241,47 @@ def dispatch_fullres(db: Session, head: SceneScan, background: BackgroundTasks) 
         _queue_fullres(db, cid)
     except (ConflictError, InvalidInputError, NotFoundError) as exc:
         logger.warning("Full-resolution photo not queued for %s (%s)", cid, exc)
+        return
+    worker_wake.schedule(background)
+
+
+def dispatch_mesh(db: Session, head: SceneScan, background: BackgroundTasks) -> None:
+    """Queue the automatic textured mesh once the archive is complete. Never fatal.
+
+    Called from the Build request and from archive completion; whichever is last queues.
+    A conflict (another run of the capture in flight, an archive still missing live
+    segments) leaves the scan as it is: the live result stays and the progress endpoint
+    says the build has not started. The job id is deterministic, so this queues once.
+    """
+    if (
+        not head.capture_id
+        or head.quality != "auto"
+        or head.build_job_id
+        or head.stopped_at is None
+        or head.deleted_at is not None
+    ):
+        return
+    cid = head.capture_id
+    try:
+        capture = capture_bundles.locked_capture(db, cid)
+        if not any(file.status == UploadStatus.COMPLETE for file in capture.files):
+            return
+        place = db.get(Scene, head.scene_id)
+        if place and place.phone_owned:
+            phone_access.check_run(db, phone_access.capture(db, cid))
+        if db.scalar(
+            select(Job.id).where(
+                Job.capture_id == cid,
+                (Job.recipe == MESH_RECIPE) | Job.status.in_(jobs.ACTIVE_STATUSES),
+            )
+        ):
+            return
+        capture_bundles.completed_capture(db, cid)
+        head.build_job_id = uuid5(cid, MESH_RECIPE)
+        # The FK is deferred so create_job commits the link and the job together.
+        jobs.create_job(db, cid, JobCreate(recipe=MESH_RECIPE), job_id=head.build_job_id)
+    except (ConflictError, InvalidInputError, NotFoundError, UnauthorizedError) as exc:
+        logger.warning("Automatic mesh not queued for %s (%s)", cid, exc)
+        head.build_job_id = None
         return
     worker_wake.schedule(background)

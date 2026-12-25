@@ -355,3 +355,40 @@ def t_archive_incomplete(ctx: StageContext) -> StageOutcome:
     from errors import ArchiveIncompleteError
 
     raise ArchiveIncompleteError("1 promised members are in no live segment")
+
+
+#: `t_mesh_lods`: the photo-mesh stage's output without OpenMVS -- `real/real.json` and
+#: two tiny GLBs -- so the worker's publish into the scan's place runs end to end.
+REAL = ArtifactDecl("real", kind="dir", required_members=("real.json",))
+
+
+def tiny_glb(triangles: int) -> bytes:
+    document = {
+        "asset": {"version": "2.0"},
+        "accessors": [{"count": 3 * triangles}],
+        "meshes": [{"primitives": [{"indices": 0}]}],
+    }
+    text = json.dumps(document).encode()
+    text += b" " * (-len(text) % 4)
+    header = b"glTF" + (2).to_bytes(4, "little") + (20 + len(text)).to_bytes(4, "little")
+    return header + len(text).to_bytes(4, "little") + b"JSON" + text
+
+
+@stage_impl("t_mesh_lods", produces=(REAL,), summary="test stage: mesh levels")
+def t_mesh_lods(ctx: StageContext) -> StageOutcome:
+    out = ctx.output("real")
+    levels = []
+    for lod, triangles in ((0, 12), (1, 48)):
+        (out / f"lod{lod}.glb").write_bytes(tiny_glb(triangles))
+        levels.append(
+            {
+                "lod": lod,
+                "file": f"lod{lod}.glb",
+                "triangles": triangles,
+                "textureMax": 2048,
+                "bounds": [0, 0, 0, 1, 1, 1],
+            }
+        )
+    document = {"schema": "mesh-lods/1", "frame": "capture", "focus": None, "lods": levels}
+    (out / "real.json").write_text(json.dumps(document))
+    return StageOutcome(metrics={"lods": len(levels)})

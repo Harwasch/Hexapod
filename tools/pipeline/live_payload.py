@@ -188,7 +188,7 @@ class Poller:
     ) -> list[Record]:
         if (
             request is None
-            or request.impl not in ("gsplat", "textured_mesh")
+            or request.impl not in ("gsplat", *live.MESH_IMPLS)
             or request.params.get("live") is False
         ):
             return []
