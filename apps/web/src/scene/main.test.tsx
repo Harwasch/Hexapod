@@ -7,6 +7,7 @@ import { PairCode } from "./Pairing";
 import { keep } from "./pairing";
 import { forgetPrefetched } from "./prefetch";
 import { forgetPlaces } from "./remembered";
+import { HOVER_INTENT_MS } from "./SceneIndex";
 import { join } from "./room";
 import { memory, type Snapshot } from "./store";
 
@@ -117,7 +118,14 @@ test("a place hovered in the list opens on the snapshot read then", async () => 
   render(<App />);
   const card = within(await screen.findByRole("list")).getByRole("link");
   const reads = () => request.mock.calls.filter(([url]) => url.endsWith("/snapshot"));
+  // Passing over a card reads nothing; resting on it does.
   fireEvent.pointerEnter(card);
+  fireEvent.pointerLeave(card);
+  await act(() => new Promise((done) => setTimeout(done, HOVER_INTENT_MS + 30)));
+  expect(reads()).toHaveLength(0);
+  fireEvent.pointerEnter(card);
+  await act(() => new Promise((done) => setTimeout(done, HOVER_INTENT_MS + 30)));
+  expect(reads()).toHaveLength(1);
   fireEvent.pointerDown(card);
   expect(reads()).toHaveLength(1);
   act(() => {

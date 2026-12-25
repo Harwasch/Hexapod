@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { RotateCcw, ScanLine, Trash2 } from "lucide-react";
 import { daysLeft, trash, UNDO_KEY } from "./trash";
 import { Confirm, Undo } from "./Confirm";
@@ -74,6 +74,29 @@ function readCover(key: string, path: string) {
     reading.set(key, read);
   }
   return read;
+}
+
+/**
+ * How long a pointer rests on a card before its place is read (ms). Passing over cards on the
+ * way to another must not download each one's snapshot; a click comes later than this.
+ */
+export const HOVER_INTENT_MS = 120;
+
+function useIntent() {
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  return useMemo(
+    () => ({
+      rest(id: string) {
+        clearTimeout(timer.current);
+        timer.current = setTimeout(() => prefetchPlace(id), HOVER_INTENT_MS);
+      },
+      leave() {
+        clearTimeout(timer.current);
+      },
+    }),
+    [],
+  );
 }
 
 /** The list's title, the same while loading, so nothing moves when the cards arrive. */
@@ -261,6 +284,7 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
     return () => controller.abort();
   }, [onFailure, generation, updateRows]);
   const any = !!scenes?.length;
+  const intent = useIntent();
   useEffect(() => {
     // Opening a place is what this page is for: fetch the place view's code once it is idle.
     if (!any) return;
@@ -378,8 +402,9 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
             <li key={scene.id}>
               <a
                 href={"scene.html#" + encodeURIComponent(scene.id)}
-                // Intent: read the place while the pointer travels or the finger lifts.
-                onPointerEnter={() => prefetchPlace(scene.id)}
+                // Intent: a pointer resting on the card, a press, or keyboard focus.
+                onPointerEnter={() => intent.rest(scene.id)}
+                onPointerLeave={() => intent.leave()}
                 onPointerDown={() => prefetchPlace(scene.id)}
                 onFocus={() => prefetchPlace(scene.id)}
               >
