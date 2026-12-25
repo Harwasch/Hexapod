@@ -270,6 +270,10 @@ export function stage(
       controls.reset();
       invalidate();
     },
+    /** What the view orbits, in the scene frame (metres): the centre of a Focus area build. */
+    centre(): [number, number, number] {
+      return [controls.target.x, controls.target.y, controls.target.z];
+    },
     seek(ms: number | null, sensors: Snapshot["sensors"] = []) {
       clearReview();
       at = ms;
