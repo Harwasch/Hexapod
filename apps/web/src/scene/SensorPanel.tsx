@@ -5,6 +5,7 @@ import type { join, Sensor } from "./room";
 import { display } from "./orientation";
 import { usePopover } from "./usePopover";
 import { Registration } from "./Observe";
+import { Busy } from "./Status";
 type Session = ReturnType<typeof join>;
 export function SensorPanel({
   sensor: s,
@@ -133,6 +134,10 @@ export function SensorPanel({
         {cursor !== null && <canvas ref={replay} width="240" height="135" />}
         {cursor !== null && <span>{s.bridge ? "Live only" : "Replay"}</span>}
       </div>
+      {/* The track is here, its first frame not yet: hold the preview's place. */}
+      {!offline && cursor === null && !!s.track && !size.width && (
+        <Busy label="Waiting for video" className="preview-wait" />
+      )}
       {cursor === null && (
         <div className="last-seen">
           <i aria-label={fresh ? "Online" : "Offline"} className={fresh ? "green" : ""} />

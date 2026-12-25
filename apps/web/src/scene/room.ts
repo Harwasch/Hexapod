@@ -9,6 +9,7 @@ import { upright, type Rotation } from "./orientation";
 import { expandRoster, receiving } from "./devices";
 import { trash } from "./trash";
 import { isManifest, LOD_FALLBACK_MS, type LodManifest } from "./lod";
+import { takeLod } from "./prefetch";
 
 export interface Sensor {
   kind?: string;
@@ -109,6 +110,17 @@ export function join(
   }
   /** Proposed coarse-first manifest. Never hold the first draw for long on it. */
   async function manifest(): Promise<LodManifest | null> {
+    // Usually read already, beside the snapshot; still never past the deadline.
+    const early = takeLod(initial.scene.id);
+    if (early) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), Math.max(0, lodDeadline - Date.now()));
+      });
+      const data = await Promise.race([early, late]);
+      clearTimeout(timer);
+      return isManifest(data) ? data : null;
+    }
     const request = new AbortController();
     const timer = setTimeout(() => request.abort(), Math.max(0, lodDeadline - Date.now()));
     abort.signal.addEventListener("abort", () => request.abort(), { once: true });
@@ -516,7 +528,25 @@ export function join(
     }
     status = "Online";
     reconcile();
-    await snapshot();
+    notify();
+    await catchUp();
+  }
+  /**
+   * The view opened on a snapshot read moments ago (or on hover, in the list). Joining reads
+   * only the place's head, and the whole snapshot again only if something committed since:
+   * no second copy of every element on each open.
+   */
+  async function catchUp() {
+    // The head and the roster, as the 2 s poll reads them: a phone registered since counts too.
+    const [head, list] = await Promise.all([
+      api<Snapshot["scene"]>(""),
+      api<Snapshot["sensors"]>("/sensors"),
+    ]);
+    if (closed) return;
+    if (head.visitCount !== scene.visitCount) return reload();
+    const changed = head.scanId !== scene.scanId || head.stoppedAt !== scene.stoppedAt;
+    if (changed || head.version > state.store.getState().version) await snapshot();
+    else updateSensors(list);
   }
   // A room stopped while idle takes a few seconds to start, so keep trying for about a minute.
   let retry: ReturnType<typeof setTimeout> | undefined;

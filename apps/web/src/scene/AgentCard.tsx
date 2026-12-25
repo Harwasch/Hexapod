@@ -3,6 +3,7 @@ import { Box, Ellipsis, Play, RotateCcw, Send } from "lucide-react";
 import { getAgentEnabled, read, SceneError, sceneBase, sceneHeaders, setAgentEnabled } from "./api";
 import { usePopover } from "./usePopover";
 import { agentState, type AgentStatus } from "./agentStatus";
+import { Busy, Failed, Offline } from "./Status";
 
 const metrics = [
   ["psnr", "PSNR"],
@@ -22,6 +23,9 @@ export function AgentCard({ id }: { id: string }) {
   const { ref, open, setOpen } = usePopover<HTMLElement>();
   const [text, setText] = useState("");
   const [error, setError] = useState(false);
+  // Before the first status: still reading, or the read failed (it retries on its own).
+  const [unreachable, setUnreachable] = useState(false);
+  const [missingAgent, setMissingAgent] = useState(false);
   useEffect(() => {
     if (busy) return;
     const controller = new AbortController();
@@ -35,11 +39,15 @@ export function AgentCard({ id }: { id: string }) {
       if (signal.aborted) return;
       if (agent.status === "rejected" && missing(agent.reason)) {
         setStatus(undefined);
+        setMissingAgent(true);
         return;
       }
+      // A status without versions is no agent this view can show.
+      setMissingAgent(agent.status === "fulfilled" && !Array.isArray(agent.value.versions));
       if (choice.status === "fulfilled") setHasSwitch(true);
       else if (missing(choice.reason)) setHasSwitch(false);
 
+      setUnreachable(agent.status === "rejected");
       if (agent.status === "fulfilled" && Array.isArray(agent.value.versions)) {
         const agentEnabled =
           choice.status === "fulfilled" ? choice.value.enabled : agent.value.agentEnabled;
@@ -90,6 +98,12 @@ export function AgentCard({ id }: { id: string }) {
       if (path === "/tasks") setText("");
     });
   }
+  if (!status && !missingAgent)
+    return unreachable ? (
+      <Offline className="model-agent agent-state" />
+    ) : (
+      <Busy label="Loading model" className="model-agent agent-state" />
+    );
   if (!status) return null;
   const state = agentState(status);
   const versions = status.versions ?? [];
@@ -191,7 +205,7 @@ export function AgentCard({ id }: { id: string }) {
           <Send />
         </button>
       </form>
-      {error && <span role="alert">Retry</span>}
+      {error && <Failed />}
     </section>
   );
 }

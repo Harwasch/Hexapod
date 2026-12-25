@@ -72,3 +72,73 @@ test("touch: one finger orbits, two fingers pinch toward their centre", () => {
   expect(change).toHaveBeenCalled();
   controls.dispose();
 });
+
+function mouse(type: string, x: number, time: number) {
+  const event = new MouseEvent(type, { clientX: x, clientY: 300, bubbles: true, button: 0 });
+  Object.defineProperty(event, "timeStamp", { value: time });
+  return Object.assign(event, { pointerId: 1, pointerType: "mouse" });
+}
+
+/**
+ * A drag of `steps` moves `dx` px apart every `every` ms (the final one `last` px), released
+ * `hold` ms after it, then frames at `hz` until the coast stops.
+ */
+interface Fling {
+  hold?: number;
+  every?: number;
+  steps?: number;
+  dx?: number;
+  last?: number;
+}
+function fling(hz: number, options: Fling = {}) {
+  const { hold = 0, every = 1000 / 60, steps = 6, dx = 12 } = options;
+  const last = options.last ?? dx;
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => frames.push(run));
+  vi.stubGlobal("cancelAnimationFrame", () => undefined);
+  const camera = new PerspectiveCamera(44, 1, 0.01, 100);
+  camera.position.set(0, 4, 8);
+  const element = document.createElement("div");
+  Object.defineProperty(element, "clientHeight", { value: 600 });
+  const controls = orbit(
+    camera,
+    element,
+    () => new Vector3(0, 0, 0),
+    () => undefined,
+  );
+  controls.target.set(0, 0, 0);
+  controls.update();
+  let time = 1000;
+  element.dispatchEvent(mouse("pointerdown", 100, time));
+  let x = 100;
+  for (let i = 1; i <= steps; i++)
+    element.dispatchEvent(mouse("pointermove", (x += i < steps ? dx : last), (time += every)));
+  const released = camera.position.clone();
+  element.dispatchEvent(mouse("pointerup", x, time + hold));
+  let count = 0;
+  for (let t = time + hold; frames.length && count < 2000; count++)
+    frames.shift()!((t += 1000 / hz));
+  controls.dispose();
+  vi.unstubAllGlobals();
+  return { released, rest: camera.position.clone(), frames: count };
+}
+
+test("a fling coasts the same way at 60 Hz and 120 Hz", () => {
+  const slow = fling(60);
+  const fast = fling(120);
+  expect(slow.rest.distanceTo(slow.released)).toBeGreaterThan(0.5);
+  expect(fast.rest.distanceTo(slow.rest)).toBeLessThan(0.02 * slow.rest.distanceTo(slow.released));
+  // Pointer events twice as dense, at the same hand speed, coast the same too.
+  const dense = fling(60, { every: 1000 / 120, steps: 12, dx: 6 });
+  expect(dense.rest.distanceTo(slow.rest)).toBeLessThan(0.02 * slow.rest.distanceTo(slow.released));
+});
+
+test("letting go after holding still does not drift", () => {
+  const held = fling(60, { hold: 300 });
+  expect(held.rest.distanceTo(held.released)).toBeLessThan(1e-9);
+});
+
+test("a last move that goes nowhere ends the drag without coasting", () => {
+  const stopped = fling(60, { steps: 7, dx: 12, last: 0 });
+  expect(stopped.rest.distanceTo(stopped.released)).toBeLessThan(1e-9);
+});

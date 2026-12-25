@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { usePopover } from "./usePopover";
 import { ChevronDown, Sparkles } from "lucide-react";
+import { Failed, Spinner } from "./Status";
 import type { join } from "./room";
 import type { Snapshot } from "./store";
 
@@ -46,7 +47,7 @@ export function AfterStop({
               <span>{cost}</span>
             </button>
           ))}
-          {error && <span role="alert">Retry</span>}
+          {error && <Failed />}
         </div>
       )}
       <button
@@ -55,7 +56,7 @@ export function AfterStop({
         disabled={busy || saving}
         onClick={() => setOpen(!open)}
       >
-        <Sparkles />
+        {busy ? <Spinner /> : <Sparkles />}
         {busy ? "Building…" : "Make it better"} <span>~$1–12</span>
         <ChevronDown />
       </button>

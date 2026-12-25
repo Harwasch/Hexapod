@@ -1,9 +1,13 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { Profiler } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { useSettings } from "@/state/settings";
 import { App } from "./main";
 import { PairCode } from "./Pairing";
 import { keep } from "./pairing";
+import { forgetPrefetched } from "./prefetch";
+import { forgetPlaces } from "./remembered";
+import { HOVER_INTENT_MS } from "./SceneIndex";
 import { join } from "./room";
 import { memory, type Snapshot } from "./store";
 
@@ -23,6 +27,7 @@ function setup(hash = "") {
       coverage: () => ({ frames: 0, splats: 0 }),
       visible: vi.fn(),
       cutaway: vi.fn(),
+      video: vi.fn(),
     },
     state: memory(),
     seek,
@@ -32,8 +37,19 @@ function setup(hash = "") {
   vi.stubGlobal("fetch", request);
   return request;
 }
-afterEach(() => {
+/** The view's status callback. The view joins in an effect, which can run after its heading paints. */
+async function joined() {
+  await waitFor(() => expect(join).toHaveBeenCalled());
+  return vi.mocked(join).mock.calls[0]![2];
+}
+afterEach(async () => {
+  // Unmount now and let a place's teardown (it runs after the next paint) finish here, not in
+  // the next test.
+  cleanup();
   vi.useRealTimers();
+  await new Promise((done) => setTimeout(done, 120));
+  forgetPrefetched();
+  forgetPlaces();
   vi.restoreAllMocks();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
@@ -100,6 +116,117 @@ test("only visible cards poll for presence and a hidden tab resumes immediately"
   unmount();
   await advance(10000);
   expect(polls).toBe(3);
+});
+
+test("a place hovered in the list opens on the snapshot read then", async () => {
+  await import("./RoomView");
+  const request = setup();
+  request.mockImplementation((url) =>
+    json(url.endsWith("/scenes") ? [scene] : url.endsWith("/snapshot") ? snapshot : []),
+  );
+  render(<App />);
+  const card = within(await screen.findByRole("list")).getByRole("link");
+  const reads = () => request.mock.calls.filter(([url]) => url.endsWith("/snapshot"));
+  // Passing over a card reads nothing; resting on it does.
+  fireEvent.pointerEnter(card);
+  fireEvent.pointerLeave(card);
+  await act(() => new Promise((done) => setTimeout(done, HOVER_INTENT_MS + 30)));
+  expect(reads()).toHaveLength(0);
+  fireEvent.pointerEnter(card);
+  await act(() => new Promise((done) => setTimeout(done, HOVER_INTENT_MS + 30)));
+  expect(reads()).toHaveLength(1);
+  fireEvent.pointerDown(card);
+  expect(reads()).toHaveLength(1);
+  act(() => {
+    history.replaceState(null, "", "/scene.html#one");
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  });
+  await screen.findByRole("heading", { name: scene.name });
+  expect(reads()).toHaveLength(1);
+});
+
+test("loading and empty states are icons, never blank", async () => {
+  await import("./RoomView");
+  const request = setup();
+  let list!: (response: Response) => void;
+  request.mockImplementation((url) =>
+    url.endsWith("/scenes")
+      ? new Promise<Response>((done) => {
+          list = done;
+        })
+      : json([]),
+  );
+  const { unmount } = render(<App />);
+  expect(await screen.findByRole("status", { name: "Loading places" })).toBeVisible();
+  await act(async () => {
+    list(Response.json([scene]));
+    await Promise.resolve();
+  });
+  const card = within(await screen.findByRole("list")).getByRole("link");
+  // No thumbnail stored: the place icon fills the tile.
+  expect(card.querySelector(".scene-cover svg")).not.toBeNull();
+  unmount();
+
+  setup("#one");
+  render(<App />);
+  await screen.findByRole("heading", { name: scene.name });
+  expect(screen.getByRole("status", { name: "Connecting" })).toBeVisible();
+  const update = vi.mocked(join).mock.calls.at(-1)![2];
+  act(() => update(scene.name, [], "Offline", scene));
+  expect(screen.getByLabelText("Offline")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Reconnect" })).toBeVisible();
+});
+
+test("Back from a place shows the list at once, then refreshes it", async () => {
+  await import("./RoomView");
+  const request = setup();
+  request.mockImplementation((url) =>
+    json(url.endsWith("/scenes") ? [scene] : url.endsWith("/snapshot") ? snapshot : []),
+  );
+  render(<App />);
+  await within(await screen.findByRole("list")).findByText(scene.name);
+  act(() => {
+    history.replaceState(null, "", "/scene.html#one");
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  });
+  await screen.findByRole("heading", { name: scene.name });
+  let list!: (response: Response) => void;
+  request.mockImplementation((url) =>
+    url.endsWith("/scenes")
+      ? new Promise<Response>((done) => {
+          list = done;
+        })
+      : json([]),
+  );
+  act(() => {
+    history.replaceState(null, "", "/scene.html");
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  });
+  // Shown before the fresh read answers.
+  expect(within(screen.getByRole("list")).getByText(scene.name)).toBeVisible();
+  expect(screen.queryByRole("status", { name: "Loading places" })).toBeNull();
+  await act(async () => {
+    list(Response.json([{ ...scene, name: "Renamed" }]));
+    await Promise.resolve();
+  });
+  expect(await within(screen.getByRole("list")).findByText("Renamed")).toBeVisible();
+});
+
+test("the Places link goes back without reloading and releases the room", async () => {
+  await import("./RoomView");
+  const request = setup("#one");
+  request.mockImplementation((url) =>
+    json(url.endsWith("/scenes") ? [scene] : url.endsWith("/snapshot") ? snapshot : []),
+  );
+  render(<App />);
+  await screen.findByRole("heading", { name: scene.name });
+  fireEvent.click(screen.getByRole("link", { name: "Places" }));
+  expect(location.hash).toBe("");
+  expect(location.pathname).toBe("/scene.html");
+  // The list first; the place's teardown after it has painted.
+  expect(dispose).not.toHaveBeenCalled();
+  expect(await within(await screen.findByRole("list")).findByText(scene.name)).toBeVisible();
+  await waitFor(() => expect(dispose).toHaveBeenCalledOnce());
 });
 
 test("an empty index never starts a room", async () => {
@@ -171,7 +298,7 @@ test("the timeline only mounts online and stops playback on disconnect", async (
   setup("#one");
   render(<App />);
   await screen.findByRole("heading", { name: scene.name });
-  const update = vi.mocked(join).mock.calls[0]![2];
+  const update = await joined();
   const status = (value: string) => act(() => update(scene.name, [], value, scene));
   status("Connecting");
   expect(screen.queryByRole("slider")).toBeNull();
@@ -189,7 +316,49 @@ test("the timeline only mounts online and stops playback on disconnect", async (
     window.dispatchEvent(new HashChangeEvent("hashchange"));
   });
   expect(await screen.findByText("No places")).toBeVisible();
-  expect(dispose).toHaveBeenCalledOnce();
+  await waitFor(() => expect(dispose).toHaveBeenCalledOnce());
+});
+
+test("a poll that changes nothing does not re-render the place", async () => {
+  await import("./RoomView");
+  setup("#one");
+  let commits = 0;
+  render(
+    <Profiler id="place" onRender={() => commits++}>
+      <App />
+    </Profiler>,
+  );
+  await screen.findByRole("heading", { name: scene.name });
+  const update = await joined();
+  const sensor = {
+    id: "phone",
+    name: "iPhone",
+    kind: "phone",
+    simulated: false,
+    videoBytes: 0,
+    dataBytes: 0,
+    rate: 0,
+    color: 0xffb400,
+    offset: 0,
+    rtt: Infinity,
+    depth: 0,
+    rotation: 0,
+    calibration: null,
+  } as const;
+  // Each poll and stats tick sends fresh copies of the same rows.
+  const tick = (name = scene.name) =>
+    act(() => update(name, [{ ...sensor }], "Online", { ...scene }));
+  tick();
+  await act(async () => {
+    await Promise.resolve();
+  });
+  const settled = commits;
+  tick();
+  tick();
+  expect(commits).toBe(settled);
+  tick("Renamed");
+  expect(commits).toBeGreaterThan(settled);
+  expect(screen.getByRole("heading", { name: "Renamed" })).toBeVisible();
 });
 
 test("a folded visit stays accessible under the surviving place", async () => {
@@ -245,7 +414,7 @@ test("an operator place keeps its plain empty state", async () => {
   );
   render(<App />);
   await screen.findByRole("heading", { name: scene.name });
-  const update = vi.mocked(join).mock.calls[0]![2];
+  const update = await joined();
   act(() => update(scene.name, [], "Online", scene));
   expect(await screen.findByText("No sensors")).toBeVisible();
   expect(screen.queryByTestId("pair-code")).toBeNull();
@@ -388,7 +557,7 @@ test("an offline phone has a last-seen chip and no visible video", async () => {
   setup("#one");
   render(<App />);
   await screen.findByRole("heading", { name: scene.name });
-  const update = vi.mocked(join).mock.calls[0]![2];
+  const update = await joined();
   const device = {
     id: "p",
     name: "Phone",
@@ -415,6 +584,40 @@ test("an offline phone has a last-seen chip and no visible video", async () => {
   expect(screen.getByText("Mbit/s")).toBeVisible();
   fireEvent.keyDown(document, { key: "Escape" });
   expect(screen.getByText("Mbit/s")).not.toBeVisible();
+});
+
+test("a live phone holds its preview's place until the first video frame", async () => {
+  setup("#one");
+  render(<App />);
+  await screen.findByRole("heading", { name: scene.name });
+  const update = await joined();
+  const track = { attach: vi.fn(), detach: vi.fn() };
+  const device = {
+    id: "p",
+    name: "Phone",
+    fresh: true,
+    rate: 0,
+    color: 0xffb400,
+    rotation: 0 as const,
+    videoBytes: 0,
+    dataBytes: 0,
+    offset: 0,
+    rtt: 0,
+    depth: 0,
+    simulated: false,
+  };
+  act(() => update(scene.name, [device], "Online", scene));
+  // No video track: nothing to wait for.
+  expect(screen.queryByRole("status", { name: "Waiting for video" })).toBeNull();
+  act(() => update(scene.name, [{ ...device, track } as never], "Online", scene));
+  expect(screen.getByRole("status", { name: "Waiting for video" })).toBeVisible();
+  const video = document.querySelector("video")!;
+  Object.defineProperty(video, "videoWidth", { value: 640 });
+  Object.defineProperty(video, "videoHeight", { value: 360 });
+  act(() => {
+    video.dispatchEvent(new Event("loadedmetadata"));
+  });
+  expect(screen.queryByRole("status", { name: "Waiting for video" })).toBeNull();
 });
 
 test("only the development picker includes JSON observations", async () => {
@@ -470,7 +673,7 @@ test("a committed Fast scan can upgrade once and keeps its result during the reb
   session.build = build;
   fireEvent.click(screen.getByRole("button", { name: /Max/ }));
   expect(build).toHaveBeenCalledWith({ quality: "max", keepImproving: true });
-  const update = vi.mocked(join).mock.calls[0]![2];
+  const update = await joined();
   await act(async () => {
     await submitted;
     update(scene.name, [], "Online", { ...fast, quality: "fast", upgradeQuality: "max" });
@@ -490,4 +693,34 @@ test("phone-authorized browsers only see the place actions they can use", async 
   fireEvent.click(screen.getByRole("button", { name: "Place menu" }));
   expect(screen.queryByRole("button", { name: /Delete/ })).toBeNull();
   expect(screen.getByRole("switch", { name: "Keep improving" })).toBeVisible();
+});
+
+test("a place's thumbnail is read once per tab and shown at once on Back", async () => {
+  await import("./RoomView");
+  vi.stubGlobal(
+    "URL",
+    Object.assign(URL, { createObjectURL: vi.fn(() => "blob:cover"), revokeObjectURL: vi.fn() }),
+  );
+  const pictured = { ...scene, thumbnailVersion: 4 };
+  const request = setup();
+  request.mockImplementation((url) =>
+    url.endsWith("/thumbnail/4")
+      ? Promise.resolve(new Response("jpeg"))
+      : json(url.endsWith("/scenes") ? [pictured] : url.endsWith("/snapshot") ? snapshot : []),
+  );
+  render(<App />);
+  const card = within(await screen.findByRole("list")).getByRole("link");
+  await waitFor(() => expect(card.querySelector("img")).toHaveAttribute("src", "blob:cover"));
+  act(() => {
+    history.replaceState(null, "", "/scene.html#one");
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  });
+  await screen.findByRole("heading", { name: scene.name });
+  act(() => {
+    history.replaceState(null, "", "/scene.html");
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  });
+  const again = within(screen.getByRole("list")).getByRole("link");
+  expect(again.querySelector("img")).toHaveAttribute("src", "blob:cover");
+  expect(request.mock.calls.filter(([url]) => url.endsWith("/thumbnail/4"))).toHaveLength(1);
 });

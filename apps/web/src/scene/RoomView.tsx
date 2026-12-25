@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, Focus, ScanLine, Scissors } from "lucide-react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { ArrowLeft, Focus, Radio, ScanLine, Scissors } from "lucide-react";
 import { join, type Sensor } from "./room";
 import type { LayerName } from "./stage";
 import type { Snapshot } from "./store";
@@ -18,7 +18,35 @@ import { SensorPanel } from "./SensorPanel";
 import { defaults, show } from "./views";
 import { ViewSwitch } from "./ViewSwitch";
 import { useImprovement } from "./useImprovement";
+import { same } from "./same";
+import { Busy, Offline } from "./Status";
 type Session = ReturnType<typeof join>;
+/**
+ * Back to the list in this document, as the browser's Back does: no reload, so the list shows
+ * at once from memory. A modified click (new tab, new window) keeps the plain link.
+ */
+function toPlaces(event: MouseEvent<HTMLAnchorElement>) {
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+    return;
+  event.preventDefault();
+  history.pushState(null, "", "scene.html");
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+}
+/**
+ * Run after the next paint, or within 100 ms where frames do not run (a hidden tab). Leaving a
+ * place tears down WebGL, Spark and the room; a click on Back flushes effects before the
+ * browser paints, so the list waited for that teardown (seconds on a busy GPU) to show.
+ */
+function afterPaint(run: () => void) {
+  let done = false;
+  const once = () => {
+    if (done) return;
+    done = true;
+    run();
+  };
+  requestAnimationFrame(() => setTimeout(once));
+  setTimeout(once, 100);
+}
 export default function RoomView({
   initial,
   onFailure,
@@ -47,7 +75,9 @@ export default function RoomView({
       initial,
       (name, sensors, status, scene) => {
         if (status !== "Online") setCursor(null);
-        setModel({ name, sensors, status, scene });
+        // Keep the old model when a poll changed nothing: no re-render of the whole place.
+        const next = { name, sensors, status, scene };
+        setModel((current) => (same(current, next) ? current : next));
       },
       onFailure,
     );
@@ -61,7 +91,7 @@ export default function RoomView({
 
     return () => {
       if (import.meta.env.DEV) Reflect.deleteProperty(window, "sceneBench");
-      session.dispose();
+      afterPaint(() => session.dispose());
     };
   }, [initial, onFailure]);
   const improvement = useImprovement(model.scene, session);
@@ -74,7 +104,7 @@ export default function RoomView({
   return (
     <>
       <header>
-        <a aria-label="Places" href="scene.html">
+        <a aria-label="Places" href="scene.html" onClick={toPlaces}>
           <ArrowLeft />
         </a>
         <span className="logo">
@@ -92,16 +122,15 @@ export default function RoomView({
       </header>
       <main>
         <div className="stage" ref={host} />
-        {(!online || (!model.sensors.length && !model.scene.version)) && (
-          <div role="status" className="scene-status">
-            {online ? (
-              "No sensors"
-            ) : model.status === "Offline" ? (
-              <button onClick={() => location.reload()}>Reconnect</button>
-            ) : (
-              <span>Connecting</span>
-            )}
+        {online && !model.sensors.length && !model.scene.version ? (
+          <div role="status" className="scene-status scene-empty">
+            <Radio aria-hidden />
+            No sensors
           </div>
+        ) : model.status === "Offline" ? (
+          <Offline onRetry={() => location.reload()} />
+        ) : (
+          !online && <Busy label="Connecting" />
         )}
         <button aria-label="Reset camera" className="reset" onClick={() => session?.view.reset()}>
           <Focus />

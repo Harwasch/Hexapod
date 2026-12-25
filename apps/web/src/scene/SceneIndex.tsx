@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { RotateCcw, ScanLine, Trash2 } from "lucide-react";
 import { daysLeft, trash, UNDO_KEY } from "./trash";
 import { Confirm, Undo } from "./Confirm";
 import { PlaceMenu } from "./PlaceMenu";
 import { markVisit } from "./follow";
 import { NewPlace } from "./Pairing";
+import { loadRoomView, prefetchPlace } from "./prefetch";
+import { remembered, rememberCover } from "./remembered";
 import type { Capture, SiteSummary } from "@twin/contracts";
 import {
   apiBase,
@@ -27,38 +29,111 @@ const date = new Intl.DateTimeFormat(undefined, {
 });
 
 function Cover({ scene, fallback }: { scene: Scene; fallback?: string | undefined }) {
+  const key = scene.thumbnailVersion ? scene.id + ":" + String(scene.thumbnailVersion) : "";
+  // A thumbnail revision never changes: one read per tab, shown at once on every later visit.
   const [url, setUrl] = useState<string>();
+  // The thumbnail read finished without an image (none stored, or the read failed).
+  const [done, setDone] = useState(false);
+  const [broken, setBroken] = useState(false);
   useEffect(() => {
-    if (!scene.thumbnailVersion) return;
-    let objectURL: string | undefined;
-    const controller = new AbortController();
-    void fetch(sceneBase(scene.id) + "/thumbnail/" + String(scene.thumbnailVersion), {
-      headers: sceneHeaders(),
-      signal: controller.signal,
-    })
-      .then(async (response) => {
-        if (!response.ok) return;
-        const blob = await response.blob();
-        if (controller.signal.aborted) return;
-        objectURL = URL.createObjectURL(blob);
-        setUrl(objectURL);
-      })
-      .catch(() => undefined);
+    if (!key || remembered.covers.has(key)) return;
+    let live = true;
+    void readCover(key, sceneBase(scene.id) + "/thumbnail/" + String(scene.thumbnailVersion)).then(
+      (found) => {
+        if (!live) return;
+        setUrl(found ?? undefined);
+        setDone(true);
+      },
+    );
     return () => {
-      controller.abort();
-      if (objectURL) URL.revokeObjectURL(objectURL);
+      live = false;
     };
-  }, [scene.id, scene.thumbnailVersion]);
-  return url || fallback ? (
-    <img
-      src={url ?? fallback}
-      alt=""
-      loading="lazy"
-      onError={(event) => {
-        event.currentTarget.hidden = true;
-      }}
-    />
-  ) : null;
+  }, [key, scene.id, scene.thumbnailVersion]);
+  const src = (key ? remembered.covers.get(key) : undefined) ?? url ?? fallback;
+  if (src && !broken)
+    return <img src={src} alt="" loading="lazy" onError={() => setBroken(true)} />;
+  // Still reading: a shimmer. Nothing to show: the place icon, never a blank tile.
+  return scene.thumbnailVersion && !done && !broken ? (
+    <span className="scene-cover loading" />
+  ) : (
+    <span className="scene-cover">
+      <ScanLine aria-hidden />
+    </span>
+  );
+}
+
+const reading = new Map<string, Promise<string | null>>();
+/** One read per thumbnail revision, shared by every card that shows it; null when none. */
+function readCover(key: string, path: string) {
+  let read = reading.get(key);
+  if (!read) {
+    read = fetch(path, { headers: sceneHeaders() })
+      .then(async (response) => (response.ok ? rememberCover(key, await response.blob()) : null))
+      .catch(() => null)
+      .finally(() => reading.delete(key));
+    reading.set(key, read);
+  }
+  return read;
+}
+
+/**
+ * How long a pointer rests on a card before its place is read (ms). Passing over cards on the
+ * way to another must not download each one's snapshot; a click comes later than this.
+ */
+export const HOVER_INTENT_MS = 120;
+
+function useIntent() {
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  return useMemo(
+    () => ({
+      rest(id: string) {
+        clearTimeout(timer.current);
+        timer.current = setTimeout(() => prefetchPlace(id), HOVER_INTENT_MS);
+      },
+      leave() {
+        clearTimeout(timer.current);
+      },
+    }),
+    [],
+  );
+}
+
+/** The list's title, the same while loading, so nothing moves when the cards arrive. */
+function Head({ children }: { children?: ReactNode }) {
+  return (
+    <div className="scene-head">
+      <h1>
+        <span className="logo">
+          <ScanLine />
+        </span>
+        Places
+      </h1>
+      {children}
+    </div>
+  );
+}
+
+/** Placeholder cards while the list loads, in the cards' own shape. */
+function Skeleton() {
+  return (
+    <>
+      <Head />
+      <ul className="scene-cards" role="status" aria-label="Loading places">
+        {[0, 1, 2].map((i) => (
+          <li key={i} className="scene-skeleton">
+            <div className="scene-thumbnail">
+              <span className="scene-cover loading" />
+            </div>
+            <div className="scene-meta">
+              <i />
+              <i />
+            </div>
+          </li>
+        ))}
+      </ul>
+    </>
+  );
 }
 
 async function thumbnails(scenes: Scene[], signal: AbortSignal) {
@@ -138,9 +213,13 @@ function useActive(
 }
 
 export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => void }) {
-  const [scenes, setScenes] = useState<Scene[]>();
+  const [scenes, setScenes] = useState(() => remembered.scenes as Scene[] | undefined);
   const [images, setImages] = useState(new Map<string, string>());
-  const [simulated, setSimulated] = useState(new Set<string>());
+  const [simulated, setSimulated] = useState(() => remembered.simulated);
+  useEffect(() => {
+    if (scenes) remembered.scenes = scenes;
+    remembered.simulated = simulated;
+  }, [scenes, simulated]);
 
   const updateRows = useCallback((rows: Scene[]) => {
     const next = rows
@@ -204,6 +283,20 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
     });
     return () => controller.abort();
   }, [onFailure, generation, updateRows]);
+  const any = !!scenes?.length;
+  const intent = useIntent();
+  useEffect(() => {
+    // Opening a place is what this page is for: fetch the place view's code once it is idle.
+    if (!any) return;
+    const warm = () => void loadRoomView().catch(() => undefined);
+    // Safari has no idle callback.
+    if (typeof (window as Partial<Window>).requestIdleCallback !== "function") {
+      const timer = setTimeout(warm, 200);
+      return () => clearTimeout(timer);
+    }
+    const handle = window.requestIdleCallback(warm);
+    return () => window.cancelIdleCallback(handle);
+  }, [any]);
   useEffect(() => {
     if (!scenes) return;
     const controller = new AbortController();
@@ -233,7 +326,7 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
     return () => controller.abort();
   }, [onFailure, scenes]);
 
-  if (!scenes) return <div className="scene-status">Connecting…</div>;
+  if (!scenes) return <Skeleton />;
   const extras = (
     <>
       {deleting && (
@@ -282,7 +375,10 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
   if (!scenes.length)
     return (
       <>
-        <h1 className="scene-prompt">No places</h1>
+        <h1 className="scene-prompt">
+          <ScanLine aria-hidden />
+          No places
+        </h1>
         <div className="scene-new">{!isBrowserSession() && <NewPlace />}</div>
         {extras}
       </>
@@ -298,21 +394,20 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
   });
   return (
     <>
-      <div className="scene-head">
-        <h1>
-          <span className="logo">
-            <ScanLine />
-          </span>
-          Places
-        </h1>
-        {!isBrowserSession() && <NewPlace />}
-      </div>
+      <Head>{!isBrowserSession() && <NewPlace />}</Head>
       <ul className="scene-cards">
         {places.map((scene) => {
           const updated = scene.updatedAt ?? scene.createdAt;
           return (
             <li key={scene.id}>
-              <a href={"scene.html#" + encodeURIComponent(scene.id)}>
+              <a
+                href={"scene.html#" + encodeURIComponent(scene.id)}
+                // Intent: a pointer resting on the card, a press, or keyboard focus.
+                onPointerEnter={() => intent.rest(scene.id)}
+                onPointerLeave={() => intent.leave()}
+                onPointerDown={() => prefetchPlace(scene.id)}
+                onFocus={() => prefetchPlace(scene.id)}
+              >
                 <div className="scene-thumbnail">
                   <Cover
                     scene={scene}
