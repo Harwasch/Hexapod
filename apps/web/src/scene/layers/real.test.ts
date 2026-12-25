@@ -58,7 +58,10 @@ function fixture(photos: { version: number; pose: number[]; k?: number[]; hang?:
     if (version === 100) return Promise.resolve(wall());
     const p = photos.find((q) => q.version === version);
     if (!p || p.hang) return new Promise<ArrayBuffer>(() => undefined);
-    return Promise.resolve(keyframe(max ? 100 : 5000, p.k));
+    // Photos arrive after the mesh, as on a slow link.
+    return new Promise<ArrayBuffer>((done) =>
+      setTimeout(() => done(keyframe(max ? 100 : 5000, p.k)), 20),
+    );
   });
   const context = {
     state,
@@ -104,10 +107,14 @@ const settle = (layer: Layer, check: () => void) =>
 
 test("the live mesh shows the photo that sees it, and reads that photo's full frame at once", async () => {
   const { context, calls, stats } = fixture([{ version: 1, pose: [0, 0, 0, 0, 0, 0, 1] }]);
-  const layer = real(context);
-  await settle(layer, () => expect(stats.realTextured).toBe("1"));
+  // Frames run only when the layer asks for one, as on the stage.
+  let layer: Layer | undefined;
+  context.invalidate.mockImplementation(() => setTimeout(() => layer?.frame?.(Infinity)));
+  layer = real(context);
+  layer.frame?.(Infinity);
+  await vi.waitFor(() => expect(stats.realTextured).toBe("1"));
   expect(calls).toContain("1@160");
-  await settle(layer, () => expect(stats.realFull).toBe("1"));
+  await vi.waitFor(() => expect(stats.realFull).toBe("1"));
   expect(calls).toContain("1");
   expect(stats.photoLevel).toBe("full");
   // Never a splat: the Real layer reads no tile.

@@ -329,8 +329,9 @@ test("a place opens coarse first, with photos, despite a server clock ahead, and
   await expect(canvas).toHaveAttribute("data-photo-at", /\d+/);
   const coarseMs = Date.now() - opened;
   await expect(stage).toHaveAttribute("data-keyframes", "2");
-  expect(requests.slice(0, 2).sort()).toEqual(["1@256", "2@256"]);
-  await expect(stage).toHaveAttribute("data-cutaway", "true");
+  const photos = requests.filter((r) => /^[12](@|$)/.test(r));
+  expect(photos.slice(0, 2).sort()).toEqual(["1@256", "2@256"]);
+  await expect(stage).toHaveAttribute("data-cutaway", "false");
   await shot(page, "coarse-mesh-photos");
   await expect(stage).toHaveAttribute("data-mesh-lod", "2");
   await page.getByRole("button", { name: "Shape", exact: true }).click();
@@ -362,18 +363,17 @@ test("cutaway hides the near wall and ceiling, and orbit, pan and zoom move the 
   await expect(stage).toHaveAttribute("data-mesh-lod", "2");
   await page.getByRole("button", { name: "Shape", exact: true }).click();
   await expect(stage).toHaveAttribute("data-mesh", "2");
-  await expect(stage).toHaveAttribute("data-ceiling", "2.50");
   const button = page.getByRole("button", { name: "Cutaway" });
-  await expect(button).toHaveAttribute("aria-pressed", "true");
+  // Off by default; one tap cuts the near walls and ceiling.
+  await expect(button).toHaveAttribute("aria-pressed", "false");
   await page.waitForTimeout(300);
-  const cut = await canvas.screenshot();
-  await shot(page, "cutaway-on");
-  await button.click();
-  await expect(stage).toHaveAttribute("data-cutaway", "false");
-  await expect.poll(async () => (await canvas.screenshot()).equals(cut)).toBe(false);
+  const whole = await canvas.screenshot();
   await shot(page, "cutaway-off");
   await button.click();
   await expect(stage).toHaveAttribute("data-cutaway", "true");
+  await expect(stage).toHaveAttribute("data-ceiling", "2.50");
+  await expect.poll(async () => (await canvas.screenshot()).equals(whole)).toBe(false);
+  await shot(page, "cutaway-on");
 
   const box = (await canvas.boundingBox())!;
   const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };

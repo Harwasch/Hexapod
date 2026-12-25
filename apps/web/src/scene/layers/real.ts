@@ -287,6 +287,8 @@ export const real: Factory = (context) => {
       idle(entry);
     }
     bind(cell);
+    // A newly shown photo wants its full frame: decide that on the next frame.
+    if (picked.some((id) => !entries.get(id)?.full) && !closed) invalidate();
   }
   const eye = () => camera.position;
   function work() {
