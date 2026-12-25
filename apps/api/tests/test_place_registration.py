@@ -63,42 +63,26 @@ def test_lookalike_room_is_not_merged(rooms: TestClient) -> None:
     assert grant["sceneId"] != place and grant["result"] == "new"
 
 
-def test_direct_join_without_a_fit_is_unregistered_and_never_seeds_matching(
+def test_direct_join_without_a_fit_is_an_approximate_scene_that_never_seeds_matching(
     rooms: TestClient, db: Session
 ) -> None:
     place = founding(rooms)
-    # The operator named the place but the views do not register to it.
+    # The person picked the place but the views do not register to it.
     grant = revisit(rooms, walks()["lookalike"], placeId=place)
     assert grant["sceneId"] == place
-    assert grant["result"] == "unregistered" and grant["pose"] == IDENTITY
+    # Same GPS cell as the founding scan, and no compass: at the origin, yaw unknown.
+    assert grant["result"] == "approximate" and grant["pose"] == IDENTITY
     snapshot = rooms.get(f"{ROOT}/{place}/snapshot").json()
     (scan,) = [s for s in snapshot["scans"] if s["id"] == grant["scanId"]]
-    assert scan["result"] == "unregistered" and scan["method"] == "explicit-unregistered"
+    assert scan["result"] == "approximate" and scan["method"] == "gps-compass"
+    assert scan["placement"] == "approximate" and scan["sceneGroup"] == scan["id"]
+    assert scan["uncertaintyDeg"] == 180 and scan["uncertaintyM"] > 6
     sensor = scan["sensorId"]
-    # No identity-pose start views are published as registered evidence.
-    assert not [e for e in snapshot["elements"] if e["id"].startswith(f"kf:{sensor}:")]
-    # A live worker keyframe from that phone is still stored (append-only),
-    # but must not seed the place baseline either.
-    frame = walks()["lookalike"][0]
-    live = {
-        "op": "upsert",
-        "expectedVersion": 0,
-        "previewBase64": frame["patch"],
-        "element": {
-            "id": f"kf:{sensor}:1300",
-            "class": "keyframe",
-            "layer": "photo",
-            "pose": frame["pose"],
-            "bounds": [0, 0, 0, 1, 1, 1],
-            "provenance": "observed",
-            "evidenceRefs": [sensor],
-        },
-    }
-    assert rooms.post(f"{ROOT}/{place}/versions", json=live).status_code == 200
+    # Its start views are shown, as an approximate scene of its own...
+    assert [e for e in snapshot["elements"] if e["id"].startswith(f"kf:{sensor}:")]
+    # ...but never seed the place baseline.
     from uuid import UUID
 
-    current = rooms.get(f"{ROOT}/{place}/snapshot").json()
-    assert not [e for e in current["elements"] if e["id"] == live["element"]["id"]]
     assert len(places.baseline(db, UUID(place))) == len(walks()["reference"])
     # A later, honest revisit still lands on the truth.
     later = revisit(rooms, walks()["revisit"])

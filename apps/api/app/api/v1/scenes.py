@@ -1000,6 +1000,7 @@ def stop_scan(scan_id: UUID, request: Request, db: DbSession) -> s.SceneRead:
                 scan.result, scan.method = "new", "origin"
             else:
                 scan.result, scan.method = "unregistered", "explicit-unregistered"
+                scan.placement, scan.uncertainty_deg = "approximate", 180.0
             scan.seed = None
         db.commit()
     return describe(db, head, scan)
