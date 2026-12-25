@@ -724,3 +724,13 @@ test("a place's thumbnail is read once per tab and shown at once on Back", async
   expect(again.querySelector("img")).toHaveAttribute("src", "blob:cover");
   expect(request.mock.calls.filter(([url]) => url.endsWith("/thumbnail/4"))).toHaveLength(1);
 });
+
+test("a place opens with the cutaway off, so no wall looks lost", async () => {
+  setup("#one");
+  render(<App />);
+  await screen.findByRole("heading", { name: scene.name });
+  await joined();
+  const view = vi.mocked(join).mock.results[0]!.value.view as { cutaway: ReturnType<typeof vi.fn> };
+  expect(view.cutaway).not.toHaveBeenCalledWith(true);
+  expect(screen.getByRole("button", { name: "Cutaway" })).toHaveAttribute("aria-pressed", "false");
+});

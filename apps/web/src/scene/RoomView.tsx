@@ -64,9 +64,9 @@ export default function RoomView({
   });
   const [on, setOn] = useState<LayerName[]>(defaults);
   const [cursor, setCursor] = useState<number | null>(null);
-  // Cut walls by default: from the default view outside the room, walls and
-  // ceiling otherwise hide every photo inside it.
-  const [cut, setCut] = useState(true);
+  // Off by default: a cut refits as the mesh grows during a scan, and walls
+  // vanishing toward the camera read as lost mesh. One tap turns it on.
+  const [cut, setCut] = useState(false);
   const [deleting, setDeleting] = useState(false);
   useEffect(() => {
     if (!host.current) return;
@@ -82,7 +82,7 @@ export default function RoomView({
       onFailure,
     );
     setSession(session);
-    session.view.cutaway(true);
+    session.view.cutaway(false);
     show(session, defaults);
     if (import.meta.env.DEV)
       Object.assign(window, {
