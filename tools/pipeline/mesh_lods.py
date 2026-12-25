@@ -6,9 +6,13 @@ surface, refinement and texture, then publishes levels the web can draw at once:
 - lod 0: the refined surface decimated by TextureMesh to about `coarse_triangles`,
   textured again into one atlas no larger than `coarse_texture` px (pages merged here
   when OpenMVS needs more than one), so a place opens on one small download;
-- lod 1: the full textured mesh, simplified by gltfpack only above `fine_triangles`;
+- lod 1: the full textured mesh, simplified by gltfpack to at most `fine_triangles`
+  (counted after packing, packed again when gltfpack stops short, refused if it never fits);
 - a focus build (Make it better, Focus area) writes one finer level, `focus_lod`, cropped
   to the focus sphere, instead of the two above.
+
+Every level is held to its ceiling the same way: lod 0 to `coarse_triangles`, lod 1 and a
+focus level to `fine_triangles`.
 
 GLBs are plain glTF 2.0 (gltfpack without `-c`/`-tc`: KHR_mesh_quantization only) with
 embedded JPEG textures, in the capture's ARKit frame (metres, Y-up). `real.json` lists
@@ -36,6 +40,8 @@ DOCUMENT = "real.json"
 COARSE_TRIANGLES = 50_000
 COARSE_TEXTURE = 2048
 FINE_TRIANGLES = 1_000_000
+#: gltfpack runs per level before an output still over its triangle ceiling is refused.
+PACK_TRIES = 3
 JPEG_QUALITY = 88
 
 
@@ -49,6 +55,11 @@ def ply_faces(path: Path) -> int:
             if line == "end_header":
                 break
     raise ValueError(f"{path.name} has no face element")
+
+
+def obj_faces(obj: Path) -> int:
+    with obj.open() as handle:
+        return sum(1 for line in handle if line.startswith("f "))
 
 
 def _materials(obj: Path) -> tuple[Path | None, dict[str, Path]]:
@@ -215,11 +226,29 @@ def glb_triangles(path: Path) -> int:
     return total
 
 
-def _pack(ctx: StageContext, source: Path, target: Path, ratio: float) -> None:
-    command = ["gltfpack", "-i", str(source), "-o", str(target)]
-    if ratio < 1:
-        command += ["-si", f"{ratio:.6f}"]
-    ctx.run(command)
+def _pack(ctx: StageContext, source: Path, target: Path, faces: int, ceiling: int | None) -> None:
+    """gltfpack `source` into `target` with at most `ceiling` triangles.
+
+    `-si` is a target ratio, not a bound: gltfpack stops early where a simplification
+    would break UV seams or borders. So the output is counted, and an output over the
+    ceiling is packed again from the source at a ratio scaled by how far it missed (with
+    5% to spare), up to `PACK_TRIES` packs; one still over is refused.
+    """
+    ratio = 1.0 if ceiling is None else min(1.0, ceiling / max(faces, 1))
+    for _ in range(PACK_TRIES):
+        command = ["gltfpack", "-i", str(source), "-o", str(target)]
+        if ratio < 1:
+            command += ["-si", f"{ratio:.6f}"]
+        ctx.run(command)
+        kept = glb_triangles(target)
+        if ceiling is None or kept <= ceiling:
+            return
+        ratio *= 0.95 * ceiling / kept
+    target.unlink(missing_ok=True)
+    raise ValueError(
+        f"{target.name} is {kept} triangles, over its {ceiling} triangle ceiling "
+        f"after {PACK_TRIES} packs"
+    )
 
 
 def build(ctx: StageContext) -> StageOutcome:
@@ -239,11 +268,11 @@ def build(ctx: StageContext) -> StageOutcome:
     if focus is not None:
         total = 2
         model_scan._progress(ctx, "export", 0, total)
-        crop_obj(source, work / "focus-crop.obj", focus)
+        kept = crop_obj(source, work / "focus-crop.obj", focus)
         jpeg_textures(work / "focus-crop.obj", work / "focus.obj", fine_limit)
         lod = int(ctx.param("focus_lod", 2))
         model_scan._progress(ctx, "export", 1, total)
-        _pack(ctx, work / "focus.obj", out / f"lod{lod}.glb", 1.0)
+        _pack(ctx, work / "focus.obj", out / f"lod{lod}.glb", kept, fine_triangles)
         levels.append(_level(out, lod, work / "focus.obj", fine_limit))
     else:
         faces = ply_faces(work / "high.ply")
@@ -274,12 +303,14 @@ def build(ctx: StageContext) -> StageOutcome:
         )
         single_atlas(work / "coarse.obj", work / "lod0.obj", coarse_texture)
         model_scan._progress(ctx, "export", 1, total)
-        _pack(ctx, work / "lod0.obj", out / "lod0.glb", 1.0)
+        _pack(
+            ctx, work / "lod0.obj", out / "lod0.glb", obj_faces(work / "lod0.obj"), coarse_triangles
+        )
         levels.append(_level(out, 0, work / "lod0.obj", coarse_texture))
         if faces > coarse_triangles:
             jpeg_textures(source, work / "lod1.obj", fine_limit)
             model_scan._progress(ctx, "export", 2, total)
-            _pack(ctx, work / "lod1.obj", out / "lod1.glb", min(1.0, fine_triangles / faces))
+            _pack(ctx, work / "lod1.obj", out / "lod1.glb", faces, fine_triangles)
             levels.append(_level(out, 1, work / "lod1.obj", fine_limit))
     focus_doc = None if focus is None else {"center": focus[0].tolist(), "radiusM": float(focus[1])}
     document = {"schema": SCHEMA, "frame": "capture", "focus": focus_doc, "lods": levels}

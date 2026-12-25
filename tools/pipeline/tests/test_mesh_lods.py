@@ -72,10 +72,16 @@ def context(tmp_path: Path, **params: Any) -> StageContext:
 
 
 def fake_openmvs(
-    monkeypatch: pytest.MonkeyPatch, faces: int, pages: int = 3
+    monkeypatch: pytest.MonkeyPatch,
+    faces: int,
+    pages: int = 3,
+    undershoot: list[float] | None = None,
 ) -> list[tuple[list[str], dict[str, Any]]]:
+    """`undershoot`: per lod 1 pack, how many times the asked-for triangles gltfpack keeps
+    (its -si is a target, not a bound); the last value repeats."""
     calls: list[tuple[list[str], dict[str, Any]]] = []
     decimated: list[float] = []
+    packs: list[str] = []
 
     def run(ctx: StageContext, argv: list[str]) -> None:
         calls.append((argv, live.latest(ctx.log_path.read_text()).get("model", {})))
@@ -94,6 +100,9 @@ def fake_openmvs(
             ratio = float(argv[argv.index("-si") + 1]) if "-si" in argv else 1.0
             source = argv[argv.index("-i") + 1]
             ratio *= decimated[-1] if source.endswith("lod0.obj") else 1.0
+            if undershoot and source.endswith("lod1.obj"):
+                packs.append(source)
+                ratio *= undershoot[min(len(packs), len(undershoot)) - 1]
             glb(Path(argv[argv.index("-o") + 1]), max(1, round(faces * ratio)))
 
     monkeypatch.setattr(StageContext, "run", run)
@@ -157,6 +166,31 @@ def test_automatic_build_packs_a_coarse_level_and_a_bounded_fine_level(
         assert atlas.format == "JPEG" and max(atlas.size) <= 2048
     # lod 1 keeps its pages, converted to JPEG.
     assert (tmp_path / "work" / "lod1.mtl").read_text().count("map_Kd lod1_") == 3
+
+
+def test_a_pack_over_its_triangle_ceiling_is_reduced_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # gltfpack keeps 1.4x what -si asked for, then lands within it on the second try.
+    calls = fake_openmvs(monkeypatch, faces=2_000_000, undershoot=[1.4, 1.0])
+    (tmp_path / "work").mkdir()
+    ctx = context(tmp_path)
+    mesh_lods.build(ctx)
+    fine = [argv for argv, _ in calls if argv[0] == "gltfpack" and argv[2].endswith("lod1.obj")]
+    ratios = [float(argv[argv.index("-si") + 1]) for argv in fine]
+    assert len(ratios) == 2 and ratios[1] < ratios[0] / 1.4
+    document = json.loads((ctx.output("real") / "real.json").read_text())
+    assert document["lods"][1]["triangles"] <= mesh_lods.FINE_TRIANGLES
+
+
+def test_a_pack_that_never_fits_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = fake_openmvs(monkeypatch, faces=2_000_000, undershoot=[3.0, 10.0, 30.0])
+    (tmp_path / "work").mkdir()
+    with pytest.raises(ValueError, match="over its 1000000 triangle ceiling"):
+        mesh_lods.build(context(tmp_path))
+    fine = [argv for argv, _ in calls if argv[0] == "gltfpack" and argv[2].endswith("lod1.obj")]
+    assert len(fine) == mesh_lods.PACK_TRIES
+    assert not (tmp_path / "out" / "real" / "real.json").exists()
 
 
 def test_a_small_mesh_publishes_only_the_coarse_level(
