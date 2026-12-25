@@ -498,3 +498,9 @@ def test_the_worker_publishes_a_finished_mesh_run(
 def test_bounds_follow_the_scan_pose() -> None:
     transform = matrix([1.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0])
     assert apply(transform, np.array([[0.0, 0.0, 0.0]]))[0].tolist() == [1.0, 0.0, 2.0]
+
+
+def test_progress_knows_every_mesh_stage_the_pipeline_has() -> None:
+    from app.worker.pipeline_bridge import MESH_IMPLS
+
+    assert set(MESH_IMPLS) == scan_progress.MESH_IMPLS
