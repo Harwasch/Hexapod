@@ -101,15 +101,36 @@ struct ARSessionLineage: Sendable, Equatable {
   /// The saved map this session started from, if any.
   let loaded: PlaceMapMeta?
   let place: UUID?
+  /// When the saved map was handed to ARKit.
+  let loadedAt: Date?
   private(set) var relocalizedAt: Date?
   private(set) var trackingResets = 0
   private var last: Tracking?
 
+  /// How long a loaded map may hold the session in relocalizing/limited tracking. Until
+  /// ARKit recognises the area there is no mesh, no keyframes and so no admission.
+  static let relocalizeTimeout: TimeInterval = 10
+
   /// A fresh session gets a new id; one restored from a saved map reuses the map's id.
-  init(place: UUID?, loaded: PlaceMapMeta?, newID: UUID = UUID()) {
+  init(place: UUID?, loaded: PlaceMapMeta?, newID: UUID = UUID(), loadedAt: Date? = nil,
+    trackingResets: Int = 0) {
     self.place = place
     self.loaded = loaded
+    self.loadedAt = loaded == nil ? nil : loadedAt ?? Date()
+    self.trackingResets = trackingResets
     sessionID = loaded?.arSessionId ?? newID
+  }
+
+  /// True when the loaded map has had its time and ARKit never relocalized into it.
+  func abandonsMap(at now: Date) -> Bool {
+    guard loaded != nil, !relocalized, let loadedAt else { return false }
+    return now.timeIntervalSince(loadedAt) >= Self.relocalizeTimeout
+  }
+
+  /// The session rerun without the map: a new id, no previous scan, the reset counted.
+  /// It is fresh for the map-save rules, so its map may replace the saved one.
+  func withoutMap(newID: UUID = UUID()) -> Self {
+    Self(place: place, loaded: nil, newID: newID, trackingResets: trackingResets + 1)
   }
 
   var relocalized: Bool { relocalizedAt != nil }
@@ -131,7 +152,7 @@ struct ARSessionLineage: Sendable, Equatable {
 
   var start: ScanSession {
     ScanSession(arSessionId: sessionID, previousScanId: loaded?.scanId, walkedM: nil,
-      trackingResets: loaded == nil ? nil : trackingResets,
+      trackingResets: loaded == nil && trackingResets == 0 ? nil : trackingResets,
       relocalized: loaded == nil ? nil : relocalized, relocalizedAt: relocalizedAt)
   }
 }

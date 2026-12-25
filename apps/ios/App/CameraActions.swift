@@ -87,12 +87,29 @@ import simd
     let configuration = scanConfiguration(fourK: runningPlan?.format == .fourK, meshRejected: meshUnavailable)
     configuration.initialWorldMap = map
     view.session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
-    lineage = ARSessionLineage(place: place, loaded: saved.meta)
+    let loaded = ARSessionLineage(place: place, loaded: saved.meta)
+    lineage = loaded
+    invalidateSplatOrigin()
+    // Until ARKit recognises the area there is no mesh, no keyframes and no admission.
+    Task { @MainActor [weak self] in
+      try? await Task.sleep(for: .seconds(ARSessionLineage.relocalizeTimeout))
+      guard let self, self.lineage.sessionID == loaded.sessionID else { return }
+      self.dropMapIfStale()
+    }
+  }
+
+  /// The loaded map had its time and ARKit never relocalized: run the session fresh.
+  private func dropMapIfStale() {
+    guard lineage.abandonsMap(at: Date()), usesLiveCapture, let view = arView else { return }
+    let configuration = scanConfiguration(fourK: runningPlan?.format == .fourK, meshRejected: meshUnavailable)
+    view.session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
+    lineage = lineage.withoutMap()
     invalidateSplatOrigin()
   }
 
   /// From the AR delegate, on the main actor, in order.
   func tracking(_ state: ARSessionLineage.Tracking) {
+    dropMapIfStale()
     guard lineage.observe(state, at: Date()), recording, let directory = recorder.recordingDirectory,
       let scan = UUID(uuidString: directory.lastPathComponent) else { return }
     let pose = arView?.session.currentFrame.map { frame -> [Float] in

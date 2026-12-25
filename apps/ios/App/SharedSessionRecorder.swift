@@ -23,7 +23,7 @@
     var pauseModelCamera: (() -> Void)?
     var model = false
     var targetScene: UUID?
-    /// The AR world this scan starts in, read once at start for the room's start call.
+    /// The AR world this scan starts in, read when the room's start call is built.
     var scanSession: (() -> ScanSession?)?
     /// The folder of the scan being recorded or saved, until reset.
     var recordingDirectory: URL? { directory }
@@ -49,7 +49,6 @@
       endPreview()
       let target = targetScene
       targetScene = nil
-      let session = scanSession?()
       finishing = true
       onPhase?(.starting)
       let id = UUID()
@@ -110,7 +109,7 @@
           #if canImport(LiveKit)
             if let scanID = UUID(uuidString: directory.lastPathComponent) {
               previewTask = RoomPublisher.start(scanID: scanID, ingress: ingress, directory: directory,
-                target: target, session: session) { [weak self] in
+                target: target, session: { [weak self] in self?.scanSession?() }) { [weak self] in
                 guard let manager = self?.location,
                   [.authorizedAlways, .authorizedWhenInUse].contains(manager.authorizationStatus),
                   let fix = manager.location, (0...150).contains(fix.horizontalAccuracy),

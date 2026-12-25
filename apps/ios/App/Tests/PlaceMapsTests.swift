@@ -83,3 +83,31 @@ import Testing
   #expect(abs((shed.metres(toLatitude: 45, longitude: -93) ?? 0) - 11.1) < 0.2)
   #expect(PlacePickEntry.ordered([field, barn], latitude: 45, longitude: -93, limit: 1).map(\.name) == ["Barn"])
 }
+
+@Test func aLoadedMapThatNeverRelocalizesIsDroppedAfterTenSeconds() {
+  let meta = PlaceMapMeta(arSessionId: UUID(), scanId: UUID(), savedAt: Date())
+  let place = UUID(), start = Date(timeIntervalSince1970: 1000)
+  var lineage = ARSessionLineage(place: place, loaded: meta, loadedAt: start)
+  _ = lineage.observe(.relocalizing, at: start)
+  #expect(!lineage.abandonsMap(at: start.addingTimeInterval(9.9)))
+  #expect(lineage.abandonsMap(at: start.addingTimeInterval(10)))
+  // Limited tracking after the map loaded is still no relocalization.
+  _ = lineage.observe(.limited, at: start.addingTimeInterval(11))
+  #expect(lineage.abandonsMap(at: start.addingTimeInterval(12)))
+
+  let fresh = lineage.withoutMap()
+  #expect(fresh.sessionID != meta.arSessionId && fresh.loaded == nil && fresh.place == place)
+  #expect(fresh.savesMap && !fresh.abandonsMap(at: start.addingTimeInterval(60)))
+  #expect(fresh.start.previousScanId == nil && fresh.start.arSessionId == fresh.sessionID)
+  #expect(fresh.start.trackingResets == lineage.trackingResets + 1)
+  #expect(fresh.start.relocalized == nil && fresh.start.relocalizedAt == nil)
+
+  // A map ARKit rejoined in time is kept.
+  var joined = ARSessionLineage(place: place, loaded: meta, loadedAt: start)
+  _ = joined.observe(.relocalizing, at: start)
+  _ = joined.observe(.normal, at: start.addingTimeInterval(4))
+  #expect(!joined.abandonsMap(at: start.addingTimeInterval(30)))
+  #expect(joined.start.previousScanId == meta.scanId)
+  // A session that never loaded a map has nothing to drop.
+  #expect(!ARSessionLineage(place: place, loaded: nil).abandonsMap(at: .distantFuture))
+}
