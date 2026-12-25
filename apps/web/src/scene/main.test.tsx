@@ -4,6 +4,7 @@ import { useSettings } from "@/state/settings";
 import { App } from "./main";
 import { PairCode } from "./Pairing";
 import { keep } from "./pairing";
+import { forgetPrefetched } from "./prefetch";
 import { join } from "./room";
 import { memory, type Snapshot } from "./store";
 
@@ -33,6 +34,7 @@ function setup(hash = "") {
   return request;
 }
 afterEach(() => {
+  forgetPrefetched();
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.clearAllMocks();
@@ -100,6 +102,26 @@ test("only visible cards poll for presence and a hidden tab resumes immediately"
   unmount();
   await advance(10000);
   expect(polls).toBe(3);
+});
+
+test("a place hovered in the list opens on the snapshot read then", async () => {
+  await import("./RoomView");
+  const request = setup();
+  request.mockImplementation((url) =>
+    json(url.endsWith("/scenes") ? [scene] : url.endsWith("/snapshot") ? snapshot : []),
+  );
+  render(<App />);
+  const card = within(await screen.findByRole("list")).getByRole("link");
+  const reads = () => request.mock.calls.filter(([url]) => url.endsWith("/snapshot"));
+  fireEvent.pointerEnter(card);
+  fireEvent.pointerDown(card);
+  expect(reads()).toHaveLength(1);
+  act(() => {
+    history.replaceState(null, "", "/scene.html#one");
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  });
+  await screen.findByRole("heading", { name: scene.name });
+  expect(reads()).toHaveLength(1);
 });
 
 test("an empty index never starts a room", async () => {

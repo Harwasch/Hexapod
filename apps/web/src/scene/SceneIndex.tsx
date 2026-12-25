@@ -5,6 +5,7 @@ import { Confirm, Undo } from "./Confirm";
 import { PlaceMenu } from "./PlaceMenu";
 import { markVisit } from "./follow";
 import { NewPlace } from "./Pairing";
+import { loadRoomView, prefetchPlace } from "./prefetch";
 import type { Capture, SiteSummary } from "@twin/contracts";
 import {
   apiBase,
@@ -204,6 +205,19 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
     });
     return () => controller.abort();
   }, [onFailure, generation, updateRows]);
+  const any = !!scenes?.length;
+  useEffect(() => {
+    // Opening a place is what this page is for: fetch the place view's code once it is idle.
+    if (!any) return;
+    const warm = () => void loadRoomView().catch(() => undefined);
+    // Safari has no idle callback.
+    if (typeof (window as Partial<Window>).requestIdleCallback !== "function") {
+      const timer = setTimeout(warm, 200);
+      return () => clearTimeout(timer);
+    }
+    const handle = window.requestIdleCallback(warm);
+    return () => window.cancelIdleCallback(handle);
+  }, [any]);
   useEffect(() => {
     if (!scenes) return;
     const controller = new AbortController();
@@ -312,7 +326,13 @@ export function SceneIndex({ onFailure }: { onFailure: (failure: Failure) => voi
           const updated = scene.updatedAt ?? scene.createdAt;
           return (
             <li key={scene.id}>
-              <a href={"scene.html#" + encodeURIComponent(scene.id)}>
+              <a
+                href={"scene.html#" + encodeURIComponent(scene.id)}
+                // Intent: read the place while the pointer travels or the finger lifts.
+                onPointerEnter={() => prefetchPlace(scene.id)}
+                onPointerDown={() => prefetchPlace(scene.id)}
+                onFocus={() => prefetchPlace(scene.id)}
+              >
                 <div className="scene-thumbnail">
                   <Cover
                     scene={scene}

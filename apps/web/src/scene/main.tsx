@@ -3,14 +3,15 @@ import { createRoot } from "react-dom/client";
 import { ArrowLeft, ScanLine, WifiOff } from "lucide-react";
 import { ProductHeader } from "@/shared/ProductHeader";
 import { useSettings } from "@/state/settings";
-import { failure, read, sceneBase, type Failure } from "./api";
+import { failure, type Failure } from "./api";
+import { loadRoomView, openSnapshot, warmSplats } from "./prefetch";
 import { SignIn } from "./SignIn";
 import { SceneIndex } from "./SceneIndex";
 import type { Snapshot } from "./store";
 import "./scene.css";
 import "./index.css";
 
-const RoomView = lazy(() => import("./RoomView"));
+const RoomView = lazy(loadRoomView);
 
 function subscribe(change: () => void) {
   window.addEventListener("hashchange", change);
@@ -26,9 +27,13 @@ function Route({ id, retry }: { id: string; retry: () => void }) {
     if (!id || error) return;
     const controller = new AbortController();
     const { signal } = controller;
-    void read<Snapshot>(sceneBase(id) + "/snapshot", signal)
+    // The view's code and the snapshot load side by side, not one after the other.
+    void loadRoomView().catch(() => undefined);
+    void openSnapshot(id, signal)
       .then((data) => {
-        if (!signal.aborted) setSnapshot(data);
+        if (signal.aborted) return;
+        warmSplats(data);
+        setSnapshot(data);
       })
       .catch((reason: unknown) => {
         if (!signal.aborted) setError(failure(reason));

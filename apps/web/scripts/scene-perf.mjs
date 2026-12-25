@@ -1,0 +1,332 @@
+#!/usr/bin/env node
+// Measures what the /scene app costs a visitor, against a production build, so a change can be
+// judged by the same numbers before and after it.
+//
+//   pnpm --filter @twin/web build
+//   node apps/web/scripts/scene-perf.mjs                 # reads apps/web/dist, 3 runs
+//   node apps/web/scripts/scene-perf.mjs --runs 5 --json out.json --port 5321
+//
+// It needs the read-only Office dump (e2e/officeFixture.ts; OFFICE_DUMP overrides the path) and
+// Playwright's Chromium. It serves the build with `vite preview` and answers the API from the dump
+// at the network layer, as the e2e specs do, on software WebGL (SwiftShader), as they do too, so
+// frame rates are a CPU-bound proxy, comparable only between runs on the same machine.
+//
+// What it reports:
+// - bundle: gzip bytes scene.html loads before its first frame, and what opening a place adds.
+// - list: navigation start to the first place card on screen (Places list ready to use).
+// - open: from a click on the Office card (hovered 300 ms first), to its first mesh chunk drawn, first splats drawn, and
+//   Spark's sort settled; plus every API request the open made, so duplicate fetches show.
+// - orbit: frame rate and frame times over a 10 s mouse orbit, and React commits during it.
+// - idle: React commits during 10 s with the camera still (a poll that re-renders shows here).
+// - heap: JS heap in use after the place settled and after the orbit.
+
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium } from "@playwright/test";
+import { measure, pageGraph } from "./check-bundle.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const web = resolve(here, "..");
+const args = process.argv.slice(2);
+const option = (name, fallback) => {
+  const i = args.indexOf("--" + name);
+  return i >= 0 ? args[i + 1] : fallback;
+};
+const dist = resolve(option("dist", join(web, "dist")));
+const port = Number(option("port", process.env.E2E_PORT ?? "5321"));
+const runs = Number(option("runs", "3"));
+const jsonOut = option("json");
+/** `--profile name`: CPU profiles of each run's open and orbit (name.open.cpuprofile, …). */
+const profileOut = option("profile");
+const ORBIT_MS = 10_000;
+const IDLE_MS = 10_000;
+/**
+ * The link the bundle arrives over (`--net none` for loopback): 40 ms each way and 30 Mbit/s,
+ * a good phone or home connection. The API is answered in-page, so only the build's own files
+ * (scripts, styles, Spark's WebAssembly) feel it; that is where code splitting shows.
+ */
+/** Time the in-page API takes to answer each request (`--api-ms`), as a nearby server does. */
+const API_MS = Number(option("api-ms", "120"));
+const NET =
+  option("net", "home") === "none"
+    ? null
+    : { offline: false, latency: 80, downloadThroughput: 3_750_000, uploadThroughput: 1_250_000 };
+
+const { hasOffice, office } = await import(join(web, "e2e/officeFixture.ts"));
+if (!hasOffice()) {
+  console.error("scene-perf: needs the Office dump (OFFICE_DUMP)");
+  process.exit(2);
+}
+
+function bundle() {
+  const up = pageGraph(dist, "scene.html");
+  const all = pageGraph(dist, "scene.html", { dynamic: true });
+  // What a place adds: every on-demand chunk reachable from the place view.
+  const open = new Map([...all.files].filter(([path]) => !up.files.has(path)));
+  const first = measure(up.files);
+  const more = measure(open);
+  return {
+    firstLoadGzipKB: Math.round((first.js.gzip + first.css.gzip) / 100) / 10,
+    firstLoadFiles: first.js.count + first.css.count,
+    onDemandGzipKB: Math.round((more.js.gzip + more.css.gzip) / 100) / 10,
+  };
+}
+
+async function preview() {
+  const child = spawn(
+    "pnpm",
+    ["exec", "vite", "preview", "--port", String(port), "--strictPort", "--outDir", dist],
+    { cwd: web, stdio: ["ignore", "pipe", "pipe"] },
+  );
+  const url = `http://127.0.0.1:${port}`;
+  for (let i = 0; i < 100; i++) {
+    try {
+      if ((await fetch(url + "/scene.html")).ok) return { child, url };
+    } catch {
+      /* not up yet */
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  child.kill();
+  throw Error("vite preview did not start on " + url);
+}
+
+const SOFTWARE_GL = [
+  "--use-gl=angle",
+  "--use-angle=swiftshader",
+  "--enable-unsafe-swiftshader",
+  "--ignore-gpu-blocklist",
+];
+
+/** Counts React commits through the DevTools hook, which production React also calls. */
+function hook() {
+  const counts = { commits: 0 };
+  window.__scenePerf = counts;
+  window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+    supportsFiber: true,
+    renderers: new Map(),
+    inject(renderer) {
+      this.renderers.set(this.renderers.size + 1, renderer);
+      return this.renderers.size;
+    },
+    onCommitFiberRoot() {
+      counts.commits++;
+    },
+    onCommitFiberUnmount: () => undefined,
+    onPostCommitFiberRoot: () => undefined,
+    checkDCE: () => undefined,
+  };
+}
+
+async function route(page, data) {
+  const { scene, elements, previews } = data;
+  const other = { ...scene, id: "00000000-0000-4000-8000-000000000002", name: "Reading corner" };
+  const requests = [];
+  await page.route("**/api/v1/**", async (r) => {
+    if (API_MS) await new Promise((done) => setTimeout(done, API_MS));
+    const url = new URL(r.request().url());
+    const path = url.pathname.replace(/^\/api\/v1/, "");
+    requests.push(r.request().method() + " " + path + url.search);
+    const version = /\/previews\/(\d+)$/.exec(path)?.[1];
+    if (version) {
+      const body = previews.get(Number(version));
+      return body
+        ? r.fulfill({ body, contentType: "application/octet-stream" })
+        : r.fulfill({ status: 404, json: {} });
+    }
+    if (path === "/scenes" && url.searchParams.get("deleted")) return r.fulfill({ json: [] });
+    if (path === "/scenes") return r.fulfill({ json: [scene, other] });
+    if (path === "/scenes/active") return r.fulfill({ json: [] });
+    if (path === "/sites" || path.startsWith("/captures")) return r.fulfill({ json: [] });
+    if (path.endsWith("/lod")) return r.fulfill({ status: 404, json: {} });
+    // No room server: the viewer keeps retrying to join, as it does offline.
+    if (path.endsWith("/token")) return r.fulfill({ status: 503, json: {} });
+    if (path.endsWith("/snapshot"))
+      return r.fulfill({ json: { scene, sensors: [], elements, events: [] } });
+    if (path.endsWith("/sensors")) return r.fulfill({ json: [] });
+    if (path.endsWith("/agent/status") || path.endsWith("/agent/enabled"))
+      return r.fulfill({ json: {} });
+    if (path.endsWith("/live/wake")) return r.fulfill({ json: {} });
+    if (path.includes("/thumbnail/")) return r.fulfill({ status: 404, json: {} });
+    return r.fulfill({ json: scene });
+  });
+  return requests;
+}
+
+async function heap(cdp) {
+  const { metrics } = await cdp.send("Performance.getMetrics");
+  const used = metrics.find((m) => m.name === "JSHeapUsedSize")?.value ?? 0;
+  return Math.round(used / 1e5) / 10;
+}
+
+const quantile = (list, q) => {
+  const sorted = [...list].sort((a, b) => a - b);
+  return sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))] ?? NaN;
+};
+
+async function once(browser, url, data) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await context.addInitScript(() => {
+    localStorage.setItem(
+      "twin.settings.v1",
+      JSON.stringify({ state: { writeToken: "perf-token" }, version: 3 }),
+    );
+  });
+  await context.addInitScript(hook);
+  const page = await context.newPage();
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("Performance.enable");
+  if (NET) {
+    await cdp.send("Network.enable");
+    await cdp.send("Network.emulateNetworkConditions", NET);
+  }
+  const requests = await route(page, data);
+  const out = {};
+
+  await page.goto(url + "/scene.html");
+  const card = page.locator(".scene-cards a").first();
+  await card.waitFor({ timeout: 30_000 });
+  // Disk cache on: a second visit is what a returning person feels; this is the first.
+  out.listReadyMs = Math.round(await page.evaluate(() => performance.now()));
+
+  // Give the list a moment, as a person would, before choosing a place.
+  await page.waitForTimeout(1500);
+  // A person points at a card for a moment before clicking it.
+  const before = requests.length;
+  await card.hover();
+  await page.waitForTimeout(300);
+  if (profileOut) {
+    await cdp.send("Profiler.enable");
+    await cdp.send("Profiler.setSamplingInterval", { interval: 200 });
+    await cdp.send("Profiler.start");
+  }
+  const clicked = await page.evaluate(() => performance.now());
+  await card.click();
+  const stage = page.locator(".stage");
+  const canvas = stage.locator("canvas");
+  const since = async () => Math.round((await page.evaluate(() => performance.now())) - clicked);
+  const chunks = data.elements.filter((e) => e.layer === "mesh").length;
+  await page.waitForFunction(() => Number(document.querySelector(".stage")?.dataset.mesh) > 0, {
+    timeout: 60_000,
+    polling: 16,
+  });
+  out.firstMeshMs = await since();
+  await page.waitForFunction(
+    (n) => Number(document.querySelector(".stage")?.dataset.mesh) >= n,
+    chunks,
+    { timeout: 60_000, polling: 16 },
+  );
+  out.allMeshMs = await since();
+  await page.waitForFunction(
+    () => Number(document.querySelector(".stage canvas")?.dataset.splats) > 0,
+    { timeout: 60_000, polling: 16 },
+  );
+  out.firstSplatsMs = await since();
+  await page.waitForFunction(
+    () => document.querySelector(".stage canvas")?.dataset.splatSettled === "true",
+    { timeout: 90_000, polling: 50 },
+  );
+  out.settledMs = await since();
+  if (profileOut) {
+    const { profile } = await cdp.send("Profiler.stop");
+    writeFileSync(profileOut + ".open.cpuprofile", JSON.stringify(profile));
+  }
+  // When the place view's code and Spark arrived, after the click (start of fetch → end).
+  const chunks2 = await page.evaluate(
+    (t0) =>
+      Object.fromEntries(
+        performance
+          .getEntriesByType("resource")
+          .filter((e) => /\/(RoomView|three\.module|spark\.module)-[^/]*\.js$/.test(e.name))
+          .map((e) => [
+            e.name.replace(/.*\/([A-Za-z.]+)-[^/]*$/, "$1"),
+            [Math.round(e.startTime - t0), Math.round(e.responseEnd - t0)],
+          ]),
+      ),
+    clicked,
+  );
+  out.codeArrivedMs = chunks2;
+  const opened = requests.slice(before).map((r) => r.replace(/\/previews\/\d+.*/, "/previews/*"));
+  const tally = {};
+  for (const r of opened) tally[r] = (tally[r] ?? 0) + 1;
+  out.openRequests = tally;
+  out.heapSettledMB = await heap(cdp);
+
+  // Idle: camera still, polls running.
+  const idle0 = await page.evaluate(() => window.__scenePerf.commits);
+  await page.waitForTimeout(IDLE_MS);
+  out.idleCommits = (await page.evaluate(() => window.__scenePerf.commits)) - idle0;
+
+  // Orbit: a steady drag across the canvas for ORBIT_MS, counting frames.
+  const box = await canvas.boundingBox();
+  if (!box) throw Error("no canvas");
+  const cx = box.x + box.width / 2,
+    cy = box.y + box.height / 2;
+  await page.evaluate(() => {
+    const perf = window.__scenePerf;
+    perf.frames = [];
+    perf.commits0 = perf.commits;
+    let last = performance.now();
+    perf.running = true;
+    const step = (t) => {
+      perf.frames.push(t - last);
+      last = t;
+      if (perf.running) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  });
+  if (profileOut) await cdp.send("Profiler.start");
+  await page.mouse.move(cx, cy);
+  await page.mouse.down();
+  const start = Date.now();
+  let i = 0;
+  while (Date.now() - start < ORBIT_MS) {
+    const phase = (2 * Math.PI * (Date.now() - start)) / 5000;
+    await page.mouse.move(cx + 200 * Math.sin(phase), cy + 40 * Math.sin(2 * phase));
+    i++;
+  }
+  await page.mouse.up();
+  if (profileOut) {
+    const { profile } = await cdp.send("Profiler.stop");
+    writeFileSync(profileOut + ".orbit.cpuprofile", JSON.stringify(profile));
+  }
+  const orbit = await page.evaluate(() => {
+    const perf = window.__scenePerf;
+    perf.running = false;
+    return { frames: perf.frames.slice(1), commits: perf.commits - perf.commits0 };
+  });
+  const total = orbit.frames.reduce((a, b) => a + b, 0);
+  out.orbitFps = Math.round((orbit.frames.length / total) * 1000 * 10) / 10;
+  out.orbitFrameP50Ms = Math.round(quantile(orbit.frames, 0.5));
+  out.orbitFrameP95Ms = Math.round(quantile(orbit.frames, 0.95));
+  out.orbitLongFrames = orbit.frames.filter((f) => f > 100).length;
+  out.orbitCommits = orbit.commits;
+  out.orbitMoves = i;
+  out.heapAfterOrbitMB = await heap(cdp);
+  await context.close();
+  return out;
+}
+
+const median = (list) => quantile(list, 0.5);
+
+const report = { bundle: bundle(), runs: [] };
+const data = office();
+const server = await preview();
+const browser = await chromium.launch({ args: SOFTWARE_GL });
+try {
+  for (let r = 0; r < runs; r++) {
+    const result = await once(browser, server.url, data);
+    report.runs.push(result);
+    console.error(`run ${String(r + 1)}: ${JSON.stringify(result)}`);
+  }
+} finally {
+  await browser.close();
+  server.child.kill();
+}
+const keys = Object.keys(report.runs[0]).filter((k) => typeof report.runs[0][k] === "number");
+report.median = Object.fromEntries(keys.map((k) => [k, median(report.runs.map((r) => r[k]))]));
+report.median.openRequests = report.runs[0].openRequests;
+console.info(JSON.stringify({ bundle: report.bundle, median: report.median }, null, 2));
+if (jsonOut) writeFileSync(jsonOut, JSON.stringify(report, null, 2));
