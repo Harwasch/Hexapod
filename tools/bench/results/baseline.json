@@ -1,0 +1,321 @@
+{
+  "label": "baseline",
+  "at": "2026-12-25T06:49:05+00:00",
+  "commit": "3a9375839+dirty",
+  "machine": {
+    "host": "hwgeekom",
+    "cpus": 16,
+    "uptime": {
+      "api": "22:48:45 up 70 days, 16:16,  7 users,  load average: 25.81, 14.49, 13.84",
+      "buildup": "22:45:39 up 70 days, 16:12,  7 users,  load average: 8.51, 11.70, 13.33",
+      "end": "22:49:05 up 70 days, 16:16,  7 users,  load average: 21.52, 14.22, 13.76",
+      "live": "22:47:06 up 70 days, 16:14,  7 users,  load average: 4.38, 9.71, 12.49",
+      "office": "22:43:45 up 70 days, 16:11,  7 users,  load average: 5.28, 12.73, 13.81",
+      "start": "22:43:38 up 70 days, 16:10,  7 users,  load average: 5.57, 12.91, 13.87"
+    }
+  },
+  "command": "bash tools/bench/overnight.sh baseline",
+  "web": {
+    "bundle": {
+      "jsFiles": 21,
+      "jsRawKB": 255,
+      "jsGzipKB": 85,
+      "cssRawKB": 40,
+      "cssGzipKB": 10,
+      "totalRawKB": 295,
+      "totalGzipKB": 95,
+      "source": "node apps/web/scripts/check-bundle.mjs (static graph of scene.html)"
+    },
+    "office": {
+      "place": "Office (local read-only copy, 95 mesh chunks, 176 elements)",
+      "build": "production (vite preview)",
+      "runs": 5,
+      "ttiMs": 4475.8,
+      "interactiveMs": 580.6,
+      "firstContentfulPaintMs": 176,
+      "firstSceneFrameMs": 480.7,
+      "firstMeshMs": 1123.7,
+      "allMeshMs": 5593.3,
+      "firstPhotoMs": 1043,
+      "firstSplatsMs": 4089.8,
+      "splatsSettledMs": 6090.3,
+      "longTasks": 6,
+      "longTaskMs": 430,
+      "jsHeapUsedMB": 11.0,
+      "orbitFps": 37.9,
+      "orbitFpsRange": [
+        37.5,
+        39.9
+      ],
+      "orbitP95FrameMs": 66.7,
+      "note": "median of runs; headless Chromium, SwiftShader software WebGL, 1440x900; ms from navigation start"
+    }
+  },
+  "live": {
+    "latency": {
+      "presets": {
+        "Idle": {
+          "pose": {
+            "count": 184,
+            "sendToDrawP50": 1118,
+            "sendToDrawP95": 2219,
+            "receiveToDrawP50": 1117,
+            "receiveToDrawP95": 2218,
+            "sendToReceiveP50": 3,
+            "sendToReceiveP95": 73
+          },
+          "mesh": {
+            "count": 0,
+            "sendToDrawP50": null,
+            "sendToDrawP95": null,
+            "receiveToDrawP50": null,
+            "receiveToDrawP95": null,
+            "sendToReceiveP50": null,
+            "sendToReceiveP95": null
+          }
+        },
+        "Watch": {
+          "pose": {
+            "count": 337,
+            "sendToDrawP50": 1267,
+            "sendToDrawP95": 2463,
+            "receiveToDrawP50": 1236,
+            "receiveToDrawP95": 2453,
+            "sendToReceiveP50": 2,
+            "sendToReceiveP95": 66
+          },
+          "mesh": {
+            "count": 0,
+            "sendToDrawP50": null,
+            "sendToDrawP95": null,
+            "receiveToDrawP50": null,
+            "receiveToDrawP95": null,
+            "sendToReceiveP50": null,
+            "sendToReceiveP95": null
+          }
+        },
+        "Live": {
+          "pose": {
+            "count": 29,
+            "sendToDrawP50": 1005,
+            "sendToDrawP95": 1517,
+            "receiveToDrawP50": 1002,
+            "receiveToDrawP95": 1502,
+            "sendToReceiveP50": 8,
+            "sendToReceiveP95": 89
+          },
+          "mesh": {
+            "count": 7,
+            "sendToDrawP50": 1007,
+            "sendToDrawP95": 1411,
+            "receiveToDrawP50": 1002,
+            "receiveToDrawP95": 1409,
+            "sendToReceiveP50": 5,
+            "sendToReceiveP95": 88
+          }
+        },
+        "Scan": {
+          "pose": {
+            "count": 156,
+            "sendToDrawP50": 3688,
+            "sendToDrawP95": 6901,
+            "receiveToDrawP50": 3611,
+            "receiveToDrawP95": 6892,
+            "sendToReceiveP50": 9,
+            "sendToReceiveP95": 100
+          },
+          "mesh": {
+            "count": 39,
+            "sendToDrawP50": 3708,
+            "sendToDrawP95": 6909,
+            "receiveToDrawP50": 3696,
+            "receiveToDrawP95": 6892,
+            "sendToReceiveP50": 74,
+            "sendToReceiveP95": 101
+          }
+        }
+      },
+      "attempts": 1,
+      "reportPassed": true,
+      "note": "ms over a 10 s window per preset, loopback LiveKit, SwiftShader; send-to-draw = publisher stamp to first Three.js render after applying the packet (report.mjs); count 0 = no sample drawn inside the window"
+    },
+    "buildup": {
+      "cold": {
+        "firstPhotoMs": 1320,
+        "firstSplatMs": 4215
+      },
+      "warm": {
+        "firstPhotoMs": 936,
+        "firstSplatMs": 5400
+      },
+      "raw": [
+        {
+          "photo": 1320,
+          "splat": 4215,
+          "first": 9037,
+          "grown": 22065
+        },
+        {
+          "photo": 1415,
+          "splat": 5430,
+          "first": 9109,
+          "grown": 19982
+        },
+        {
+          "photo": 936,
+          "splat": 3657,
+          "first": 6484,
+          "grown": 19463
+        },
+        {
+          "photo": 684,
+          "splat": 5400,
+          "first": 6475,
+          "grown": 17445
+        }
+      ],
+      "note": "ms from the simulated phone's first frame; cold = first run on a fresh dev server, warm = median of the repeats"
+    },
+    "meshSaveLag": {
+      "captureToSaveP50Ms": 1185,
+      "captureToSaveP95Ms": 2417,
+      "receiveToSaveP50Ms": 1174,
+      "receiveToSaveP95Ms": 2387,
+      "firstMeshMs": 1441,
+      "scenes": [
+        {
+          "scene": "fdf055d5-29b4-4728-bce0-22359812cef7",
+          "pieces": 79,
+          "p50": 1174,
+          "p95": 2387,
+          "captureP50": 1185,
+          "captureP95": 2417,
+          "firstMeshMs": 1413
+        },
+        {
+          "scene": "df3a19f9-fafe-4df8-a622-c3637a24e83a",
+          "pieces": 83,
+          "p50": 1115,
+          "p95": 2291,
+          "captureP50": 1182,
+          "captureP95": 2393,
+          "firstMeshMs": 1420
+        },
+        {
+          "scene": "c80c18d8-18a7-42b6-a177-f90c8293d84e",
+          "pieces": 73,
+          "p50": 1095,
+          "p95": 2294,
+          "captureP50": 1097,
+          "captureP95": 2344,
+          "firstMeshMs": 1441
+        },
+        {
+          "scene": "79f86224-ddbc-4050-8ace-479b3f391e06",
+          "pieces": 63,
+          "p50": 1286,
+          "p95": 2455,
+          "captureP50": 1293,
+          "captureP95": 2595,
+          "firstMeshMs": 1571
+        }
+      ],
+      "note": "sim phone via scene-buildup runs; row created_at minus device_ms/received_ms; production reference: 38 s median"
+    }
+  },
+  "api": {
+    "scene": "df3a19f9-fafe-4df8-a622-c3637a24e83a",
+    "sceneElements": 96,
+    "scenes": 4,
+    "n": 200,
+    "routes": {
+      "health": {
+        "path": "/api/v1/health",
+        "method": "GET",
+        "p50": 1.66,
+        "p95": 5.64,
+        "status": {
+          "200": 200
+        },
+        "bytes": 110
+      },
+      "places_list": {
+        "path": "/api/v1/scenes",
+        "method": "GET",
+        "p50": 14.25,
+        "p95": 29.05,
+        "status": {
+          "200": 200
+        },
+        "bytes": 1605
+      },
+      "place_detail": {
+        "path": "/api/v1/scenes/df3a19f9-fafe-4df8-a622-c3637a24e83a",
+        "method": "GET",
+        "p50": 5.63,
+        "p95": 12.55,
+        "status": {
+          "200": 200
+        },
+        "bytes": 402
+      },
+      "scene_snapshot": {
+        "path": "/api/v1/scenes/df3a19f9-fafe-4df8-a622-c3637a24e83a/snapshot",
+        "method": "GET",
+        "p50": 14.27,
+        "p95": 27.47,
+        "status": {
+          "200": 200
+        },
+        "bytes": 46922
+      },
+      "scene_preview": {
+        "path": "/api/v1/scenes/df3a19f9-fafe-4df8-a622-c3637a24e83a/previews/78",
+        "method": "GET",
+        "p50": 7.26,
+        "p95": 16.96,
+        "status": {
+          "200": 200
+        },
+        "bytes": 34468
+      },
+      "scene_thumbnail": {
+        "path": "/api/v1/scenes/df3a19f9-fafe-4df8-a622-c3637a24e83a/thumbnail/78",
+        "method": "GET",
+        "p50": 11.35,
+        "p95": 25.6,
+        "status": {
+          "200": 200
+        },
+        "bytes": 14890
+      },
+      "pairing_browser": {
+        "path": "/api/v1/places/pairing/browser",
+        "method": "POST",
+        "p50": 12.29,
+        "p95": 31.82,
+        "status": {
+          "201": 200
+        },
+        "bytes": 1704
+      }
+    },
+    "previewVersion": 78
+  },
+  "upload": {
+    "value": null,
+    "reason": "API storage is S3 only (apps/api/app/storage: s3, null); the local path needs MinIO from infra/docker-compose.yml, and this machine has no docker or minio binary. apps/ios/Modules/Upload needs an S3 endpoint too."
+  },
+  "photoQuality": {
+    "value": null,
+    "reason": "PSNR/LPIPS on held-out frames is tools/pipeline/holdout_error.py, which needs CUDA (gsplat has no CPU rasteriser); GPU/Modal not allowed tonight"
+  },
+  "reconstruction": {
+    "value": null,
+    "reason": "Fast/High reconstruction runs on GPU (Modal); not allowed tonight"
+  },
+  "agent": {
+    "value": null,
+    "reason": "time to first committed version and judge score need the agent runtime (paid model calls) in tools/live/agent, which overnight workers must not touch"
+  }
+}

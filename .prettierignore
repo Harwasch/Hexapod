@@ -45,3 +45,5 @@ apps/worldops-bridge/**/obj
 apps/tapo-relay/**/bin
 apps/worldops-bridge/**/bin
 .codex-run
+# Written by tools/bench/overnight.sh (json.dumps); compared run to run, not hand-edited
+tools/bench/results

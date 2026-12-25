@@ -21,7 +21,7 @@ from link import post, scene_headers
 ROOT = Path(__file__).resolve().parents[3]
 API = ROOT / "apps/api"
 BIN = Path.home() / ".cache/live-reality-tools"
-DB = "postgresql://postgres@127.0.0.1:55441/"
+DB = f"postgresql://postgres@127.0.0.1:{os.getenv('LIVE_DEV_PG_PORT', '55441')}/"
 PY = API / ".venv/bin/python"
 
 
@@ -174,7 +174,8 @@ def run() -> None:
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait()
-        if args.synthetic and scene is not None:
+        # LIVE_DEV_KEEP keeps the scene for measurements read after the room stops.
+        if args.synthetic and scene is not None and not os.getenv("LIVE_DEV_KEEP"):
             database(scene)
         (state / "go2rtc.json").unlink(missing_ok=True)
         (state / "stopped").touch()

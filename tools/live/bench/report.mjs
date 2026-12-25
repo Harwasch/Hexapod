@@ -1,6 +1,8 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 const runs = JSON.parse(readFileSync(0, "utf8"));
+// tools/bench/overnight.sh keeps the raw windows, so a preset with no samples is still a number.
+if (process.env.SCENE_BENCH_RAW) writeFileSync(process.env.SCENE_BENCH_RAW, JSON.stringify(runs));
 const percentile = (values, f) => values.sort((a, b) => a - b)[Math.ceil(values.length * f) - 1];
 const pair = (values) => [0.5, 0.95].map((f) => percentile(values, f)).join(" / ");
 const lines = [
