@@ -72,6 +72,10 @@ class Settings(BaseSettings):
     # libpq connect_timeout for every pooled connection, unless the URL sets one.
     # Bounds the startup warm-up and a request's checkout when Neon is waking.
     database_connect_timeout_s: int = 10
+    # Build FastAPI's route tables in the lifespan rather than on the first request
+    # (app.main.warm_routes), then freeze the start-up heap out of the garbage collector's
+    # reach (app.main.lifespan). Off only in the test suite, which starts an app per test.
+    api_warm_start: bool = True
     api_cors_origins: list[str] = Field(
         default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
     )

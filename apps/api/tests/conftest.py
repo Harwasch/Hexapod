@@ -2,6 +2,11 @@ from __future__ import annotations
 
 import gc
 import os
+
+# Every test starts an app, and building its route tables up front costs ~0.5 s each time
+# (app.main.warm_routes), and freezing the heap per app would keep each test's garbage
+# for the rest of the run; tests/test_startup_warm.py turns it on where it is the subject.
+os.environ.setdefault("API_WARM_START", "false")
 from collections.abc import Generator, Iterator
 
 import boto3

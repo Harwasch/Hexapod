@@ -12,8 +12,8 @@ and `cellM` says how coarse.
 
 from __future__ import annotations
 
-import rasterio
-from rasterio.enums import Resampling
+from typing import TYPE_CHECKING
+
 from shapely.geometry import box
 from sqlalchemy.orm import Session
 
@@ -24,6 +24,10 @@ from app.schemas.land_rasters import RasterMetadata
 from app.services import land_rasters
 from app.services.errors import NotFoundError
 
+if TYPE_CHECKING:
+    # Imported at run time by the functions that use them: rasterio (with GDAL) is ~0.2 s of every API start.
+    pass
+
 #: Cells a side at most: 512 x 512 float32 is 1 MiB before base64.
 MAX_CELLS = 512
 
@@ -31,6 +35,9 @@ MAX_CELLS = 512
 def band_grid(db: Session, row: LandRaster, band: int) -> LonLatGrid:
     """`band` of the raster (1-based, as in its metadata) on a lon/lat grid. Callers check
     access first (`land_rasters.scoped`)."""
+    import rasterio
+    from rasterio.enums import Resampling
+
     metadata = RasterMetadata.model_validate(row.metadata_json)
     definition = next((value for value in metadata.bands if value.index == band), None)
     if definition is None:

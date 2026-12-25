@@ -81,6 +81,28 @@ def pending(db: Session, scan: SceneScan) -> Literal["high", "max"] | None:
     return None
 
 
+def pending_many(db: Session, scans: list[SceneScan]) -> dict[UUID, Literal["high", "max"] | None]:
+    """`pending` for many visits, with one read of their upgrade jobs."""
+    jobs_of = {scan.upgrade_job_id for scan in scans if scan.upgrade_job_id}
+    live = (
+        set(
+            db.scalars(
+                select(Job.id).where(
+                    Job.id.in_(jobs_of), Job.status.not_in((RunStatus.ERROR, RunStatus.CANCELLED))
+                )
+            )
+        )
+        if jobs_of
+        else set()
+    )
+    return {
+        scan.id: scan.upgrade_quality
+        if not scan.upgrade_job_id or scan.upgrade_job_id in live
+        else None
+        for scan in scans
+    }
+
+
 def upgrade(
     db: Session, scan: SceneScan, quality: Literal["high", "max"], background: BackgroundTasks
 ) -> None:

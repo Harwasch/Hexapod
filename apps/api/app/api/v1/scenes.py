@@ -3,7 +3,7 @@
 import asyncio
 import base64
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import datetime, timedelta
 from typing import Annotated, Any
 from uuid import UUID, uuid4
@@ -23,7 +23,7 @@ from livekit import api
 from pydantic import AwareDatetime
 from sqlalchemy import String, cast, func, select, text, tuple_
 from sqlalchemy.exc import DBAPIError, IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from app.api.deps import DbSession, RequireWriteOrPhoneKey, SettingsDep, require_scene_operator
 from app.api.scene_access import RequireBuild, Scope, viewer
@@ -173,26 +173,71 @@ def latest(db: Session, scene_id: UUID) -> SceneScan | None:
 
 
 def describe(db: Session, row: Scene, scan: SceneScan | None = None) -> s.SceneRead:
-    result = s.SceneRead.model_validate(row)
-    revision = db.get(Revision, (row.id, row.version)) if row.version else None
-    result.updated_at = revision.created_at if revision else row.created_at
-    result.visit_count = (
-        db.scalar(
-            select(func.count()).where(SceneScan.scene_id == row.id, SceneScan.deleted_at.is_(None))
+    return describe_many(db, [row], scan)[0]
+
+
+def describe_many(
+    db: Session, rows: Sequence[Scene], scan: SceneScan | None = None
+) -> list[s.SceneRead]:
+    """`describe` for many places in a fixed number of statements: the head revision's
+    time, the visit count, the newest visit and its pending upgrade, each read once for
+    all of them. `scan`, when given, stands in for every place's newest visit."""
+    if not rows:
+        return []
+    ids = [row.id for row in rows]
+    heads = [(row.id, row.version) for row in rows if row.version]
+    revised: dict[UUID, datetime] = {}
+    if heads:
+        revised = {
+            key: created
+            for key, created in db.execute(
+                select(Revision.scene_id, Revision.created_at).where(
+                    tuple_(Revision.scene_id, Revision.version).in_(heads)
+                )
+            ).tuples()
+        }
+    counts = dict(
+        db.execute(
+            select(SceneScan.scene_id, func.count())
+            .where(SceneScan.scene_id.in_(ids), SceneScan.deleted_at.is_(None))
+            .group_by(SceneScan.scene_id)
         )
-        or 0
+        .tuples()
+        .all()
     )
-    if scan := scan or latest(db, row.id):
-        result.updated_at = max(
-            result.updated_at, scan.started_at, scan.stopped_at or scan.started_at
-        )
-        result.scan_id = None if scan.anonymous else scan.id
-        result.capture_id = scan.capture_id
-        result.stopped_at = scan.stopped_at
-        result.quality = scan.quality
-        result.build_job_id = scan.build_job_id
-        result.upgrade_quality = scan_build.pending(db, scan)
-    return result
+    newest: dict[UUID, SceneScan] = {}
+    if scan is not None:
+        newest = {key: scan for key in ids}
+    else:
+        newest = {
+            item.scene_id: item
+            for item in db.scalars(
+                select(SceneScan)
+                .where(SceneScan.scene_id.in_(ids), SceneScan.deleted_at.is_(None))
+                .distinct(SceneScan.scene_id)
+                .order_by(SceneScan.scene_id, SceneScan.started_at.desc(), SceneScan.id.desc())
+            )
+        }
+    upgrades = scan_build.pending_many(db, list(newest.values()))
+    results = []
+    for row in rows:
+        result = s.SceneRead.model_validate(row)
+        result.updated_at = revised.get(row.id, row.created_at) if row.version else row.created_at
+        result.visit_count = counts.get(row.id, 0)
+        if latest_scan := newest.get(row.id):
+            result.updated_at = max(
+                result.updated_at,
+                latest_scan.started_at,
+                latest_scan.stopped_at or latest_scan.started_at,
+            )
+            result.scan_id = None if latest_scan.anonymous else latest_scan.id
+            result.capture_id = latest_scan.capture_id
+            result.stopped_at = latest_scan.stopped_at
+            result.quality = latest_scan.quality
+            result.build_job_id = latest_scan.build_job_id
+            result.upgrade_quality = upgrades.get(latest_scan.id)
+        results.append(result)
+    return results
 
 
 @router.post("", dependencies=operator, status_code=201)
@@ -270,13 +315,22 @@ def scenes(
     )
     has_elements = select(1).where(elements.c.op == "upsert").exists()
     stmt = stmt.where(Scene.id.not_in(provisional) | has_elements)
-    current = heads.where(Revision.element_id.like("kf:%")).subquery()
+    # Joined on the element id as well as the version (one element per version, so the
+    # same rows): on version alone the planner, misjudging the keyframe filter as a
+    # handful of rows, merge-joined every keyframe of a place against every other --
+    # 4.9 M comparisons and 286 ms for 5,400 keyframes, growing with the square of a
+    # place's history. With the id it is one ordered pass (25 ms).
+    current = (
+        heads.add_columns(Revision.element_id).where(Revision.element_id.like("kf:%")).subquery()
+    )
     covers = dict(
         db.execute(
             select(Element.scene_id, func.max(Element.version))
             .join(
                 current,
-                (Element.scene_id == current.c.scene_id) & (Element.version == current.c.version),
+                (Element.scene_id == current.c.scene_id)
+                & (Element.id == current.c.element_id)
+                & (Element.version == current.c.version),
             )
             .where(
                 Element.data["class_name"].as_string() == "keyframe",
@@ -311,14 +365,14 @@ def scenes(
         .tuples()
         .all()
     )
+    selected = (
+        db.scalar(select(SceneScan).where(SceneScan.capture_id == capture_id))
+        if capture_id
+        else None
+    )
+    places = list(db.scalars(stmt))
     rows = []
-    for row in db.scalars(stmt):
-        selected = (
-            db.scalar(select(SceneScan).where(SceneScan.capture_id == capture_id))
-            if capture_id
-            else None
-        )
-        item = describe(db, row, selected)
+    for row, item in zip(places, describe_many(db, places, selected), strict=True):
         item.thumbnail_version = covers.get(row.id)
         item.visit_count = counts.get(row.id, 0)
         if not device and not item.visit_count and row.id in aliases:
@@ -703,27 +757,41 @@ def snapshot(
     devices: dict[str, s.SensorRead] = {}
     moved_later: set[UUID] = set()
     cutoff = min(known, instant)
-    rows = db.scalars(
-        select(Sensor)
-        .where(
-            Sensor.scene_id == scene_id,
-            Sensor.registered_at <= cutoff,
-            Sensor.retired_at.is_(None) | (Sensor.retired_at > cutoff),
-            Sensor.id.not_in(deleted_sensors(scene_id)),
+    rows = list(
+        db.scalars(
+            select(Sensor)
+            .where(
+                Sensor.scene_id == scene_id,
+                Sensor.registered_at <= cutoff,
+                Sensor.retired_at.is_(None) | (Sensor.retired_at > cutoff),
+                Sensor.id.not_in(deleted_sensors(scene_id)),
+            )
+            # Newest first so a device's row carries its current sensor id.
+            .order_by(Sensor.registered_at.desc(), Sensor.id)
         )
-        # Newest first so a device's row carries its current sensor id.
-        .order_by(Sensor.registered_at.desc(), Sensor.id)
+    )
+    # Each sensor's newest calibration as of the cutoff, for all of them in one read.
+    calibrations = (
+        {
+            cal.sensor_id: cal
+            for cal in db.scalars(
+                select(Calibration)
+                .where(
+                    Calibration.sensor_id.in_([row.id for row in rows]),
+                    Calibration.created_at <= cutoff,
+                )
+                .distinct(Calibration.sensor_id)
+                .order_by(Calibration.sensor_id, Calibration.version.desc())
+            )
+        }
+        if rows
+        else {}
     )
     for row in rows:
         if row.device_hash and (seen := devices.get(row.device_hash)):
             seen.aliases.append(row.id)
             continue
-        cal = db.scalar(
-            select(Calibration)
-            .where(Calibration.sensor_id == row.id, Calibration.created_at <= cutoff)
-            .order_by(Calibration.version.desc())
-            .limit(1)
-        )
+        cal = calibrations.get(row.id)
         item = s.SensorRead(
             id=row.id,
             name=row.name,
@@ -841,9 +909,14 @@ def room_grant(
     return grant
 
 
-def visible_preview(db: Session, scene_id: UUID, version: int) -> ScenePreview:
+def visible_preview(
+    db: Session, scene_id: UUID, version: int, *, lazy: bool = False
+) -> ScenePreview:
+    """The preview row if a reader may see it. `lazy`: its bytes load on first use of
+    `content`, so a reader answered from a built variant never reads the blob."""
     scene(db, scene_id)
-    row = db.get(ScenePreview, (scene_id, version))
+    options = [defer(ScenePreview.content)] if lazy else []
+    row = db.get(ScenePreview, (scene_id, version), options=options)
     owner = db.scalar(
         select(Revision.element_id).where(
             Revision.scene_id == scene_id, Revision.version == version
@@ -881,9 +954,10 @@ def preview(
     db: DbSession,
     max: Annotated[int | None, Query(ge=32, le=place_lod.PHOTO_MAX)] = None,
 ) -> Response:
-    row = visible_preview(db, scene_id, version)
-    content = preview_pixels(db, row)
-    if max and content.startswith(b"T2KF"):
+    row = visible_preview(db, scene_id, version, lazy=max is not None)
+    built = keyframes.peek((str(scene_id), version, max)) if max else None
+    content = built if built is not None else preview_pixels(db, row)
+    if built is None and max and content.startswith(b"T2KF"):
         longest = max
         content = keyframes.variant(
             (str(scene_id), version, longest),

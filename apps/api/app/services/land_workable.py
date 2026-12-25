@@ -13,14 +13,12 @@ from __future__ import annotations
 import uuid
 from collections.abc import Callable
 from email.utils import parsedate_to_datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from affine import Affine
 from numpy.typing import NDArray
 from pyproj import Transformer
-from rasterio.windows import Window, from_bounds
-from rasterio.windows import transform as window_transform
 from shapely import make_valid
 from shapely.geometry import MultiPolygon, shape
 from shapely.geometry.base import BaseGeometry
@@ -49,6 +47,10 @@ from app.services import land_hydrography, land_rasters
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.land import get_land
 from app.services.machine_classes import MACHINE_CLASSES
+
+if TYPE_CHECKING:
+    # Imported at run time by the functions that use them: rasterio (with GDAL) is ~0.2 s of every API start.
+    pass
 
 #: Elevation datasets, best first for machine slope: bare earth, then a surface model.
 DEM_DATASETS = ("usgs-3dep-13", "cop-dem-glo-30")
@@ -124,6 +126,9 @@ def _window(
 ) -> tuple[NDArray[np.float64], Affine] | None:
     """The elevation around the outline (a margin of cells), NaN for no data, and its
     transform; None when the outline misses the raster."""
+    from rasterio.windows import Window, from_bounds
+    from rasterio.windows import transform as window_transform
+
     rows, columns = band.data.shape
     left, bottom, right, top = outline.bounds
     window = from_bounds(left, bottom, right, top, band.transform)

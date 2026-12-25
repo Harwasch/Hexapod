@@ -66,13 +66,14 @@ import sys
 import threading
 import time
 import uuid
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import IO, Any, Literal
 
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.models import Capture, Job, JobStep
@@ -193,6 +194,13 @@ class _RunState:
                 if candidate.name == artifact:
                     return candidate
         return None
+
+
+def transient(error: SQLAlchemyError) -> bool:
+    """A database error worth one more try: the connection, not the statement, failed."""
+    if isinstance(error, OperationalError | InterfaceError):
+        return True
+    return isinstance(error, DBAPIError) and error.connection_invalidated
 
 
 class JobSupervisor:
@@ -541,6 +549,7 @@ class JobSupervisor:
         state = _RunState()
         current: JobStep | None = None
         next_beat = time.monotonic()
+        held_at = next_beat
         while True:
             now = time.monotonic()
             if stop is not None and stop.is_set():
@@ -554,9 +563,30 @@ class JobSupervisor:
                 state.outcome = "stopped"
                 return state, current, False
             if now >= next_beat:
-                beat = claim.heartbeat(
-                    db, job.id, worker_id=self._config.worker_id, lease_s=self._config.lease_s
-                )
+                try:
+                    beat = claim.heartbeat(
+                        db, job.id, worker_id=self._config.worker_id, lease_s=self._config.lease_s
+                    )
+                except SQLAlchemyError as error:
+                    # A dropped connection (Neon restarting a compute, a network blip) is
+                    # the next tick's to retry while the lease still has half its time:
+                    # stopping the recipe process for it dead-lettered the job or cost the
+                    # stage an attempt. Past that, another worker may take the job, so it
+                    # ends the supervisor as any other failure does.
+                    if not transient(error) or now - held_at >= self._config.lease_s / 2:
+                        raise
+                    log.warning(
+                        "worker %s: heartbeat for job %s failed (%s); trying again",
+                        self._config.worker_id,
+                        job.id,
+                        type(error).__name__,
+                    )
+                    with suppress(SQLAlchemyError):
+                        db.rollback()
+                    next_beat = now + self._config.poll_s
+                    continue
+                if beat is claim.Heartbeat.HELD:
+                    held_at = now
                 if beat is not claim.Heartbeat.HELD:
                     # Cancelled, or reclaimed while this worker was not looking. Either
                     # way the child must stop now, not at the end of its stage. A cancel

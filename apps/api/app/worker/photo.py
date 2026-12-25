@@ -29,12 +29,11 @@ import struct
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 import numpy as np
 from PIL import Image
-from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -45,6 +44,10 @@ from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.place_transfer import rebase_tile
 from app.services.relocalize import Array, apply, matrix, pose_of
 from app.services.scene_history import publisher, visible_elements
+
+if TYPE_CHECKING:
+    # At run time imported where used: scipy is ~0.16 s of every worker start.
+    from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 
 ARTIFACT = "photo"
 DOCUMENT = "photo.json"
@@ -94,6 +97,8 @@ class Trajectory:
 
     @classmethod
     def read(cls, rows: list[list[float]]) -> Trajectory:
+        from scipy.spatial.transform import Rotation
+
         data = np.asarray(rows, dtype=np.float64)
         if data.ndim != 2 or data.shape[1] != 9 or len(data) < 2:
             raise PhotoRefusedError("photo.json has no usable trajectory")
@@ -103,6 +108,8 @@ class Trajectory:
 
     def at(self, times: Array) -> tuple[Array, Array, Rotation]:
         """Poses at `times` (lerp and nlerp), and which times fell inside the track."""
+        from scipy.spatial.transform import Rotation
+
         i = np.searchsorted(self.t, times)
         inside = (times >= self.t[0]) & (times <= self.t[-1])
         i = np.clip(i, 1, len(self.t) - 1)
@@ -120,6 +127,8 @@ class Trajectory:
 def align_by_time(
     trajectory: Trajectory, started_ms: float, live: list[tuple[int, Array]], transform: Array
 ) -> Alignment:
+    from scipy.spatial.transform import Rotation
+
     if len(live) < MIN_PAIRS:
         raise PhotoRefusedError("too few live video keyframes to verify the scan")
     stamps = (np.array([ms for ms, _ in live], dtype=np.float64) - started_ms) / 1000

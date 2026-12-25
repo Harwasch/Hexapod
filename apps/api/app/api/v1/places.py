@@ -56,6 +56,10 @@ def point(location: s.CoarseLocation) -> str:
     return f"SRID=4326;POINT({location.longitude:.4f} {location.latitude:.4f})"
 
 
+#: The cover's slot in the keyframe variant cache, beside the longest-edge variants (>= 32).
+COVER = -1
+
+
 def thumbnail(patch: bytes, size: tuple[int, int] = (480, 320)) -> bytes:
     # The index only needs the JPEG tail, never a SIFT descriptor table.
     try:
@@ -652,8 +656,11 @@ def suggestion_thumbnail(scan_id: UUID, request: Request, db: DbSession) -> Resp
 
 @router.get("/{scene_id}/thumbnail/{version}", dependencies=viewer, response_class=Response)
 def cover(scene_id: UUID, version: int, db: DbSession) -> Response:
-    preview = visible_preview(db, scene_id, version)
-    data = thumbnail(preview_pixels(db, preview))
+    preview = visible_preview(db, scene_id, version, lazy=True)
+    # Built once per immutable version; visibility above is still checked on every read.
+    data = keyframes.variant(
+        (str(scene_id), version, COVER), b"", lambda: thumbnail(preview_pixels(db, preview))
+    )
     return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
 
 

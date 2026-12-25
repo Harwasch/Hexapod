@@ -21,12 +21,11 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from numpy.typing import NDArray
 from pyproj import CRS, Geod, Transformer
-from rasterio.features import shapes
 from shapely.geometry import MultiPolygon, Polygon, shape
 from shapely.geometry.base import BaseGeometry
 from shapely.geometry.polygon import orient
@@ -35,6 +34,10 @@ from shapely.ops import unary_union
 from shapely.validation import make_valid
 
 from app.analysis.lonlat_grid import LonLatGridSpec, grid_for, inside_mask, touched_mask
+
+if TYPE_CHECKING:
+    # Imported at run time by the functions that use them: rasterio (with GDAL) is ~0.2 s of every API start.
+    pass
 
 POLICY_VERSION = "fog-v1"
 #: An undated record counts as if it were two half-lives old.
@@ -472,6 +475,8 @@ def mask_polygons(grid: FogGrid, mask: NDArray[np.bool_]) -> list[Polygon]:
     """Cells as smooth patches: the cell squares merged, closed by half a cell (the staircase
     rounded, one-cell gaps bridged), simplified, clipped to the boundary; parts under two
     cells dropped; largest first."""
+    from rasterio.features import shapes
+
     if not mask.any():
         return []
     squares = [

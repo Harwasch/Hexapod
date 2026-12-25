@@ -166,6 +166,15 @@ def cached(
     return variant((*key, 0), patch, lambda: sensor_keyframe(patch, element_id, pose))
 
 
+def peek(key: tuple[str, int, int]) -> bytes | None:
+    """A variant already built, without the stored patch: a hit needs no blob read."""
+    with _lock:
+        hit = _cache.get(key)
+        if hit is not None:
+            _cache.move_to_end(key)
+        return hit
+
+
 def variant(key: tuple[str, int, int], patch: bytes, build: Callable[[], bytes]) -> bytes:
     """Share one byte budget across immutable scene/version/longest-edge variants."""
 

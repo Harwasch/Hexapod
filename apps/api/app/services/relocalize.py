@@ -8,8 +8,6 @@ from typing import Any
 import cv2
 import numpy as np
 from PIL import Image
-from scipy.spatial import cKDTree  # type: ignore[import-untyped]
-from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 
 Array = np.ndarray[Any, Any]
 #: The longest keyframe edge any reader accepts (keyframes.MAX_EDGE).
@@ -17,7 +15,12 @@ MAX_EDGE = 2048
 cv2.setNumThreads(1)
 
 
+# scipy is imported where it is used: ~0.16 s of every API and worker start otherwise.
+
+
 def matrix(pose: list[float]) -> Array:
+    from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
+
     transform = np.eye(4)
     transform[:3, :3] = Rotation.from_quat(pose[3:]).as_matrix()
     transform[:3, 3] = pose[:3]
@@ -25,6 +28,8 @@ def matrix(pose: list[float]) -> Array:
 
 
 def pose_of(transform: Array) -> list[float]:
+    from scipy.spatial.transform import Rotation
+
     return [*transform[:3, 3].tolist(), *Rotation.from_matrix(transform[:3, :3]).as_quat().tolist()]
 
 
@@ -167,6 +172,8 @@ def rigid(a: Array, b: Array) -> Array:
 
 
 def solve(live: list[View], baseline: list[View], seed: list[float] | None = None) -> Fit | None:
+    from scipy.spatial import cKDTree  # type: ignore[import-untyped]
+
     pairs: list[tuple[Array, Array]] = []
     matcher = cv2.BFMatcher()
     for frame in live:

@@ -20,17 +20,32 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import secrets
+from collections import OrderedDict
+from threading import Lock
 
 from app.config import Settings
 from app.services.errors import UnauthorizedError
 
 _SCHEME = "pbkdf2_sha256"
+#: Keys already accepted, as (configured hashes, SHA-256 of the typed key). A phone sends
+#: its key on every request, and deriving it is 200,000 rounds per configured hash; the
+#: rounds defend a leaked hash, not a live process, which holds the configuration anyway.
+#: Only acceptances are kept, so a wrong key still costs a full derivation every time.
+_accepted: OrderedDict[tuple[str, str], None] = OrderedDict()
+_accepted_lock = Lock()
+_ACCEPTED_MAX = 64
 
 
 def hash_key(key: str, *, salt: bytes, iterations: int = 200_000) -> str:
     """The stored form of a key. Used to make one, and by the tests."""
     digest = hashlib.pbkdf2_hmac("sha256", key.encode("utf-8"), salt, iterations)
     return f"{_SCHEME}${iterations}${salt.hex()}${digest.hex()}"
+
+
+# Accepted keys are remembered under a per-process secret, so a memory dump of
+# the memo is no faster to brute-force than guessing keys against the server.
+_MEMO_SECRET = secrets.token_bytes(32)
 
 
 def enabled(settings: Settings) -> bool:
@@ -48,6 +63,11 @@ def check(settings: Settings, supplied: str) -> None:
     # Check every configured hash, even after a match, with the same normalization
     # and constant-time digest comparison as the original single-key path.
     typed = supplied.strip().lower()
+    memo = (stored, hmac.new(_MEMO_SECRET, typed.encode("utf-8"), hashlib.sha256).hexdigest())
+    with _accepted_lock:
+        if typed and memo in _accepted:
+            _accepted.move_to_end(memo)
+            return
     accepted = False
     try:
         for entry in stored.split(","):
@@ -62,3 +82,7 @@ def check(settings: Settings, supplied: str) -> None:
         raise UnauthorizedError("Phone capture is misconfigured on this deployment.") from None
     if not typed or not accepted:
         raise UnauthorizedError("That phone key is not right.")
+    with _accepted_lock:
+        _accepted[memo] = None
+        while len(_accepted) > _ACCEPTED_MAX:
+            _accepted.popitem(last=False)

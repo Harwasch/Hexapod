@@ -6,21 +6,27 @@ import json
 import resource
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
-import rasterio
 from affine import Affine
 from PIL import Image
-from rasterio.enums import ColorInterp
-from rasterio.io import MemoryFile
-from rasterio.shutil import copy as raster_copy
 
 from app.schemas.land_image_registrations import ImageRegistrationResult
+
+if TYPE_CHECKING:
+    # Imported at run time by the functions that use them: rasterio (with GDAL) is ~0.2 s of every API start.
+    pass
 
 MAX_BYTES = 8 * 1024 * 1024
 
 
 def build(source: Path, result: ImageRegistrationResult, output: Path) -> tuple[int, int]:
+    import rasterio
+    from rasterio.enums import ColorInterp
+    from rasterio.io import MemoryFile
+    from rasterio.shutil import copy as raster_copy
+
     with Image.open(source) as original:
         if (
             original.format != "PNG"

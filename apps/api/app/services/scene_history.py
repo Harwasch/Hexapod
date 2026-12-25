@@ -56,7 +56,11 @@ def visible_elements(
     known: datetime,
     *,
     include_unregistered: bool = False,
+    layer: str | None = None,
+    class_name: str | None = None,
 ) -> list[s.ElementRead]:
+    """Elements visible at `at` as believed at `known`; only those of `layer` and
+    `class_name` when given, filtered in the database rather than after reading all."""
     # Include tombstones when building intervals. A late correction splits only
     # its own interval, without hiding subsequent observations of the same id.
     timeline = (
@@ -76,8 +80,10 @@ def visible_elements(
         )
         .subquery()
     )
-    rows = db.execute(
-        select(Element, timeline.c.end_at)
+    # Columns, not entities: a place shows thousands of elements, and putting each one
+    # through the session's identity map cost more than reading it.
+    stmt = (
+        select(Element.id, Element.version, Element.created_at, Element.data, timeline.c.end_at)
         .join(timeline, Element.version == timeline.c.version)
         .where(
             Element.scene_id == scene_id,
@@ -86,14 +92,19 @@ def visible_elements(
         )
         .order_by(Element.id)
     )
+    if layer is not None:
+        stmt = stmt.where(Element.data["layer"].as_string() == layer)
+    if class_name is not None:
+        stmt = stmt.where(Element.data["class_name"].as_string() == class_name)
+    rows = db.execute(stmt)
     hidden = hidden_publishers(db, scene_id, include_unregistered=include_unregistered)
     return [
-        s.ElementRead(**e.data, version=e.version, created_at=e.created_at, superseded_at=end)
-        for e, end in rows
-        if publisher(e.id) not in hidden
+        s.ElementRead(**data, version=version, created_at=created_at, superseded_at=end)
+        for element_id, version, created_at, data, end in rows.tuples()
+        if publisher(element_id) not in hidden
         # Only harness publications own this prefix. Legacy shell and UUID rows
         # can share their keyframe evidence, so evidence cannot identify a model.
-        and (not agent_layer(e.data["layer"]) or e.id.startswith(MODEL_PREFIX))
+        and (not agent_layer(data["layer"]) or element_id.startswith(MODEL_PREFIX))
     ]
 
 

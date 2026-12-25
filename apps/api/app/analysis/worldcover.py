@@ -5,17 +5,12 @@ from __future__ import annotations
 import json
 import math
 import re
+from typing import TYPE_CHECKING
 
 import httpx
 import numpy as np
-import rasterio
 from numpy.typing import NDArray
 from pydantic import HttpUrl
-from rasterio.enums import Resampling
-from rasterio.io import MemoryFile
-from rasterio.shutil import copy as copy_raster
-from rasterio.vrt import WarpedVRT
-from rasterio.windows import Window
 from shapely.geometry import shape
 
 from app.analysis.raster_grid import AnalysisGrid, make_grid
@@ -30,6 +25,10 @@ from app.schemas.land_rasters import (
     RasterRequest,
     RasterSource,
 )
+
+if TYPE_CHECKING:
+    # Imported at run time by the functions that use them: rasterio (with GDAL) is ~0.2 s of every API start.
+    pass
 
 GRID_URL = (
     "https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/esa_worldcover_grid.geojson"
@@ -80,6 +79,9 @@ class NoTileError(LookupError):
 def class_at(client: httpx.Client, lon: float, lat: float) -> tuple[int | None, str]:
     """The WorldCover 2021 class code of the 10 m cell containing a point (None for no
     data) and the tile URL. One bounded COG read: about 4 range requests, under 200 KB."""
+    import rasterio
+    from rasterio.windows import Window
+
     if not (math.isfinite(lon) and math.isfinite(lat)):
         raise ValueError("Land-cover lookups need a finite point.")
     url = map_url(tile_for(lon, lat))
@@ -109,6 +111,9 @@ def class_at(client: httpx.Client, lon: float, lat: float) -> tuple[int | None, 
 
 
 def encode(values: NDArray[np.uint8], grid: AnalysisGrid) -> bytes:
+    from rasterio.io import MemoryFile
+    from rasterio.shutil import copy as copy_raster
+
     with MemoryFile() as source, MemoryFile() as output:
         with source.open(
             driver="GTiff",
@@ -150,6 +155,10 @@ def encode(values: NDArray[np.uint8], grid: AnalysisGrid) -> bytes:
 
 
 def analyze(boundary: Footprint, request: RasterRequest, client: httpx.Client) -> TerrainResult:
+    import rasterio
+    from rasterio.enums import Resampling
+    from rasterio.vrt import WarpedVRT
+
     grid = make_grid(boundary, request)
     catalog, _ = fetch_json(client, SPEC, {})
     features = catalog.get("features", [])

@@ -1160,3 +1160,36 @@ def test_0038_says_registration_drew_a_boundary_only_where_its_epochs_did(
     finally:
         db.rollback()
         command.upgrade(alembic_config, "head")
+
+
+def test_a_migration_that_cannot_take_its_lock_fails_fast_instead_of_queueing_traffic(
+    alembic_config: Config, engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Postgres queues every later reader of a table behind a waiting ACCESS EXCLUSIVE
+    request. A deploy's `alembic upgrade head` that waited on one long reader therefore
+    stalled every request touching that table for as long as it waited (with no limit,
+    until the reader went away). `ALEMBIC_LOCK_TIMEOUT` bounds the wait; the release
+    command fails, the deploy stops, and traffic carries on."""
+    import threading
+
+    from sqlalchemy.exc import OperationalError
+
+    monkeypatch.setenv("ALEMBIC_LOCK_TIMEOUT", "500ms")
+    outcome: list[BaseException | None] = []
+    with engine.connect() as holder:
+        holder.execute(text("LOCK TABLE alembic_version IN ACCESS EXCLUSIVE MODE"))
+
+        def migrate() -> None:
+            try:
+                command.upgrade(alembic_config, "head")
+                outcome.append(None)
+            except BaseException as error:
+                outcome.append(error)
+
+        thread = threading.Thread(target=migrate, daemon=True)
+        thread.start()
+        thread.join(timeout=10)
+        holder.rollback()
+    thread.join(timeout=10)
+    assert outcome and isinstance(outcome[0], OperationalError), outcome
+    assert "lock timeout" in str(outcome[0])

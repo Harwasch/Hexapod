@@ -10,9 +10,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-import pyogrio
 from defusedxml import ElementTree
-from pyogrio.raw import read
 from pyproj import CRS, Transformer
 from shapely import from_wkb, get_num_coordinates, make_valid
 from shapely.geometry import MultiPolygon, Polygon, mapping, shape
@@ -98,6 +96,10 @@ def import_boundary(
     layer: str | None = None,
     repair: bool = False,
 ) -> BoundaryImportRead:
+    # Here, not at module level: pyogrio loads pandas, ~0.4 s of every API start.
+    import pyogrio
+    from pyogrio.raw import read
+
     if len(data) > MAX_UPLOAD:
         raise InvalidInputError("Boundary imports are limited to 20 MB.")
     extension = Path(filename).suffix.lower()
