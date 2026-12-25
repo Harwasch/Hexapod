@@ -3,6 +3,8 @@
 #
 #   bash tools/bench/overnight.sh baseline   # -> tools/bench/results/baseline.json
 #   bash tools/bench/overnight.sh after      # -> tools/bench/results/after.json
+#   bash tools/bench/overnight.sh after --quality   # then tools/bench/quality.sh (photo
+#                                              # PSNR/LPIPS, Fast time, agent, upload; ~10 min)
 #
 # Steps (about 5 min on HGeekom; heavy steps through `heavy` at 4 cores / 8 GB):
 #   1. production build + check-bundle: scene.html JS/CSS raw and gzip
@@ -14,7 +16,8 @@
 #   6. API p50/p95 over 200 requests per main route, against step 3's database
 # Everything runs against a throwaway PostGIS this script starts on BENCH_PG_PORT.
 set -euo pipefail
-label="${1:?usage: overnight.sh baseline|after}"
+label="${1:?usage: overnight.sh baseline|after [--quality]}"
+quality="${2:-}"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$root"
 export TMPDIR="${TMPDIR:-$HOME/.cache/overnight-baseline}"
@@ -98,3 +101,8 @@ heavy "$api_py" tools/bench/api_bench.py "twin_live_dev_$buildup_port" "$pg_port
 load end
 python3 tools/bench/collect.py "$out" "$label" "$root/tools/bench/results/$label.json"
 log "wrote tools/bench/results/$label.json"
+if [ "$quality" = "--quality" ]; then
+  cleanup
+  trap - EXIT
+  bash "$root/tools/bench/quality.sh" "$label"
+fi
