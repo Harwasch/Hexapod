@@ -659,3 +659,77 @@ def test_focus_in_the_scans_own_frame_needs_no_conversion(client: TestClient, db
     job = db.get(Job, uuid.UUID(accepted.json()["jobId"]))
     assert job is not None
     np.testing.assert_allclose(job.params["mesh"]["focus"]["center"], [0.5, 0.2, 0.0])
+
+
+@pytest.mark.parametrize(
+    "matrix_",
+    [
+        np.zeros((4, 4)),  # singular
+        np.diag([-1.0, 1.0, 1.0, 1.0]),  # reflected: det -1
+        np.diag([2.0, 2.0, 2.0, 1.0]),  # scaled, not rigid
+        np.vstack([np.eye(4)[:3], [0.0, 0.0, 0.5, 1.0]]),  # last row not homogeneous
+    ],
+    ids=["singular", "reflected", "scaled", "projective"],
+)
+def test_a_camera_pose_that_is_not_rigid_is_refused(
+    client: TestClient, matrix_: np.ndarray
+) -> None:
+    scan = uuid.uuid4()
+    grant = client.post(ROOT + "/phone", headers=PHONE, json={"name": "Room", "scanId": str(scan)})
+    url = f"{ROOT}/{grant.json()['sceneId']}/scans/{scan}/events"
+    body = {
+        "type": "relocalized",
+        "relocalizedAt": "2026-12-25T20:44:00Z",
+        "cameraPose": [float(v) for v in matrix_.ravel(order="F")],
+    }
+    assert client.post(url, headers=PHONE, json=body).status_code == 422
+    # A rigid pose with float noise from the phone is accepted.
+    turn = np.eye(4)
+    turn[:3, :3] = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
+    turn[:3, 3] = [1.0, 2.0, 0.5]
+    body["cameraPose"] = [float(v) + 1e-7 for v in turn.ravel(order="F")]
+    assert client.post(url, headers=PHONE, json=body).status_code == 202
+
+
+@pytest.mark.parametrize(
+    ("stopped", "metrics", "word"),
+    [
+        (0, {}, "Alignment failed"),
+        (1, {}, "Alignment failed"),
+        (2, {"modelPhase": "texture", "progress": {"done": 0, "total": 1}}, "Texturing failed"),
+    ],
+    ids=["normalize", "pose", "texture"],
+)
+def test_a_cancelled_build_names_the_step_it_stopped_in(
+    db: Session, stopped: int, metrics: dict[str, Any], word: str
+) -> None:
+    capture = Capture(slug=f"hex-{uuid.uuid4()}", name="Room", kind=CaptureKind.VIDEO)
+    db.add(capture)
+    db.flush()
+    job = Job(
+        capture_id=capture.id, recipe="photo-mesh", recipe_version="1", status=RunStatus.CANCELLED
+    )
+    db.add(job)
+    db.flush()
+    stages = [("normalize", "ffmpeg_frames"), ("pose", "colmap"), ("mesh", "textured_mesh_lods")]
+    for i, (stage, impl) in enumerate(stages):
+        status = (
+            RunStatus.COMPLETE
+            if i < stopped
+            else RunStatus.CANCELLED
+            if i == stopped
+            else RunStatus.NOT_STARTED
+        )
+        db.add(
+            JobStep(
+                job_id=job.id,
+                stage_id=stage,
+                ordinal=i,
+                impl=impl,
+                status=status,
+                metrics=metrics if i == stopped else {},
+            )
+        )
+    db.commit()
+    shown = scan_progress.job_progress(db, job)
+    assert (shown.step, shown.error) == ("failed", word)
