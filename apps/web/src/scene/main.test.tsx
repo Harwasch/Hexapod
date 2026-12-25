@@ -25,6 +25,7 @@ function setup(hash = "") {
       coverage: () => ({ frames: 0, splats: 0 }),
       visible: vi.fn(),
       cutaway: vi.fn(),
+      video: vi.fn(),
     },
     state: memory(),
     seek,
@@ -512,6 +513,40 @@ test("an offline phone has a last-seen chip and no visible video", async () => {
   expect(screen.getByText("Mbit/s")).toBeVisible();
   fireEvent.keyDown(document, { key: "Escape" });
   expect(screen.getByText("Mbit/s")).not.toBeVisible();
+});
+
+test("a live phone holds its preview's place until the first video frame", async () => {
+  setup("#one");
+  render(<App />);
+  await screen.findByRole("heading", { name: scene.name });
+  const update = vi.mocked(join).mock.calls[0]![2];
+  const track = { attach: vi.fn(), detach: vi.fn() };
+  const device = {
+    id: "p",
+    name: "Phone",
+    fresh: true,
+    rate: 0,
+    color: 0xffb400,
+    rotation: 0 as const,
+    videoBytes: 0,
+    dataBytes: 0,
+    offset: 0,
+    rtt: 0,
+    depth: 0,
+    simulated: false,
+  };
+  act(() => update(scene.name, [device], "Online", scene));
+  // No video track: nothing to wait for.
+  expect(screen.queryByRole("status", { name: "Waiting for video" })).toBeNull();
+  act(() => update(scene.name, [{ ...device, track } as never], "Online", scene));
+  expect(screen.getByRole("status", { name: "Waiting for video" })).toBeVisible();
+  const video = document.querySelector("video")!;
+  Object.defineProperty(video, "videoWidth", { value: 640 });
+  Object.defineProperty(video, "videoHeight", { value: 360 });
+  act(() => {
+    video.dispatchEvent(new Event("loadedmetadata"));
+  });
+  expect(screen.queryByRole("status", { name: "Waiting for video" })).toBeNull();
 });
 
 test("only the development picker includes JSON observations", async () => {

@@ -1244,3 +1244,9 @@ article h3 > svg {
   height: 16px;
   flex: none;
 }
+.preview-wait {
+  aspect-ratio: 16 / 9;
+  border-radius: 10px;
+  background: #151b23;
+  color: var(--muted);
+}
