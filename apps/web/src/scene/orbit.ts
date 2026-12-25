@@ -6,6 +6,13 @@ export type Pick = (ndc: T.Vector2) => T.Vector3 | null;
 const UP = new T.Vector3(0, 1, 0);
 /** Never look closer than this to straight up or down (radians). */
 const POLE = 0.04;
+/** One frame at 60 Hz, the rate the damping constant was tuned at (ms). */
+const FRAME_MS = 1000 / 60;
+/** A drag that paused this long before release does not coast (ms). */
+const RELEASE_MS = 80;
+/** Coasting stops below these speeds: 1e-4 rad and 1e-4 m per 60 Hz frame, per ms. */
+const STILL = 1e-4 / FRAME_MS;
+const PAN_STILL = (1e-4 / FRAME_MS) ** 2;
 
 /**
  * Turn the camera rig around a world pivot. Yaw turns about the vertical
@@ -84,10 +91,14 @@ export function orbit(
   let pivot = new T.Vector3();
   let depth = 1;
   let pinch = 0;
-  // Coasting velocities after release, per frame.
+  // Coasting velocities after release, per millisecond, so a coast covers the same angle
+  // at 60 Hz, 120 Hz or on a slow phone. `zoom` is the log-scale step still to apply.
   const coast = { yaw: 0, pitch: 0, pan: new T.Vector3(), zoom: 0 };
   const zoomPoint = new T.Vector3();
   let frame = 0;
+  /** When the last tick ran (rAF time), and when the drag last moved (event time). */
+  let ticked = 0;
+  let moved = 0;
 
   function aim() {
     camera.lookAt(target);
@@ -147,24 +158,43 @@ export function orbit(
     depth = Math.max(0.05, pivot.clone().sub(camera.position).dot(forward));
     coast.yaw = coast.pitch = coast.zoom = 0;
     coast.pan.set(0, 0, 0);
+    moved = 0;
   }
-  function tick() {
+  /** Fold one drag step into the release velocity, smoothing uneven event spacing. */
+  function track(time: number, yaw: number, pitch: number, pan?: T.Vector3) {
+    const dt = moved ? T.MathUtils.clamp(time - moved, 1, 100) : FRAME_MS;
+    // A move that went nowhere means the hand stopped: no carry-over from before it.
+    const still = !yaw && !pitch && !pan?.lengthSq();
+    const keep = moved && !still ? 0.4 : 0;
+    moved = time;
+    coast.yaw = keep * coast.yaw + ((1 - keep) * yaw) / dt;
+    coast.pitch = keep * coast.pitch + ((1 - keep) * pitch) / dt;
+    if (pan) coast.pan.multiplyScalar(keep).addScaledVector(pan, (1 - keep) / dt);
+  }
+  function tick(time: number) {
     frame = 0;
+    // A long gap (a background tab, the first frame) counts as one frame.
+    const dt = ticked && time > ticked ? Math.min(time - ticked, 4 * FRAME_MS) : FRAME_MS;
+    ticked = time;
+    const decay = state.damping ** (dt / FRAME_MS);
+    // How far the decaying speed carries in dt: exactly one frame's worth at 60 Hz, as tuned,
+    // and the same total distance at any frame rate.
+    const reach = ((1 - decay) * FRAME_MS) / (1 - state.damping);
     let moving = false;
-    if (!mode && (Math.abs(coast.yaw) > 1e-4 || Math.abs(coast.pitch) > 1e-4)) {
-      rotateAbout(camera.position, target, pivot, coast.yaw, coast.pitch);
-      coast.yaw *= state.damping;
-      coast.pitch *= state.damping;
+    if (!mode && (Math.abs(coast.yaw) > STILL || Math.abs(coast.pitch) > STILL)) {
+      rotateAbout(camera.position, target, pivot, coast.yaw * reach, coast.pitch * reach);
+      coast.yaw *= decay;
+      coast.pitch *= decay;
       moving = true;
     }
-    if (!mode && coast.pan.lengthSq() > 1e-8) {
-      panBy(camera.position, target, coast.pan);
-      coast.pan.multiplyScalar(state.damping);
+    if (!mode && coast.pan.lengthSq() > PAN_STILL) {
+      panBy(camera.position, target, coast.pan.clone().multiplyScalar(reach));
+      coast.pan.multiplyScalar(decay);
       moving = true;
     }
     if (Math.abs(coast.zoom) > 1e-4) {
-      // Wheel zoom eases in: apply part of the remaining step each frame.
-      const step = coast.zoom * 0.3;
+      // Wheel zoom eases in: apply 30 % of the remaining step per 60 Hz frame.
+      const step = coast.zoom * (1 - 0.7 ** (dt / FRAME_MS));
       zoom(Math.exp(step), zoomPoint);
       coast.zoom -= step;
       moving = true;
@@ -172,6 +202,7 @@ export function orbit(
     aim();
     change();
     if (moving) frame = requestAnimationFrame(tick);
+    else ticked = 0;
   }
   function wake() {
     if (!frame) frame = requestAnimationFrame(tick);
@@ -202,19 +233,19 @@ export function orbit(
       previous.y = event.clientY;
       if (mode === "orbit") {
         const { yaw, pitch } = rotate(dx, dy);
-        coast.yaw = yaw;
-        coast.pitch = pitch;
-      } else coast.pan.copy(slide(dx, dy));
+        track(event.timeStamp, yaw, pitch);
+      } else track(event.timeStamp, 0, 0, slide(dx, dy));
     } else {
       const before = centre();
       const gap = pinch;
       previous.x = event.clientX;
       previous.y = event.clientY;
       const after = centre();
-      coast.pan.copy(slide(after.x - before.x, after.y - before.y));
+      const offset = slide(after.x - before.x, after.y - before.y);
+      track(event.timeStamp, 0, 0, offset);
       pinch = spread();
       if (gap > 0 && pinch > 0) {
-        pivot.add(coast.pan);
+        pivot.add(offset);
         zoom(gap / pinch, pivot);
       }
     }
@@ -232,6 +263,11 @@ export function orbit(
     }
     if (pointers.size) return;
     mode = null;
+    // Held still before letting go: stop where it is, no drift.
+    if (!moved || event.timeStamp - moved > RELEASE_MS) {
+      coast.yaw = coast.pitch = 0;
+      coast.pan.set(0, 0, 0);
+    }
     wake();
   }
   function wheel(event: WheelEvent) {
