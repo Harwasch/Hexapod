@@ -19,7 +19,8 @@
 //   Spark's sort settled; plus every API request the open made, so duplicate fetches show.
 // - orbit: frame rate, frame times and main-thread script time per frame over a 10 s mouse
 //   orbit, and React commits during it.
-// - idle: React commits during 10 s with the camera still (a poll that re-renders shows here).
+// - idle: React commits and frames drawn during 10 s with the camera still (a poll that
+//   re-renders, or a loop that never rests, shows here).
 // - heap: JS heap in use after the place settled and after the orbit.
 
 import { spawn } from "node:child_process";
@@ -283,10 +284,25 @@ async function once(browser, url, data) {
   out.duplicatePreviews = previewReads.length - new Set(previewReads).size;
   out.heapSettledMB = await heap(cdp);
 
-  // Idle: camera still, polls running.
-  const idle0 = await page.evaluate(() => window.__scenePerf.commits);
+  // Idle: camera still, polls running. The stage rewrites data-mesh on every frame it draws,
+  // so its attribute writes count the frames drawn with nothing moving.
+  const idle0 = await page.evaluate(() => {
+    const perf = window.__scenePerf;
+    perf.draws = 0;
+    perf.observer = new MutationObserver((records) => {
+      perf.draws += records.length;
+    });
+    perf.observer.observe(document.querySelector(".stage"), { attributeFilter: ["data-mesh"] });
+    return perf.commits;
+  });
   await page.waitForTimeout(IDLE_MS);
-  out.idleCommits = (await page.evaluate(() => window.__scenePerf.commits)) - idle0;
+  const idle = await page.evaluate(() => {
+    const perf = window.__scenePerf;
+    perf.observer.disconnect();
+    return { commits: perf.commits, draws: perf.draws };
+  });
+  out.idleCommits = idle.commits - idle0;
+  out.idleDraws = idle.draws;
 
   // Orbit: a steady drag across the canvas for ORBIT_MS, counting frames.
   const box = await canvas.boundingBox();
