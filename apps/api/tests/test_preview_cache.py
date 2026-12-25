@@ -74,6 +74,10 @@ def test_json_is_compressed_and_preview_bytes_are_not(client: TestClient, db: Se
     assert snapshot.headers.get("content-encoding") == "gzip"
     assert "Accept-Encoding" in snapshot.headers["vary"]
     assert snapshot.json()["scene"]["id"] == scene_id
+    # A few bytes are not worth a gzip header and trailer.
+    small = client.get(f"{ROOT}/{scene_id}/agent/enabled", headers=gzip)
+    assert small.json() == {"enabled": True}
+    assert "content-encoding" not in small.headers
     cover = client.get(ROOT).json()[0]["thumbnailVersion"]
     for path in (f"previews/{cover}", f"thumbnail/{cover}"):
         response = client.get(f"{ROOT}/{scene_id}/{path}", headers=gzip)
