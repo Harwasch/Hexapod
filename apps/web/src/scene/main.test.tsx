@@ -686,9 +686,10 @@ test("after Stop the step bar follows the build, then Make it better starts one 
   });
   render(<App />);
   await screen.findByRole("heading", { name: scene.name });
+  // The view joins in an effect, which can run after the heading paints.
+  const update = await joined();
   const session = vi.mocked(join).mock.results[0]?.value as ReturnType<typeof join>;
   Object.assign(session.view, { centre: () => [1, 0.5, -2] });
-  const update = await joined();
   act(() => update(scene.name, [], "Online", stopped));
   const bar = await screen.findByRole("status", { name: "Uploading 42%" });
   expect(bar).toHaveTextContent("Uploading 42%Aligning photosBuilding meshTexturingReady");
@@ -708,7 +709,7 @@ test("after Stop the step bar follows the build, then Make it better starts one 
   expect(reads()).toBe(settled);
   fireEvent.click(screen.getByRole("button", { name: /Make it better/ }));
   const panel = await screen.findByRole("group", { name: "Make it better" });
-  expect(within(panel).getByRole("button", { name: /More detail/ })).toHaveTextContent(
+  expect(await within(panel).findByRole("button", { name: /More detail/ })).toHaveTextContent(
     "More detail$1–325 min",
   );
   fireEvent.click(within(panel).getByRole("button", { name: /Focus area/ }));
