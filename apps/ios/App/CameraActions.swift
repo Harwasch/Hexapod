@@ -484,6 +484,7 @@ import simd
           blurred = mesh?.blurred ?? false
         }
         mesh?.resize(view.bounds.size, orientation: view.window?.windowScene?.interfaceOrientation ?? .portrait)
+        mesh?.setDrawn(!splatEnabled)
         let useMesh = !splatEnabled && mesh?.ready == true
         if showingMesh != useMesh || (!useMesh && !installedSplat &&
           (splatEnabled || capturePhase.elapsed(at: Date()) > 2)) {

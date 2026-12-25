@@ -188,7 +188,12 @@ public struct MeshCoverage: Sendable {
 
   public let rule: MeshCoverageRule
   private var slots: [SIMD3<Int32>] = []
+  /// Indexes kept with `slots` and `cells`, so a realign touches only the moved anchors' cells.
+  private var slotOf: [SIMD3<Int32>: Int] = [:]
+  private var owned: [UUID: Set<SIMD3<Int32>>] = [:]
   private var candidate = 0
+  /// Cells the last realign visited. Bounded by the changed anchors' cells, not the scan.
+  public private(set) var realignWork = 0
   private(set) var fadeRevision = 0
   public private(set) var cells: [SIMD3<Int32>: Cell] = [:]
   public init(rule: MeshCoverageRule = .init()) {
@@ -230,6 +235,7 @@ public struct MeshCoverage: Sendable {
     if cells[key] == nil {
       guard reserve(key, time: time) else { return false }
       cells[key] = Cell(key: key, centre: (SIMD3<Float>(key) + 0.5) * rule.voxel, owner: anchor, point: point, normal: axis)
+      if let anchor { owned[anchor, default: []].insert(key) }
     }
     cells[key]!.addStill(ray: ray, bin: bin, time: time)
     fadeRevision += 1
@@ -276,6 +282,7 @@ public struct MeshCoverage: Sendable {
   // the current sweep even if the scene is larger than the coverage log.
   private mutating func reserve(_ key: SIMD3<Int32>, time: Double) -> Bool {
     if slots.count < rule.capacity {
+      slotOf[key] = slots.count
       slots.append(key)
       return true
     }
@@ -283,8 +290,10 @@ public struct MeshCoverage: Sendable {
     defer { candidate = (candidate + 1) % slots.count }
     let old = slots[candidate]
     guard time - cells[old]!.lastVisible > rule.retentionSeconds else { return false }
-    cells.removeValue(forKey: old)
+    if let owner = cells.removeValue(forKey: old)?.owner { owned[owner]?.remove(old) }
     fadeRevision += 1
+    slotOf[old] = nil
+    slotOf[key] = candidate
     slots[candidate] = key
     return true
   }
@@ -305,6 +314,7 @@ public struct MeshCoverage: Sendable {
     if cells[key] == nil {
       guard reserve(key, time: time) else { return 1 }
       cells[key] = Cell(key: key, centre: (SIMD3<Float>(key) + 0.5) * rule.voxel, owner: anchor, point: point, normal: unit)
+      if let anchor { owned[anchor, default: []].insert(key) }
     }
     cells[key]!.lastVisible = time
     if blurPixels >= 0, blurPixels < rule.blurLimitPixels, time > cells[key]!.epoch {
@@ -319,41 +329,61 @@ public struct MeshCoverage: Sendable {
   /// Follow the first contributing anchor across rigid corrections. Re-key
   /// from the observed point, never the quantized centre. At seams keep one
   /// history, so a correction cannot fabricate a second viewpoint.
+  /// Only the cells owned by `changed` or `removed` anchors are visited (ARKit nudges
+  /// some anchor nearly every frame; walking every cell grew with the scan).
   @discardableResult public mutating func realign(
     changed: Set<UUID>, removed: Set<UUID>,
     transform: (UUID, SIMD3<Float>, Bool) -> SIMD3<Float>
   ) -> Bool {
+    realignWork = 0
     guard !cells.isEmpty, !changed.isEmpty || !removed.isEmpty else { return false }
-    var next: [SIMD3<Int32>: Cell] = [:]
-    var order: [SIMD3<Int32>] = []
-    var touched = false
-    for key in slots {
-      guard var cell = cells[key] else { continue }
-      if let id = cell.owner {
-        if removed.contains(id) { touched = true; continue }
-        if changed.contains(id) {
-          touched = true
-          cell.point = transform(id, cell.point, true)
-          guard meshDot(cell.point, cell.point) < 1e12 else { continue }
-          cell.key = rule.key(cell.point)
-          cell.centre = (SIMD3<Float>(cell.key) + 0.5) * rule.voxel
-          cell.normal = transform(id, cell.normal, false)
-          cell.rays = cell.rays.map { transform(id, $0, false) }
-        }
+    var moved: [(cell: Cell, slot: Int)] = []
+    var freed: [Int] = []
+    for id in removed.union(changed).sorted(by: { $0.uuidString < $1.uuidString }) {
+      guard let keys = owned.removeValue(forKey: id) else { continue }
+      let gone = removed.contains(id)
+      for key in keys.sorted(by: { (slotOf[$0] ?? 0) < (slotOf[$1] ?? 0) }) {
+        guard var cell = cells.removeValue(forKey: key), let slot = slotOf.removeValue(forKey: key)
+        else { continue }
+        realignWork += 1
+        if gone { freed.append(slot); continue }
+        cell.point = transform(id, cell.point, true)
+        guard meshDot(cell.point, cell.point) < 1e12 else { freed.append(slot); continue }
+        cell.key = rule.key(cell.point)
+        cell.centre = (SIMD3<Float>(cell.key) + 0.5) * rule.voxel
+        cell.normal = transform(id, cell.normal, false)
+        cell.rays = cell.rays.map { transform(id, $0, false) }
+        moved.append((cell, slot))
       }
-      if let other = next[cell.key] {
+    }
+    guard realignWork > 0 else { return false }
+    for (cell, slot) in moved.sorted(by: { $0.slot < $1.slot }) {
+      let key = cell.key
+      if let other = cells[key] {
+        // Two histories met in one voxel: keep the richer one, in the other's slot.
+        freed.append(slot)
         if other.stillCount > cell.stillCount ||
           (other.stillCount == cell.stillCount && other.epoch >= cell.epoch) { continue }
-      } else { order.append(cell.key) }
-      next[cell.key] = cell
+        if let owner = other.owner { owned[owner]?.remove(key) }
+      } else {
+        slots[slot] = key
+        slotOf[key] = slot
+      }
+      cells[key] = cell
+      if let owner = cell.owner { owned[owner, default: []].insert(key) }
     }
-    if touched {
-      slots = order
-      cells = next
-      candidate = 0
-      fadeRevision += 1
+    // Swap-remove vacated slots, highest first, so every moved index stays valid.
+    for index in freed.sorted(by: >) {
+      let last = slots.count - 1
+      if index != last {
+        slots[index] = slots[last]
+        slotOf[slots[index]] = index
+      }
+      slots.removeLast()
     }
-    return touched
+    candidate = 0
+    fadeRevision += 1
+    return true
   }
 
   /// Other batches can change a shared voxel after its vertices were packed.

@@ -30,6 +30,9 @@ enum SessionEvent: Codable, Sendable {
   case reconstruction(stage: String, outcome: String?)
   case upload(String)
   case limit(String)
+  /// About once a second while the mesh worker runs: processed frames per second and the
+  /// mean worker milliseconds per frame, against scan time, to see slowdown as scans grow.
+  case perf(time: Double, fps: Double, ms: Double, anchors: Int, vertices: Int)
 }
 
 struct SessionRecord: Codable {
@@ -123,7 +126,7 @@ final class SessionJournal: @unchecked Sendable {
     let first: (any Error)? = lock.withLock {
       do {
         switch event {
-        case .frame, .skipped, .anchors, .mesh:
+        case .frame, .skipped, .anchors, .mesh, .perf:
           if total >= budget * 3 / 4 { try limit("samples"); return nil }
         default: break
         }

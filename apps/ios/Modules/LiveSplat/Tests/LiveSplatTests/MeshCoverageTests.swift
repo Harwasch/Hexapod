@@ -328,3 +328,57 @@ import Testing
     #expect(coverage.modelFade(at: p) == coverage.opacity(at: p))
   }
 }
+
+/// Diagnosis 7.2: ARKit nudges some anchor almost every frame. A realign must visit only
+/// that anchor's cells, so its cost stays flat while the scan keeps growing.
+@Test func realignVisitsOnlyTheMovedAnchorsCellsAsTheScanGrows() {
+  var coverage = MeshCoverage()
+  var anchors: [UUID] = []
+  var time = 1.0
+  var work: [Int] = []
+  func observe(_ anchor: UUID, base: SIMD3<Float>) {
+    for i in 0..<10 {
+      let point = base + SIMD3(Float(i) * 0.05 + 0.025, 0.025, 0.025)
+      coverage.observe(point: point, normal: SIMD3(0, 0, 1), camera: point + SIMD3(0, 0, 1),
+        time: time, blurPixels: 0, anchor: anchor)
+    }
+  }
+  for step in 0..<300 {
+    time += 0.1
+    let anchor = UUID()
+    anchors.append(anchor)
+    observe(anchor, base: SIMD3(0, Float(step) * 0.1, 0))
+    // One older anchor moves by one voxel along x.
+    let moved = anchors[step / 2]
+    let shift = SIMD3<Float>(0.05, 0, 0)
+    coverage.realign(changed: [moved], removed: []) { _, value, position in
+      position ? value + shift : value
+    }
+    work.append(coverage.realignWork)
+  }
+  #expect(coverage.cells.count == 3000)
+  #expect(work.allSatisfy { $0 == 10 })
+}
+
+@Test func incrementalRealignMovesKeepsAndDropsCellsLikeTheFullRebuild() {
+  var coverage = MeshCoverage()
+  let a = UUID(), b = UUID()
+  let p = SIMD3<Float>(0.025, 0.025, 0.025)
+  let q = SIMD3<Float>(0.125, 0.025, 0.025)
+  coverage.observe(point: p, normal: SIMD3(0, 0, 1), camera: p + SIMD3(0, 0, 1), time: 1, blurPixels: 0, anchor: a)
+  coverage.observe(point: q, normal: SIMD3(0, 0, 1), camera: q + SIMD3(0, 0, 1), time: 2, blurPixels: 0, anchor: b)
+  let before = coverage.opacity(at: p)
+  #expect(before < 1)
+  // a moves onto b's voxel. b's history is newer, so it wins the seam.
+  #expect(coverage.realign(changed: [a], removed: []) { _, v, position in position ? v + SIMD3(0.1, 0, 0) : v })
+  #expect(coverage.cells.count == 1)
+  #expect(coverage.opacity(at: p) == 1)
+  #expect(coverage.realignWork == 1)
+  // Removing b drops its cell; a realign of an unknown anchor touches nothing.
+  #expect(coverage.realign(changed: [], removed: [b]) { _, v, _ in v })
+  #expect(coverage.cells.isEmpty)
+  #expect(!coverage.realign(changed: [UUID()], removed: []) { _, v, _ in v })
+  // New cells still reserve slots after the swap-removes.
+  coverage.observe(point: p, normal: SIMD3(0, 0, 1), camera: p + SIMD3(0, 0, 1), time: 3, blurPixels: 0, anchor: a)
+  #expect(coverage.cells.count == 1)
+}
