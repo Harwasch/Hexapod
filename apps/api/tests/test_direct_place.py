@@ -30,6 +30,8 @@ def test_direct_place(path: str, monkeypatch: pytest.MonkeyPatch) -> None:
     head = Scene(id=uuid4(), phone_owned=True, version=1)
     db = Mock()
     db.scalar.return_value = None
+    # The place has no other scans to link the start fit to (place_graph.start_link).
+    db.scalars.return_value = []
     db.begin_nested.return_value = nullcontext()
     db.get.side_effect = lambda table, key, **kwargs: (
         head if table is Scene and key == head.id else None

@@ -34,6 +34,8 @@
       matrix: matrix_identity_float4x4)
     private var summary: ScanGuidanceSample?
     private var stopped = false
+    /// False while the screen shows the splat preview instead of the mesh (video mode only).
+    private var drawn = true
     private var accepted = 0
     private var fraction = 0.0
     private var soft = false
@@ -42,6 +44,9 @@
     var stillCount: Int { lock.withLock { accepted } }
     var ready: Bool { lock.withLock { renderState.ready } }
     var guidance: ScanGuidanceSample? { lock.withLock { summary } }
+    /// Skip the per-frame coverage and GPU work while nobody sees the mesh. Anchor
+    /// journaling, `latest` (the saved mesh) and realign still run.
+    func setDrawn(_ value: Bool) { lock.withLock { drawn = value } }
     // Sample UIKit on the existing UI tick, never on the Metal callback.
     private var reduceMotion = true
     @MainActor func resize(_ size: CGSize, orientation: UIInterfaceOrientation) {
@@ -58,6 +63,10 @@
     private var cache: [MeshBatch.ID: ScanMeshBuffers] = [:]
     private var latest: [ARMeshAnchor] = []
     private var budget = MeshBudget()
+    /// Coverage fades refresh in rotation, a bounded number of vertices per frame.
+    private var fadeBudget = MeshBudget(limit: 32_768)
+    private var perf = ScanPerfMeter()
+    private var drawnVertices = 0
     private let device: any MTLDevice
     private static let anchorLimit = 512
 
@@ -106,7 +115,13 @@
         guard admission.admit(frame.timestamp) else { return }
         let input = Input(frame: frame, camera: camera, previous: previous)
         queue.async { [self] in
+          let began = ProcessInfo.processInfo.systemUptime
           autoreleasepool { process(input) }
+          let spent = ProcessInfo.processInfo.systemUptime - began
+          if let sample = perf.record(time: input.camera.time, seconds: spent) {
+            journal.record(.perf(time: sample.time, fps: sample.fps, ms: sample.ms,
+              anchors: latest.count, vertices: drawnVertices))
+          }
           lock.withLock { admission.complete() }
         }
       }
@@ -285,6 +300,15 @@
         if survey.update(changed, removed: removed), session != nil { publishCells() }
       }
       snapshotGeometry(time: frame.timestamp, anchors: anchors)
+      if session == nil, !lock.withLock({ drawn }) {
+        // Splat or photo preview on screen: drop the hidden mesh's buffers and work.
+        if !cache.isEmpty {
+          cache.removeAll()
+          lock.withLock { renderState.buffers = [] }
+        }
+        drawnVertices = 0
+        return
+      }
       let batches = latest.flatMap {
         MeshBatch.batches(
           anchor: $0.identifier, vertices: $0.geometry.vertices.count,
@@ -328,14 +352,18 @@
       // Limit GPU submissions independently of the archive size.
       var remaining = 200_000
       var draw: [Draw] = []
+      let refresh = Set(fadeBudget.take(batches.filter { cache[$0.id] != nil }).map(\.id))
       for batch in batches {
         guard var buffer = cache[batch.id], buffer.vertexCount <= remaining else { continue }
         guard let pose = survey.poses[batch.id.anchor] else { continue }
-        buffer.refreshFade(from: survey.coverage, world: pose.position)
-        cache[batch.id] = buffer
+        if refresh.contains(batch.id) {
+          buffer.refreshFade(from: survey.coverage, world: pose.position)
+          cache[batch.id] = buffer
+        }
         remaining -= buffer.vertexCount
         draw.append(Draw(anchor: batch.id.anchor, buffer: buffer))
       }
+      drawnVertices = 200_000 - remaining
       lock.withLock {
         renderState.buffers = draw
         if seen > 0 {

@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import logging
 import re
 from collections.abc import Iterator, Sequence
 from datetime import datetime, timedelta
@@ -45,6 +46,7 @@ from app.services import (
     browser_pairing,
     keyframes,
     live_wake,
+    place_graph,
     place_lod,
     place_retention,
     scan_build,
@@ -68,6 +70,7 @@ from app.services.scene_history import (
     visible_events,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/scenes", tags=["scenes"])
 operator = [Depends(require_scene_operator)]
 
@@ -1003,9 +1006,28 @@ def stop_scan(scan_id: UUID, request: Request, db: DbSession) -> s.SceneRead:
                 scan.result, scan.method = "new", "origin"
             else:
                 scan.result, scan.method = "unregistered", "explicit-unregistered"
+                scan.placement, scan.uncertainty_deg = "approximate", 180.0
             scan.seed = None
         db.commit()
+        if scan.capture_id is None:
+            realign_without_upload(db, scan)
+            head = scene(db, scan.scene_id)
     return describe(db, head, scan)
+
+
+def realign_without_upload(db: Session, scan: SceneScan) -> None:
+    """A scan stopped with no archive gets no photo pass or mesh build, whose finish
+    re-aligns its place (worker/runner.py `_realign`): re-align it now, on its live
+    keyframes. Best effort after the stop's own commit, so a refusal never fails Stop."""
+    try:
+        place_graph.realign(db, scan.scene_id, scan.id)
+        db.commit()
+    except (ConflictError, InvalidInputError, NotFoundError) as error:
+        db.rollback()
+        logger.warning("Scene re-align skipped for scan %s: %s", scan.id, error)
+    except Exception:
+        db.rollback()
+        logger.exception("Scene re-align failed for scan %s", scan.id)
 
 
 @router.post("/{scene_id}/build", dependencies=[RequireBuild])
@@ -1127,7 +1149,9 @@ def scan_event(
     """A phone-side event of its own scan, kept as a scene event (kind = type).
 
     `relocalized`: a scan that loaded a saved ARWorldMap found its place in it again.
-    The payload keeps the camera pose (column-major, scan ARKit frame) for place-scenes.
+    Under the place lock, place_graph.on_relocalized links the scan to the map's scan
+    (a no-op when the claim does not hold); the scene event keeps what the phone said,
+    camera pose included (column-major, scan ARKit frame), either way.
     """
     if request.state.api_credential == "browser":
         raise UnauthorizedError("Phone operation")
@@ -1153,6 +1177,7 @@ def scan_event(
         ),
         utcnow(),
     )
+    place_graph.on_relocalized(db, found, value.relocalized_at, list(value.camera_pose))
     db.commit()
     assert rev.event_id is not None
     return s.ScanEventAccepted(id=rev.event_id)

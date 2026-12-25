@@ -51,13 +51,16 @@ struct MeshBatch {
 struct MeshBudget {
   static let limit = 16_384
   private var order: [MeshBatch.ID] = []
+  /// Vertex cost per turn. The coverage fade refresh uses its own, larger instance.
+  let limit: Int
+  init(limit: Int = MeshBudget.limit) { self.limit = limit }
 
   mutating func take(_ batches: [MeshBatch]) -> [MeshBatch] {
     let live = Dictionary(batches.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
     order.removeAll { live[$0] == nil }
     var queued = Set(order)
     order.append(contentsOf: batches.map(\.id).filter { queued.insert($0).inserted })
-    var remaining = Self.limit
+    var remaining = limit
     var selected: [MeshBatch] = []
     for id in order {
       guard let batch = live[id], batch.vertexCost <= remaining else { break }

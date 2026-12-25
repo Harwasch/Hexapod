@@ -5692,7 +5692,8 @@
           "headingAccuracyDeg": {
             "anyOf": [
               {
-                "minimum": 0.0,
+                "exclusiveMinimum": 0.0,
+                "maximum": 180.0,
                 "type": "number"
               },
               {
@@ -5717,7 +5718,8 @@
           "horizontalAccuracyM": {
             "anyOf": [
               {
-                "minimum": 0.0,
+                "exclusiveMinimum": 0.0,
+                "maximum": 5000.0,
                 "type": "number"
               },
               {
@@ -17950,6 +17952,19 @@
       "MatchScan": {
         "additionalProperties": false,
         "properties": {
+          "arSessionId": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Arsessionid"
+          },
           "choice": {
             "anyOf": [
               {
@@ -17983,6 +17998,67 @@
                 "type": "null"
               }
             ]
+          },
+          "previousScanId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previousscanid"
+          },
+          "relocalized": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relocalized"
+          },
+          "relocalizedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relocalizedat"
+          },
+          "trackingResets": {
+            "anyOf": [
+              {
+                "maximum": 10000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trackingresets"
+          },
+          "walkedM": {
+            "anyOf": [
+              {
+                "maximum": 100000.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Walkedm"
           }
         },
         "title": "MatchScan",
@@ -19672,7 +19748,8 @@
           "arSessionId": {
             "anyOf": [
               {
-                "format": "uuid",
+                "maxLength": 64,
+                "minLength": 1,
                 "type": "string"
               },
               {
@@ -19786,6 +19863,7 @@
           "trackingResets": {
             "anyOf": [
               {
+                "maximum": 10000.0,
                 "minimum": 0.0,
                 "type": "integer"
               },
@@ -19798,6 +19876,7 @@
           "walkedM": {
             "anyOf": [
               {
+                "maximum": 100000.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -20044,6 +20123,47 @@
         "title": "PlaceFactSource",
         "type": "object"
       },
+      "PlaceLinkRead": {
+        "additionalProperties": false,
+        "properties": {
+          "aScanId": {
+            "format": "uuid",
+            "title": "Ascanid",
+            "type": "string"
+          },
+          "bScanId": {
+            "format": "uuid",
+            "title": "Bscanid",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "vision",
+              "start",
+              "relocalized"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "sigmaDeg": {
+            "title": "Sigmadeg",
+            "type": "number"
+          },
+          "sigmaM": {
+            "title": "Sigmam",
+            "type": "number"
+          }
+        },
+        "required": [
+          "aScanId",
+          "bScanId",
+          "kind",
+          "sigmaM",
+          "sigmaDeg"
+        ],
+        "title": "PlaceLinkRead",
+        "type": "object"
+      },
       "PlaceObservation": {
         "additionalProperties": false,
         "description": "Posed RGB-D keyframes already expressed in the place frame.",
@@ -20064,6 +20184,102 @@
         "title": "PlaceObservation",
         "type": "object"
       },
+      "PlaceSceneRead": {
+        "additionalProperties": false,
+        "properties": {
+          "main": {
+            "title": "Main",
+            "type": "boolean"
+          },
+          "placement": {
+            "enum": [
+              "locked",
+              "relocalized",
+              "hand",
+              "approximate"
+            ],
+            "title": "Placement",
+            "type": "string"
+          },
+          "scans": {
+            "items": {
+              "$ref": "#/components/schemas/ScanRead"
+            },
+            "title": "Scans",
+            "type": "array"
+          },
+          "sceneGroup": {
+            "format": "uuid",
+            "title": "Scenegroup",
+            "type": "string"
+          },
+          "uncertaintyDeg": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uncertaintydeg"
+          },
+          "uncertaintyM": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uncertaintym"
+          }
+        },
+        "required": [
+          "sceneGroup",
+          "main",
+          "placement",
+          "uncertaintyM",
+          "uncertaintyDeg",
+          "scans"
+        ],
+        "title": "PlaceSceneRead",
+        "type": "object"
+      },
+      "PlaceScenes": {
+        "additionalProperties": false,
+        "properties": {
+          "batches": {
+            "items": {
+              "$ref": "#/components/schemas/PlacementBatchRead"
+            },
+            "title": "Batches",
+            "type": "array"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/PlaceLinkRead"
+            },
+            "title": "Links",
+            "type": "array"
+          },
+          "scenes": {
+            "items": {
+              "$ref": "#/components/schemas/PlaceSceneRead"
+            },
+            "title": "Scenes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "scenes",
+          "links",
+          "batches"
+        ],
+        "title": "PlaceScenes",
+        "type": "object"
+      },
       "PlaceUpdate": {
         "additionalProperties": false,
         "properties": {
@@ -20076,6 +20292,78 @@
           "keepImproving"
         ],
         "title": "PlaceUpdate",
+        "type": "object"
+      },
+      "PlacementBatch": {
+        "additionalProperties": false,
+        "properties": {
+          "batch": {
+            "format": "uuid",
+            "title": "Batch",
+            "type": "string"
+          },
+          "compared": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Compared",
+            "type": "array"
+          },
+          "merged": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Merged",
+            "type": "array"
+          },
+          "moves": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Moves",
+            "type": "array"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "batch",
+          "reason",
+          "moves",
+          "merged"
+        ],
+        "title": "PlacementBatch",
+        "type": "object"
+      },
+      "PlacementBatchRead": {
+        "additionalProperties": false,
+        "properties": {
+          "batch": {
+            "format": "uuid",
+            "title": "Batch",
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "title": "Createdat",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "batch",
+          "reason",
+          "createdAt"
+        ],
+        "title": "PlacementBatchRead",
         "type": "object"
       },
       "PlanArea": {
@@ -24827,6 +25115,17 @@
             "title": "Method",
             "type": "string"
           },
+          "placement": {
+            "default": "locked",
+            "enum": [
+              "locked",
+              "relocalized",
+              "hand",
+              "approximate"
+            ],
+            "title": "Placement",
+            "type": "string"
+          },
           "pose": {
             "items": {
               "type": "number"
@@ -24864,6 +25163,18 @@
             "title": "Result",
             "type": "string"
           },
+          "sceneGroup": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scenegroup"
+          },
           "sensorId": {
             "anyOf": [
               {
@@ -24892,6 +25203,28 @@
               }
             ],
             "title": "Stoppedat"
+          },
+          "uncertaintyDeg": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uncertaintydeg"
+          },
+          "uncertaintyM": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uncertaintym"
           }
         },
         "required": [
@@ -25577,6 +25910,67 @@
           "version"
         ],
         "title": "SceneEventRead",
+        "type": "object"
+      },
+      "ScenePose": {
+        "additionalProperties": false,
+        "description": "Set (`set`) or move by (`adjust`) a scene's pose in the place frame, by hand.\n\nFor `set`, x, y, z and yaw are the pose of the scene's first scan origin. For\n`adjust`, they are a shift and a turn about that origin. Metres and degrees.",
+        "properties": {
+          "mode": {
+            "default": "set",
+            "enum": [
+              "set",
+              "adjust"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "uncertaintyDeg": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 180.0,
+            "title": "Uncertaintydeg",
+            "type": "number"
+          },
+          "uncertaintyM": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 1000.0,
+            "title": "Uncertaintym",
+            "type": "number"
+          },
+          "x": {
+            "maximum": 2000.0,
+            "minimum": -2000.0,
+            "title": "X",
+            "type": "number"
+          },
+          "y": {
+            "maximum": 2000.0,
+            "minimum": -2000.0,
+            "title": "Y",
+            "type": "number"
+          },
+          "yawDeg": {
+            "maximum": 360.0,
+            "minimum": -360.0,
+            "title": "Yawdeg",
+            "type": "number"
+          },
+          "z": {
+            "maximum": 2000.0,
+            "minimum": -2000.0,
+            "title": "Z",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x",
+          "y",
+          "z",
+          "yawDeg",
+          "uncertaintyM",
+          "uncertaintyDeg"
+        ],
+        "title": "ScenePose",
         "type": "object"
       },
       "SceneRead": {
@@ -48509,6 +48903,362 @@
         ]
       }
     },
+    "/api/v1/places/{scene_id}/placements/{batch}/undo": {
+      "post": {
+        "description": "Put back every scan one batch moved, and drop the links and hand pose it added.",
+        "operationId": "undo_placement_api_v1_places__scene_id__placements__batch__undo_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "batch",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Batch",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlacementBatch"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Undo Placement",
+        "tags": [
+          "places"
+        ]
+      }
+    },
+    "/api/v1/places/{scene_id}/scans/{scan_id}/realign": {
+      "post": {
+        "description": "Compare all of a scan's keyframes with the whole place and settle its scenes.\n\nRuns on its own after a Fast scan's photo pass (app/worker/runner.py); this is the\nmanual trigger, for scans without an upload and for backfill.",
+        "operationId": "realign_scan_api_v1_places__scene_id__scans__scan_id__realign_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scan_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scan Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlacementBatch"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Realign Scan",
+        "tags": [
+          "places"
+        ]
+      }
+    },
+    "/api/v1/places/{scene_id}/scenes": {
+      "get": {
+        "description": "The place's scenes: groups of scans, how each is placed, and the links between.",
+        "operationId": "list_scenes_api_v1_places__scene_id__scenes_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlaceScenes"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "sceneViewer": []
+          }
+        ],
+        "summary": "List Scenes",
+        "tags": [
+          "places"
+        ]
+      }
+    },
+    "/api/v1/places/{scene_id}/scenes/{group}/pose": {
+      "post": {
+        "description": "Place a scene by hand. Undoable, and superseded by any measured link.",
+        "operationId": "place_scene_api_v1_places__scene_id__scenes__group__pose_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "group",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Group",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScenePose"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlacementBatch"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Place Scene",
+        "tags": [
+          "places"
+        ]
+      }
+    },
     "/api/v1/plans": {
       "get": {
         "description": "The project's public plans, oldest first: the newest 200 when it has more.",
@@ -54817,7 +55567,7 @@
     },
     "/api/v1/scenes/{scene_id}/scans/{scan_id}/events": {
       "post": {
-        "description": "A phone-side event of its own scan, kept as a scene event (kind = type).\n\n`relocalized`: a scan that loaded a saved ARWorldMap found its place in it again.\nThe payload keeps the camera pose (column-major, scan ARKit frame) for place-scenes.",
+        "description": "A phone-side event of its own scan, kept as a scene event (kind = type).\n\n`relocalized`: a scan that loaded a saved ARWorldMap found its place in it again.\nUnder the place lock, place_graph.on_relocalized links the scan to the map's scan\n(a no-op when the claim does not hold); the scene event keeps what the phone said,\ncamera pose included (column-major, scan ARKit frame), either way.",
         "operationId": "scan_event_api_v1_scenes__scene_id__scans__scan_id__events_post",
         "parameters": [
           {

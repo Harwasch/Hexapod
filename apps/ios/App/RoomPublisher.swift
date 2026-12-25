@@ -61,17 +61,18 @@
       return (view, jpeg)
     }
 
+    /// The place is picked before Scan: `target` names it, or `target == nil` is a new
+    /// place (match carries choice "new", so the server never guesses or asks).
     @MainActor static func start(
       scanID: UUID, ingress: ScanIngress, directory: URL, target: UUID?,
+      session: @escaping @MainActor @Sendable () -> ScanSession?,
       location: @escaping @MainActor @Sendable () -> PlaceLocation?
     ) -> Task<Void, Never>? {
       let config = ServiceConfiguration(defaults: .standard)
       guard let root = config.sceneRoot else { return nil }
       let preview = RoomPreview()
       let stream = ScanPreferences.enabled(ScanPreferences.stream)
-      let automatic = ScanPreferences.enabled(ScanPreferences.join)
       RoomActivity.shared.begin(scanID)
-      if target == nil { PlacePrompt.shared.begin(scanID) }
       ingress.attachPreview(preview)
       return Task.detached(priority: .utility) {
         defer { preview.finish() }
@@ -79,22 +80,23 @@
         let context = CIContext(options: [.cacheIntermediates: false])
         // Matching always runs; a weak fit always asks. Auto-join only shortens a strong fit.
         var burst = PlaceRequest(location: await location())
+        if target == nil { burst.choice = "new" }
         let began: Double
-        var local: Data?
         do {
           guard let first = await preview.next(.place(after: 0)) else { return }
           began = first.timestamp
-          if let view = sample(first, context: context) {
-            burst.keyframes.append(view.frame)
-            local = view.jpeg
-          }
+          if let view = sample(first, context: context) { burst.keyframes.append(view.frame) }
         }
         var collected = false
         await RoomStartRetry.run(retry: SceneHTTP.roomRetry, sleep: { delay in
           if stream { await RoomActivity.shared.update(scanID, streaming: false) }
           try await Task.sleep(for: delay)
         }, resolve: {
-          if request.httpBody == nil { request.httpBody = try burst.start(scanID, placeID: target) }
+          if request.httpBody == nil {
+            // Read late: a loaded map the session gave up on must not be reported as its start.
+            burst.session = await session()
+            request.httpBody = try burst.start(scanID, placeID: target)
+          }
           // Re-admission with the same UUID recovers a committed grant after
           // a lost reply, even if the failure occurred after publication.
           var final = try JSONDecoder().decode(RoomGrant.self,
@@ -114,12 +116,8 @@
               burst.location = await location() ?? burst.location
               collected = true
             }
-            let overlay = local
-            final = try await PlaceAdmission.match(request, scanID: scanID, evidence: &burst) { suggestion in
-              await RoomActivity.shared.suggest(scanID, scene: suggestion.sceneId)
-              return await PlacePrompt.shared.ask(
-                PlaceAdmission.offer(suggestion, automatic: automatic, local: overlay), for: scanID)
-            }
+            // The choice is already made; a suggestion is never put to the person.
+            final = try await PlaceAdmission.match(request, scanID: scanID, evidence: &burst) { _ in false }
           }
           try Task.checkCancellation()
           final = try PlaceAdmission.publishable(final, target: target, acceptsRoom: config.acceptsRoom)

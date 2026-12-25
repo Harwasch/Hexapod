@@ -76,8 +76,6 @@ class SceneScan(UUIDPrimaryKeyMixin, Base):
     # The phone's own count of its bundle upload, 0-1 (POST .../upload-progress).
     upload_fraction: Mapped[float | None]
     upload_reported_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    # The phone's AR session facts sent at scan start (schemas.scene.PhoneScan.session).
-    phone_session: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     # The newest Make it better run (photo-mesh with overrides) and which option it was.
     improve_option: Mapped[Literal["detail", "texture", "area"] | None]
     improve_job_id: Mapped[UUID | None] = mapped_column(
@@ -85,6 +83,27 @@ class SceneScan(UUIDPrimaryKeyMixin, Base):
         unique=True,
         index=True,
     )
+    # One place, many scenes (app/services/place_graph.py). A scene is a connected group
+    # of scans; `placement` says how this scan's pose in the place frame is known.
+    scene_group: Mapped[UUID | None] = mapped_column()
+    placement: Mapped[Literal["locked", "relocalized", "hand", "approximate"]] = mapped_column(
+        String, default="locked"
+    )
+    uncertainty_m: Mapped[float | None] = mapped_column()
+    uncertainty_deg: Mapped[float | None] = mapped_column()
+    latitude: Mapped[float | None] = mapped_column()
+    longitude: Mapped[float | None] = mapped_column()
+    location_accuracy_m: Mapped[float | None] = mapped_column()
+    heading_deg: Mapped[float | None] = mapped_column()
+    heading_accuracy_deg: Mapped[float | None] = mapped_column()
+    ar_session_id: Mapped[str | None] = mapped_column(String(64))
+    previous_scan_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("scene_scans.id", ondelete="SET NULL")
+    )
+    relocalized_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    realigned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    walked_m: Mapped[float | None] = mapped_column()
+    tracking_resets: Mapped[int | None] = mapped_column()
 
 
 class Sensor(UUIDPrimaryKeyMixin, Base):
@@ -214,3 +233,51 @@ class BrowserSession(UUIDPrimaryKeyMixin, Base):
     label: Mapped[str] = mapped_column(String(64))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     issued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PlaceLink(UUIDPrimaryKeyMixin, Base):
+    """A measured relation between two scans of one place: a's scan frame to b's."""
+
+    __tablename__ = "place_links"
+    scene_id: Mapped[UUID] = mapped_column(ForeignKey("scenes.id", ondelete="CASCADE"))
+    a_scan_id: Mapped[UUID] = mapped_column(ForeignKey("scene_scans.id", ondelete="CASCADE"))
+    b_scan_id: Mapped[UUID] = mapped_column(ForeignKey("scene_scans.id", ondelete="CASCADE"))
+    kind: Mapped[Literal["vision", "start", "relocalized"]] = mapped_column(String)
+    transform: Mapped[list[float]] = mapped_column(JSONB)
+    sigma_m: Mapped[float]
+    sigma_deg: Mapped[float]
+    stats: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    batch_id: Mapped[UUID | None] = mapped_column()
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    removed_reason: Mapped[str | None]
+
+
+class ScenePlacement(UUIDPrimaryKeyMixin, Base):
+    """One scan's placement before and after one change. A batch undoes as a whole."""
+
+    __tablename__ = "scene_placements"
+    scene_id: Mapped[UUID] = mapped_column(ForeignKey("scenes.id", ondelete="CASCADE"))
+    batch_id: Mapped[UUID]
+    scan_id: Mapped[UUID] = mapped_column(ForeignKey("scene_scans.id", ondelete="CASCADE"))
+    reason: Mapped[str]
+    before: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    after: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    undone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class SceneNudge(UUIDPrimaryKeyMixin, Base):
+    """A person's placement of a scene that no measurement ties to the place yet."""
+
+    __tablename__ = "scene_nudges"
+    scene_id: Mapped[UUID] = mapped_column(ForeignKey("scenes.id", ondelete="CASCADE"))
+    scene_group: Mapped[UUID]
+    anchor_scan_id: Mapped[UUID] = mapped_column(ForeignKey("scene_scans.id", ondelete="CASCADE"))
+    pose: Mapped[list[float]] = mapped_column(JSONB)
+    sigma_m: Mapped[float]
+    sigma_deg: Mapped[float]
+    batch_id: Mapped[UUID]
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    undone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

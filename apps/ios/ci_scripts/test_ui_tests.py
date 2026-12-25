@@ -549,6 +549,8 @@ esac
         camera = (ios / 'App/CameraScreen.swift').read_text()
         home = (ios / 'App/HomeScreen.swift').read_text()
         training = (ios / 'App/TrainingScreen.swift').read_text()
+        build = (ios / 'App/ScanBuildSheet.swift').read_text()
+        self.assertNotIn('TrainingID.start', camera)
         # Source-level guards complement the identifier inventory: Text, Image and
         # Button are not interchangeable in XCUI queries (run 23 refine.progress).
         cases = [
@@ -561,7 +563,9 @@ esac
             (home, r'Image\(systemName: "cloud.fill"\)\.accessibilityLabel\("Cloud splat"\)\s*\.accessibilityIdentifier\(TrainingID.cloudBadge\)'),
             (home, r'NavigationLink\s*\{[\s\S]*?\.accessibilityElement\(children: \.contain\)\s*\.accessibilityIdentifier\("capture.row.'),
             (camera, r'Button\(action: record\)[\s\S]*?\.accessibilityIdentifier\(model.recording \? "scan.stop" : "home.record"\)'),
-            (camera, r'Button\(action: train\)[\s\S]*?\.accessibilityIdentifier\(TrainingID.start\)'),
+            # Train on phone lives on place detail only; the post-scan screen has no sparkle button.
+            (home, r'Button \{ training = true \}[\s\S]*?\.accessibilityIdentifier\(TrainingID.start\)'),
+            (build, r'StepBar[\s\S]*?\.accessibilityValue\(status.label\)\s*\.accessibilityIdentifier\("build.step"\)'),
             (camera, r'Button\(action: done\)[\s\S]*?\.accessibilityIdentifier\("upload.done"\)'),
             (camera, r'\.accessibilityLabel\("Subject \\\(pin.id \+ 1\)"\)\s*\.accessibilityIdentifier\("answer.pin.'),
             (training, r'ShareLink\(item: url\)[^\n]*\n\s*\.accessibilityLabel\("Share splat"\)\.accessibilityIdentifier\(TrainingID.share\)'),

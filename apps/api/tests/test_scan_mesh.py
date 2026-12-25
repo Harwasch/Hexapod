@@ -526,17 +526,19 @@ LOCATION = {
 }
 
 
-def test_scan_start_accepts_heading_and_session_and_stores_the_session(
+def test_scan_start_accepts_the_new_phones_heading_and_session(
     client: TestClient, db: Session
 ) -> None:
+    # The fields are place-scenes' (place_graph.remember_*); this pins that the build the
+    # live-clarity phone sends is accepted on both start paths.
     scan = uuid.uuid4()
     body = {"name": "Room", "scanId": str(scan), "location": LOCATION, **SESSION}
     started = client.post(ROOT + "/phone", headers=PHONE, json=body)
     assert started.status_code == 201, started.text
     row = db.get(SceneScan, scan)
-    assert row is not None and row.phone_session == SESSION
+    assert row is not None and row.heading_deg == 271.5
+    assert row.ar_session_id == SESSION["arSessionId"] and row.walked_m == 12.5
     assert client.post(f"{ROOT}/phone/{scan}/stop", headers=PHONE).status_code == 200
-    # The direct placeId path takes the same fields.
     again = uuid.uuid4()
     direct = client.post(
         ROOT + "/phone",
@@ -547,16 +549,52 @@ def test_scan_start_accepts_heading_and_session_and_stores_the_session(
             "placeId": started.json()["sceneId"],
             "location": LOCATION,
             "arSessionId": SESSION["arSessionId"],
+            "trackingResets": 2,
         },
     )
     assert direct.status_code == 201, direct.text
     joined = db.get(SceneScan, again)
-    assert joined is not None and joined.phone_session == {"arSessionId": SESSION["arSessionId"]}
-    plain = uuid.uuid4()
-    client.post(ROOT + "/phone", headers=PHONE, json={"name": "Room", "scanId": str(plain)})
-    assert db.get(SceneScan, plain).phone_session is None  # type: ignore[union-attr]
+    assert joined is not None and joined.tracking_resets == 2
     bad = {**body, "scanId": str(uuid.uuid4()), "location": {**LOCATION, "headingDeg": 360}}
     assert client.post(ROOT + "/phone", headers=PHONE, json=bad).status_code == 422
+
+
+def test_stop_without_an_upload_realigns_the_place(
+    client: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services import place_graph
+
+    calls: list[tuple[uuid.UUID, uuid.UUID]] = []
+
+    def realign(_db: Session, place: uuid.UUID, scan: uuid.UUID) -> dict[str, Any]:
+        calls.append((place, scan))
+        return {}
+
+    monkeypatch.setattr(place_graph, "realign", realign)
+    place, scan = stopped_scan(client)
+    assert calls == [(uuid.UUID(place), scan)]
+    # A second Stop is a no-op; a scan with an archive waits for its build instead.
+    assert client.post(f"{ROOT}/phone/{scan}/stop", headers=PHONE).status_code == 200
+    other = uuid.uuid4()
+    client.post(ROOT + "/phone", headers=PHONE, json={"name": "Room", "scanId": str(other)})
+    upload(client, other)
+    client.post(f"{ROOT}/phone/{other}/stop", headers=PHONE)
+    assert len(calls) == 1
+
+
+def test_a_failed_realign_never_fails_stop(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services import place_graph
+
+    def boom(*_: Any) -> None:
+        raise RuntimeError("no views")
+
+    monkeypatch.setattr(place_graph, "realign", boom)
+    scan = uuid.uuid4()
+    grant = client.post(ROOT + "/phone", headers=PHONE, json={"name": "Room", "scanId": str(scan)})
+    stopped = client.post(f"{ROOT}/phone/{scan}/stop", headers=PHONE)
+    assert stopped.status_code == 200 and stopped.json()["id"] == grant.json()["sceneId"]
 
 
 def test_relocalized_event_is_kept_for_the_phones_own_scan(client: TestClient, db: Session) -> None:
@@ -585,6 +623,26 @@ def test_relocalized_event_is_kept_for_the_phones_own_scan(client: TestClient, d
     assert client.post(url, headers=other, json=body).status_code == 404
     assert client.post(url, headers=mine, json={**body, "cameraPose": pose[:15]}).status_code == 422
     assert client.post(url, headers=mine, json={**body, "type": "other"}).status_code == 422
+
+
+def test_relocalized_event_calls_the_place_graph_under_the_lock(
+    client: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services import place_graph
+
+    seen: list[tuple[uuid.UUID, datetime | None, list[float] | None]] = []
+    monkeypatch.setattr(
+        place_graph,
+        "on_relocalized",
+        lambda _db, scan, at, pose=None: seen.append((scan.id, at, pose)),
+    )
+    scan = uuid.uuid4()
+    grant = client.post(ROOT + "/phone", headers=PHONE, json={"name": "Room", "scanId": str(scan)})
+    pose = [float(v) for v in np.eye(4).ravel(order="F")]
+    body = {"type": "relocalized", "relocalizedAt": "2026-12-25T20:44:00Z", "cameraPose": pose}
+    url = f"{ROOT}/{grant.json()['sceneId']}/scans/{scan}/events"
+    assert client.post(url, headers=PHONE, json=body).status_code == 202
+    assert seen == [(scan, datetime(2026, 12, 25, 20, 44, tzinfo=UTC), pose)]
 
 
 def test_focus_in_the_scans_own_frame_needs_no_conversion(client: TestClient, db: Session) -> None:

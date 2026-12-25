@@ -2,6 +2,7 @@
 
 import base64
 import io
+import math
 import struct
 from datetime import datetime
 from typing import Any
@@ -31,12 +32,14 @@ from app.api.v1.scenes import (
 )
 from app.models.base import utcnow
 from app.models.scene import Element, Revision, Scene, ScenePreview, SceneScan, Sensor
+from app.schemas import place_scenes as ps
 from app.schemas import scene as s
 from app.services import (
     browser_pairing,
     keyframes,
     live_wake,
     phone_access,
+    place_graph,
     place_pairing,
     scan_build,
 )
@@ -94,11 +97,17 @@ def observations(value: s.MatchScan | s.PlaceObservation) -> list[View]:
 
 
 def unregistered(place: UUID) -> Any:
-    """Publishers whose keyframes are not in the place frame, or are deleted."""
+    """Publishers whose keyframes are not measured into the place frame, or are deleted.
+
+    Approximate and hand-placed scenes are shown, but they never seed a match: a fit to
+    them would inherit a GPS or hand guess as if it were measured.
+    """
     return select(cast(SceneScan.sensor_id, String)).where(
         SceneScan.scene_id == place,
         SceneScan.sensor_id.is_not(None),
-        (SceneScan.result == "unregistered") | SceneScan.deleted_at.is_not(None),
+        (SceneScan.result == "unregistered")
+        | SceneScan.deleted_at.is_not(None)
+        | SceneScan.placement.in_(("approximate", "hand")),
     )
 
 
@@ -328,6 +337,7 @@ def decide(
     defer: bool = False,
 ) -> s.Grant:
     views = observations(value)
+    place_graph.remember_location(scan, value.location)
     if value.location:
         source.centre = point(value.location)
         db.flush()
@@ -381,8 +391,10 @@ def decide(
         device.scene_id = scan.scene_id = place.id
         db.flush()
         db.delete(source)
+        place_graph.start_link(db, place.id, scan, fit, now)
     else:
         scan.result = "new"
+        scan.scene_group, scan.placement = scan.id, "locked"
     scan.seed = None
     publish_views(db, place, scan, views, now)
     grant = grant_for(settings, scan, device)
@@ -403,9 +415,13 @@ def check_target(db: Session, head: Scene, simulated: bool) -> None:
 
 
 def direct(db: Session, head: Scene, scan: SceneScan, value: s.MatchScan) -> None:
-    # The operator selected membership, not a transform. Never use a weak fit
+    # The person picked the place: membership, not a transform. Never use a weak fit
     # or update the existing centre from a revisit.
     views = observations(value)
+    now = utcnow()
+    place_graph.remember_location(scan, value.location)
+    place_graph.remember_session(db, scan, value)
+    value = place_graph.with_session(scan, value)
     refs = baseline(db, head.id)
     if not refs and founding(db, head.id, scan.id):
         # The first visit to an empty place (a new place paired from the
@@ -414,22 +430,53 @@ def direct(db: Session, head: Scene, scan: SceneScan, value: s.MatchScan) -> Non
             head.centre = point(value.location)
         scan.result = "new"
         scan.method = "origin"
-        publish_views(db, head, scan, views, utcnow())
+        scan.scene_group, scan.placement = scan.id, "locked"
+        publish_views(db, head, scan, views, now)
         return
     fit = solve(views, refs) if views else None
-    if not fit or not fit.automatic:
-        # Membership without a transform. The visit stays in its own scan
-        # frame: no start views are published and its live keyframes never
-        # seed a match (see baseline) until a real fit exists.
-        scan.result = "unregistered"
-        scan.method = "explicit-unregistered"
-        scan.residuals = fit.stats if fit else {}
+    if fit and fit.automatic:
+        scan.result = "confirmed"
+        scan.pose = pose_of(fit.transform)
+        scan.method = "sift-rgbd-icp"
+        scan.residuals = fit.stats
+        place_graph.start_link(db, head.id, scan, fit, now)
+        publish_views(db, head, scan, views, now)
         return
-    scan.result = "confirmed"
-    scan.pose = pose_of(fit.transform)
-    scan.method = "sift-rgbd-icp"
-    scan.residuals = fit.stats
-    publish_views(db, head, scan, views, utcnow())
+    scan.residuals = fit.stats if fit else {}
+    previous = place_graph.relocalized_source(db, head.id, scan, value)
+    if previous is not None:
+        # The phone restored `previous`'s saved ARWorldMap: once ARKit relocalizes, this
+        # scan's tracking frame is that scan's, so it streams through the same pose.
+        scan.result = "relocalized" if value.relocalized else "approximate"
+        scan.method = "arkit-worldmap"
+        scan.pose = list(previous.pose)
+        scan.previous_scan_id = previous.id
+        if value.relocalized:
+            place_graph.relocalized(db, head.id, scan, previous, value.relocalized_at, now)
+            scan.scene_group = previous.scene_group or previous.id
+            scan.placement = place_graph.tracked(previous.placement)
+            scan.uncertainty_m = math.hypot(previous.uncertainty_m or 0, place_graph.RELOCALIZED_M)
+            scan.uncertainty_deg = math.hypot(
+                previous.uncertainty_deg or 0, place_graph.RELOCALIZED_DEG
+            )
+        else:
+            # Until ARKit relocalizes, this frame is a guess: keep the scene apart.
+            scan.scene_group, scan.placement = scan.id, "approximate"
+            scan.uncertainty_m, scan.uncertainty_deg = previous.uncertainty_m, 180.0
+        publish_views(db, head, scan, views, now)
+        return
+    # No measured link: an approximate scene of its own, placed by GPS and compass. It
+    # streams in the place frame through that guess and is shown, not hidden; the
+    # re-align after upload replaces the guess once anything links it.
+    prior = place_graph.approximate(
+        scan, place_graph.reference(place_graph.place_scans(db, head.id))
+    )
+    scan.result = "approximate"
+    scan.method = "gps-compass" if prior.sigma_m is not None else "unplaced"
+    scan.pose = pose_of(prior.pose)
+    scan.scene_group, scan.placement = scan.id, "approximate"
+    scan.uncertainty_m, scan.uncertainty_deg = prior.sigma_m, prior.sigma_deg
+    publish_views(db, head, scan, views, now)
 
 
 @place_router.post("/{place_id}/observations", dependencies=operator, status_code=201)
@@ -573,10 +620,12 @@ def start_phone(
             result="pending",
             joined=value.place_id is not None,
             device_hash=digest,
-            phone_session=value.session(),
         )
         db.add(scan)
         db.flush()
+        # Kept from the start call: a provisional visit's match carries only keyframes.
+        place_graph.remember_location(scan, value.location)
+        place_graph.remember_session(db, scan, value)
         if value.place_id is not None:
             if value.provisional:
                 scan.method = "direct"
@@ -721,6 +770,9 @@ def transfer(
         scan.result = "moved"
         scan.method = "sift-rgbd-icp"
         scan.residuals = fit.stats
+        # Measured into the destination: its founding scene, linked to its founding scan.
+        db.flush()
+        place_graph.start_link(db, dest.id, scan, Fit(matrix(scan.pose), dict(fit.stats)), now)
         copied: dict[str, int] = {}
         existing = [] if archive else visible_elements(db, dest.id, now, now)
         for row in visible_elements(db, source.id, now, now, include_unregistered=True):
@@ -774,3 +826,53 @@ def transfer(
                 departure = revision.event_id
     assert departure is not None
     return result, departure
+
+
+# --- One place, many scenes (app/services/place_graph.py) -------------------------------
+
+
+@place_router.get("/{scene_id}/scenes", dependencies=viewer)
+def list_scenes(scene_id: UUID, db: DbSession) -> ps.PlaceScenes:
+    """The place's scenes: groups of scans, how each is placed, and the links between."""
+    scene(db, scene_id)
+    return ps.PlaceScenes.model_validate(place_graph.scenes(db, scene_id))
+
+
+@place_router.post("/{scene_id}/scans/{scan_id}/realign", dependencies=operator)
+def realign_scan(scene_id: UUID, scan_id: UUID, db: DbSession) -> ps.PlacementBatch:
+    """Compare all of a scan's keyframes with the whole place and settle its scenes.
+
+    Runs on its own after a Fast scan's photo pass (app/worker/runner.py); this is the
+    manual trigger, for scans without an upload and for backfill.
+    """
+    lock_scan(db, scan_id)
+    result = ps.PlacementBatch.model_validate(place_graph.realign(db, scene_id, scan_id))
+    save(db)
+    return result
+
+
+@place_router.post("/{scene_id}/scenes/{group}/pose", dependencies=operator)
+def place_scene(
+    scene_id: UUID, group: UUID, value: ps.ScenePose, db: DbSession
+) -> ps.PlacementBatch:
+    """Place a scene by hand. Undoable, and superseded by any measured link."""
+    target = place_graph.planar(value.x, value.y, value.z, math.radians(value.yaw_deg))
+    summary = place_graph.nudge(
+        db,
+        scene_id,
+        group,
+        target,
+        adjust=value.mode == "adjust",
+        sigma=(value.uncertainty_m, value.uncertainty_deg),
+    )
+    result = ps.PlacementBatch.model_validate(summary)
+    save(db)
+    return result
+
+
+@place_router.post("/{scene_id}/placements/{batch}/undo", dependencies=operator)
+def undo_placement(scene_id: UUID, batch: UUID, db: DbSession) -> ps.PlacementBatch:
+    """Put back every scan one batch moved, and drop the links and hand pose it added."""
+    result = ps.PlacementBatch.model_validate(place_graph.undo(db, scene_id, batch))
+    save(db)
+    return result

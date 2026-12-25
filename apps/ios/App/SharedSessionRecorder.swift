@@ -13,7 +13,9 @@
     @preconcurrency CLLocationManagerDelegate
   {
     nonisolated let ingress = ScanIngress()
-    private(set) var isRecording = false
+    private(set) var isRecording = false {
+      didSet { RoomActivity.shared.setRecording(isRecording) }
+    }
     var captureDetails: (() -> CaptureDetails)?
     var onPhase: ((CapturePhase) -> Void)?
     var onChange: ((Bool, Bool) -> Void)?
@@ -21,6 +23,10 @@
     var pauseModelCamera: (() -> Void)?
     var model = false
     var targetScene: UUID?
+    /// The AR world this scan starts in, read when the room's start call is built.
+    var scanSession: (() -> ScanSession?)?
+    /// The folder of the scan being recorded or saved, until reset.
+    var recordingDirectory: URL? { directory }
     var recordVideo: Bool { !model || UserDefaults.standard.bool(forKey: "model.video") }
     var mesh: MeshScan?
     private var writer: BackgroundWriter<ScanPacket>?
@@ -35,7 +41,8 @@
 
     func toggleRecording() {
       if isRecording {
-        stop(observe: !model)
+        // Stop ends everything: the live room, the preview and (once saved) the camera.
+        stop()
         return
       }
       guard !finishing else { return }
@@ -95,17 +102,24 @@
           location.delegate = self
           if [.authorizedAlways, .authorizedWhenInUse].contains(location.authorizationStatus) {
             location.startUpdatingLocation()
+            if CLLocationManager.headingAvailable() { location.startUpdatingHeading() }
           }
           onChange?(true, false)
           onPhase?(.recording(Date()))
           #if canImport(LiveKit)
             if let scanID = UUID(uuidString: directory.lastPathComponent) {
-              previewTask = RoomPublisher.start(scanID: scanID, ingress: ingress, directory: directory, target: target) { [weak self] in
+              previewTask = RoomPublisher.start(scanID: scanID, ingress: ingress, directory: directory,
+                target: target, session: { [weak self] in self?.scanSession?() }) { [weak self] in
                 guard let manager = self?.location,
                   [.authorizedAlways, .authorizedWhenInUse].contains(manager.authorizationStatus),
                   let fix = manager.location, (0...150).contains(fix.horizontalAccuracy),
                   abs(fix.timestamp.timeIntervalSinceNow) < 30 else { return nil }
-                return PlaceLocation(latitude: fix.coordinate.latitude, longitude: fix.coordinate.longitude)
+                // Heading and its accuracy always travel with the fix (invalid ones are dropped).
+                let heading = manager.heading
+                return PlaceLocation(latitude: fix.coordinate.latitude, longitude: fix.coordinate.longitude,
+                  horizontalAccuracyM: fix.horizontalAccuracy,
+                  headingDeg: heading.flatMap { $0.trueHeading >= 0 ? $0.trueHeading : nil },
+                  headingAccuracyDeg: heading?.headingAccuracy)
               }
               // Only a scan with a live room has a server-side scan to add members to.
               let config = ServiceConfiguration(defaults: .standard)
@@ -140,13 +154,12 @@
       previewTask = nil
       ingress.stop()
     }
-    func stop(observe: Bool = false) {
+    func stop() {
       #if canImport(LiveKit)
         PlacePrompt.shared.end()
       #endif
       let finishRoom = model && previewTask != nil
-      if observe { ingress.stop(keepPreview: true) }
-      else { endPreview() }
+      endPreview()
       if starting != nil {
         generation = UUID()
         starting?.cancel()
@@ -158,6 +171,7 @@
       isRecording = false
       endSegments()
       location.stopUpdatingLocation()
+      location.stopUpdatingHeading()
       let settings = ingress.camera.settings
       mesh?.stop()
       let scan = mesh
@@ -211,6 +225,7 @@
       ingress.stop()
       ingress.camera.releaseExposure()
       location.stopUpdatingLocation()
+      location.stopUpdatingHeading()
       reset()
       onChange?(false, true)
       onPhase?(.recorderFailure(error))

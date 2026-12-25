@@ -42,7 +42,6 @@ import simd
   private(set) var answering = false
   var latestCapture: URL?
   var savedCapture: URL?
-  var observing = false
   var captureDuration: TimeInterval = 0
   var siteName: String?
   var placeName: String?
@@ -55,6 +54,155 @@ import simd
   @ObservationIgnored var runningPlan: ScanCameraPlan?
   var requestedPlace: String?
   var scanRequested = false
+
+  // MARK: Place before Scan, and the AR world it starts in
+
+  /// Set by the before-scan picker. A named target (Scan here, Resume) needs no pick.
+  private(set) var placePicked = false
+  var needsPlacePick: Bool { recorder.targetScene == nil && !placePicked && !recording }
+  /// Keeps the AR camera mounted after Save until the Stop-time world map is read.
+  private(set) var holdingCamera = false
+  /// The point the camera looked at when Stop was pressed, in the scan's ARKit frame.
+  private(set) var viewCentre: [Double]?
+  @ObservationIgnored private var lineage = ARSessionLineage(place: nil, loaded: nil)
+  /// Set while Record waits (up to 10 s) for ARKit to find the place's saved map.
+  private(set) var findingPlace: ClosedRange<Date>?
+  @ObservationIgnored private var findingTask: Task<Void, Never>?
+
+  /// One tap in the picker: an existing place (`id`) or a new place (`nil`).
+  func pickPlace(_ id: UUID?, name: String?) {
+    placePicked = true
+    recorder.targetScene = id
+    placeName = name
+    // Load the place's map now, so ARKit can relocalize before Record.
+    prepareWorld(for: id)
+  }
+
+  /// Start the session from the place's saved map when there is one (task 6). The scan
+  /// only reports what ARKit says; placing it in the place is the server's job.
+  private func prepareWorld(for place: UUID?) {
+    guard usesLiveCapture, beforeRecord, let view = arView, lineage.place != place || place == nil else { return }
+    let saved = place.flatMap { PlaceMapStore.shared.load($0) }
+    guard let place, let saved,
+      let map = try? NSKeyedUnarchiver.unarchivedObject(ofClass: ARWorldMap.self, from: saved.map)
+    else {
+      // Another place's map must not stay under this one.
+      if lineage.loaded != nil, beforeRecord { dropMap() }
+      lineage = ARSessionLineage(place: place, loaded: nil, newID: lineage.sessionID,
+        trackingResets: lineage.trackingResets)
+      return
+    }
+    let configuration = scanConfiguration(fourK: runningPlan?.format == .fourK, meshRejected: meshUnavailable)
+    configuration.initialWorldMap = map
+    view.session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
+    let loaded = ARSessionLineage(place: place, loaded: saved.meta)
+    lineage = loaded
+    invalidateSplatOrigin()
+    // Until ARKit recognises the area there is no mesh, no keyframes and no admission.
+    Task { @MainActor [weak self] in
+      try? await Task.sleep(for: .seconds(ARSessionLineage.relocalizeTimeout))
+      guard let self, self.lineage.sessionID == loaded.sessionID else { return }
+      self.dropMapIfStale()
+    }
+  }
+
+  /// At Record, before the first frame: a map ARKit has not relocalized into yet is
+  /// dropped now, and recording starts on the fresh session. After this, never rerun.
+  private func settleWorld(for place: UUID?) {
+    guard usesLiveCapture else { return }
+    switch lineage.atRecord(for: place) {
+    case .keep: break
+    case .dropMap:
+      dropMap()
+      lineage = ARSessionLineage(place: place, loaded: nil, newID: lineage.sessionID,
+        trackingResets: lineage.trackingResets)
+    case .fresh: lineage = ARSessionLineage(place: place, loaded: nil, newID: lineage.sessionID)
+    }
+  }
+
+  /// The loaded map had its time and ARKit never relocalized: run the session fresh.
+  /// Only before Record: a rerun while recording would move the scan's poses to a new frame.
+  private func dropMapIfStale() {
+    guard beforeRecord, lineage.abandonsMap(at: Date()) else { return }
+    dropMap()
+  }
+
+  /// Neither recording nor starting to: the only time the session may be rerun.
+  private var beforeRecord: Bool {
+    if recording { return false }
+    if case .starting = capturePhase { return false }
+    return true
+  }
+
+  private func dropMap() {
+    guard usesLiveCapture, let view = arView else { return }
+    let configuration = scanConfiguration(fourK: runningPlan?.format == .fourK, meshRejected: meshUnavailable)
+    view.session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
+    lineage = lineage.withoutMap()
+    invalidateSplatOrigin()
+  }
+
+  /// From the AR delegate, on the main actor, in order.
+  func tracking(_ state: ARSessionLineage.Tracking) {
+    let joined = lineage.observe(state, at: Date())
+    if findingPlace != nil {
+      // Found: Record starts on the map.
+      if joined { finishFinding() }
+      return
+    }
+    dropMapIfStale()
+    guard joined, recording, let directory = recorder.recordingDirectory,
+      let scan = UUID(uuidString: directory.lastPathComponent) else { return }
+    let pose = arView?.session.currentFrame.map { frame -> [Float] in
+      let c = frame.camera.transform.columns
+      return [c.0, c.1, c.2, c.3].flatMap { [$0.x, $0.y, $0.z, $0.w] }
+    }
+    SceneHTTP.relocalized(scanID: scan, session: lineage.start, pose: pose, directory: directory)
+  }
+
+  /// On Stop, before the camera goes: keep this session's map for the place when the
+  /// session started fresh or rejoined the saved map; a session that never relocalized
+  /// into a loaded map is in another frame, so the old map stays.
+  private func captureWorldMap() {
+    viewCentre = nil
+    guard usesLiveCapture, let view = arView, let directory = recorder.recordingDirectory,
+      let scan = UUID(uuidString: directory.lastPathComponent) else { return }
+    if let frame = view.session.currentFrame {
+      let t = frame.camera.transform
+      let depth = Float(CaptureCamera.centreDepth(frame) ?? 1.5)
+      let forward = -SIMD3(t.columns.2.x, t.columns.2.y, t.columns.2.z)
+      let centre = SIMD3(t.columns.3.x, t.columns.3.y, t.columns.3.z) + forward * depth
+      viewCentre = [Double(centre.x), Double(centre.y), Double(centre.z)]
+    }
+    guard lineage.savesMap else { return }
+    let session = lineage.sessionID, place = lineage.place
+    holdingCamera = true
+    Task { @MainActor [weak self] in
+      try? await Task.sleep(for: .seconds(5))
+      self?.holdingCamera = false
+    }
+    // @Sendable: ARKit calls back on its own queue, never the main actor.
+    view.session.getCurrentWorldMap { @Sendable [weak self] map, _ in
+      let data = map.flatMap { try? NSKeyedArchiver.archivedData(withRootObject: $0, requiringSecureCoding: true) }
+      Task { @MainActor [weak self] in self?.holdingCamera = false }
+      guard let data else { return }
+      Task.detached(priority: .utility) {
+        // A new place has its id once admission answers; wait for it briefly.
+        var target = place
+        for _ in 0..<20 where target == nil {
+          target = ScanVisit.read(directory)?.sceneID
+          if target == nil { try? await Task.sleep(for: .seconds(3)) }
+        }
+        guard let target else { return }
+        do {
+          try PlaceMapStore.shared.save(data, meta: PlaceMapMeta(arSessionId: session, scanId: scan,
+            savedAt: Date()), place: target)
+        } catch {
+          SessionJournal.note(.error(stage: "worldMap", code: ModelDiagnostics.reason(error)), in: directory)
+        }
+      }
+    }
+  }
   func resumeScan(scene: UUID?) {
     recorder.targetScene = scene
     dismissCapture()
@@ -155,7 +303,7 @@ import simd
   private(set) var trainingBusy = false
   private var trainingNeedsInPlace = false
   var keepsCameraSession: Bool {
-    observing || TrainingCameraPolicy.keepSession(trainingBusy: trainingBusy, needsInPlace: trainingNeedsInPlace)
+    TrainingCameraPolicy.keepSession(trainingBusy: trainingBusy, needsInPlace: trainingNeedsInPlace)
   }
   private var perceptionEnabled: Bool {
     TrainingCameraPolicy.perceptionEnabled(trainingBusy: trainingBusy,
@@ -246,6 +394,7 @@ import simd
         siteName: self?.siteName, siteID: self?.siteID, duration: self?.captureDuration ?? 0)
     }
     recorder.pauseModelCamera = { [weak self] in self?.arView?.session.pause() }
+    recorder.scanSession = { [weak self] in self?.lineage.start }
     recorder.enableMesh = { [weak self] in
       if let self, let view = self.arView { self.setReconstruction(true, in: view) }
     }
@@ -254,9 +403,9 @@ import simd
       capturePhase = phase
       switch phase {
       case .starting:
-        observing = false
         if let view = arView { setReconstruction(true, in: view) }
       case .recording(let start):
+        placePicked = false
         perceptionDriver?.setEnabled(false)
         recordingStarted = start
         stillCount = 0
@@ -275,6 +424,7 @@ import simd
         if !modelMode && (splatEnabled || recorder.mesh == nil) { installPreview() }
       case .paused: break
       case .stopping:
+        captureWorldMap()
         captureDuration = LaunchMode.current.date().timeIntervalSince(
           recordingStarted ?? LaunchMode.current.date())
         frameFeed.setMesh(nil)
@@ -362,6 +512,8 @@ import simd
 
   func attach(_ view: ARView) {
     guard !LaunchMode.current.isUITest else { return }
+    // A new ARView is a new ARSession with its own world.
+    if arView !== view { lineage = ARSessionLineage(place: nil, loaded: nil) }
     arView = view
     cameraReady = true
     overlay?.remove()
@@ -484,6 +636,7 @@ import simd
           blurred = mesh?.blurred ?? false
         }
         mesh?.resize(view.bounds.size, orientation: view.window?.windowScene?.interfaceOrientation ?? .portrait)
+        mesh?.setDrawn(!splatEnabled)
         let useMesh = !splatEnabled && mesh?.ready == true
         if showingMesh != useMesh || (!useMesh && !installedSplat &&
           (splatEnabled || capturePhase.elapsed(at: Date()) > 2)) {
@@ -598,7 +751,42 @@ import simd
     }
     ModelQueue.shared.environment(camera: true)
     recorder.model = modelMode
+    if !recording {
+      // Record, the picker, Scan here and Resume all start here, so all load the place's map.
+      let tapped = findingPlace != nil
+      endFinding()
+      prepareWorld(for: recorder.targetScene)
+      if lineage.autoStart(at: Date(), tapped: tapped) == .wait,
+        let deadline = lineage.findingDeadline {
+        beginFinding(until: deadline)
+        return
+      }
+      settleWorld(for: recorder.targetScene)
+    }
     recorder.toggleRecording()
+  }
+
+  /// The live camera stays up with Finding place; Record starts when ARKit relocalizes
+  /// (tracking), when the deadline passes (without the map), or on a tap (without it).
+  private func beginFinding(until deadline: Date) {
+    findingPlace = Date()...max(Date(), deadline)
+    findingTask = Task { @MainActor [weak self] in
+      try? await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow)))
+      guard !Task.isCancelled, let self, self.findingPlace != nil else { return }
+      self.finishFinding()
+    }
+  }
+
+  /// Start now; if the camera can't record, the wait still ends instead of hanging.
+  private func finishFinding() {
+    toggleRecording()
+    if findingPlace != nil { endFinding() }
+  }
+
+  private func endFinding() {
+    findingTask?.cancel()
+    findingTask = nil
+    findingPlace = nil
   }
 
   private func toggleFixtureRecording() {
@@ -637,6 +825,7 @@ import simd
       recordingStarted = start
       capturePhase = .recording(start)
       recording = true
+      placePicked = false
       previewGeneration = 0
       liveSplat?.start()
       if LaunchMode.current.isUITest { seedStaticPreview() }
@@ -669,8 +858,10 @@ import simd
     UserDefaults.standard.set(name, forKey: "hex.currentSite.name")
   }
   func dismissCapture() {
+    endFinding()
     savedCapture = nil
     capturePhase = .idle
+    placePicked = false
   }
   func clearAnswer() {
     answerTask?.cancel()
@@ -872,7 +1063,6 @@ import simd
       if stoppedDriver == nil { await perception.clear() }
     }
     if !usesLiveCapture && recording { toggleFixtureRecording() }
-    observing = false
     recorder.stop()
     liveSplat?.stop()
     frameFeed.setPreview(nil)

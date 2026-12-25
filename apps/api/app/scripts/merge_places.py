@@ -27,7 +27,15 @@ from app.api.v1.scenes import append, scene
 from app.db import get_session_factory
 from app.models import Capture
 from app.models.base import utcnow
-from app.models.scene import Element, Revision, Scene, SceneEvent, SceneScan, Sensor
+from app.models.scene import (
+    Element,
+    PlaceLink,
+    Revision,
+    Scene,
+    SceneEvent,
+    SceneScan,
+    Sensor,
+)
 from app.schemas import scene as s
 from app.services.errors import ConflictError, NotFoundError
 from app.services.relocalize import Fit, View, solve
@@ -289,6 +297,18 @@ def undo(db: Session, key: UUID, *, write: bool = True) -> dict[str, Any]:
         old.result,
         old.residuals,
     )
+    # The fold linked the visit into the destination's scene; put its own scene back.
+    scan.scene_group = old.scene_group or scan.id
+    scan.placement = old.placement
+    scan.uncertainty_m, scan.uncertainty_deg = old.uncertainty_m, old.uncertainty_deg
+    for row in db.scalars(
+        select(PlaceLink).where(
+            PlaceLink.scene_id == dest,
+            (PlaceLink.a_scan_id == scan.id) | (PlaceLink.b_scan_id == scan.id),
+            PlaceLink.removed_at.is_(None),
+        )
+    ):
+        row.removed_at, row.removed_reason = now, "unmerged"
     for head, kind, visit in [
         (target, "departed", current),
         (source, "arrived", s.ScanRead.model_validate(scan)),

@@ -34,10 +34,13 @@ def publisher(element_id: str) -> str | None:
 def hidden_publishers(
     db: Session, scene_id: UUID, *, include_unregistered: bool = False
 ) -> set[str]:
-    """An unaligned scan has no place coordinates until an explicit move registers it."""
+    """Deleted scans. Approximate scenes are shown (app/services/place_graph.py): only a
+    legacy unregistered scan that 0054 did not mark approximate stays hidden."""
     hidden: ColumnElement[bool] = SceneScan.deleted_at.is_not(None)
     if not include_unregistered:
-        hidden = hidden | (SceneScan.result == "unregistered")
+        hidden = hidden | (
+            (SceneScan.result == "unregistered") & (SceneScan.placement != "approximate")
+        )
     return {
         str(sid)
         for sid in db.scalars(

@@ -2276,6 +2276,89 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/places/{scene_id}/placements/{batch}/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Undo Placement
+         * @description Put back every scan one batch moved, and drop the links and hand pose it added.
+         */
+        post: operations["undo_placement_api_v1_places__scene_id__placements__batch__undo_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/places/{scene_id}/scans/{scan_id}/realign": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Realign Scan
+         * @description Compare all of a scan's keyframes with the whole place and settle its scenes.
+         *
+         *     Runs on its own after a Fast scan's photo pass (app/worker/runner.py); this is the
+         *     manual trigger, for scans without an upload and for backfill.
+         */
+        post: operations["realign_scan_api_v1_places__scene_id__scans__scan_id__realign_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/places/{scene_id}/scenes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Scenes
+         * @description The place's scenes: groups of scans, how each is placed, and the links between.
+         */
+        get: operations["list_scenes_api_v1_places__scene_id__scenes_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/places/{scene_id}/scenes/{group}/pose": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Place Scene
+         * @description Place a scene by hand. Undoable, and superseded by any measured link.
+         */
+        post: operations["place_scene_api_v1_places__scene_id__scenes__group__pose_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/places/pairing": {
         parameters: {
             query?: never;
@@ -3466,7 +3549,9 @@ export interface paths {
          * @description A phone-side event of its own scan, kept as a scene event (kind = type).
          *
          *     `relocalized`: a scan that loaded a saved ARWorldMap found its place in it again.
-         *     The payload keeps the camera pose (column-major, scan ARKit frame) for place-scenes.
+         *     Under the place lock, place_graph.on_relocalized links the scan to the map's scan
+         *     (a no-op when the claim does not hold); the scene event keeps what the phone said,
+         *     camera pose included (column-major, scan ARKit frame), either way.
          */
         post: operations["scan_event_api_v1_scenes__scene_id__scans__scan_id__events_post"];
         delete?: never;
@@ -11324,11 +11409,23 @@ export interface components {
         };
         /** MatchScan */
         MatchScan: {
+            /** Arsessionid */
+            arSessionId?: string | null;
             /** Choice */
             choice?: string | "new" | null;
             /** Keyframes */
             keyframes?: components["schemas"]["Keyframe"][];
             location?: components["schemas"]["CoarseLocation"] | null;
+            /** Previousscanid */
+            previousScanId?: string | null;
+            /** Relocalized */
+            relocalized?: boolean | null;
+            /** Relocalizedat */
+            relocalizedAt?: string | null;
+            /** Trackingresets */
+            trackingResets?: number | null;
+            /** Walkedm */
+            walkedM?: number | null;
         };
         /** MemberRead */
         MemberRead: {
@@ -12097,6 +12194,65 @@ export interface components {
              */
             url: string;
         };
+        /** PlaceLinkRead */
+        PlaceLinkRead: {
+            /**
+             * Ascanid
+             * Format: uuid
+             */
+            aScanId: string;
+            /**
+             * Bscanid
+             * Format: uuid
+             */
+            bScanId: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "vision" | "start" | "relocalized";
+            /** Sigmadeg */
+            sigmaDeg: number;
+            /** Sigmam */
+            sigmaM: number;
+        };
+        /** PlacementBatch */
+        PlacementBatch: {
+            /**
+             * Batch
+             * Format: uuid
+             */
+            batch: string;
+            /** Compared */
+            compared?: {
+                [key: string]: unknown;
+            }[];
+            /** Merged */
+            merged: {
+                [key: string]: unknown;
+            }[];
+            /** Moves */
+            moves: {
+                [key: string]: unknown;
+            }[];
+            /** Reason */
+            reason: string;
+        };
+        /** PlacementBatchRead */
+        PlacementBatchRead: {
+            /**
+             * Batch
+             * Format: uuid
+             */
+            batch: string;
+            /**
+             * Createdat
+             * Format: date-time
+             */
+            createdAt: string;
+            /** Reason */
+            reason: string;
+        };
         /**
          * PlaceObservation
          * @description Posed RGB-D keyframes already expressed in the place frame.
@@ -12104,6 +12260,36 @@ export interface components {
         PlaceObservation: {
             /** Keyframes */
             keyframes: components["schemas"]["Keyframe"][];
+        };
+        /** PlaceSceneRead */
+        PlaceSceneRead: {
+            /** Main */
+            main: boolean;
+            /**
+             * Placement
+             * @enum {string}
+             */
+            placement: "locked" | "relocalized" | "hand" | "approximate";
+            /** Scans */
+            scans: components["schemas"]["ScanRead"][];
+            /**
+             * Scenegroup
+             * Format: uuid
+             */
+            sceneGroup: string;
+            /** Uncertaintydeg */
+            uncertaintyDeg: number | null;
+            /** Uncertaintym */
+            uncertaintyM: number | null;
+        };
+        /** PlaceScenes */
+        PlaceScenes: {
+            /** Batches */
+            batches: components["schemas"]["PlacementBatchRead"][];
+            /** Links */
+            links: components["schemas"]["PlaceLinkRead"][];
+            /** Scenes */
+            scenes: components["schemas"]["PlaceSceneRead"][];
         };
         /** PlaceUpdate */
         PlaceUpdate: {
@@ -13728,6 +13914,12 @@ export interface components {
             id: string;
             /** Method */
             method: string;
+            /**
+             * Placement
+             * @default locked
+             * @enum {string}
+             */
+            placement?: "locked" | "relocalized" | "hand" | "approximate";
             /** Pose */
             pose: number[];
             /** Quality */
@@ -13738,6 +13930,8 @@ export interface components {
             };
             /** Result */
             result: string;
+            /** Scenegroup */
+            sceneGroup?: string | null;
             /** Sensorid */
             sensorId: string | null;
             /**
@@ -13747,6 +13941,10 @@ export interface components {
             startedAt: string;
             /** Stoppedat */
             stoppedAt: string | null;
+            /** Uncertaintydeg */
+            uncertaintyDeg?: number | null;
+            /** Uncertaintym */
+            uncertaintyM?: number | null;
         };
         /**
          * ScanRequestCreate
@@ -13966,6 +14164,33 @@ export interface components {
             time: string;
             /** Version */
             version: number;
+        };
+        /**
+         * ScenePose
+         * @description Set (`set`) or move by (`adjust`) a scene's pose in the place frame, by hand.
+         *
+         *     For `set`, x, y, z and yaw are the pose of the scene's first scan origin. For
+         *     `adjust`, they are a shift and a turn about that origin. Metres and degrees.
+         */
+        ScenePose: {
+            /**
+             * Mode
+             * @default set
+             * @enum {string}
+             */
+            mode?: "set" | "adjust";
+            /** Uncertaintydeg */
+            uncertaintyDeg: number;
+            /** Uncertaintym */
+            uncertaintyM: number;
+            /** X */
+            x: number;
+            /** Y */
+            y: number;
+            /** Yawdeg */
+            yawDeg: number;
+            /** Z */
+            z: number;
         };
         /** SceneRead */
         SceneRead: {
@@ -16569,7 +16794,12 @@ export type SchemaPhysicalProperties = components['schemas']['PhysicalProperties
 export type SchemaPipelineCatalogue = components['schemas']['PipelineCatalogue'];
 export type SchemaPlaceFact = components['schemas']['PlaceFact'];
 export type SchemaPlaceFactSource = components['schemas']['PlaceFactSource'];
+export type SchemaPlaceLinkRead = components['schemas']['PlaceLinkRead'];
+export type SchemaPlacementBatch = components['schemas']['PlacementBatch'];
+export type SchemaPlacementBatchRead = components['schemas']['PlacementBatchRead'];
 export type SchemaPlaceObservation = components['schemas']['PlaceObservation'];
+export type SchemaPlaceSceneRead = components['schemas']['PlaceSceneRead'];
+export type SchemaPlaceScenes = components['schemas']['PlaceScenes'];
 export type SchemaPlaceUpdate = components['schemas']['PlaceUpdate'];
 export type SchemaPlanArea = components['schemas']['PlanArea'];
 export type SchemaPlanCreate = components['schemas']['PlanCreate'];
@@ -16660,6 +16890,7 @@ export type SchemaScenarioResult = components['schemas']['ScenarioResult'];
 export type SchemaScenarioRevise = components['schemas']['ScenarioRevise'];
 export type SchemaSceneCreate = components['schemas']['SceneCreate'];
 export type SchemaSceneEventRead = components['schemas']['SceneEventRead'];
+export type SchemaScenePose = components['schemas']['ScenePose'];
 export type SchemaSceneRead = components['schemas']['SceneRead'];
 export type SchemaScoutCapture = components['schemas']['ScoutCapture'];
 export type SchemaScoutRescanRef = components['schemas']['ScoutRescanRef'];
@@ -26491,6 +26722,245 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LodManifest"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    undo_placement_api_v1_places__scene_id__placements__batch__undo_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                batch: string;
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlacementBatch"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    realign_scan_api_v1_places__scene_id__scans__scan_id__realign_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scan_id: string;
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlacementBatch"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_scenes_api_v1_places__scene_id__scenes_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaceScenes"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    place_scene_api_v1_places__scene_id__scenes__group__pose_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group: string;
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScenePose"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlacementBatch"];
                 };
             };
             /** @description Missing or wrong write token */

@@ -179,8 +179,9 @@ private actor StopBeforeAdmission: APITransport {
     if calls == 2 {
       #expect(url.path.hasSuffix("/build"))
       let body = try #require(try JSONSerialization.jsonObject(with: request.httpBody!) as? [String: Any])
-      #expect(body["quality"] as? String == "fast")
-      #expect(body["keepImproving"] as? Bool == false)
+      // The automatic build: the server picks the recipe.
+      #expect(body["quality"] == nil)
+      #expect(body["scanId"] as? String != nil)
     } else { #expect(url.path.hasSuffix("/stop")) }
     calls += 1
     let json = #"{"id":"\#(scene)","name":"Barn","keepImproving":false}"#
@@ -189,7 +190,7 @@ private actor StopBeforeAdmission: APITransport {
   }
 }
 
-@Test(arguments: [true, false]) func lateAdmissionOnlySubmitsBuildForExplicitFast(fast: Bool) async throws {
+@Test(arguments: [true, false]) func lateAdmissionSubmitsTheAutomaticBuildOnlyWhenAsked(fast: Bool) async throws {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   defer { try? FileManager.default.removeItem(at: root) }
   let folder = root.appendingPathComponent("Captures/" + UUID().uuidString)
@@ -197,7 +198,9 @@ private actor StopBeforeAdmission: APITransport {
   try Data([1]).write(to: folder.appendingPathComponent("manifest.json"))
   let config = ServiceConfiguration(baseURL: URL(string: "https://example.invalid"))
   let transport = StopBeforeAdmission()
-  await SceneHTTP.finishRoom(folder, configuration: config, fast: fast, transport: transport, sleep: { _ in })
+  let built = await SceneHTTP.finishRoom(folder, configuration: config, build: fast, transport: transport,
+    sleep: { _ in })
+  #expect(built == fast)
   #expect(await transport.calls == (fast ? 3 : 2))
   #expect(ScanVisit.read(folder)?.sceneID == transport.scene)
 }

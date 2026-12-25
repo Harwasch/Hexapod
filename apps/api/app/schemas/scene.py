@@ -1,7 +1,7 @@
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, Field, FiniteFloat
+from pydantic import AwareDatetime, BeforeValidator, Field, FiniteFloat
 
 from app.schemas.base import CamelModel
 from app.schemas.capture import UploadWindow
@@ -33,6 +33,15 @@ class ScanRead(CamelModel):
     result: str
     method: str
     residuals: dict[str, FiniteFloat]
+    # One place, many scenes. Defaults keep older rows and fixtures valid.
+    scene_group: UUID | None = None
+    # A row not yet flushed has no column default: a measured scan.
+    placement: Annotated[
+        Literal["locked", "relocalized", "hand", "approximate"],
+        BeforeValidator(lambda value: value or "locked"),
+    ] = "locked"
+    uncertainty_m: FiniteFloat | None = None
+    uncertainty_deg: FiniteFloat | None = None
 
 
 class ScanBuild(CamelModel):
@@ -224,10 +233,11 @@ class Grant(CamelModel):
 class CoarseLocation(CamelModel):
     latitude: FiniteFloat = Field(ge=-90, le=90)
     longitude: FiniteFloat = Field(ge=-180, le=180)
-    # The phone's own fix quality and compass (live-clarity iOS). Recorded, not yet used.
-    horizontal_accuracy_m: FiniteFloat | None = Field(default=None, ge=0)
+    # Optional. headingDeg is the compass bearing (degrees clockwise from true north) of
+    # the ARKit session frame's -Z axis, so a scan with no visual link can still be turned.
+    horizontal_accuracy_m: FiniteFloat | None = Field(default=None, gt=0, le=5000)
     heading_deg: FiniteFloat | None = Field(default=None, ge=0, lt=360)
-    heading_accuracy_deg: FiniteFloat | None = Field(default=None, ge=0)
+    heading_accuracy_deg: FiniteFloat | None = Field(default=None, gt=0, le=180)
 
 
 class Keyframe(CamelModel):
@@ -239,6 +249,16 @@ class MatchScan(CamelModel):
     location: CoarseLocation | None = None
     keyframes: list[Keyframe] = Field(default_factory=list, max_length=7)
     choice: UUID | Literal["new"] | None = None
+    # The phone loaded `previousScanId`'s saved ARWorldMap. `arSessionId` is the same id
+    # when that map was restored; `relocalized` once ARKit found its place in it, at
+    # `relocalizedAt` (possibly mid-scan). All optional; see place_graph.relocalized_link.
+    ar_session_id: str | None = Field(default=None, min_length=1, max_length=64)
+    relocalized: bool | None = None
+    relocalized_at: AwareDatetime | None = None
+    previous_scan_id: UUID | None = None
+    # Distance the phone has walked in this ARKit session, and how often tracking reset.
+    walked_m: FiniteFloat | None = Field(default=None, ge=0, le=100000)
+    tracking_resets: int | None = Field(default=None, ge=0, le=10000)
 
 
 class MoveScan(CamelModel):
@@ -257,28 +277,6 @@ class PhoneScan(MatchScan):
     simulated: bool = False
     scan_id: UUID
     name: Name
-    # The phone's AR session (live-clarity iOS), stored on the scan as `phone_session`
-    # for the place-scenes work. One id per ARSession; a session restored from a saved
-    # ARWorldMap reuses the map's id and names the scan that saved it.
-    ar_session_id: UUID | None = None
-    previous_scan_id: UUID | None = None
-    walked_m: FiniteFloat | None = Field(default=None, ge=0)
-    tracking_resets: int | None = Field(default=None, ge=0)
-    relocalized: bool | None = None
-    relocalized_at: AwareDatetime | None = None
-
-    def session(self) -> dict[str, Any] | None:
-        """The session fields the phone sent, as stored JSON (camelCase), or None."""
-        names = (
-            "ar_session_id",
-            "previous_scan_id",
-            "walked_m",
-            "tracking_resets",
-            "relocalized",
-            "relocalized_at",
-        )
-        sent = self.model_dump(mode="json", by_alias=True, include=set(names), exclude_none=True)
-        return sent or None
 
 
 class ScanEvent(CamelModel):

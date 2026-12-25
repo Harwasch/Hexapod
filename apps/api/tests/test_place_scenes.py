@@ -1,0 +1,373 @@
+"""One place, many scenes, on a simulated house (tools/live sim.house).
+
+The person picks the place before every scan. Front and back of the house never overlap;
+a later back walk overlaps the first back walk; a walk round the corner bridges front and
+back; a lookalike house in the same GPS cell must never merge. Errors are against the
+simulator's truth, in the founding front walk's frame (the place frame).
+"""
+
+import logging
+import math
+import sys
+import time
+from functools import cache
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
+from sqlalchemy.orm import Session
+
+from app.services import place_graph
+from app.services.relocalize import matrix, pose_of
+from tests.test_places import HERE, ROOT, start
+from tests.test_places import rooms as rooms
+
+log = logging.getLogger(__name__)
+PLACES = "/api/v1/places"
+LIVE = Path(__file__).resolve().parents[3] / "tools" / "live"
+
+
+@cache
+def house() -> dict[str, Any]:
+    sys.path.insert(0, str(LIVE))
+    try:
+        from sim.house import evidence, scenario  # type: ignore[import-not-found]
+    finally:
+        sys.path.remove(str(LIVE))
+    return {
+        name: (evidence(frames), truth.tolist()) for name, (frames, truth) in scenario().items()
+    }
+
+
+def error(pose: list[float], truth: list[float]) -> tuple[float, float]:
+    metres = float(np.linalg.norm(np.subtract(pose[:3], truth[:3])))
+    turn = Rotation.from_quat(pose[3:]) * Rotation.from_quat(truth[3:]).inv()
+    return metres, float(np.degrees(turn.magnitude()))
+
+
+def walk(
+    client: TestClient,
+    name: str,
+    place: str | None = None,
+    location: Any = HERE,
+    **extra: Any,
+) -> dict[str, Any]:
+    """One visit: a start burst, the rest of the walk streamed live, then Stop."""
+    frames, _ = house()[name]
+    if place is None:
+        scan, place = start(client, frames[:7], location=location)
+        grant: dict[str, Any] = {"sceneId": place, "pose": [0, 0, 0, 0, 0, 0, 1]}
+    else:
+        scan, _ = start(
+            client, frames[:1], location=location, placeId=place, provisional=True, **extra
+        )
+        reply = client.post(f"{ROOT}/phone/{scan}/match", json={"keyframes": frames[:3]})
+        assert reply.status_code == 200, reply.text
+        grant = reply.json()
+    assert grant["sceneId"] == place
+    record = scan_of(client, place, scan)
+    sensor = record["sensorId"]
+    through = matrix(grant["pose"])
+    # Live keyframes are stamped with the phone's wall clock (ms), after the start call.
+    clock = int(time.time() * 1000) + 1000
+    for i, frame in enumerate(frames):
+        pose = pose_of(through @ matrix(frame["pose"]))
+        body = {
+            "op": "upsert",
+            "expectedVersion": 0,
+            "previewBase64": frame["patch"],
+            "element": {
+                "id": f"kf:{sensor}:{clock + 1300 * i}",
+                "class": "keyframe",
+                "layer": "photo",
+                "pose": pose,
+                "bounds": [*np.subtract(pose[:3], 1), *np.add(pose[:3], 1)],
+                "provenance": "observed",
+                "evidenceRefs": [sensor],
+            },
+        }
+        assert client.post(f"{ROOT}/{place}/versions", json=body).status_code == 200
+    assert client.post(f"{ROOT}/phone/{scan}/stop").status_code == 200
+    return {"scan": scan, "place": place, "sensor": sensor, "grant": grant, "clock": clock}
+
+
+def scan_of(client: TestClient, place: str, scan: str) -> dict[str, Any]:
+    snapshot = client.get(f"{ROOT}/{place}/snapshot").json()
+    (record,) = [s for s in snapshot["scans"] if s["id"] == scan]
+    return dict(record)
+
+
+def realign(client: TestClient, visit: dict[str, Any]) -> dict[str, Any]:
+    reply = client.post(f"{PLACES}/{visit['place']}/scans/{visit['scan']}/realign")
+    assert reply.status_code == 200, reply.text
+    return dict(reply.json())
+
+
+def keyframe_poses(client: TestClient, place: str, sensor: str) -> list[list[float]]:
+    snapshot = client.get(f"{ROOT}/{place}/snapshot").json()
+    return [e["pose"] for e in snapshot["elements"] if e["id"].startswith(f"kf:{sensor}:")]
+
+
+def report(label: str, record: dict[str, Any], truth: list[float]) -> tuple[float, float]:
+    metres, degrees = error(record["pose"], truth)
+    log.info(
+        f"{label}: {record['placement']} {100 * metres:.1f} cm {degrees:.2f} deg "
+        f"(±{record['uncertaintyM']} m, ±{record['uncertaintyDeg']} deg)"
+    )
+    return metres, degrees
+
+
+def test_sides_of_a_house_stay_apart_until_a_corner_walk_bridges_them(rooms: TestClient) -> None:
+    truth = {name: t for name, (_, t) in house().items()}
+    front = walk(rooms, "front")
+    place = front["place"]
+    # The back never overlaps the front: its own approximate scene, shown, not hidden.
+    back = walk(rooms, "back", place)
+    assert back["grant"]["result"] == "approximate"
+    assert realign(rooms, back)["moves"] == []
+    record = scan_of(rooms, place, back["scan"])
+    assert record["placement"] == "approximate" and record["sceneGroup"] == back["scan"]
+    assert keyframe_poses(rooms, place, back["sensor"])
+    # A later back walk overlaps the first: one scene of two scans, still approximate.
+    late = walk(rooms, "back-late", place)
+    assert late["grant"]["result"] == "approximate"
+    joined = realign(rooms, late)
+    assert [m["scanId"] for m in joined["moves"]] == [late["scan"]]
+    record = scan_of(rooms, place, late["scan"])
+    assert record["placement"] == "approximate" and record["sceneGroup"] == back["scan"]
+    # Relative to the first back walk it is measured: compare in that scene's frame.
+    relative = np.linalg.inv(matrix(scan_of(rooms, place, back["scan"])["pose"])) @ matrix(
+        record["pose"]
+    )
+    expected = np.linalg.inv(matrix(truth["back"])) @ matrix(truth["back-late"])
+    cm, degrees = error(pose_of(relative), pose_of(expected))
+    log.info(f"back-late in the back scene: {100 * cm:.1f} cm {degrees:.2f} deg")
+    assert cm < 0.03 and degrees < 0.5
+    # Round the corner: its start sees the front (locked), its end sees the back.
+    corner = walk(rooms, "corner", place)
+    assert corner["grant"]["result"] == "confirmed"
+    bridged = realign(rooms, corner)
+    assert bridged["reason"] == "bridge" and bridged["merged"]
+    assert {m["scanId"] for m in bridged["moves"] if m["moved"]} == {back["scan"], late["scan"]}
+    worst = 0.0
+    for name, visit in (("corner", corner), ("back", back), ("back-late", late)):
+        record = scan_of(rooms, place, visit["scan"])
+        assert record["placement"] == "locked"
+        assert record["sceneGroup"] == scan_of(rooms, place, front["scan"])["sceneGroup"]
+        metres, degrees = report(name, record, truth[name])
+        assert metres < 0.05 and degrees < 0.5
+        worst = max(worst, metres)
+    # The moved scan's evidence moved with it, onto the truth.
+    elements = {
+        e["id"]: e["pose"] for e in rooms.get(f"{ROOT}/{place}/snapshot").json()["elements"]
+    }
+    for i, frame in enumerate(house()["back"][0]):
+        want = pose_of(matrix(truth["back"]) @ matrix(frame["pose"]))
+        assert error(elements[f"kf:{back['sensor']}:{back['clock'] + 1300 * i}"], want)[0] < 0.05
+    # The lookalike house shares the GPS cell and the shape: never merged.
+    lookalike = walk(rooms, "lookalike", place)
+    assert lookalike["grant"]["result"] == "approximate"
+    result = realign(rooms, lookalike)
+    assert result["moves"] == [] and not any(c["automatic"] for c in result["compared"])
+    record = scan_of(rooms, place, lookalike["scan"])
+    assert record["placement"] == "approximate" and record["sceneGroup"] == lookalike["scan"]
+    scenes = rooms.get(f"{PLACES}/{place}/scenes").json()
+    assert sorted(len(s["scans"]) for s in scenes["scenes"]) == [1, 4]
+    log.info(f"worst lock error {100 * worst:.1f} cm; false merges 0")
+
+    # Undo the bridge: the back scene goes back where it was, and is not re-linked.
+    reply = rooms.post(f"{PLACES}/{place}/placements/{bridged['batch']}/undo")
+    assert reply.status_code == 200, reply.text
+    assert scan_of(rooms, place, back["scan"])["placement"] == "approximate"
+    again = realign(rooms, corner)
+    assert again["moves"] == [] and not any(c["automatic"] for c in again["compared"])
+    assert scan_of(rooms, place, back["scan"])["placement"] == "approximate"
+
+
+def test_relocalized_scan_shares_the_earlier_scan_frame(rooms: TestClient, db: Session) -> None:
+    front = walk(rooms, "front")
+    place = front["place"]
+    rooms_scan = scan_of(rooms, place, front["scan"])
+    # The founding scan saved its world map under this session id.
+    session_id = "arsession-1"
+    _set_session(db, front["scan"], session_id)
+    # The lookalike walk views nothing of the front, so only tracking can place it.
+    visit = walk(
+        rooms,
+        "lookalike",
+        place,
+        arSessionId=session_id,
+        previousScanId=front["scan"],
+        relocalized=True,
+    )
+    assert visit["grant"]["result"] == "relocalized"
+    assert visit["grant"]["pose"] == pytest.approx(rooms_scan["pose"])
+    record = scan_of(rooms, place, visit["scan"])
+    assert record["placement"] == "relocalized"
+    assert record["sceneGroup"] == rooms_scan["sceneGroup"]
+    assert 0.02 < record["uncertaintyM"] < 0.05
+    # Re-align counts the walk after relocalization into the drift term.
+    realign(rooms, visit)
+    record = scan_of(rooms, place, visit["scan"])
+    assert record["placement"] == "relocalized" and record["uncertaintyM"] > 0.05
+    links = rooms.get(f"{PLACES}/{place}/scenes").json()["links"]
+    assert any(link["kind"] == "relocalized" for link in links)
+    # A claim for a session the earlier scan never had is refused: approximate, alone.
+    other = walk(
+        rooms,
+        "back",
+        place,
+        arSessionId="arsession-other",
+        previousScanId=front["scan"],
+        relocalized=True,
+    )
+    assert other["grant"]["result"] == "approximate"
+    assert scan_of(rooms, place, other["scan"])["sceneGroup"] == other["scan"]
+
+
+def _set_session(db: Session, scan: str, session_id: str) -> None:
+    from app.models.scene import SceneScan
+
+    row = db.get(SceneScan, UUID(scan))
+    assert row is not None
+    row.ar_session_id = session_id
+    db.commit()
+
+
+def test_relocalized_mid_scan_joins_on_report(rooms: TestClient, db: Session) -> None:
+    front = walk(rooms, "front")
+    place = front["place"]
+    _set_session(db, front["scan"], "arsession-2")
+    visit = walk(rooms, "lookalike", place, arSessionId="arsession-2", previousScanId=front["scan"])
+    # Not yet relocalized at the start: through the earlier frame, but kept apart.
+    assert visit["grant"]["result"] == "approximate"
+    assert scan_of(rooms, place, visit["scan"])["placement"] == "approximate"
+    # The events route (claude/live-clarity) hands the event to place_graph.
+    from app.models.base import utcnow
+    from app.models.scene import SceneScan
+
+    row = db.get(SceneScan, UUID(visit["scan"]))
+    assert row is not None
+    camera = np.eye(4)
+    camera[:3, 3] = (0.4, 1.5, 6.2)
+    link = place_graph.on_relocalized(db, row, utcnow(), camera.T.ravel().tolist())
+    assert link is not None and link.stats["cameraPose"][:3] == pytest.approx([0.4, 1.5, 6.2])
+    db.commit()
+    record = scan_of(rooms, place, visit["scan"])
+    assert record["placement"] == "relocalized"
+    assert record["sceneGroup"] == scan_of(rooms, place, front["scan"])["sceneGroup"]
+
+
+def test_nudge_places_a_scene_by_hand_and_undoes(rooms: TestClient) -> None:
+    front = walk(rooms, "front")
+    place = front["place"]
+    back = walk(rooms, "back", place)
+    before = scan_of(rooms, place, back["scan"])
+    frames_before = keyframe_poses(rooms, place, back["sensor"])
+    url = f"{PLACES}/{place}/scenes/{back['scan']}/pose"
+    body = {
+        "mode": "set",
+        "x": 2.0,
+        "y": 0.0,
+        "z": -9.6,
+        "yawDeg": 180.0,
+        "uncertaintyM": 0.5,
+        "uncertaintyDeg": 5.0,
+    }
+    reply = rooms.post(url, json=body)
+    assert reply.status_code == 200, reply.text
+    nudged = scan_of(rooms, place, back["scan"])
+    assert nudged["placement"] == "hand" and nudged["uncertaintyM"] == pytest.approx(0.5)
+    assert nudged["pose"][:3] == pytest.approx([2.0, 0.0, -9.6], abs=1e-6)
+    assert math.degrees(place_graph.yaw(matrix(nudged["pose"]))) == pytest.approx(180, abs=1e-6)
+    # Its keyframes moved with it.
+    assert keyframe_poses(rooms, place, back["sensor"]) != frames_before
+    # Adjust: half a metre east of there.
+    adjust = {**body, "mode": "adjust", "x": 0.5, "z": 0.0, "yawDeg": 0.0}
+    assert rooms.post(url, json=adjust).status_code == 200
+    assert scan_of(rooms, place, back["scan"])["pose"][0] == pytest.approx(2.5, abs=1e-6)
+    # The founding scene is the place frame: it cannot be moved by hand.
+    main = scan_of(rooms, place, front["scan"])["sceneGroup"]
+    assert rooms.post(f"{PLACES}/{place}/scenes/{main}/pose", json=body).status_code == 409
+    # Undo is newest first: the set cannot be undone before the adjust.
+    batch = reply.json()["batch"]
+    assert rooms.post(f"{PLACES}/{place}/placements/{batch}/undo").status_code == 409
+    latest = rooms.get(f"{PLACES}/{place}/scenes").json()["batches"][0]["batch"]
+    assert rooms.post(f"{PLACES}/{place}/placements/{latest}/undo").status_code == 200
+    assert rooms.post(f"{PLACES}/{place}/placements/{batch}/undo").status_code == 200
+    restored = scan_of(rooms, place, back["scan"])
+    assert restored["placement"] == "approximate"
+    assert restored["pose"] == pytest.approx(before["pose"], abs=1e-9)
+    for now, then in zip(
+        sorted(keyframe_poses(rooms, place, back["sensor"])), sorted(frames_before), strict=True
+    ):
+        metres, degrees = error(now, then)
+        assert metres < 1e-6 and degrees < 1e-4
+
+
+def test_gps_and_compass_place_an_unlinked_scan() -> None:
+    from app.models.scene import SceneScan
+
+    founding = SceneScan(
+        pose=[0, 0, 0, 0, 0, 0, 1],
+        placement="locked",
+        latitude=45.0,
+        longitude=-122.0,
+        location_accuracy_m=5.0,
+        heading_deg=90.0,  # the place frame's -Z points east
+        heading_accuracy_deg=5.0,
+    )
+    ref = place_graph.reference([founding])
+    assert ref.heading_deg == pytest.approx(90)
+    # 20 m north, facing north (-Z bearing 0).
+    north = 20 / 110_540.0
+    scan = SceneScan(
+        latitude=45.0 + north, longitude=-122.0, heading_deg=0.0, heading_accuracy_deg=5.0
+    )
+    prior = place_graph.approximate(scan, ref)
+    # Place -Z is east, so +X is south and north is -X.
+    assert prior.pose[:3, 3] == pytest.approx([-20, 0, 0], abs=1e-6)
+    # The scan's -Z (north) is the place's -X: a turn of +90 degrees about up.
+    forward = prior.pose[:3, :3] @ [0, 0, -1]
+    assert forward == pytest.approx([-1, 0, 0], abs=1e-9)
+    assert prior.sigma_deg == pytest.approx(math.hypot(5, 5))
+    assert prior.sigma_m == pytest.approx(math.sqrt(15**2 + 5**2 + 2 * 6**2))
+    # No compass: yaw unknown, still placed, direction folded into the position error.
+    blind = place_graph.approximate(SceneScan(latitude=45.0 + north, longitude=-122.0), ref)
+    assert blind.sigma_deg == 180
+    unknown = place_graph.reference([SceneScan(**{**_fields(founding), "heading_deg": None})])
+    far = place_graph.approximate(scan, unknown)
+    assert far.sigma_m is not None and far.sigma_m > 20
+    assert far.pose[:3, 3] == pytest.approx([0, 0, 0])
+
+
+def _fields(scan: Any) -> dict[str, Any]:
+    keys = ("pose", "placement", "latitude", "longitude", "location_accuracy_m", "heading_deg")
+    return {k: getattr(scan, k) for k in keys}
+
+
+def test_pose_graph_holds_the_larger_scene_and_moves_the_other() -> None:
+    a, b, c = (UUID(int=i) for i in (1, 2, 3))
+    truth = {
+        a: place_graph.planar(0, 0, 0, 0),
+        b: place_graph.planar(4, 0, 1, 0.3),
+        c: place_graph.planar(8, 0, -2, -0.7),
+    }
+
+    def edge(x: UUID, y: UUID, noise: float = 0.0) -> place_graph.Edge:
+        rel = np.linalg.inv(truth[y]) @ truth[x]
+        rel[:3, 3] += noise
+        return place_graph.Edge(x, y, rel, 0.02, 0.5, "vision")
+
+    start = {a: truth[a], b: truth[b], c: place_graph.planar(30, 0, 30, 2.0)}
+    solved = place_graph.optimise(
+        {a: truth[a], b: truth[b]}, [c], start, [edge(a, b), edge(c, b, 0.01), edge(c, a, -0.01)]
+    )
+    assert solved[c][:3, 3] == pytest.approx(truth[c][:3, 3], abs=0.02)
+    assert place_graph.yaw(solved[c]) == pytest.approx(-0.7, abs=1e-3)
+    sigma = place_graph.spread({a: (0, 0)}, [a, b, c], [edge(a, b), edge(c, b)])
+    assert sigma[c][0] == pytest.approx(math.hypot(0.02, 0.02))
