@@ -50,6 +50,9 @@ def test_fallback_undistorts_before_dense_mesh(tmp_path: Path) -> None:
         def input(self, name: str) -> Path:
             return tmp_path / name
 
+        def param(self, name: str, default: Any = None) -> Any:
+            return default
+
         def run(self, argv: list[str]) -> None:
             commands.append(argv)
 
@@ -65,6 +68,9 @@ def test_fallback_undistorts_before_dense_mesh(tmp_path: Path) -> None:
     assert commands[0][1] == "image_undistorter"
     assert commands[0][commands[0].index("--output_path") + 1] == str(tmp_path)
     assert "8192" in commands[-1]
+    # model-reconstruct keeps full-resolution depth, refinement and texture.
+    for command in commands[2], commands[4], commands[5]:
+        assert command[command.index("--resolution-level") + 1] == "0"
 
 
 def test_mesh_reports_real_commands_and_publishes_native_glb(

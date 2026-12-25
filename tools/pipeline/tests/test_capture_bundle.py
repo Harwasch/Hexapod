@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import itertools
 import json
 import sqlite3
 import subprocess
@@ -388,7 +389,7 @@ def test_seed_uses_database_image_ids_and_per_frame_calibration(tmp_path: Path) 
     np.testing.assert_array_equal(np.frombuffer(params, dtype="<f8"), [600, 520, 160, 120])
 
 
-def normalized_bundle(tmp_path: Path, records: list[dict[str, Any]]) -> Path:
+def normalized_bundle(tmp_path: Path, records: list[dict[str, Any]], **params: Any) -> Path:
     from test_normalize import make_clip
 
     from conftest import make_recipe
@@ -413,7 +414,13 @@ def normalized_bundle(tmp_path: Path, records: list[dict[str, Any]]) -> Path:
     upload.mkdir()
     archive(source, upload / "capture.hexcap")
     recipe = make_recipe(
-        [{"id": "normalize", "impl": "ffmpeg_frames", "params": {"capture_bundle": True}}],
+        [
+            {
+                "id": "normalize",
+                "impl": "ffmpeg_frames",
+                "params": {"capture_bundle": True, **params},
+            }
+        ],
         inputs=["upload"],
     )
     execute(recipe, work, RunnerSet(cpu=LocalRunner()))
@@ -448,6 +455,84 @@ def test_normalize_keeps_every_frame_at_native_size(tmp_path: Path) -> None:
     )
     assert stages._sole_location(ctx, ()) == (37.002, -122, 102)
     assert stages._video_location_accuracy(ctx) == 5
+
+
+def moving(index: int, x: float, yaw_deg: float = 0.0) -> dict[str, Any]:
+    record = frame(index)
+    angle = np.radians(yaw_deg)
+    transform = np.eye(4)
+    transform[:3, :3] = [
+        [np.cos(angle), 0, np.sin(angle)],
+        [0, 1, 0],
+        [-np.sin(angle), 0, np.cos(angle)],
+    ]
+    transform[0, 3] = x
+    record["transform"] = transform.ravel().tolist()
+    return record
+
+
+def test_mesh_selection_gates_motion_then_thins_evenly() -> None:
+    # 0.01 m a frame: the 0.05 m gate keeps every fifth; untracked frames never count.
+    records = [moving(i, 0.01 * i) for i in range(200)]
+    records[5]["trackingState"] = "limited:excessiveMotion"
+    gated = arkit_ingest.select_frames(records, 1000, min_move_m=0.05)
+    assert gated[:3] == [0, 6, 11] and 5 not in gated
+    thinned = arkit_ingest.select_frames(records, 12, min_move_m=0.05)
+    assert len(thinned) == 12 and thinned[0] == 0 and thinned[-1] == gated[-1]
+    # A turn on the spot is new evidence even without moving.
+    turning = [moving(i, 0.0, 2.0 * i) for i in range(30)]
+    assert arkit_ingest.select_frames(turning, 100, min_move_m=0.05, min_turn_deg=5.0)[:3] == [
+        0,
+        3,
+        6,
+    ]
+    with pytest.raises(ValueError, match="at least"):
+        arkit_ingest.select_frames(records, 3)
+
+
+def test_mesh_selection_keeps_cameras_that_see_the_focus() -> None:
+    # Cameras on the x axis looking down -Z; the focus sits 1 m in front of x = 2.
+    records = [moving(i, 0.1 * i) for i in range(60)]
+    focus = arkit_ingest.focus_of({"center": [2.0, 0.0, -1.0], "radiusM": 0.5})
+    kept = arkit_ingest.select_frames(records, 100, focus=focus, reach_m=0.7)
+    positions = [0.1 * i for i in kept]
+    assert positions and all(abs(x - 2.0) < 1.0 for x in positions)
+    # A camera turned away (looking +Z) does not see it.
+    away = [moving(i, 2.0, 180.0) for i in range(20)]
+    with pytest.raises(ValueError, match="see the focus"):
+        arkit_ingest.select_frames(away, 100, focus=focus, reach_m=0.7)
+    for bad in ({"center": [0, 0], "radiusM": 1}, {"center": [0, 0, 0], "radiusM": 0}, [1]):
+        with pytest.raises(ValueError, match="focus"):
+            arkit_ingest.focus_of(bad)
+
+
+def test_bounded_normalize_decodes_only_the_selected_frames(tmp_path: Path) -> None:
+    records = [moving(i, 0.03 * i) for i in range(24)]
+    out = normalized_bundle(tmp_path, records, max_frames=10, min_move_m=0.05)
+    names = sorted(p.name for p in (out / "frames").glob("*.png"))
+    assert len(names) == 10 and names[0] == "frame_00000000.png"
+    meta = json.loads((out / "frames_meta.json").read_text())
+    log = meta["arkit"]
+    assert [r["index"] for r in log] == list(range(10))
+    assert log[0]["timestamp"] == 0 and all(
+        b["timestamp"] > a["timestamp"] for a, b in itertools.pairwise(log)
+    )
+    chosen = arkit_ingest.select_frames(records, 10, min_move_m=0.05)
+    assert [r["transform"] for r in log] == [records[i]["transform"] for i in chosen]
+    previous = -1.0
+    for index, record in enumerate(log):
+        previous = bundle.validate_frame(record, index, previous)
+    # The decoded frames are the chosen ones: the clip's frames differ from each other.
+    from PIL import Image
+
+    first = np.asarray(Image.open(out / "frames" / names[1]))
+    (tmp_path / "all").mkdir()
+    reference = normalized_bundle(tmp_path / "all", records)
+    assert np.array_equal(
+        first, np.asarray(Image.open(reference / "frames" / f"frame_{chosen[1]:08d}.png"))
+    )
+    source = json.loads((out / "source_meta.json").read_text())
+    assert source["selection"] == "10/24"
 
 
 def test_placement_keeps_arkit_metres_and_gravity(tmp_path: Path) -> None:

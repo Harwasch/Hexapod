@@ -36,7 +36,19 @@ def normalize(ctx: StageContext) -> StageOutcome:
     frames = ctx.output("frames")
     first = capture.frames[0]
     suffix = bundle.frame_suffix(first["imageWidth"], first["imageHeight"])
-    # No rotation, resizing, fps filter, deduplication or quality-based selection.
+    # No rotation, resizing, deduplication or quality-based selection. `max_frames` (the
+    # mesh recipe's bound) keeps a spread subset of video frames; without it every frame.
+    limit = ctx.param("max_frames")
+    chosen: list[int] | None = None
+    if limit is not None:
+        chosen = select_frames(
+            capture.frames,
+            int(limit),
+            min_move_m=float(ctx.param("min_move_m", 0.0)),
+            min_turn_deg=float(ctx.param("min_turn_deg", 0.0)),
+            focus=focus_of(ctx.param("focus")),
+            reach_m=float(ctx.param("focus_reach_m", FOCUS_REACH_M)),
+        )
     ctx.run(
         [
             imageio_ffmpeg.get_ffmpeg_exe(),
@@ -49,6 +61,7 @@ def normalize(ctx: StageContext) -> StageOutcome:
             str(directory / "rgb.mov"),
             "-map",
             "0:v:0",
+            *(["-vf", select_filter(chosen)] if chosen is not None else []),
             "-vsync",
             "0",
             *(["-q:v", str(bundle.JPEG_QUALITY)] if suffix == ".jpg" else []),
@@ -60,10 +73,11 @@ def normalize(ctx: StageContext) -> StageOutcome:
         ]
     )
     images = sorted(frames.glob(f"*{suffix}"))
-    if len(images) != len(capture.frames):
+    log = capture.frames if chosen is None else renumber(capture.frames, chosen)
+    if len(images) != len(log):
         raise ValueError("decoded video count differs from the frame log")
     records = []
-    for path, record in zip(images, capture.frames, strict=True):
+    for path, record in zip(images, log, strict=True):
         with Image.open(path) as image:
             if image.size != (record["imageWidth"], record["imageHeight"]):
                 raise ValueError("decoded RGB dimensions differ from the frame log")
@@ -88,7 +102,7 @@ def normalize(ctx: StageContext) -> StageOutcome:
         "capturedAt": capture.manifest["startedAt"],
         "platform": platform,
         "location": capture.location,
-        "selection": "all",
+        "selection": "all" if chosen is None else f"{len(log)}/{len(capture.frames)}",
         "sensor": "ARKit LiDAR",
     }
     ctx.output("source_meta.json").write_text(json.dumps(source) + "\n")
@@ -99,15 +113,115 @@ def normalize(ctx: StageContext) -> StageOutcome:
                 "format": "hex-capture-v1",
                 "platform": platform,
                 "frames": records,
-                "arkit": capture.frames,
+                "arkit": log,
                 "locations": capture.locations,
             }
         )
         + "\n"
     )
+    if chosen is None:
+        return StageOutcome(
+            metrics={"frames": len(images), "select": "all"}, summary="All bundle frames"
+        )
     return StageOutcome(
-        metrics={"frames": len(images), "select": "all"}, summary="All bundle frames"
+        metrics={"frames": len(images), "of": len(capture.frames), "select": "bounded"},
+        summary=f"{len(images)} of {len(capture.frames)} bundle frames",
     )
+
+
+#: How far outside a focus sphere a camera may stand and still be kept for it. A phone
+#: scan is hand-held from arm's length to a few metres from what it looks at.
+FOCUS_REACH_M = 3.0
+#: A kept camera outside the sphere looks within this angle of the focus centre.
+FOCUS_CONE_DEG = 60.0
+
+Focus = tuple[np.ndarray, float]
+
+
+def focus_of(value: object) -> Focus | None:
+    """`{"center": [x, y, z], "radiusM": r}` in the capture (ARKit) frame, or None."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError("focus must be an object with center and radiusM")
+    try:
+        center = np.asarray(value.get("center"), dtype=np.float64)
+        radius = float(value.get("radiusM", 0))
+    except (TypeError, ValueError) as error:
+        raise ValueError("focus needs a numeric center and radiusM") from error
+    if center.shape != (3,) or not np.isfinite(center).all() or not 0 < radius <= 50:
+        raise ValueError("focus needs a finite center [x, y, z] and 0 < radiusM <= 50")
+    return center, radius
+
+
+def select_frames(
+    frames: list[dict[str, Any]],
+    limit: int,
+    *,
+    min_move_m: float = 0.0,
+    min_turn_deg: float = 0.0,
+    focus: Focus | None = None,
+    reach_m: float = FOCUS_REACH_M,
+) -> list[int]:
+    """Indices of at most `limit` normally tracked frames, spread over the scan.
+
+    In order: frames that see the focus (when given); then a motion gate that skips a
+    frame until the camera moved `min_move_m` or turned `min_turn_deg` since the last kept
+    one (a paused phone adds nothing to a mesh); then an even thinning down to `limit`.
+    """
+    if limit < MIN_TRACKED_FRAMES:
+        raise ValueError(f"max_frames must be at least {MIN_TRACKED_FRAMES}")
+    cone = float(np.cos(np.radians(FOCUS_CONE_DEG)))
+    candidates: list[tuple[int, np.ndarray, np.ndarray]] = []
+    for i, record in enumerate(frames):
+        if record.get("trackingState") != "normal":
+            continue
+        transform = bundle.matrix(record["transform"], 4)
+        centre = transform[:3, 3]
+        # ARKit cameras look down their own -Z.
+        forward = -transform[:3, 2] / max(float(np.linalg.norm(transform[:3, 2])), 1e-12)
+        if focus is not None:
+            offset = focus[0] - centre
+            distance = float(np.linalg.norm(offset))
+            if distance > focus[1] + reach_m:
+                continue
+            if distance > focus[1] and float(offset @ forward) < cone * distance:
+                continue
+        candidates.append((i, centre, forward))
+    if focus is not None and len(candidates) < MIN_TRACKED_FRAMES:
+        raise ValueError("too few frames see the focus area")
+    gated = min_move_m > 0 or min_turn_deg > 0
+    turn = float(np.cos(np.radians(min_turn_deg)))
+    kept: list[tuple[int, np.ndarray, np.ndarray]] = []
+    for candidate in candidates:
+        if kept and gated:
+            _, centre, forward = kept[-1]
+            moved = float(np.linalg.norm(candidate[1] - centre)) >= min_move_m > 0
+            turned = float(candidate[2] @ forward) <= turn and min_turn_deg > 0
+            if not (moved or turned):
+                continue
+        kept.append(candidate)
+    indices = [i for i, _, _ in kept]
+    if len(indices) > limit:
+        picks = np.unique(np.round(np.linspace(0, len(indices) - 1, limit)).astype(int))
+        indices = [indices[int(p)] for p in picks]
+    return indices
+
+
+def select_filter(indices: list[int]) -> str:
+    """An ffmpeg `select` keeping exactly these decoded frame numbers, in order."""
+    if not indices:
+        raise ValueError("no frames selected")
+    return "select=" + "+".join(f"eq(n\\,{i})" for i in indices)
+
+
+def renumber(frames: list[dict[str, Any]], indices: list[int]) -> list[dict[str, Any]]:
+    """The kept records as a frame log of their own: indices and time from zero."""
+    start = frames[indices[0]]["timestamp"]
+    return [
+        {**frames[i], "index": n, "timestamp": frames[i]["timestamp"] - start}
+        for n, i in enumerate(indices)
+    ]
 
 
 def seed_model(

@@ -1,0 +1,305 @@
+"""The automatic scan mesh: OpenMVS's textured mesh as web GLB levels of detail.
+
+`photo-mesh` (recipes/photo-mesh.yaml) reuses `model_scan.openmvs` for the dense cloud,
+surface, refinement and texture, then publishes levels the web can draw at once:
+
+- lod 0: the refined surface decimated by TextureMesh to about `coarse_triangles`,
+  textured again into one atlas no larger than `coarse_texture` px (pages merged here
+  when OpenMVS needs more than one), so a place opens on one small download;
+- lod 1: the full textured mesh, simplified by gltfpack only above `fine_triangles`;
+- a focus build (Make it better, Focus area) writes one finer level, `focus_lod`, cropped
+  to the focus sphere, instead of the two above.
+
+GLBs are plain glTF 2.0 (gltfpack without `-c`/`-tc`: KHR_mesh_quantization only) with
+embedded JPEG textures, in the capture's ARKit frame (metres, Y-up). `real.json` lists
+them; the API worker (apps/api/app/worker/mesh_publish.py) turns it into scene elements.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import struct
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from PIL import Image
+
+import arkit_ingest
+import live_payload
+import model_scan
+from contracts import StageContext, StageOutcome
+
+SCHEMA = "mesh-lods/1"
+DOCUMENT = "real.json"
+COARSE_TRIANGLES = 50_000
+COARSE_TEXTURE = 2048
+FINE_TRIANGLES = 1_000_000
+JPEG_QUALITY = 88
+
+
+def ply_faces(path: Path) -> int:
+    """The face count in a PLY header (OpenMVS writes binary PLY with an ASCII header)."""
+    with path.open("rb") as handle:
+        for _ in range(64):
+            line = handle.readline().decode("ascii", "replace").strip()
+            if line.startswith("element face "):
+                return int(line.split()[2])
+            if line == "end_header":
+                break
+    raise ValueError(f"{path.name} has no face element")
+
+
+def _materials(obj: Path) -> tuple[Path | None, dict[str, Path]]:
+    """The OBJ's MTL file and each material's diffuse texture."""
+    mtl = None
+    with obj.open() as handle:
+        for line in handle:
+            if line.startswith("mtllib "):
+                mtl = obj.parent / line.split(maxsplit=1)[1].strip()
+                break
+            if line.startswith(("v ", "f ")):
+                break
+    textures: dict[str, Path] = {}
+    if mtl is None or not mtl.is_file():
+        return mtl, textures
+    current = None
+    for line in mtl.read_text().splitlines():
+        parts = line.strip().split(maxsplit=1)
+        if len(parts) == 2 and parts[0] == "newmtl":
+            current = parts[1]
+        elif len(parts) == 2 and parts[0] == "map_Kd" and current is not None:
+            textures[current] = mtl.parent / parts[1]
+    return mtl, textures
+
+
+def _jpeg(source: Path, target: Path, limit: int | None) -> None:
+    with Image.open(source) as image:
+        page = image.convert("RGB")
+        if limit is not None and max(page.size) > limit:
+            scale = limit / max(page.size)
+            page = page.resize(
+                (max(1, round(page.width * scale)), max(1, round(page.height * scale))),
+                Image.Resampling.LANCZOS,
+            )
+        page.save(target, "JPEG", quality=JPEG_QUALITY)
+
+
+def jpeg_textures(obj: Path, target: Path, limit: int | None) -> int:
+    """`target`: `obj` with JPEG textures of at most `limit` px a side. Returns pages."""
+    _, textures = _materials(obj)
+    lines = [f"mtllib {target.stem}.mtl\n"]
+    with obj.open() as handle:
+        lines += [line for line in handle if not line.startswith("mtllib ")]
+    target.write_text("".join(lines))
+    material_lines = []
+    for index, (name, texture) in enumerate(textures.items()):
+        page = f"{target.stem}_{index}.jpg"
+        _jpeg(texture, target.parent / page, limit)
+        material_lines += [f"newmtl {name}", "Kd 1 1 1", f"map_Kd {page}", ""]
+    (target.parent / f"{target.stem}.mtl").write_text("\n".join(material_lines))
+    return len(textures)
+
+
+def single_atlas(obj: Path, target: Path, limit: int) -> None:
+    """`target`: `obj` with all its texture pages packed into one JPEG atlas of `limit` px.
+
+    Pages go on a g x g grid (g = ceil(sqrt(pages))), each squeezed to limit/g px; every
+    face corner gets its own texture coordinate, remapped into its page's cell.
+    """
+    _, textures = _materials(obj)
+    names = list(textures)
+    if not names:
+        raise ValueError(f"{obj.name} has no textured material")
+    grid = math.ceil(math.sqrt(len(names)))
+    cell = limit // grid
+    atlas = Image.new("RGB", (cell * grid, cell * grid))
+    for index, name in enumerate(names):
+        with Image.open(textures[name]) as page:
+            tile = page.convert("RGB").resize((cell, cell), Image.Resampling.LANCZOS)
+        atlas.paste(tile, ((index % grid) * cell, (index // grid) * cell))
+    atlas.save(target.parent / f"{target.stem}_0.jpg", "JPEG", quality=JPEG_QUALITY)
+    (target.parent / f"{target.stem}.mtl").write_text(
+        f"newmtl atlas\nKd 1 1 1\nmap_Kd {target.stem}_0.jpg\n"
+    )
+    uvs: list[tuple[float, float]] = []
+    material = 0
+    out = [f"mtllib {target.stem}.mtl\n", "usemtl atlas\n"]
+    faces: list[str] = []
+    corners = 0
+    with obj.open() as handle:
+        for line in handle:
+            if line.startswith("vt "):
+                text_u, text_v = line.split()[1:3]
+                uvs.append((float(text_u), float(text_v)))
+            elif line.startswith("v "):
+                out.append(line)
+            elif line.startswith("usemtl "):
+                name = line.split(maxsplit=1)[1].strip()
+                material = names.index(name) if name in names else 0
+            elif line.startswith("f "):
+                column, row = material % grid, material // grid
+                refs = []
+                for corner in line.split()[1:]:
+                    parts = corner.split("/")
+                    u, v = uvs[int(parts[1]) - 1] if len(parts) > 1 and parts[1] else (0.0, 0.0)
+                    u = min(max(u, 0.0), 1.0)
+                    v = min(max(v, 0.0), 1.0)
+                    corners += 1
+                    out.append(f"vt {(column + u) / grid:.6f} {(grid - row - 1 + v) / grid:.6f}\n")
+                    refs.append(f"{parts[0]}/{corners}")
+                faces.append("f " + " ".join(refs) + "\n")
+    target.write_text("".join(out + faces))
+
+
+def _vertices(obj: Path) -> np.ndarray:
+    rows = []
+    with obj.open() as handle:
+        for line in handle:
+            if line.startswith("v "):
+                rows.append(line.split()[1:4])
+    return np.asarray(rows, dtype=np.float64).reshape(-1, 3)
+
+
+def obj_bounds(obj: Path) -> list[float]:
+    """min xyz then max xyz of the vertices the faces use."""
+    vertices = _vertices(obj)
+    used = np.zeros(len(vertices), bool)
+    with obj.open() as handle:
+        for line in handle:
+            if line.startswith("f "):
+                for corner in line.split()[1:]:
+                    used[int(corner.split("/")[0]) - 1] = True
+    if not used.any():
+        raise ValueError(f"{obj.name} has no faces")
+    kept = vertices[used]
+    return [*kept.min(0).tolist(), *kept.max(0).tolist()]
+
+
+def crop_obj(obj: Path, target: Path, focus: arkit_ingest.Focus) -> int:
+    """`target`: the faces of `obj` whose centroid lies inside the focus sphere."""
+    vertices = _vertices(obj)
+    centre, radius = focus
+    kept = 0
+    with obj.open() as handle, target.open("w") as out:
+        for line in handle:
+            if line.startswith("f "):
+                ids = [int(c.split("/")[0]) - 1 for c in line.split()[1:]]
+                if np.linalg.norm(vertices[ids].mean(0) - centre) > radius:
+                    continue
+                kept += 1
+            out.write(line)
+    if kept == 0:
+        raise ValueError("the mesh has no surface inside the focus area")
+    return kept
+
+
+def glb_triangles(path: Path) -> int:
+    """Triangles in a GLB, from its JSON chunk's index (or position) accessor counts."""
+    data = path.read_bytes()
+    magic, _, _ = struct.unpack_from("<4sII", data)
+    length, kind = struct.unpack_from("<I4s", data, 12)
+    if magic != b"glTF" or kind != b"JSON":
+        raise ValueError(f"{path.name} is not a GLB")
+    document = json.loads(data[20 : 20 + length])
+    accessors = document.get("accessors", [])
+    total = 0
+    for mesh in document.get("meshes", []):
+        for primitive in mesh.get("primitives", []):
+            if primitive.get("mode", 4) != 4:
+                continue
+            index = primitive.get("indices", primitive.get("attributes", {}).get("POSITION"))
+            if index is not None:
+                total += int(accessors[index]["count"]) // 3
+    return total
+
+
+def _pack(ctx: StageContext, source: Path, target: Path, ratio: float) -> None:
+    command = ["gltfpack", "-i", str(source), "-o", str(target)]
+    if ratio < 1:
+        command += ["-si", f"{ratio:.6f}"]
+    ctx.run(command)
+
+
+def build(ctx: StageContext) -> StageOutcome:
+    if ctx.param("backend", "openmvs") != "openmvs":
+        raise ValueError("only OpenMVS is enabled")
+    ctx = live_payload.observe(ctx)
+    focus = arkit_ingest.focus_of(ctx.param("focus"))
+    source = model_scan.openmvs(ctx)
+    out = ctx.output("real")
+    work = ctx.work_dir
+    levels: list[dict[str, Any]] = []
+    coarse_triangles = int(ctx.param("coarse_triangles", COARSE_TRIANGLES))
+    coarse_texture = int(ctx.param("coarse_texture", COARSE_TEXTURE))
+    fine_triangles = int(ctx.param("fine_triangles", FINE_TRIANGLES))
+    fine_texture = ctx.param("fine_texture")
+    fine_limit = None if fine_texture is None else int(fine_texture)
+    if focus is not None:
+        total = 2
+        model_scan._progress(ctx, "export", 0, total)
+        crop_obj(source, work / "focus-crop.obj", focus)
+        jpeg_textures(work / "focus-crop.obj", work / "focus.obj", fine_limit)
+        lod = int(ctx.param("focus_lod", 2))
+        model_scan._progress(ctx, "export", 1, total)
+        _pack(ctx, work / "focus.obj", out / f"lod{lod}.glb", 1.0)
+        levels.append(_level(out, lod, work / "focus.obj", fine_limit))
+    else:
+        faces = ply_faces(work / "high.ply")
+        total = 3
+        model_scan._progress(ctx, "export", 0, total)
+        # TextureMesh decimates before it textures, so the coarse atlas is spent on the
+        # coarse faces only: far sharper than shrinking the fine atlas.
+        ratio = min(1.0, coarse_triangles / max(faces, 1))
+        ctx.run(
+            [
+                "TextureMesh",
+                "dense.mvs",
+                "-m",
+                "high.ply",
+                "-o",
+                "coarse.obj",
+                "--export-type",
+                "obj",
+                "--decimate",
+                f"{ratio:.6f}",
+                "--resolution-level",
+                str(int(ctx.param("coarse_resolution_level", 1))),
+                "--max-texture-size",
+                str(coarse_texture),
+                "--max-threads",
+                "4",
+            ]
+        )
+        single_atlas(work / "coarse.obj", work / "lod0.obj", coarse_texture)
+        model_scan._progress(ctx, "export", 1, total)
+        _pack(ctx, work / "lod0.obj", out / "lod0.glb", 1.0)
+        levels.append(_level(out, 0, work / "lod0.obj", coarse_texture))
+        if faces > coarse_triangles:
+            jpeg_textures(source, work / "lod1.obj", fine_limit)
+            model_scan._progress(ctx, "export", 2, total)
+            _pack(ctx, work / "lod1.obj", out / "lod1.glb", min(1.0, fine_triangles / faces))
+            levels.append(_level(out, 1, work / "lod1.obj", fine_limit))
+    focus_doc = None if focus is None else {"center": focus[0].tolist(), "radiusM": float(focus[1])}
+    document = {"schema": SCHEMA, "frame": "capture", "focus": focus_doc, "lods": levels}
+    (out / DOCUMENT).write_text(json.dumps(document))
+    return StageOutcome(
+        metrics={
+            "lods": len(levels),
+            **{f"lod{level['lod']}Triangles": int(level["triangles"]) for level in levels},
+            **{f"lod{level['lod']}Bytes": int(level["bytes"]) for level in levels},
+        }
+    )
+
+
+def _level(out: Path, lod: int, obj: Path, texture: int | None) -> dict[str, Any]:
+    glb = out / f"lod{lod}.glb"
+    return {
+        "lod": lod,
+        "file": glb.name,
+        "triangles": glb_triangles(glb),
+        "textureMax": texture,
+        "bounds": obj_bounds(obj),
+        "bytes": glb.stat().st_size,
+    }

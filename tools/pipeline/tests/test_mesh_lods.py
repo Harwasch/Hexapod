@@ -1,0 +1,233 @@
+"""photo-mesh's mesh stage: OpenMVS commands, LOD budgets, one coarse atlas, focus crop."""
+
+from __future__ import annotations
+
+import json
+import struct
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+from PIL import Image
+
+import live
+import mesh_lods
+from artifacts import ArtifactDecl
+from contracts import StageContext
+from plan import plan_recipe
+from recipe import load_recipe
+
+
+def glb(path: Path, triangles: int) -> None:
+    document = {
+        "asset": {"version": "2.0"},
+        "accessors": [{"count": 3 * triangles}, {"count": 10}],
+        "meshes": [{"primitives": [{"indices": 0, "attributes": {"POSITION": 1}}]}],
+    }
+    text = json.dumps(document).encode()
+    text += b" " * (-len(text) % 4)
+    header = struct.pack("<4sII", b"glTF", 2, 20 + len(text))
+    path.write_bytes(header + struct.pack("<I4s", len(text), b"JSON") + text)
+
+
+def textured_obj(directory: Path, stem: str, pages: int, faces: int = 4) -> Path:
+    """A strip of `faces` triangles along x, split over `pages` materials."""
+    directory.mkdir(parents=True, exist_ok=True)
+    lines = [f"mtllib {stem}.mtl\n"]
+    for i in range(faces + 2):
+        lines.append(f"v {i * 0.5} {i % 2} 0\n")
+    lines += ["vt 0 0\n", "vt 1 0\n", "vt 1 1\n"]
+    mtl = []
+    for page in range(pages):
+        name = f"{stem}_material_{page:02d}_map_Kd.png"
+        Image.new("RGB", (64, 32), (page * 60, 10, 10)).save(directory / name)
+        mtl += [f"newmtl material_{page:02d}", f"map_Kd {name}", ""]
+    for face in range(faces):
+        lines.append(f"usemtl material_{face % pages:02d}\n")
+        lines.append(f"f {face + 1}/1 {face + 2}/2 {face + 3}/3\n")
+    (directory / f"{stem}.mtl").write_text("\n".join(mtl))
+    (directory / f"{stem}.obj").write_text("".join(lines))
+    return directory / f"{stem}.obj"
+
+
+def context(tmp_path: Path, **params: Any) -> StageContext:
+    return StageContext(
+        recipe="photo-mesh",
+        run_id="test",
+        stage_id="mesh",
+        impl="textured_mesh_lods",
+        params=params,
+        attempt=1,
+        gpu_tier="l4",
+        out_dir=tmp_path / "out",
+        work_dir=tmp_path / "work",
+        checkpoint_dir=tmp_path / "checkpoint",
+        log_path=tmp_path / "log.txt",
+        checkpoint_key="key",
+        attempts_path=tmp_path / "attempts.json",
+        _inputs={key: tmp_path / key for key in ("frames", "poses")},
+        _produces={"real": ArtifactDecl("real", kind="dir")},
+    )
+
+
+def fake_openmvs(
+    monkeypatch: pytest.MonkeyPatch, faces: int, pages: int = 3
+) -> list[tuple[list[str], dict[str, Any]]]:
+    calls: list[tuple[list[str], dict[str, Any]]] = []
+    decimated: list[float] = []
+
+    def run(ctx: StageContext, argv: list[str]) -> None:
+        calls.append((argv, live.latest(ctx.log_path.read_text()).get("model", {})))
+        work = ctx.work_dir
+        if argv[0] == "RefineMesh":
+            (work / "high.ply").write_bytes(
+                f"ply\nformat binary_little_endian 1.0\nelement vertex 9\nelement face {faces}\n"
+                "end_header\n".encode()
+            )
+        if argv[0] == "TextureMesh":
+            stem = argv[argv.index("-o") + 1].removesuffix(".obj")
+            textured_obj(work, stem, pages if stem == "atlas" else 2)
+        if argv[0] == "TextureMesh" and "--decimate" in argv:
+            decimated.append(float(argv[argv.index("--decimate") + 1]))
+        if argv[0] == "gltfpack":
+            ratio = float(argv[argv.index("-si") + 1]) if "-si" in argv else 1.0
+            source = argv[argv.index("-i") + 1]
+            ratio *= decimated[-1] if source.endswith("lod0.obj") else 1.0
+            glb(Path(argv[argv.index("-o") + 1]), max(1, round(faces * ratio)))
+
+    monkeypatch.setattr(StageContext, "run", run)
+    return calls
+
+
+def test_automatic_build_packs_a_coarse_level_and_a_bounded_fine_level(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = fake_openmvs(monkeypatch, faces=2_000_000)
+    ctx = context(
+        tmp_path,
+        densify_resolution_level=1,
+        refine_resolution_level=1,
+        max_texture_size=4096,
+        fine_texture=4096,
+    )
+    (tmp_path / "work").mkdir()
+    mesh_lods.build(ctx)
+    tools = [argv[0] for argv, _ in calls]
+    assert tools == [
+        "colmap",
+        "InterfaceCOLMAP",
+        "DensifyPointCloud",
+        "ReconstructMesh",
+        "RefineMesh",
+        "TextureMesh",
+        "TextureMesh",
+        "gltfpack",
+        "gltfpack",
+    ]
+    densify = calls[2][0]
+    assert densify[densify.index("--resolution-level") + 1] == "1"
+    texture = calls[5][0]
+    assert texture[texture.index("--max-texture-size") + 1] == "4096"
+    coarse = calls[6][0]
+    # Decimated by TextureMesh to the coarse budget before texturing, into a small atlas.
+    assert float(coarse[coarse.index("--decimate") + 1]) == pytest.approx(0.025)
+    assert coarse[coarse.index("--max-texture-size") + 1] == "2048"
+    # Phases map to the progress steps: mesh -> meshing, texture/export -> texturing.
+    assert [phase.get("phase") for _, phase in calls] == [
+        *["mesh"] * 5,
+        "texture",
+        *["export"] * 3,
+    ]
+    fine = calls[8][0]
+    assert float(fine[fine.index("-si") + 1]) == pytest.approx(0.5)
+    out = ctx.output("real")
+    document = json.loads((out / "real.json").read_text())
+    assert document["schema"] == "mesh-lods/1" and document["focus"] is None
+    assert [(lod["lod"], lod["triangles"]) for lod in document["lods"]] == [
+        (0, 50_000),
+        (1, 1_000_000),
+    ]
+    assert document["lods"][0]["textureMax"] == 2048
+    assert document["lods"][0]["bounds"] == [0, 0, 0, 2.5, 1, 0]
+    # lod 0 has exactly one texture, a JPEG within the limit.
+    mtl = (tmp_path / "work" / "lod0.mtl").read_text()
+    assert mtl.count("map_Kd") == 1
+    with Image.open(tmp_path / "work" / "lod0_0.jpg") as atlas:
+        assert atlas.format == "JPEG" and max(atlas.size) <= 2048
+    # lod 1 keeps its pages, converted to JPEG.
+    assert (tmp_path / "work" / "lod1.mtl").read_text().count("map_Kd lod1_") == 3
+
+
+def test_a_small_mesh_publishes_only_the_coarse_level(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = fake_openmvs(monkeypatch, faces=30_000)
+    (tmp_path / "work").mkdir()
+    ctx = context(tmp_path)
+    mesh_lods.build(ctx)
+    coarse = next(argv for argv, _ in calls if "--decimate" in argv)
+    assert coarse[coarse.index("--decimate") + 1] == "1.000000"
+    document = json.loads((ctx.output("real") / "real.json").read_text())
+    assert [lod["lod"] for lod in document["lods"]] == [0]
+
+
+def test_focus_build_crops_to_the_sphere_as_one_finer_level(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = fake_openmvs(monkeypatch, faces=10, pages=1)
+    (tmp_path / "work").mkdir()
+    ctx = context(tmp_path, focus={"center": [1.0, 0.5, 0.0], "radiusM": 0.3}, focus_lod=2)
+    mesh_lods.build(ctx)
+    assert not any("--decimate" in argv for argv, _ in calls)
+    document = json.loads((ctx.output("real") / "real.json").read_text())
+    assert document["focus"] == {"center": [1.0, 0.5, 0.0], "radiusM": 0.3}
+    assert [lod["lod"] for lod in document["lods"]] == [2]
+    crop = (tmp_path / "work" / "focus.obj").read_text()
+    # Face centroids at x = 0.5, 1.0, 1.5, 2.0: only the one 0.17 m from the centre stays.
+    assert crop.count("\nf ") == 1
+    assert document["lods"][0]["bounds"][0] == pytest.approx(0.5)
+    assert document["lods"][0]["bounds"][3] == pytest.approx(1.5)
+
+
+def test_focus_with_no_surface_inside_fails(tmp_path: Path) -> None:
+    obj = textured_obj(tmp_path, "atlas", 1)
+    with pytest.raises(ValueError, match="no surface"):
+        mesh_lods.crop_obj(obj, tmp_path / "out.obj", (np.array([50.0, 0, 0]), 1.0))
+
+
+def test_single_atlas_remaps_each_page_into_its_cell(tmp_path: Path) -> None:
+    obj = textured_obj(tmp_path, "atlas", 4)
+    mesh_lods.single_atlas(obj, tmp_path / "one.obj", 256)
+    lines = (tmp_path / "one.obj").read_text().splitlines()
+    uvs = [tuple(map(float, line.split()[1:])) for line in lines if line.startswith("vt ")]
+    # Face 1 is material 1: grid 2, column 1, row 0 (top) -> u in [0.5, 1], v in [0.5, 1].
+    assert uvs[3:6] == [(0.5, 0.5), (1.0, 0.5), (1.0, 1.0)]
+    # Face 2 is material 2: column 0, row 1 (bottom).
+    assert uvs[6:9] == [(0.0, 0.0), (0.5, 0.0), (0.5, 0.5)]
+    with Image.open(tmp_path / "one_0.jpg") as atlas:
+        assert atlas.size == (256, 256)
+        # Page 1 (red 60) sits in the top-right cell.
+        pixel = atlas.getpixel((192, 64))
+        assert isinstance(pixel, tuple) and pixel[0] == pytest.approx(60, abs=8)
+
+
+def test_ply_face_count_and_glb_triangles(tmp_path: Path) -> None:
+    (tmp_path / "m.ply").write_bytes(b"ply\nformat ascii 1.0\nelement face 12\nend_header\n")
+    assert mesh_lods.ply_faces(tmp_path / "m.ply") == 12
+    glb(tmp_path / "m.glb", 7)
+    assert mesh_lods.glb_triangles(tmp_path / "m.glb") == 7
+
+
+def test_photo_mesh_recipe_runs_frames_pose_then_mesh_on_the_l4_image() -> None:
+    plan = plan_recipe(load_recipe("photo-mesh"))
+    assert [(s.id, s.impl.name) for s in plan.stages] == [
+        ("normalize", "ffmpeg_frames"),
+        ("pose", "colmap"),
+        ("mesh", "textured_mesh_lods"),
+    ]
+    normalize, pose, mesh = plan.stages
+    assert normalize.params["capture_bundle"] and normalize.params["max_frames"] == 350
+    assert pose.params["capture_bundle"] and pose.params["arkit_refine"]
+    assert mesh.gpu is not None and mesh.gpu.tier == "l4"
+    assert "textured_mesh_lods" in live.MESH_IMPLS

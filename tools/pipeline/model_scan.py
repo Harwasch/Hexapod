@@ -91,7 +91,7 @@ def openmvs(ctx: StageContext) -> Path:
             "-o",
             "dense.mvs",
             "--resolution-level",
-            "0",
+            str(int(ctx.param("densify_resolution_level", 0))),
             "--cuda-device",
             "0",
         ],
@@ -106,7 +106,7 @@ def openmvs(ctx: StageContext) -> Path:
             "--cuda-device",
             "0",
             "--resolution-level",
-            "0",
+            str(int(ctx.param("refine_resolution_level", 0))),
         ],
     ]
     for index, command in enumerate(mesh):
@@ -124,9 +124,9 @@ def openmvs(ctx: StageContext) -> Path:
             "--export-type",
             "obj",
             "--resolution-level",
-            "0",
+            str(int(ctx.param("texture_resolution_level", 0))),
             "--max-texture-size",
-            "8192",
+            str(int(ctx.param("max_texture_size", 8192))),
             "--max-threads",
             "4",
         ]
