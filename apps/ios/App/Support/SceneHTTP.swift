@@ -40,37 +40,65 @@ enum SceneHTTP {
 struct SceneDecision: Decodable, Sendable {
   let id: UUID
   let name: String?
+  /// fast/high/max from older builds; nil for the automatic recipe ("auto" or a new name).
   let quality: ScanQuality?
   let keepImproving: Bool
+  /// The server already holds a build choice for this scan, whatever its recipe.
+  let buildChosen: Bool
+
+  private enum Keys: String, CodingKey { case id, name, quality, keepImproving, buildJobId }
+  init(from decoder: any Decoder) throws {
+    let values = try decoder.container(keyedBy: Keys.self)
+    id = try values.decode(UUID.self, forKey: .id)
+    name = try values.decodeIfPresent(String.self, forKey: .name)
+    // Unknown quality names must not fail Stop or the build reply.
+    let raw = (try? values.decodeIfPresent(String.self, forKey: .quality)) ?? nil
+    quality = raw.flatMap(ScanQuality.init(rawValue:))
+    keepImproving = ((try? values.decodeIfPresent(Bool.self, forKey: .keepImproving)) ?? nil) ?? false
+    let job = (try? values.decodeIfPresent(String.self, forKey: .buildJobId)) ?? nil
+    buildChosen = raw != nil || job != nil
+  }
 }
 
 extension SceneHTTP {
-  static func finishRoom(_ directory: URL, configuration: ServiceConfiguration, fast: Bool = false,
+  /// Stop the server-side scan and, with `build`, submit the automatic build (quality
+  /// omitted) unless the server already holds a choice. Runs detached from any screen, so
+  /// closing the post-scan screen never loses the build. True once a build is chosen.
+  @discardableResult
+  static func finishRoom(_ directory: URL, configuration: ServiceConfiguration, build: Bool = false,
     transport: any APITransport = URLSessionAPITransport(),
-    sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) async {
+    sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) async -> Bool {
     let client = APIClient(transport: transport, sleep: sleep)
     for attempt in 0...6 {
       do {
         let decision = try await stop(directory.lastPathComponent, configuration: configuration, client: client)
-        guard FileManager.default.fileExists(atPath: directory.appendingPathComponent("manifest.json").path) else { return }
+        guard FileManager.default.fileExists(atPath: directory.appendingPathComponent("manifest.json").path) else { return false }
         let name = decision.name == "iPhone scan" ? nil : decision.name
         do { try ScanVisit(sceneID: decision.id, name: name, quality: decision.quality).save(directory) }
         catch { SessionJournal.note(.error(stage: "place", code: ModelDiagnostics.reason(error)), in: directory) }
-        if fast && decision.quality == nil {
+        guard build, !decision.buildChosen else { return decision.buildChosen }
+        for retry in 0..<3 {
           do {
-            _ = try await build(ScanBuild(), scanID: directory.lastPathComponent, sceneID: decision.id,
+            _ = try await buildAutomatically(scanID: directory.lastPathComponent, sceneID: decision.id,
               configuration: configuration, transport: transport)
-          } catch { SessionJournal.note(.error(stage: "fastBuild", code: ModelDiagnostics.reason(error)), in: directory) }
+            return true
+          } catch let error where retry < 2 && AutoBuild.retriesAutomatically(error) {
+            do { try await sleep(RetryPolicy.delay(attempt: retry)) } catch { return false }
+          } catch {
+            SessionJournal.note(.error(stage: "autoBuild", code: ModelDiagnostics.reason(error)), in: directory)
+            return false
+          }
         }
-        return
+        return false
       } catch APIError.httpStatus(404) where attempt < 6 {
         // A short scan can finish before the admission transaction commits.
-        do { try await sleep(RetryPolicy.delay(attempt: attempt)) } catch { return }
+        do { try await sleep(RetryPolicy.delay(attempt: attempt)) } catch { return false }
       } catch {
         SessionJournal.note(.error(stage: "roomStop", code: ModelDiagnostics.reason(error)), in: directory)
-        return
+        return false
       }
     }
+    return false
   }
 
   static func stop(_ scanID: String, configuration: ServiceConfiguration,

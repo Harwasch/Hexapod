@@ -189,6 +189,9 @@ enum RecordingChip: Equatable {
   }
   private(set) var streaming: Bool?
   var liveScene: UUID? { streaming == true ? sceneID : nil }
+  /// True only while a scan records. Unlike `scanID` it never outlives Stop.
+  private(set) var recording = false
+  func setRecording(_ value: Bool) { if recording != value { recording = value } }
 
   func begin(_ id: UUID?) {
     scanID = id
@@ -200,6 +203,14 @@ enum RecordingChip: Equatable {
     guard id == scanID else { return }
     if let scene { sceneID = scene }
     self.streaming = streaming
+  }
+}
+
+/// Hold other scans' part uploads only while a scan records with a live room. A room
+/// left up after Stop must never hold the scan that just stopped (diagnosis 5.1).
+enum LivePriority {
+  static func held(background: Bool, recording: Bool, stream: Bool) -> Bool {
+    !background && recording && stream
   }
 }
 

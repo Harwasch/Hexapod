@@ -376,6 +376,7 @@ import Upload
       }
       states[capture.id] = next
       if next?.uploadComplete == true && previous?.uploadComplete != true { uploadRevision += 1 }
+      if let next { report(next, for: capture) }
     }
     if !busy(capture.id), let state = states[capture.id] {
       if state.lastError != nil || state.paused == true {
@@ -458,6 +459,21 @@ import Upload
   }
 
   var apiRoot: @MainActor () -> URL? = { ServiceConfiguration(defaults: .standard).apiRoot }
+
+  /// Tell the scan's place how far the bundle upload is (contracts §2), at most every 2 s.
+  /// Best effort: a missing route or a failure only skips that sample.
+  private var reporters: [String: UploadProgressReporter] = [:]
+  private func report(_ state: UploadState, for capture: LocalCapture) {
+    guard fixtureAPI == nil, !LaunchMode.current.isUITest, !state.uploadComplete,
+      reporters[capture.id, default: UploadProgressReporter()]
+        .due(fraction: state.progress, now: ProcessInfo.processInfo.systemUptime),
+      let scene = ScanVisit.read(capture.directory)?.sceneID else { return }
+    let configuration = ServiceConfiguration(defaults: .standard)
+    let scan = capture.id, fraction = state.progress
+    Task.detached(priority: .utility) {
+      try? await SceneHTTP.reportUpload(fraction, scanID: scan, sceneID: scene, configuration: configuration)
+    }
+  }
 
   var credential: @Sendable () -> String = { APICredentials.token }
   var uploadTransport: any APITransport = PhoneHistory.UploadTransport()
