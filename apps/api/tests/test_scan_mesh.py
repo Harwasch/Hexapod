@@ -1,0 +1,500 @@
+"""live-clarity: the automatic mesh build, its progress, Make it better and activity spans."""
+
+from __future__ import annotations
+
+import json
+import secrets
+import uuid
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from unittest.mock import Mock
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.api.deps import _db
+from app.api.v1.scenes import append
+from app.main import create_app
+from app.models import Capture, CaptureFile, Job
+from app.models.enums import CaptureKind, RunStatus, UploadStatus
+from app.models.job import JobStep
+from app.models.scene import Scene, ScenePreview, SceneScan, Sensor
+from app.schemas import scene as s
+from app.services import scan_progress, worker_wake
+from app.services.relocalize import apply, matrix
+from app.services.scene_history import publisher, visible_elements
+from app.storage import S3Storage, get_storage
+from app.worker import mesh_publish
+from app.worker.runner import JobSupervisor
+from tests.test_phone_app_access import ADMIN, PHONE, settings
+from tests.test_phone_on_demand import upload
+from tests.test_worker import config
+from tests.test_worker_stops import claimed
+from tests.worker_stages import tiny_glb
+
+ROOT = "/api/v1/scenes"
+STARTED = datetime(2026, 12, 25, 20, 43, tzinfo=UTC)
+
+
+@pytest.fixture
+def client(
+    db: Session, storage: S3Storage, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[TestClient]:
+    monkeypatch.setattr(worker_wake, "schedule", Mock())
+    app = create_app(settings())
+    app.dependency_overrides[_db] = lambda: db
+    app.dependency_overrides[get_storage] = lambda: storage
+    config_ = app.state.settings
+    config_.livekit_api_key = secrets.token_hex(10)
+    config_.livekit_api_secret = secrets.token_hex(32)
+    config_.livekit_url = "ws://localhost"
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+def stopped_scan(client: TestClient) -> tuple[str, uuid.UUID]:
+    scan = uuid.uuid4()
+    grant = client.post(ROOT + "/phone", headers=PHONE, json={"name": "Room", "scanId": str(scan)})
+    assert grant.status_code in (200, 201), grant.text
+    place = grant.json()["sceneId"]
+    assert client.post(f"{ROOT}/phone/{scan}/stop", headers=PHONE).status_code == 200
+    return place, scan
+
+
+@pytest.mark.parametrize("before", [True, False])
+def test_build_without_quality_queues_the_automatic_mesh(
+    client: TestClient, db: Session, before: bool
+) -> None:
+    place, scan = stopped_scan(client)
+    url = f"{ROOT}/{place}/build"
+    if before:
+        early = client.post(url, headers=PHONE, json={"scanId": str(scan)})
+        assert early.status_code == 200, early.text
+        assert early.json()["quality"] == "auto" and early.json()["buildJobId"] is None
+        assert not db.scalar(select(Job))
+    cid = upload(client, scan)
+    result = client.post(url, headers=PHONE, json={"scanId": str(scan)})
+    assert result.status_code == 200, result.text
+    job = db.scalars(select(Job)).one()
+    assert job.recipe == "photo-mesh" and job.recipe_version == "1" and job.params == {}
+    assert job.id == uuid.uuid5(uuid.UUID(cid), "photo-mesh")
+    assert result.json()["quality"] == "auto" and result.json()["buildJobId"] == str(job.id)
+    # keepImproving omitted leaves the place's setting alone.
+    assert result.json()["keepImproving"] is False
+    # Quality "auto" spelled out is the same request; build 57's choices are refused now.
+    assert client.post(url, headers=PHONE, json={"scanId": str(scan), "quality": "auto"}).json()[
+        "buildJobId"
+    ] == str(job.id)
+    refused = client.post(
+        url, headers=PHONE, json={"scanId": str(scan), "quality": "high", "keepImproving": False}
+    )
+    assert refused.status_code == 409
+    assert len(db.scalars(select(Job)).all()) == 1
+
+
+def test_build_57_choices_keep_their_recipes(client: TestClient, db: Session) -> None:
+    place, scan = stopped_scan(client)
+    upload(client, scan)
+    body = {"scanId": str(scan), "quality": "high", "keepImproving": True}
+    result = client.post(f"{ROOT}/{place}/build", headers=PHONE, json=body)
+    assert result.status_code == 200, result.text
+    assert db.scalars(select(Job)).one().recipe == "photo-reconstruct"
+    assert result.json()["keepImproving"] is True
+
+
+def progress(client: TestClient, place: str, scan: uuid.UUID) -> dict[str, Any]:
+    response = client.get(f"{ROOT}/{place}/scans/{scan}/progress", headers=PHONE)
+    assert response.status_code == 200, response.text
+    body: dict[str, Any] = response.json()
+    return body
+
+
+def test_progress_walks_the_step_bar(client: TestClient, db: Session) -> None:
+    scan = uuid.uuid4()
+    grant = client.post(ROOT + "/phone", headers=PHONE, json={"name": "Room", "scanId": str(scan)})
+    place = grant.json()["sceneId"]
+    assert progress(client, place, scan)["step"] == "preparing"
+    client.post(f"{ROOT}/phone/{scan}/stop", headers=PHONE)
+    assert progress(client, place, scan)["step"] == "preparing"
+    reported = client.post(
+        f"{ROOT}/{place}/scans/{scan}/upload-progress", headers=PHONE, json={"fraction": 0.42}
+    )
+    assert reported.status_code == 200, reported.text
+    assert reported.json()["step"] == "uploading" and reported.json()["fraction"] == 0.42
+    assert (
+        client.post(
+            f"{ROOT}/{place}/scans/{scan}/upload-progress", headers=PHONE, json={"fraction": 1.5}
+        ).status_code
+        == 422
+    )
+    client.post(f"{ROOT}/{place}/build", headers=PHONE, json={"scanId": str(scan)})
+    upload(client, scan)
+    client.post(f"{ROOT}/{place}/build", headers=PHONE, json={"scanId": str(scan)})
+    job = db.scalars(select(Job)).one()
+    assert progress(client, place, scan)["step"] == "aligning"
+    rows = [
+        JobStep(job_id=job.id, stage_id=stage, ordinal=i, impl=impl, status=RunStatus.NOT_STARTED)
+        for i, (stage, impl) in enumerate(
+            [("normalize", "ffmpeg_frames"), ("pose", "colmap"), ("mesh", "textured_mesh_lods")]
+        )
+    ]
+    db.add_all(rows)
+    db.commit()
+    rows[0].status = rows[1].status = RunStatus.COMPLETE
+    rows[2].status = RunStatus.IN_PROGRESS
+    rows[2].metrics = {"modelPhase": "mesh", "progress": {"done": 2, "total": 5}}
+    db.commit()
+    now = progress(client, place, scan)
+    assert (now["step"], now["fraction"]) == ("meshing", 0.4)
+    rows[2].metrics = {"modelPhase": "texture", "progress": {"done": 0, "total": 1}}
+    db.commit()
+    assert progress(client, place, scan)["step"] == "texturing"
+    rows[2].metrics = {"modelPhase": "export", "progress": {"done": 2, "total": 3}}
+    db.commit()
+    assert progress(client, place, scan)["fraction"] == 0.75
+    rows[2].status = RunStatus.ERROR
+    job.status = RunStatus.ERROR
+    db.commit()
+    failed = progress(client, place, scan)
+    assert failed["step"] == "failed" and failed["failedStep"] == "texturing"
+    assert failed["error"] == "Texturing failed"
+    rows[2].metrics = {}
+    db.commit()
+    assert progress(client, place, scan)["error"] == "Mesh failed"
+    rows[1].status, rows[2].status = RunStatus.ERROR, RunStatus.NOT_STARTED
+    db.commit()
+    assert progress(client, place, scan)["error"] == "Alignment failed"
+    job.status = RunStatus.COMPLETE
+    db.commit()
+    done = progress(client, place, scan)
+    assert done["step"] == "ready" and done["improve"] is None
+
+
+def test_upload_progress_reads_signed_parts_and_failures(db: Session) -> None:
+    capture = Capture(slug=f"hex-{uuid.uuid4()}", name="Room", kind=CaptureKind.VIDEO)
+    file = CaptureFile(
+        filename="capture.hexcap",
+        storage_key=f"captures/{uuid.uuid4()}",
+        status=UploadStatus.IN_PROGRESS,
+        parts_total=10,
+        parts_completed=3,
+    )
+    capture.files = [file]
+    db.add(capture)
+    db.flush()
+    scan = SceneScan(
+        id=uuid.uuid4(),
+        scene_id=uuid.uuid4(),
+        started_at=STARTED,
+        stopped_at=STARTED,
+        capture_id=capture.id,
+    )
+    shown = scan_progress.upload_progress(db, scan)
+    assert (shown.step, shown.fraction) == ("uploading", 0.3)
+    scan.upload_fraction = 0.5
+    assert scan_progress.upload_progress(db, scan).fraction == 0.5
+    file.status = UploadStatus.ABORTED
+    failed = scan_progress.upload_progress(db, scan)
+    assert (failed.step, failed.failed_step, failed.error) == (
+        "failed",
+        "uploading",
+        "Upload failed",
+    )
+    file.status = UploadStatus.COMPLETE
+    assert scan_progress.upload_progress(db, scan).fraction == 1.0
+    db.rollback()
+
+
+def test_progress_is_the_scans_own(client: TestClient) -> None:
+    mine = {**PHONE, "X-Hex-Phone-Instance": str(uuid.uuid4())}
+    scan = uuid.uuid4()
+    grant = client.post(ROOT + "/phone", headers=mine, json={"name": "Room", "scanId": str(scan)})
+    place = grant.json()["sceneId"]
+    url = f"{ROOT}/{place}/scans/{scan}/progress"
+    assert client.get(url, headers=mine).status_code == 200
+    other = {**PHONE, "X-Hex-Phone-Instance": str(uuid.uuid4())}
+    assert client.get(url, headers=other).status_code == 404
+    assert (
+        client.get(f"{ROOT}/{place}/scans/{uuid.uuid4()}/progress", headers=mine).status_code == 404
+    )
+    assert client.get(url).status_code == 401
+    assert client.get(url, headers=ADMIN).status_code == 200
+
+
+def finished_build(client: TestClient, db: Session) -> tuple[str, uuid.UUID, SceneScan]:
+    place, scan = stopped_scan(client)
+    upload(client, scan)
+    client.post(f"{ROOT}/{place}/build", headers=PHONE, json={"scanId": str(scan)})
+    row = db.scalars(select(SceneScan).where(SceneScan.id == scan)).one()
+    assert row.stopped_at is not None
+    row.started_at = row.stopped_at - timedelta(minutes=4)
+    job = db.scalars(select(Job)).one()
+    job.status = RunStatus.COMPLETE
+    db.commit()
+    return place, scan, row
+
+
+def test_improve_options_price_each_option_as_a_range(client: TestClient, db: Session) -> None:
+    place, scan, _ = finished_build(client, db)
+    response = client.get(f"{ROOT}/{place}/scans/{scan}/improve-options", headers=PHONE)
+    assert response.status_code == 200, response.text
+    options = response.json()["options"]
+    assert [o["id"] for o in options] == ["detail", "texture", "area"]
+    assert [o["label"] for o in options] == ["More detail", "Sharper texture", "Focus area"]
+    for option in options:
+        low, high = option["usd"]
+        assert 0 < low < high < 20 and option["minutes"] > 0
+    assert [o["needsFocus"] for o in options] == [False, False, True]
+
+
+def test_improve_queues_a_photo_mesh_variant(client: TestClient, db: Session) -> None:
+    place, scan, row = finished_build(client, db)
+    url = f"{ROOT}/{place}/scans/{scan}/improve"
+    accepted = client.post(url, headers=PHONE, json={"option": "detail"})
+    assert accepted.status_code == 202, accepted.text
+    job = db.get(Job, uuid.UUID(accepted.json()["jobId"]))
+    assert job is not None and job.recipe == "photo-mesh"
+    assert job.params["mesh"]["densify_resolution_level"] == 0
+    assert job.params["normalize"]["max_frames"] == 500
+    db.refresh(row)
+    assert row.improve_job_id == job.id and row.improve_option == "detail"
+    # One run of a capture at a time.
+    again = client.post(url, headers=PHONE, json={"option": "texture"})
+    assert again.status_code == 409 and again.json()["detail"] == "Build in progress"
+    shown = progress(client, place, scan)
+    assert shown["step"] == "ready" and shown["improve"]["step"] == "aligning"
+
+
+def test_focus_area_goes_to_the_capture_frame(client: TestClient, db: Session) -> None:
+    place, scan, row = finished_build(client, db)
+    row.pose = [1.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0]
+    db.commit()
+    url = f"{ROOT}/{place}/scans/{scan}/improve"
+    assert client.post(url, headers=PHONE, json={"option": "area"}).status_code == 422
+    assert (
+        client.post(
+            url,
+            headers=PHONE,
+            json={"option": "detail", "focus": {"center": [0, 0, 0], "radiusM": 1}},
+        ).status_code
+        == 422
+    )
+    body = {"option": "area", "focus": {"center": [1.5, 0.2, 2.0], "radiusM": 0.8}}
+    accepted = client.post(url, headers=PHONE, json=body)
+    assert accepted.status_code == 202, accepted.text
+    job = db.get(Job, uuid.UUID(accepted.json()["jobId"]))
+    assert job is not None
+    focus = job.params["mesh"]["focus"]
+    assert focus == job.params["normalize"]["focus"]
+    np.testing.assert_allclose(focus["center"], [0.5, 0.2, 0.0], atol=1e-9)
+    assert focus["radiusM"] == 0.8
+
+
+def test_improve_respects_the_per_job_cost_cap(client: TestClient, db: Session) -> None:
+    place, scan, _ = finished_build(client, db)
+    client.app.state.settings.worker_job_cost_cap_usd = 1.0  # type: ignore[attr-defined]
+    refused = client.post(
+        f"{ROOT}/{place}/scans/{scan}/improve", headers=PHONE, json={"option": "detail"}
+    )
+    assert refused.status_code == 409 and "cost cap" in refused.json()["detail"]
+
+
+def test_activity_merges_revisions_closer_than_five_seconds(
+    client: TestClient, db: Session
+) -> None:
+    head = Scene(id=uuid.uuid4(), name="Room")
+    db.add(head)
+    db.flush()
+    for offset in (0, 2, 8, 30, 33, 34.5, 120):
+        at = STARTED + timedelta(seconds=offset)
+        element = s.ElementCreate(
+            id=f"note:{offset}",
+            class_name="note",
+            layer="notes",
+            pose=[0, 0, 0, 0, 0, 0, 1],
+            bounds=[0, 0, 0, 1, 1, 1],
+            provenance="observed",
+            evidence_refs=[],
+        )
+        append(db, head, s.RevisionCreate(op="upsert", element=element, effective_at=at), at)
+    db.commit()
+    response = client.get(f"{ROOT}/{head.id}/activity", headers=ADMIN)
+    assert response.status_code == 200, response.text
+    spans = [
+        (datetime.fromisoformat(x["start"]), datetime.fromisoformat(x["end"]))
+        for x in response.json()["spans"]
+    ]
+    expected = [(0, 2), (8, 8), (30, 34.5), (120, 120)]
+    assert spans == [
+        (STARTED + timedelta(seconds=a), STARTED + timedelta(seconds=b)) for a, b in expected
+    ]
+    assert datetime.fromisoformat(response.json()["lastChangeAt"]) == STARTED + timedelta(
+        seconds=120
+    )
+    window = client.get(
+        f"{ROOT}/{head.id}/activity",
+        headers=ADMIN,
+        params={
+            "from": (STARTED + timedelta(seconds=5)).isoformat(),
+            "to": (STARTED + timedelta(seconds=40)).isoformat(),
+        },
+    ).json()
+    assert len(window["spans"]) == 2
+    assert client.get(f"{ROOT}/{head.id}/activity").status_code == 401
+    empty = Scene(id=uuid.uuid4(), name="Empty")
+    db.add(empty)
+    db.commit()
+    assert client.get(f"{ROOT}/{empty.id}/activity", headers=ADMIN).json() == {
+        "spans": [],
+        "lastChangeAt": None,
+    }
+
+
+# --- publishing -------------------------------------------------------------------
+
+
+def mesh_place(db: Session) -> tuple[Scene, SceneScan, Capture]:
+    head = Scene(id=uuid.uuid4(), name="Office", phone_owned=True)
+    phone = Sensor(id=uuid.uuid4(), scene_id=head.id, name="iPhone", kind="phone", simulated=False)
+    capture = Capture(slug=f"hex-{uuid.uuid4()}", name="Office", kind=CaptureKind.VIDEO)
+    db.add_all([head, capture])
+    db.flush()
+    db.add(phone)
+    db.flush()
+    scan = SceneScan(
+        id=uuid.uuid4(),
+        scene_id=head.id,
+        sensor_id=phone.id,
+        started_at=STARTED,
+        stopped_at=STARTED + timedelta(minutes=4),
+        quality="auto",
+        pose=[1.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0],
+        capture_id=capture.id,
+    )
+    db.add(scan)
+    db.commit()
+    return head, scan, capture
+
+
+def levels(directory: Path, lods: list[int], focus: dict[str, Any] | None = None) -> Path:
+    directory.mkdir(parents=True)
+    rows = []
+    for lod in lods:
+        (directory / f"lod{lod}.glb").write_bytes(tiny_glb(10 * (lod + 1)))
+        rows.append(
+            {
+                "lod": lod,
+                "file": f"lod{lod}.glb",
+                "triangles": 10 * (lod + 1),
+                "textureMax": 2048,
+                "bounds": [0, 0, 0, 1, 1, 1],
+            }
+        )
+    document = {"schema": "mesh-lods/1", "frame": "capture", "focus": focus, "lods": rows}
+    (directory / "real.json").write_text(json.dumps(document))
+    return directory
+
+
+def meshes(db: Session, head: Scene) -> dict[str, s.ElementRead]:
+    now = datetime.now(tz=UTC)
+    return {
+        e.id: e
+        for e in visible_elements(db, head.id, now, now, layer="real", class_name="mesh-lod")
+    }
+
+
+def test_publish_writes_mesh_lod_elements_and_a_rebuild_supersedes(
+    db: Session, tmp_path: Path, client: TestClient
+) -> None:
+    head, scan, capture = mesh_place(db)
+    first = uuid.uuid4()
+    mesh_publish.publish(db, capture.id, first, levels(tmp_path / "a", [0, 1]))
+    db.commit()
+    sensor = str(scan.sensor_id)
+    found = meshes(db, head)
+    assert sorted(found) == [f"real:{sensor}:lod0", f"real:{sensor}:lod1"]
+    coarse = found[f"real:{sensor}:lod0"]
+    assert (coarse.layer, coarse.class_name, coarse.lod, coarse.triangles) == (
+        "real",
+        "mesh-lod",
+        0,
+        10,
+    )
+    assert coarse.url == f"/api/v1/scenes/{head.id}/previews/{coarse.version}"
+    assert coarse.pose == [1.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0]
+    assert coarse.bounds == [1.0, 0.0, 2.0, 2.0, 1.0, 3.0]
+    assert publisher(coarse.id) == sensor
+    blob = db.get(ScenePreview, (head.id, coarse.version))
+    assert blob is not None and blob.content == tiny_glb(10)
+    served = client.get(coarse.url, headers=ADMIN)
+    assert served.status_code == 200 and served.content[:4] == b"glTF"
+    snapshot = client.get(f"{ROOT}/{head.id}/snapshot", headers=ADMIN).json()
+    assert {e["id"] for e in snapshot["elements"] if e["class"] == "mesh-lod"} == set(found)
+    # A detail rebuild with only a coarse level supersedes lod 0 and removes lod 1.
+    mesh_publish.publish(db, capture.id, uuid.uuid4(), levels(tmp_path / "b", [0]))
+    db.commit()
+    again = meshes(db, head)
+    assert list(again) == [f"real:{sensor}:lod0"]
+    assert again[f"real:{sensor}:lod0"].version > coarse.version
+    # A focus build adds a finer tile and supersedes nothing.
+    job = uuid.uuid4()
+    focus = {"center": [0.5, 0.5, 0.5], "radiusM": 0.5}
+    mesh_publish.publish(db, capture.id, job, levels(tmp_path / "c", [2], focus))
+    db.commit()
+    tiles = meshes(db, head)
+    assert sorted(tiles) == [f"real:{sensor}:focus:{job.hex[:12]}:lod2", f"real:{sensor}:lod0"]
+
+
+def test_publish_refuses_a_deleted_scan_and_bad_documents(db: Session, tmp_path: Path) -> None:
+    head, scan, capture = mesh_place(db)
+    with pytest.raises(mesh_publish.MeshRefusedError, match="no mesh levels"):
+        mesh_publish.publish(db, capture.id, uuid.uuid4(), levels(tmp_path / "a", []))
+    bad = levels(tmp_path / "b", [0])
+    document = json.loads((bad / "real.json").read_text())
+    document["lods"][0]["file"] = "../x.glb"
+    (bad / "real.json").write_text(json.dumps(document))
+    with pytest.raises(mesh_publish.MeshRefusedError, match="invalid level file"):
+        mesh_publish.publish(db, capture.id, uuid.uuid4(), bad)
+    scan.deleted_at = datetime.now(tz=UTC)
+    db.commit()
+    with pytest.raises(mesh_publish.MeshRefusedError, match="deleted"):
+        mesh_publish.publish(db, capture.id, uuid.uuid4(), levels(tmp_path / "c", [0]))
+    assert not meshes(db, head)
+
+
+def test_the_worker_publishes_a_finished_mesh_run(
+    db: Session, sessions: sessionmaker[Session], storage: S3Storage, tmp_path: Path
+) -> None:
+    head, scan, capture = mesh_place(db)
+    capture.files = [
+        CaptureFile(
+            filename="capture.hexcap",
+            content_type="application/x-hex-capture",
+            storage_key=f"captures/{uuid.uuid4()}/capture.hexcap",
+            status=UploadStatus.COMPLETE,
+        )
+    ]
+    job = Job(
+        id=uuid.uuid4(), capture_id=capture.id, recipe="t-mesh", recipe_version="1", params={}
+    )
+    db.add(job)
+    scan.build_job_id = job.id
+    db.commit()
+    claimed(sessions, job)
+    assert JobSupervisor(sessions, storage, config(tmp_path)).run(job.id) == "complete"
+    db.expire_all()
+    done = db.get(Job, job.id)
+    assert done is not None and done.status is RunStatus.COMPLETE, done.error if done else None
+    found = meshes(db, head)
+    assert sorted(e.lod or 0 for e in found.values()) == [0, 1]
+    assert scan_progress.job_progress(db, done).step == "ready"
+
+
+def test_bounds_follow_the_scan_pose() -> None:
+    transform = matrix([1.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0])
+    assert apply(transform, np.array([[0.0, 0.0, 0.0]]))[0].tolist() == [1.0, 0.0, 2.0]

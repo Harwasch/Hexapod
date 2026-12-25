@@ -55,7 +55,7 @@ class SceneScan(UUIDPrimaryKeyMixin, Base):
     method: Mapped[str] = mapped_column(default="origin")
     seed: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     residuals: Mapped[dict[str, float]] = mapped_column(JSONB, default=dict)
-    quality: Mapped[Literal["fast", "high", "max"] | None]
+    quality: Mapped[Literal["fast", "high", "max", "auto"] | None]
     capture_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("captures.id", ondelete="SET NULL"), unique=True
     )
@@ -73,6 +73,16 @@ class SceneScan(UUIDPrimaryKeyMixin, Base):
     device_hash: Mapped[str | None] = mapped_column(String(64), index=True)
     # The phone named an existing place. Not a new room for the daily budget.
     joined: Mapped[bool] = mapped_column(default=False)
+    # The phone's own count of its bundle upload, 0-1 (POST .../upload-progress).
+    upload_fraction: Mapped[float | None]
+    upload_reported_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The newest Make it better run (photo-mesh with overrides) and which option it was.
+    improve_option: Mapped[Literal["detail", "texture", "area"] | None]
+    improve_job_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("jobs.id", ondelete="SET NULL", deferrable=True, initially="DEFERRED"),
+        unique=True,
+        index=True,
+    )
 
 
 class Sensor(UUIDPrimaryKeyMixin, Base):

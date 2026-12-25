@@ -1,0 +1,7 @@
+# The photo-mesh publish on the worker, with a stand-in for the OpenMVS stage.
+name: t-mesh
+version: 1
+description: Mesh levels (stand-in), published into the scan's place.
+inputs: []
+stages:
+  - { id: mesh, impl: t_mesh_lods }

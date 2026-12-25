@@ -19,13 +19,14 @@ def agent_layer(layer: str) -> bool:
 def publisher(element_id: str) -> str | None:
     """The sensor whose evidence an element belongs to, from its stable id.
 
-    kf:<sensor>:<ms>, mesh:<sensor>:<anchor> and tile:kf:<sensor>:<ms>. Shared
+    kf:<sensor>:<ms>, mesh:<sensor>:<anchor>, tile:kf:<sensor>:<ms> and the scan's
+    textured mesh levels real:<sensor>:... (app/worker/mesh_publish.py). Shared
     elements (tile:place, agent, library) have no single publisher.
     """
     parts = element_id.split(":")
     if parts[0] == "tile" and len(parts) > 2 and parts[1] == "kf":
         return parts[2]
-    if parts[0] in ("kf", "mesh") and len(parts) > 2:
+    if parts[0] in ("kf", "mesh", "real") and len(parts) > 2:
         return parts[1]
     return None
 

@@ -273,3 +273,31 @@ def test_new_phone_places_follow_the_installation_but_joining_by_id_grants_nothi
     assert keys.get(f"{ROOT}/{foreign}/snapshot", headers=browser).status_code == 404
     assert keys.delete(f"{ROOT}/{place}", headers=ADMIN).status_code == 204
     assert keys.get(ROOT, headers=browser).status_code == 401
+
+
+def test_browser_reads_progress_and_asks_make_it_better_only_for_its_scans(
+    keys: TestClient,
+) -> None:
+    owner, place = paired(keys)
+    other, _ = paired(keys)
+    browser = sign_in(keys, owner)
+    path = f"{ROOT}/{place}"
+    codes = {}
+    for name, device in (("own", owner), ("other", other)):
+        scan = str(uuid4())
+        keys.post(
+            ROOT + "/phone",
+            headers=device,
+            json={"name": "Room", "scanId": scan, "placeId": place},
+        )
+        keys.post(ROOT + "/phone/" + scan + "/stop", headers=device)
+        codes[name] = (
+            keys.get(f"{path}/scans/{scan}/progress", headers=browser).status_code,
+            keys.get(f"{path}/scans/{scan}/improve-options", headers=browser).status_code,
+            # Accepted past auth; no archive yet.
+            keys.post(
+                f"{path}/scans/{scan}/improve", headers=browser, json={"option": "detail"}
+            ).status_code,
+        )
+    assert codes == {"own": (200, 200, 409), "other": (404, 404, 404)}
+    assert keys.get(f"{path}/activity", headers=browser).status_code == 200

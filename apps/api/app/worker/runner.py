@@ -85,6 +85,7 @@ from app.worker import (
     alerts,
     claim,
     events,
+    mesh_publish,
     outputs,
     params,
     photo,
@@ -108,6 +109,7 @@ from app.worker.pipeline_bridge import (
     CALL_BOOK,
     DEFAULT_ALIGN_MAX_FRAMES,
     LIVE_PAYLOAD_NAME,
+    MESH_IMPLS,
     PIPELINE_DIR,
     SITE_CONTEXT,
     ArtifactRef,
@@ -756,7 +758,7 @@ class JobSupervisor:
         ]
         # Final cameras, evaluation and stop lines land as the stage ends; read them now,
         # before a heartbeat could, so the finished step keeps it for the viewer.
-        if step.impl != "textured_mesh":
+        if step.impl not in MESH_IMPLS:
             self._report_progress(db, step, workdir_root)
         steps.finish_step(
             db,
@@ -881,6 +883,20 @@ class JobSupervisor:
                 db.rollback()
                 return self._dead_letter(db, job, f"photo layer refused: {error}")
             log.info("worker: job %s published its photo layer: %s", job.id, summary)
+        levels = state.ref(mesh_publish.ARTIFACT)
+        if levels is not None:
+            # photo-mesh: the textured mesh levels go into the scan's place, in the same
+            # commit as the job's completion below (app/worker/mesh_publish.py).
+            if not self._still_ours(db, job):
+                return "lost"
+            try:
+                summary = mesh_publish.publish(
+                    db, job.capture_id, job.id, self._config.workdir_for(job.id) / levels.path
+                )
+            except mesh_publish.MeshRefusedError as error:
+                db.rollback()
+                return self._dead_letter(db, job, f"mesh refused: {error}")
+            log.info("worker: job %s published its mesh levels: %s", job.id, summary)
         ref = state.ref("registration.json")
         document = (
             registration.Registration.read(self._config.workdir_for(job.id) / ref.path)
@@ -1221,7 +1237,7 @@ class JobSupervisor:
 
     @staticmethod
     def _report_running(db: Session, step: JobStep, workdir_root: Path, state: _RunState) -> None:
-        if step.impl != "textured_mesh":
+        if step.impl not in MESH_IMPLS:
             JobSupervisor._report_progress(db, step, workdir_root)
             return
 

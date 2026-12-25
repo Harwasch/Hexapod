@@ -1,0 +1,162 @@
+"""One step bar for a scan (contracts §2): what is happening now, in words.
+
+`Uploading 42% -> Aligning photos -> Building mesh -> Texturing -> Ready`, read from what
+the server can see:
+
+- no archive yet (still recording, or the phone has not registered the bundle):
+  `preparing`;
+- the bundle upload: `uploading`, the larger of the parts the phone has asked to sign
+  (`parts_completed / parts_total`, which moves only once per 32-part window) and the
+  fraction the phone reports itself (POST .../upload-progress); an aborted or failed
+  upload is `failed` / "Upload failed";
+- the build job's steps: normalize and pose are `aligning`; the OpenMVS stage is
+  `meshing` while it densifies, meshes and refines (its `modelPhase` "mesh", fraction =
+  finished commands / commands) and `texturing` from TextureMesh on (phases "texture",
+  "materials", "export"); other stages of the older recipes (training, the Fast photo
+  pass, packaging) count as `meshing`; a complete job is `ready`.
+
+A failed job names the step it failed in, with "Alignment failed", "Mesh failed" or
+"Texturing failed". `improve` is the scan's Make it better job in the same shape.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+from uuid import uuid5
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.models import Capture, Job
+from app.models.base import utcnow
+from app.models.enums import RunStatus, UploadStatus
+from app.models.job import JobStep
+from app.models.scene import SceneScan
+from app.schemas import scene as s
+
+FAILED_WORDS: dict[str, str] = {
+    "uploading": "Upload failed",
+    "aligning": "Alignment failed",
+    "meshing": "Mesh failed",
+    "texturing": "Texturing failed",
+}
+ALIGNING_STAGES = {"normalize", "pose", "georeference", "align", "mask"}
+MESH_IMPLS = {"textured_mesh", "textured_mesh_lods"}
+TEXTURE_PHASES = {"texture", "materials", "export"}
+
+
+def _latest(*times: datetime | None) -> datetime:
+    known = [t for t in times if t is not None]
+    return max(known) if known else utcnow()
+
+
+def _fraction(done: Any, total: Any) -> float | None:
+    if isinstance(done, int | float) and isinstance(total, int | float) and total > 0:
+        return float(min(max(done / total, 0.0), 1.0))
+    return None
+
+
+def _step_of(step: JobStep) -> tuple[s.ProgressStep, float | None]:
+    metrics = step.metrics or {}
+    progress = metrics.get("progress") or {}
+    if step.stage_id in ALIGNING_STAGES:
+        return "aligning", None if step.status != RunStatus.COMPLETE else 1.0
+    if step.impl in MESH_IMPLS:
+        phase = metrics.get("modelPhase")
+        if phase in TEXTURE_PHASES:
+            done = progress.get("done", 0) if phase != "texture" else -1
+            total = progress.get("total", 1) if phase != "texture" else 0
+            # TextureMesh, then each export command: texture is step 0 of total + 1.
+            return "texturing", _fraction(done + 1, total + 1)
+        if phase == "mesh":
+            return "meshing", _fraction(progress.get("done"), progress.get("total"))
+        return "meshing", None
+    return "meshing", _fraction(progress.get("done"), progress.get("total"))
+
+
+def job_progress(db: Session, job: Job) -> s.StepProgress:
+    steps = list(
+        db.scalars(select(JobStep).where(JobStep.job_id == job.id).order_by(JobStep.ordinal))
+    )
+    updated = _latest(job.updated_at, *(step.updated_at for step in steps))
+    if job.status == RunStatus.COMPLETE:
+        return s.StepProgress(step="ready", fraction=1.0, updated_at=updated)
+    if job.status in (RunStatus.ERROR, RunStatus.CANCELLED):
+        failing = next(
+            (step for step in steps if step.status in (RunStatus.ERROR, RunStatus.IN_PROGRESS)),
+            None,
+        )
+        if failing is None:
+            # Every stage finished: publishing the result was refused.
+            failing = steps[-1] if steps else None
+        where: s.FailedStep = _step_of(failing)[0] if failing else "aligning"  # type: ignore[assignment]
+        return s.StepProgress(
+            step="failed",
+            failed_step=where,
+            error=FAILED_WORDS[where],
+            updated_at=updated,
+        )
+    if not steps:
+        # Queued: the worker writes the step rows when it starts the run.
+        return s.StepProgress(step="aligning", fraction=0.0, updated_at=updated)
+    current = next((step for step in steps if step.status != RunStatus.COMPLETE), None)
+    if current is None:
+        # Stages done, publishing: the last moment of texturing.
+        return s.StepProgress(step="texturing", fraction=1.0, updated_at=updated)
+    if current.status == RunStatus.NOT_STARTED and current is steps[0]:
+        return s.StepProgress(step="aligning", fraction=0.0, updated_at=updated)
+    step, fraction = _step_of(current)
+    return s.StepProgress(step=step, fraction=fraction, updated_at=updated)
+
+
+def build_job(db: Session, scan: SceneScan) -> Job | None:
+    if scan.build_job_id:
+        return db.get(Job, scan.build_job_id)
+    if scan.quality == "fast" and scan.capture_id:
+        return db.get(Job, uuid5(scan.capture_id, "photo-fullres"))
+    return None
+
+
+def upload_progress(db: Session, scan: SceneScan) -> s.StepProgress:
+    capture = db.get(Capture, scan.capture_id) if scan.capture_id else None
+    files = list(capture.files) if capture is not None else []
+    reported = scan.upload_fraction
+    if not files:
+        if reported is not None:
+            return s.StepProgress(
+                step="uploading", fraction=reported, updated_at=_latest(scan.upload_reported_at)
+            )
+        return s.StepProgress(
+            step="preparing", updated_at=_latest(scan.stopped_at, scan.started_at)
+        )
+    file = files[0]
+    updated = _latest(file.updated_at, scan.upload_reported_at)
+    if file.status == UploadStatus.COMPLETE:
+        if scan.quality is None:
+            # Uploaded; the phone has not asked for a build (build 57 waits for a choice).
+            return s.StepProgress(step="uploading", fraction=1.0, updated_at=updated)
+        return s.StepProgress(step="aligning", fraction=0.0, updated_at=updated)
+    if file.status in (UploadStatus.ABORTED, UploadStatus.ERROR):
+        return s.StepProgress(
+            step="failed",
+            failed_step="uploading",
+            error=FAILED_WORDS["uploading"],
+            updated_at=updated,
+        )
+    parts = _fraction(file.parts_completed, file.parts_total) or 0.0
+    return s.StepProgress(
+        step="uploading", fraction=max(parts, reported or 0.0), updated_at=updated
+    )
+
+
+def progress(db: Session, scan: SceneScan) -> s.ScanProgress:
+    if scan.stopped_at is None:
+        base = s.StepProgress(step="preparing", updated_at=_latest(scan.started_at))
+    else:
+        job = build_job(db, scan)
+        base = job_progress(db, job) if job is not None else upload_progress(db, scan)
+    improve = None
+    if scan.improve_job_id and (job := db.get(Job, scan.improve_job_id)) is not None:
+        improve = job_progress(db, job)
+    return s.ScanProgress(**base.model_dump(), improve=improve)

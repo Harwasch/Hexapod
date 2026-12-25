@@ -16,7 +16,9 @@ class SceneCreate(CamelModel):
     scan_id: UUID | None = None
 
 
-Quality = Literal["fast", "high", "max"]
+# "auto": the automatic photo-mesh build (no choice after Stop). Build 57 phones still
+# send fast/high/max and keep today's behaviour.
+Quality = Literal["fast", "high", "max", "auto"]
 
 
 class ScanRead(CamelModel):
@@ -36,8 +38,10 @@ class ScanRead(CamelModel):
 class ScanBuild(CamelModel):
     scan_id: UUID | None = None
     sensor_id: UUID | None = None
-    quality: Quality
-    keep_improving: bool
+    # Omitted: "auto", the automatic textured mesh build.
+    quality: Quality = "auto"
+    # Omitted: the place's setting stays as it is.
+    keep_improving: bool | None = None
 
 
 class PlaceUpdate(CamelModel):
@@ -122,6 +126,12 @@ class ElementCreate(CamelModel):
     # capture (Quality Fast, app/worker/photo.py), replacing the live preview's photos.
     # Absent: written live.
     source: Literal["live", "capture"] | None = None
+    # Textured mesh levels (`layer: real`, `class: mesh-lod`): 0 is the coarse whole
+    # scan, higher is finer. `url` is the GLB (the element's preview), in the scan's
+    # capture frame; `pose` places it. `triangles` as packed.
+    lod: int | None = Field(default=None, ge=0, le=16)
+    url: str | None = Field(default=None, max_length=512)
+    triangles: int | None = Field(default=None, ge=0)
 
 
 class ElementRead(ElementCreate):
@@ -387,3 +397,73 @@ class PairedPlace(CamelModel):
 
     place_id: UUID
     name: str
+
+
+ProgressStep = Literal[
+    "preparing", "uploading", "aligning", "meshing", "texturing", "ready", "failed"
+]
+FailedStep = Literal["uploading", "aligning", "meshing", "texturing"]
+
+
+class StepProgress(CamelModel):
+    step: ProgressStep
+    # 0-1 within the step, or null when unknown.
+    fraction: float | None = Field(default=None, ge=0, le=1)
+    failed_step: FailedStep | None = None
+    # Short words for a failure ("Upload failed", "Alignment failed", ...).
+    error: str | None = None
+    updated_at: AwareDatetime
+
+
+class ScanProgress(StepProgress):
+    """One step bar: Uploading 42% -> Aligning photos -> Building mesh -> Texturing -> Ready."""
+
+    # The running (or last) Make it better job, in the same shape.
+    improve: StepProgress | None = None
+
+
+class UploadProgress(CamelModel):
+    fraction: float = Field(ge=0, le=1)
+
+
+ImproveId = Literal["detail", "texture", "area"]
+
+
+class ImproveOption(CamelModel):
+    id: ImproveId
+    label: str
+    # Estimated cost range in US dollars, [low, high].
+    usd: tuple[float, float]
+    minutes: int
+    needs_focus: bool = False
+
+
+class ImproveOptions(CamelModel):
+    options: list[ImproveOption]
+
+
+class Focus(CamelModel):
+    # Scene (place) frame, metres.
+    center: tuple[FiniteFloat, FiniteFloat, FiniteFloat]
+    radius_m: FiniteFloat = Field(gt=0, le=50)
+
+
+class ImproveRequest(CamelModel):
+    option: ImproveId
+    focus: Focus | None = None
+
+
+class ImproveAccepted(CamelModel):
+    job_id: UUID
+    option: ImproveId
+    usd: tuple[float, float]
+
+
+class ActivitySpan(CamelModel):
+    start: AwareDatetime
+    end: AwareDatetime
+
+
+class Activity(CamelModel):
+    spans: list[ActivitySpan]
+    last_change_at: AwareDatetime | None

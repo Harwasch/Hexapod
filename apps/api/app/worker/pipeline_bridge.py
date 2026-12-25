@@ -53,6 +53,7 @@ def ensure_importable(directory: Path = PIPELINE_DIR) -> None:
 
 ensure_importable()
 
+import mesh_estimate  # noqa: E402
 from adapters import FakeAdapter, LocalTransfer, SubprocessAdapter  # noqa: E402
 from alignment import (  # noqa: E402
     DEFAULT_MAX_FRAMES as DEFAULT_ALIGN_MAX_FRAMES,
@@ -91,7 +92,7 @@ from errors import (  # noqa: E402
 )
 from executor import RunResult, execute  # noqa: E402
 from harmonics import check_degree as check_sh_degree  # noqa: E402
-from live import MODEL_PHASES  # noqa: E402
+from live import MESH_IMPLS, MODEL_PHASES  # noqa: E402
 from live import latest as latest_live  # noqa: E402
 from live import records as live_records  # noqa: E402
 from live_payload import LOCAL_NAME as LIVE_PAYLOAD_NAME  # noqa: E402
@@ -112,6 +113,7 @@ __all__ = [
     "CALL_BOOK",
     "DEFAULT_ALIGN_MAX_FRAMES",
     "LIVE_PAYLOAD_NAME",
+    "MESH_IMPLS",
     "MODEL_PHASES",
     "PIPELINE_DIR",
     "PLATFORM_WORDS",
@@ -159,6 +161,7 @@ __all__ = [
     "live_checkpoint_keys",
     "live_records",
     "load_recipe",
+    "mesh_estimate",
     "parse_quality_gate",
     "plan_recipe",
     "rates_from_env",

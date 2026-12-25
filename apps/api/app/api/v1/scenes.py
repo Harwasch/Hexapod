@@ -41,12 +41,15 @@ from app.models.scene import (
 )
 from app.schemas import scene as s
 from app.services import (
+    activity,
     browser_pairing,
     keyframes,
     live_wake,
     place_lod,
     place_retention,
     scan_build,
+    scan_improve,
+    scan_progress,
 )
 from app.services.errors import (
     ConflictError,
@@ -1038,7 +1041,80 @@ def build_scan(
     if scan.quality and scan.quality != value.quality:
         raise ConflictError("Quality already selected")
     scan.quality = value.quality
-    head.keep_improving = value.keep_improving
+    if value.keep_improving is not None:
+        head.keep_improving = value.keep_improving
     scan_build.dispatch(db, scan, background)
     db.commit()
     return describe(db, head, scan)
+
+
+def owned_scan(
+    db: Session, request: Request, scene_id: UUID, scan_id: UUID, *, lock: bool = False
+) -> SceneScan:
+    """A visit of this place the caller may act on (the same rules as Build)."""
+    head = scene(db, scene_id, lock=lock)
+    scan_build.authorize(head, phone=request.state.api_credential == "phone")
+    stmt = select(SceneScan).where(
+        SceneScan.id == scan_id, SceneScan.scene_id == scene_id, SceneScan.deleted_at.is_(None)
+    )
+    found = db.scalar(stmt.with_for_update() if lock else stmt)
+    if found is None:
+        raise NotFoundError("scan", scan_id)
+    check_scan(request, found)
+    if (
+        request.state.api_credential == "browser"
+        and found.device_hash != request.state.browser_device
+    ):
+        raise NotFoundError("scan", scan_id)
+    return found
+
+
+@router.get("/{scene_id}/scans/{scan_id}/progress", dependencies=[RequireBuild])
+def scan_progress_read(
+    scene_id: UUID, scan_id: UUID, request: Request, db: DbSession
+) -> s.ScanProgress:
+    return scan_progress.progress(db, owned_scan(db, request, scene_id, scan_id))
+
+
+@router.post("/{scene_id}/scans/{scan_id}/upload-progress", dependencies=[RequireBuild])
+def upload_progress(
+    scene_id: UUID, scan_id: UUID, value: s.UploadProgress, request: Request, db: DbSession
+) -> s.ScanProgress:
+    """The phone's count of its bundle upload, at most every 2 s; the last value is served."""
+    found = owned_scan(db, request, scene_id, scan_id, lock=True)
+    found.upload_fraction = value.fraction
+    found.upload_reported_at = utcnow()
+    db.commit()
+    return scan_progress.progress(db, found)
+
+
+@router.get("/{scene_id}/scans/{scan_id}/improve-options", dependencies=[RequireBuild])
+def improve_options(
+    scene_id: UUID, scan_id: UUID, request: Request, db: DbSession
+) -> s.ImproveOptions:
+    return scan_improve.options(owned_scan(db, request, scene_id, scan_id))
+
+
+@router.post("/{scene_id}/scans/{scan_id}/improve", dependencies=[RequireBuild], status_code=202)
+def improve_scan(
+    scene_id: UUID,
+    scan_id: UUID,
+    value: s.ImproveRequest,
+    request: Request,
+    db: DbSession,
+    settings: SettingsDep,
+    background: BackgroundTasks,
+) -> s.ImproveAccepted:
+    found = owned_scan(db, request, scene_id, scan_id, lock=True)
+    return scan_improve.improve(db, found, value, settings, background)
+
+
+@router.get("/{scene_id}/activity", dependencies=viewer)
+def scene_activity(
+    scene_id: UUID,
+    db: DbSession,
+    start: Annotated[AwareDatetime | None, Query(alias="from")] = None,
+    end: Annotated[AwareDatetime | None, Query(alias="to")] = None,
+) -> s.Activity:
+    scene(db, scene_id)
+    return activity.activity(db, scene_id, start, end)
