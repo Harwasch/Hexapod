@@ -38,7 +38,10 @@ export const photo: Factory = ({ state, preview, renderer, invalidate, camera, l
     });
   const stats = renderer.domElement.dataset;
   const loaded = new Map<string, Item>();
-  const loading = new Map<string, { version: number; max: number; abort: AbortController }>();
+  const loading = new Map<
+    string,
+    { version: number; max: number; abort: AbortController; spz: boolean }
+  >();
   const failed = new Map<string, number>();
   // Keep the decision after a drawn tile releases its photo textures. A seek
   // or a new photo revision must never inherit another revision's decision.
@@ -82,6 +85,9 @@ export const photo: Factory = ({ state, preview, renderer, invalidate, camera, l
       stats.photoLevel = max ? "coarse" : "full";
       patch.mesh.onAfterRender = () => {
         if (!stats.photoAt && patch.mesh.geometry.index?.count) stats.photoAt = String(Date.now());
+        // The first tile usually follows within a second. Fetch Spark now that
+        // a photo is on screen, never while the first photo still loads.
+        if (!library) void streaming().catch(() => undefined);
       };
       return {
         version,
@@ -124,7 +130,7 @@ export const photo: Factory = ({ state, preview, renderer, invalidate, camera, l
   const key = (e: Element, max: number) => String(e.version) + "@" + String(max);
   function start(e: Element, max: number) {
     const abort = new AbortController();
-    loading.set(e.id, { version: e.version, max, abort });
+    loading.set(e.id, { version: e.version, max, abort, spz: e.class === "spz" });
     void load(e, abort.signal, max)
       .then((item) => {
         if (abort.signal.aborted) {
@@ -233,10 +239,16 @@ export const photo: Factory = ({ state, preview, renderer, invalidate, camera, l
         }
         passes.push([missing, coarse, COARSE], [splats, 0, FINE]);
         if (!missing.some((e) => !failed.has(key(e, coarse)))) passes.push([sharpen, 0, FINE]);
+        // Tiles count only tiles in flight. A scan's stream of new photos kept
+        // two or more coarse reads open and held its first tile for seconds.
+        const busy = (list: Element[]) =>
+          list === splats
+            ? [...loading.values()].filter((request) => request.spz).length
+            : loading.size;
         for (const [list, max, limit] of passes) {
           list.sort((a, b) => distance(a) - distance(b));
           for (const e of list) {
-            if (loading.size >= limit) break;
+            if (busy(list) >= limit) break;
             if ((failed.get(key(e, max)) ?? 0) > Date.now()) continue;
             start(e, max);
           }
