@@ -389,3 +389,42 @@ test("a new photo revision invalidates a tile decision even on seek", async () =
     await layer.dispose?.();
   }
 });
+
+// Live scan: new photos keep arriving while the first tile waits to load.
+test("a tile starts loading while newer photos are still being read", async () => {
+  const state = memory();
+  vi.stubGlobal("createImageBitmap", () => Promise.resolve({ close: vi.fn() }));
+  const requests: number[] = [];
+  const layer = photo({
+    read: vi.fn(),
+    state,
+    renderer: { domElement: document.createElement("canvas") } as WebGLRenderer,
+    camera: new PerspectiveCamera(),
+    invalidate: vi.fn(),
+    preview: (version) => {
+      requests.push(version);
+      if (version === 4) return Promise.resolve(new Uint8Array([4]).buffer);
+      // Photos after the first stay in flight for the whole test.
+      return version === 1
+        ? Promise.resolve(patchBytes())
+        : new Promise<ArrayBuffer>(() => undefined);
+    },
+  });
+  const put = publish(state);
+  try {
+    put("f1", 1, []);
+    layer.frame?.(1);
+    await vi.waitFor(() => expect(layer.group.children).toHaveLength(1));
+    put("f2", 2, []);
+    put("f3", 3, []);
+    layer.frame?.(3);
+    expect(requests).toEqual([1, 2, 3]);
+    put("tile", 4, ["f1"]);
+    layer.frame?.(4);
+    expect(requests).toContain(4);
+    await vi.waitFor(() => expect(layer.group.children.map((c) => c.name)).toContain("spz-4"));
+  } finally {
+    vi.unstubAllGlobals();
+    await layer.dispose?.();
+  }
+});

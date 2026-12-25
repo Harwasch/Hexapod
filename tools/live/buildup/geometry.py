@@ -122,10 +122,11 @@ class Frame:
         u, v = (x + 0.5) / w, (y + 0.5) / h
         local = np.column_stack(((u - cx) * d / fx, (cy - v) * d / fy, -d))
         centres = Rotation.from_quat(self.pose[3:]).apply(local) + self.pose[:3]
-        colors = (
-            self.rgb[(v * self.rgb.shape[0]).astype(int), (u * self.rgb.shape[1]).astype(int)]
-            / 255.0
-        )
+        # Each ray takes the 3 x 3 mean at its centre, not one pixel: video noise
+        # and codec blocks otherwise speckle a splat. A mean over the whole
+        # footprint bled colour across edges (worse p90 on held-out sim frames).
+        image = cv2.blur(self.rgb, (3, 3))
+        colors = image[(v * image.shape[0]).astype(int), (u * image.shape[1]).astype(int)] / 255.0
         footprint = d / min(w * fx, h * fy)
         # V1 depth has no confidence plane. Use support from the four adjacent rays.
         neighbours = np.pad(z, 1)

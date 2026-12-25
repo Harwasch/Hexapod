@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import contextlib
 import json
 
 import aiohttp
@@ -16,6 +17,15 @@ def chunk(anchor: int, x: float, kind: str = "add") -> bytes:
     p.values = (x, 0, 0, x + 1, 0, 0, x, 1, 0)
     p.indices = (0, 1, 2)
     return p.encode()
+
+
+def lines(capsys: pytest.CaptureFixture[str]) -> list[dict]:
+    return [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+
+
+def ignored(capsys: pytest.CaptureFixture[str]) -> list[dict]:
+    """Refusal reports, without the per-piece save metric."""
+    return [e for e in lines(capsys) if e["event"] != "mesh_saved"]
 
 
 class FakeWriter:
@@ -234,7 +244,7 @@ async def test_scan_then_stop_with_an_empty_frame_keeps_the_stored_head(
         archive.offer("phone", remove(anchor), scanning=camera.scanning)
     await archive.flush()
     assert len(writer.stored) == 103 and not writer.removed
-    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    events = ignored(capsys)
     assert events == [
         {"event": "mesh_remove_burst_ignored", "reason": "stopped", "removes": 323, "chunks": 103}
     ]
@@ -251,7 +261,7 @@ async def test_a_burst_while_still_scanning_keeps_the_stored_chunks(
         archive.offer("phone", remove(anchor))
     await archive.flush()
     assert len(writer.stored) == 40 and not writer.removed
-    (event,) = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    (event,) = ignored(capsys)
     assert event["reason"] == "burst" and event["removes"] == 30
 
 
@@ -446,3 +456,120 @@ async def test_conflict_does_not_delete_a_newer_chunk() -> None:
     archive.offer("phone", chunk(0, 8))
     await archive.drain(pause=0)
     assert writer.stored == {"mesh:phone:0": 20, "mesh:phone:1": 30}
+
+
+@pytest.mark.asyncio
+async def test_each_saved_piece_reports_its_wait_since_first_receipt(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = [1000]
+    monkeypatch.setattr("buildup.mesh.ms", lambda: now[0])
+    writer = FakeWriter()
+    archive = MeshArchive(writer)
+    archive.offer("phone", chunk(7, 0))
+    now[0] = 1400
+    archive.offer("phone", chunk(7, 1, "update"))  # coalesced: still waiting since 1000
+    now[0] = 2600
+    await archive.flush()
+    archive.offer("phone", chunk(7, 2, "update"))
+    now[0] = 3000
+    archive.offer("phone", chunk(8, 0))
+    now[0] = 3100
+    await archive.flush()
+    saved = [(e["id"], e["op"], e["lagMs"]) for e in lines(capsys)]
+    assert saved == [
+        ("mesh:phone:7", "upsert", 1600),
+        ("mesh:phone:7", "upsert", 500),
+        ("mesh:phone:8", "upsert", 100),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_update_during_a_save_waits_only_from_the_stored_bytes(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = [1000]
+    monkeypatch.setattr("buildup.mesh.ms", lambda: now[0])
+
+    class Midway(FakeWriter):
+        async def batch(self, values: list[dict]) -> list[dict]:
+            if not self.batches:
+                now[0] = 1500
+                archive.offer("phone", chunk(7, 1, "update"))
+                now[0] = 1800
+            return await super().batch(values)
+
+    archive = MeshArchive(Midway())
+    archive.offer("phone", chunk(7, 0))
+    await archive.flush()
+    now[0] = 2000
+    await archive.flush()
+    # The second save cannot claim the first save's receipt at 1000.
+    assert [e["lagMs"] for e in lines(capsys)] == [800, 1000]
+
+
+async def running(archive: MeshArchive, until, timeout: float = 2.0) -> None:
+    task = asyncio.create_task(archive.run())
+    try:
+        async with asyncio.timeout(timeout):
+            while not until():
+                await asyncio.sleep(0.01)
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+
+@pytest.mark.asyncio
+async def test_a_piece_is_written_shortly_after_it_arrives() -> None:
+    writer = FakeWriter()
+    archive = MeshArchive(writer, interval=0.05)
+    archive.offer("phone", chunk(7, 0))
+    start = asyncio.get_running_loop().time()
+    await running(archive, lambda: writer.writes, timeout=1.0)
+    # The old fixed tick waited up to 2 s before the first request.
+    assert asyncio.get_running_loop().time() - start < 0.5
+    archive.offer("phone", chunk(7, 1, "update"))
+    await running(archive, lambda: len(writer.writes) == 2, timeout=1.0)
+    assert writer.batches == [1, 1]
+
+
+@pytest.mark.asyncio
+async def test_a_reset_spread_over_several_short_windows_is_still_one_burst(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    writer = FakeWriter()
+    archive = MeshArchive(writer, interval=0.02, settle=0.3)
+    await scanned(writer, archive, 40)
+    task = asyncio.create_task(archive.run())
+    try:
+        # Six flush windows pass while 30 removes trickle in; each window alone
+        # would hold fewer than BURST removes.
+        for anchor in range(30):
+            archive.offer("phone", remove(anchor))
+            await asyncio.sleep(0.005)
+        async with asyncio.timeout(2):
+            while archive.pending:
+                await asyncio.sleep(0.01)
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+    assert len(writer.stored) == 40 and not writer.removed
+    (event,) = ignored(capsys)
+    assert event["reason"] == "burst" and event["removes"] == 30
+
+
+@pytest.mark.asyncio
+async def test_a_failed_write_waits_for_the_retry_delay() -> None:
+    class Down(FakeWriter):
+        async def batch(self, values: list[dict]) -> list[dict]:
+            self.batches.append(len(values))
+            raise aiohttp.ClientResponseError(None, (), status=503)  # type: ignore[arg-type]
+
+    writer = Down()
+    archive = MeshArchive(writer, interval=0.01, retry=0.3)
+    archive.offer("phone", chunk(7, 0))
+    with pytest.raises(TimeoutError):
+        await running(archive, lambda: len(writer.batches) > 1, timeout=0.2)
+    assert writer.batches == [1]

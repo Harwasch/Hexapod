@@ -1,9 +1,12 @@
+import asyncio
+import contextlib
 import json
 import struct
 from pathlib import Path
 
 import cv2
 import numpy as np
+import pytest
 
 from buildup.geometry import Frame, Selector, fit, splat_tiles
 from buildup.worker import Camera, Tile
@@ -202,3 +205,95 @@ def test_full_resolution_views_are_read_at_1024():
     )
     with pytest.raises(ValueError, match="Oversized"):
         unpack(row, huge.patch())
+
+
+@pytest.mark.asyncio
+async def test_a_sensors_first_tile_gathers_briefly() -> None:
+    from buildup.worker import Builder
+
+    class Recorder:
+        def __init__(self) -> None:
+            self.committed: list[tuple[str, float]] = []
+
+        async def commit(self, element: dict, blob: bytes, expected: int = 0) -> int:
+            self.committed.append((element["id"], asyncio.get_running_loop().time()))
+            return 1
+
+    writer = Recorder()
+    builder = Builder(writer, None, gather=0.3, first=0.05)  # type: ignore[arg-type]
+    loop = asyncio.get_running_loop()
+    task = asyncio.create_task(builder.publish())
+    try:
+        first = example()
+        start = loop.time()
+        await builder.add(first)
+        async with asyncio.timeout(2):
+            while not any(k.startswith("tile:") for k, _ in writer.committed):
+                await asyncio.sleep(0.005)
+        assert loop.time() - start < 0.2
+        second = example()
+        second.ms = 3000
+        start = loop.time()
+        await builder.add(second)
+        async with asyncio.timeout(2):
+            while sum(k.startswith("tile:") for k, _ in writer.committed) < 2:
+                await asyncio.sleep(0.005)
+        # Later keyframes still gather into a shared tile.
+        assert loop.time() - start >= 0.3
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+    assert [k for k, _ in writer.committed] == [
+        "kf:phone:1000",
+        "tile:kf:phone:1000",
+        "kf:phone:3000",
+        "tile:kf:phone:3000",
+    ]
+
+
+def test_first_tile_colours_match_held_out_frames_better_than_single_pixels() -> None:
+    """PSNR of a 2-frame tile against clean views it never saw (VP8-like noisy input)."""
+    from scipy.spatial import cKDTree  # type: ignore[import-untyped]
+
+    from buildup.geometry import supported_depth
+
+    rng = np.random.default_rng(5)
+    lens = np.array([0.72, 1.28, 0.5, 0.5])
+
+    def frame(t: float, clean: bool = False) -> Frame:
+        pose = path(t)
+        rgb, mm = render(BASE, pose, 360)
+        if not clean:
+            rgb = np.clip(rgb + rng.normal(0, 8, rgb.shape), 0, 255).astype(np.uint8)
+            _, jpeg = cv2.imencode(".jpg", rgb, [cv2.IMWRITE_JPEG_QUALITY, 60])
+            decoded = cv2.imdecode(jpeg, cv2.IMREAD_UNCHANGED)
+            assert decoded is not None
+            rgb = decoded
+        return Frame("p", int(t * 1000), np.array(pose), lens, supported_depth(mm), rgb)
+
+    def centre_pixels(f: Frame) -> np.ndarray:
+        h, w = f.depth.shape
+        y, x = np.nonzero((f.depth >= 150) & (f.depth <= 10000))
+        rows, cols = f.rgb.shape[:2]
+        return f.rgb[((y + 0.5) / h * rows).astype(int), ((x + 0.5) / w * cols).astype(int)] / 255
+
+    def psnr(tile: list[np.ndarray]) -> float:
+        cloud = fit(tile)
+        tree = cKDTree(cloud.means)
+        errors = []
+        for t in (0.3, 0.9):
+            held = frame(t, clean=True)
+            distance, nearest = tree.query(held.samples()[:, :3])
+            near = distance < 0.03
+            errors.append((cloud.rgb[nearest[near]] - centre_pixels(held)[near]) ** 2)
+        return float(10 * np.log10(1 / np.concatenate(errors).mean()))
+
+    train = [frame(0.0), frame(0.6)]
+    samples = [f.samples() for f in train]
+    single = [
+        np.column_stack((s[:, :3], centre_pixels(f), s[:, 6:]))
+        for f, s in zip(train, samples, strict=True)
+    ]
+    # 26.7 vs 25.6 dB when measured; the single-pixel colours are the old sampler.
+    assert psnr(samples) >= psnr(single) + 0.5

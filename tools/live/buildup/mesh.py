@@ -2,8 +2,10 @@
 
 One element per chunk, `mesh:<sensor>:<anchor>`, layer mesh, class chunk, with
 the exact v1 add/replace packet as preview bytes and an identity pose (mesh
-vertices are already in the place frame). Updates are coalesced per chunk and
-written at most every `interval` seconds; a remove packet tombstones the id.
+vertices are already in the place frame). Updates are coalesced per chunk: a
+write starts `interval` seconds after the first unwritten change and the next
+one collects whatever arrived meanwhile. A failed write waits `retry` seconds.
+A remove packet tombstones the id.
 Append-only: each write is a new revision of the same stable id.
 
 Removes are trusted only while the phone's scan records: ARKit merges anchors
@@ -79,13 +81,26 @@ class Change:
     # A refused remove must leave even the most recent unflushed bytes intact.
     previous: Change | None = None
     uncertain: bool = False
+    # Worker ms of the oldest unsaved receipt this change carries (coalesced
+    # updates keep it), so a saved line reports how long the change waited.
+    since: int = 0
+    # Worker ms when this change's own bytes arrived.
+    created: int = 0
 
 
 @dataclass
 class MeshArchive:
     writer: object  # buildup.worker.Writer
-    interval: float = 2.0
+    # A fixed 2 s tick held each piece about 1.2 s (p50) on the simulated
+    # phone before its request even started. Coalesce briefly instead.
+    interval: float = 0.4
+    retry: float = 2.0
+    # A sensor's removes wait until none arrived for `settle` seconds, so the
+    # burst guard always judges one reset whole, however short `interval` is.
+    settle: float = 0.3
     pending: dict[str, Change] = field(default_factory=dict)
+    offered: asyncio.Event = field(default_factory=asyncio.Event)
+    held: set[str] = field(default_factory=set)
     versions: dict[str, int] = field(default_factory=dict)
     # Removes refused per sensor since the last flush, reported once per flush.
     refused: dict[tuple[str, str], int] = field(default_factory=dict)
@@ -95,17 +110,24 @@ class MeshArchive:
         if packet.kind in ("add", "update"):
             if not packet.values or not packet.indices:
                 return
-            item = element(sensor, packet, ms())
-            self.pending[item["id"]] = Change(item, data)
+            now = ms()
+            item = element(sensor, packet, now)
+            prior = self.pending.get(item["id"])
+            since = prior.since if prior else now
+            self.pending[item["id"]] = Change(item, data, since=since, created=now)
+            self.offered.set()
         elif packet.kind == "remove":
             if scanning is False:
                 self.refuse(sensor, "stopped", 1)
                 return
             key = f"mesh:{sensor}:{packet.anchor}"
             prior = self.pending.get(key)
+            now = ms()
+            since = prior.since if prior else now
             if prior and prior.item is None:
                 prior = prior.previous
-            self.pending[key] = Change(None, b"", scanning is None, prior)
+            self.pending[key] = Change(None, b"", scanning is None, prior, since=since, created=now)
+            self.offered.set()
 
     def discard_remove(self, key: str) -> None:
         previous = self.pending.pop(key).previous
@@ -143,12 +165,23 @@ class MeshArchive:
                 self.discard_remove(key)
                 self.refuse(owner(key), "stopped", 1)
 
-    def guard(self) -> None:
-        """Keep the stored chunks when one flush would remove most of a sensor's mesh."""
+    def guard(self, settle: float = 0.0) -> set[str]:
+        """Keep the stored chunks when one flush would remove most of a sensor's mesh.
+
+        Returns the removes held back because their sensor's run of removes
+        may still be arriving (newest younger than `settle` seconds).
+        """
         removes: dict[str, list[str]] = {}
         for key, change in self.pending.items():
             if change.item is None:
                 removes.setdefault(owner(key), []).append(key)
+        held: set[str] = set()
+        if settle > 0:
+            now = ms()
+            for sensor, keys in list(removes.items()):
+                if now - max(self.pending[k].created for k in keys) < settle * 1000:
+                    held.update(keys)
+                    del removes[sensor]
         for sensor, keys in removes.items():
             known = {k for k in [*self.versions, *self.pending] if owner(k) == sensor}
             if len(keys) >= BURST and 2 * len(keys) > len(known):
@@ -159,8 +192,10 @@ class MeshArchive:
             chunks = sum(1 for k in {*self.versions, *self.pending} if owner(k) == sensor)
             ignored(reason, count, chunks)
         self.refused = {}
+        return held
 
-    async def flush(self) -> None:
+    async def flush(self, settle: float = 0.0) -> None:
+        self.held = set()
         # A timeout (including cancellation while announcing) can happen
         # after the server committed. Reconcile before sending anything again.
         if any(value.uncertain for value in self.pending.values()):
@@ -170,19 +205,34 @@ class MeshArchive:
                 logger.warning("Mesh resync unavailable, retrying")
                 return
         await self.verify_pins()
-        self.guard()
+        self.held = held = self.guard(settle)
         # Keep changes visible to left() and newer offers until acknowledged.
-        items = [(k, v) for k, v in self.pending.items() if not v.verify]
+        items = [(k, v) for k, v in self.pending.items() if not v.verify and k not in held]
         for start in range(0, len(items), GROUP):
             group = [(k, v) for k, v in items[start : start + GROUP] if self.pending.get(k) is v]
             if group:
                 await self.write_group(group)
 
+    def saved(self, key: str, change: Change) -> None:
+        """One line per stored piece: the wait from receipt to the server's acknowledgement."""
+        line = {
+            "event": "mesh_saved",
+            "id": key,
+            "op": "remove" if change.item is None else "upsert",
+            "lagMs": ms() - change.since if change.since else None,
+        }
+        print(json.dumps(line), flush=True)
+
     def acknowledge(self, key: str, change: Change) -> None:
         if self.pending.get(key) is change:
             del self.pending[key]
-        elif (newer := self.pending.get(key)) and newer.previous is change:
+            return
+        newer = self.pending.get(key)
+        if newer and newer.previous is change:
             newer.previous = None
+        if newer:
+            # Everything up to this change's bytes is stored now.
+            newer.since = max(newer.since, change.created)
 
     async def write_group(self, group: list[tuple[str, Change]]) -> None:
         """One atomic batch request. A conflict or an old API falls back to single writes."""
@@ -223,6 +273,7 @@ class MeshArchive:
                 self.versions.pop(key, None)
             else:
                 self.versions[key] = int(result["version"])
+            self.saved(key, change)
             self.acknowledge(key, change)
 
     async def write(self, key: str, change: Change) -> None:
@@ -252,6 +303,7 @@ class MeshArchive:
                 raise
             logger.warning("Mesh chunk unavailable, retrying")
             return
+        self.saved(key, change)
         self.acknowledge(key, change)
 
     async def resync(self) -> None:
@@ -285,5 +337,15 @@ class MeshArchive:
 
     async def run(self) -> None:
         while True:
+            await self.offered.wait()
             await asyncio.sleep(self.interval)
-            await self.flush()
+            self.offered.clear()
+            attempted = dict(self.pending)
+            await self.flush(self.settle)
+            left = {k for k, v in attempted.items() if self.pending.get(k) is v}
+            # Newer offers re-arm `offered`. Removes still settling go next
+            # round; anything else this flush could not store (a failure, an
+            # unverified pin) tries again after `retry`.
+            if left:
+                await asyncio.sleep(self.retry if left - self.held else self.settle)
+                self.offered.set()

@@ -10,7 +10,9 @@ import psycopg
 NAME = os.getenv("LIVE_DEV_DB", "twin_live_dev")
 if not re.fullmatch(r"twin_live_dev(?:_[a-z0-9]+)?", NAME):
     raise ValueError("Expected a dedicated live development database")
-BASE = f"postgresql://postgres@127.0.0.1:{os.getenv('LIVE_DEV_PG_PORT', '55441')}/"
+BASE = os.getenv(
+    "LIVE_DEV_PG", f"postgresql://postgres@127.0.0.1:{os.getenv('LIVE_DEV_PG_PORT', '55441')}/"
+)
 
 
 def prepare() -> None:

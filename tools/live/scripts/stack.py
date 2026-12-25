@@ -21,7 +21,9 @@ from link import post, scene_headers
 ROOT = Path(__file__).resolve().parents[3]
 API = ROOT / "apps/api"
 BIN = Path.home() / ".cache/live-reality-tools"
-DB = f"postgresql://postgres@127.0.0.1:{os.getenv('LIVE_DEV_PG_PORT', '55441')}/"
+DB = os.getenv(
+    "LIVE_DEV_PG", f"postgresql://postgres@127.0.0.1:{os.getenv('LIVE_DEV_PG_PORT', '55441')}/"
+)
 PY = API / ".venv/bin/python"
 
 

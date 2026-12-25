@@ -391,3 +391,32 @@ def test_slow_low_bitrate_scan_keeps_frames_through_ambiguous_prints(capsys) -> 
     counters = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert counters["attempts"] == 20 and counters["arrival"] == 0
     assert counters["fallbacks"] > 0
+
+
+def test_a_lost_pose_is_interpolated_from_its_neighbours() -> None:
+    """30 Hz poses on the lossy lane: the frame's own pose packet never arrived."""
+    from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
+
+    def turning(ms: int) -> tuple[float, ...]:
+        # 90 degrees/s about up, walking 0.5 m/s: a brisk hand-held sweep.
+        q = Rotation.from_euler("y", 90 * ms / 1000, degrees=True).as_quat()
+        return (0.5 * ms / 1000, 1.5, 0.0, *q.tolist())
+
+    camera = Camera(scanning=True)
+    stamp = 1033
+    camera.update("frame", json.dumps({"ms": stamp, "k": LENS.tolist()}).encode())
+    for ms in (967, 1000, 1067, 1100):  # 1033 was dropped
+        camera.update("pose", Packet("pose", ms, turning(ms)).encode())
+    camera.update("depth", Packet("depth", stamp, width=1, height=1, indices=(900,)).encode())
+    match = camera.match(stamp)
+    assert match is not None
+    truth = np.array(turning(stamp))
+    angle = (Rotation.from_quat(match[1][3:]).inv() * Rotation.from_quat(truth[3:])).magnitude()
+    # The nearest neighbour was 33 ms away: 3 degrees and 1.6 cm off.
+    assert np.degrees(angle) < 0.05
+    assert np.linalg.norm(match[1][:3] - truth[:3]) < 0.001
+    # A received pose is used exactly as sent.
+    camera.selector = type(camera.selector)()
+    camera.update("depth", Packet("depth", 1000, width=1, height=1, indices=(900,)).encode())
+    exact = camera.match(1000)
+    assert exact is not None and np.allclose(exact[1], turning(1000))
