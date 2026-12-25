@@ -63,3 +63,19 @@ def test_a_downscaled_preview_is_built_once(
         assert client.get(url).content == first.content
     assert calls == [1]
     assert not any("scene_previews.content" in sql for sql in again), again
+
+
+def test_json_is_compressed_and_preview_bytes_are_not(client: TestClient, db: Session) -> None:
+    """A snapshot is tens of kilobytes of JSON that gzips about tenfold; a preview is a JPEG
+    already, so compressing it would spend the API's one CPU for nothing."""
+    scene_id = place(client, db, "Zipped", 6)
+    gzip = {"Accept-Encoding": "gzip"}
+    snapshot = client.get(f"{ROOT}/{scene_id}/snapshot", headers=gzip)
+    assert snapshot.headers.get("content-encoding") == "gzip"
+    assert "Accept-Encoding" in snapshot.headers["vary"]
+    assert snapshot.json()["scene"]["id"] == scene_id
+    cover = client.get(ROOT).json()[0]["thumbnailVersion"]
+    for path in (f"previews/{cover}", f"thumbnail/{cover}"):
+        response = client.get(f"{ROOT}/{scene_id}/{path}", headers=gzip)
+        assert response.status_code == 200
+        assert "content-encoding" not in response.headers, path

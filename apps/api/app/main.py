@@ -16,11 +16,13 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
+from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES
 
 from app.api.deps import restrict_phone_routes, scope_agent_request
 from app.api.v1.ask import router as ask_router
@@ -299,6 +301,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "slow request %s %s took %.0f ms", request.method, request.url.path, elapsed_ms
             )
         return response
+
+    # Outermost, so every JSON answer leaves compressed when the client accepts it (a place
+    # snapshot is ~40 kB of JSON and ~5 kB gzipped; Fly's proxy does not compress). Not the
+    # binary routes: previews and covers are JPEG already, and LOD meshes and tiles are
+    # large enough that compressing them per request would cost the API's one shared CPU
+    # more than the transfer it saves. Level 6: most of level 9's ratio at a third the CPU.
+    app.add_middleware(
+        GZipMiddleware,
+        minimum_size=1024,
+        compresslevel=6,
+        exclude_content_types=(*DEFAULT_EXCLUDED_CONTENT_TYPES, "application/octet-stream"),
+    )
 
     @app.exception_handler(NotFoundError)
     async def not_found_handler(_: Request, exc: NotFoundError) -> JSONResponse:
