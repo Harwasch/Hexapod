@@ -8,15 +8,11 @@ import sys
 import tempfile
 import uuid
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import morecantile
 import numpy as np
-import rasterio
 from PIL import Image
-from rasterio.enums import Resampling
-from rasterio.io import MemoryFile
-from rasterio.transform import from_bounds
-from rasterio.warp import reproject
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -32,6 +28,10 @@ from app.schemas.land_image_registrations import (
 from app.services import land_archive_images as images
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.land_rasters import TMS, transparent_tile
+
+if TYPE_CHECKING:
+    # Imported at run time by the functions that use them: rasterio (with GDAL) is ~0.2 s of every API start.
+    pass
 
 
 def scoped(db: Session, workspace_id: uuid.UUID, identifier: uuid.UUID) -> LandImageRegistration:
@@ -158,6 +158,12 @@ def blob(db: Session, row: LandImageRegistration) -> bytes:
 
 
 def tile(db: Session, row: LandImageRegistration, z: int, x: int, y: int) -> bytes:
+    import rasterio
+    from rasterio.enums import Resampling
+    from rasterio.io import MemoryFile
+    from rasterio.transform import from_bounds
+    from rasterio.warp import reproject
+
     if not 0 <= z <= 22 or not 0 <= x < 2 ** (z + 1) or not 0 <= y < 2**z:
         raise NotFoundError("aligned image tile", f"{z}/{x}/{y}")
     bounds = TMS.bounds(morecantile.Tile(x, y, z))

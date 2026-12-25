@@ -4,23 +4,22 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 import numpy as np
-import rasterio
 from numpy.typing import NDArray
 from pydantic import HttpUrl
-from rasterio.enums import Resampling
-from rasterio.io import MemoryFile
-from rasterio.shutil import copy as copy_raster
-from rasterio.vrt import WarpedVRT
 
 from app.analysis.raster_grid import AnalysisGrid, make_grid
 from app.analysis.raster_io import RasterOpener, ReadBudget
 from app.research.providers.base import SourceSpec, fetch_json
 from app.schemas.geojson import Footprint
 from app.schemas.land_rasters import RasterBand, RasterMetadata, RasterRequest, RasterSource
+
+if TYPE_CHECKING:
+    # Imported at run time by the functions that use them: rasterio (with GDAL) is ~0.2 s of every API start.
+    pass
 
 SPEC = SourceSpec(
     id="cop-dem-glo-30",
@@ -97,6 +96,9 @@ def encode_cog(
     names: tuple[str, str] = ("Surface elevation", "Surface slope"),
     tags: dict[str, str] = COPERNICUS_TAGS,
 ) -> bytes:
+    from rasterio.io import MemoryFile
+    from rasterio.shutil import copy as copy_raster
+
     with MemoryFile() as source, MemoryFile() as output:
         with source.open(
             driver="GTiff",
@@ -142,6 +144,10 @@ def padded_bounds(grid: AnalysisGrid) -> list[float]:
 
 
 def analyze(boundary: Footprint, request: RasterRequest, client: httpx.Client) -> TerrainResult:
+    import rasterio
+    from rasterio.enums import Resampling
+    from rasterio.vrt import WarpedVRT
+
     grid = make_grid(boundary, request)
     west, south, east, north = grid.bounds
     metric_crs, affine, resolution = grid.crs, grid.affine, grid.resolution

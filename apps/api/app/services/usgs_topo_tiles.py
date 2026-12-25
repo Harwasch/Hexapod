@@ -40,27 +40,24 @@ from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from functools import lru_cache
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 from urllib.parse import quote
 
 import anyio
 import httpx
 import morecantile
 import numpy as np
-import rasterio
 from PIL import Image
 from pyproj import Transformer
 from pyproj.transformer import AreaOfInterest, TransformerGroup
-from rasterio.enums import Resampling
-from rasterio.features import geometry_mask
-from rasterio.io import DatasetReader
-from rasterio.transform import from_bounds
-from rasterio.vrt import WarpedVRT
-from rasterio.windows import from_bounds as window_from_bounds
 
 from app.analysis.raster_io import RasterHttpFile, RasterOpener, ReadBudget
 from app.services.errors import InvalidInputError, NotFoundError
 from app.services.land_rasters import TMS, transparent_tile
+
+if TYPE_CHECKING:
+    # Imported at run time by the functions that use them: rasterio (with GDAL) is ~0.2 s of every API start.
+    from rasterio.io import DatasetReader
 
 PREFIX = "https://prd-tnm.s3.amazonaws.com/StagedProducts/Maps/HistoricalTopo/GeoTIFF/"
 #: STATE/STATE_Map name_scan id_year_scale_geo, as the collection names its GeoTIFFs.
@@ -330,6 +327,8 @@ def open_sheet(url: str) -> Iterator[DatasetReader]:
     """The sheet's GeoTIFF, read by byte ranges through the raster allowlist. One tile's
     read is bounded: a few overview blocks, never the sheet. A read that failed raises its own
     error (an OSError), whatever GDAL made of the short read."""
+    import rasterio
+
     opener = _SheetOpener(
         _http(), url, ReadBudget(max_bytes=24 * 1024 * 1024, max_requests=96, max_seconds=20)
     )
@@ -388,6 +387,9 @@ def cached_png(tile: Tile) -> bytes | None:
 def draw(tile: Tile) -> bytes:
     """One 256 px PNG tile of a sheet, transparent outside its neatline (the collar) and off
     the sheet altogether (without reading it). Blocks: run it on a reader's thread."""
+    from rasterio.features import geometry_mask
+    from rasterio.transform import from_bounds
+
     ring = neatline_wgs84(tile.neatline)
     west, south, east, north = ring_bounds(ring)
     left, bottom, right, top = tile.bounds
@@ -455,6 +457,10 @@ def _warp(source: DatasetReader, tile: Neatline) -> np.ndarray:
     Warped to WGS 84 at the sheet's own resolution and read at 256 px, so GDAL reads the
     overview matching the tile (a warped VRT's implicit overviews) instead of the full scan.
     The part of the tile off the sheet stays transparent."""
+    from rasterio.enums import Resampling
+    from rasterio.vrt import WarpedVRT
+    from rasterio.windows import from_bounds as window_from_bounds
+
     left, bottom, right, top = tile
     rgba = np.zeros((4, TILE_PX, TILE_PX), dtype=np.uint8)
     with WarpedVRT(source, crs="EPSG:4326", resampling=Resampling.bilinear, add_alpha=True) as vrt:

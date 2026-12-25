@@ -6,19 +6,12 @@ import threading
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import morecantile
 import numpy as np
-import rasterio
 from affine import Affine
 from PIL import Image
-from rasterio.crs import CRS
-from rasterio.enums import Resampling
-from rasterio.io import MemoryFile
-from rasterio.transform import from_bounds
-from rasterio.warp import reproject, transform
-from rasterio.windows import Window
-from rio_tiler.colormap import cmap
 from shapely.geometry import Point, shape
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -30,6 +23,10 @@ from app.models.research import Investigation, ResearchRun
 from app.models.workspace import Workspace
 from app.schemas.land_rasters import LandRasterRead, RasterMetadata, RasterRequest, RasterSample
 from app.services.errors import InvalidInputError, NotFoundError
+
+if TYPE_CHECKING:
+    # Imported at run time by the functions that use them: rasterio (with GDAL) is ~0.2 s of every API start.
+    from rasterio.crs import CRS
 
 TMS = morecantile.tms.get("WorldCRS84Quad")
 #: Decoded bands kept in memory between map tiles. One map view asks for 20 to 40 tiles of a
@@ -138,6 +135,8 @@ def blob(db: Session, row: LandRaster) -> bytes:
 def band_array(db: Session, row: LandRaster, band: int) -> DecodedBand:
     """One band of a stored raster on its analysis grid, from the in-memory cache when a
     recent tile (or a later similarity) already decoded it. Callers check access first."""
+    from rasterio.io import MemoryFile
+
     key = (row.sha256, band)
     with _bands_lock:
         cached = _bands.get(key)
@@ -174,6 +173,12 @@ def transparent_tile() -> bytes:
 
 
 def tile(db: Session, row: LandRaster, band: int, z: int, x: int, y: int) -> bytes:
+    import rasterio
+    from rasterio.enums import Resampling
+    from rasterio.transform import from_bounds
+    from rasterio.warp import reproject
+    from rio_tiler.colormap import cmap
+
     metadata = RasterMetadata.model_validate(row.metadata_json)
     definition = next((value for value in metadata.bands if value.index == band), None)
     if definition is None or not 0 <= z <= 22 or not 0 <= x < 2 ** (z + 1) or not 0 <= y < 2**z:
@@ -237,6 +242,10 @@ def tile(db: Session, row: LandRaster, band: int, z: int, x: int, y: int) -> byt
 
 
 def sample(db: Session, row: LandRaster, longitude: float, latitude: float) -> RasterSample:
+    from rasterio.io import MemoryFile
+    from rasterio.warp import transform
+    from rasterio.windows import Window
+
     metadata = RasterMetadata.model_validate(row.metadata_json)
     values: list[float | None] = [None] * len(metadata.bands)
     boundary = db.scalar(

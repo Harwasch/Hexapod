@@ -9,15 +9,19 @@ from __future__ import annotations
 
 import logging
 import threading
+from typing import TYPE_CHECKING
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query, Request, Response
-from rasterio.errors import RasterioError
 
 from app.api.deps import LimitTopoTile, SettingsDep, limit_imagery_catalog
 from app.research.providers import dated_imagery
 from app.schemas.dated_imagery import DatedImageryCatalog
 from app.services import usgs_topo_tiles
+
+if TYPE_CHECKING:
+    # Imported at run time by the functions that use them: rasterio (with GDAL) is ~0.2 s of every API start.
+    pass
 
 logger = logging.getLogger(__name__)
 
@@ -112,6 +116,8 @@ async def usgs_topo_tile(
     An `async def`, so a tile waiting for one of the tiler's few sheet readers waits on the event
     loop and holds none of the threads every other route runs on; the read itself runs on the
     tiler's own threads (usgs_topo_tiles.render_tile)."""
+    from rasterio.errors import RasterioError
+
     tile = usgs_topo_tiles.plan(sheet, (w, s, e, n), z, x, y)
     try:
         png = await usgs_topo_tiles.render_tile(tile, gone=request.is_disconnected)
