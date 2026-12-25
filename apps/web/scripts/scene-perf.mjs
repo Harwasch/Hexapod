@@ -268,6 +268,8 @@ async function once(browser, url, data) {
         performance
           .getEntriesByType("resource")
           .filter((e) => /\/(RoomView|three\.module|spark\.module)-[^/]*\.js$/.test(e.name))
+          // Each name can have a small facade chunk too: keep the biggest, the code itself.
+          .sort((a, b) => a.decodedBodySize - b.decodedBodySize)
           .map((e) => [
             e.name.replace(/.*\/([A-Za-z.]+)-[^/]*$/, "$1"),
             [Math.round(e.startTime - t0), Math.round(e.responseEnd - t0)],
