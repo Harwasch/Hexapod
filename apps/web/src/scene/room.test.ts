@@ -34,6 +34,7 @@ vi.mock("./stage", () => ({
 }));
 
 const { join } = await import("./room");
+const { forgetPrefetched, prefetchLod } = await import("./prefetch");
 
 const scene = { id: "one", name: "Studio", createdAt: "2026-12-19T13:00:00Z", version: 7 };
 const snapshot = { scene, sensors: [], elements: [], events: [] } as unknown as Snapshot;
@@ -55,6 +56,7 @@ const reads = (request: ReturnType<typeof serve>, path: string) =>
   request.mock.calls.filter(([url]) => new URL(url, "http://x").pathname.endsWith(path)).length;
 
 afterEach(() => {
+  forgetPrefetched();
   vi.unstubAllGlobals();
 });
 
@@ -98,5 +100,19 @@ test("a commit since the opening snapshot is read on join", async () => {
     () => undefined,
   );
   await vi.waitFor(() => expect(reads(request, "/snapshot")).toBe(1));
+  session.dispose();
+});
+
+test("a manifest read beside the snapshot is not read again by the view", async () => {
+  const request = serve(scene);
+  prefetchLod("one");
+  const session = join(
+    document.createElement("div"),
+    snapshot,
+    () => undefined,
+    () => undefined,
+  );
+  await vi.waitFor(() => expect(reads(request, "/scenes/one")).toBe(1));
+  expect(reads(request, "/lod")).toBe(1);
   session.dispose();
 });

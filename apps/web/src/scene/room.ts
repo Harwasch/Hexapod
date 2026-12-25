@@ -9,6 +9,7 @@ import { upright, type Rotation } from "./orientation";
 import { expandRoster, receiving } from "./devices";
 import { trash } from "./trash";
 import { isManifest, LOD_FALLBACK_MS, type LodManifest } from "./lod";
+import { takeLod } from "./prefetch";
 
 export interface Sensor {
   kind?: string;
@@ -109,6 +110,17 @@ export function join(
   }
   /** Proposed coarse-first manifest. Never hold the first draw for long on it. */
   async function manifest(): Promise<LodManifest | null> {
+    // Usually read already, beside the snapshot; still never past the deadline.
+    const early = takeLod(initial.scene.id);
+    if (early) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), Math.max(0, lodDeadline - Date.now()));
+      });
+      const data = await Promise.race([early, late]);
+      clearTimeout(timer);
+      return isManifest(data) ? data : null;
+    }
     const request = new AbortController();
     const timer = setTimeout(() => request.abort(), Math.max(0, lodDeadline - Date.now()));
     abort.signal.addEventListener("abort", () => request.abort(), { once: true });

@@ -4,7 +4,7 @@ import { ArrowLeft, ScanLine, WifiOff } from "lucide-react";
 import { ProductHeader } from "@/shared/ProductHeader";
 import { useSettings } from "@/state/settings";
 import { failure, type Failure } from "./api";
-import { loadRoomView, openSnapshot, warmSplats } from "./prefetch";
+import { loadRoomView, openSnapshot, prefetchLod, warmSplats } from "./prefetch";
 import { SignIn } from "./SignIn";
 import { SceneIndex } from "./SceneIndex";
 import { Busy } from "./Status";
@@ -30,6 +30,7 @@ function Route({ id, retry }: { id: string; retry: () => void }) {
     const { signal } = controller;
     // The view's code and the snapshot load side by side, not one after the other.
     void loadRoomView().catch(() => undefined);
+    prefetchLod(id);
     void openSnapshot(id, signal)
       .then((data) => {
         if (signal.aborted) return;

@@ -1,4 +1,4 @@
-import { read, sceneBase } from "./api";
+import { read, sceneBase, sceneHeaders } from "./api";
 import type { Snapshot } from "./store";
 
 /**
@@ -24,10 +24,33 @@ export function warmSplats(snapshot: Snapshot) {
 export const PREFETCH_FRESH_MS = 10_000;
 
 const early = new Map<string, { at: number; promise: Promise<Snapshot> }>();
+const lods = new Map<string, { at: number; promise: Promise<unknown> }>();
+
+/**
+ * Start reading the place's coarse-first manifest (`/lod`). The mesh waits for it before
+ * its first draw, so it is read beside the snapshot rather than once the view has mounted.
+ * Resolves to the parsed body, or null when there is none.
+ */
+export function prefetchLod(id: string) {
+  const hit = lods.get(id);
+  if (hit && Date.now() - hit.at < PREFETCH_FRESH_MS) return;
+  const promise = fetch(sceneBase(id) + "/lod", { cache: "no-store", headers: sceneHeaders() })
+    .then((response) => (response.ok ? (response.json() as Promise<unknown>) : null))
+    .catch(() => null);
+  lods.set(id, { at: Date.now(), promise });
+}
+
+/** The manifest read early for this place, while fresh, or undefined. Used once. */
+export function takeLod(id: string) {
+  const hit = lods.get(id);
+  lods.delete(id);
+  return hit && Date.now() - hit.at < PREFETCH_FRESH_MS ? hit.promise : undefined;
+}
 
 /** Start loading a place the person is about to open: its code and its snapshot. */
 export function prefetchPlace(id: string) {
   void loadRoomView().catch(() => undefined);
+  prefetchLod(id);
   const hit = early.get(id);
   if (hit && Date.now() - hit.at < PREFETCH_FRESH_MS) return;
   const promise = read<Snapshot>(sceneBase(id) + "/snapshot", new AbortController().signal);
@@ -55,4 +78,5 @@ export async function openSnapshot(id: string, signal: AbortSignal): Promise<Sna
 /** Test hook: forget prefetched snapshots. */
 export function forgetPrefetched() {
   early.clear();
+  lods.clear();
 }
