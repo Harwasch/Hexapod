@@ -65,6 +65,9 @@ import simd
   /// The point the camera looked at when Stop was pressed, in the scan's ARKit frame.
   private(set) var viewCentre: [Double]?
   @ObservationIgnored private var lineage = ARSessionLineage(place: nil, loaded: nil)
+  /// Set while Record waits (up to 10 s) for ARKit to find the place's saved map.
+  private(set) var findingPlace: ClosedRange<Date>?
+  @ObservationIgnored private var findingTask: Task<Void, Never>?
 
   /// One tap in the picker: an existing place (`id`) or a new place (`nil`).
   func pickPlace(_ id: UUID?, name: String?) {
@@ -141,8 +144,14 @@ import simd
 
   /// From the AR delegate, on the main actor, in order.
   func tracking(_ state: ARSessionLineage.Tracking) {
+    let joined = lineage.observe(state, at: Date())
+    if findingPlace != nil {
+      // Found: Record starts on the map.
+      if joined { finishFinding() }
+      return
+    }
     dropMapIfStale()
-    guard lineage.observe(state, at: Date()), recording, let directory = recorder.recordingDirectory,
+    guard joined, recording, let directory = recorder.recordingDirectory,
       let scan = UUID(uuidString: directory.lastPathComponent) else { return }
     let pose = arView?.session.currentFrame.map { frame -> [Float] in
       let c = frame.camera.transform.columns
@@ -742,8 +751,42 @@ import simd
     }
     ModelQueue.shared.environment(camera: true)
     recorder.model = modelMode
-    if !recording { settleWorld(for: recorder.targetScene) }
+    if !recording {
+      // Record, the picker, Scan here and Resume all start here, so all load the place's map.
+      let tapped = findingPlace != nil
+      endFinding()
+      prepareWorld(for: recorder.targetScene)
+      if lineage.autoStart(at: Date(), tapped: tapped) == .wait,
+        let deadline = lineage.findingDeadline {
+        beginFinding(until: deadline)
+        return
+      }
+      settleWorld(for: recorder.targetScene)
+    }
     recorder.toggleRecording()
+  }
+
+  /// The live camera stays up with Finding place; Record starts when ARKit relocalizes
+  /// (tracking), when the deadline passes (without the map), or on a tap (without it).
+  private func beginFinding(until deadline: Date) {
+    findingPlace = Date()...max(Date(), deadline)
+    findingTask = Task { @MainActor [weak self] in
+      try? await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow)))
+      guard !Task.isCancelled, let self, self.findingPlace != nil else { return }
+      self.finishFinding()
+    }
+  }
+
+  /// Start now; if the camera can't record, the wait still ends instead of hanging.
+  private func finishFinding() {
+    toggleRecording()
+    if findingPlace != nil { endFinding() }
+  }
+
+  private func endFinding() {
+    findingTask?.cancel()
+    findingTask = nil
+    findingPlace = nil
   }
 
   private func toggleFixtureRecording() {
@@ -815,6 +858,7 @@ import simd
     UserDefaults.standard.set(name, forKey: "hex.currentSite.name")
   }
   func dismissCapture() {
+    endFinding()
     savedCapture = nil
     capturePhase = .idle
     placePicked = false

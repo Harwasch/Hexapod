@@ -358,6 +358,9 @@ private typealias CameraStyle = HexStyle
     .overlay(alignment: .top) {
       if model.simulated || LaunchMode.current.isUITest { SimulatedTag().padding(.top, 112) }
     }
+    .overlay {
+      if let finding = model.findingPlace { FindingPlaceBadge(window: finding, date: date) }
+    }
     .buttonStyle(.plain).ignoresSafeArea()
   }
 
@@ -815,5 +818,28 @@ private struct CameraTimeline<Content: View>: View {
     } else {
       TimelineView(.periodic(from: .now, by: 0.25)) { content($0.date) }
     }
+  }
+}
+
+/// While Record waits for the place's saved map: a label and a ring that fills over the wait.
+@MainActor private struct FindingPlaceBadge: View {
+  let window: ClosedRange<Date>
+  let date: Date
+  private var fraction: Double {
+    let total = window.upperBound.timeIntervalSince(window.lowerBound)
+    guard total > 0 else { return 1 }
+    return min(1, max(0, date.timeIntervalSince(window.lowerBound) / total))
+  }
+  var body: some View {
+    HStack(spacing: 10) {
+      ZStack {
+        Circle().stroke(.white.opacity(0.2), lineWidth: 3)
+        Circle().trim(from: 0, to: fraction).stroke(HexStyle.teal, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+          .rotationEffect(.degrees(-90))
+      }.frame(width: 20, height: 20)
+      Text("Finding place").font(.inter(15))
+    }.padding(.horizontal, 16).frame(minHeight: 44).cameraGlass(0.5)
+      .accessibilityElement(children: .ignore).accessibilityLabel("Finding place")
+      .accessibilityIdentifier("scan.finding")
   }
 }

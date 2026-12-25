@@ -134,3 +134,25 @@ import Testing
   #expect(ARSessionLineage(place: place, loaded: meta).atRecord(for: nil) == .dropMap)
   #expect(joined.atRecord(for: UUID()) == .dropMap)
 }
+
+@Test func recordWaitsForTheMapUntilFoundTimedOutOrTapped() {
+  let meta = PlaceMapMeta(arSessionId: UUID(), scanId: UUID(), savedAt: Date())
+  let place = UUID(), start = Date(timeIntervalSince1970: 1000)
+  var lineage = ARSessionLineage(place: place, loaded: meta, loadedAt: start)
+  _ = lineage.observe(.relocalizing, at: start)
+  #expect(lineage.autoStart(at: start.addingTimeInterval(1), tapped: false) == .wait)
+  #expect(lineage.findingDeadline == start.addingTimeInterval(10))
+  // Timeout: start without the map.
+  #expect(lineage.autoStart(at: start.addingTimeInterval(10), tapped: false) == .withoutMap)
+  // Tap during the wait: start at once without the map.
+  #expect(lineage.autoStart(at: start.addingTimeInterval(2), tapped: true) == .withoutMap)
+  // Relocalized: start on the map, even when that came from a tap's moment.
+  let found = lineage.observe(.normal, at: start.addingTimeInterval(4))
+  #expect(found)
+  #expect(lineage.autoStart(at: start.addingTimeInterval(4), tapped: false) == .withMap)
+  #expect(lineage.autoStart(at: start.addingTimeInterval(4), tapped: true) == .withMap)
+  #expect(lineage.findingDeadline == nil)
+  // No saved map: Record starts straight away, as before.
+  let plain = ARSessionLineage(place: place, loaded: nil)
+  #expect(plain.autoStart(at: start, tapped: false) == .withMap && plain.findingDeadline == nil)
+}

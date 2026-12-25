@@ -144,6 +144,29 @@ struct ARSessionLineage: Sendable, Equatable {
     return place == target ? .keep : .fresh
   }
 
+  enum AutoStart: Equatable, Sendable {
+    /// Keep the live camera up with Finding place: ARKit is still looking for the map.
+    case wait
+    /// Record now on this session (no map, or the map relocalized).
+    case withMap
+    /// Record now without the map (the wait ran out, or Record was tapped during it).
+    case withoutMap
+  }
+
+  /// Whether Record starts yet. Only a loaded, not yet relocalized map makes it wait, for
+  /// at most `relocalizeTimeout`; a tap during the wait starts at once without the map.
+  func autoStart(at now: Date, tapped: Bool) -> AutoStart {
+    guard loaded != nil, !relocalized else { return .withMap }
+    if tapped || abandonsMap(at: now) { return .withoutMap }
+    return .wait
+  }
+
+  /// When the wait for the map ends at the latest.
+  var findingDeadline: Date? {
+    guard loaded != nil, !relocalized, let loadedAt else { return nil }
+    return loadedAt.addingTimeInterval(Self.relocalizeTimeout)
+  }
+
   /// The session rerun without the map: a new id, no previous scan, the reset counted.
   /// It is fresh for the map-save rules, so its map may replace the saved one.
   func withoutMap(newID: UUID = UUID()) -> Self {
