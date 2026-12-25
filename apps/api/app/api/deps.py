@@ -259,6 +259,7 @@ PHONE_OPERATIONS = frozenset(
         ("POST", "/api/v1/scenes/{scene_id}/build"),
         ("POST", "/api/v1/scenes/{scene_id}/scans/{scan_id}/upload-progress"),
         ("POST", "/api/v1/scenes/{scene_id}/scans/{scan_id}/improve"),
+        ("POST", "/api/v1/scenes/{scene_id}/scans/{scan_id}/events"),
         ("POST", "/v1/scenes/phone"),
         ("POST", "/api/v1/phone/captures"),
         *(

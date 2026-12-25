@@ -573,6 +573,7 @@ def start_phone(
             result="pending",
             joined=value.place_id is not None,
             device_hash=digest,
+            phone_session=value.session(),
         )
         db.add(scan)
         db.flush()

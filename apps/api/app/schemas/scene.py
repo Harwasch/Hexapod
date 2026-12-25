@@ -224,6 +224,10 @@ class Grant(CamelModel):
 class CoarseLocation(CamelModel):
     latitude: FiniteFloat = Field(ge=-90, le=90)
     longitude: FiniteFloat = Field(ge=-180, le=180)
+    # The phone's own fix quality and compass (live-clarity iOS). Recorded, not yet used.
+    horizontal_accuracy_m: FiniteFloat | None = Field(default=None, ge=0)
+    heading_deg: FiniteFloat | None = Field(default=None, ge=0, lt=360)
+    heading_accuracy_deg: FiniteFloat | None = Field(default=None, ge=0)
 
 
 class Keyframe(CamelModel):
@@ -253,6 +257,41 @@ class PhoneScan(MatchScan):
     simulated: bool = False
     scan_id: UUID
     name: Name
+    # The phone's AR session (live-clarity iOS), stored on the scan as `phone_session`
+    # for the place-scenes work. One id per ARSession; a session restored from a saved
+    # ARWorldMap reuses the map's id and names the scan that saved it.
+    ar_session_id: UUID | None = None
+    previous_scan_id: UUID | None = None
+    walked_m: FiniteFloat | None = Field(default=None, ge=0)
+    tracking_resets: int | None = Field(default=None, ge=0)
+    relocalized: bool | None = None
+    relocalized_at: AwareDatetime | None = None
+
+    def session(self) -> dict[str, Any] | None:
+        """The session fields the phone sent, as stored JSON (camelCase), or None."""
+        names = (
+            "ar_session_id",
+            "previous_scan_id",
+            "walked_m",
+            "tracking_resets",
+            "relocalized",
+            "relocalized_at",
+        )
+        sent = self.model_dump(mode="json", by_alias=True, include=set(names), exclude_none=True)
+        return sent or None
+
+
+class ScanEvent(CamelModel):
+    """POST /scenes/{sceneId}/scans/{scanId}/events: a phone-side event of its own scan."""
+
+    type: Literal["relocalized"]
+    relocalized_at: AwareDatetime
+    # Column-major 4x4 camera pose in the scan's ARKit frame.
+    camera_pose: Annotated[list[FiniteFloat], Field(min_length=16, max_length=16)]
+
+
+class ScanEventAccepted(CamelModel):
+    id: UUID
 
 
 class Deletion(CamelModel):
@@ -443,9 +482,11 @@ class ImproveOptions(CamelModel):
 
 
 class Focus(CamelModel):
-    # Scene (place) frame, metres.
+    # Metres, in the scene (place) frame, or with frame "scan" in the scan's own ARKit
+    # frame (the server applies the scan's pose).
     center: tuple[FiniteFloat, FiniteFloat, FiniteFloat]
     radius_m: FiniteFloat = Field(gt=0, le=50)
+    frame: Literal["scene", "scan"] = "scene"
 
 
 class ImproveRequest(CamelModel):

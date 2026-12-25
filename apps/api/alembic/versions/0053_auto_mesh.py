@@ -6,7 +6,8 @@ only through `SceneScan.quality`, which they type as fast/high/max: they still s
 those scans, they just cannot describe them until they are replaced.
 
 `upload_fraction` is the phone's own count of its bundle upload (the server sees only
-part-window requests); `improve_job_id` / `improve_option` the running Make it better.
+part-window requests); `improve_job_id` / `improve_option` the running Make it better;
+`phone_session` the AR session facts the phone sends at scan start (place-scenes uses them).
 """
 
 import os
@@ -30,6 +31,7 @@ def upgrade() -> None:
           ADD COLUMN upload_fraction double precision
             CHECK (upload_fraction >= 0 AND upload_fraction <= 1),
           ADD COLUMN upload_reported_at timestamptz,
+          ADD COLUMN phone_session jsonb,
           ADD COLUMN improve_option varchar
             CHECK (improve_option IN ('detail', 'texture', 'area')),
           ADD COLUMN improve_job_id uuid REFERENCES jobs(id)
@@ -48,7 +50,8 @@ def downgrade() -> None:
         UPDATE scene_scans SET quality = NULL WHERE quality = 'auto';
         ALTER TABLE scene_scans
           DROP COLUMN improve_job_id, DROP COLUMN improve_option,
-          DROP COLUMN upload_reported_at, DROP COLUMN upload_fraction;
+          DROP COLUMN upload_reported_at, DROP COLUMN upload_fraction,
+          DROP COLUMN phone_session;
         ALTER TABLE scene_scans DROP CONSTRAINT scene_scans_quality_check;
         ALTER TABLE scene_scans ADD CONSTRAINT scene_scans_quality_check
           CHECK (quality IN ('fast', 'high', 'max'));

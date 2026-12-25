@@ -5689,6 +5689,43 @@
       "CoarseLocation": {
         "additionalProperties": false,
         "properties": {
+          "headingAccuracyDeg": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Headingaccuracydeg"
+          },
+          "headingDeg": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 360.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Headingdeg"
+          },
+          "horizontalAccuracyM": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Horizontalaccuracym"
+          },
           "latitude": {
             "maximum": 90.0,
             "minimum": -90.0,
@@ -9437,6 +9474,15 @@
             ],
             "title": "Center",
             "type": "array"
+          },
+          "frame": {
+            "default": "scene",
+            "enum": [
+              "scene",
+              "scan"
+            ],
+            "title": "Frame",
+            "type": "string"
           },
           "radiusM": {
             "exclusiveMinimum": 0.0,
@@ -19623,6 +19669,18 @@
       "PhoneScan": {
         "additionalProperties": false,
         "properties": {
+          "arSessionId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Arsessionid"
+          },
           "choice": {
             "anyOf": [
               {
@@ -19675,10 +19733,45 @@
             ],
             "title": "Placeid"
           },
+          "previousScanId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previousscanid"
+          },
           "provisional": {
             "default": false,
             "title": "Provisional",
             "type": "boolean"
+          },
+          "relocalized": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relocalized"
+          },
+          "relocalizedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relocalizedat"
           },
           "scanId": {
             "format": "uuid",
@@ -19689,6 +19782,30 @@
             "default": false,
             "title": "Simulated",
             "type": "boolean"
+          },
+          "trackingResets": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trackingresets"
+          },
+          "walkedM": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Walkedm"
           }
         },
         "required": [
@@ -24544,6 +24661,53 @@
           }
         },
         "title": "ScanBuild",
+        "type": "object"
+      },
+      "ScanEvent": {
+        "additionalProperties": false,
+        "description": "POST /scenes/{sceneId}/scans/{scanId}/events: a phone-side event of its own scan.",
+        "properties": {
+          "cameraPose": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 16,
+            "minItems": 16,
+            "title": "Camerapose",
+            "type": "array"
+          },
+          "relocalizedAt": {
+            "format": "date-time",
+            "title": "Relocalizedat",
+            "type": "string"
+          },
+          "type": {
+            "const": "relocalized",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "relocalizedAt",
+          "cameraPose"
+        ],
+        "title": "ScanEvent",
+        "type": "object"
+      },
+      "ScanEventAccepted": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "ScanEventAccepted",
         "type": "object"
       },
       "ScanProgress": {
@@ -54646,6 +54810,105 @@
           }
         ],
         "summary": "Preview",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/scans/{scan_id}/events": {
+      "post": {
+        "description": "A phone-side event of its own scan, kept as a scene event (kind = type).\n\n`relocalized`: a scan that loaded a saved ARWorldMap found its place in it again.\nThe payload keeps the camera pose (column-major, scan ARKit frame) for place-scenes.",
+        "operationId": "scan_event_api_v1_scenes__scene_id__scans__scan_id__events_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scan_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scan Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScanEvent"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScanEventAccepted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "sceneBuilder": []
+          }
+        ],
+        "summary": "Scan Event",
         "tags": [
           "scenes"
         ]

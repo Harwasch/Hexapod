@@ -1118,3 +1118,41 @@ def scene_activity(
 ) -> s.Activity:
     scene(db, scene_id)
     return activity.activity(db, scene_id, start, end)
+
+
+@router.post("/{scene_id}/scans/{scan_id}/events", dependencies=[RequireBuild], status_code=202)
+def scan_event(
+    scene_id: UUID, scan_id: UUID, value: s.ScanEvent, request: Request, db: DbSession
+) -> s.ScanEventAccepted:
+    """A phone-side event of its own scan, kept as a scene event (kind = type).
+
+    `relocalized`: a scan that loaded a saved ARWorldMap found its place in it again.
+    The payload keeps the camera pose (column-major, scan ARKit frame) for place-scenes.
+    """
+    if request.state.api_credential == "browser":
+        raise UnauthorizedError("Phone operation")
+    head = scene(db, scene_id, lock=True)
+    found = owned_scan(db, request, scene_id, scan_id, lock=True)
+    payload = {
+        "scanId": str(found.id),
+        "relocalizedAt": value.relocalized_at.isoformat(),
+        "cameraPose": list(value.camera_pose),
+    }
+    rev = append(
+        db,
+        head,
+        s.RevisionCreate(
+            op="event",
+            event=s.EventCreate(
+                kind=value.type,
+                sensor_id=found.sensor_id,
+                element_refs=[str(found.sensor_id)] if found.sensor_id else [],
+                payload=payload,
+                time=value.relocalized_at,
+            ),
+        ),
+        utcnow(),
+    )
+    db.commit()
+    assert rev.event_id is not None
+    return s.ScanEventAccepted(id=rev.event_id)

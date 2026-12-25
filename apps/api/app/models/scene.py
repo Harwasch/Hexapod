@@ -76,6 +76,8 @@ class SceneScan(UUIDPrimaryKeyMixin, Base):
     # The phone's own count of its bundle upload, 0-1 (POST .../upload-progress).
     upload_fraction: Mapped[float | None]
     upload_reported_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The phone's AR session facts sent at scan start (schemas.scene.PhoneScan.session).
+    phone_session: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     # The newest Make it better run (photo-mesh with overrides) and which option it was.
     improve_option: Mapped[Literal["detail", "texture", "area"] | None]
     improve_job_id: Mapped[UUID | None] = mapped_column(

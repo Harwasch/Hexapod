@@ -3452,6 +3452,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/scenes/{scene_id}/scans/{scan_id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Scan Event
+         * @description A phone-side event of its own scan, kept as a scene event (kind = type).
+         *
+         *     `relocalized`: a scan that loaded a saved ARWorldMap found its place in it again.
+         *     The payload keeps the camera pose (column-major, scan ARKit frame) for place-scenes.
+         */
+        post: operations["scan_event_api_v1_scenes__scene_id__scans__scan_id__events_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/scenes/{scene_id}/scans/{scan_id}/improve": {
         parameters: {
             query?: never;
@@ -7113,6 +7136,12 @@ export interface components {
         };
         /** CoarseLocation */
         CoarseLocation: {
+            /** Headingaccuracydeg */
+            headingAccuracyDeg?: number | null;
+            /** Headingdeg */
+            headingDeg?: number | null;
+            /** Horizontalaccuracym */
+            horizontalAccuracyM?: number | null;
             /** Latitude */
             latitude: number;
             /** Longitude */
@@ -8506,6 +8535,12 @@ export interface components {
                 number,
                 number
             ];
+            /**
+             * Frame
+             * @default scene
+             * @enum {string}
+             */
+            frame?: "scene" | "scan";
             /** Radiusm */
             radiusM: number;
         };
@@ -11932,6 +11967,8 @@ export interface components {
         };
         /** PhoneScan */
         PhoneScan: {
+            /** Arsessionid */
+            arSessionId?: string | null;
             /** Choice */
             choice?: string | "new" | null;
             /** Keyframes */
@@ -11941,11 +11978,17 @@ export interface components {
             name: string;
             /** Placeid */
             placeId?: string | null;
+            /** Previousscanid */
+            previousScanId?: string | null;
             /**
              * Provisional
              * @default false
              */
             provisional?: boolean;
+            /** Relocalized */
+            relocalized?: boolean | null;
+            /** Relocalizedat */
+            relocalizedAt?: string | null;
             /**
              * Scanid
              * Format: uuid
@@ -11956,6 +11999,10 @@ export interface components {
              * @default false
              */
             simulated?: boolean;
+            /** Trackingresets */
+            trackingResets?: number | null;
+            /** Walkedm */
+            walkedM?: number | null;
         };
         /** PhysicalProperties */
         PhysicalProperties: {
@@ -13618,6 +13665,32 @@ export interface components {
             scanId?: string | null;
             /** Sensorid */
             sensorId?: string | null;
+        };
+        /**
+         * ScanEvent
+         * @description POST /scenes/{sceneId}/scans/{scanId}/events: a phone-side event of its own scan.
+         */
+        ScanEvent: {
+            /** Camerapose */
+            cameraPose: number[];
+            /**
+             * Relocalizedat
+             * Format: date-time
+             */
+            relocalizedAt: string;
+            /**
+             * Type
+             * @constant
+             */
+            type: "relocalized";
+        };
+        /** ScanEventAccepted */
+        ScanEventAccepted: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
         };
         /**
          * ScanProgress
@@ -16573,6 +16646,8 @@ export type SchemaScaleEvidence = components['schemas']['ScaleEvidence'];
 export type SchemaScaleEvidenceInput = components['schemas']['ScaleEvidenceInput'];
 export type SchemaScaleSource = components['schemas']['ScaleSource'];
 export type SchemaScanBuild = components['schemas']['ScanBuild'];
+export type SchemaScanEvent = components['schemas']['ScanEvent'];
+export type SchemaScanEventAccepted = components['schemas']['ScanEventAccepted'];
 export type SchemaScanProgress = components['schemas']['ScanProgress'];
 export type SchemaScanRead = components['schemas']['ScanRead'];
 export type SchemaScanRequestCreate = components['schemas']['ScanRequestCreate'];
@@ -31067,6 +31142,69 @@ export interface operations {
                 };
                 content: {
                     "application/octet-stream": unknown;
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    scan_event_api_v1_scenes__scene_id__scans__scan_id__events_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scan_id: string;
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScanEvent"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScanEventAccepted"];
                 };
             };
             /** @description Missing or wrong write token */

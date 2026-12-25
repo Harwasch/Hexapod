@@ -69,9 +69,14 @@ def options(scan: SceneScan) -> s.ImproveOptions:
 
 
 def capture_focus(scan: SceneScan, focus: s.Focus) -> dict[str, Any]:
-    """The focus sphere in the scan's capture frame (the inverse of its place pose)."""
-    inverse = np.linalg.inv(matrix(list(scan.pose)))
-    centre = apply(inverse, np.asarray([focus.center], dtype=float))[0]
+    """The focus sphere in the scan's capture frame, which is the pipeline's.
+
+    A scene-frame centre goes through the inverse of the scan's place pose; a "scan"
+    centre is already in the scan's ARKit frame, the capture frame.
+    """
+    centre = np.asarray(focus.center, dtype=float)
+    if focus.frame == "scene":
+        centre = apply(np.linalg.inv(matrix(list(scan.pose))), centre[None])[0]
     return {"center": [round(float(v), 6) for v in centre], "radiusM": float(focus.radius_m)}
 
 

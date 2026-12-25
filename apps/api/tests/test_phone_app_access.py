@@ -59,6 +59,7 @@ ALLOW = {
     # better on its own scan (owned_scan checks the installation).
     ("POST", "/api/v1/scenes/{scene_id}/scans/{scan_id}/upload-progress"),
     ("POST", "/api/v1/scenes/{scene_id}/scans/{scan_id}/improve"),
+    ("POST", "/api/v1/scenes/{scene_id}/scans/{scan_id}/events"),
     ("POST", "/v1/scenes/phone"),
     ("POST", "/api/v1/phone/check"),
     ("POST", "/api/v1/phone/captures"),
@@ -209,6 +210,17 @@ def test_every_allowed_route_accepts_phone_key(app_client: TestClient, db: Sessi
         "/api/v1/scenes/{scene_id}/scans/{scan_id}/improve",
         409,
         {"option": "texture"},
+        **scan_ids,
+    )
+    call(
+        "POST",
+        "/api/v1/scenes/{scene_id}/scans/{scan_id}/events",
+        202,
+        {
+            "type": "relocalized",
+            "relocalizedAt": "2026-12-25T20:44:00Z",
+            "cameraPose": [1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0],
+        },
         **scan_ids,
     )
     phone = call("POST", "/api/v1/phone/captures", 201, {})["capture"]

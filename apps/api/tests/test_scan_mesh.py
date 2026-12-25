@@ -504,3 +504,100 @@ def test_progress_knows_every_mesh_stage_the_pipeline_has() -> None:
     from app.worker.pipeline_bridge import MESH_IMPLS
 
     assert set(MESH_IMPLS) == scan_progress.MESH_IMPLS
+
+
+# --- iOS worker requests (contracts.md, "iOS worker requests" 1, 2, 4, 5) -------------
+
+
+SESSION = {
+    "arSessionId": str(uuid.uuid4()),
+    "previousScanId": str(uuid.uuid4()),
+    "walkedM": 12.5,
+    "trackingResets": 1,
+    "relocalized": True,
+    "relocalizedAt": "2026-12-25T20:44:00Z",
+}
+LOCATION = {
+    "latitude": 37.0,
+    "longitude": -122.0,
+    "horizontalAccuracyM": 4.0,
+    "headingDeg": 271.5,
+    "headingAccuracyDeg": 10.0,
+}
+
+
+def test_scan_start_accepts_heading_and_session_and_stores_the_session(
+    client: TestClient, db: Session
+) -> None:
+    scan = uuid.uuid4()
+    body = {"name": "Room", "scanId": str(scan), "location": LOCATION, **SESSION}
+    started = client.post(ROOT + "/phone", headers=PHONE, json=body)
+    assert started.status_code == 201, started.text
+    row = db.get(SceneScan, scan)
+    assert row is not None and row.phone_session == SESSION
+    assert client.post(f"{ROOT}/phone/{scan}/stop", headers=PHONE).status_code == 200
+    # The direct placeId path takes the same fields.
+    again = uuid.uuid4()
+    direct = client.post(
+        ROOT + "/phone",
+        headers=PHONE,
+        json={
+            "name": "Room",
+            "scanId": str(again),
+            "placeId": started.json()["sceneId"],
+            "location": LOCATION,
+            "arSessionId": SESSION["arSessionId"],
+        },
+    )
+    assert direct.status_code == 201, direct.text
+    joined = db.get(SceneScan, again)
+    assert joined is not None and joined.phone_session == {"arSessionId": SESSION["arSessionId"]}
+    plain = uuid.uuid4()
+    client.post(ROOT + "/phone", headers=PHONE, json={"name": "Room", "scanId": str(plain)})
+    assert db.get(SceneScan, plain).phone_session is None  # type: ignore[union-attr]
+    bad = {**body, "scanId": str(uuid.uuid4()), "location": {**LOCATION, "headingDeg": 360}}
+    assert client.post(ROOT + "/phone", headers=PHONE, json=bad).status_code == 422
+
+
+def test_relocalized_event_is_kept_for_the_phones_own_scan(client: TestClient, db: Session) -> None:
+    from app.models.scene import SceneEvent
+
+    mine = {**PHONE, "X-Hex-Phone-Instance": str(uuid.uuid4())}
+    scan = uuid.uuid4()
+    grant = client.post(ROOT + "/phone", headers=mine, json={"name": "Room", "scanId": str(scan)})
+    place = grant.json()["sceneId"]
+    url = f"{ROOT}/{place}/scans/{scan}/events"
+    pose = [float(v) for v in np.eye(4).ravel(order="F")]
+    body = {"type": "relocalized", "relocalizedAt": "2026-12-25T20:44:00Z", "cameraPose": pose}
+    accepted = client.post(url, headers=mine, json=body)
+    assert accepted.status_code == 202, accepted.text
+    event = db.get(SceneEvent, uuid.UUID(accepted.json()["id"]))
+    row = db.get(SceneScan, scan)
+    assert event is not None and row is not None
+    assert event.kind == "relocalized" and event.sensor_id == row.sensor_id
+    assert event.payload == {
+        "scanId": str(scan),
+        "relocalizedAt": "2026-12-25T20:44:00+00:00",
+        "cameraPose": pose,
+    }
+    assert event.time == datetime(2026, 12, 25, 20, 44, tzinfo=UTC)
+    other = {**PHONE, "X-Hex-Phone-Instance": str(uuid.uuid4())}
+    assert client.post(url, headers=other, json=body).status_code == 404
+    assert client.post(url, headers=mine, json={**body, "cameraPose": pose[:15]}).status_code == 422
+    assert client.post(url, headers=mine, json={**body, "type": "other"}).status_code == 422
+
+
+def test_focus_in_the_scans_own_frame_needs_no_conversion(client: TestClient, db: Session) -> None:
+    place, scan, row = finished_build(client, db)
+    row.pose = [1.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0]
+    db.commit()
+    focus = {"center": [0.5, 0.2, 0.0], "radiusM": 0.8, "frame": "scan"}
+    accepted = client.post(
+        f"{ROOT}/{place}/scans/{scan}/improve",
+        headers=PHONE,
+        json={"option": "area", "focus": focus},
+    )
+    assert accepted.status_code == 202, accepted.text
+    job = db.get(Job, uuid.UUID(accepted.json()["jobId"]))
+    assert job is not None
+    np.testing.assert_allclose(job.params["mesh"]["focus"]["center"], [0.5, 0.2, 0.0])
