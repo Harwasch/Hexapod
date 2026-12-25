@@ -27,8 +27,11 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
   const env = { ...process.env, LIVE_STATE: state };
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
+  // The dev API has no progress or activity routes until the live-clarity API lands; the web
+  // reads them, gets a 404 and stops. TODO(live-clarity): drop this filter once they exist.
+  const pending = /\/(progress|activity|improve-options)(\?|$)/;
   page.on("console", (msg) => {
-    if (msg.type() === "error") errors.push(msg.text());
+    if (msg.type() === "error" && !pending.test(msg.location().url)) errors.push(msg.text());
   });
   const stage = page.locator(".stage");
   const layer = (name: string) => page.locator("nav").getByRole("button", { name, exact: true });
