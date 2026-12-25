@@ -525,11 +525,16 @@ export function join(
    * no second copy of every element on each open.
    */
   async function catchUp() {
-    const head = await api<Snapshot["scene"]>("");
+    // The head and the roster, as the 2 s poll reads them: a phone registered since counts too.
+    const [head, list] = await Promise.all([
+      api<Snapshot["scene"]>(""),
+      api<Snapshot["sensors"]>("/sensors"),
+    ]);
     if (closed) return;
     if (head.visitCount !== scene.visitCount) return reload();
     const changed = head.scanId !== scene.scanId || head.stoppedAt !== scene.stoppedAt;
     if (changed || head.version > state.store.getState().version) await snapshot();
+    else updateSensors(list);
   }
   // A room stopped while idle takes a few seconds to start, so keep trying for about a minute.
   let retry: ReturnType<typeof setTimeout> | undefined;
