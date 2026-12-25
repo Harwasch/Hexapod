@@ -1,6 +1,6 @@
 import * as T from "three";
 import { decode } from "@twin/live";
-import type { Factory } from "./layer";
+import type { Context, Factory, Layer } from "./layer";
 import { depthPatch } from "./patch";
 import { LOD_FALLBACK_MS, meshBundle, type Chunk } from "../lod";
 
@@ -42,20 +42,19 @@ function covers(held: T.Box3, next: T.Box3) {
   return volume(both) >= REPLACES * volume(a);
 }
 
-export const mesh: Factory = ({
-  state,
-  preview,
-  invalidate,
-  camera,
-  lod,
-  bytes,
-  cutaway,
-  lodDeadline,
-}) => {
-  // The coarse level shares the manifest's budget; finer levels get longer.
-  const deadline = lodDeadline ?? Date.now() + LOD_FALLBACK_MS;
-  const group = new T.Group();
-  const anchors = new Map<string, () => void>();
+/** How one layer draws mesh surfaces: Shape's grey wireframe, or Real's projected photos. */
+export interface Skin {
+  /** A surface in chunk coordinates placed at `pose`, with `userData.pick` on its meshes. */
+  surface(
+    geometry: T.BufferGeometry,
+    color: number,
+    pose?: number[],
+  ): { node: T.Object3D; back(): void; dispose(): void };
+  dispose?(): void;
+}
+
+/** Shape: flat-shaded grey surfaces with a faint wireframe. */
+export function grey({ cutaway }: Pick<Context, "cutaway">): Skin {
   const edgeMaterial = new T.LineBasicMaterial({
     color: 0xf9faff,
     transparent: true,
@@ -63,36 +62,57 @@ export const mesh: Factory = ({
     depthWrite: false,
   });
   cutaway?.apply(edgeMaterial, true);
-  function surface(geometry: T.BufferGeometry, color: number, pose?: number[], back = 1) {
-    const material = new T.MeshStandardMaterial({
-      color: color || 0xe9edf2,
-      side: T.DoubleSide,
-      flatShading: true,
-      roughness: 0.95,
-      // A stale coarse level sits behind the chunks replacing it.
-      polygonOffset: true,
-      polygonOffsetFactor: back,
-      polygonOffsetUnits: back,
-    });
-    cutaway?.apply(material);
-    const node = new T.Mesh(geometry, material);
-    node.userData.pick = true;
-    if (pose) {
-      node.position.fromArray(pose);
-      node.quaternion.fromArray(pose, 3).normalize();
-    }
-    const wire = new T.LineSegments(new T.WireframeGeometry(geometry), edgeMaterial);
-    node.add(wire);
-    return {
-      node,
-      dispose() {
-        node.removeFromParent();
-        geometry.dispose();
-        material.dispose();
-        wire.geometry.dispose();
-      },
-    };
-  }
+  return {
+    surface(geometry, color, pose) {
+      const material = new T.MeshStandardMaterial({
+        color: color || 0xe9edf2,
+        side: T.DoubleSide,
+        flatShading: true,
+        roughness: 0.95,
+        polygonOffset: true,
+        polygonOffsetFactor: 1,
+        polygonOffsetUnits: 1,
+      });
+      cutaway?.apply(material);
+      const node = new T.Mesh(geometry, material);
+      node.userData.pick = true;
+      if (pose) {
+        node.position.fromArray(pose);
+        node.quaternion.fromArray(pose, 3).normalize();
+      }
+      const wire = new T.LineSegments(new T.WireframeGeometry(geometry), edgeMaterial);
+      node.add(wire);
+      return {
+        node,
+        back() {
+          // A stale coarse level sits behind the chunks replacing it.
+          material.polygonOffsetFactor = material.polygonOffsetUnits = 4;
+        },
+        dispose() {
+          node.removeFromParent();
+          geometry.dispose();
+          material.dispose();
+          wire.geometry.dispose();
+        },
+      };
+    },
+    dispose() {
+      edgeMaterial.dispose();
+    },
+  };
+}
+
+export const mesh: Factory = (context) => meshWith(context, grey(context));
+
+export function meshWith(
+  { state, preview, invalidate, camera, lod, bytes, lodDeadline }: Context,
+  skin: Skin,
+): Layer {
+  // The coarse level shares the manifest's budget; finer levels get longer.
+  const deadline = lodDeadline ?? Date.now() + LOD_FALLBACK_MS;
+  const group = new T.Group();
+  const anchors = new Map<string, () => void>();
+  const surface = skin.surface.bind(skin);
   const boxes = new Map<string, T.Box3>();
   function draw(key: string, geometry: T.BufferGeometry, color: number, pose?: number[]) {
     const part = surface(geometry, color, pose);
@@ -192,10 +212,7 @@ export const mesh: Factory = ({
         },
         push() {
           node.name = "lod-stale";
-          for (const part of parts) {
-            const material = part.node.material;
-            material.polygonOffsetFactor = material.polygonOffsetUnits = 4;
-          }
+          for (const part of parts) part.back();
         },
       };
       levels++;
@@ -349,7 +366,7 @@ export const mesh: Factory = ({
       held.clear();
       anchors.forEach((remove) => remove());
       anchors.clear();
-      edgeMaterial.dispose();
+      skin.dispose?.();
     },
   };
-};
+}

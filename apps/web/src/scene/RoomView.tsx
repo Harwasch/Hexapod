@@ -86,7 +86,12 @@ export default function RoomView({
     show(session, defaults);
     if (import.meta.env.DEV)
       Object.assign(window, {
-        sceneBench: { stats: session.stats, samples: session.view.samples },
+        sceneBench: {
+          stats: session.stats,
+          samples: session.view.samples,
+          look: (eye: number[], target: number[]) => session.view.look(eye, target),
+          visible: (name: LayerName, on: boolean) => session.view.visible(name, on),
+        },
       });
 
     return () => {

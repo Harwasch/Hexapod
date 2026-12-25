@@ -730,7 +730,9 @@ test("a place opens with the cutaway off, so no wall looks lost", async () => {
   render(<App />);
   await screen.findByRole("heading", { name: scene.name });
   await joined();
-  const view = vi.mocked(join).mock.results[0]!.value.view as { cutaway: ReturnType<typeof vi.fn> };
-  expect(view.cutaway).not.toHaveBeenCalledWith(true);
+  const session = vi.mocked(join).mock.results[0]?.value as {
+    view: { cutaway: ReturnType<typeof vi.fn> };
+  };
+  expect(session.view.cutaway).not.toHaveBeenCalledWith(true);
   expect(screen.getByRole("button", { name: "Cutaway" })).toHaveAttribute("aria-pressed", "false");
 });
