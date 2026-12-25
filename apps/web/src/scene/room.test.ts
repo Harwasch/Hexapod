@@ -1,0 +1,86 @@
+import { afterEach, expect, test, vi } from "vitest";
+import type { Snapshot } from "./store";
+
+vi.mock("livekit-client", () => {
+  class Room {
+    remoteParticipants = new Map();
+    localParticipant = { publishData: () => Promise.resolve() };
+    on() {
+      return this;
+    }
+    connect() {
+      return Promise.resolve();
+    }
+    disconnect() {
+      return Promise.resolve();
+    }
+  }
+  return {
+    Room,
+    RoomEvent: new Proxy({}, { get: (_, key) => key }),
+    Track: { Kind: { Video: "video" } },
+  };
+});
+vi.mock("./stage", () => ({
+  stage: () => ({
+    packet: () => undefined,
+    leave: () => undefined,
+    join: () => undefined,
+    cancelWake: () => undefined,
+    video: () => undefined,
+    seek: () => undefined,
+    dispose: () => undefined,
+  }),
+}));
+
+const { join } = await import("./room");
+
+const scene = { id: "one", name: "Studio", createdAt: "2026-12-19T13:00:00Z", version: 7 };
+const snapshot = { scene, sensors: [], elements: [], events: [] } as unknown as Snapshot;
+
+function serve(head: object) {
+  const request = vi.fn((url: string) => {
+    const path = new URL(url, "http://x").pathname.replace("/api/v1/scenes/one", "");
+    if (path === "/token") return Promise.resolve(Response.json({ url: "wss://room", token: "t" }));
+    if (path === "/snapshot") return Promise.resolve(Response.json(snapshot));
+    if (path === "/lod") return Promise.resolve(new Response(null, { status: 404 }));
+    if (path === "") return Promise.resolve(Response.json(head));
+    return Promise.resolve(Response.json({}));
+  });
+  vi.stubGlobal("fetch", request);
+  return request;
+}
+const reads = (request: ReturnType<typeof serve>, path: string) =>
+  request.mock.calls.filter(([url]) => new URL(url, "http://x").pathname.endsWith(path)).length;
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+test("joining does not read the snapshot the view opened with again", async () => {
+  const request = serve(scene);
+  const status: string[] = [];
+  const session = join(
+    document.createElement("div"),
+    snapshot,
+    (_name, _sensors, value) => status.push(value),
+    () => undefined,
+  );
+  await vi.waitFor(() => expect(status).toContain("Online"));
+  // Only the head, to see whether anything committed since the snapshot.
+  await vi.waitFor(() => expect(reads(request, "/scenes/one")).toBe(1));
+  expect(reads(request, "/snapshot")).toBe(0);
+  session.dispose();
+});
+
+test("a commit since the opening snapshot is read on join", async () => {
+  const request = serve({ ...scene, version: 8 });
+  const session = join(
+    document.createElement("div"),
+    snapshot,
+    () => undefined,
+    () => undefined,
+  );
+  await vi.waitFor(() => expect(reads(request, "/snapshot")).toBe(1));
+  session.dispose();
+});

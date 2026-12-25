@@ -516,7 +516,20 @@ export function join(
     }
     status = "Online";
     reconcile();
-    await snapshot();
+    notify();
+    await catchUp();
+  }
+  /**
+   * The view opened on a snapshot read moments ago (or on hover, in the list). Joining reads
+   * only the place's head, and the whole snapshot again only if something committed since:
+   * no second copy of every element on each open.
+   */
+  async function catchUp() {
+    const head = await api<Snapshot["scene"]>("");
+    if (closed) return;
+    if (head.visitCount !== scene.visitCount) return reload();
+    const changed = head.scanId !== scene.scanId || head.stoppedAt !== scene.stoppedAt;
+    if (changed || head.version > state.store.getState().version) await snapshot();
   }
   // A room stopped while idle takes a few seconds to start, so keep trying for about a minute.
   let retry: ReturnType<typeof setTimeout> | undefined;
