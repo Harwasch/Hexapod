@@ -255,7 +255,7 @@ test("scenes index opens a room and keeps its history available when the live li
   await expect(link).toHaveAttribute("href", "scene.html#" + scene.id);
   await link.click();
   await expect(page.getByRole("heading", { name: scene.name })).toBeVisible();
-  await expect(page.getByText("Connecting", { exact: true })).toBeVisible();
+  await expect(page.getByRole("status", { name: "Connecting" })).toBeVisible();
   if (shots)
     await page.screenshot({
       path: resolve(live, "../../docs/images/live-reality/connecting.jpg"),
