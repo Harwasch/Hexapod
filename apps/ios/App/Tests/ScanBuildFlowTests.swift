@@ -147,3 +147,62 @@ private actor Recorder: APITransport {
   #expect(!LivePriority.held(background: true, recording: true, stream: true))
   #expect(!LivePriority.held(background: false, recording: true, stream: false))
 }
+
+/// Answers each request with the next status in turn (the last one repeats).
+private actor Sequence: APITransport {
+  var requests: [URLRequest] = []
+  let replies: [(Int, String)]
+  init(_ replies: [(Int, String)]) { self.replies = replies }
+  func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    let (status, body) = replies[min(requests.count, replies.count - 1)]
+    requests.append(request)
+    return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+  }
+}
+
+@Test func everyScanRouteNamesThePhoneSoAPhoneKeyIsNot404() async throws {
+  let scene = UUID(), scan = UUID().uuidString
+  let config = ServiceConfiguration(baseURL: URL(string: "https://example.invalid"))
+  let root = try #require(config.sceneRoot)
+  let expected = try #require(PhoneHistory.instance(for: root))
+  let progress = Recorder(body: #"{"step":"meshing","fraction":0.5,"failedStep":null,"error":null,"improve":null}"#)
+  _ = try await SceneHTTP.progress(scanID: scan, sceneID: scene, configuration: config, transport: progress)
+  let upload = Recorder(body: "{}")
+  try await SceneHTTP.reportUpload(0.4, scanID: scan, sceneID: scene, configuration: config, transport: upload)
+  let options = Recorder(body: #"{"options":[]}"#)
+  _ = try await SceneHTTP.improveOptions(scanID: scan, sceneID: scene, configuration: config, transport: options)
+  let improve = Recorder(status: 202, body: "{}")
+  try await SceneHTTP.improve("detail", focus: nil, scanID: scan, sceneID: scene, configuration: config,
+    transport: improve)
+  let build = Recorder(body: #"{"id":"\#(scene)","quality":"auto","keepImproving":false}"#)
+  _ = try await SceneHTTP.buildAutomatically(scanID: scan, sceneID: scene, configuration: config, transport: build)
+  for transport in [progress, upload, options, improve, build] {
+    let sent = try #require(await transport.requests.first)
+    #expect(sent.value(forHTTPHeaderField: PhoneHistory.header) == expected, "\(sent.url?.path ?? "")")
+  }
+}
+
+@Test func aServerWithoutTheAutomaticRecipeGetsOneHighBuild() async throws {
+  let scene = UUID(), scan = UUID().uuidString
+  let config = ServiceConfiguration(baseURL: URL(string: "https://example.invalid"))
+  let old = Sequence([(422, #"{"detail":"quality required"}"#),
+    (200, #"{"id":"\#(scene)","quality":"high","keepImproving":false}"#)])
+  let decision = try await SceneHTTP.buildAutomatically(scanID: scan, sceneID: scene, configuration: config,
+    transport: old)
+  #expect(decision.quality == .high && decision.buildChosen)
+  let sent = await old.requests
+  #expect(sent.count == 2)
+  let first = try #require(try JSONSerialization.jsonObject(with: sent[0].httpBody!) as? [String: Any])
+  let second = try #require(try JSONSerialization.jsonObject(with: sent[1].httpBody!) as? [String: Any])
+  #expect(first["quality"] == nil)
+  #expect(second["quality"] as? String == "high" && second["keepImproving"] as? Bool == false)
+
+  // Only once: a second 422 is a failure, not a loop.
+  let stubborn = Sequence([(422, "{}")])
+  await #expect(throws: RoomResponseError.self) {
+    _ = try await SceneHTTP.buildAutomatically(scanID: scan, sceneID: scene, configuration: config,
+      transport: stubborn)
+  }
+  #expect(await stubborn.requests.count == 2)
+  #expect(!AutoBuild.retriesAutomatically(RoomResponseError(status: 422)))
+}

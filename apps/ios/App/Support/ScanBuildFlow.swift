@@ -123,29 +123,46 @@ extension SceneHTTP {
     root.appendingPathComponent(scene.uuidString + "/scans/" + scan + "/" + tail)
   }
 
+  /// A phone key sees only its own scans, and the API knows the phone by this header:
+  /// without it every scan route below answers 404 to a phone key.
+  private static func phoneRequest(_ url: URL, root: URL, configuration: ServiceConfiguration,
+    method: String = "POST") -> URLRequest {
+    var built = Self.request(url, token: configuration.writeToken, method: method)
+    built.setValue(PhoneHistory.instance(for: root), forHTTPHeaderField: PhoneHistory.header)
+    return built
+  }
+
   /// The automatic build: quality omitted, so the server picks its recipe (contracts §1).
+  /// A server from before the automatic recipe rejects the body (422): it gets one build
+  /// at High, the old equivalent of a good build, and no further tries.
   static func buildAutomatically(scanID: String, sceneID: UUID, configuration: ServiceConfiguration,
     transport: any APITransport = URLSessionAPITransport()) async throws -> SceneDecision {
     guard let root = configuration.sceneRoot else { throw URLError(.badURL) }
-    var post = request(root.appendingPathComponent(sceneID.uuidString + "/build"), token: configuration.writeToken)
-    post.setValue(PhoneHistory.instance(for: root), forHTTPHeaderField: PhoneHistory.header)
+    var post = phoneRequest(root.appendingPathComponent(sceneID.uuidString + "/build"), root: root,
+      configuration: configuration)
     post.httpBody = try JSONSerialization.data(withJSONObject: ["scanId": scanID, "keepImproving": false])
-    let data = try await grant(post, expected: 200, transport: transport)
-    return try JSONDecoder().decode(SceneDecision.self, from: data)
+    do {
+      let data = try await grant(post, expected: 200, transport: transport)
+      return try JSONDecoder().decode(SceneDecision.self, from: data)
+    } catch let error as RoomResponseError where error.status == 422 {
+      return try await build(ScanBuild(quality: .high, keepImproving: false), scanID: scanID, sceneID: sceneID,
+        configuration: configuration, transport: transport)
+    }
   }
 
   static func progress(scanID: String, sceneID: UUID, configuration: ServiceConfiguration,
     transport: any APITransport = URLSessionAPITransport()) async throws -> ScanProgress {
     guard let root = configuration.sceneRoot else { throw URLError(.badURL) }
-    let get = request(scanURL(root, scene: sceneID, scan: scanID, "progress"),
-      token: configuration.writeToken, method: "GET")
+    let get = phoneRequest(scanURL(root, scene: sceneID, scan: scanID, "progress"), root: root,
+      configuration: configuration, method: "GET")
     return try JSONDecoder().decode(ScanProgress.self, from: try await grant(get, expected: 200, transport: transport))
   }
 
   static func reportUpload(_ fraction: Double, scanID: String, sceneID: UUID,
     configuration: ServiceConfiguration, transport: any APITransport = URLSessionAPITransport()) async throws {
     guard let root = configuration.sceneRoot else { throw URLError(.badURL) }
-    var post = request(scanURL(root, scene: sceneID, scan: scanID, "upload-progress"), token: configuration.writeToken)
+    var post = phoneRequest(scanURL(root, scene: sceneID, scan: scanID, "upload-progress"), root: root,
+      configuration: configuration)
     post.httpBody = try JSONSerialization.data(withJSONObject: ["fraction": fraction])
     let (_, response) = try await transport.data(for: post)
     guard (200...299).contains(response.statusCode) else { throw RoomResponseError(status: response.statusCode) }
@@ -154,8 +171,8 @@ extension SceneHTTP {
   static func improveOptions(scanID: String, sceneID: UUID, configuration: ServiceConfiguration,
     transport: any APITransport = URLSessionAPITransport()) async throws -> [ImproveOption] {
     guard let root = configuration.sceneRoot else { throw URLError(.badURL) }
-    let get = request(scanURL(root, scene: sceneID, scan: scanID, "improve-options"),
-      token: configuration.writeToken, method: "GET")
+    let get = phoneRequest(scanURL(root, scene: sceneID, scan: scanID, "improve-options"), root: root,
+      configuration: configuration, method: "GET")
     return try JSONDecoder().decode(ImproveOptions.self, from: try await grant(get, expected: 200, transport: transport)).options
   }
 
@@ -163,7 +180,8 @@ extension SceneHTTP {
   static func improve(_ option: String, focus: ImproveFocus?, scanID: String, sceneID: UUID,
     configuration: ServiceConfiguration, transport: any APITransport = URLSessionAPITransport()) async throws {
     guard let root = configuration.sceneRoot else { throw URLError(.badURL) }
-    var post = request(scanURL(root, scene: sceneID, scan: scanID, "improve"), token: configuration.writeToken)
+    var post = phoneRequest(scanURL(root, scene: sceneID, scan: scanID, "improve"), root: root,
+      configuration: configuration)
     struct Body: Encodable {
       let option: String
       let focus: ImproveFocus?
