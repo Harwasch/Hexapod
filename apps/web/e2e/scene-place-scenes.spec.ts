@@ -215,7 +215,8 @@ test("an approximate scene draws faint in its ring, slides when placed, and is n
       payload: { batch: "b0", reason: "realign", moves: [moved(origin, relocated)], merged: [] },
     },
   });
-  await expect(stage).toHaveAttribute("data-place-moving", "1");
+  // A slide started and landed (state, not frame timing: software GL frames can outlast it).
+  await expect(stage).toHaveAttribute("data-place-slides", "1");
   await expect(stage).toHaveAttribute("data-place-moving", "0");
   // Measured now: full strength.
   await expect(stage).toHaveAttribute("data-place-faint", "0");
@@ -233,16 +234,44 @@ test("an approximate scene draws faint in its ring, slides when placed, and is n
   await expect(handle).toBeVisible();
   await expect(turn).toBeVisible();
   await expect(page.getByRole("button", { name: "Done" })).toHaveCount(0);
-  const box = (await handle.boundingBox())!;
+  // Handles follow the drawn scene on the next frame: read a position once it holds still.
+  const settled = async (target: typeof handle) => {
+    let last = "";
+    await expect
+      .poll(async () => {
+        const b = await target.boundingBox();
+        const now = b ? [b.x, b.y].map(Math.round).join(",") : "";
+        const still = now !== "" && now === last;
+        last = now;
+        return still;
+      })
+      .toBe(true);
+    return (await target.boundingBox())!;
+  };
+  const box = await settled(handle);
+  const before = await settled(turn);
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
   await page.mouse.move(box.x + box.width / 2 - 140, box.y + box.height / 2 + 20, { steps: 6 });
   await page.mouse.up();
-  const yaw = (await turn.boundingBox())!;
+  // The yaw handle went with the scene; press it where it is now.
+  await expect
+    .poll(async () => {
+      const b = await turn.boundingBox();
+      return b ? Math.hypot(b.x - before.x, b.y - before.y) : 0;
+    })
+    .toBeGreaterThan(40);
+  const yaw = await settled(turn);
+  // The move drag set a hand pose.
+  await expect(turn).toHaveAttribute("data-yaw-deg", /^-?\d+$/);
+  const start = Number(await turn.getAttribute("data-yaw-deg"));
   await page.mouse.move(yaw.x + yaw.width / 2, yaw.y + yaw.height / 2);
   await page.mouse.down();
   await page.mouse.move(yaw.x + yaw.width / 2 + 60, yaw.y + yaw.height / 2 - 60, { steps: 6 });
   await page.mouse.up();
+  await expect
+    .poll(async () => Math.abs(Number(await turn.getAttribute("data-yaw-deg")) - start))
+    .toBeGreaterThan(5);
   const done = page.getByRole("button", { name: "Done" });
   await expect(done).toBeVisible();
   await expect(done).toHaveText("");

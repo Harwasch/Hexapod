@@ -17,6 +17,8 @@ import {
 
 /** How faint an approximately placed scene draws. */
 export const FAINT = 0.42;
+/** The last `gl_FragColor = vec4(…, 1.0);` of a fragment shader. */
+const OPAQUE = /(gl_FragColor\s*=\s*vec4\([^;]*,\s*)1\.0\);/;
 /** Old surfaces of a moved scan are kept on the new pose until the layer replaces them. */
 const HOLD_MS = 20_000;
 const COLORS: Record<PlaceScene["placement"], number> = {
@@ -44,6 +46,12 @@ interface Motion {
 export interface Handles {
   center: { x: number; y: number };
   yaw: { x: number; y: number };
+}
+interface Faint {
+  opacity: number;
+  transparent: boolean;
+  shader?: string;
+  key?: () => string;
 }
 interface Saved {
   position: T.Vector3;
@@ -175,13 +183,61 @@ export function placeOverlay(
   const offset = new T.Matrix4();
   const base = new T.Matrix4();
   const scratch = new T.Vector3();
+  /** Draw a material lighter (true) or as the layer made it. Returns whether it is faint. */
+  function fade(material: T.Material, light: boolean) {
+    const was = material.userData.placeFaint as
+      { opacity: number; transparent: boolean; shader?: string; key?: () => string } | undefined;
+    if (light) {
+      if (!was) {
+        const saved: Faint = {
+          opacity: material.opacity,
+          transparent: material.transparent,
+        };
+        // A shader that writes alpha 1 (the Real view's projected skin) gets a faint alpha.
+        if (material instanceof T.ShaderMaterial && OPAQUE.test(material.fragmentShader)) {
+          saved.shader = material.fragmentShader;
+          const own: () => string = material.customProgramCacheKey.bind(material);
+          saved.key = own;
+          material.uniforms.placeOpacity = { value: FAINT };
+          material.fragmentShader =
+            "uniform float placeOpacity;\n" +
+            material.fragmentShader.replace(OPAQUE, "$1placeOpacity);");
+          material.customProgramCacheKey = () => own() + "-place-faint";
+        }
+        material.userData.placeFaint = saved;
+        material.transparent = true;
+        material.needsUpdate = true;
+      }
+      material.opacity = Math.min(material.opacity, FAINT);
+      return true;
+    }
+    if (was) {
+      material.opacity = was.opacity;
+      material.transparent = was.transparent;
+      if (material instanceof T.ShaderMaterial && was.shader !== undefined && was.key) {
+        material.fragmentShader = was.shader;
+        material.customProgramCacheKey = was.key;
+        delete material.uniforms.placeOpacity;
+      }
+      material.needsUpdate = true;
+      delete material.userData.placeFaint;
+    }
+    return false;
+  }
   function restyle(now: number) {
     const known = poses();
     const owners = scanBySensor();
     let faint = 0;
-    for (const root of surfaces())
+    // A layer draws a posed node per row: a mesh, or (Real) a group of skinned parts.
+    const roots = surfaces().flatMap((root) => {
+      const nested = root.userData.mesh as unknown;
+      return nested instanceof T.Object3D ? [root, nested] : [root];
+    });
+    const onScreen = (node: T.Object3D | null): boolean =>
+      !node || (node.visible && onScreen(node.parent));
+    for (const root of roots)
       for (const node of root.children) {
-        if (!(node instanceof T.Mesh)) continue;
+        if (!(node instanceof T.Mesh) && node.type !== "Group") continue;
         const saved = node.userData.placeBase as Saved | undefined;
         const position = saved?.position ?? node.position;
         const quaternion = saved?.quaternion ?? node.quaternion;
@@ -205,28 +261,14 @@ export function placeOverlay(
           node.quaternion.copy(saved.quaternion);
           delete node.userData.placeBase;
         }
-        if (Array.isArray(node.material)) continue;
-        const material = node.material as T.Material;
-        const was = node.userData.placeFaint as
-          { opacity: number; transparent: boolean } | undefined;
-        if (owner?.scene.placement === "approximate") {
-          if (!was)
-            node.userData.placeFaint = {
-              opacity: material.opacity,
-              transparent: material.transparent,
-            };
-          if (!material.transparent) {
-            material.transparent = true;
-            material.needsUpdate = true;
-          }
-          material.opacity = Math.min(material.opacity, FAINT);
-          faint++;
-        } else if (was) {
-          material.opacity = was.opacity;
-          material.transparent = was.transparent;
-          material.needsUpdate = true;
-          delete node.userData.placeFaint;
-        }
+        const light = owner?.scene.placement === "approximate";
+        let styled = false;
+        node.traverse((part) => {
+          if (!(part instanceof T.Mesh) || Array.isArray(part.material)) return;
+          styled = fade(part.material as T.Material, light) || styled;
+        });
+        // Counted where it is on screen: Real and Shape each draw the scan.
+        if (styled && onScreen(root)) faint++;
       }
     return faint;
   }
@@ -336,6 +378,8 @@ export function placeOverlay(
     slide(moves: Move[], replied = false) {
       // A reply comes before its rows: what is drawn now still shows the old poses.
       const since = replied ? state.store.getState().version : null;
+      const host = canvas.parentElement;
+      if (host) host.dataset.placeSlides = String(Number(host.dataset.placeSlides ?? 0) + 1);
       const now = performance.now();
       const duration = reducedMotion() ? 0 : SLIDE_MS;
       for (const m of moves) {

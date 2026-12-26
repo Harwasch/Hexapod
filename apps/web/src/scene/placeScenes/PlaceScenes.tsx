@@ -221,6 +221,7 @@ export function PlaceScenes({ session, place }: { session: Session; place: strin
               aria-label="Turn scene"
               className="place-handle place-yaw"
               data-kind="turn"
+              data-yaw-deg={target ? Math.round((target.yaw * 180) / Math.PI) : undefined}
               onPointerDown={begin}
               onPointerMove={follow}
               onPointerUp={end}

@@ -74,7 +74,7 @@ function fixture(placement: PlaceScene["placement"]) {
       scans: [scan("b", "s2", identity)],
     },
   ]);
-  return { overlay, host, other, main, invalidate, state, element };
+  return { overlay, host, other, main, invalidate, state, element, surface };
 }
 
 test("an approximate scene draws faint with a ring sized by its uncertainty", () => {
@@ -118,6 +118,7 @@ test("a placed scene slides over 600 ms, then holds where the server put it", ()
   overlay.frame?.(Infinity);
   expect(other.position.x).toBeCloseTo(3);
   expect(host.dataset.placeMoving).toBe("0");
+  expect(host.dataset.placeSlides).toBe("1");
 });
 
 test("reduced motion places at once; a dragged scene follows the hand pose", () => {
@@ -157,4 +158,37 @@ test("after a scene-placed event, the moved rows are drawn from the old pose and
   overlay.frame?.(Infinity);
   // The layer's old node goes to the new place; a new node at x 3 stays.
   expect(other.position.x).toBeCloseTo(3);
+});
+
+test("the Real view's skinned groups move and fade too, through their shader's alpha", () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  const { overlay, surface, host } = fixture("approximate");
+  // Real nests its posed groups under the Photo layer's `userData.mesh`.
+  const real = new T.Group();
+  surface.userData.mesh = real;
+  surface.add(real);
+  const node = new T.Group();
+  node.position.set(1, 0, 0);
+  const material = new T.ShaderMaterial({
+    fragmentShader: "void main() {\n  gl_FragColor = vec4(vec3(1.0), 1.0);\n}",
+  });
+  material.customProgramCacheKey = () => "real-projected";
+  node.add(new T.Mesh(new T.BufferGeometry(), material));
+  real.add(node);
+  overlay.frame?.(Infinity);
+  expect(host.dataset.placeFaint).toBe("2");
+  expect(material.transparent).toBe(true);
+  expect(material.fragmentShader).toContain("gl_FragColor = vec4(vec3(1.0), placeOpacity);");
+  expect(material.customProgramCacheKey()).toBe("real-projected-place-faint");
+  overlay.slide(
+    [{ scanId: "b", from: { pose: identity }, to: { pose: [2, 0, 0, 0, 0, 0, 1] } }],
+    true,
+  );
+  overlay.frame?.(Infinity);
+  expect(node.position.x).toBeCloseTo(3);
+  overlay.scenes([]);
+  overlay.frame?.(Infinity);
+  expect(material.fragmentShader).not.toContain("placeOpacity");
+  expect(material.customProgramCacheKey()).toBe("real-projected");
+  expect(material.transparent).toBe(false);
 });

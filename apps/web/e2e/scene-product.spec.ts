@@ -52,18 +52,23 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
     const path = api + "/scenes/" + scene;
     const snapshot = async () => (await (await request.get(path + "/snapshot")).json()) as Snapshot;
     let empty = shots;
-    await page.route(/\/api\/v1\/(?:scenes\/|live\/wake$)/, async (route) => {
-      const url = new URL(route.request().url());
-      const response = await route.fetch({
-        url: api + url.pathname.slice("/api/v1".length) + url.search,
-      });
-      if (empty && url.pathname.endsWith("/snapshot")) {
-        const data = (await response.json()) as Snapshot;
-        return route.fulfill({ response, json: { ...data, sensors: [] } });
-      }
-      if (empty && url.pathname.endsWith("/sensors")) return route.fulfill({ response, json: [] });
-      await route.fulfill({ response });
-    });
+    // The place's scene listing (GET /places/{id}/scenes) is read from the same stack too.
+    await page.route(
+      /\/api\/v1\/(?:scenes\/|places\/[^/]+\/scenes$|live\/wake$)/,
+      async (route) => {
+        const url = new URL(route.request().url());
+        const response = await route.fetch({
+          url: api + url.pathname.slice("/api/v1".length) + url.search,
+        });
+        if (empty && url.pathname.endsWith("/snapshot")) {
+          const data = (await response.json()) as Snapshot;
+          return route.fulfill({ response, json: { ...data, sensors: [] } });
+        }
+        if (empty && url.pathname.endsWith("/sensors"))
+          return route.fulfill({ response, json: [] });
+        await route.fulfill({ response });
+      },
+    );
     await page.goto("/scene.html#" + scene);
     await expect(page.getByRole("slider", { name: "Time" })).toBeVisible();
     if (empty) {
