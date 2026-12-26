@@ -28,6 +28,10 @@ function setup(hash = "") {
       visible: vi.fn(),
       cutaway: vi.fn(),
       video: vi.fn(),
+      attach: () => ({
+        layer: { scenes: vi.fn(), select: vi.fn(), watch: () => () => undefined },
+        remove: vi.fn(),
+      }),
     },
     state: memory(),
     seek,
@@ -416,7 +420,7 @@ test("an operator place keeps its plain empty state", async () => {
   await screen.findByRole("heading", { name: scene.name });
   const update = await joined();
   act(() => update(scene.name, [], "Online", scene));
-  expect(await screen.findByText("No sensors")).toBeVisible();
+  expect(await screen.findByText("Waiting for phone")).toBeVisible();
   expect(screen.queryByTestId("pair-code")).toBeNull();
 });
 
@@ -655,33 +659,93 @@ test("an expired browser exchange stops polling without replacing a credential",
   expect(screen.getByLabelText("Write token")).toBeVisible();
 });
 
-test("a committed Fast scan can upgrade once and keeps its result during the rebuild", async () => {
+test("after Stop the step bar follows the build, then Make it better starts one priced job", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
   const request = setup("#one");
-  const fast = {
-    ...scene,
-    scanId: "a",
-    stoppedAt: scene.createdAt,
-    quality: "fast",
-    keepImproving: true,
-  };
-  request.mockImplementation(() => json({ ...snapshot, scene: fast }));
-  const submitted = Promise.resolve();
-  const build = vi.fn(() => submitted);
-  render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: /Make it better/ }));
-  const session = vi.mocked(join).mock.results[0]?.value as ReturnType<typeof join>;
-  session.build = build;
-  fireEvent.click(screen.getByRole("button", { name: /Max/ }));
-  expect(build).toHaveBeenCalledWith({ quality: "max", keepImproving: true });
-  const update = await joined();
-  await act(async () => {
-    await submitted;
-    update(scene.name, [], "Online", { ...fast, quality: "fast", upgradeQuality: "max" });
+  const stopped = { ...scene, scanId: "a", stoppedAt: scene.createdAt, quality: null };
+  const job = (step: string, fraction: number | null = null) => ({
+    step,
+    fraction,
+    failedStep: null,
+    error: null,
+    updatedAt: new Date().toISOString(),
   });
+  let progress: object = { ...job("uploading", 0.42), improve: null };
+  const posts: { url: string; body: unknown }[] = [];
+  request.mockImplementation((url: string, init?: RequestInit) => {
+    if (url.endsWith("/scans/a/progress")) return json(progress);
+    if (url.endsWith("/scans/a/improve-options"))
+      return json({
+        options: [
+          { id: "detail", label: "More detail", usd: [1, 3], minutes: 25 },
+          { id: "area", label: "Focus area", usd: [1, 4], minutes: 30, needsFocus: true },
+        ],
+      });
+    if (url.endsWith("/scans/a/improve")) {
+      posts.push({ url, body: JSON.parse(init?.body as string) });
+      progress = { ...job("ready"), improve: job("aligning") };
+      return Promise.resolve(Response.json({ jobId: "j" }, { status: 202 }));
+    }
+    return json(url.endsWith("/snapshot") ? { ...snapshot, scene: stopped } : []);
+  });
+  render(<App />);
+  await screen.findByRole("heading", { name: scene.name });
+  // The view joins in an effect, which can run after the heading paints.
+  const update = await joined();
+  const session = vi.mocked(join).mock.results[0]?.value as ReturnType<typeof join>;
+  Object.assign(session.view, { centre: () => [1, 0.5, -2] });
+  act(() => update(scene.name, [], "Online", stopped));
+  const bar = await screen.findByRole("status", { name: "Uploading 42%" });
+  expect(bar).toHaveTextContent("Uploading 42%Aligning photosBuilding meshTexturingReady");
+  // No quality choice, and nothing to improve before the scan is built.
+  expect(screen.queryByRole("button", { name: /High|Max|Fast/ })).toBeNull();
   expect(screen.queryByRole("button", { name: /Make it better/ })).toBeNull();
-  expect(document.querySelector(".stage")).toBeVisible();
-  act(() => update(scene.name, [], "Online", { ...fast, quality: "fast" }));
+  progress = { ...job("meshing", 0.3), improve: null };
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  expect(screen.getByRole("status", { name: "Building mesh 30%" })).toBeVisible();
+  progress = { ...job("ready"), improve: null };
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  expect(screen.getByRole("status")).toHaveTextContent("Ready");
+  // Finished: no more reads.
+  const reads = () => request.mock.calls.filter(([url]) => url.endsWith("/progress")).length;
+  const settled = reads();
+  await act(() => vi.advanceTimersByTimeAsync(10000));
+  expect(reads()).toBe(settled);
+  fireEvent.click(screen.getByRole("button", { name: /Make it better/ }));
+  const panel = await screen.findByRole("group", { name: "Make it better" });
+  expect(await within(panel).findByRole("button", { name: /More detail/ })).toHaveTextContent(
+    "More detail$1–325 min",
+  );
+  fireEvent.click(within(panel).getByRole("button", { name: /Focus area/ }));
+  fireEvent.click(within(panel).getByRole("button", { name: "4 m" }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0]!.body).toEqual({ option: "area", focus: { center: [1, 0.5, -2], radiusM: 4 } });
+  // The bar now follows the Make it better job; its button waits for it.
+  expect(await screen.findByRole("status", { name: "Aligning photos" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Make it better/ })).toBeNull();
+  progress = { ...job("ready"), improve: { ...job("failed"), failedStep: "texturing" } };
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  expect(screen.getByRole("status")).toHaveTextContent("Texturing failed");
   expect(screen.getByRole("button", { name: /Make it better/ })).toBeVisible();
+});
+
+test("an API without the progress route shows no bar and stops asking", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const request = setup("#one");
+  const stopped = { ...scene, version: 4, scanId: "a", stoppedAt: scene.createdAt };
+  request.mockImplementation((url: string) =>
+    url.endsWith("/progress")
+      ? Promise.resolve(new Response(null, { status: 404 }))
+      : json(url.endsWith("/snapshot") ? { ...snapshot, scene: stopped } : []),
+  );
+  render(<App />);
+  await screen.findByRole("heading", { name: scene.name });
+  const update = await joined();
+  act(() => update(scene.name, [], "Online", stopped));
+  await act(() => vi.advanceTimersByTimeAsync(10000));
+  expect(request.mock.calls.filter(([url]) => url.endsWith("/progress"))).toHaveLength(1);
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(screen.queryByRole("button", { name: /Make it better/ })).toBeNull();
 });
 
 test("phone-authorized browsers only see the place actions they can use", async () => {

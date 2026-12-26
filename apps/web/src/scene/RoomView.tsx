@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type MouseEvent } from "react";
-import { ArrowLeft, Focus, Radio, ScanLine, Scissors } from "lucide-react";
+import { ArrowLeft, Focus, ScanLine, Scissors } from "lucide-react";
 import { join, type Sensor } from "./room";
 import type { LayerName } from "./stage";
 import type { Snapshot } from "./store";
@@ -12,6 +12,8 @@ import { LiveDot } from "./LiveDot";
 import { AddDevice } from "./AddDevice";
 import { AgentCard } from "./AgentCard";
 import { AfterStop } from "./AfterStop";
+import { ScanStatus } from "./ScanStatus";
+import { useScanProgress } from "./useScanProgress";
 import { ScaleBar } from "./ScaleBar";
 import { PlaceMenu } from "./PlaceMenu";
 import { SensorPanel } from "./SensorPanel";
@@ -20,6 +22,7 @@ import { ViewSwitch } from "./ViewSwitch";
 import { useImprovement } from "./useImprovement";
 import { same } from "./same";
 import { Busy, Offline } from "./Status";
+import { PlaceScenes } from "./placeScenes/PlaceScenes";
 type Session = ReturnType<typeof join>;
 /**
  * Back to the list in this document, as the browser's Back does: no reload, so the list shows
@@ -95,12 +98,19 @@ export default function RoomView({
     };
   }, [initial, onFailure]);
   const improvement = useImprovement(model.scene, session);
+  const { progress, refresh } = useScanProgress(
+    model.scene.id,
+    model.scene.scanId,
+    !!model.scene.stoppedAt,
+  );
 
   const online = model.status === "Online";
   const history = cursor !== null;
   const past = history ? session?.state.store.getState().review?.sensors : null;
   const groups = devices(model.sensors);
   const count = past ? devices(past).length : groups.length;
+  const arriving = model.sensors.some((s) => s.fresh);
+  const recording = !!model.scene.scanId && !model.scene.stoppedAt;
   return (
     <>
       <header>
@@ -111,23 +121,21 @@ export default function RoomView({
           <ScanLine />
         </span>
         <h1>{model.name}</h1>
-        <LiveDot
-          scene={model.scene}
-          active={model.sensors.some((s) => s.fresh)}
-          online={online}
-          history={history}
-        />
+        <LiveDot scene={model.scene} active={arriving} online={online} history={history} />
         <PlaceMenu onDelete={() => setDeleting(true)}>{!history && improvement.control}</PlaceMenu>
         <ViewSwitch session={session} on={on} setOn={setOn} />
       </header>
       <main>
         <div className="stage" ref={host} />
-        {online && !model.sensors.length && !model.scene.version ? (
-          <div role="status" className="scene-status scene-empty">
-            <Radio aria-hidden />
-            No sensors
-          </div>
-        ) : model.status === "Offline" ? (
+        <ScanStatus
+          online={online}
+          history={history}
+          recording={recording}
+          arriving={arriving}
+          empty={!model.sensors.length && !model.scene.version}
+          progress={progress}
+        />
+        {model.status === "Offline" ? (
           <Offline onRetry={() => location.reload()} />
         ) : (
           !online && <Busy label="Connecting" />
@@ -162,13 +170,15 @@ export default function RoomView({
           />
         )}
         {session && <ScaleBar view={session.view} />}
-        {session && !history && (
+        {session && !history && <PlaceScenes session={session} place={model.scene.id} />}
+        {session && !history && model.scene.scanId && (
           <AfterStop
             key={model.scene.scanId}
-            scene={model.scene}
-            session={session}
-            keep={improvement.keep}
-            saving={improvement.busy}
+            scene={model.scene.id}
+            scan={model.scene.scanId}
+            progress={progress}
+            centre={() => session.view.centre()}
+            onStarted={refresh}
           />
         )}
       </main>
@@ -200,6 +210,7 @@ export default function RoomView({
           key={model.scene.scanId}
           session={session}
           place={model.scene.id}
+          live={recording && arriving}
           onCursor={setCursor}
         />
       )}

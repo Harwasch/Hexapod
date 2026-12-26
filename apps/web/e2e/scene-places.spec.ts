@@ -1,4 +1,5 @@
 import { captureUX } from "./sceneShots";
+import { seekTo } from "./timelineAxis";
 import { expect, test } from "@playwright/test";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -174,7 +175,7 @@ print(json.dumps([evidence(walk(mesh,None,83)[0]),evidence(walk(mesh,-0.84,109)[
     await expect(connected).toHaveCount(1);
     expect(parked.exitCode).toBeNull();
     const beforeMove = Date.parse(source.scans?.[1]?.stoppedAt ?? "") + 1;
-    await page.getByRole("slider", { name: "Time" }).fill(String(beforeMove));
+    await seekTo(page, beforeMove);
     await expect(page.getByRole("button", { name: "Latest" })).toBeVisible();
     await page.getByRole("button", { name: "Latest", exact: true }).click();
     await expect(page.locator(".scan-interval")).toHaveCount(2);
