@@ -234,9 +234,9 @@ def test_resume_large_model_archive_from_part_18(
         {"parts": [{"partNumber": n, "etag": str(n)} for n in range(1, 126)]}
     )
     # alembic's fileConfig disables existing loggers when an earlier test migrates in-process.
-    logger = logging.getLogger(captures.__name__)
+    logger = logging.getLogger("twin.uploads")
     monkeypatch.setattr(logger, "disabled", False)
-    with caplog.at_level("INFO", logger=captures.__name__):
+    with caplog.at_level("INFO", logger="twin.uploads"):
         finished = captures.complete_file(db, storage, capture.id, file.id, completion)
     assert f"bytes={size} seconds=" in caplog.text
     assert "MB/s=" in caplog.text and "parts=125" in caplog.text

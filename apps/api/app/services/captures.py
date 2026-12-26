@@ -46,6 +46,8 @@ from app.services.slugs import slugify
 from app.storage import DEFAULT_EXPIRES_IN, MultipartPart, ObjectStorage
 
 logger = logging.getLogger(__name__)
+# Production keeps INFO only for the twin.* loggers (app/observability.py APP_LOGGERS).
+upload_log = logging.getLogger("twin.uploads")
 
 _MIB = 1024 * 1024
 
@@ -435,7 +437,7 @@ def complete_file(
     db.commit()
     db.refresh(file)
     elapsed = (datetime.now(UTC) - file.created_at).total_seconds()
-    logger.info(
+    upload_log.info(
         "Upload complete capture=%s bytes=%d seconds=%.2f MB/s=%.2f parts=%d",
         capture_id,
         stored.size,
