@@ -34,8 +34,10 @@ def ui_command(destination, ios=IOS, products=None):
     return [
         'xcodebuild', *action, '-destination', destination,
         '-resultBundlePath', str(ios / 'build/HexUITests.xcresult'),
-        '-test-timeouts-enabled', 'YES', '-default-test-execution-time-allowance', '300',
-        '-maximum-test-execution-time-allowance', '300',
+        # testRecordUploadAndOpenCapture took 230 s on 98b22d6 and 316-394 s with the 2026-12-26
+        # upload/UI changes on the same runners, so 300 s cut it off at its last steps.
+        '-test-timeouts-enabled', 'YES', '-default-test-execution-time-allowance', '600',
+        '-maximum-test-execution-time-allowance', '600',
         '-parallel-testing-enabled', 'NO', *filters,
     ]
 

@@ -82,8 +82,8 @@ class UITestWorkflowTests(unittest.TestCase):
         self.assertIn('HEX_API_BASE_URL=https://custom.invalid', command)
         self.assertIn('-resultBundlePath', command)
         self.assertEqual(command[command.index('-test-timeouts-enabled') + 1], 'YES')
-        self.assertEqual(command[command.index('-default-test-execution-time-allowance') + 1], '300')
-        self.assertEqual(command[command.index('-maximum-test-execution-time-allowance') + 1], '300')
+        self.assertEqual(command[command.index('-default-test-execution-time-allowance') + 1], '600')
+        self.assertEqual(command[command.index('-maximum-test-execution-time-allowance') + 1], '600')
 
     def test_smoke_filters_select_existing_flows_and_full_runs_everything(self):
         destination = 'platform=iOS Simulator,id=fixture'
@@ -114,7 +114,7 @@ class UITestWorkflowTests(unittest.TestCase):
                     self.assertNotIn('-project', full)
                     self.assertNotIn('-derivedDataPath', full)
                     self.assertIn(destination, full)
-                    self.assertEqual(full.count('300'), 2)
+                    self.assertEqual(full.count('600'), 2)
 
     def test_missing_or_ambiguous_products_do_not_fall_back_to_a_build(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -201,7 +201,7 @@ class UITestWorkflowTests(unittest.TestCase):
         self.assertEqual(flow.count('toggle.tap()'), 2)
         self.assertIn('waitFor(NSPredicate(format: "value == %@", original)', flow)
         self.assertGreaterEqual(flow.count('screenshot('), 2)
-        self.assertIn('launchFixture()', flow)
+        self.assertIn('launchFixture(settings: ["hex.settings.advanced"])', flow)
 
     def test_boot_waits_before_testing_and_propagates_boot_failure(self):
         for already_booted in (False, True):
@@ -474,13 +474,14 @@ esac
         elements = (app / 'ModelElements.swift').read_text()
         start = elements.index('{', elements.index('struct ScanConfirmation:'))
         dialog = elements[start:swift_group_end(elements, start)]
-        self.assertEqual(dialog.count('Text('), 1)
+        # Worded Cancel / Delete-or-Refine buttons plus the cloud price (claude/ui-clarity).
+        self.assertEqual(dialog.count('Text('), 3)
         self.assertIn(r'Text("≈ \(CaptureStatus.cloudRefineEstimatedCost)")', dialog)
         self.assertIn('if action == .refine', dialog)
         self.assertIn('Button(role: .cancel) { dismiss() }', dialog)
         self.assertIn('Button(role: action == .delete ? .destructive : nil)', dialog)
         self.assertEqual(dialog.count('confirm()'), 1)
-        for symbol in ('trash', 'checkmark', 'xmark'):
+        for symbol in ('trash',):
             self.assertIn(f'"{symbol}"', dialog)
         for name in ('TrainingID.confirm', 'TrainingID.decline', '"capture.confirmDelete"', '"capture.cancelDelete"'):
             self.assertIn(name, dialog)
@@ -491,7 +492,7 @@ esac
             self.assertNotIn(f'Label("{label}", systemImage:', home)
             self.assertRegex(home, rf'ShareLink\(item: [^\n]+\) \{{ Image\(systemName: "{icon}"\) \}}\s*\.accessibilityLabel\("{label}"\)')
         toggle, expanded = home.split('Button { account.toggle() } label: {', 1)[1].split('if account {', 1)
-        self.assertIn('row("Account", "plus", HexStyle.lilac)', toggle)
+        self.assertIn('row("Account", "person.crop.circle", HexStyle.lilac', toggle)
         self.assertIn('credentials', expanded[:swift_group_end('{' + expanded, 0) - 1])
         start = home.index('{', home.index('private var credentials: some View'))
         controls = home[start:swift_group_end(home, start)]
