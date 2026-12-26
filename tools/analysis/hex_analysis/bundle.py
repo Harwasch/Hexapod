@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import phone_depth
 from PIL import Image
 
 from hex_analysis.lifting import F64
@@ -76,11 +77,9 @@ def read_frames(
         depth: F64 | None = None
         if ref.get("depth") is not None:
             assert depth_record is not None
-            depth = (
-                np.fromfile(directory / depth_record["file"], dtype="<f2")
-                .astype(np.float64)
-                .reshape(depth_record["height"], depth_record["width"])
-            )
+            depth = phone_depth.metres(
+                directory / depth_record["file"], depth_record["width"], depth_record["height"]
+            ).astype(np.float64)
         result.append(
             Frame(
                 index,

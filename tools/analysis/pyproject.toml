@@ -32,7 +32,7 @@ module = ["capture_bundle", "video"]
 follow_imports = "silent"
 
 [tool.pytest.ini_options]
-pythonpath = ["."]
+pythonpath = [".", "../pipeline"]
 testpaths = ["tests"]
 
 [dependency-groups]

@@ -22,6 +22,7 @@ import numpy as np
 import numpy.typing as npt
 from PIL import Image
 
+import phone_depth
 import video
 from errors import ArchiveIncompleteError as ArchiveIncompleteError
 
@@ -627,19 +628,21 @@ def read_bundle(directory: Path) -> Bundle:
                     continue
                 if not isinstance(depth, dict):
                     raise ValueError("invalid depth reference")
-                pixels = integer(depth.get("width"), "depth width", minimum=1) * integer(
-                    depth.get("height"), "depth height", minimum=1
-                )
-                for field, size in (("file", pixels * 2), ("confidence", pixels)):
+                width = integer(depth.get("width"), "depth width", minimum=1)
+                height = integer(depth.get("height"), "depth height", minimum=1)
+                for field in ("file", "confidence"):
                     name = safe_name(depth.get(field))
                     if name in used:
                         raise ValueError(f"depth reference reused: {name}")
                     used.add(name)
                     # Accumulate missing names for the aggregate diagnostic below.
-                    if name in inventory and inventory[name] != size:
-                        raise ValueError(
-                            f"depth reference wrong size: {name}; "
-                            f"expected={size}, inventoried={inventory[name]}"
+                    if name in inventory:
+                        phone_depth.plane(
+                            directory / name,
+                            width,
+                            height,
+                            confidence=field == "confidence",
+                            inventory_size=inventory[name],
                         )
                 counts[key] += 1
             frames.append(frame)

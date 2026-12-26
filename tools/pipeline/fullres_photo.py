@@ -47,6 +47,7 @@ import numpy.typing as npt
 from PIL import Image
 
 import capture_bundle as bundle
+import phone_depth
 import video
 from artifacts import ArtifactDecl
 from captures_bridge import pack_spz
@@ -373,13 +374,13 @@ def windows(frames: Sequence[Mapping[str, Any]], settings: Settings) -> list[lis
 
 def read_depth(directory: Path, ref: Mapping[str, Any]) -> tuple[F32, U8]:
     w, h = int(ref["width"]), int(ref["height"])
-    if w > 256 or h > 192:
+    if not (1 <= w <= 256 and 1 <= h <= 192):
         raise ValueError("depth exceeds the phone's 256x192 grid")
-    z = np.fromfile(directory / bundle.safe_name(ref["file"]), dtype="<f2", count=w * h)
-    c = np.fromfile(directory / bundle.safe_name(ref["confidence"]), dtype=np.uint8, count=w * h)
-    if z.size != w * h or c.size != w * h:
-        raise ValueError(f"depth {ref['file']} is shorter than {w}x{h}")
-    return z.astype(np.float32).reshape(h, w), c.reshape(h, w)
+    path = directory / bundle.safe_name(ref["file"])
+    mask = directory / bundle.safe_name(ref["confidence"])
+    z = phone_depth.metres(path, w, h)
+    c = np.frombuffer(phone_depth.plane(mask, w, h, confidence=True), dtype=np.uint8)
+    return z, c.reshape(h, w)
 
 
 def valid_depth(z: F32, confidence: U8, minimum: int) -> npt.NDArray[np.bool_]:

@@ -1,3 +1,4 @@
+import enum Capture.DepthCodec
 import Foundation
 
 public enum BundleReplayError: Error, Equatable {
@@ -83,13 +84,12 @@ public enum BundleReplayError: Error, Equatable {
       width: record.imageWidth, height: record.imageHeight)
     let count = depth.width * depth.height
     let raw = try Data(contentsOf: Self.file(depth.file, in: directory))
-    let confidence = try Data(contentsOf: Self.file(depth.confidence, in: directory))
-    guard raw.count == 2 * count else { throw BundleReplayError.invalidPayload(depth.file) }
-    guard confidence.count == count, confidence.allSatisfy({ $0 <= 2 }) else {
+    let mask = try Data(contentsOf: Self.file(depth.confidence, in: directory))
+    guard let depths = try? DepthCodec.metres(raw, width: depth.width, height: depth.height, name: depth.file)
+    else { throw BundleReplayError.invalidPayload(depth.file) }
+    guard let confidence = try? DepthCodec.mask(mask, width: depth.width, height: depth.height,
+      name: depth.confidence), confidence.allSatisfy({ $0 <= 2 }) else {
       throw BundleReplayError.invalidPayload(depth.confidence)
-    }
-    let depths = stride(from: 0, to: raw.count, by: 2).map {
-      Float(Float16(bitPattern: UInt16(raw[$0]) | UInt16(raw[$0 + 1]) << 8))
     }
     var colors = Array(repeating: Self.flatColor, count: count)
     #if canImport(AVFoundation) && canImport(CoreGraphics)
@@ -103,7 +103,7 @@ public enum BundleReplayError: Error, Equatable {
     #endif
     let frame = try SplatFrame(
       timestamp: record.timestamp, camera: camera, width: depth.width, height: depth.height,
-      depths: depths, confidence: Array(confidence), colors: colors)
+      depths: depths, confidence: confidence, colors: colors)
     cursor += 1
     return .frame(frame)
   }

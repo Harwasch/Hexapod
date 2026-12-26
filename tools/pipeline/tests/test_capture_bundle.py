@@ -1005,3 +1005,59 @@ def test_session_journal_is_a_bounded_pair(tmp_path: Path) -> None:
     make_bundle(half, payloads={"session.bin": b"x"})
     with pytest.raises(ValueError, match="session journal"):
         bundle.read_bundle(half)
+
+
+@pytest.mark.parametrize("suffix", ["f16", "f32", "f32z"])
+def test_depth_formats_in_inventory_and_photo_reader(tmp_path: Path, suffix: str) -> None:
+    import fullres_photo
+    from scripts import bench_depth
+
+    row = frame()
+    ref = row["depth"]
+    ref.update(width=3, height=3, file=f"depth.{suffix}", confidence="depth.u8")
+    if suffix == "f32z":
+        ref["confidence"] += "z"
+        payloads = bench_depth.golden()
+        for name, data in payloads.items():
+            assert (bench_depth.GOLDEN / name).read_bytes() == data
+    else:
+        raw = np.array(bench_depth.BITS, dtype="<u4")
+        data = np.arange(9, dtype="<f2").tobytes() if suffix == "f16" else raw.tobytes()
+        payloads = {ref["file"]: data, ref["confidence"]: bench_depth.MASK}
+    directory = tmp_path / "capture"
+    make_bundle(directory, [row], payloads=payloads)
+    parsed = bundle.read_bundle(directory)
+    z, c = fullres_photo.read_depth(directory, parsed.frames[0]["depth"])
+    assert z.dtype == np.float32 and z.shape == c.shape == (3, 3)
+    assert c.tobytes() == bench_depth.MASK
+    if suffix == "f16":
+        assert z.ravel().tolist() == list(range(9))
+    else:
+        assert tuple(z.view("<u4").ravel()) == bench_depth.BITS
+
+
+@pytest.mark.parametrize(
+    "bad", ["magic", "version", "type", "shuffle", "shape", "short", "trailing", "large", "mask"]
+)
+def test_bad_depth_rejected_even_if_inventory_size_matches(tmp_path: Path, bad: str) -> None:
+    from scripts import bench_depth
+
+    row = frame()
+    row["depth"].update(width=3, height=3, file="depth.f32z", confidence="depth.u8z")
+    files = bench_depth.golden()
+    data = bytearray(files["depth.f32z"])
+    if bad == "short":
+        data.pop()
+    elif bad == "trailing":
+        data.append(0)
+    elif bad == "large":
+        data[:] = bench_depth.encode(bytes(10000), 3, 3)
+    elif bad == "mask":
+        files["depth.u8z"] = files["depth.u8z"][:-1]
+    else:
+        data[{"magic": 0, "version": 4, "type": 5, "shuffle": 6, "shape": 8}[bad]] ^= 1
+    files["depth.f32z"] = bytes(data)
+    directory = tmp_path / "capture"
+    make_bundle(directory, [row], payloads=files)
+    with pytest.raises(ValueError, match="depth"):
+        bundle.read_bundle(directory)

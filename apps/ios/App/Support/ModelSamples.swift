@@ -20,7 +20,8 @@ struct ModelSamples: Sendable {
       guard (1...4096).contains(width), (1...4096).contains(height),
         (1...16384).contains(frame.imageWidth), (1...16384).contains(frame.imageHeight),
         frame.imageWidth * height == frame.imageHeight * width,
-        values.bytes == width * height * 2, values.offset >= 0
+        values.offset >= 0, values.bytes > 0,
+        values.bytes <= DepthCodec.depth.limit(width: width, height: height)
       else { return nil }
       let handle = try FileHandle(forReadingFrom: directory.appendingPathComponent("shutters.bin"))
       defer { try? handle.close() }
@@ -32,16 +33,14 @@ struct ModelSamples: Sendable {
         else { throw CaptureError.incomplete }
         return data
       }
-      let data = try read(values)
-      if let confidence, confidence.offset < 0 || confidence.bytes != width * height { return nil }
-      let mask = try confidence.map(read)
-      return data.withUnsafeBytes { bytes in
-        (0..<(width * height)).map { index in
-          let bits = bytes.loadUnaligned(fromByteOffset: 2 * index, as: UInt16.self)
-          let value = Float(Float16(bitPattern: UInt16(littleEndian: bits)))
-          return value.isFinite && value > 0 && mask?[index] != 0 ? value : .nan
-        }
+      if let confidence, confidence.offset < 0 || confidence.bytes <= 0
+        || confidence.bytes > DepthCodec.confidence.limit(width: width, height: height) { return nil }
+      var z = try DepthCodec.metres(read(values), width: width, height: height)
+      let mask = try confidence.map { try DepthCodec.mask(read($0), width: width, height: height) }
+      for i in z.indices where !z[i].isFinite || z[i] <= 0 || mask?[i] == 0 {
+        z[i] = .nan
       }
+      return z
     }
   }
 
@@ -152,21 +151,13 @@ extension ModelSamples {
       CaptureBundleWriter.safeName(ref.file), CaptureBundleWriter.safeName(ref.confidence),
       (1...4096).contains(ref.width), (1...4096).contains(ref.height),
       let data = try? ScanMetadata.read(directory.appendingPathComponent(ref.file),
-        limit: ref.width * ref.height * 2),
+        limit: DepthCodec.depth.limit(width: ref.width, height: ref.height)),
       let mask = try? ScanMetadata.read(directory.appendingPathComponent(ref.confidence),
-        limit: ref.width * ref.height),
-      mask.count == ref.width * ref.height, data.count == mask.count * 2
+        limit: DepthCodec.confidence.limit(width: ref.width, height: ref.height)),
+      var values = try? DepthCodec.metres(data, width: ref.width, height: ref.height, name: ref.file),
+      let confidence = try? DepthCodec.mask(mask, width: ref.width, height: ref.height, name: ref.confidence)
     else { return nil }
-    let values = data.withUnsafeBytes { bytes in
-      mask.indices.map { i -> Float in
-        guard mask[i] > 0 else { return .nan }
-        return Float(
-          Float16(
-            bitPattern: UInt16(
-              littleEndian:
-                bytes.loadUnaligned(fromByteOffset: i * 2, as: UInt16.self))))
-      }
-    }
+    for i in values.indices where confidence[i] == 0 { values[i] = .nan }
     return Self.project(
       Map(width: ref.width, height: ref.height, values: values),
       from: preview, to: frame)

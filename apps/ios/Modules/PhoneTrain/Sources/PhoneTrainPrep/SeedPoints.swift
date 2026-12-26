@@ -1,3 +1,4 @@
+import enum Capture.DepthCodec
 import Foundation
 
 public struct SeedPoint: Codable, Sendable, Equatable {
@@ -20,6 +21,14 @@ public enum SeedPoints {
     return (0..<count).map {
       Double(Float16(bitPattern: UInt16(bytes[2 * $0]) | UInt16(bytes[2 * $0 + 1]) << 8))
     }
+  }
+
+  public static func decode(
+    _ ref: CaptureFrame.Depth, depth: Data, confidence: Data
+  ) throws -> (metres: [Double], mask: [UInt8]) {
+    let values = try DepthCodec.metres(depth, width: ref.width, height: ref.height, name: ref.file)
+    let mask = try DepthCodec.mask(confidence, width: ref.width, height: ref.height, name: ref.confidence)
+    return (values.map(Double.init), mask)
   }
 
   /// Integer depth sample centres match the capture/server convention. RGB is

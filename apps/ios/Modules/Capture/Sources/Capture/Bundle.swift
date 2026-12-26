@@ -299,11 +299,11 @@ public final class CaptureBundleWriter {
       frame.exposureIsValid
     else { throw CaptureError.invalidFrame }
     for reference in [frame.depth, frame.smoothedDepth].compactMap({ $0 }) {
-      guard reference.width > 0, reference.height > 0 else { throw CaptureError.invalidFrame }
-      try validateFile(
-        reference.file, bytes: UInt64(reference.width) * UInt64(reference.height) * 2)
-      try validateFile(
-        reference.confidence, bytes: UInt64(reference.width) * UInt64(reference.height))
+      guard (1...4096).contains(reference.width), (1...4096).contains(reference.height) else {
+        throw CaptureError.invalidFrame
+      }
+      try validateFile(reference.file, reference, .depth)
+      try validateFile(reference.confidence, reference, .confidence)
     }
     var data = try JSONEncoder().encode(frame)
     data.append(10)
@@ -314,12 +314,22 @@ public final class CaptureBundleWriter {
     if frame.smoothedDepth != nil { smoothedCount += 1 }
   }
 
-  private func validateFile(_ name: String, bytes: UInt64) throws {
+  private func validateFile(_ name: String, _ ref: DepthReference, _ codec: DepthCodec) throws {
+    let url = directory.appendingPathComponent(name)
     guard Self.safeName(name),
-      let size = try FileManager.default.attributesOfItem(
-        atPath: directory.appendingPathComponent(name).path)[.size] as? NSNumber,
-      size.uint64Value == bytes
+      let size = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber
     else { throw CaptureError.invalidFile }
+    if name.hasSuffix(codec.suffix) {
+      guard size.uint64Value <= codec.limit(width: ref.width, height: ref.height) else {
+        throw CaptureError.invalidFile
+      }
+      _ = try codec.inflate(Data(contentsOf: url), width: ref.width, height: ref.height)
+    } else {
+      let step = codec == .confidence ? 1 : (name.hasSuffix(".f32") ? 4 : 2)
+      guard !name.hasSuffix(DepthCodec.depth.suffix), !name.hasSuffix(DepthCodec.confidence.suffix),
+        size.uint64Value == ref.width * ref.height * step
+      else { throw CaptureError.invalidFile }
+    }
   }
 
   public static func safeName(_ name: String) -> Bool {

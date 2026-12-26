@@ -12,6 +12,7 @@ import pytest
 from PIL import Image
 
 import capture_bundle
+import fullres_photo
 
 REPO = Path(__file__).resolve().parents[3]
 
@@ -82,7 +83,10 @@ def test_real_swift_bundle(
     assert unpacked.frames == parsed.frames
     assert len(parsed.frames) == parsed.manifest["frameCount"] == seconds * 15
     assert parsed.manifest["depthFrameCount"] == seconds * 15
-    assert parsed.manifest["smoothedDepthFrameCount"] == seconds * 15
+    assert parsed.manifest["smoothedDepthFrameCount"] == (0 if seconds == 1 else seconds * 15)
+    z, confidence = fullres_photo.read_depth(unpacked.directory, unpacked.frames[0]["depth"])
+    assert z.tolist() == [[4 + 2**-21 if seconds == 1 else 1, 2]]
+    assert confidence.tolist() == [[2, 1 if seconds == 1 else 2]]
     assert len(parsed.locations) == 1
     inventory = {entry["path"] for entry in parsed.manifest["files"]}
     assert ("capture-info.json" in inventory) == details

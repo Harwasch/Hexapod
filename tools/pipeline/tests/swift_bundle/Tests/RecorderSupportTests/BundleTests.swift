@@ -27,14 +27,27 @@ import Testing
         let time = 10_000 + Double(tick) / 60
         guard cadence.admit(time) else { continue }
         var files: [RecordedFile] = []
-        func depth(_ prefix: String) -> DepthReference {
+        func depth(_ prefix: String) throws -> DepthReference {
           let stem = String(format: "%@_%08d", prefix, count)
+          if seconds == 1 {
+            let ref = DepthReference(file: stem + DepthCodec.depth.suffix,
+              confidence: stem + DepthCodec.confidence.suffix, width: 2, height: 1)
+            let z = try [Float(4).nextUp, 2].withUnsafeBytes {
+              try DepthCodec.depth.encode($0, width: 2, height: 1, rowBytes: 8)
+            }
+            let mask = try [UInt8(2), 1].withUnsafeBytes {
+              try DepthCodec.confidence.encode($0, width: 2, height: 1, rowBytes: 2)
+            }
+            files.append(.init(name: ref.file, data: z))
+            files.append(.init(name: ref.confidence, data: mask))
+            return ref
+          }
           files.append(.init(name: stem + ".f16", data: Data([0, 60, 0, 64])))
           files.append(.init(name: stem + ".u8", data: Data([2, 2])))
           return DepthReference(file: stem + ".f16", confidence: stem + ".u8", width: 2, height: 1)
         }
-        let raw = depth("depth")
-        let smooth = depth("smooth")
+        let raw = try depth("depth")
+        let smooth = try seconds == 1 ? nil : depth("smooth")
         let frame = CaptureFrame(
           index: count, timestamp: time - 10_000,
           transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
@@ -72,7 +85,7 @@ import Testing
       try CaptureArchive.write(bundle: directory, to: archive)
       let manifest = try CaptureArchive.readManifest(from: archive)
       #expect(manifest.frameCount == count)
-      #expect(manifest.depthFrameCount == count && manifest.smoothedDepthFrameCount == count)
+      #expect(manifest.depthFrameCount == count && manifest.smoothedDepthFrameCount == (seconds == 1 ? 0 : count))
       let lines = try Data(contentsOf: directory.appendingPathComponent("frames.jsonl")).split(
         separator: 10)
       #expect(lines.count == count)

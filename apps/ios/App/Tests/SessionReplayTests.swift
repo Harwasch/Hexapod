@@ -99,11 +99,13 @@ private struct Replay {
           #expect(frame.index == index)
           #expect(MeshPose(frame: frame) != nil)
           for depth in [frame.depth, frame.smoothedDepth].compactMap({ $0 }) {
-            for (file, bytes) in [(depth.file, 2), (depth.confidence, 1)] {
-              try #require(CaptureBundleWriter.safeName(file))
-              let data = try Data(contentsOf: folder.appendingPathComponent(file))
-              #expect(data.count == depth.width * depth.height * bytes)
-            }
+            try #require(CaptureBundleWriter.safeName(depth.file))
+            try #require(CaptureBundleWriter.safeName(depth.confidence))
+            let z = try DepthCodec.metres(Data(contentsOf: folder.appendingPathComponent(depth.file)),
+              width: depth.width, height: depth.height, name: depth.file)
+            let c = try DepthCodec.mask(Data(contentsOf: folder.appendingPathComponent(depth.confidence)),
+              width: depth.width, height: depth.height, name: depth.confidence)
+            #expect(z.count == c.count)
           }
           frames += 1
         case .anchors(_, let changed, let removed):
@@ -295,12 +297,6 @@ private func replayWalk(_ walk: Walk) throws {
   let rows = try JSONDecoder().decode([CaptureStill].self,
     from: Data(contentsOf: folder.appendingPathComponent("stills.json")))
   #expect(rows.count == 1 && rows.first?.frame.timestamp == 2)
-}
-
-@Test func modelTimelineDoesNotDependOnSmoothedConfidence() {
-  #expect(ScanDepthPolicy.admit(model: true, raw: true, smooth: false))
-  #expect(!ScanDepthPolicy.admit(model: false, raw: true, smooth: false))
-  #expect(!ScanDepthPolicy.admit(model: true, raw: false, smooth: true))
 }
 
 @Test func earlyRoomFailureCannotInvalidateTheSavedArchive() throws {
