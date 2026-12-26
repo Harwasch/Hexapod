@@ -117,6 +117,7 @@ extension URLSession: PartSession {
 /// API control requests resume on launch/background wake; iOS owns in-flight part PUTs.
 public actor BundleUploader {
   private let directory: URL
+  private var virtual: VirtualArchive?
   private let apiBase: URL
   private let token: @Sendable () async throws -> String
   private let transport: any APITransport
@@ -142,7 +143,8 @@ public actor BundleUploader {
   private var eventsSince: Date?
 
   public init(
-    directory: URL, archive: URL? = nil, name: String = "Capture", scanID: UUID? = nil,
+    directory: URL, archive: URL? = nil, bundle: URL? = nil, omitting: [String: String] = [:],
+    name: String = "Capture", scanID: UUID? = nil,
     placement: BundlePlacementSource = .bundleGPS, siteID: UUID? = nil, apiBase: URL,
     token: @escaping @Sendable () async throws -> String,
     transport: any APITransport = URLSessionAPITransport(),
@@ -165,6 +167,21 @@ public actor BundleUploader {
     if FileManager.default.fileExists(atPath: stateURL.path) {
       state = try UploadState.load(from: stateURL)
       guard state.apiBase == apiBase.absoluteString else { throw UploadError.invalidState }
+      if state.virtualArchive == true, !state.uploadComplete {
+        guard let bundle else { throw UploadError.changedArchive }
+        let source = try VirtualArchive(bundle: bundle, directory: directory)
+        guard source.totalBytes == state.totalBytes else { throw UploadError.changedArchive }
+        virtual = source
+      }
+    } else if let bundle {
+      let source = try VirtualArchive(bundle: bundle, directory: directory, omitting: omitting)
+      virtual = source
+      state = try UploadState(bundleID: scanID ?? UUID(), name: name, totalBytes: source.totalBytes)
+      state.virtualArchive = true
+      state.apiBase = apiBase.absoluteString
+      state.placement = try placement.resolve(manifest: source.manifest, siteID: siteID)
+      state.siteID = siteID
+      try state.save(to: stateURL)
     } else {
       guard let archive else { throw UploadError.invalidState }
       // The immutable private copy outlives recording folders and background tasks.
@@ -456,13 +473,14 @@ public actor BundleUploader {
 
   private func pump(_ session: any PartSession) async throws {
     let archive = directory.appendingPathComponent("capture.hexcap")
-    guard let size = try FileManager.default.attributesOfItem(atPath: archive.path)[.size] as? NSNumber
-    else { throw UploadError.changedArchive }
-    guard size.uint64Value == state.totalBytes else { throw UploadError.changedArchive }
+    if virtual == nil {
+      guard let size = try FileManager.default.attributesOfItem(atPath: archive.path)[.size] as? NSNumber,
+        size.uint64Value == state.totalBytes else { throw UploadError.changedArchive }
+    }
     if state.captureID == nil {
       let begin = Begin(
         name: state.name, siteId: state.siteID, placement: state.placement,
-        version: try CaptureArchive.readManifest(from: archive).version)
+        version: try virtual?.manifest.version ?? CaptureArchive.readManifest(from: archive).version)
       let capture = try await request(
         "captures/bundles/" + state.bundleID.uuidString,
         method: "PUT",
@@ -569,8 +587,10 @@ public actor BundleUploader {
     // window can be running if a short read or a disk write fails.
     do {
       for part in parts {
-        try Self.materialize(try plan.chunk(part.partNumber), archive: archive,
-          destination: partFile(part.partNumber))
+        let chunk = try plan.chunk(part.partNumber)
+        let destination = partFile(part.partNumber)
+        if let virtual { try virtual.materialize(chunk, destination: destination) }
+        else { try Self.materialize(chunk, archive: archive, destination: destination) }
       }
     } catch {
       // A failed write can fill the volume even if this window never starts.
@@ -589,23 +609,33 @@ public actor BundleUploader {
   }
 
   public static func materialize(_ chunk: UploadChunk, archive: URL, destination: URL) throws {
-    let input = try FileHandle(forReadingFrom: archive)
-    defer { try? input.close() }
-    try input.seek(toOffset: chunk.offset)
+    try writeBody(destination) { output in
+      try copy(archive, offset: chunk.offset, bytes: chunk.bytes, to: output)
+    }
+  }
+
+  static func writeBody(_ destination: URL, write: (FileHandle) throws -> Void) throws {
     guard FileManager.default.createFile(atPath: destination.path, contents: nil) else {
       throw UploadError.invalidState
     }
     let output = try FileHandle(forWritingTo: destination)
     defer { try? output.close() }
     try output.truncate(atOffset: 0)
-    var remaining = chunk.bytes
+    try write(output)
+    try output.synchronize()
+  }
+
+  static func copy(_ source: URL, offset: UInt64, bytes: UInt64, to output: FileHandle) throws {
+    let input = try FileHandle(forReadingFrom: source)
+    defer { try? input.close() }
+    try input.seek(toOffset: offset)
+    var remaining = bytes
     while remaining > 0 {
       let data = try input.read(upToCount: Int(min(remaining, 1024 * 1024))) ?? Data()
       guard !data.isEmpty else { throw UploadError.changedArchive }
       try output.write(contentsOf: data)
       remaining -= UInt64(data.count)
     }
-    try output.synchronize()
   }
 
   private func log(

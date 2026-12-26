@@ -314,3 +314,40 @@ func backgroundSessionCompletionRunsOnMainActorOnce(corrupt: Bool) async throws 
   #expect(restored.confirmedBytes == 8 << 20)
   #expect(try restored.nextPart() == 1)
 }
+
+@Test(arguments: [false, true])
+func virtualPartsMatchCaptureArchiveAcrossRelaunch(model: Bool) async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let original = try makeUploadArchive(root: root, model: model, payloadBytes: 7013)
+  let bundle = root.appendingPathComponent("bundle")
+  let directory = root.appendingPathComponent("new")
+  let base = URL(string: "https://api.example.test/api/v1")!
+  let uploader = try BundleUploader(directory: directory, bundle: bundle, siteID: UUID(),
+    apiBase: base, token: { "unused" })
+  let restored = try BundleUploader(directory: directory, bundle: bundle, apiBase: base, token: { "unused" })
+  #expect(await restored.snapshot == uploader.snapshot)
+  #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("capture.hexcap").path))
+  let source = try VirtualArchive(bundle: bundle, directory: directory)
+  let body = directory.appendingPathComponent("part.body")
+  var bytes = Data()
+  // Non-aligned splits cut headers, manifest, payloads, padding and end blocks.
+  for offset in stride(from: UInt64(0), to: source.totalBytes, by: 413) {
+    try source.materialize(UploadChunk(partNumber: 1, offset: offset, bytes: min(413, source.totalBytes - offset)),
+      destination: body)
+    bytes.append(try Data(contentsOf: body))
+  }
+  #expect(bytes == (try Data(contentsOf: original)))
+  if !model {
+    let movie = bundle.appendingPathComponent("rgb.mov")
+    let shortened = try VirtualArchive(bundle: bundle, directory: directory,
+      omitting: ["rgb.mov": String(repeating: "a", count: 64)])
+    try Data(repeating: 7, count: 7013).write(to: movie, options: .atomic)
+    #expect(throws: UploadError.self) {
+      try source.materialize(UploadChunk(partNumber: 1, offset: 0, bytes: source.totalBytes), destination: body)
+    }
+    try shortened.materialize(UploadChunk(partNumber: 1, offset: 0, bytes: shortened.totalBytes), destination: body)
+    #expect(shortened.totalBytes < source.totalBytes)
+    #expect(try CaptureArchive.readManifest(from: body) == shortened.manifest)
+  }
+}

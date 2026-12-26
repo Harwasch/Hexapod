@@ -311,14 +311,16 @@ import Upload
           let directory = capture.uploadDirectory
           let archive = directory.appendingPathComponent("capture.hexcap")
           try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-          if !FileManager.default.fileExists(atPath: directory.appendingPathComponent("upload.json").path) {
+          // Reuse a legacy archive left between preparation and the first state save.
+          let legacy = FileManager.default.fileExists(atPath: archive.path)
+          if legacy && !FileManager.default.fileExists(atPath: directory.appendingPathComponent("upload.json").path) {
             try PreparedArchive.ensure(bundle: capture.directory, archive: archive, omitting: omitting)
           }
           // A site picked manually after Stop may exist only in the rejected state.
           let prior = try? UploadState.load(from: directory.appendingPathComponent(FullArchive.marker))
           if let original = prior?.apiBase, original != api.absoluteString { throw UploadError.invalidState }
           return try BundleUploader(
-            directory: directory, archive: archive,
+            directory: directory, archive: archive, bundle: legacy ? nil : capture.directory, omitting: omitting,
             name: chosenName ?? prior?.name ?? "Capture", scanID: prior?.bundleID ?? UUID(uuidString: id),
             placement: prior?.placement.map(BundlePlacementSource.explicit) ?? .bundleGPS,
             siteID: siteID ?? prior?.siteID ?? chosenSiteID, apiBase: api,
@@ -512,7 +514,7 @@ import Upload
       uploader = existing
     } else {
       uploader = try BundleUploader(
-        directory: capture.uploadDirectory, apiBase: base,
+        directory: capture.uploadDirectory, bundle: capture.directory, apiBase: base,
         token: credential, transport: uploadTransport,
         beginBackgroundTask: Self.beginBackgroundTask)
       attach(uploader, to: capture)
@@ -549,7 +551,7 @@ import Upload
           uploader = existing
         } else {
           uploader = try BundleUploader(
-            directory: capture.uploadDirectory, apiBase: base,
+            directory: capture.uploadDirectory, bundle: capture.directory, apiBase: base,
             token: { APICredentials.token }, transport: PhoneHistory.UploadTransport(),
             beginBackgroundTask: Self.beginBackgroundTask)
           attach(uploader, to: capture)
@@ -638,7 +640,7 @@ enum FullArchive {
     UploadRetryBook.clear(directory)
     try fm.moveItem(at: directory.appendingPathComponent("upload.json"), to: destination)
     for name in (try? fm.contentsOfDirectory(atPath: directory.path)) ?? []
-    where name == "capture.hexcap" || name == "capture.hexcap.partial"
+    where name == "archive.plist" || name == "capture.hexcap" || name == "capture.hexcap.partial"
       || (name.hasPrefix("part") && name.hasSuffix(".body")) {
       try? fm.removeItem(at: directory.appendingPathComponent(name))
     }

@@ -46,10 +46,14 @@ public enum BundlePlacementSource: Sendable {
   case explicit(BundlePlacement)
 
   public func resolve(archive: URL, siteID: UUID?) throws -> BundlePlacement? {
+    try resolve(manifest: CaptureArchive.readManifest(from: archive), siteID: siteID)
+  }
+
+  func resolve(manifest source: @autoclosure () throws -> CaptureManifest, siteID: UUID?) throws -> BundlePlacement? {
     switch self {
     case .explicit(let placement): return placement
     case .bundleGPS:
-      let manifest = try CaptureArchive.readManifest(from: archive)
+      let manifest = try source()
       if let fix = manifest.location, fix.isValid, fix.horizontalAccuracyM > 0 {
         return try BundlePlacement(
           latitude: fix.lat, longitude: fix.lon, uncertaintyM: fix.horizontalAccuracyM)
@@ -95,6 +99,7 @@ public struct CompletedPart: Codable, Equatable, Sendable {
 
 public struct UploadState: Codable, Equatable, Sendable {
   public var version = 1
+  var virtualArchive: Bool?
   public var bundleID: UUID
   public var name: String
   public var totalBytes: UInt64
@@ -203,6 +208,7 @@ public struct UploadState: Codable, Equatable, Sendable {
 
   public init(from decoder: Decoder) throws {
     let values = try decoder.container(keyedBy: CodingKeys.self)
+    virtualArchive = try values.decodeIfPresent(Bool.self, forKey: .virtualArchive)
     version = try values.decode(Int.self, forKey: .version)
     bundleID = try values.decode(UUID.self, forKey: .bundleID)
     name = try values.decode(String.self, forKey: .name)
