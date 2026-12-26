@@ -77,6 +77,8 @@ private typealias CameraStyle = HexStyle
   }
   @State private var isPressing = false
   @State private var showPicker = false
+  /// The place chip opens the picker only to change the place, never to start a scan.
+  @State private var choosingOnly = false
   // Voice and the Splat/Mesh switch live in Settings, off by default.
   @AppStorage(ScanPreferences.voice) private var voiceEnabled = false
   @AppStorage(CameraExtras.mode) private var modeSwitch = false
@@ -200,6 +202,7 @@ private typealias CameraStyle = HexStyle
     }
     .sheet(isPresented: $showSites) { CameraSitePicker(siteID: model.siteID) { model.chooseSite(id: $0, name: $1) } }
     .sheet(isPresented: $showPicker, onDismiss: {
+      if choosingOnly { choosingOnly = false; return }
       if model.placePicked && !model.recording && !model.capturePhase.isBusy { record() }
     }) {
       ScanPlacePicker { id, name in model.pickPlace(id, name: name) }
@@ -371,14 +374,16 @@ private typealias CameraStyle = HexStyle
           .frame(width: 44, height: 44).cameraGlass(0.5)
       }.accessibilityLabel("Settings").accessibilityIdentifier("home.settings").disabled(onSettings == nil)
       Spacer(minLength: 0)
-      Button { onCaptures?() } label: {
+      Button {
+        choosingOnly = true
+        showPicker = true
+      } label: {
         HStack(spacing: 8) {
           ScanSymbol.pin.icon(16).foregroundStyle(HexStyle.teal)
-          Text(model.placeName ?? model.siteName ?? "Places").font(.inter(15)).lineLimit(1).minimumScaleFactor(0.75)
+          Text(model.placeName ?? model.siteName ?? "New place").font(.inter(15)).lineLimit(1).minimumScaleFactor(0.75)
+          Image(systemName: "chevron.down").font(.system(size: 11, weight: .semibold)).foregroundStyle(HexStyle.muted)
         }.padding(.horizontal, 16).frame(minHeight: 44).cameraGlass(0.5)
       }.accessibilityIdentifier("home.place")
-        .contextMenu { Button("Choose site", systemImage: "map") { showSites = true } }
-        .accessibilityAction(named: "Choose site") { showSites = true }
       Spacer(minLength: 0)
       // The globe moved to Settings. Keep the place chip centred.
       Color.clear.frame(width: 44, height: 44)

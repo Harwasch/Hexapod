@@ -241,7 +241,7 @@ struct ScanModePill: View {
           if value { Image(systemName: "cube").font(.system(size: 14)) }
           else { QualityGlyph(quality: .high).frame(width: 15, height: 15) }
         }
-        Text(value ? "Mesh" : "Splat").font(.inter(compact ? 13 : 14))
+        Text(value ? "Shape" : "Real").font(.inter(compact ? 13 : 14))
           .lineLimit(1).minimumScaleFactor(0.75)
       }.padding(.horizontal, compact ? 14 : 16).frame(minHeight: compact ? 34 : 36)
         .background(mesh == value ? Color.white : Color.clear, in: Capsule())

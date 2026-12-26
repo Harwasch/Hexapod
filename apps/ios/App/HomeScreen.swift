@@ -446,7 +446,6 @@ private struct ScanShares: View {
   private func timeline(_ row: CaptureRow) -> some View {
     let latest = row.id == capture?.id
     let duration = CapturePhase.time(row.details?.duration ?? 0)
-    let quality = row.visit?.quality?.rawValue.capitalized
     let date = Calendar.current.isDateInToday(row.date) ? "Today" : row.date.formatted(.dateTime.month(.abbreviated).day())
     return NavigationLink {
       CaptureDetailScreen(registry: registry, capture: row)
@@ -461,7 +460,7 @@ private struct ScanShares: View {
           .clipShape(RoundedRectangle(cornerRadius: 12))
         VStack(alignment: .leading, spacing: 2) {
           Text(date).font(.inter(15))
-          Text(quality.map { duration + " · " + $0 } ?? duration)
+          Text(duration)
             .font(.counter(12)).foregroundStyle(HexStyle.muted)
         }
         Spacer(minLength: 0)
@@ -530,6 +529,8 @@ private struct CaptureQualityBadge: View {
   @State private var queue = CaptureUploadQueue.shared
   @Environment(\.scenePhase) private var phase
   @State private var shareOptions = false
+  private struct ImproveTarget: Identifiable { let id: UUID }
+  @State private var improving: UUID?
   private var upload: UploadPresentation {
     queue.presentation(for: capture.local, backgrounded: phase == .background)
   }
@@ -547,7 +548,7 @@ private struct CaptureQualityBadge: View {
             .accessibilityLabel("Scan replay")
         } else { CaptureThumbnail(video: capture.video).frame(height: 300).clipped() }
         HStack(spacing: 18) {
-          if !capture.local.quarantined, capture.isModel, ModelQueue.shared.enabled,
+          if scanTools, !capture.local.quarantined, capture.isModel, ModelQueue.shared.enabled,
             ModelQueue.shared.jobs[capture.id] == nil, capture.manifest != nil || capture.local.frozenArea {
             Button {
               if let manifest = capture.manifest {
@@ -575,7 +576,7 @@ private struct CaptureQualityBadge: View {
             }.accessibilityLabel("Open on globe").accessibilityIdentifier("capture.openGlobe")
           }
         }
-        if capture.local.canTrainSplat {
+        if scanTools, capture.local.canTrainSplat {
           Button { training = true } label: {
             Label(capture.local.phoneSplat == nil ? "Train on phone" : "View splat", systemImage: "sparkles")
               .labelStyle(.titleAndIcon)
@@ -585,11 +586,20 @@ private struct CaptureQualityBadge: View {
         }
 
         if capture.local.isSimulated { SimulatedTag() }
-        CaptureQualityBadge(quality: CaptureQuality(phone: capture.local.phoneSplat != nil,
-          cloud: capture.cloudReady), model: capture.isModel)
+        if scanTools {
+          CaptureQualityBadge(quality: CaptureQuality(phone: capture.local.phoneSplat != nil,
+            cloud: capture.cloudReady), model: capture.isModel)
+        }
         ReconstructionStatus(capture: capture, compact: false)
         if capture.isModel && refining { ProgressView() }
-        if capture.showRefine {
+        if let sceneID = capture.visit?.sceneID, !capture.local.interrupted {
+          Button { improving = sceneID } label: {
+            Text("Make it better").font(.headline).frame(maxWidth: .infinity, minHeight: 56)
+              .foregroundStyle(Color(red: 26 / 255, green: 18 / 255, blue: 5 / 255))
+              .background(HexStyle.amber, in: RoundedRectangle(cornerRadius: 18))
+          }.accessibilityIdentifier("capture.improve")
+        }
+        if scanTools, capture.showRefine {
           Button {
             refineConfirmation = true
           } label: {
@@ -613,7 +623,8 @@ private struct CaptureQualityBadge: View {
             Image(systemName: "wifi.exclamationmark").instrument()
           }.accessibilityLabel("Retry connection")
         }
-        if !capture.isModel, let url = capture.local.cloudSplat?.shareURL(webBaseURL: registry.configuration.webBaseURL) {
+        if scanTools, !capture.isModel,
+          let url = capture.local.cloudSplat?.shareURL(webBaseURL: registry.configuration.webBaseURL) {
           ShareLink(item: url) { Image(systemName: "cloud") }
             .accessibilityLabel("Share cloud scan")
             .frame(minHeight: 48).accessibilityIdentifier(TrainingID.shareCloud)
@@ -667,6 +678,9 @@ private struct CaptureQualityBadge: View {
     }
     .fullScreenCover(isPresented: $viewing) {
       ScanViewer(capture: capture.local, source: viewerSource)
+    }
+    .sheet(item: Binding(get: { improving.map(ImproveTarget.init) }, set: { improving = $0?.id })) { target in
+      ImproveSheet(scanID: capture.id, sceneID: target.id, focus: nil)
     }
     .sheet(isPresented: $placing) {
       CameraSitePicker(siteID: capture.details?.siteID, choose: { id, name in
@@ -1095,6 +1109,7 @@ private struct ReconstructionStatus: View {
   @AppStorage(ScanPreferences.voice) private var voice = false
   @AppStorage(CameraExtras.mode) private var modeSwitch = false
   @State private var diagnostics = false
+  @AppStorage(CameraExtras.advancedSettings) private var advanced = false
   @State private var storage = ""
   @State private var showStorage = false
 
@@ -1111,7 +1126,8 @@ private struct ReconstructionStatus: View {
 
   private var divider: some View { Color.white.opacity(0.05).frame(height: 1) }
 
-  private func row(_ name: String, _ symbol: String, _ tint: Color, value: String = "") -> some View {
+  private func row(_ name: String, _ symbol: String, _ tint: Color, value: String = "",
+    chevron: Bool = true) -> some View {
     HStack(spacing: 12) {
       Image(systemName: symbol).font(.system(size: 15, weight: .medium))
         .frame(width: 30, height: 30).foregroundStyle(HexStyle.background)
@@ -1120,8 +1136,10 @@ private struct ReconstructionStatus: View {
       Spacer(minLength: 0)
       HStack(spacing: 6) {
         if !value.isEmpty { Text(value).font(.inter(15, .regular)) }
-        Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
-          .opacity(0.55).accessibilityHidden(true)
+        if chevron {
+          Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+            .opacity(0.55).accessibilityHidden(true)
+        }
       }.foregroundStyle(HexStyle.muted)
     }.padding(.horizontal, 14).frame(minHeight: 54).contentShape(Rectangle())
   }
@@ -1170,8 +1188,8 @@ private struct ReconstructionStatus: View {
         .accessibilityIdentifier("settings.join")
       divider
       Button { showStorage = true } label: {
-        row("Storage", "text.alignleft", HexStyle.muted, value: storage)
-      }.accessibilityIdentifier("settings.storage")
+        row("Scans on phone", "text.alignleft", HexStyle.muted)
+      }.accessibilityIdentifier("settings.storageList")
     }
   }
 
@@ -1184,6 +1202,9 @@ private struct ReconstructionStatus: View {
       }.accessibilityLabel("Account").accessibilityIdentifier("settings.account")
         .accessibilityValue(account ? "Expanded" : "Collapsed")
       if account { credentials.padding(.horizontal, 14) }
+      divider
+      row("Storage", "internaldrive", HexStyle.muted, value: storage, chevron: false)
+        .accessibilityElement(children: .combine).accessibilityIdentifier("settings.storage")
     }
   }
 
@@ -1253,7 +1274,12 @@ private struct ReconstructionStatus: View {
         Spacer()
         Text("Settings").placeTitle(22)
           .frame(minHeight: 44).contentShape(Rectangle())
-          .onLongPressGesture { if testingAvailable { diagnostics.toggle() } }
+          .onLongPressGesture {
+            if testingAvailable {
+              diagnostics.toggle()
+              advanced = diagnostics
+            }
+          }
           .accessibilityIdentifier("settings.title")
         Spacer()
         Color.clear.frame(width: 44, height: 44)
@@ -1261,10 +1287,12 @@ private struct ReconstructionStatus: View {
       ScrollView {
         VStack(spacing: 18) {
           if diagnostics && testingAvailable { debugControls }
-          preferences
-          location
           personal
-          extra
+          if advanced {
+            preferences
+            location
+            extra
+          }
         }.padding(.horizontal, 16).padding(.bottom, 40)
       }.scrollIndicators(.hidden)
     }.padding(.top, 58).ignoresSafeArea(.container).statusBarHidden()

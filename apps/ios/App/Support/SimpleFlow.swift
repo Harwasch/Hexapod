@@ -12,6 +12,8 @@ enum CameraExtras {
   /// The Splat/Mesh switch above Record.
   static let mode = "hex.camera.mode"
   static let scanTools = "hex.testing.scanTools"
+  /// Older Settings rows (quality, streaming, globe, engines), hidden unless turned on.
+  static let advancedSettings = "hex.settings.advanced"
 
   static func enabled(_ key: String, in defaults: UserDefaults = .standard) -> Bool {
     defaults.bool(forKey: key)

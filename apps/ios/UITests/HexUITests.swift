@@ -221,7 +221,7 @@ import XCTest
   }
 
   func testPhoneTrainingRefinesThroughTheFixtureAPIAndPersists() {
-    launchFixture()
+    launchFixture(settings: ["hex.testing.scanTools"])
     startRecording(shot: "Training scan started")
     tap("scan.stop", shot: "Training scan saved")
     // On-phone training lives on the place detail, not the post-scan screen.
@@ -260,7 +260,7 @@ import XCTest
     visible("captures.badge.cloud", timeout: 45)
     screenshot("Both quality badges")
     app.terminate()
-    launch("yard-small", resetCaptures: false)
+    launch("yard-small", resetCaptures: false, settings: ["hex.testing.scanTools"])
     visible("places.hero")
     screenshot("Saved training after relaunch")
     openLatestScan()
@@ -289,7 +289,7 @@ import XCTest
   }
 
   func testGlobeSelectsAnotherScan() {
-    launchFixture()
+    launchFixture(settings: ["hex.settings.advanced"])
     tap("home.settings", shot: "Settings")
     tap("settings.globe", shot: "Globe")
     visible("globe.scanPicker")
@@ -312,7 +312,7 @@ import XCTest
   }
 
   func testGlobeWithoutScansKeepsTheMapAndOneBackControl() {
-    launchFixture(emptyGlobe: true)
+    launchFixture(emptyGlobe: true, settings: ["hex.settings.advanced"])
     tap("home.settings", shot: "Settings")
     tap("settings.globe", shot: "Empty globe")
     visible("globe.empty")
@@ -342,7 +342,7 @@ import XCTest
   }
 
   func testSettingsLiveSplatToggle() throws {
-    launchFixture()
+    launchFixture(settings: ["hex.settings.advanced"])
     tap("home.settings", shot: "Settings before toggle")
     visible("settings.account")
     screenshot("Settings")
