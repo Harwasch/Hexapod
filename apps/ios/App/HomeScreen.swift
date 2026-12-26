@@ -125,8 +125,8 @@ enum HexStyle {
         Text("Places").placeTitle(22)
         Spacer()
         if home {
-          Button { pair?() } label: { RoundIcon(symbol: "qrcode.viewfinder", solid: true) }
-            .accessibilityLabel("Pair").accessibilityIdentifier("places.pair")
+          Button { pair?() } label: { TextPill(title: "Pair laptop") }
+            .accessibilityIdentifier("places.pair")
         } else {
           NavigationLink { GlobeScreen(registry: registry) } label: {
             RoundIcon(symbol: "map", solid: true)
@@ -154,7 +154,9 @@ enum HexStyle {
               RoundedRectangle(cornerRadius: 24)
                 .strokeBorder(.white.opacity(0.22), style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
                 .frame(height: 200).overlay {
-                  if home { RoundIcon(symbol: "plus", solid: true, size: 22) } else { RecordMark(size: 46) }
+                  if home {
+                    Label("New place", systemImage: "plus").font(.inter(16, .medium)).labelStyle(.titleAndIcon)
+                  } else { RecordMark(size: 46) }
                 }.contentShape(Rectangle())
             }.accessibilityLabel(home ? "New place" : "New scan").accessibilityIdentifier("places.new")
               .disabled(!canScan)
@@ -258,7 +260,8 @@ enum HexStyle {
         }
         .overlay(alignment: .topTrailing) {
           if let building {
-            BuildRing(fraction: building).frame(width: 32, height: 32).cameraGlass(0.6).padding(12)
+            StatusWord(text: "Building", tint: HexStyle.amber).padding(12)
+              .accessibilityValue(String(Int(building * 100)) + "%")
           } else if latest?.local.interrupted == true { interruptedIcon.padding(14) }
         }
         .overlay(alignment: .bottomLeading) {
@@ -291,15 +294,12 @@ enum HexStyle {
   }
 }
 
-private struct BuildRing: View {
-  let fraction: Double
+private struct StatusWord: View {
+  let text: String
+  let tint: Color
   var body: some View {
-    ScanArc(fraction: fraction).frame(width: 22, height: 22)
-      .overlay {
-        if fraction == 0 {
-          Circle().fill(HexStyle.amber).frame(width: 3, height: 3).offset(y: -8)
-        }
-      }.accessibilityElement(children: .ignore).accessibilityLabel("Building")
+    Text(text).font(.counter(12)).foregroundStyle(tint)
+      .padding(.horizontal, 10).frame(minHeight: 26).cameraGlass(0.7)
   }
 }
 
@@ -406,7 +406,7 @@ private struct ScanShares: View {
         HStack(alignment: .bottom) {
           Text(place.name).placeTitle(28)
           Spacer()
-          if live { Circle().fill(HexStyle.red).frame(width: 10, height: 10).accessibilityLabel("Live") }
+          if live { LiveBadge(compact: true) }
         }.padding(.horizontal, 20).padding(.bottom, 36)
       }
       .overlay(alignment: .top) {
@@ -466,12 +466,11 @@ private struct ScanShares: View {
         }
         Spacer(minLength: 0)
         switch BuildState(capture: row, job: ModelQueue.shared.jobs[row.id]) {
-        case .running(let value): BuildRing(fraction: value)
-        case .ready:
-          Image(systemName: "checkmark").font(.system(size: 16, weight: .semibold))
-            .foregroundStyle(HexStyle.teal).accessibilityLabel("Ready")
-        case .failed: Image(systemName: "exclamationmark.circle").foregroundStyle(HexStyle.muted)
-            .accessibilityLabel("Unavailable")
+        case .running(let value):
+          Text("Building").font(.counter(12)).foregroundStyle(HexStyle.amber)
+            .accessibilityValue(String(Int(value * 100)) + "%")
+        case .ready: Text("Ready").font(.counter(12)).foregroundStyle(HexStyle.teal)
+        case .failed: Text("Failed").font(.counter(12)).foregroundStyle(HexStyle.red)
         case .pending: UploadIndicator(upload: CaptureUploadQueue.shared.presentation(for: row.local,
           backgrounded: phase == .background))
         }
@@ -560,8 +559,10 @@ private struct CaptureQualityBadge: View {
           if viewerSource != nil || hasPhone || FileManager.default.fileExists(
             atPath: ScanSidecars(capture: capture.local.directory).meshURL.path) {
             Button { viewing = true } label: {
-              Image(systemName: viewerSource == nil ? "cube" : "cube.fill").instrument()
-            }.accessibilityLabel("View 3D").accessibilityIdentifier("capture.viewer")
+              Label("View 3D", systemImage: "cube").font(.headline).frame(maxWidth: .infinity, minHeight: 56)
+                .labelStyle(.titleAndIcon)
+            }.buttonStyle(.borderedProminent).tint(HexStyle.teal).foregroundStyle(HexStyle.background)
+              .accessibilityIdentifier("capture.viewer")
               .disabled(ModelQueue.shared.active != nil)
           }
           if scanTools && !comparisons.isEmpty && hasPhone {
@@ -577,6 +578,7 @@ private struct CaptureQualityBadge: View {
         if capture.local.canTrainSplat {
           Button { training = true } label: {
             Label(capture.local.phoneSplat == nil ? "Train on phone" : "View splat", systemImage: "sparkles")
+              .labelStyle(.titleAndIcon)
               .font(.headline).frame(maxWidth: .infinity).frame(height: 56)
           }.buttonStyle(.borderedProminent).tint(HexStyle.teal)
             .accessibilityIdentifier(TrainingID.start)
@@ -621,9 +623,7 @@ private struct CaptureQualityBadge: View {
           Button(role: .destructive) {
             deleteConfirmation = true
           } label: {
-            if capture.isModel {
-              Image(systemName: "trash").frame(width: 44, height: 44).accessibilityLabel("Delete")
-            } else { Label("Delete", systemImage: "trash") }
+            Label("Delete", systemImage: "trash").labelStyle(.titleAndIcon).foregroundStyle(HexStyle.red)
           }.frame(minHeight: 44).accessibilityIdentifier("capture.delete")
             .disabled(!queue.canDelete(capture.local) || ModelQueue.shared.active == capture.id)
         }
@@ -758,8 +758,8 @@ private struct CaptureQualityBadge: View {
         }.accessibilityLabel("Share local scan")
       } else {
         Button { shareOptions = true } label: {
-          Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44)
-        }.accessibilityLabel("Share")
+          Label("Share", systemImage: "square.and.arrow.up").labelStyle(.titleAndIcon).frame(minHeight: 44)
+        }
         .popover(isPresented: $shareOptions) {
           HStack(spacing: 16) {
             ShareLink(item: capture.video) {
@@ -1177,14 +1177,10 @@ private struct ReconstructionStatus: View {
 
   private var personal: some View {
     group {
-      Menu {
-        Toggle("Voice", isOn: $voice)
-      } label: {
-        row("Voice", "mic", HexStyle.lilac, value: voice ? "On" : "Off")
-      }
+      toggle("Voice", "mic", HexStyle.lilac, $voice)
       divider
       Button { account.toggle() } label: {
-        row("Account", "plus", HexStyle.lilac)
+        row("Account", "person.crop.circle", HexStyle.lilac, value: APICredentials.token.isEmpty ? "Sign in" : "Signed in")
       }.accessibilityLabel("Account").accessibilityIdentifier("settings.account")
         .accessibilityValue(account ? "Expanded" : "Collapsed")
       if account { credentials.padding(.horizontal, 14) }

@@ -21,9 +21,9 @@ import VisionKit
         Spacer()
         if DataScannerViewController.isSupported && !LaunchMode.current.isUITest {
           Button { scanning = true } label: {
-            Image(systemName: "qrcode.viewfinder").font(.system(size: 22, weight: .medium))
-              .foregroundStyle(HexStyle.teal).frame(width: 44, height: 44)
-          }.disabled(busy).accessibilityLabel("Scan QR code")
+            Label("Scan QR code", systemImage: "qrcode.viewfinder").font(.inter(16, .medium))
+              .foregroundStyle(HexStyle.teal).frame(minHeight: 44)
+          }.disabled(busy)
         }
         Spacer()
         Color.clear.frame(width: 44, height: 44)
@@ -37,7 +37,7 @@ import VisionKit
       Button { submit(code) } label: {
         Group {
           if busy { ProgressView().tint(HexStyle.background) }
-          else { Image(systemName: failed ? "arrow.clockwise" : "checkmark") }
+          else { Text(failed ? "Retry" : "Join") }
         }.font(.system(size: 20, weight: .semibold)).foregroundStyle(HexStyle.background)
           .frame(maxWidth: .infinity, minHeight: 56)
           .background(valid ? HexStyle.teal : HexStyle.muted, in: RoundedRectangle(cornerRadius: 18))

@@ -108,24 +108,23 @@
             Button {
               cutaway.toggle()
             } label: {
-              Image(systemName: cutaway ? "house.fill" : "house")
+              Text("Cutaway").font(.inter(14, .medium))
                 .foregroundStyle(cutaway ? HexStyle.teal : .white)
             }
             .disabled(textured != nil || scene?.room.slabs.isEmpty != false)
             .accessibilityLabel("Cutaway").accessibilityValue(cutaway ? "On" : "Off")
             .accessibilityIdentifier("viewer.cutaway")
           }
-          .buttonStyle(.bordered).buttonBorderShape(.circle).controlSize(.large)
+          .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.large)
           .padding()
           Spacer()
           HStack(spacing: 16) {
             if FileManager.default.fileExists(atPath: files.meshURL.path) {
-              select(.mesh, "triangle", "LiDAR")
+              select(.mesh, "Mesh")
             }
-            if phone { select(.phone, "iphone", "Phone model") }
-            if source != nil { select(.cloud, "cloud", "Cloud") }
-            Button { focus += 1 } label: { Image(systemName: "scope").instrument() }
-              .accessibilityLabel("Focus")
+            if phone { select(.phone, "Phone") }
+            if source != nil { select(.cloud, "Photo") }
+            Button { focus += 1 } label: { Text("Recenter").font(.inter(15, .medium)).padding(.horizontal, 10).frame(minHeight: 44) }
           }.padding(10).background(.regularMaterial, in: Capsule()).padding()
         }
         }
@@ -198,10 +197,11 @@
         }
       }
     }
-    private func select(_ value: Layer, _ symbol: String, _ title: String) -> some View {
+    private func select(_ value: Layer, _ title: String) -> some View {
       Button { choice = value; retry = 0 } label: {
-        Image(systemName: symbol).instrument().foregroundStyle(layer == value ? HexStyle.amber : .white)
-      }.accessibilityLabel(title).accessibilityAddTraits(layer == value ? .isSelected : [])
+        Text(title).font(.inter(15, .medium)).padding(.horizontal, 10).frame(minHeight: 44)
+          .foregroundStyle(layer == value ? HexStyle.amber : .white)
+      }.accessibilityAddTraits(layer == value ? .isSelected : [])
     }
     private struct ViewerLoadKey: Equatable {
       let url: URL?

@@ -76,8 +76,8 @@
           HexStyle.shade.opacity(0.55)
           VStack {
             HStack {
-              Button(action: close) { RoundIcon(symbol: "xmark", size: 16) }
-                .accessibilityLabel("Close").accessibilityIdentifier("build.close")
+              Button(action: close) { TextPill(title: "Done", solid: false) }
+                .accessibilityIdentifier("build.close")
               Spacer()
               if row?.manifest?.simulated == true || capture.isSimulated { SimulatedTag() }
             }.padding(.top, 58).padding(.horizontal, 20)
@@ -134,7 +134,11 @@
               CaptureThumbnail(video: capture.directory.appendingPathComponent("rgb.mov"))
                 .frame(width: 52, height: 52).clipShape(RoundedRectangle(cornerRadius: 14))
               VStack(alignment: .leading, spacing: 2) {
-                Text(title).placeTitle(19)
+                HStack(spacing: 6) {
+                  Text(title).placeTitle(19)
+                  Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(HexStyle.muted)
+                }
                 Text(CapturePhase.time(row?.details?.duration ?? 0))
                   .font(.counter(13)).foregroundStyle(HexStyle.muted)
               }
@@ -147,17 +151,15 @@
               else if issue == "Location needed" { onSite() }
               else { Task { await upload(manual: true) } }
             } label: {
-              Image(systemName: "arrow.clockwise.icloud").frame(width: 44, height: 44)
+              TextPill(title: issue == "Sign in" ? "Sign in" : issue == "Location needed" ? "Pick place" : "Retry")
             }.accessibilityLabel(issue)
           }
         }
         StepBar(status: status)
         HStack(spacing: 10) {
           Button { resume(sceneID ?? row?.visit?.sceneID) } label: {
-            Image(systemName: "arrow.counterclockwise").font(.system(size: 21))
-              .frame(width: 56, height: 56)
-              .background(HexStyle.panel, in: RoundedRectangle(cornerRadius: 18))
-          }.accessibilityLabel("Resume scan").accessibilityIdentifier("build.resume")
+            Text("Keep scanning").panelAction()
+          }.accessibilityIdentifier("build.resume")
           if failed {
             Button {
               failed = false
@@ -252,7 +254,7 @@
               .accessibilityIdentifier("improve.\(option.id)")
             if option.needsFocus == true, focus != nil {
               HStack {
-                Image(systemName: "scope").foregroundStyle(HexStyle.muted)
+                Text("Area").font(.inter(14)).foregroundStyle(HexStyle.muted)
                 Slider(value: $radius, in: 0.5...5, step: 0.5).tint(HexStyle.amber)
                 Text(String(format: "%.1f m", radius)).font(.counter(13)).frame(width: 54)
               }.accessibilityIdentifier("improve.radius")

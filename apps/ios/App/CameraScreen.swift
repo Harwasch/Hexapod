@@ -367,7 +367,8 @@ private typealias CameraStyle = HexStyle
   private var homeHeader: some View {
     HStack(spacing: 12) {
       Button { onSettings?() } label: {
-        ScanSymbol.settings.icon(20).frame(width: 44, height: 44).cameraGlass(0.5)
+        Image(systemName: "gearshape").font(.system(size: 18, weight: .medium))
+          .frame(width: 44, height: 44).cameraGlass(0.5)
       }.accessibilityLabel("Settings").accessibilityIdentifier("home.settings").disabled(onSettings == nil)
       Spacer(minLength: 0)
       Button { onCaptures?() } label: {
@@ -394,9 +395,9 @@ private typealias CameraStyle = HexStyle
       case .live: LiveBadge().accessibilityIdentifier("scan.live")
       case .reconnecting, .paused:
         let paused = recordingChip == .paused
-        Image(systemName: paused ? "pause.fill" : "wifi.slash")
-          .font(.system(size: 18)).foregroundStyle(HexStyle.muted)
-          .frame(width: 48, height: 44).cameraGlass()
+        Label(paused ? "Paused" : "Offline", systemImage: paused ? "pause.fill" : "wifi.slash")
+          .labelStyle(.titleAndIcon).font(.inter(14, .medium)).foregroundStyle(HexStyle.muted)
+          .padding(.horizontal, 12).frame(minHeight: 44).cameraGlass()
           .accessibilityLabel(paused ? "Scan paused" : "Live paused, recording continues")
           .accessibilityIdentifier(paused ? "scan.paused" : "scan.reconnecting")
       case .hidden: Color.clear.frame(width: 44, height: 44)
@@ -404,7 +405,8 @@ private typealias CameraStyle = HexStyle
       Spacer(minLength: 0)
       timer(date)
       Spacer(minLength: 0)
-      ScanArc(fraction: coverage, diameter: 26, stroke: 4, color: HexStyle.teal)
+      ScanArc(fraction: coverage, diameter: 38, stroke: 3, color: HexStyle.teal)
+        .overlay { Text("\(Int(coverage * 100))%").font(.counter(11)).monospacedDigit() }
         .frame(width: 44, height: 44).cameraGlass(0.6)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Coverage \(Int(coverage * 100)) percent")

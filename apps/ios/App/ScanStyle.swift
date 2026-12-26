@@ -85,6 +85,20 @@ enum ScanSymbol: Shape {
   }
 }
 
+/// A short worded button, used where an icon alone was unclear.
+struct TextPill: View {
+  let title: String
+  var solid = true
+  var body: some View {
+    Text(title).font(.inter(15, .medium)).lineLimit(1).minimumScaleFactor(0.8)
+      .foregroundStyle(.white).padding(.horizontal, 16).frame(minHeight: 44)
+      .background {
+        if solid { Capsule().fill(HexStyle.panel) }
+        else { Color.clear.cameraGlass(0.5) }
+      }.contentShape(Capsule())
+  }
+}
+
 struct RoundIcon: View {
   let symbol: String
   var solid = false
