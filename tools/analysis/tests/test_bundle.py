@@ -29,8 +29,21 @@ def ref() -> dict[str, Any]:
     }
 
 
-def test_video_keyframe_depth_and_context(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    np.array([[0.0, 2], [np.nan, 4]], dtype="<f2").tofile(tmp_path / "depth-0.bin")
+@pytest.mark.parametrize("suffix", ["bin", "f32", "f32z"])
+def test_video_keyframe_depth_and_context(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str
+) -> None:
+    import struct
+    import zlib
+
+    name = "depth-0." + suffix
+    row = record()
+    row["depth"]["file"] = name
+    raw = np.array([[0.0, 2], [np.nan, 4]], dtype="<f2" if suffix == "bin" else "<f4").tobytes()
+    if suffix == "f32z":
+        header = struct.pack("<4sBBBBHH", b"HXDP", 1, 1, 1, 0, 2, 2)
+        raw = header + zlib.compress(b"".join(raw[i::4] for i in range(4)), wbits=-15)
+    (tmp_path / name).write_bytes(raw)
 
     def decode(argv: list[str], **kwargs: Any) -> None:
         assert argv[-1] == str(tmp_path / "frame-000000.jpg")
@@ -40,7 +53,7 @@ def test_video_keyframe_depth_and_context(tmp_path: Path, monkeypatch: pytest.Mo
 
     monkeypatch.setattr("hex_analysis.bundle.shutil.which", lambda _: "/usr/bin/ffmpeg")
     monkeypatch.setattr("hex_analysis.bundle.subprocess.run", decode)
-    frames = read_frames(tmp_path, [record()], [ref()])
+    frames = read_frames(tmp_path, [row], [{**ref(), "depth": name}])
     assert len(frames) == 1
     assert frames[0].depth is not None
     np.testing.assert_array_equal(frames[0].depth, [[0, 2], [np.nan, 4]])
