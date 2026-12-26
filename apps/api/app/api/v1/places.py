@@ -45,7 +45,7 @@ from app.services import (
 )
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.phone_device import check_scan, device_hash
-from app.services.place_transfer import belongs, rebase, without_visit
+from app.services.place_transfer import append_rebased, belongs, rebase, without_visit
 from app.services.relocalize import Array, Fit, View, apply, matrix, pose_of, solve
 from app.services.scene_history import visible_elements
 
@@ -781,6 +781,7 @@ def transfer(
             if archive and (row.layer, row.class_name) not in {
                 ("photo", "keyframe"),
                 ("mesh", "chunk"),
+                ("real", "mesh-lod"),
             }:
                 continue
             if row.id == "tile:place" and any(
@@ -798,7 +799,7 @@ def transfer(
             if not belongs(row, device.id):
                 continue
             write = rebase(db, source.id, dest.id, device.id, new.id, fit.transform, row, existing)
-            revision = append(db, dest, write, now)
+            revision = append_rebased(db, source.id, dest, write, row, now)
             if archive and revision.element_id:
                 copied[revision.element_id] = revision.version
             else:

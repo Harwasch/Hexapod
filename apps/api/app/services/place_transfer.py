@@ -1,17 +1,24 @@
-"""Rigidly rebase scan-owned evidence. Shared observations stay with the place."""
+"""Rigidly rebase scan-owned evidence. Shared observations stay with the place.
+
+A scan's mesh levels (`layer: "real"`, `class: "mesh-lod"`, app/worker/mesh_publish.py)
+are its own: their GLB stays in the capture frame and only the pose moves. Each new
+revision gets its own copy of the GLB preview, copied inside the database, and a `url`
+naming it, so a level always serves from the place and version it is read at.
+"""
 
 import base64
 import gzip
 import io
 import itertools
 import struct
+from datetime import datetime
 from uuid import UUID, uuid4
 
 import numpy as np
-from sqlalchemy import select
+from sqlalchemy import Uuid, insert, literal, select
 from sqlalchemy.orm import Session
 
-from app.models.scene import Element, Revision, ScenePreview
+from app.models.scene import Element, Revision, Scene, ScenePreview
 from app.models.scene_library import LibraryEntry
 from app.schemas import scene as s
 from app.schemas.scene_library import ObjectInstance
@@ -52,8 +59,22 @@ def rebase_tile(blob: bytes, transform: Array) -> bytes:
     return gzip.compress(raw, mtime=0, compresslevel=2)
 
 
+MESH_LAYER = "real"
+MESH_CLASS = "mesh-lod"
+
+
+def preview_url(scene_id: UUID, version: int) -> str:
+    return f"/api/v1/scenes/{scene_id}/previews/{version}"
+
+
+def mesh_level(item: s.ElementCreate | s.ElementRead) -> bool:
+    return item.layer == MESH_LAYER and item.class_name == MESH_CLASS
+
+
 def belongs(item: s.ElementRead, sensor: UUID) -> bool:
     refs = [ref for ref in item.evidence_refs if not ref.startswith(("library/", "change:"))]
+    if item.layer == MESH_LAYER:
+        return mesh_level(item) and item.id.startswith(f"real:{sensor}:")
     if item.layer == "mesh":
         return item.class_name == "chunk" and item.id.startswith(f"mesh:{sensor}:")
     if item.layer == "photo":
@@ -163,6 +184,9 @@ def rebase(
         if item.class_name == "spz":
             content = rebase_tile(content, transform)
         blob = base64.b64encode(content).decode()
+    elif mesh_level(item):
+        # The GLB is copied by `append_rebased`, too large for a base64 preview.
+        pass
     else:
         same = [other for other in existing if overlaps(item, other)]
         if len(same) > 1:
@@ -184,10 +208,43 @@ def rebase(
     )
 
 
+def append_rebased(
+    db: Session,
+    source: UUID,
+    dest: Scene,
+    write: s.RevisionCreate,
+    row: s.ElementRead,
+    now: datetime,
+) -> Revision:
+    """Append a `rebase` write; a mesh level also gets its GLB at the new version."""
+    from app.api.v1.scenes import append
+
+    element = write.element
+    if element is None or not mesh_level(element):
+        return append(db, dest, write, now)
+    element.url = preview_url(dest.id, dest.version + 1)
+    revision = append(db, dest, write, now)
+    copied = db.scalar(
+        insert(ScenePreview)
+        .from_select(
+            ["scene_id", "version", "content"],
+            select(
+                literal(dest.id, Uuid()),
+                literal(revision.version),
+                ScenePreview.content,
+            ).where(ScenePreview.scene_id == source, ScenePreview.version == row.version),
+        )
+        .returning(ScenePreview.version)
+    )
+    if copied is None:
+        raise ConflictError("Missing mesh level")
+    return revision
+
+
 def without_visit(db: Session, place: UUID, device: UUID, row: s.ElementRead) -> s.RevisionCreate:
     """A later visit can refine an earlier wall or instance under the same key."""
     remove = s.RevisionCreate(op="remove", id=row.id, effective_at=row.created_at)
-    if row.layer in ("photo", "mesh"):
+    if row.layer in ("photo", "mesh", MESH_LAYER):
         return remove
     history = (
         select(Revision)

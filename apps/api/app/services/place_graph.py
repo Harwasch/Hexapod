@@ -48,7 +48,7 @@ from app.models.scene import (
 from app.schemas import scene as s
 from app.services import keyframes
 from app.services.errors import ConflictError, NotFoundError
-from app.services.place_transfer import belongs, rebase
+from app.services.place_transfer import append_rebased, belongs, rebase
 from app.services.relocalize import Array, Fit, View, matrix, pose_of, solve
 from app.services.scene_history import publisher, visible_elements
 
@@ -726,7 +726,7 @@ def move_elements(db: Session, head: Scene, scan: SceneScan, delta: Array, now: 
         write.effective_at = now
         if write.preview_base64 is not None:
             write.expected_version = row.version
-        append(db, head, write, now)
+        append_rebased(db, head.id, head, write, row, now)
         count += 1
     return count
 
