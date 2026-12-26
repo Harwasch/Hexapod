@@ -1116,6 +1116,15 @@ def upload_progress(
 ) -> s.ScanProgress:
     """The phone's count of its bundle upload, at most every 2 s; the last value is served."""
     found = owned_scan(db, request, scene_id, scan_id, lock=True)
+    # Concurrent reports can finish out of order. A new multipart clears this watermark.
+    if (
+        value.confirmed_bytes is not None
+        and found.upload_confirmed_bytes is not None
+        and value.confirmed_bytes < found.upload_confirmed_bytes
+    ):
+        return scan_progress.progress(db, found)
+    found.upload_confirmed_bytes = value.confirmed_bytes
+    found.upload_bytes_per_second = value.bytes_per_second
     found.upload_fraction = value.fraction
     found.upload_reported_at = utcnow()
     db.commit()

@@ -38,7 +38,7 @@ from app.storage import DEFAULT_EXPIRES_IN, MultipartPart, ObjectStorage
 
 CONTENT_TYPE = "application/x-hex-capture-segment"
 #: One part each, so a segment is never larger than one multipart part.
-MAX_BYTES = captures.PART_SIZE_BYTES
+MAX_BYTES = captures.LEGACY_PART_SIZE_BYTES
 #: At most 32 GiB of live segments per bundle.
 MAX_SEGMENTS = 4096
 RESERVED = {".", "..", "manifest.json"}

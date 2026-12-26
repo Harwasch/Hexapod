@@ -473,6 +473,9 @@ FailedStep = Literal["uploading", "aligning", "meshing", "texturing"]
 
 
 class StepProgress(CamelModel):
+    confirmed_bytes: int | None = Field(default=None, ge=0, le=2**63 - 1)
+    bytes_per_second: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    total_bytes: int | None = None
     step: ProgressStep
     # 0-1 within the step, or null when unknown.
     fraction: float | None = Field(default=None, ge=0, le=1)
@@ -490,6 +493,8 @@ class ScanProgress(StepProgress):
 
 
 class UploadProgress(CamelModel):
+    confirmed_bytes: int | None = Field(default=None, ge=0, le=2**63 - 1)
+    bytes_per_second: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     fraction: float = Field(ge=0, le=1)
 
 

@@ -3,7 +3,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from geoalchemy2 import Geography
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, text, true
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, String, text, true
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -78,6 +78,8 @@ class SceneScan(UUIDPrimaryKeyMixin, Base):
     joined: Mapped[bool] = mapped_column(default=False)
     # The phone's own count of its bundle upload, 0-1 (POST .../upload-progress).
     upload_fraction: Mapped[float | None]
+    upload_confirmed_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    upload_bytes_per_second: Mapped[float | None]
     upload_reported_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # The newest Make it better run (photo-mesh with overrides) and which option it was.
     improve_option: Mapped[Literal["detail", "texture", "area"] | None]

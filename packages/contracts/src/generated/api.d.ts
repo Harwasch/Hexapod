@@ -6469,6 +6469,8 @@ export interface components {
             contentType?: string | null;
             /** Filename */
             filename: string;
+            /** Partsize */
+            partSize?: (8388608 | 16777216) | null;
         };
         /**
          * CaptureFilePart
@@ -13883,6 +13885,10 @@ export interface components {
          * @description One step bar: Uploading 42% -> Aligning photos -> Building mesh -> Texturing -> Ready.
          */
         ScanProgress: {
+            /** Bytespersecond */
+            bytesPerSecond?: number | null;
+            /** Confirmedbytes */
+            confirmedBytes?: number | null;
             /** Error */
             error?: string | null;
             /** Failedstep */
@@ -13895,6 +13901,8 @@ export interface components {
              * @enum {string}
              */
             step: "preparing" | "uploading" | "aligning" | "meshing" | "texturing" | "ready" | "failed";
+            /** Totalbytes */
+            totalBytes?: number | null;
             /**
              * Updatedat
              * Format: date-time
@@ -15437,6 +15445,10 @@ export interface components {
         };
         /** StepProgress */
         StepProgress: {
+            /** Bytespersecond */
+            bytesPerSecond?: number | null;
+            /** Confirmedbytes */
+            confirmedBytes?: number | null;
             /** Error */
             error?: string | null;
             /** Failedstep */
@@ -15448,6 +15460,8 @@ export interface components {
              * @enum {string}
              */
             step: "preparing" | "uploading" | "aligning" | "meshing" | "texturing" | "ready" | "failed";
+            /** Totalbytes */
+            totalBytes?: number | null;
             /**
              * Updatedat
              * Format: date-time
@@ -15886,6 +15900,10 @@ export interface components {
         };
         /** UploadProgress */
         UploadProgress: {
+            /** Bytespersecond */
+            bytesPerSecond?: number | null;
+            /** Confirmedbytes */
+            confirmedBytes?: number | null;
             /** Fraction */
             fraction: number;
         };

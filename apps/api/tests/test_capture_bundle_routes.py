@@ -204,7 +204,7 @@ def test_resume_large_model_archive_from_part_18() -> None:
         storage_key="model",
         status=UploadStatus.IN_PROGRESS,
         upload_id="transfer",
-        parts_total=captures.count_parts(size, captures.choose_part_size(size)),
+        parts_total=125,  # Pre-negotiation row, 8 MiB parts.
         parts_completed=17,
         created_at=now,
         updated_at=now,
