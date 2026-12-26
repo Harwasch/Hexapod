@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.api.deps import _db
+from app.api.v1 import scenes
 from app.api.v1.scenes import append
 from app.main import create_app
 from app.models import Capture, CaptureFile, Job
@@ -176,7 +177,7 @@ def test_progress_walks_the_step_bar(client: TestClient, db: Session) -> None:
     assert done["step"] == "ready" and done["improve"] is None
 
 
-def test_presigning_ahead_never_raises_upload_progress() -> None:
+def test_presigning_ahead_never_raises_upload_progress(monkeypatch: pytest.MonkeyPatch) -> None:
     db = Mock(spec=Session)
     storage = Mock(spec=S3Storage)
     storage.presign_part.return_value = "https://storage.example.test/part"
@@ -199,18 +200,25 @@ def test_presigning_ahead_never_raises_upload_progress() -> None:
         db, storage, capture.id, file.id, CaptureFilePartsRequest(first_part_number=37)
     )
     db.get.return_value = capture
-    scan = SceneScan(capture_id=capture.id, upload_fraction=0.10)
-    shown = scan_progress.upload_progress(db, scan)
+    scan = SceneScan(capture_id=capture.id, stopped_at=STARTED)
+    monkeypatch.setattr(scenes, "owned_scan", Mock(return_value=scan))
+
+    def post(**body: object) -> s.ScanProgress:
+        return scenes.upload_progress(
+            uuid.uuid4(), uuid.uuid4(), s.UploadProgress.model_validate(body), Mock(), db
+        )
+
+    shown = post(fraction=0.10)
     assert (shown.step, shown.fraction) == ("uploading", 0.10)
     scan.upload_fraction = None
     assert scan_progress.upload_progress(db, scan).fraction == 0
     assert file.bytes is not None
-    scan.upload_confirmed_bytes = file.bytes // 10
-    scan.upload_bytes_per_second = 6_100_000
-    scan.upload_fraction = 0.36
-    report = scan_progress.upload_progress(db, scan)
+    report = post(fraction=0.36, confirmedBytes=file.bytes // 10, bytesPerSecond=6_100_000)
+    assert post(fraction=0.05, confirmedBytes=file.bytes // 20) == report
     assert report.fraction == 0.1
     assert report.bytes_per_second == 6_100_000 and report.total_bytes == file.bytes
+    scan.upload_reported_at = datetime.now(UTC) - timedelta(minutes=2)
+    assert scan_progress.upload_progress(db, scan).bytes_per_second is None
     file.status = UploadStatus.ABORTED
     failed = scan_progress.upload_progress(db, scan)
     assert (failed.step, failed.failed_step, failed.error) == (

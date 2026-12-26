@@ -183,7 +183,7 @@ def test_begin_rejects_invalid_versions(version: object) -> None:
         capture_bundles.begin(Mock(spec=Session), uuid.uuid4(), payload)
 
 
-def test_resume_large_model_archive_from_part_18() -> None:
+def test_resume_large_model_archive_from_part_18(caplog: pytest.LogCaptureFixture) -> None:
     db = Mock(spec=Session)
     storage = Mock(spec=ObjectStorage)
     storage.presign_part.return_value = "https://storage.example.test/part"
@@ -212,7 +212,10 @@ def test_resume_large_model_archive_from_part_18() -> None:
     db.get.return_value = capture
     db.scalars.return_value.all.return_value = []  # no other stale uploads to sweep
     payload = CaptureFileCreate(
-        filename="capture.hexcap", content_type=capture_bundles.CONTENT_TYPE, bytes=size
+        filename="capture.hexcap",
+        content_type=capture_bundles.CONTENT_TYPE,
+        bytes=size,
+        part_size=16777216,  # An upgraded phone resumes the old multipart.
     )
     recovered = capture_bundles.register(db, storage, capture.id, payload)
     assert (recovered.id, recovered.parts_completed, recovered.parts_total) == (file.id, 17, 125)
@@ -227,6 +230,9 @@ def test_resume_large_model_archive_from_part_18() -> None:
     completion = CaptureFileComplete.model_validate(
         {"parts": [{"partNumber": n, "etag": str(n)} for n in range(1, 126)]}
     )
-    finished = captures.complete_file(db, storage, capture.id, file.id, completion)
+    with caplog.at_level("INFO", logger=captures.__name__):
+        finished = captures.complete_file(db, storage, capture.id, file.id, completion)
+    assert f"bytes={size} seconds=" in caplog.text
+    assert "MB/s=" in caplog.text and "parts=125" in caplog.text
     assert finished.status == UploadStatus.COMPLETE
     assert (finished.parts_completed, finished.bytes) == (125, size)
