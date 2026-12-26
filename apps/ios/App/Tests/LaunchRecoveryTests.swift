@@ -136,7 +136,8 @@ private struct UnexpectedBuild: ModelRebuilding {
   #expect(try CaptureInventory.backgroundCapture(at: library.root, identifier: identifier)?.id == "background")
   #expect(try CaptureInventory.backgroundCapture(at: library.root, identifier: "other") == nil)
   let progress = try #require(rows.first { $0.id == "progress" }?.upload)
-  #expect(try progress.nextPart() == 1 && progress.progress == 0.5)
+  // A legacy presign count is not storage-confirmed bytes, so it no longer shows as progress.
+  #expect(try progress.nextPart() == 1 && progress.progress == 0)
 }
 
 @Test @MainActor func corruptJournalJobsAndDuplicateUploadsNeverReachWorkers() async throws {
