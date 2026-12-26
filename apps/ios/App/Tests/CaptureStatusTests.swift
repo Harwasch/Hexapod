@@ -340,7 +340,7 @@ private struct WaitingUpload: FixtureCaptureServing {
   // SwiftUI is outside the Linux target. Check the wiring to the tested catalog and viewer policies.
   let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
   let home = try String(contentsOf: app.appendingPathComponent("HomeScreen.swift"), encoding: .utf8)
-  let button = try #require(home.range(of: "if capture.showRefine {"))
+  let button = try #require(home.range(of: "if scanTools, capture.showRefine {"))
   #expect(CaptureStatus.cloudRefineEstimatedCost == "$1–3")
   let confirm = try #require(home.range(of: "ScanConfirmation(action: .refine)"))
   let action = home[button.upperBound..<confirm.lowerBound]
