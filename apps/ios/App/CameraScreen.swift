@@ -77,6 +77,8 @@ private typealias CameraStyle = HexStyle
   }
   @State private var isPressing = false
   @State private var showPicker = false
+  /// The place chip opens the picker only to change the place, never to start a scan.
+  @State private var choosingOnly = false
   // Voice and the Splat/Mesh switch live in Settings, off by default.
   @AppStorage(ScanPreferences.voice) private var voiceEnabled = false
   @AppStorage(CameraExtras.mode) private var modeSwitch = false
@@ -200,6 +202,7 @@ private typealias CameraStyle = HexStyle
     }
     .sheet(isPresented: $showSites) { CameraSitePicker(siteID: model.siteID) { model.chooseSite(id: $0, name: $1) } }
     .sheet(isPresented: $showPicker, onDismiss: {
+      if choosingOnly { choosingOnly = false; return }
       if model.placePicked && !model.recording && !model.capturePhase.isBusy { record() }
     }) {
       ScanPlacePicker { id, name in model.pickPlace(id, name: name) }
@@ -367,17 +370,20 @@ private typealias CameraStyle = HexStyle
   private var homeHeader: some View {
     HStack(spacing: 12) {
       Button { onSettings?() } label: {
-        ScanSymbol.settings.icon(20).frame(width: 44, height: 44).cameraGlass(0.5)
+        Image(systemName: "gearshape").font(.system(size: 18, weight: .medium))
+          .frame(width: 44, height: 44).cameraGlass(0.5)
       }.accessibilityLabel("Settings").accessibilityIdentifier("home.settings").disabled(onSettings == nil)
       Spacer(minLength: 0)
-      Button { onCaptures?() } label: {
+      Button {
+        choosingOnly = true
+        showPicker = true
+      } label: {
         HStack(spacing: 8) {
           ScanSymbol.pin.icon(16).foregroundStyle(HexStyle.teal)
-          Text(model.placeName ?? model.siteName ?? "Places").font(.inter(15)).lineLimit(1).minimumScaleFactor(0.75)
+          Text(model.placeName ?? model.siteName ?? "New place").font(.inter(15)).lineLimit(1).minimumScaleFactor(0.75)
+          Image(systemName: "chevron.down").font(.system(size: 11, weight: .semibold)).foregroundStyle(HexStyle.muted)
         }.padding(.horizontal, 16).frame(minHeight: 44).cameraGlass(0.5)
       }.accessibilityIdentifier("home.place")
-        .contextMenu { Button("Choose site", systemImage: "map") { showSites = true } }
-        .accessibilityAction(named: "Choose site") { showSites = true }
       Spacer(minLength: 0)
       // The globe moved to Settings. Keep the place chip centred.
       Color.clear.frame(width: 44, height: 44)
@@ -394,9 +400,9 @@ private typealias CameraStyle = HexStyle
       case .live: LiveBadge().accessibilityIdentifier("scan.live")
       case .reconnecting, .paused:
         let paused = recordingChip == .paused
-        Image(systemName: paused ? "pause.fill" : "wifi.slash")
-          .font(.system(size: 18)).foregroundStyle(HexStyle.muted)
-          .frame(width: 48, height: 44).cameraGlass()
+        Label(paused ? "Paused" : "Offline", systemImage: paused ? "pause.fill" : "wifi.slash")
+          .labelStyle(.titleAndIcon).font(.inter(14, .medium)).foregroundStyle(HexStyle.muted)
+          .padding(.horizontal, 12).frame(minHeight: 44).cameraGlass()
           .accessibilityLabel(paused ? "Scan paused" : "Live paused, recording continues")
           .accessibilityIdentifier(paused ? "scan.paused" : "scan.reconnecting")
       case .hidden: Color.clear.frame(width: 44, height: 44)
@@ -404,7 +410,8 @@ private typealias CameraStyle = HexStyle
       Spacer(minLength: 0)
       timer(date)
       Spacer(minLength: 0)
-      ScanArc(fraction: coverage, diameter: 26, stroke: 4, color: HexStyle.teal)
+      ScanArc(fraction: coverage, diameter: 38, stroke: 3, color: HexStyle.teal)
+        .overlay { Text("\(Int(coverage * 100))%").font(.counter(11)).monospacedDigit() }
         .frame(width: 44, height: 44).cameraGlass(0.6)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Coverage \(Int(coverage * 100)) percent")

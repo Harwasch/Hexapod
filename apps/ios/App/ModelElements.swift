@@ -68,18 +68,19 @@ extension View {
           Text("≈ \(CaptureStatus.cloudRefineEstimatedCost)").monospacedDigit()
         }
       }.font(.title2.bold())
-      HStack(spacing: 40) {
+      HStack(spacing: 16) {
         Button(role: .cancel) { dismiss() } label: {
-          Image(systemName: "xmark").instrument()
-        }.accessibilityLabel("Cancel")
+          Text("Cancel").font(.inter(17, .medium)).frame(width: 130, height: 50)
+            .background(HexStyle.panel, in: Capsule())
+        }
           .accessibilityIdentifier(action == .delete ? "capture.cancelDelete" : TrainingID.decline)
         Button(role: action == .delete ? .destructive : nil) {
           confirm()
           dismiss()
         } label: {
-          Image(systemName: "checkmark").bold().frame(width: 48, height: 48)
+          Text(action == .delete ? "Delete" : "Refine").font(.inter(17, .semibold)).frame(width: 130, height: 50)
             .foregroundStyle(.black)
-            .background(action == .delete ? HexStyle.red : HexStyle.amber, in: Circle())
+            .background(action == .delete ? HexStyle.red : HexStyle.amber, in: Capsule())
         }.accessibilityLabel(action == .delete ? "Delete local scan" : "Refine in cloud")
           .accessibilityIdentifier(action == .delete ? "capture.confirmDelete" : TrainingID.confirm)
       }.buttonStyle(.plain)

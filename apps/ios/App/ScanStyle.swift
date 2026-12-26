@@ -85,6 +85,20 @@ enum ScanSymbol: Shape {
   }
 }
 
+/// A short worded button, used where an icon alone was unclear.
+struct TextPill: View {
+  let title: String
+  var solid = true
+  var body: some View {
+    Text(title).font(.inter(15, .medium)).lineLimit(1).minimumScaleFactor(0.8)
+      .foregroundStyle(.white).padding(.horizontal, 16).frame(minHeight: 44)
+      .background {
+        if solid { Capsule().fill(HexStyle.panel) }
+        else { Color.clear.cameraGlass(0.5) }
+      }.contentShape(Capsule())
+  }
+}
+
 struct RoundIcon: View {
   let symbol: String
   var solid = false
@@ -227,7 +241,7 @@ struct ScanModePill: View {
           if value { Image(systemName: "cube").font(.system(size: 14)) }
           else { QualityGlyph(quality: .high).frame(width: 15, height: 15) }
         }
-        Text(value ? "Mesh" : "Splat").font(.inter(compact ? 13 : 14))
+        Text(value ? "Shape" : "Real").font(.inter(compact ? 13 : 14))
           .lineLimit(1).minimumScaleFactor(0.75)
       }.padding(.horizontal, compact ? 14 : 16).frame(minHeight: compact ? 34 : 36)
         .background(mesh == value ? Color.white : Color.clear, in: Capsule())
