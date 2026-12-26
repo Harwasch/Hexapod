@@ -38,7 +38,7 @@ def _explicit_realign(monkeypatch: pytest.MonkeyPatch) -> None:
     pass is off. tests/test_scan_mesh.py covers the re-align at Stop."""
     from app.api.v1 import scenes
 
-    monkeypatch.setattr(scenes, "realign_without_upload", lambda db, scan: None)
+    monkeypatch.setattr(scenes, "realign_without_upload", lambda *_: None)
 
 
 @cache

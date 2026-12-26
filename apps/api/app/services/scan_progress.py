@@ -83,10 +83,8 @@ def job_progress(db: Session, job: Job) -> s.StepProgress:
     if job.status == RunStatus.COMPLETE:
         return s.StepProgress(step="ready", fraction=1.0, updated_at=updated)
     if job.status in (RunStatus.ERROR, RunStatus.CANCELLED):
-        failing = next(
-            (step for step in steps if step.status in (RunStatus.ERROR, RunStatus.IN_PROGRESS)),
-            None,
-        )
+        # The step it stopped in: an error, a cancel, or the one running when it ended.
+        failing = next((step for step in steps if step.status != RunStatus.COMPLETE), None)
         if failing is None:
             # Every stage finished: publishing the result was refused.
             failing = steps[-1] if steps else None

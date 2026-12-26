@@ -102,4 +102,4 @@ def test_shared_phone_key_cannot_recover_another_installations_grant() -> None:
         with pytest.raises(NotFoundError):
             places.match_scan(scan.id, body, request, db, settings)
         with pytest.raises(NotFoundError):
-            scenes.stop_scan(scan.id, request, db)
+            scenes.stop_scan(scan.id, request, db, Mock())

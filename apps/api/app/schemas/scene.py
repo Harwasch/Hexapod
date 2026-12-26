@@ -1,7 +1,7 @@
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BeforeValidator, Field, FiniteFloat
+from pydantic import AfterValidator, AwareDatetime, BeforeValidator, Field, FiniteFloat
 
 from app.schemas.base import CamelModel
 from app.schemas.capture import UploadWindow
@@ -279,13 +279,43 @@ class PhoneScan(MatchScan):
     name: Name
 
 
+#: How far a phone's float32 pose may stray from rigid: orthonormal columns, det +1.
+RIGID_TOLERANCE = 1e-3
+
+
+def rigid_pose(values: list[float]) -> list[float]:
+    """A column-major 4x4 that is a rotation plus a translation, nothing else."""
+
+    def at(row: int, column: int) -> float:
+        return values[4 * column + row]
+
+    tol = RIGID_TOLERANCE
+    if any(abs(at(3, c)) > tol for c in range(3)) or abs(at(3, 3) - 1) > tol:
+        raise ValueError("camera pose's last row must be 0, 0, 0, 1")
+    for a in range(3):
+        for b in range(3):
+            dot = sum(at(r, a) * at(r, b) for r in range(3))
+            if abs(dot - (a == b)) > tol:
+                raise ValueError("camera pose's rotation is not orthonormal")
+    det = (
+        at(0, 0) * (at(1, 1) * at(2, 2) - at(1, 2) * at(2, 1))
+        - at(0, 1) * (at(1, 0) * at(2, 2) - at(1, 2) * at(2, 0))
+        + at(0, 2) * (at(1, 0) * at(2, 1) - at(1, 1) * at(2, 0))
+    )
+    if abs(det - 1) > tol:
+        raise ValueError("camera pose's rotation is a reflection")
+    return values
+
+
 class ScanEvent(CamelModel):
     """POST /scenes/{sceneId}/scans/{scanId}/events: a phone-side event of its own scan."""
 
     type: Literal["relocalized"]
     relocalized_at: AwareDatetime
-    # Column-major 4x4 camera pose in the scan's ARKit frame.
-    camera_pose: Annotated[list[FiniteFloat], Field(min_length=16, max_length=16)]
+    # Column-major 4x4 camera pose in the scan's ARKit frame; rigid (`rigid_pose`).
+    camera_pose: Annotated[
+        list[FiniteFloat], Field(min_length=16, max_length=16), AfterValidator(rigid_pose)
+    ]
 
 
 class ScanEventAccepted(CamelModel):

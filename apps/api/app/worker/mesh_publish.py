@@ -31,6 +31,7 @@ from app.models.base import utcnow
 from app.models.scene import ScenePreview, SceneScan, Sensor
 from app.schemas import scene as s
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
+from app.services.place_transfer import MESH_CLASS, MESH_LAYER, preview_url
 from app.services.relocalize import matrix
 from app.services.scene_history import publisher, visible_elements
 from app.worker.photo import _bounds
@@ -38,8 +39,8 @@ from app.worker.photo import _bounds
 ARTIFACT = "real"
 DOCUMENT = "real.json"
 SCHEMA = "mesh-lods/1"
-LAYER = "real"
-CLASS = "mesh-lod"
+LAYER = MESH_LAYER
+CLASS = MESH_CLASS
 #: A level larger than this is refused rather than stored (the stage bounds lod 1 at
 #: 1M triangles, about 40-80 MB with its JPEG pages).
 MAX_BYTES = 256 * 1024 * 1024
@@ -47,10 +48,6 @@ MAX_BYTES = 256 * 1024 * 1024
 
 class MeshRefusedError(RuntimeError):
     """The levels cannot be published safely; the place keeps what it had."""
-
-
-def preview_url(scene_id: UUID, version: int) -> str:
-    return f"/api/v1/scenes/{scene_id}/previews/{version}"
 
 
 def load(directory: Path) -> dict[str, Any]:
