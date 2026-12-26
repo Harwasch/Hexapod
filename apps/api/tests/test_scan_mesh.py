@@ -854,3 +854,55 @@ def test_a_cancelled_build_names_the_step_it_stopped_in(
     db.commit()
     shown = scan_progress.job_progress(db, job)
     assert (shown.step, shown.error) == ("failed", word)
+
+
+def test_a_scan_moved_during_compare_drops_its_candidate(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another scan moves and commits after compare's history cutoff, before it reads the
+    poses: compare sees the new pose with the old keyframes. apply_plan must refuse it."""
+    from app.models.scene import PlaceLink
+    from app.services import place_graph
+    from app.services.relocalize import Fit
+
+    head, (other, scan) = realign_place(db, 1)
+    factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
+    reads = place_graph.place_scans
+
+    def move_then_read(session: Session, place: uuid.UUID, **kwargs: Any) -> list[SceneScan]:
+        with factory() as mover:
+            locked = mover.get(Scene, place, with_for_update=True)
+            row = mover.get(SceneScan, other.id)
+            assert locked is not None and row is not None
+            later = datetime.now(tz=UTC) + timedelta(seconds=1)
+            pose = [10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+            element = s.ElementCreate(
+                id=f"kf:{row.sensor_id}:1",
+                class_name="keyframe",
+                layer="photo",
+                pose=pose,
+                bounds=[9, -1, -1, 11, 1, 1],
+                provenance="observed",
+                evidence_refs=[str(row.sensor_id)],
+            )
+            append(mover, locked, s.RevisionCreate(op="upsert", element=element), later)
+            row.pose = pose
+            mover.commit()
+        return reads(session, place, **kwargs)
+
+    monkeypatch.setattr(place_graph, "place_scans", move_then_read)
+    monkeypatch.setattr(
+        place_graph, "scan_views", lambda _db, _p, chosen, _n: {x.id: [object()] for x in chosen}
+    )
+    monkeypatch.setattr(place_graph, "vocabulary", lambda _v: (None, None))
+    monkeypatch.setattr(place_graph, "describe", lambda *_: np.ones(1))
+    fit = Fit(np.eye(4), {"rmsM": 0.01, "spreadM": 1.0, "inliers": 900, "fraction": 0.8})
+    monkeypatch.setattr(place_graph, "solve", lambda *_: fit)
+    # A fresh session, as Stop's background re-align has: nothing cached.
+    with factory() as reader:
+        plan = place_graph.compare(reader, head.id, scan.id)
+    monkeypatch.setattr(place_graph, "place_scans", reads)
+    assert plan.candidates
+    place_graph.apply_plan(db, plan)
+    db.commit()
+    assert not db.scalars(select(PlaceLink).where(PlaceLink.kind == "vision")).all()
