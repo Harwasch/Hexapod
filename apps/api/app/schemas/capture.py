@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import Field, field_validator, model_validator
 
@@ -104,6 +104,7 @@ class CaptureCreate(CaptureBase):
 
 
 class CaptureFileCreate(CamelModel):
+    part_size: Literal[8388608, 16777216] | None = None
     filename: str = Field(min_length=1, max_length=500)
     content_type: str | None = Field(default=None, max_length=200)
     bytes: int | None = Field(default=None, ge=0)

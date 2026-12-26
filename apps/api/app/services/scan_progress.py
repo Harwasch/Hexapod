@@ -5,10 +5,8 @@ the server can see:
 
 - no archive yet (still recording, or the phone has not registered the bundle):
   `preparing`;
-- the bundle upload: `uploading`, the larger of the parts the phone has asked to sign
-  (`parts_completed / parts_total`, which moves only once per 32-part window) and the
-  fraction the phone reports itself (POST .../upload-progress); an aborted or failed
-  upload is `failed` / "Upload failed";
+- the bundle upload: only bytes the phone reports acknowledged or a completed object.
+  Signed URLs are issued ahead of PUTs, including on retries.
 - the build job's steps: normalize and pose are `aligning`; the OpenMVS stage is
   `meshing` while it densifies, meshes and refines (its `modelPhase` "mesh", fraction =
   finished commands / commands) and `texturing` from TextureMesh on (phases "texture",
@@ -21,7 +19,7 @@ A failed job names the step it failed in, with "Alignment failed", "Mesh failed"
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import uuid5
 
@@ -120,10 +118,17 @@ def upload_progress(db: Session, scan: SceneScan) -> s.StepProgress:
     capture = db.get(Capture, scan.capture_id) if scan.capture_id else None
     files = list(capture.files) if capture is not None else []
     reported = scan.upload_fraction
+    speed = scan.upload_bytes_per_second
+    if scan.upload_reported_at and utcnow() - scan.upload_reported_at > timedelta(minutes=1):
+        speed = None
     if not files:
         if reported is not None:
             return s.StepProgress(
-                step="uploading", fraction=reported, updated_at=_latest(scan.upload_reported_at)
+                step="uploading",
+                fraction=reported,
+                confirmed_bytes=scan.upload_confirmed_bytes,
+                bytes_per_second=speed,
+                updated_at=_latest(scan.upload_reported_at),
             )
         return s.StepProgress(
             step="preparing", updated_at=_latest(scan.stopped_at, scan.started_at)
@@ -142,9 +147,15 @@ def upload_progress(db: Session, scan: SceneScan) -> s.StepProgress:
             error=FAILED_WORDS["uploading"],
             updated_at=updated,
         )
-    parts = _fraction(file.parts_completed, file.parts_total) or 0.0
+    confirmed = scan.upload_confirmed_bytes
+    fraction = _fraction(confirmed, file.bytes)
     return s.StepProgress(
-        step="uploading", fraction=max(parts, reported or 0.0), updated_at=updated
+        step="uploading",
+        fraction=fraction if fraction is not None else reported or 0.0,
+        confirmed_bytes=confirmed,
+        total_bytes=file.bytes,
+        bytes_per_second=speed,
+        updated_at=updated,
     )
 
 

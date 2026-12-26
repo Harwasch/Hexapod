@@ -106,31 +106,57 @@ const captureFile: CaptureFile = {
   updatedAt: "2026-09-20T00:00:00Z",
 };
 
-it("a stored phone capture confirms the full quality cloud run", async () => {
+const phoneCapture: Capture = {
+  id: "phone",
+  name: "Phone scan",
+  slug: "phone",
+  kind: "video",
+  status: "not-started",
+  metadata: { origin: "phone-key" },
+  files: [{ ...captureFile, status: "complete" }],
+  createdAt: captureFile.createdAt,
+  updatedAt: captureFile.updatedAt,
+  description: null,
+  capturedAt: null,
+  device: null,
+  sensor: null,
+  siteId: null,
+  temporalExtent: null,
+  georefMethod: null,
+  scaleSource: null,
+  uncertaintyM: null,
+  quality: null,
+  attribution: [],
+  license: null,
+  provenance: null,
+};
+it("a remote file's presigned links never fill its progress bar", () => {
   const capture: Capture = {
-    id: "phone",
-    name: "Phone scan",
-    slug: "phone",
-    kind: "video",
-    status: "not-started",
-    metadata: { origin: "phone-key" },
-    files: [{ ...captureFile, status: "complete" }],
-    createdAt: captureFile.createdAt,
-    updatedAt: captureFile.updatedAt,
-    description: null,
-    capturedAt: null,
-    device: null,
-    sensor: null,
-    siteId: null,
-    temporalExtent: null,
-    georefMethod: null,
-    scaleSource: null,
-    uncertaintyM: null,
-    quality: null,
-    attribution: [],
-    license: null,
-    provenance: null,
+    ...phoneCapture,
+    files: [{ ...captureFile, filename: "capture.hexcap", partsCompleted: 2 }],
   };
+  render(
+    wrap(
+      <CaptureCard
+        capture={capture}
+        job={undefined}
+        uploads={{}}
+        onProcess={vi.fn()}
+        onRetryUpload={vi.fn()}
+        onCancelUpload={vi.fn()}
+        onFlyTo={vi.fn()}
+        processing={false}
+      />,
+    ),
+  );
+  expect(screen.getByRole("progressbar", { name: "Uploading capture.hexcap" })).not.toHaveAttribute(
+    "aria-valuenow",
+  );
+  expect(screen.getByTestId("capture-file")).not.toHaveTextContent("part 2 of 3");
+});
+
+it("a stored phone capture confirms the full quality cloud run", async () => {
+  const capture = phoneCapture;
   const process = vi.fn();
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
   render(

@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.api.deps import _db
+from app.api.v1 import scenes
 from app.api.v1.scenes import append
 from app.main import create_app
 from app.models import Capture, CaptureFile, Job
@@ -25,7 +26,8 @@ from app.models.enums import CaptureKind, RunStatus, UploadStatus
 from app.models.job import JobStep
 from app.models.scene import Scene, ScenePreview, SceneScan, Sensor
 from app.schemas import scene as s
-from app.services import scan_progress, worker_wake
+from app.schemas.capture import CaptureFilePartsRequest
+from app.services import captures, scan_progress, worker_wake
 from app.services.relocalize import apply, matrix
 from app.services.scene_history import publisher, visible_elements
 from app.storage import S3Storage, get_storage
@@ -175,29 +177,48 @@ def test_progress_walks_the_step_bar(client: TestClient, db: Session) -> None:
     assert done["step"] == "ready" and done["improve"] is None
 
 
-def test_upload_progress_reads_signed_parts_and_failures(db: Session) -> None:
-    capture = Capture(slug=f"hex-{uuid.uuid4()}", name="Room", kind=CaptureKind.VIDEO)
+def test_presigning_ahead_never_raises_upload_progress(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = Mock(spec=Session)
+    storage = Mock(spec=S3Storage)
+    storage.presign_part.return_value = "https://storage.example.test/part"
+    capture = Capture(id=uuid.uuid4(), kind=CaptureKind.VIDEO)
     file = CaptureFile(
+        id=uuid.uuid4(),
+        capture_id=capture.id,
         filename="capture.hexcap",
         storage_key=f"captures/{uuid.uuid4()}",
         status=UploadStatus.IN_PROGRESS,
-        parts_total=10,
-        parts_completed=3,
+        parts_total=100,
+        parts_completed=0,
+        upload_id="multipart",
+        bytes=100 * 8 * 1024**2,
+        updated_at=datetime.now(UTC),
     )
     capture.files = [file]
-    db.add(capture)
-    db.flush()
-    scan = SceneScan(
-        id=uuid.uuid4(),
-        scene_id=uuid.uuid4(),
-        started_at=STARTED,
-        stopped_at=STARTED,
-        capture_id=capture.id,
+    db.get.return_value = file
+    captures.presign_parts(
+        db, storage, capture.id, file.id, CaptureFilePartsRequest(first_part_number=37)
     )
-    shown = scan_progress.upload_progress(db, scan)
-    assert (shown.step, shown.fraction) == ("uploading", 0.3)
-    scan.upload_fraction = 0.5
-    assert scan_progress.upload_progress(db, scan).fraction == 0.5
+    db.get.return_value = capture
+    scan = SceneScan(capture_id=capture.id, stopped_at=STARTED)
+    monkeypatch.setattr(scenes, "owned_scan", Mock(return_value=scan))
+
+    def post(**body: object) -> s.ScanProgress:
+        return scenes.upload_progress(
+            uuid.uuid4(), uuid.uuid4(), s.UploadProgress.model_validate(body), Mock(), db
+        )
+
+    shown = post(fraction=0.10)
+    assert (shown.step, shown.fraction) == ("uploading", 0.10)
+    scan.upload_fraction = None
+    assert scan_progress.upload_progress(db, scan).fraction == 0
+    assert file.bytes is not None
+    report = post(fraction=0.36, confirmedBytes=file.bytes // 10, bytesPerSecond=6_100_000)
+    assert post(fraction=0.05, confirmedBytes=file.bytes // 20) == report
+    assert report.fraction == 0.1
+    assert report.bytes_per_second == 6_100_000 and report.total_bytes == file.bytes
+    scan.upload_reported_at = datetime.now(UTC) - timedelta(minutes=2)
+    assert scan_progress.upload_progress(db, scan).bytes_per_second is None
     file.status = UploadStatus.ABORTED
     failed = scan_progress.upload_progress(db, scan)
     assert (failed.step, failed.failed_step, failed.error) == (
@@ -207,7 +228,6 @@ def test_upload_progress_reads_signed_parts_and_failures(db: Session) -> None:
     )
     file.status = UploadStatus.COMPLETE
     assert scan_progress.upload_progress(db, scan).fraction == 1.0
-    db.rollback()
 
 
 def test_progress_is_the_scans_own(client: TestClient) -> None:
@@ -906,3 +926,38 @@ def test_a_scan_moved_during_compare_drops_its_candidate(
     place_graph.apply_plan(db, plan)
     db.commit()
     assert not db.scalars(select(PlaceLink).where(PlaceLink.kind == "vision")).all()
+
+
+@pytest.mark.parametrize("requested", [None, 8, 16])
+def test_phone_part_size_and_confirmed_reports(client: TestClient, requested: int | None) -> None:
+    place, scan = stopped_scan(client)
+    capture = client.put(
+        f"/api/v1/captures/bundles/{scan}",
+        headers=PHONE,
+        json={"name": "Room", "kind": "video"},
+    ).json()
+    base = f"/api/v1/captures/{capture['id']}"
+    size = (requested or 8) << 20
+    body: dict[str, Any] = dict(
+        filename="capture.hexcap", contentType="application/x-hex-capture", bytes=size * 100
+    )
+    if requested:
+        body["partSize"] = size
+    file = client.put(base + "/bundle-upload", headers=PHONE, json=body).json()
+    # Upgrading the app must not shift part boundaries on an existing multipart.
+    body["partSize"] = 16 << 20
+    client.put(base + "/bundle-upload", headers=PHONE, json=body).raise_for_status()
+    url = f"{ROOT}/{place}/scans/{scan}/upload-progress"
+    client.post(url, headers=PHONE, json={"fraction": 0.1}).raise_for_status()
+    window = client.post(
+        base + f"/files/{file['id']}/parts", headers=PHONE, json={"firstPartNumber": 37}
+    ).json()
+    assert window["partSize"] == size
+    assert progress(client, place, scan)["fraction"] == 0.1
+    sample = {"fraction": 0.42, "confirmedBytes": size * 42, "bytesPerSecond": 6_100_000}
+    client.post(url, headers=PHONE, json=sample).raise_for_status()
+    client.post(url, headers=PHONE, json={**sample, "confirmedBytes": size}).raise_for_status()
+    result = progress(client, place, scan)
+    assert result["totalBytes"] == size * 100
+    assert sample.items() <= result.items()
+    assert client.post(url, headers=PHONE, json={**sample, "confirmedBytes": -1}).status_code == 422

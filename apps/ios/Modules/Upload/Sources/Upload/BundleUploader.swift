@@ -43,6 +43,7 @@ struct Begin: Encodable {
   }
 }
 private struct Register: Encodable {
+  let partSize = 16 * 1024 * 1024
   let filename = "capture.hexcap"
   let contentType = "application/x-hex-capture"
   var bytes: UInt64
@@ -116,6 +117,7 @@ extension URLSession: PartSession {
 /// API control requests resume on launch/background wake; iOS owns in-flight part PUTs.
 public actor BundleUploader {
   private let directory: URL
+  private var virtual: VirtualArchive?
   private let apiBase: URL
   private let token: @Sendable () async throws -> String
   private let transport: any APITransport
@@ -123,11 +125,16 @@ public actor BundleUploader {
   public typealias FinishBackgroundTask = @MainActor @Sendable () -> Void
   private let beginBackgroundTask: @MainActor @Sendable () -> FinishBackgroundTask
   private var background: (any PartSession)?
+  private let throughput: @Sendable (String) -> Void
+  private var ticker: Task<Void, Never>?
   private let clock: @Sendable () -> Date
   // A daemon task can disappear from getAllTasks before its delegate event runs.
   private var ledger = PartLedger()
   private var livePriority: Bool?
   private var changingPriority = false
+  // Cache only unused URLs from the current signer response, never credentials on disk.
+  private var spare: [PartURL] = []
+  private var expiry: Date?
   private var retrying = false
   private var windowError: UploadError?
   private var phase: UploadDiagnostics.Phase = .begin
@@ -138,11 +145,13 @@ public actor BundleUploader {
   private var eventsSince: Date?
 
   public init(
-    directory: URL, archive: URL? = nil, name: String = "Capture", scanID: UUID? = nil,
+    directory: URL, archive: URL? = nil, bundle: URL? = nil, omitting: [String: String] = [:],
+    name: String = "Capture", scanID: UUID? = nil,
     placement: BundlePlacementSource = .bundleGPS, siteID: UUID? = nil, apiBase: URL,
     token: @escaping @Sendable () async throws -> String,
     transport: any APITransport = URLSessionAPITransport(),
     beginBackgroundTask: @escaping @MainActor @Sendable () -> FinishBackgroundTask = { {} },
+    throughput: @escaping @Sendable (String) -> Void = { NSLog("Upload %@", $0) },
     clock: @escaping @Sendable () -> Date = { Date() }
   ) throws {
     guard
@@ -155,12 +164,28 @@ public actor BundleUploader {
     self.transport = transport
     self.beginBackgroundTask = beginBackgroundTask
     self.clock = clock
+    self.throughput = throughput
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     let stateURL = directory.appendingPathComponent("upload.json")
     let owned = directory.appendingPathComponent("capture.hexcap")
     if FileManager.default.fileExists(atPath: stateURL.path) {
       state = try UploadState.load(from: stateURL)
       guard state.apiBase == apiBase.absoluteString else { throw UploadError.invalidState }
+      if state.virtualArchive == true, !state.uploadComplete {
+        guard let bundle else { throw UploadError.changedArchive }
+        let source = try VirtualArchive(bundle: bundle, directory: directory)
+        guard source.totalBytes == state.totalBytes else { throw UploadError.changedArchive }
+        virtual = source
+      }
+    } else if let bundle {
+      let source = try VirtualArchive(bundle: bundle, directory: directory, omitting: omitting)
+      virtual = source
+      state = try UploadState(bundleID: scanID ?? UUID(), name: name, totalBytes: source.totalBytes)
+      state.virtualArchive = true
+      state.apiBase = apiBase.absoluteString
+      state.placement = try placement.resolve(manifest: source.manifest, siteID: siteID)
+      state.siteID = siteID
+      try state.save(to: stateURL)
     } else {
       guard let archive else { throw UploadError.invalidState }
       // The immutable private copy outlives recording folders and background tasks.
@@ -196,22 +221,35 @@ public actor BundleUploader {
   // One queue observes each uploader, even when no capture screen is visible.
   private nonisolated let changes = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
   public nonisolated var updates: AsyncStream<Void> { changes.stream }
-  deinit { changes.continuation.finish() }
+  deinit { ticker?.cancel(); changes.continuation.finish() }
 
-  private var inFlight: [Int: UInt64] = [:]
-  public var snapshot: UploadState { state.displaying(sent: inFlight) }
+  private func logThroughput() {
+    guard !abandoned, var meter = state.meter else { return }
+    if let line = meter.log(now: clock(), confirmed: state.confirmedBytes,
+      parts: state.completed.count, complete: state.uploadComplete) {
+      throughput(line)
+      state.meter = state.uploadComplete ? nil : meter
+    }
+    if state.uploadComplete || state.paused == true || state.lastError != nil {
+      ticker?.cancel()
+      ticker = nil
+    } else if ticker == nil {
+      ticker = Task { [weak self] in
+        while !Task.isCancelled {
+          do { try await Task.sleep(for: .seconds(60)) } catch { return }
+          await self?.logThroughput()
+        }
+      }
+    }
+  }
 
+  public var snapshot: UploadState { state }
+
+  // A byte callback proves liveness only. Storage confirms bytes with the PUT ETag.
   func sent(description: String, bytes: Int64) {
     guard let part = UploadState.partNumber(description), description == state.taskDescription(for: part),
-      bytes > 0, ledger.contains(part), !state.completed.contains(where: { $0.partNumber == part }),
-      let size = state.partSize,
-      let chunk = try? ChunkPlan(totalBytes: state.totalBytes, partSize: size).chunk(part)
-    else { return }
+      bytes > 0, ledger.contains(part) else { return }
     ledger.sawProgress(part)
-    let value = min(chunk.bytes, UInt64(bytes))
-    guard value > inFlight[part, default: 0] else { return }
-    inFlight[part] = value
-    changes.continuation.yield()
   }
   public var sessionIdentifier: String { "hex.bundle." + state.bundleID.uuidString.lowercased() }
 
@@ -227,6 +265,7 @@ public actor BundleUploader {
 
   private func save() throws {
     guard !abandoned else { throw CancellationError() }
+    logThroughput()
     defer { changes.continuation.yield() }
     try state.save(to: directory.appendingPathComponent("upload.json"))
   }
@@ -243,13 +282,14 @@ public actor BundleUploader {
       config = .default
     #endif
     config.timeoutIntervalForRequest = 90
-    config.httpMaximumConnectionsPerHost = 1
+    config.httpMaximumConnectionsPerHost = PartLedger.connections
     let delegate = TransferDelegate(
       sent: { [weak self] part, bytes in await self?.sent(description: part, bytes: bytes) },
       completed: { [weak self] part, status, etag, error, response in
         await self?.completed(description: part, status: status, etag: etag, error: error, response: response)
       }, drained: { [weak self] in await self?.drained() })
     let queue = OperationQueue()
+    // Serialize delegate bookkeeping and background drain order, independent of PUT concurrency.
     queue.maxConcurrentOperationCount = 1
     let result = URLSession(configuration: config, delegate: delegate, delegateQueue: queue)
     background = result
@@ -288,6 +328,7 @@ public actor BundleUploader {
     // Cancellation is asynchronous. This directory may immediately belong to a
     // full replacement using the same part numbers and background identifier.
     abandoned = true
+    ticker?.cancel()
     if let completion = eventsFinished {
       eventsFinished = nil
       eventsSince = nil
@@ -297,7 +338,6 @@ public actor BundleUploader {
     background = nil
     try? removeStaleBodies(keeping: [])
     ledger.clear()
-    inFlight = [:]
     changes.continuation.finish()
   }
 
@@ -353,7 +393,6 @@ public actor BundleUploader {
     // After a relaunch the ledger is empty and advance() adopts the session's tasks.
     if !ledger.idle {
       for part in ledger.reconcile(active: active, now: clock()).sorted() {
-        inFlight[part] = nil
         log(UploadError.invalidState, phase: .parts, part: part)
       }
     }
@@ -386,6 +425,7 @@ public actor BundleUploader {
         ledger.adopt(active)
         try removeStaleBodies(keeping: active)
         if !active.isEmpty {
+          logThroughput()
           if state.paused == true || state.lastError != nil {
             state.clearInterruption()
             try save()
@@ -416,6 +456,7 @@ public actor BundleUploader {
         if !logged, transient, retries < RetryPolicy.maximumRetries, !Task.isCancelled {
           await finish?()
           try await Task.sleep(for: RetryPolicy.delay(attempt: retries))
+          state.meter?.retries += 1
           retries += 1
           pumpAgain = true
           continue
@@ -460,13 +501,14 @@ public actor BundleUploader {
 
   private func pump(_ session: any PartSession) async throws {
     let archive = directory.appendingPathComponent("capture.hexcap")
-    guard let size = try FileManager.default.attributesOfItem(atPath: archive.path)[.size] as? NSNumber
-    else { throw UploadError.changedArchive }
-    guard size.uint64Value == state.totalBytes else { throw UploadError.changedArchive }
+    if virtual == nil {
+      guard let size = try FileManager.default.attributesOfItem(atPath: archive.path)[.size] as? NSNumber,
+        size.uint64Value == state.totalBytes else { throw UploadError.changedArchive }
+    }
     if state.captureID == nil {
       let begin = Begin(
         name: state.name, siteId: state.siteID, placement: state.placement,
-        version: try CaptureArchive.readManifest(from: archive).version)
+        version: try virtual?.manifest.version ?? CaptureArchive.readManifest(from: archive).version)
       let capture = try await request(
         "captures/bundles/" + state.bundleID.uuidString,
         method: "PUT",
@@ -506,8 +548,9 @@ public actor BundleUploader {
       try save()
       return
     }
-    // Sign and start windows up to the stage limit, so iOS carries the rest of the upload
-    // with the app suspended or closed instead of waking it for every window.
+    spare = []
+    // The daemon can drain a bounded batch with the app suspended. During foreground
+    // transfers, refill it from the remaining signed URLs without more API round trips.
     var started: Set<Int> = []
     var first: Int? = next
     while let start = first, started.count < PartLedger.stageLimit {
@@ -545,17 +588,37 @@ public actor BundleUploader {
     state.partSize = window.partSize
     let needed = Set(try state.nextWindow(excluding: started))
     let parts = window.parts.filter { needed.contains($0.partNumber) }
-    state.starting(parts.map(\.partNumber))
-    if let seconds = window.expiresIn, seconds > 0 {
-      state.signed(parts.map(\.partNumber), until: clock().addingTimeInterval(TimeInterval(seconds)))
-    }
+    expiry = window.expiresIn.map { clock().addingTimeInterval(TimeInterval($0)) }
+    spare = window.parts.filter { $0.partNumber > (parts.last?.partNumber ?? 0) }
+    try stage(parts, plan: plan, archive: archive, session: session)
+    return Set(parts.map(\.partNumber))
+  }
+
+  private func refill() throws {
+    guard !pumping, eventsFinished == nil, windowError == nil,
+      ledger.outstanding.count <= PartLedger.connections, !spare.isEmpty,
+      let expiry, expiry.timeIntervalSince(clock()) >= PartLedger.refreshMargin,
+      let size = state.partSize else { return }
+    let needed = Set(try state.nextWindow(excluding: ledger.outstanding))
+    let parts = spare.filter { needed.contains($0.partNumber) }
+    guard let last = parts.last else { return }
+    spare.removeAll { $0.partNumber <= last.partNumber }
+    try stage(parts, plan: ChunkPlan(totalBytes: state.totalBytes, partSize: size),
+      archive: directory.appendingPathComponent("capture.hexcap"), session: session())
+  }
+
+  private func stage(_ parts: [PartURL], plan: ChunkPlan, archive: URL, session: any PartSession) throws {
+    state.starting(parts.map(\.partNumber), now: clock())
+    if let expiry { state.signed(parts.map(\.partNumber), until: expiry) }
     try save()
     // Validate and stage the entire window before starting any of its tasks. No partial
     // window can be running if a short read or a disk write fails.
     do {
       for part in parts {
-        try Self.materialize(try plan.chunk(part.partNumber), archive: archive,
-          destination: partFile(part.partNumber))
+        let chunk = try plan.chunk(part.partNumber)
+        let destination = partFile(part.partNumber)
+        if let virtual { try virtual.materialize(chunk, destination: destination) }
+        else { try Self.materialize(chunk, archive: archive, destination: destination) }
       }
     } catch {
       // A failed write can fill the volume even if this window never starts.
@@ -571,27 +634,36 @@ public actor BundleUploader {
       session.submit(put, file: partFile(part.partNumber),
         description: state.taskDescription(for: part.partNumber), suspended: livePriority == true)
     }
-    return Set(parts.map(\.partNumber))
   }
 
   public static func materialize(_ chunk: UploadChunk, archive: URL, destination: URL) throws {
-    let input = try FileHandle(forReadingFrom: archive)
-    defer { try? input.close() }
-    try input.seek(toOffset: chunk.offset)
+    try writeBody(destination) { output in
+      try copy(archive, offset: chunk.offset, bytes: chunk.bytes, to: output)
+    }
+  }
+
+  static func writeBody(_ destination: URL, write: (FileHandle) throws -> Void) throws {
     guard FileManager.default.createFile(atPath: destination.path, contents: nil) else {
       throw UploadError.invalidState
     }
     let output = try FileHandle(forWritingTo: destination)
     defer { try? output.close() }
     try output.truncate(atOffset: 0)
-    var remaining = chunk.bytes
+    try write(output)
+    try output.synchronize()
+  }
+
+  static func copy(_ source: URL, offset: UInt64, bytes: UInt64, to output: FileHandle) throws {
+    let input = try FileHandle(forReadingFrom: source)
+    defer { try? input.close() }
+    try input.seek(toOffset: offset)
+    var remaining = bytes
     while remaining > 0 {
       let data = try input.read(upToCount: Int(min(remaining, 1024 * 1024))) ?? Data()
       guard !data.isEmpty else { throw UploadError.changedArchive }
       try output.write(contentsOf: data)
       remaining -= UInt64(data.count)
     }
-    try output.synchronize()
   }
 
   private func log(
@@ -615,11 +687,10 @@ public actor BundleUploader {
     guard description == state.taskDescription(for: part),
       !state.completed.contains(where: { $0.partNumber == part }) else { return }
     ledger.finished(part)
-    if inFlight.removeValue(forKey: part) != nil { changes.continuation.yield() }
     try? FileManager.default.removeItem(at: partFile(part))
     if error == nil, (200..<300).contains(status), let etag, !etag.isEmpty {
       do {
-        try state.acknowledge(part: part, etag: etag)
+        try state.acknowledge(part: part, etag: etag, now: clock())
         try save()
         retrying = false
       } catch {
@@ -638,6 +709,14 @@ public actor BundleUploader {
       }
     }
     if ledger.idle { try? await advance() }
+    else {
+      do { try refill() }
+      catch {
+        // Drain existing tasks before retrying a failed read/write through advance().
+        spare = []
+        log(error, phase: .parts)
+      }
+    }
   }
 
   func drained() async {

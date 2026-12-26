@@ -237,13 +237,13 @@ func backgroundSessionCompletionRunsOnMainActorOnce(corrupt: Bool) async throws 
   let size: UInt64 = 8 * 1024 * 1024
   var state = try UploadState(name: "Field", totalBytes: 69 * size + 1)
   state.partSize = size
-  #expect(try state.nextWindow() == Array(1...32))
+  #expect(try state.nextWindow() == Array(1...8))
   for number in 1...32 where number != 7 {
     try state.acknowledge(part: number, etag: "ok")
   }
   #expect(try state.nextWindow() == [7] + Array(33...38))
   try state.acknowledge(part: 7, etag: "retried")
-  #expect(try state.nextWindow() == Array(33...64))
+  #expect(try state.nextWindow() == Array(33...40))
   for number in 33...69 { try state.acknowledge(part: number, etag: "ok") }
   #expect(try state.nextWindow() == [70])
   try state.acknowledge(part: 70, etag: "last")
@@ -303,16 +303,71 @@ func backgroundSessionCompletionRunsOnMainActorOnce(corrupt: Bool) async throws 
   #expect(try restored.nextPart() == 18)
 }
 
-@Test func serverProgressSurvivesRetryButNeverSubstitutesForMissingETags() throws {
-  var state = try UploadState(name: "Model", totalBytes: 1_045_093_376)
-  state.partSize = 8 * 1024 * 1024
-  state.observe(completed: 17, total: 125)
-  state.observe(completed: 0, total: 125)
-  state.observe(completed: 130, total: 125)
-  let restored = try JSONDecoder().decode(UploadState.self, from: JSONEncoder().encode(state))
-  #expect(restored.progressLabel == "14%")
+@Test func legacySigningCountersCannotSubstituteForETags() throws {
+  let json = """
+    {"version":1,"bundleID":"E54ED032-BE71-4975-B46C-8B03962CBC5A","name":"Field",
+     "totalBytes":83886080,"partSize":8388608,"serverProgress":0.99,"partsCompleted":9,
+     "partsTotal":10,"completed":[{"partNumber":2,"etag":"ok"}]}
+    """
+  let restored = try JSONDecoder().decode(UploadState.self, from: Data(json.utf8))
+  #expect(restored.progressLabel == "10%")
+  #expect(restored.confirmedBytes == 8 << 20)
   #expect(try restored.nextPart() == 1)
-  state.observe(completed: 999, total: 1000)
-  #expect(state.progressLabel == "99%")
-  #expect(!state.uploadComplete)
+}
+
+@Test(arguments: [false, true])
+func virtualPartsMatchCaptureArchiveAcrossRelaunch(model: Bool) async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let original = try makeUploadArchive(root: root, model: model, payloadBytes: 7013)
+  let bundle = root.appendingPathComponent("bundle")
+  let directory = root.appendingPathComponent("new")
+  let base = URL(string: "https://api.example.test/api/v1")!
+  let uploader = try BundleUploader(directory: directory, bundle: bundle, siteID: UUID(),
+    apiBase: base, token: { "unused" })
+  let restored = try BundleUploader(directory: directory, bundle: bundle, apiBase: base, token: { "unused" })
+  #expect(await restored.snapshot == uploader.snapshot)
+  #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("capture.hexcap").path))
+  let source = try VirtualArchive(bundle: bundle, directory: directory)
+  let body = directory.appendingPathComponent("part.body")
+  var bytes = Data()
+  // Non-aligned splits cut headers, manifest, payloads, padding and end blocks.
+  for offset in stride(from: UInt64(0), to: source.totalBytes, by: 413) {
+    try source.materialize(UploadChunk(partNumber: 1, offset: offset, bytes: min(413, source.totalBytes - offset)),
+      destination: body)
+    bytes.append(try Data(contentsOf: body))
+  }
+  #expect(bytes == (try Data(contentsOf: original)))
+  if !model {
+    let movie = bundle.appendingPathComponent("rgb.mov")
+    let shortened = try VirtualArchive(bundle: bundle, directory: directory,
+      omitting: ["rgb.mov": String(repeating: "a", count: 64)])
+    try Data(repeating: 7, count: 7013).write(to: movie, options: .atomic)
+    #expect(throws: UploadError.self) {
+      try source.materialize(UploadChunk(partNumber: 1, offset: 0, bytes: source.totalBytes), destination: body)
+    }
+    try shortened.materialize(UploadChunk(partNumber: 1, offset: 0, bytes: shortened.totalBytes), destination: body)
+    #expect(shortened.totalBytes < source.totalBytes)
+    #expect(try CaptureArchive.readManifest(from: body) == shortened.manifest)
+  }
+}
+
+@Test func meterSmoothsParallelAcknowledgementsAndLogsRetriesAndCompletion() throws {
+  let start = Date(timeIntervalSince1970: 100)
+  var state = try UploadState(name: "Room", totalBytes: 32 << 20)
+  state.partSize = 8 << 20
+  state.starting([1, 2, 3, 4], now: start)
+  state.starting([2], now: start + 1)
+  try state.acknowledge(part: 2, etag: "ok", now: start + 4)
+  try state.acknowledge(part: 1, etag: "ok", now: start + 4)
+  var meter = try #require(state.meter)
+  #expect(meter.rate(now: start + 4) == Double(4 << 20))
+  meter.confirmed(8 << 20, now: start + 12)
+  let rate = try #require(meter.rate(now: start + 12))
+  #expect(rate > Double(1 << 20) && rate < Double(4 << 20))
+  #expect(meter.rate(now: start + 73) == nil)
+  #expect(meter.log(now: start + 59, confirmed: 0, parts: 0, complete: false) == nil)
+  #expect(meter.log(now: start + 60, confirmed: 60_000_000, parts: 3, complete: false)
+    == "bytes=60000000 seconds=60.0 MB/s=1.00 parts=3 retries=1")
+  #expect(meter.log(now: start + 61, confirmed: 61_000_000, parts: 4, complete: true) != nil)
 }

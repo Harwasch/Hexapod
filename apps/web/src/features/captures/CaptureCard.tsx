@@ -119,14 +119,8 @@ function uploadLabel(item: UploadItem): string {
 /** What the API says about a file, for rows this session did not upload itself. */
 function serverProgress(file: CaptureFile): { value: number; max: number; text: string } {
   if (file.status === "complete") return { value: 1, max: 1, text: formatBytes(file.bytes) };
-  const total = file.partsTotal ?? 0;
-  if (total > 0) {
-    return {
-      value: file.partsCompleted,
-      max: total,
-      text: `part ${file.partsCompleted} of ${total}`,
-    };
-  }
+  // Other sessions expose a presign watermark. Only the scan route has confirmed bytes.
+  if (file.status === "in-progress") return { value: 0, max: 1, text: "Uploading" };
   return { value: 0, max: 1, text: file.status };
 }
 
@@ -227,6 +221,7 @@ export function CaptureCard({
                       : "capture__file-bar"
                   }
                   label={`Uploading ${file.filename}`}
+                  indeterminate={!item && file.status === "in-progress"}
                   value={item ? item.uploaded : server.value}
                   max={item ? Math.max(item.bytes, 1) : server.max}
                   valueText={item ? uploadLabel(item) : server.text}

@@ -140,6 +140,8 @@ class CaptureFile(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # longest anyone here has seen and costs nothing in Postgres, where varchar(n) and
     # text are the same storage.
     upload_id: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    # NULL means the multipart predates negotiation and uses the legacy 8 MiB floor.
+    part_size: Mapped[int | None] = mapped_column(BigInteger)
     parts_total: Mapped[int | None] = mapped_column(Integer, nullable=True)
     parts_completed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 

@@ -265,7 +265,7 @@ def test_presigning_is_windowed_and_resumable(
     assert window["nextPartNumber"] is None
     assert window["uploadId"] == first["uploadId"]
 
-    # Asking for a later window is the only progress signal the API gets.
+    # Legacy resume watermark, independent of the scan percentage.
     detail = client.get(f"/api/v1/captures/{capture['id']}").json()
     assert detail["files"][0]["partsCompleted"] == 1
 
@@ -308,9 +308,9 @@ def test_an_undeclared_size_windows_forever(client: TestClient) -> None:
 
 
 def test_part_size_grows_past_s3s_part_limit() -> None:
-    """78 GiB is the most 10 000 parts of 8 MiB can carry; past that, parts get bigger."""
+    """156 GiB is the most 10 000 parts of 16 MiB can carry; past that, parts get bigger."""
     assert capture_service.choose_part_size(12 * 1000**3) == PART_SIZE
-    assert capture_service.count_parts(12 * 1000**3, PART_SIZE) == 1431
+    assert capture_service.count_parts(12 * 1000**3, PART_SIZE) == 716
     huge = 200 * 1024**3
     part_size = capture_service.choose_part_size(huge)
     assert part_size > PART_SIZE

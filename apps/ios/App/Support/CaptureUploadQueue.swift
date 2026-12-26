@@ -311,19 +311,22 @@ import Upload
           let directory = capture.uploadDirectory
           let archive = directory.appendingPathComponent("capture.hexcap")
           try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-          if !FileManager.default.fileExists(atPath: directory.appendingPathComponent("upload.json").path) {
+          // Reuse a legacy archive left between preparation and the first state save.
+          let legacy = FileManager.default.fileExists(atPath: archive.path)
+          if legacy && !FileManager.default.fileExists(atPath: directory.appendingPathComponent("upload.json").path) {
             try PreparedArchive.ensure(bundle: capture.directory, archive: archive, omitting: omitting)
           }
           // A site picked manually after Stop may exist only in the rejected state.
           let prior = try? UploadState.load(from: directory.appendingPathComponent(FullArchive.marker))
           if let original = prior?.apiBase, original != api.absoluteString { throw UploadError.invalidState }
           return try BundleUploader(
-            directory: directory, archive: archive,
+            directory: directory, archive: archive, bundle: legacy ? nil : capture.directory, omitting: omitting,
             name: chosenName ?? prior?.name ?? "Capture", scanID: prior?.bundleID ?? UUID(uuidString: id),
             placement: prior?.placement.map(BundlePlacementSource.explicit) ?? .bundleGPS,
             siteID: siteID ?? prior?.siteID ?? chosenSiteID, apiBase: api,
             token: token, transport: transport,
-            beginBackgroundTask: Self.beginBackgroundTask)
+            beginBackgroundTask: Self.beginBackgroundTask,
+            throughput: { SessionJournal.note(.upload($0), in: capture.directory) })
         }.value
         // A background wake may have reattached while the archive was being prepared.
         uploader = uploaders[id] ?? prepared
@@ -463,15 +466,27 @@ import Upload
   /// Tell the scan's place how far the bundle upload is (contracts §2), at most every 2 s.
   /// Best effort: a missing route or a failure only skips that sample.
   private var reporters: [String: UploadProgressReporter] = [:]
+  private var pendingReports: [String: Task<Void, Never>] = [:]
+
   private func report(_ state: UploadState, for capture: LocalCapture) {
+    let scan = capture.id
     guard fixtureAPI == nil, !LaunchMode.current.isUITest, !state.uploadComplete,
-      reporters[capture.id, default: UploadProgressReporter()]
-        .due(fraction: state.progress, now: ProcessInfo.processInfo.systemUptime),
       let scene = ScanVisit.read(capture.directory)?.sceneID else { return }
+    let now = ProcessInfo.processInfo.systemUptime
+    if !reporters[scan, default: UploadProgressReporter()].due(fraction: state.progress, now: now) {
+      // Send the trailing acknowledgement even if the next PUT takes a long time.
+      guard pendingReports[scan] == nil, let delay = reporters[scan]?.delay(now: now), delay > 0 else { return }
+      pendingReports[scan] = Task { [weak self] in
+        try? await Task.sleep(for: .seconds(delay))
+        self?.pendingReports[scan] = nil
+        if let latest = self?.states[scan] { self?.report(latest, for: capture) }
+      }
+      return
+    }
     let configuration = ServiceConfiguration(defaults: .standard)
-    let scan = capture.id, fraction = state.progress
     Task.detached(priority: .utility) {
-      try? await SceneHTTP.reportUpload(fraction, scanID: scan, sceneID: scene, configuration: configuration)
+      try? await SceneHTTP.reportUpload(state.progress, confirmedBytes: state.confirmedBytes,
+        bytesPerSecond: state.bytesPerSecond, scanID: scan, sceneID: scene, configuration: configuration)
     }
   }
 
@@ -512,7 +527,7 @@ import Upload
       uploader = existing
     } else {
       uploader = try BundleUploader(
-        directory: capture.uploadDirectory, apiBase: base,
+        directory: capture.uploadDirectory, bundle: capture.directory, apiBase: base,
         token: credential, transport: uploadTransport,
         beginBackgroundTask: Self.beginBackgroundTask)
       attach(uploader, to: capture)
@@ -549,9 +564,10 @@ import Upload
           uploader = existing
         } else {
           uploader = try BundleUploader(
-            directory: capture.uploadDirectory, apiBase: base,
+            directory: capture.uploadDirectory, bundle: capture.directory, apiBase: base,
             token: { APICredentials.token }, transport: PhoneHistory.UploadTransport(),
-            beginBackgroundTask: Self.beginBackgroundTask)
+            beginBackgroundTask: Self.beginBackgroundTask,
+            throughput: { SessionJournal.note(.upload($0), in: capture.directory) })
           attach(uploader, to: capture)
         }
         await uploader.onBackgroundEventsFinished { [weak self] in
@@ -638,7 +654,7 @@ enum FullArchive {
     UploadRetryBook.clear(directory)
     try fm.moveItem(at: directory.appendingPathComponent("upload.json"), to: destination)
     for name in (try? fm.contentsOfDirectory(atPath: directory.path)) ?? []
-    where name == "capture.hexcap" || name == "capture.hexcap.partial"
+    where name == "archive.plist" || name == "capture.hexcap" || name == "capture.hexcap.partial"
       || (name.hasPrefix("part") && name.hasSuffix(".body")) {
       try? fm.removeItem(at: directory.appendingPathComponent(name))
     }

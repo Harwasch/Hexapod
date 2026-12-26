@@ -3997,6 +3997,21 @@
             "minLength": 1,
             "title": "Filename",
             "type": "string"
+          },
+          "partSize": {
+            "anyOf": [
+              {
+                "enum": [
+                  8388608,
+                  16777216
+                ],
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Partsize"
           }
         },
         "required": [
@@ -25002,6 +25017,31 @@
         "additionalProperties": false,
         "description": "One step bar: Uploading 42% -> Aligning photos -> Building mesh -> Texturing -> Ready.",
         "properties": {
+          "bytesPerSecond": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bytespersecond"
+          },
+          "confirmedBytes": {
+            "anyOf": [
+              {
+                "maximum": 9.223372036854776e+18,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmedbytes"
+          },
           "error": {
             "anyOf": [
               {
@@ -25065,6 +25105,17 @@
             ],
             "title": "Step",
             "type": "string"
+          },
+          "totalBytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Totalbytes"
           },
           "updatedAt": {
             "format": "date-time",
@@ -29530,6 +29581,31 @@
       "StepProgress": {
         "additionalProperties": false,
         "properties": {
+          "bytesPerSecond": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bytespersecond"
+          },
+          "confirmedBytes": {
+            "anyOf": [
+              {
+                "maximum": 9.223372036854776e+18,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmedbytes"
+          },
           "error": {
             "anyOf": [
               {
@@ -29583,6 +29659,17 @@
             ],
             "title": "Step",
             "type": "string"
+          },
+          "totalBytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Totalbytes"
           },
           "updatedAt": {
             "format": "date-time",
@@ -30768,6 +30855,31 @@
       "UploadProgress": {
         "additionalProperties": false,
         "properties": {
+          "bytesPerSecond": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bytespersecond"
+          },
+          "confirmedBytes": {
+            "anyOf": [
+              {
+                "maximum": 9.223372036854776e+18,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmedbytes"
+          },
           "fraction": {
             "maximum": 1.0,
             "minimum": 0.0,

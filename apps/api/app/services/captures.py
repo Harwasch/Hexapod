@@ -49,41 +49,23 @@ logger = logging.getLogger(__name__)
 
 _MIB = 1024 * 1024
 
-#: Part size for a multipart upload. 8 MiB is A0's figure: comfortably over S3's 5 MiB
-#: floor for a non-final part, small enough that a dropped part on a phone costs one
-#: retry of 8 MiB rather than of 100 MiB.
-PART_SIZE_BYTES = 8 * _MIB
+# New phones halve PUT count while limiting each retransmission to 16 MiB.
+LEGACY_PART_SIZE_BYTES = 8 * _MIB
+PART_SIZE_BYTES = 16 * _MIB
 
-#: How many parts one presign call hands out.
-#:
-#: Presigning a whole upload does not work: A0 measured a 12 GB video at 8 MiB parts as
-#: 1536 parts, about 590 KB of URL JSON in a single response -- and the last of those
-#: URLs would expire (DEFAULT_EXPIRES_IN, one hour) hours before a phone on cellular
-#: reached it. 32 is chosen against both limits at once: it is 256 MiB of upload per
-#: window, which is ~7 minutes at 5 Mbps and ~36 minutes even at 1 Mbps, so a window
-#: is used well inside the hour its URLs are signed for; and it is ~13 KB of JSON,
-#: three orders of magnitude off the 590 KB. The cost is 48 presign calls across that
-#: 12 GB upload, which is nothing next to the transfer itself.
+# URLs are cheap to sign ahead. Staging files on the phone has its own smaller cap.
 PRESIGN_WINDOW_PARTS = 32
 
-#: S3's hard ceiling on parts in one multipart upload. Past 78 GiB (10 000 x 8 MiB)
-#: the part size grows instead of the part count.
 MAX_MULTIPART_PARTS = 10_000
 
 _UNSAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 _DEFAULT_CONTENT_TYPE = "application/octet-stream"
 
 
-def choose_part_size(total_bytes: int | None) -> int:
-    """Part size for a declared upload size, rounded up to whole MiB.
-
-    Pure in `total_bytes`, and `total_bytes` is stored on the row, so the same file
-    yields the same part size on every later window -- which is why no part_size column
-    is needed to resume an upload.
-    """
-    if total_bytes is None or total_bytes <= PART_SIZE_BYTES * MAX_MULTIPART_PARTS:
-        return PART_SIZE_BYTES
-    return math.ceil(total_bytes / MAX_MULTIPART_PARTS / _MIB) * _MIB
+def choose_part_size(total_bytes: int | None, minimum: int = PART_SIZE_BYTES) -> int:
+    """Grow past the requested floor in whole MiB to stay under the provider limit."""
+    required = math.ceil((total_bytes or 0) / MAX_MULTIPART_PARTS / _MIB) * _MIB
+    return max(minimum, required)
 
 
 def count_parts(total_bytes: int | None, part_size: int) -> int | None:
@@ -260,7 +242,7 @@ def _presign_window(
 ) -> UploadWindow:
     if file.upload_id is None:  # pragma: no cover - guarded by the callers
         raise ConflictError(f"capture file {file.id} has no upload in progress")
-    part_size = choose_part_size(file.bytes)
+    part_size = file.part_size or choose_part_size(file.bytes, LEGACY_PART_SIZE_BYTES)
     total = file.parts_total
     if total is not None and first_part_number > total:
         raise InvalidInputError(
@@ -303,7 +285,7 @@ def register_file(
     file_id = uuid.uuid4()
     key = storage_key_for(capture.id, file_id, payload.filename)
     content_type = payload.content_type or _DEFAULT_CONTENT_TYPE
-    part_size = choose_part_size(payload.bytes)
+    part_size = choose_part_size(payload.bytes, payload.part_size or PART_SIZE_BYTES)
     upload_id = storage.create_multipart(key, content_type)
     file = CaptureFile(
         id=file_id,
@@ -314,6 +296,7 @@ def register_file(
         storage_key=key,
         status=UploadStatus.IN_PROGRESS,
         upload_id=upload_id,
+        part_size=part_size,
         parts_total=count_parts(payload.bytes, part_size),
         parts_completed=0,
     )
@@ -410,10 +393,7 @@ def presign_parts(
     window = _presign_window(
         storage, file, first_part_number=payload.first_part_number, count=payload.count
     )
-    # Asking for the window at part N says the client has N-1 parts behind it. That is
-    # the only progress signal the API gets -- the parts themselves go to storage -- and
-    # it never moves backwards, so a client re-presigning an earlier window (a retry)
-    # does not undo recorded progress.
+    # Legacy resume high-water mark only. No storage acknowledgement is implied.
     file.parts_completed = max(file.parts_completed, payload.first_part_number - 1)
     # Activity, even when a retry re-presigns the same window.
     file.updated_at = datetime.now(tz=UTC)
@@ -454,6 +434,15 @@ def complete_file(
     _refresh_capture_status(file.capture)
     db.commit()
     db.refresh(file)
+    elapsed = (datetime.now(UTC) - file.created_at).total_seconds()
+    logger.info(
+        "Upload complete capture=%s bytes=%d seconds=%.2f MB/s=%.2f parts=%d",
+        capture_id,
+        stored.size,
+        elapsed,
+        stored.size / elapsed / 1_000_000 if elapsed > 0 else 0,
+        len(parts),
+    )
     return file
 
 

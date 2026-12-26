@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.orm import Session
 
 from app.config import Settings
@@ -110,6 +110,9 @@ def register(
         raise InvalidInputError(
             "bundle requires capture.hexcap, its content type and positive bytes"
         )
+    # Builds 57-60 omit partSize. A resume always uses the existing row's boundaries.
+    if payload.part_size is None:
+        payload = payload.model_copy(update={"part_size": captures.LEGACY_PART_SIZE_BYTES})
     # Any bundle registration also abandons other phones' silent uploads, so one
     # expired archive cannot hold a capture queue (or its storage) forever.
     captures.expire_stale_uploads(db, storage)
@@ -154,7 +157,20 @@ def restart(
     assert payload.bytes is not None
     file.bytes = payload.bytes
     file.upload_id = storage.create_multipart(file.storage_key, CONTENT_TYPE)
-    file.parts_total = captures.count_parts(payload.bytes, captures.choose_part_size(payload.bytes))
+    file.part_size = captures.choose_part_size(
+        payload.bytes, payload.part_size or captures.LEGACY_PART_SIZE_BYTES
+    )
+    file.parts_total = captures.count_parts(payload.bytes, file.part_size)
+    db.execute(
+        update(SceneScan)
+        .where(SceneScan.capture_id == capture.id)
+        .values(
+            upload_fraction=None,
+            upload_confirmed_bytes=None,
+            upload_bytes_per_second=None,
+            upload_reported_at=None,
+        )
+    )
     file.parts_completed = 0
     file.checksum = None
     file.status = UploadStatus.IN_PROGRESS

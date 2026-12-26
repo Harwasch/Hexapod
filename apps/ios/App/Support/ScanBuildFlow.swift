@@ -40,8 +40,16 @@ struct BuildStatus: Equatable, Sendable {
     }
   }
 
+  static func speedAndTime(rate: Double?, remaining: UInt64) -> String {
+    guard let rate, rate.isFinite, rate > 0, remaining > 0 else { return "" }
+    let seconds = ceil(Double(remaining) / rate)
+    let left = seconds < 60 ? String(format: "%.0f s", seconds) : String(format: "%.0f min", ceil(seconds / 60))
+    let speed = rate < 50_000 ? "<0.1" : String(format: "%.1f", rate / 1_000_000)
+    return " · \(speed) MB/s · \(left) left"
+  }
+
   /// Local transfer state is the truth until the archive is stored; then the server's steps.
-  /// `started` is false until an upload state exists (the archive copy is still being built).
+  /// `started` is false until an upload state exists.
   static func of(upload: UploadPresentation, started: Bool, offline: Bool,
     server: ScanProgress?) -> Self {
     if let server {
@@ -63,7 +71,7 @@ struct BuildStatus: Equatable, Sendable {
       if upload.phase == .paused {
         return Self(stage: .upload, label: "Upload paused", fraction: upload.progress, failed: false)
       }
-      return Self(stage: .upload, label: "Uploading \(upload.percent)", fraction: upload.progress, failed: false)
+      return Self(stage: .upload, label: "Uploading \(upload.percent)" + upload.speedAndTime, fraction: upload.progress, failed: false)
     }
   }
 }
@@ -110,6 +118,7 @@ enum AutoBuild {
 struct UploadProgressReporter: Sendable {
   static let interval = 2.0
   private var last: (time: Double, fraction: Double)?
+  func delay(now: Double) -> Double { max(0, (last?.time ?? 0) + Self.interval - now) }
   mutating func due(fraction: Double, now: Double) -> Bool {
     guard fraction.isFinite, (0...1).contains(fraction) else { return false }
     if let last, now - last.time < Self.interval || last.fraction == fraction { return false }
@@ -158,12 +167,19 @@ extension SceneHTTP {
     return try JSONDecoder().decode(ScanProgress.self, from: try await grant(get, expected: 200, transport: transport))
   }
 
-  static func reportUpload(_ fraction: Double, scanID: String, sceneID: UUID,
+  static func reportUpload(_ fraction: Double, confirmedBytes: UInt64, bytesPerSecond: Double?,
+    scanID: String, sceneID: UUID,
     configuration: ServiceConfiguration, transport: any APITransport = URLSessionAPITransport()) async throws {
     guard let root = configuration.sceneRoot else { throw URLError(.badURL) }
     var post = phoneRequest(scanURL(root, scene: sceneID, scan: scanID, "upload-progress"), root: root,
       configuration: configuration)
-    post.httpBody = try JSONSerialization.data(withJSONObject: ["fraction": fraction])
+    struct Sample: Encodable {
+      let fraction: Double
+      let confirmedBytes: UInt64
+      let bytesPerSecond: Double?
+    }
+    post.httpBody = try JSONEncoder().encode(Sample(fraction: fraction,
+      confirmedBytes: confirmedBytes, bytesPerSecond: bytesPerSecond))
     let (_, response) = try await transport.data(for: post)
     guard (200...299).contains(response.statusCode) else { throw RoomResponseError(status: response.statusCode) }
   }
