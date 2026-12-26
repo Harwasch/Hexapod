@@ -35,9 +35,15 @@ import XCTest
     screenshot("Places home")
     openCamera()
   }
-  private func openCamera(file: StaticString = #filePath, line: UInt = #line) {
+  /// `cameraTimeout` is longer only for the first camera of a cold launch: run 51863368622
+  /// attempt 2 missed home.record at 30 s where attempt 1 passed. A miss keeps a screenshot.
+  private func openCamera(cameraTimeout: TimeInterval = 30,
+    file: StaticString = #filePath, line: UInt = #line) {
     tap("places.new", shot: "New place", file: file, line: line)
-    visible("home.record", file: file, line: line)
+    if !app.descendants(matching: .any)["home.record"].firstMatch.waitForExistence(timeout: cameraTimeout) {
+      screenshot("Missing home.record")
+      XCTFail("Missing home.record", file: file, line: line)
+    }
     visible("fixture.still", file: file, line: line)
     screenshot("Home")
   }
@@ -122,7 +128,7 @@ import XCTest
   private func reviewBoards() {
     launch("yard-small", boards: ["-uiTestPlace", "-uiTestBuilding"])
     visible("places.new")
-    openCamera()
+    openCamera(cameraTimeout: 60)
     waitUntilReady(app.buttons["home.record"])
     screenshot("Main")
     tap("home.record", shot: "Matching")
