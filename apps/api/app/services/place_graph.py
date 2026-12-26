@@ -34,12 +34,13 @@ from uuid import UUID, uuid4
 
 import cv2
 import numpy as np
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.models.base import utcnow
 from app.models.scene import (
     PlaceLink,
+    Revision,
     Scene,
     SceneNudge,
     ScenePlacement,
@@ -966,6 +967,9 @@ class Comparison:
     scan_id: UUID
     mine: list[View]
     poses: dict[UUID, list[float]]
+    #: The place version the read started at, and each compared scan's sensor.
+    version: int = 0
+    sensors: dict[UUID, str] = field(default_factory=dict)
     candidates: list[Candidate] = field(default_factory=list)
     tried: list[dict[str, Any]] = field(default_factory=list)
 
@@ -1013,20 +1017,35 @@ def compare(
     max_scans = MAX_REALIGN_SCANS if max_scans is None else max_scans
     budget_s = REALIGN_BUDGET_S if budget_s is None else budget_s
     deadline = time.monotonic() + budget_s
-    scan = db.get(SceneScan, scan_id)
-    if not scan or scan.scene_id != place_id or scan.deleted_at or not scan.sensor_id:
+    if not db.in_transaction():
+        # One snapshot for the version, the poses and the keyframes below.
+        db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+    # The place version first, then the history cutoff: whatever commits after the
+    # version read has a later revision, which apply_plan finds under the lock.
+    version = db.scalar(select(Scene.version).where(Scene.id == place_id))
+    now = utcnow()
+    scan = db.get(SceneScan, scan_id, populate_existing=True)
+    if version is None or not scan or scan.scene_id != place_id or scan.deleted_at:
+        raise NotFoundError("scan", scan_id)
+    if not scan.sensor_id:
         raise NotFoundError("scan", scan_id)
     if scan.stopped_at is None:
         raise ConflictError("Scan still recording")
-    now = utcnow()
-    scans = place_scans(db, place_id)
+    scans = place_scans(db, place_id, fresh=True)
     others_by_time = sorted(
         (x for x in scans if x.id != scan.id), key=lambda x: (x.started_at, str(x.id))
     )[::-1][:max_scans]
     chosen = [scan, *others_by_time]
     views = scan_views(db, place_id, chosen, now)
     mine = views.get(scan.id, [])
-    plan = Comparison(place_id, scan.id, mine, {x.id: list(x.pose) for x in chosen})
+    plan = Comparison(
+        place_id,
+        scan.id,
+        mine,
+        {x.id: list(x.pose) for x in chosen},
+        version=version,
+        sensors={x.id: str(x.sensor_id) for x in chosen},
+    )
     others = {k: v for k, v in views.items() if k != scan.id and v}
     if not (mine and others):
         return plan
@@ -1079,6 +1098,24 @@ def compare(
     return plan
 
 
+def changed_since(db: Session, place: UUID, plan: Comparison) -> set[UUID]:
+    """The compared scans whose keyframes have a revision after the plan's version."""
+    if not plan.sensors:
+        return set()
+    owner = {sensor: key for key, sensor in plan.sensors.items()}
+    rows = db.scalars(
+        select(Revision.element_id)
+        .where(
+            Revision.scene_id == place,
+            Revision.version > plan.version,
+            or_(*[Revision.element_id.like(f"kf:{sensor}:%") for sensor in owner]),
+        )
+        .distinct()
+    )
+    found = {publisher(row) for row in rows if row}
+    return {owner[sensor] for sensor in found if sensor in owner}
+
+
 def apply_plan(db: Session, plan: Comparison) -> dict[str, Any]:
     """The cheap half: lock the place, re-check what `compare` read, write the links that
     still hold and settle the place. The caller commits."""
@@ -1096,10 +1133,14 @@ def apply_plan(db: Session, plan: Comparison) -> dict[str, Any]:
     by_id = {x.id: x for x in scans}
     refresh_relocalized(db, scan, plan.mine)
     refused, existing = _refused_and_existing(db, head.id, scan.id, scans)
+    changed = changed_since(db, head.id, plan)
     for candidate in plan.candidates:
         other = by_id.get(candidate.other)
         pair = frozenset((scan.id, candidate.other))
         if other is None or pair in refused or pair in existing:
+            continue
+        if changed & {scan.id, other.id}:
+            # Its keyframes were rewritten after the read: the views may be torn.
             continue
         if list(other.pose) != plan.poses[other.id] or list(scan.pose) != plan.poses[scan.id]:
             # Moved between the read and the lock: its views may be torn; next re-align.
