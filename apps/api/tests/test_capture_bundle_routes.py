@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 import uuid
 from datetime import UTC, datetime
@@ -183,7 +184,9 @@ def test_begin_rejects_invalid_versions(version: object) -> None:
         capture_bundles.begin(Mock(spec=Session), uuid.uuid4(), payload)
 
 
-def test_resume_large_model_archive_from_part_18(caplog: pytest.LogCaptureFixture) -> None:
+def test_resume_large_model_archive_from_part_18(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
     db = Mock(spec=Session)
     storage = Mock(spec=ObjectStorage)
     storage.presign_part.return_value = "https://storage.example.test/part"
@@ -230,6 +233,9 @@ def test_resume_large_model_archive_from_part_18(caplog: pytest.LogCaptureFixtur
     completion = CaptureFileComplete.model_validate(
         {"parts": [{"partNumber": n, "etag": str(n)} for n in range(1, 126)]}
     )
+    # alembic's fileConfig disables existing loggers when an earlier test migrates in-process.
+    logger = logging.getLogger(captures.__name__)
+    monkeypatch.setattr(logger, "disabled", False)
     with caplog.at_level("INFO", logger=captures.__name__):
         finished = captures.complete_file(db, storage, capture.id, file.id, completion)
     assert f"bytes={size} seconds=" in caplog.text
