@@ -84,16 +84,22 @@ private actor Builder: ModelRebuilding {
   #expect(final.jobs["first"]?.phase == .ready)
 }
 
-@Test func matchDepthByShutterAndRejectCrop() throws {
+@Test(arguments: [false, true]) func matchDepthByShutterAndRejectCrop(compressed: Bool) throws {
   let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   defer { try? FileManager.default.removeItem(at: url) }
   let manifest = try fixture(url)
   #expect(manifest.engine == "triangles")
   let journal = try SessionJournal(url, device: "Simulated", model: true, video: false)
+  let depthData = try compressed ? [Float(1).nextUp, 2].withUnsafeBytes {
+    try DepthCodec.depth.encode($0, width: 2, height: 1, rowBytes: 8)
+  } : Data([0, 60, 0, 64])
+  let confidence = try compressed ? [UInt8(2), 0].withUnsafeBytes {
+    try DepthCodec.confidence.encode($0, width: 2, height: 1, rowBytes: 2)
+  } : Data([2, 0])
   for i in 0...1 {
     try journal.sensor(
       time: 7, rejectedJPEG: nil, width: 2, height: 1,
-      depth: Data([0, 60, 0, 64]), confidence: Data([2, 0]))
+      depth: depthData, confidence: confidence)
     var row = photo(i)
     row.timestamp = i == 0 ? 7 : 8
     journal.record(.result(StillResult(frame: row, edgePixels: 0.5, outcome: .accepted, gained: 4)))
@@ -104,7 +110,7 @@ private actor Builder: ModelRebuilding {
   #expect(samples.depth[1] == nil)
   let depth = try #require(samples.depth[0])
   let values = try #require(try depth.metres(in: url, frame: photo()))
-  #expect(values[0] == 1 && values[1].isNaN)
+  #expect(values[0] == (compressed ? Float(1).nextUp : 1) && values[1].isNaN)
   var frame = photo()
   frame.imageHeight = 3
   #expect(try depth.metres(in: url, frame: frame) == nil)

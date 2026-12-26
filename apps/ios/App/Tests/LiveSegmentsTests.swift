@@ -201,7 +201,8 @@ private func drain(_ live: LiveSegments, until count: Int) async throws {
 }
 
 @Test func onlyFinishedImmutableMembersAreEligible() {
-  for name in ["depth_00000001.f16", "depth_00000001.u8", "smooth_00000002.f16", "still_00000003.jpg"] {
+  for name in ["depth_00000001.f32z", "depth_00000001.u8z", "depth_00000001.f32",
+    "depth_00000001.f16", "depth_00000001.u8", "smooth_00000002.f16", "still_00000003.jpg"] {
     #expect(LiveSegments.eligible(name))
   }
   for name in ["rgb.mov", "frames.jsonl", "stills.json", "mesh.ply", "session.bin", "manifest.json",

@@ -96,7 +96,7 @@
           self.worker = worker
           self.writer = writer
           self.directory = directory
-          ingress.start(writer, video: video, model: model, journal: worker.journal)
+          ingress.start(writer, video: video, journal: worker.journal)
           finishing = false
           isRecording = true
           location.delegate = self

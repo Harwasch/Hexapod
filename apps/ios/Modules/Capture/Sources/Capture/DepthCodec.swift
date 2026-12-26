@@ -15,8 +15,12 @@ public enum DepthCodec: UInt8, Sendable {
   private var stride: Int { self == .depth ? 4 : 1 }
   private static let magic = Data("HXDP".utf8)
 
+  private static func valid(width: Int, height: Int) -> Bool {
+    (1...4096).contains(width) && (1...4096).contains(height)
+  }
+
   private func header(width: Int, height: Int) throws -> Data {
-    guard (1...4096).contains(width), (1...4096).contains(height) else {
+    guard Self.valid(width: width, height: height) else {
       throw CaptureError.invalidFrame
     }
     var bytes = Self.magic
@@ -27,6 +31,7 @@ public enum DepthCodec: UInt8, Sendable {
 
   /// Bound both reads and the encoder's destination, including incompressible input.
   public func limit(width: Int, height: Int) -> Int {
+    guard Self.valid(width: width, height: height) else { return 0 }
     let size = width * height * stride
     return size + size / 8 + 128
   }
@@ -86,7 +91,7 @@ public enum DepthCodec: UInt8, Sendable {
   public static func metres(_ data: Data, width: Int, height: Int, name: String? = nil) throws
     -> [Float]
   {
-    _ = try depth.header(width: width, height: height)
+    guard valid(width: width, height: height) else { throw CaptureError.invalidFrame }
     let n = width * height
     if name?.hasSuffix(depth.suffix) ?? data.starts(with: magic) {
       let bytes = try depth.inflate(data, width: width, height: height)
@@ -117,8 +122,31 @@ public enum DepthCodec: UInt8, Sendable {
     if name?.hasSuffix(confidence.suffix) ?? data.starts(with: magic) {
       return try confidence.inflate(data, width: width, height: height)
     }
-    _ = try confidence.header(width: width, height: height)
-    guard data.count == width * height else { throw CaptureError.invalidFile }
+    guard valid(width: width, height: height), data.count == width * height else {
+      throw CaptureError.invalidFile
+    }
     return Array(data)
   }
 }
+
+#if canImport(CoreVideo)
+  import CoreVideo
+
+  extension DepthCodec {
+    /// Borrow one sensor buffer only for the duration of the encode.
+    public func encode(_ buffer: CVPixelBuffer, width: Int, height: Int) throws -> Data {
+      let format =
+        self == .depth ? kCVPixelFormatType_DepthFloat32 : kCVPixelFormatType_OneComponent8
+      guard CVPixelBufferGetPixelFormatType(buffer) == format,
+        CVPixelBufferGetWidth(buffer) == width, CVPixelBufferGetHeight(buffer) == height,
+        CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess
+      else { throw CaptureError.invalidFrame }
+      defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+      guard let base = CVPixelBufferGetBaseAddress(buffer) else { throw CaptureError.invalidFrame }
+      let stride = CVPixelBufferGetBytesPerRow(buffer)
+      return try encode(
+        UnsafeRawBufferPointer(start: base, count: stride * height),
+        width: width, height: height, rowBytes: stride)
+    }
+  }
+#endif

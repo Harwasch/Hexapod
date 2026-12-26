@@ -6,7 +6,7 @@ import Networking
 #endif
 
 /// No double streaming. While the scan records, finished archive members (raw and
-/// smoothed depth with confidence, model stills) go up as small USTAR segments through
+/// legacy smoothed depth with confidence, model stills) go up as small USTAR segments through
 /// a one-part multipart upload, so after Stop the upload diff reports them held and the
 /// archive leaves them out. Video, the frame log and anything still growing wait for Stop.
 ///
@@ -33,7 +33,8 @@ actor LiveSegments {
   static func eligible(_ name: String) -> Bool {
     guard CaptureBundleWriter.safeName(name) else { return false }
     if name.hasPrefix("depth_") || name.hasPrefix("smooth_") {
-      return name.hasSuffix(".f16") || name.hasSuffix(".u8")
+      return name.hasSuffix(DepthCodec.depth.suffix) || name.hasSuffix(DepthCodec.confidence.suffix)
+        || name.hasSuffix(".f16") || name.hasSuffix(".f32") || name.hasSuffix(".u8")
     }
     return name.hasPrefix("still_") && name.hasSuffix(".jpg")
   }

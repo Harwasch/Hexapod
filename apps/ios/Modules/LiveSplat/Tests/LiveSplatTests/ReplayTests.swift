@@ -296,6 +296,21 @@ private func depthTolerance(_ f: SplatFrame, x: Int, y: Int, depth: Double) -> D
     try await truncated.next()
   }
   #expect(truncated.consumedFrameCount == 0)
+
+  let golden = fixture("yard-small").deletingLastPathComponent().deletingLastPathComponent()
+    .appendingPathComponent("depth")
+  for name in ["depth.f32z", "depth.u8z"] {
+    try FileManager.default.copyItem(
+      at: golden.appendingPathComponent(name), to: directory.appendingPathComponent(name))
+  }
+  record["depth"] = ["file": "depth.f32z", "confidence": "depth.u8z", "width": 3, "height": 3]
+  try write(record)
+  let compressed = try BundleReplayFrameSource(bundleDirectory: directory, decodeRGB: false)
+  guard case .frame(let frame) = try await compressed.next() else {
+    Issue.record("Missing compressed frame")
+    return
+  }
+  #expect(frame.depths[2] == Float(4).nextUp && frame.confidence[2] == 2)
 }
 
 #if canImport(AVFoundation) && canImport(CoreGraphics)

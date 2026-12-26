@@ -130,9 +130,12 @@ import Testing
       CaptureManifest.self, from: Data(contentsOf: root.appendingPathComponent("manifest.json")))
     #expect(
       manifest.frameCount == decoded && manifest.depthFrameCount == decoded
-        && manifest.smoothedDepthFrameCount == decoded)
+        && manifest.smoothedDepthFrameCount == 0)
     let raw = try #require(frames.first?.depth)
     let values = try Data(contentsOf: root.appendingPathComponent(raw.file))
-    #expect(values == Data(Array(repeating: [UInt8(0), 60], count: 32 * 32).flatMap { $0 }))
+    #expect(raw.file.hasSuffix(".f32z") && raw.confidence.hasSuffix(".u8z"))
+    #expect(try DepthCodec.metres(values, width: 32, height: 32) == Array(repeating: 1, count: 32 * 32))
+    let mask = try Data(contentsOf: root.appendingPathComponent(raw.confidence))
+    #expect(try DepthCodec.mask(mask, width: 32, height: 32) == Array(repeating: 2, count: 32 * 32))
   }
 #endif

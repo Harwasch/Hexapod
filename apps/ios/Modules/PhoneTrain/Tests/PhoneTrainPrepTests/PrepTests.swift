@@ -132,6 +132,18 @@ final class PrepTests: XCTestCase {
     }
   }
 
+  func testCompressedSeedsKeepFloat32AndConfidence() throws {
+    var root = URL(fileURLWithPath: #filePath)
+    for _ in 0..<5 { root.deleteLastPathComponent() }
+    let folder = root.appendingPathComponent("Fixtures/depth")
+    let ref = CaptureFrame.Depth(file: "depth.f32z", confidence: "depth.u8z", width: 3, height: 3)
+    let raster = try SeedPoints.decode(ref,
+      depth: Data(contentsOf: folder.appendingPathComponent(ref.file)),
+      confidence: Data(contentsOf: folder.appendingPathComponent(ref.confidence)))
+    XCTAssertEqual(raster.metres[2], Double(Float(4).nextUp))
+    XCTAssertEqual(raster.mask, [0, 0, 2, 0, 1, 1, 0, 0, 2])
+  }
+
   func testPlaneBackProjectionConfidenceEdgesAndHalfDepth() throws {
     var pose = identity
     pose[3] = 1

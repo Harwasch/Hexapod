@@ -2,18 +2,9 @@ enum ModelStillEncoding {
   static let jpegQuality = 0.95
 }
 
-enum ScanDepthPolicy {
-  // Model has its own raw-depth timeline. Smoothed confidence may be
-  // absent even after the camera passed the format/depth probe.
-  static func admit(model: Bool, raw: Bool, smooth: Bool) -> Bool {
-    raw && (model || smooth)
-  }
-}
-
 #if canImport(ARKit) && os(iOS)
   @preconcurrency import ARKit
   @preconcurrency import AVFoundation
-  import Accelerate
   import CoreImage
   import CoreMedia
   import CoreVideo
@@ -50,7 +41,7 @@ enum ScanDepthPolicy {
   /// Test seam uses the same codec/conversion/manifest path as ARFrame packets.
   struct ScanSample: @unchecked Sendable {
     let image: CVPixelBuffer
-    let raw: ScanDepth?, smooth: ScanDepth?
+    let raw: ScanDepth?
     let timestamp: Double
     let transform: [Double], intrinsics: [Double]
     let tracking: String
@@ -68,7 +59,6 @@ enum ScanDepthPolicy {
         orientation: (exif[kCGImagePropertyOrientation as String] as? NSNumber)?.intValue)
       image = frame.capturedImage
       raw = frame.sceneDepth.map(ScanDepth.init)
-      smooth = frame.smoothedSceneDepth.flatMap { $0.confidenceMap == nil ? nil : ScanDepth($0) }
       timestamp = frame.timestamp
       transform = (0..<4).flatMap { row in (0..<4).map { Double(frame.camera.transform[$0][row]) } }
       intrinsics = (0..<3).flatMap { row in (0..<3).map { Double(frame.camera.intrinsics[$0][row]) }
@@ -83,7 +73,6 @@ enum ScanDepthPolicy {
     init(image: CVPixelBuffer, depth: ScanDepth?, timestamp: Double) {
       self.image = image
       raw = depth
-      smooth = depth
       self.timestamp = timestamp
       tracking = "normal"
       transform = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
@@ -110,7 +99,6 @@ enum ScanDepthPolicy {
     }
     private var cadence = CaptureCadence()
     private var timelineStarted = false
-    private var model = false
     private var missingDepth = 0, backpressure = 0
     private var journal: SessionJournal?
     private var interruptedDuringScan = false
@@ -126,11 +114,10 @@ enum ScanDepthPolicy {
     }
     var readyForStill: Bool { lock.withLock { writer != nil && timelineStarted } }
     func beganTimeline() { lock.withLock { timelineStarted = true } }
-    func start(_ writer: BackgroundWriter<ScanPacket>, video: Bool = true, model: Bool = false,
+    func start(_ writer: BackgroundWriter<ScanPacket>, video: Bool = true,
       journal: SessionJournal? = nil) {
       lock.withLock {
         self.writer = writer
-        self.model = model
         self.journal = journal
         interruptedDuringScan = false
         missingDepth = 0
@@ -153,8 +140,7 @@ enum ScanDepthPolicy {
     func offer(_ frame: ARFrame) {
       let (sink, recording): ((any ScanPreviewSink)?, Bool) = lock.withLock {
         if let writer, cadence.admit(frame.timestamp) {
-          guard ScanDepthPolicy.admit(model: model, raw: frame.sceneDepth?.confidenceMap != nil,
-            smooth: frame.smoothedSceneDepth?.confidenceMap != nil)
+          guard frame.sceneDepth?.confidenceMap != nil
           else { missingDepth += 1; return (preview, true) }
           let exposure = camera.exposure(frame)
           if !writer.submit(makeJob: { .frame(ScanFrame(frame, exposure: exposure)) }) {
@@ -320,22 +306,12 @@ enum ScanDepthPolicy {
       var files: [RecordedFile] = []
       let saveDepth = !model || !recordVideo || depthCadence.admit(frame.timestamp)
       let raw = try depth(saveDepth ? frame.raw : nil, prefix: "depth", files: &files)
-      var smooth: DepthReference?
-      if model {
-        journal.optional("smoothedDepth") {
-          var pair: [RecordedFile] = []
-          smooth = try depth(saveDepth ? frame.smooth : nil, prefix: "smooth", files: &pair)
-          files += pair
-        }
-      } else {
-        smooth = try depth(frame.smooth, prefix: "smooth", files: &files)
-      }
       let timestamp = frame.timestamp - (origin ?? frame.timestamp)
       let metadata = CaptureFrame(
         index: index, timestamp: timestamp,
         transform: frame.transform, intrinsics: frame.intrinsics,
         imageWidth: width, imageHeight: height, trackingState: frame.tracking, depth: raw,
-        smoothedDepth: smooth, exposure: frame.exposure)
+        exposure: frame.exposure)
       guard
         !recordVideo
           || pixels?.append(
@@ -358,51 +334,20 @@ enum ScanDepthPolicy {
     {
       guard let depth else { return nil }
       let map = depth.map
-      guard CVPixelBufferGetPixelFormatType(map) == kCVPixelFormatType_DepthFloat32
-      else {
-        throw CaptureError.invalidFrame
-      }
       let w = CVPixelBufferGetWidth(map)
       let h = CVPixelBufferGetHeight(map)
-      guard CVPixelBufferLockBaseAddress(map, .readOnly) == kCVReturnSuccess
-      else { throw CaptureError.invalidFrame }
-      defer { CVPixelBufferUnlockBaseAddress(map, .readOnly) }
-      guard let base = CVPixelBufferGetBaseAddress(map) else { throw CaptureError.invalidFrame }
-      var values = Data(count: w * h * 2)
-      let error = try values.withUnsafeMutableBytes { bytes in
-        guard let destination = bytes.baseAddress else { throw CaptureError.invalidFrame }
-        var source = vImage_Buffer(
-          data: base, height: vImagePixelCount(h), width: vImagePixelCount(w),
-          rowBytes: CVPixelBufferGetBytesPerRow(map))
-        var target = vImage_Buffer(
-          data: destination, height: vImagePixelCount(h), width: vImagePixelCount(w),
-          rowBytes: w * 2)
-        return vImageConvert_PlanarFtoPlanar16F(&source, &target, vImage_Flags(kvImageDoNotTile))
-      }
-      guard error == kvImageNoError else { throw CaptureError.invalidFrame }
       let name = String(format: "%@_%08d", prefix, index)
-      files.append(.init(name: name + ".f16", data: values))
-      let reference = DepthReference(file: name + ".f16", confidence: name + ".u8", width: w, height: h)
-      guard let confidence = depth.confidence else {
-        guard prefix == "shutter" else { throw CaptureError.invalidFrame }
-        return reference
+      let ref = DepthReference(file: name + DepthCodec.depth.suffix,
+        confidence: name + DepthCodec.confidence.suffix, width: w, height: h)
+      let values = try DepthCodec.depth.encode(map, width: w, height: h)
+      files.append(.init(name: ref.file, data: values))
+      if let confidence = depth.confidence {
+        let mask = try DepthCodec.confidence.encode(confidence, width: w, height: h)
+        files.append(.init(name: ref.confidence, data: mask))
+      } else if prefix != "shutter" {
+        throw CaptureError.invalidFrame
       }
-      guard CVPixelBufferGetPixelFormatType(confidence) == kCVPixelFormatType_OneComponent8,
-        CVPixelBufferGetWidth(confidence) == w, CVPixelBufferGetHeight(confidence) == h,
-        CVPixelBufferLockBaseAddress(confidence, .readOnly) == kCVReturnSuccess
-      else { throw CaptureError.invalidFrame }
-      defer { CVPixelBufferUnlockBaseAddress(confidence, .readOnly) }
-      guard let conf = CVPixelBufferGetBaseAddress(confidence) else { throw CaptureError.invalidFrame }
-      var confidences = Data(count: w * h)
-      try confidences.withUnsafeMutableBytes { bytes in
-        guard let destination = bytes.baseAddress else { throw CaptureError.invalidFrame }
-        for row in 0..<h {
-          destination.advanced(by: row * w).copyMemory(
-            from: conf.advanced(by: row * CVPixelBufferGetBytesPerRow(confidence)), byteCount: w)
-        }
-      }
-      files.append(.init(name: name + ".u8", data: confidences))
-      return reference
+      return ref
     }
     @discardableResult func finish(
       details: CaptureDetails?,

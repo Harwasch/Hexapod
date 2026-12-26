@@ -180,7 +180,7 @@
       if mutex.withLock({ formatChange.stale(SIMD2(Int(image.width), Int(image.height))) }) {
         return
       }
-      let map = frame.smoothedSceneDepth != nil ? frame.sceneDepth?.depthMap : nil
+      let map = frame.sceneDepth?.depthMap
       let depthSize = map.map { (CVPixelBufferGetWidth($0), CVPixelBufferGetHeight($0)) }
       let wrongFormat = mutex.withLock {
         guard meshEnabled, !rejectedMeshFormat, let format, probe.verdict == .pending,
