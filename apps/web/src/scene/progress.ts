@@ -119,7 +119,7 @@ export function label(
   const fraction = Math.min(1, Math.max(0, job.fraction));
   // Like the phone, reserve 100% for the final acknowledged byte.
   const cap = job.step === "uploading" && fraction < 1 ? 99 : 100;
-  const text = names[job.step] + " " + Math.min(cap, Math.round(fraction * 100)) + "%";
+  const text = `${names[job.step]} ${Math.min(cap, Math.round(fraction * 100))}%`;
   const { bytesPerSecond: rate, confirmedBytes, totalBytes } = job;
   if (
     job.step !== "uploading" ||
@@ -133,7 +133,7 @@ export function label(
     return text;
   const seconds = Math.ceil((totalBytes - confirmedBytes) / rate);
   if (!Number.isFinite(seconds) || seconds <= 0) return text;
-  const left = seconds < 60 ? seconds + " s" : Math.ceil(seconds / 60) + " min";
+  const left = seconds < 60 ? `${seconds} s` : `${Math.ceil(seconds / 60)} min`;
   const speed = rate < 50_000 ? "<0.1" : (rate / 1_000_000).toFixed(1);
   return text + " · " + speed + " MB/s · " + left + " left";
 }
