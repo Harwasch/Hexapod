@@ -100,6 +100,8 @@ public struct CompletedPart: Codable, Equatable, Sendable {
 public struct UploadState: Codable, Equatable, Sendable {
   public var version = 1
   var virtualArchive: Bool?
+  var meter: UploadMeter?
+  public var bytesPerSecond: Double? { meter?.rate(now: Date()) }
   public var bundleID: UUID
   public var name: String
   public var totalBytes: UInt64
@@ -125,9 +127,13 @@ public struct UploadState: Codable, Equatable, Sendable {
   // A late delegate callback must never retire the replacement PUT for the same part.
   private var attempts: [Int: UUID]?
 
-  mutating func starting(_ parts: [Int]) {
+  mutating func starting(_ parts: [Int], now: Date = Date()) {
+    if meter == nil { meter = UploadMeter(now: now) }
     if attempts == nil { attempts = [:] }
-    for part in parts { attempts?[part] = UUID() }
+    for part in parts {
+      if attempts?[part] != nil { meter?.retries += 1 }
+      attempts?[part] = UUID()
+    }
   }
 
   func taskDescription(for part: Int) -> String {
@@ -159,6 +165,7 @@ public struct UploadState: Codable, Equatable, Sendable {
   mutating func resumeMultipart(_ id: String) {
     guard multipartID != id else { return }
     multipartID = id
+    meter = nil
     completed.removeAll()
     partSize = nil
     signedUntil = nil
@@ -208,6 +215,7 @@ public struct UploadState: Codable, Equatable, Sendable {
 
   public init(from decoder: Decoder) throws {
     let values = try decoder.container(keyedBy: CodingKeys.self)
+    meter = try values.decodeIfPresent(UploadMeter.self, forKey: .meter)
     virtualArchive = try values.decodeIfPresent(Bool.self, forKey: .virtualArchive)
     version = try values.decode(Int.self, forKey: .version)
     bundleID = try values.decode(UUID.self, forKey: .bundleID)
@@ -235,9 +243,12 @@ public struct UploadState: Codable, Equatable, Sendable {
     signedUntil = try values.decodeIfPresent([Int: Date].self, forKey: .signedUntil)
   }
 
-  public mutating func acknowledge(part: Int, etag: String) throws {
+  public mutating func acknowledge(part: Int, etag: String, now: Date = Date()) throws {
     guard let partSize, !etag.isEmpty, etag.count <= 128 else { throw UploadError.invalidState }
-    _ = try ChunkPlan(totalBytes: totalBytes, partSize: partSize).chunk(part)
+    let chunk = try ChunkPlan(totalBytes: totalBytes, partSize: partSize).chunk(part)
+    if !completed.contains(where: { $0.partNumber == part }) {
+      meter?.confirmed(chunk.bytes, now: now)
+    }
     completed.removeAll { $0.partNumber == part }
     completed.append(CompletedPart(partNumber: part, etag: etag))
     completed.sort { $0.partNumber < $1.partNumber }

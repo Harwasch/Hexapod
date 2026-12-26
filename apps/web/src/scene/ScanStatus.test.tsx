@@ -80,3 +80,21 @@ test("labels and prices", () => {
   expect(dollars([0.5, 1.5])).toBe("$0.5–1.5");
   expect(dollars([2, 2])).toBe("$2");
 });
+
+test("the upload label uses confirmed bytes, decimal MB/s and the phone's rounding", () => {
+  const sample = at("uploading", {
+    fraction: 0.42,
+    confirmedBytes: 630_000_000,
+    totalBytes: 1_500_000_000,
+    bytesPerSecond: 6_100_000,
+  });
+  render(<ScanStatus {...base} progress={sample} />);
+  expect(
+    screen.getByRole("status", { name: "Uploading 42% · 6.1 MB/s · 3 min left" }),
+  ).toBeVisible();
+  expect(label({ ...sample, fraction: 0.999, confirmedBytes: 1_498_500_000 })).toBe(
+    "Uploading 99% · 6.1 MB/s · 1 s left",
+  );
+  expect(label({ ...sample, bytesPerSecond: 0 })).toBe("Uploading 42%");
+  expect(label({ ...sample, step: "aligning" })).toBe("Aligning photos 42%");
+});

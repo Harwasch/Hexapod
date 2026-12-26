@@ -125,6 +125,8 @@ public actor BundleUploader {
   public typealias FinishBackgroundTask = @MainActor @Sendable () -> Void
   private let beginBackgroundTask: @MainActor @Sendable () -> FinishBackgroundTask
   private var background: (any PartSession)?
+  private let throughput: @Sendable (String) -> Void
+  private var ticker: Task<Void, Never>?
   private let clock: @Sendable () -> Date
   // A daemon task can disappear from getAllTasks before its delegate event runs.
   private var ledger = PartLedger()
@@ -149,6 +151,7 @@ public actor BundleUploader {
     token: @escaping @Sendable () async throws -> String,
     transport: any APITransport = URLSessionAPITransport(),
     beginBackgroundTask: @escaping @MainActor @Sendable () -> FinishBackgroundTask = { {} },
+    throughput: @escaping @Sendable (String) -> Void = { NSLog("Upload %@", $0) },
     clock: @escaping @Sendable () -> Date = { Date() }
   ) throws {
     guard
@@ -161,6 +164,7 @@ public actor BundleUploader {
     self.transport = transport
     self.beginBackgroundTask = beginBackgroundTask
     self.clock = clock
+    self.throughput = throughput
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     let stateURL = directory.appendingPathComponent("upload.json")
     let owned = directory.appendingPathComponent("capture.hexcap")
@@ -217,7 +221,27 @@ public actor BundleUploader {
   // One queue observes each uploader, even when no capture screen is visible.
   private nonisolated let changes = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
   public nonisolated var updates: AsyncStream<Void> { changes.stream }
-  deinit { changes.continuation.finish() }
+  deinit { ticker?.cancel(); changes.continuation.finish() }
+
+  private func logThroughput() {
+    guard !abandoned, var meter = state.meter else { return }
+    if let line = meter.log(now: clock(), confirmed: state.confirmedBytes,
+      parts: state.completed.count, complete: state.uploadComplete) {
+      throughput(line)
+      state.meter = state.uploadComplete ? nil : meter
+    }
+    if state.uploadComplete || state.paused == true || state.lastError != nil {
+      ticker?.cancel()
+      ticker = nil
+    } else if ticker == nil {
+      ticker = Task { [weak self] in
+        while !Task.isCancelled {
+          do { try await Task.sleep(for: .seconds(60)) } catch { return }
+          await self?.logThroughput()
+        }
+      }
+    }
+  }
 
   public var snapshot: UploadState { state }
 
@@ -241,6 +265,7 @@ public actor BundleUploader {
 
   private func save() throws {
     guard !abandoned else { throw CancellationError() }
+    logThroughput()
     defer { changes.continuation.yield() }
     try state.save(to: directory.appendingPathComponent("upload.json"))
   }
@@ -303,6 +328,7 @@ public actor BundleUploader {
     // Cancellation is asynchronous. This directory may immediately belong to a
     // full replacement using the same part numbers and background identifier.
     abandoned = true
+    ticker?.cancel()
     if let completion = eventsFinished {
       eventsFinished = nil
       eventsSince = nil
@@ -399,6 +425,7 @@ public actor BundleUploader {
         ledger.adopt(active)
         try removeStaleBodies(keeping: active)
         if !active.isEmpty {
+          logThroughput()
           if state.paused == true || state.lastError != nil {
             state.clearInterruption()
             try save()
@@ -429,6 +456,7 @@ public actor BundleUploader {
         if !logged, transient, retries < RetryPolicy.maximumRetries, !Task.isCancelled {
           await finish?()
           try await Task.sleep(for: RetryPolicy.delay(attempt: retries))
+          state.meter?.retries += 1
           retries += 1
           pumpAgain = true
           continue
@@ -580,7 +608,7 @@ public actor BundleUploader {
   }
 
   private func stage(_ parts: [PartURL], plan: ChunkPlan, archive: URL, session: any PartSession) throws {
-    state.starting(parts.map(\.partNumber))
+    state.starting(parts.map(\.partNumber), now: clock())
     if let expiry { state.signed(parts.map(\.partNumber), until: expiry) }
     try save()
     // Validate and stage the entire window before starting any of its tasks. No partial
@@ -662,7 +690,7 @@ public actor BundleUploader {
     try? FileManager.default.removeItem(at: partFile(part))
     if error == nil, (200..<300).contains(status), let etag, !etag.isEmpty {
       do {
-        try state.acknowledge(part: part, etag: etag)
+        try state.acknowledge(part: part, etag: etag, now: clock())
         try save()
         retrying = false
       } catch {

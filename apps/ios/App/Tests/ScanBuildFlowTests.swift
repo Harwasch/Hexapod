@@ -168,7 +168,10 @@ private actor Sequence: APITransport {
   let progress = Recorder(body: #"{"step":"meshing","fraction":0.5,"failedStep":null,"error":null,"improve":null}"#)
   _ = try await SceneHTTP.progress(scanID: scan, sceneID: scene, configuration: config, transport: progress)
   let upload = Recorder(body: "{}")
-  try await SceneHTTP.reportUpload(0.4, scanID: scan, sceneID: scene, configuration: config, transport: upload)
+  try await SceneHTTP.reportUpload(0.4, confirmedBytes: 40, bytesPerSecond: 6_100_000,
+    scanID: scan, sceneID: scene, configuration: config, transport: upload)
+  let sample = try JSONDecoder().decode([String: Double].self, from: await upload.requests.first!.httpBody!)
+  #expect(sample == ["fraction": 0.4, "confirmedBytes": 40, "bytesPerSecond": 6_100_000])
   let options = Recorder(body: #"{"options":[]}"#)
   _ = try await SceneHTTP.improveOptions(scanID: scan, sceneID: scene, configuration: config, transport: options)
   let improve = Recorder(status: 202, body: "{}")
@@ -205,4 +208,11 @@ private actor Sequence: APITransport {
   }
   #expect(await stubborn.requests.count == 2)
   #expect(!AutoBuild.retriesAutomatically(RoomResponseError(status: 422)))
+}
+
+
+@Test func speedLabelUsesDecimalMegabytesAndRoundsTimeUp() {
+  #expect(BuildStatus.speedAndTime(rate: 6_100_000, remaining: 915_000_000) == " · 6.1 MB/s · 3 min left")
+  #expect(BuildStatus.speedAndTime(rate: 6_100_000, remaining: 1) == " · 6.1 MB/s · 1 s left")
+  #expect(BuildStatus.speedAndTime(rate: 0, remaining: 10).isEmpty)
 }

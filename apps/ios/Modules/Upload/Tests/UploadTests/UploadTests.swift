@@ -351,3 +351,23 @@ func virtualPartsMatchCaptureArchiveAcrossRelaunch(model: Bool) async throws {
     #expect(try CaptureArchive.readManifest(from: body) == shortened.manifest)
   }
 }
+
+@Test func meterSmoothsParallelAcknowledgementsAndLogsRetriesAndCompletion() throws {
+  let start = Date(timeIntervalSince1970: 100)
+  var state = try UploadState(name: "Room", totalBytes: 32 << 20)
+  state.partSize = 8 << 20
+  state.starting([1, 2, 3, 4], now: start)
+  state.starting([2], now: start + 1)
+  try state.acknowledge(part: 2, etag: "ok", now: start + 4)
+  try state.acknowledge(part: 1, etag: "ok", now: start + 4)
+  var meter = try #require(state.meter)
+  #expect(meter.rate(now: start + 4) == Double(4 << 20))
+  meter.confirmed(8 << 20, now: start + 12)
+  let rate = try #require(meter.rate(now: start + 12))
+  #expect(rate > Double(1 << 20) && rate < Double(4 << 20))
+  #expect(meter.rate(now: start + 73) == nil)
+  #expect(meter.log(now: start + 59, confirmed: 0, parts: 0, complete: false) == nil)
+  #expect(meter.log(now: start + 60, confirmed: 60_000_000, parts: 3, complete: false)
+    == "bytes=60000000 seconds=60.0 MB/s=1.00 parts=3 retries=1")
+  #expect(meter.log(now: start + 61, confirmed: 61_000_000, parts: 4, complete: true) != nil)
+}

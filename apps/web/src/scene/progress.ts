@@ -1,22 +1,11 @@
+import type { components } from "@twin/contracts";
 import { read, sceneBase, sceneHeaders, SceneError } from "./api";
 
-/*
- * Scan progress, Make it better and activity spans (live-clarity contracts §2–§4).
- * TODO(live-clarity): these are local copies of the API worker's schemas, written to the
- * contract word for word. Swap them for `components["schemas"][…]` from @twin/contracts once
- * the regenerated openapi.json lands.
- */
-export type Step =
-  "preparing" | "uploading" | "aligning" | "meshing" | "texturing" | "ready" | "failed";
-export type FailedStep = "uploading" | "aligning" | "meshing" | "texturing";
-export interface JobProgress {
-  step: Step;
-  /** 0..1 within the step, or null when unknown. */
-  fraction: number | null;
-  failedStep: FailedStep | null;
-  error: string | null;
-  updatedAt: string;
-}
+type StepProgress = components["schemas"]["StepProgress"];
+export type Step = StepProgress["step"];
+export type FailedStep = NonNullable<StepProgress["failedStep"]>;
+export type JobProgress = StepProgress &
+  Required<Pick<StepProgress, "fraction" | "failedStep" | "error">>;
 export type ScanProgress = JobProgress & { improve: JobProgress | null };
 export interface ImproveOption {
   id: "detail" | "texture" | "area";
@@ -118,13 +107,35 @@ const failures: Record<FailedStep, string> = {
 };
 
 /** One step's words: "Uploading 42%", "Building mesh", "Mesh failed". */
-export function label(job: Pick<JobProgress, "step" | "fraction" | "failedStep">) {
+export function label(
+  job: Pick<
+    JobProgress,
+    "step" | "fraction" | "failedStep" | "confirmedBytes" | "totalBytes" | "bytesPerSecond"
+  >,
+) {
   if (job.step === "failed") return job.failedStep ? failures[job.failedStep] : names.failed;
-  const percent =
-    job.fraction !== null && job.step !== "ready" && Number.isFinite(job.fraction)
-      ? " " + String(Math.round(Math.min(1, Math.max(0, job.fraction)) * 100)) + "%"
-      : "";
-  return names[job.step] + percent;
+  if (job.fraction === null || !Number.isFinite(job.fraction) || job.step === "ready")
+    return names[job.step];
+  const fraction = Math.min(1, Math.max(0, job.fraction));
+  // Like the phone, reserve 100% for the final acknowledged byte.
+  const cap = job.step === "uploading" && fraction < 1 ? 99 : 100;
+  const text = names[job.step] + " " + Math.min(cap, Math.round(fraction * 100)) + "%";
+  const { bytesPerSecond: rate, confirmedBytes, totalBytes } = job;
+  if (
+    job.step !== "uploading" ||
+    !rate ||
+    !Number.isFinite(rate) ||
+    rate <= 0 ||
+    confirmedBytes == null ||
+    totalBytes == null ||
+    confirmedBytes >= totalBytes
+  )
+    return text;
+  const seconds = Math.ceil((totalBytes - confirmedBytes) / rate);
+  if (!Number.isFinite(seconds) || seconds <= 0) return text;
+  const left = seconds < 60 ? seconds + " s" : Math.ceil(seconds / 60) + " min";
+  const speed = rate < 50_000 ? "<0.1" : (rate / 1_000_000).toFixed(1);
+  return text + " · " + speed + " MB/s · " + left + " left";
 }
 export const stepName = (step: Step) => names[step];
 
