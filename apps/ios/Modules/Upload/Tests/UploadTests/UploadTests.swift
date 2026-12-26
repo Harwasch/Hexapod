@@ -237,13 +237,13 @@ func backgroundSessionCompletionRunsOnMainActorOnce(corrupt: Bool) async throws 
   let size: UInt64 = 8 * 1024 * 1024
   var state = try UploadState(name: "Field", totalBytes: 69 * size + 1)
   state.partSize = size
-  #expect(try state.nextWindow() == Array(1...32))
+  #expect(try state.nextWindow() == Array(1...8))
   for number in 1...32 where number != 7 {
     try state.acknowledge(part: number, etag: "ok")
   }
   #expect(try state.nextWindow() == [7] + Array(33...38))
   try state.acknowledge(part: 7, etag: "retried")
-  #expect(try state.nextWindow() == Array(33...64))
+  #expect(try state.nextWindow() == Array(33...40))
   for number in 33...69 { try state.acknowledge(part: number, etag: "ok") }
   #expect(try state.nextWindow() == [70])
   try state.acknowledge(part: 70, etag: "last")
@@ -303,16 +303,14 @@ func backgroundSessionCompletionRunsOnMainActorOnce(corrupt: Bool) async throws 
   #expect(try restored.nextPart() == 18)
 }
 
-@Test func serverProgressSurvivesRetryButNeverSubstitutesForMissingETags() throws {
-  var state = try UploadState(name: "Model", totalBytes: 1_045_093_376)
-  state.partSize = 8 * 1024 * 1024
-  state.observe(completed: 17, total: 125)
-  state.observe(completed: 0, total: 125)
-  state.observe(completed: 130, total: 125)
-  let restored = try JSONDecoder().decode(UploadState.self, from: JSONEncoder().encode(state))
-  #expect(restored.progressLabel == "14%")
+@Test func legacySigningCountersCannotSubstituteForETags() throws {
+  let json = """
+    {"version":1,"bundleID":"E54ED032-BE71-4975-B46C-8B03962CBC5A","name":"Field",
+     "totalBytes":83886080,"partSize":8388608,"serverProgress":0.99,"partsCompleted":9,
+     "partsTotal":10,"completed":[{"partNumber":2,"etag":"ok"}]}
+    """
+  let restored = try JSONDecoder().decode(UploadState.self, from: Data(json.utf8))
+  #expect(restored.progressLabel == "10%")
+  #expect(restored.confirmedBytes == 8 << 20)
   #expect(try restored.nextPart() == 1)
-  state.observe(completed: 999, total: 1000)
-  #expect(state.progressLabel == "99%")
-  #expect(!state.uploadComplete)
 }

@@ -106,8 +106,6 @@ public struct UploadState: Codable, Equatable, Sendable {
   private var multipartID: String?
   public var partSize: UInt64?
   public var completed: [CompletedPart] = []
-  // Display only. A server count cannot replace the ETags needed for completion.
-  private var serverProgress: Double?
   public var jobID: String?
   /// Set only after the server acknowledges the completed archive. Optional for v1 files.
   public var storedInCloud: Bool?
@@ -157,7 +155,6 @@ public struct UploadState: Codable, Equatable, Sendable {
     guard multipartID != id else { return }
     multipartID = id
     completed.removeAll()
-    serverProgress = nil
     partSize = nil
     signedUntil = nil
     attempts = nil
@@ -169,37 +166,20 @@ public struct UploadState: Codable, Equatable, Sendable {
     signedUntil = map.isEmpty ? nil : map
   }
 
-  mutating func observe(completed: Int?, total: Int?) {
-    guard let completed, let total, total > 0, (0...total).contains(completed) else { return }
-    serverProgress = max(serverProgress ?? 0, Double(completed) / Double(total))
-  }
-
-  // Apply only to a presentation copy. In-flight bytes are neither ETags nor
-  // durable resume points. Keep the last percent for the final acknowledgement.
-  func displaying(sent: [Int: UInt64]) -> Self {
-    guard !sent.isEmpty, !uploadComplete else { return self }
-    var copy = self
-    let extra = sent.values.reduce(UInt64(0), +)
-    let fraction = acknowledgedFraction + Double(extra) / Double(totalBytes)
-    copy.serverProgress = max(progress, min(0.99, fraction))
-    return copy
-  }
-
   public var progress: Double {
-    min(1, max(serverProgress ?? 0, acknowledgedFraction))
+    totalBytes > 0 ? Double(confirmedBytes) / Double(totalBytes) : 0
   }
 
-  private var acknowledgedFraction: Double {
-    if uploadComplete { return 1 }
+  public var confirmedBytes: UInt64 {
+    if uploadComplete { return totalBytes }
     guard let size = partSize, size > 0, totalBytes > 0 else { return 0 }
-    let bytes = completed.reduce(UInt64(0)) { sum, part in
+    return completed.reduce(UInt64(0)) { sum, part in
       guard part.partNumber > 0, UInt64(part.partNumber - 1) <= (totalBytes - 1) / size else {
         return sum
       }
       let offset = UInt64(part.partNumber - 1) * size
       return sum + min(size, totalBytes - offset, totalBytes - sum)
     }
-    return min(1, Double(bytes) / Double(totalBytes))
   }
 
   public var progressLabel: String {
@@ -235,7 +215,11 @@ public struct UploadState: Codable, Equatable, Sendable {
     fileID = try values.decodeIfPresent(String.self, forKey: .fileID)
     partSize = try values.decodeIfPresent(UInt64.self, forKey: .partSize)
     completed = try values.decodeIfPresent([CompletedPart].self, forKey: .completed) ?? []
-    serverProgress = try values.decodeIfPresent(Double.self, forKey: .serverProgress)
+    // Validate the legacy field on disk, but never display its presign watermark.
+    enum Legacy: CodingKey { case serverProgress }
+    let legacy = try decoder.container(keyedBy: Legacy.self)
+    guard (0...1).contains(try legacy.decodeIfPresent(Double.self, forKey: .serverProgress) ?? 0)
+    else { throw UploadError.invalidState }
     jobID = try values.decodeIfPresent(String.self, forKey: .jobID)
     storedInCloud = try values.decodeIfPresent(Bool.self, forKey: .storedInCloud)
     lastError = try values.decodeIfPresent(String.self, forKey: .lastError)
@@ -243,10 +227,6 @@ public struct UploadState: Codable, Equatable, Sendable {
     paused = try values.decodeIfPresent(Bool.self, forKey: .paused)
     attempts = try values.decodeIfPresent([Int: UUID].self, forKey: .attempts)
     signedUntil = try values.decodeIfPresent([Int: Date].self, forKey: .signedUntil)
-    enum Counts: CodingKey { case partsCompleted, partsTotal }
-    let counts = try decoder.container(keyedBy: Counts.self)
-    observe(completed: try counts.decodeIfPresent(Int.self, forKey: .partsCompleted),
-      total: try counts.decodeIfPresent(Int.self, forKey: .partsTotal))
   }
 
   public mutating func acknowledge(part: Int, etag: String) throws {
@@ -291,8 +271,7 @@ public struct UploadState: Codable, Equatable, Sendable {
     guard info.isRegularFile == true, info.isSymbolicLink != true,
       let bytes = info.fileSize, bytes <= 8 << 20 else { throw UploadError.invalidState }
     var state = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
-    guard state.version == 1, state.totalBytes > 0, !state.name.isEmpty,
-      (0...1).contains(state.serverProgress ?? 0) else { throw UploadError.invalidState }
+    guard state.version == 1, state.totalBytes > 0, !state.name.isEmpty else { throw UploadError.invalidState }
     if state.partSize != nil { _ = try state.nextPart() }
     else if !state.completed.isEmpty { throw UploadError.invalidState }
     // The previous build used this single category for every interruption.

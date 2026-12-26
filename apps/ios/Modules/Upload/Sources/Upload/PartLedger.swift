@@ -8,10 +8,9 @@ import Foundation
 /// task vanished without one, or a background wake whose drain never came, used to hold
 /// the upload until the app was killed.
 struct PartLedger: Sendable, Equatable {
-  /// Parts signed and started per pass. Four server windows (1 GiB at 8 MiB parts) carry a
-  /// whole room scan, so iOS can finish it with the app suspended or closed and no wake is
-  /// needed to ask the API for the next window.
-  static let stageLimit = 4 * UploadState.windowSize
+  static let connections = 4
+  // One running and one queued body per connection. Signed links cost no disk.
+  static let stageLimit = 2 * connections
   /// A part whose URL lapses within this margin is re-signed before it starts.
   static let refreshMargin: TimeInterval = 5 * 60
   /// A part with no task and no callback for this long will never report.
