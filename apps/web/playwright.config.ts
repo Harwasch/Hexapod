@@ -4,10 +4,14 @@ const chromiumPath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE;
 /** Overridable so two checkouts can run their suites side by side. */
 const port = process.env.E2E_PORT ?? "5173";
 
-/** Software WebGL2: ANGLE on SwiftShader, as every test has always run. */
+/**
+ * Software WebGL2: ANGLE on SwiftShader, as every test has always run. `E2E_ANGLE=vulkan`
+ * (benches only) uses the system Vulkan driver instead: a GPU when this user can open
+ * /dev/dri, else Mesa's llvmpipe.
+ */
 const SOFTWARE_GL = [
   "--use-gl=angle",
-  "--use-angle=swiftshader",
+  `--use-angle=${process.env.E2E_ANGLE ?? "swiftshader"}`,
   "--enable-unsafe-swiftshader",
   "--ignore-gpu-blocklist",
 ];

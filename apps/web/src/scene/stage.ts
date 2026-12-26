@@ -8,6 +8,7 @@ import { mesh } from "./layers/mesh";
 import { agent } from "./layers/agent";
 import { live } from "./layers/live";
 import { photo } from "./layers/photo";
+import { real } from "./layers/real";
 import type { memory, Snapshot } from "./store";
 import { journal } from "./journal";
 import { tiles } from "./layers/tiles";
@@ -16,7 +17,16 @@ import { waking } from "./layers/waking";
 import { cutaway as cutawayShader, fit, hidden, type Room, type Surface } from "./cutaway";
 import { orbit } from "./orbit";
 
-const factories = { Photo: photo, Mesh: mesh, "Agent model": agent, Cameras: cameras, Live: live };
+// "Photo" is the Real view: the textured mesh. Splat tiles keep their code as a
+// hidden layer, in no view and never on by default.
+const factories = {
+  Photo: real,
+  Mesh: mesh,
+  "Agent model": agent,
+  Cameras: cameras,
+  Live: live,
+  Splat: photo,
+};
 export type LayerName = keyof typeof factories;
 export function stage(
   host: HTMLDivElement,
@@ -174,8 +184,13 @@ export function stage(
       host.dataset.cameras = String(active.Live.group.userData.active ?? 0);
       host.dataset.keyframes = String(active.Cameras.group.userData.keyframes ?? 0);
       host.dataset.trail = String(active.Live.group.userData.trail ?? 0);
-      host.dataset.mesh = String(active.Mesh.group.children.length);
-      host.dataset.meshLod = String(active.Mesh.group.userData.lod ?? 0);
+      // The chunks on screen: Shape's, or with Shape off the ones under Real's photos.
+      const surfaces: T.Object3D =
+        active.Mesh.group.visible || !active.Photo.group.visible
+          ? active.Mesh.group
+          : ((active.Photo.group.userData.mesh as T.Group | undefined) ?? active.Mesh.group);
+      host.dataset.mesh = String(surfaces.children.length);
+      host.dataset.meshLod = String((surfaces.userData.lod as number | undefined) ?? 0);
       host.dataset.thumbnails = String(active.Photo.group.userData.thumbnails ?? 0);
     });
   }
@@ -195,6 +210,7 @@ export function stage(
       Object.entries(factories).map(([name, factory]) => [name, factory(source)]),
     ) as Record<LayerName, ReturnType<typeof mesh>>;
   const layersByName = createLayers();
+  layersByName.Splat.group.visible = false;
   let measured: number[] | undefined;
   function bounds() {
     const group = (review ?? layersByName).Mesh.group;
@@ -234,7 +250,12 @@ export function stage(
   const layers = Object.values(layersByName);
   const baseline = tiles(context);
   scene.add(baseline.group);
-  const wake = waking(context, () => layersByName.Mesh.group.children.length > 0);
+  const wake = waking(
+    context,
+    () =>
+      layersByName.Mesh.group.children.length > 0 ||
+      Number((layersByName.Photo.group.userData.mesh as T.Group | undefined)?.children.length) > 0,
+  );
   scene.add(wake.group);
   let review: ReturnType<typeof createLayers> | null = null;
   function clearReview() {
@@ -276,6 +297,13 @@ export function stage(
     /** What the view orbits, in the scene frame (metres): the centre of a Focus area build. */
     centre(): [number, number, number] {
       return [controls.target.x, controls.target.y, controls.target.z];
+    },
+    /** Put the camera at `eye` looking at `target` (benches and review screenshots). */
+    look(eye: number[], target: number[]) {
+      camera.position.fromArray(eye);
+      controls.target.fromArray(target);
+      controls.update();
+      invalidate();
     },
     seek(ms: number | null, sensors: Snapshot["sensors"] = []) {
       clearReview();

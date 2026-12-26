@@ -304,7 +304,7 @@ test("a phone that leaves keeps its live mesh on screen until each stored chunk 
   void layer.dispose?.();
 });
 
-test("a removed live anchor with no stored chunk goes after a short grace", () => {
+test("a removed live anchor with no stored chunk and nothing drawn over it goes after a minute", () => {
   vi.useFakeTimers();
   try {
     const { context } = fixture();
@@ -313,7 +313,7 @@ test("a removed live anchor with no stored chunk goes after a short grace", () =
     layer.packet?.("phone", { kind: "remove", anchor: 1, ms: 3 }, 0);
     layer.frame?.(Infinity);
     expect(layer.group.children).toHaveLength(1);
-    vi.advanceTimersByTime(5001);
+    vi.advanceTimersByTime(60001);
     layer.frame?.(Infinity);
     expect(layer.group.children).toHaveLength(0);
     void layer.dispose?.();
@@ -322,7 +322,7 @@ test("a removed live anchor with no stored chunk goes after a short grace", () =
   }
 });
 
-test("a non-mesh preview cannot release the live copy and duplicates cannot extend the hold", async () => {
+test("a non-mesh preview cannot release the live copy and duplicate removes add no timers", async () => {
   vi.useFakeTimers();
   try {
     const { context, push } = fixture();
@@ -335,10 +335,12 @@ test("a non-mesh preview cannot release the live copy and duplicates cannot exte
     layer.frame?.(Infinity);
     await vi.advanceTimersByTimeAsync(15000);
     expect(layer.group.children).toHaveLength(1);
+    const timers = vi.getTimerCount();
     layer.packet?.("phone", remove, 0);
-    layer.group.visible = false;
-    vi.advanceTimersByTime(5000);
-    expect(layer.group.children).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(timers);
+    await vi.advanceTimersByTimeAsync(30000);
+    layer.frame?.(Infinity);
+    expect(layer.group.children).toHaveLength(1);
     void layer.dispose?.();
     expect(vi.getTimerCount()).toBe(0);
   } finally {
@@ -428,4 +430,80 @@ test("rewinding disposes the shared trail geometry once and retains materials un
   for (const spy of materials) expect(spy).not.toHaveBeenCalled();
   void layer.dispose?.();
   for (const spy of materials) expect(spy).toHaveBeenCalledOnce();
+});
+
+test("a covered chunk's revision keeps the coarse level until its replacement chunks draw", async () => {
+  const { context, push } = fixture();
+  push(1, "mesh:a:1", "mesh");
+  push(2, "mesh:a:2", "mesh");
+  const reads: (() => void)[] = [];
+  const data = await context.preview();
+  context.preview.mockImplementation(() => new Promise((done) => reads.push(() => done(data))));
+  const layer = mesh({
+    ...context,
+    bytes: () => Promise.resolve(triangle(1, 0).slice().buffer),
+    lod: Promise.resolve({ version: 2, mesh: [{ level: 0, triangles: 1, path: "/lod/mesh/0" }] }),
+  });
+  await vi.waitFor(() => expect(layer.group.userData.lod).toBe(1));
+  layer.frame?.(Infinity);
+  // The phone revises one covered chunk, as it does every couple of seconds.
+  push(3, "mesh:a:1", "mesh");
+  layer.frame?.(Infinity);
+  // Nothing blanks while the chunks load one by one.
+  expect(layer.group.getObjectByName("lod-stale")).toBeDefined();
+  expect(reads).toHaveLength(2);
+  reads[0]?.();
+  await vi.waitFor(() => expect(layer.group.children).toHaveLength(2));
+  layer.frame?.(Infinity);
+  expect(layer.group.getObjectByName("lod-stale")).toBeDefined();
+  reads[1]?.();
+  await vi.waitFor(() => expect(layer.group.children).toHaveLength(3));
+  layer.frame?.(Infinity);
+  // Every chunk is on screen: only now does the stale whole-place level go.
+  expect(layer.group.getObjectByName("lod-stale")).toBeUndefined();
+  expect(layer.group.children).toHaveLength(2);
+  void layer.dispose?.();
+});
+
+test("a removed live chunk stays until its replacement draws, however long that takes", async () => {
+  vi.useFakeTimers();
+  try {
+    const { context, push } = fixture();
+    push(1, "mesh:phone:1", "mesh");
+    context.preview.mockReturnValue(new Promise(() => undefined));
+    const layer = mesh(context);
+    layer.packet?.("phone", liveChunk(1), 0);
+    layer.packet?.("phone", liveChunk(2), 0);
+    layer.leave?.("phone");
+    layer.frame?.(Infinity);
+    // A big scan's round-robin takes tens of seconds to resend a batch.
+    await vi.advanceTimersByTimeAsync(40000);
+    layer.frame?.(Infinity);
+    expect(layer.group.children).toHaveLength(2);
+    void layer.dispose?.();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a removed live anchor with no stored chunk stays until an overlapping batch replaces it", () => {
+  vi.useFakeTimers();
+  try {
+    const { context } = fixture();
+    const layer = mesh(context);
+    layer.packet?.("phone", liveChunk(1), 0);
+    layer.packet?.("phone", { kind: "remove", anchor: 1, ms: 3 }, 0);
+    layer.frame?.(Infinity);
+    vi.advanceTimersByTime(30000);
+    layer.frame?.(Infinity);
+    expect(layer.group.children).toHaveLength(1);
+    // The replacement batch covers the same surface under a new anchor.
+    layer.packet?.("phone", liveChunk(7), 0);
+    layer.frame?.(Infinity);
+    expect(layer.group.children).toHaveLength(1);
+    void layer.dispose?.();
+  } finally {
+    vi.useRealTimers();
+  }
 });

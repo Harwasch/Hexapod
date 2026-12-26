@@ -1,6 +1,6 @@
 import * as T from "three";
 import { decode } from "@twin/live";
-import type { Factory } from "./layer";
+import type { Context, Factory, Layer } from "./layer";
 import { depthPatch } from "./patch";
 import { LOD_FALLBACK_MS, meshBundle, type Chunk } from "../lod";
 
@@ -21,25 +21,40 @@ function liveKey(id: string) {
 // Enough parallel reads to fill a link without starving Photo.
 const CONCURRENT = 6;
 // A live copy whose phone left or removed it stays drawn until the stored chunk
-// for the same anchor draws, never longer than HOLD_MS, and only GRACE_MS when
-// the stored head has no such chunk (a real merge).
-const HOLD_MS = 20000;
-const GRACE_MS = 5000;
+// for the same anchor draws, or until another drawn chunk covers most of it.
+// A big scan's round-robin takes tens of seconds to resend a batch, so there is
+// no time limit while the stored head has the anchor. With no such row (a real
+// merge) and nothing drawn over it, it goes after GRACE_MS.
+const GRACE_MS = 60000;
+/** Share of a held chunk's box a newly drawn chunk must cover to replace it. */
+const REPLACES = 0.5;
+const PAD = 0.02;
 
-export const mesh: Factory = ({
-  state,
-  preview,
-  invalidate,
-  camera,
-  lod,
-  bytes,
-  cutaway,
-  lodDeadline,
-}) => {
-  // The coarse level shares the manifest's budget; finer levels get longer.
-  const deadline = lodDeadline ?? Date.now() + LOD_FALLBACK_MS;
-  const group = new T.Group();
-  const anchors = new Map<string, () => void>();
+function covers(held: T.Box3, next: T.Box3) {
+  const a = held.clone().expandByScalar(PAD);
+  const b = next.clone().expandByScalar(PAD);
+  const both = a.clone().intersect(b);
+  if (both.isEmpty()) return false;
+  const volume = (box: T.Box3) => {
+    const size = box.getSize(new T.Vector3());
+    return size.x * size.y * size.z;
+  };
+  return volume(both) >= REPLACES * volume(a);
+}
+
+/** How one layer draws mesh surfaces: Shape's grey wireframe, or Real's projected photos. */
+export interface Skin {
+  /** A surface in chunk coordinates placed at `pose`, with `userData.pick` on its meshes. */
+  surface(
+    geometry: T.BufferGeometry,
+    color: number,
+    pose?: number[],
+  ): { node: T.Object3D; back(): void; dispose(): void };
+  dispose?(): void;
+}
+
+/** Shape: flat-shaded grey surfaces with a faint wireframe. */
+export function grey({ cutaway }: Pick<Context, "cutaway">): Skin {
   const edgeMaterial = new T.LineBasicMaterial({
     color: 0xf9faff,
     transparent: true,
@@ -47,40 +62,75 @@ export const mesh: Factory = ({
     depthWrite: false,
   });
   cutaway?.apply(edgeMaterial, true);
-  function surface(geometry: T.BufferGeometry, color: number, pose?: number[]) {
-    const material = new T.MeshStandardMaterial({
-      color: color || 0xe9edf2,
-      side: T.DoubleSide,
-      flatShading: true,
-      roughness: 0.95,
-      polygonOffset: true,
-      polygonOffsetFactor: 1,
-      polygonOffsetUnits: 1,
-    });
-    cutaway?.apply(material);
-    const node = new T.Mesh(geometry, material);
-    node.userData.pick = true;
-    if (pose) {
-      node.position.fromArray(pose);
-      node.quaternion.fromArray(pose, 3).normalize();
-    }
-    const wire = new T.LineSegments(new T.WireframeGeometry(geometry), edgeMaterial);
-    node.add(wire);
-    return {
-      node,
-      dispose() {
-        node.removeFromParent();
-        geometry.dispose();
-        material.dispose();
-        wire.geometry.dispose();
-      },
-    };
-  }
+  return {
+    surface(geometry, color, pose) {
+      const material = new T.MeshStandardMaterial({
+        color: color || 0xe9edf2,
+        side: T.DoubleSide,
+        flatShading: true,
+        roughness: 0.95,
+        polygonOffset: true,
+        polygonOffsetFactor: 1,
+        polygonOffsetUnits: 1,
+      });
+      cutaway?.apply(material);
+      const node = new T.Mesh(geometry, material);
+      node.userData.pick = true;
+      if (pose) {
+        node.position.fromArray(pose);
+        node.quaternion.fromArray(pose, 3).normalize();
+      }
+      const wire = new T.LineSegments(new T.WireframeGeometry(geometry), edgeMaterial);
+      node.add(wire);
+      return {
+        node,
+        back() {
+          // A stale coarse level sits behind the chunks replacing it.
+          material.polygonOffsetFactor = material.polygonOffsetUnits = 4;
+        },
+        dispose() {
+          node.removeFromParent();
+          geometry.dispose();
+          material.dispose();
+          wire.geometry.dispose();
+        },
+      };
+    },
+    dispose() {
+      edgeMaterial.dispose();
+    },
+  };
+}
+
+export const mesh: Factory = (context) => meshWith(context, grey(context));
+
+export function meshWith(
+  { state, preview, invalidate, camera, lod, bytes, lodDeadline }: Context,
+  skin: Skin,
+): Layer {
+  // The coarse level shares the manifest's budget; finer levels get longer.
+  const deadline = lodDeadline ?? Date.now() + LOD_FALLBACK_MS;
+  const group = new T.Group();
+  const anchors = new Map<string, () => void>();
+  const surface = skin.surface.bind(skin);
+  const boxes = new Map<string, T.Box3>();
   function draw(key: string, geometry: T.BufferGeometry, color: number, pose?: number[]) {
     const part = surface(geometry, color, pose);
     anchors.get(key)?.();
     group.add(part.node);
-    anchors.set(key, () => part.dispose());
+    anchors.set(key, () => {
+      part.dispose();
+      boxes.delete(key);
+    });
+    geometry.computeBoundingBox();
+    part.node.updateMatrix();
+    const box = (geometry.boundingBox ?? new T.Box3()).clone().applyMatrix4(part.node.matrix);
+    boxes.set(key, box);
+    // A batch drawn over a held copy replaces it, whatever its anchor.
+    for (const other of held.keys()) {
+      const was = boxes.get(other);
+      if (other !== key && was && covers(was, box)) release(other);
+    }
   }
   const saved = new Map<string, { version: number; abort: AbortController }>();
   let pending = 0;
@@ -89,18 +139,12 @@ export const mesh: Factory = ({
   const held = new Map<string, { since: number; cancel: () => void }>();
   function hold(key: string) {
     if (!raw.delete(key) || !anchors.has(key)) return;
+    // Wake the frame that ends the grace of a copy with no stored row.
     const grace = setTimeout(invalidate, GRACE_MS);
-    // The live layer may be hidden or detached during a timeline review.
-    // Its frame callback cannot be relied on to enforce the upper bound.
-    const limit = setTimeout(() => {
-      release(key);
-      invalidate();
-    }, HOLD_MS);
     held.set(key, {
       since: Date.now(),
       cancel() {
         clearTimeout(grace);
-        clearTimeout(limit);
       },
     });
   }
@@ -117,13 +161,22 @@ export const mesh: Factory = ({
   // levels replace it. Chunks committed after the manifest load individually.
   let covered = 0;
   let levels = 0;
-  let coarse: { dispose: () => void } | undefined;
+  let coarse: { dispose: () => void; push: () => void } | undefined;
+  // The whole-place level after a covered chunk changed: still drawn, behind,
+  // until every chunk it stood for is on screen on its own.
+  let stale: { dispose: () => void; push: () => void } | undefined;
   const lodAbort = new AbortController();
   const coveredVersions = new Set<number>();
+  // Chunk revisions on screen (or given up on), for the stale level's swap.
+  const shown = new Map<string, number>();
   function fallback() {
     lodAbort.abort();
-    coarse?.dispose();
-    coarse = undefined;
+    if (coarse) {
+      stale?.dispose();
+      stale = coarse;
+      coarse = undefined;
+      stale.push();
+    }
     covered = 0;
     group.userData.lod = 0;
     if (!closed) invalidate();
@@ -156,6 +209,10 @@ export const mesh: Factory = ({
         dispose() {
           parts.forEach((part) => part.dispose());
           node.removeFromParent();
+        },
+        push() {
+          node.name = "lod-stale";
+          for (const part of parts) part.back();
         },
       };
       levels++;
@@ -217,7 +274,7 @@ export const mesh: Factory = ({
         const id = "mesh:" + key.slice("\0live:".length);
         const row = stored?.get(id);
         const drawn = anchors.has(id) || (!!row && !!coarse && row.version <= covered);
-        if (drawn || now - since >= HOLD_MS || (!row && now - since >= GRACE_MS)) release(key);
+        if (drawn || (!row && now - since >= GRACE_MS)) release(key);
       }
       for (const [id, job] of saved)
         if (wanted.get(id)?.version !== job.version) {
@@ -226,9 +283,19 @@ export const mesh: Factory = ({
           // Keep the old surface until draw swaps it. Never do this on rewind.
           if (ms === Infinity && wanted.get(id)?.layer === "mesh" && anchors.has(id)) continue;
           saved.delete(id);
+          shown.delete(id);
           anchors.get(id)?.();
           anchors.delete(id);
         }
+      if (
+        stale &&
+        [...wanted.values()].every(
+          (e) => shown.get(e.id) === e.version || raw.has(liveKey(e.id) ?? ""),
+        )
+      ) {
+        stale.dispose();
+        stale = undefined;
+      }
       // Nearest first, so the view the user is looking at fills in first.
       const queue = Array.from(wanted.values()).filter(
         (e) => saved.get(e.id)?.version !== e.version,
@@ -246,6 +313,7 @@ export const mesh: Factory = ({
         void preview(e.version, abort.signal)
           .then((data) => {
             if (abort.signal.aborted) return;
+            shown.set(id, e.version);
             if (e.layer === "photo") draw(id, depthPatch(data).geometry, 0xb4c6d8, e.pose);
             else {
               const p = decode(new Uint8Array(data));
@@ -257,6 +325,7 @@ export const mesh: Factory = ({
           })
           .catch(() => {
             /* A corrupt revision must not break the remaining anchors. */
+            if (!abort.signal.aborted) shown.set(id, e.version);
           })
           .finally(() => {
             pending--;
@@ -291,12 +360,13 @@ export const mesh: Factory = ({
       closed = true;
       lodAbort.abort();
       coarse?.dispose();
+      stale?.dispose();
       saved.forEach((job) => job.abort.abort());
       held.forEach((hold) => hold.cancel());
       held.clear();
       anchors.forEach((remove) => remove());
       anchors.clear();
-      edgeMaterial.dispose();
+      skin.dispose?.();
     },
   };
-};
+}

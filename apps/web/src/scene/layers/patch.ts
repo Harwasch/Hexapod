@@ -134,3 +134,26 @@ export async function projection(data: ArrayBuffer, pose: number[]) {
     },
   };
 }
+
+/** A T2KF keyframe's camera, depth grid in metres (0 unknown) and JPEG, without geometry. */
+export function keyframe(data: ArrayBuffer) {
+  const view = new DataView(data);
+  if (view.getUint32(0) !== 0x54324b46) throw Error("Unknown keyframe");
+  const w = view.getUint16(4, true),
+    h = view.getUint16(6, true);
+  const end = 24 + 2 * w * h;
+  if (!w || !h || end >= data.byteLength || w > 160 || h > 120) throw Error("Invalid depth grid");
+  const k = [0, 1, 2, 3].map((i) => view.getFloat32(8 + 4 * i, true)) as [
+    number,
+    number,
+    number,
+    number,
+  ];
+  if (!k.every(Number.isFinite) || k[0] <= 0 || k[1] <= 0) throw Error("Invalid camera");
+  const depth = new Float32Array(w * h);
+  for (let i = 0; i < w * h; i++) {
+    const d = view.getUint16(24 + i * 2, true) / 1000;
+    depth[i] = d >= 0.15 && d <= 10 ? d : 0;
+  }
+  return { w, h, k, depth, jpeg: data.slice(end) };
+}

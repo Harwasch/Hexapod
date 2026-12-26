@@ -1,0 +1,560 @@
+import * as T from "three";
+import type { Element } from "../store";
+import type { Factory } from "./layer";
+import { meshWith, type Skin } from "./mesh";
+import { inverted, keyframe, upright } from "./patch";
+import {
+  choose,
+  column,
+  laplacian,
+  samples,
+  sharpWeight,
+  split,
+  viewOf,
+  type Photo,
+  type Samples,
+} from "./projector";
+import { projected, SLOTS, type Slot } from "./projected";
+import { lodRows, plan, release, unlit, type LodRow } from "./meshLod";
+
+/**
+ * Real: the best photogrammetry the place has. While scanning, the LiDAR mesh
+ * textured by projecting the phone's keyframe photos onto it (projected.ts),
+ * each surface cell showing the photos that put the most detail on it
+ * (projector.ts). After the build, the published textured mesh (`mesh-lod`)
+ * replaces it in place, coarse level first. Splat tiles are not drawn here.
+ */
+
+// Thumbnails are small, so many at once. Full frames run beside them, never
+// behind them: a scan's stream of new photos used to starve sharpening.
+const THUMBS = 6;
+const FULLS = 3;
+/** Full-resolution photo pixels kept on the GPU (about 130 MB with mipmaps). */
+const FULL_PIXELS = 24e6;
+/** Selection work per frame, ms; the rest waits for the next frame. */
+const WORK_MS = 4;
+/** A full frame is evicted for a nearer one only past this distance ratio. */
+const HYSTERESIS = 1.25;
+const RETRY_MS = 3000;
+const LOD_READS = 2;
+
+interface Image {
+  bitmap: ImageBitmap;
+  /** Sensor pixels along u. */
+  pixels: number;
+  texture?: T.Texture;
+}
+interface Entry {
+  element: Element;
+  photo?: Photo;
+  turn: number;
+  thumb?: Image;
+  full?: Image;
+  depth?: T.DataTexture;
+  thumbLoad?: AbortController;
+  fullLoad?: AbortController;
+  retry: number;
+  users: Set<Cell>;
+  /** Order of arrival, for each cell's evaluation cursor. */
+  index: number;
+}
+interface Cell {
+  bind: (slots: Slot[]) => void;
+  samples: Samples;
+  columns: Map<string, Float32Array>;
+  /** Entries evaluated, by arrival index. */
+  cursor: number;
+  chosen: string[];
+  dirty: boolean;
+  centre: T.Vector3;
+}
+
+function texture(bitmap: ImageBitmap, anisotropy: number) {
+  const map = new T.Texture(bitmap);
+  map.flipY = false;
+  map.colorSpace = T.SRGBColorSpace;
+  map.anisotropy = anisotropy;
+  map.needsUpdate = true;
+  return map;
+}
+
+/** Laplacian variance of a small grey copy, or NaN where no canvas is available. */
+function variance(bitmap: ImageBitmap) {
+  if (typeof OffscreenCanvas === "undefined") return NaN;
+  const scale = Math.min(1, 160 / Math.max(bitmap.width, bitmap.height));
+  const w = Math.max(3, Math.round(bitmap.width * scale)),
+    h = Math.max(3, Math.round(bitmap.height * scale));
+  const ctx = new OffscreenCanvas(w, h).getContext("2d", { willReadFrequently: true });
+  if (!ctx) return NaN;
+  ctx.drawImage(bitmap, 0, 0, w, h);
+  const rgba = ctx.getImageData(0, 0, w, h).data;
+  const gray = new Float32Array(w * h);
+  for (let i = 0; i < gray.length; i++)
+    gray[i] =
+      0.299 * (rgba[4 * i] ?? 0) + 0.587 * (rgba[4 * i + 1] ?? 0) + 0.114 * (rgba[4 * i + 2] ?? 0);
+  return laplacian(gray, w, h);
+}
+
+export const real: Factory = (context) => {
+  const { state, preview, invalidate, camera, renderer, lod, cutaway, bytes } = context;
+  const stats = renderer.domElement.dataset;
+  const anisotropy = Math.min(4, renderer.capabilities?.getMaxAnisotropy?.() ?? 1);
+  const group = new T.Group();
+  const entries = new Map<string, Entry>();
+  const arrivals: (Entry | undefined)[] = [];
+  const cells = new Set<Cell>();
+  const variances: number[] = [];
+  let closed = false;
+  let photoMax: number | undefined;
+  let ready = !lod;
+  void lod
+    ?.then((manifest) => {
+      photoMax = manifest?.photoMax ?? undefined;
+    })
+    .catch(() => undefined)
+    .finally(() => {
+      ready = true;
+      if (!closed) invalidate();
+    });
+
+  function map(entry: Entry) {
+    const image = entry.full ?? entry.thumb;
+    if (!image) return undefined;
+    image.texture ??= texture(image.bitmap, anisotropy);
+    return image;
+  }
+  function bind(cell: Cell) {
+    const slots: Slot[] = [];
+    for (const id of cell.chosen) {
+      const entry = entries.get(id);
+      const image = entry && map(entry);
+      if (!entry?.photo || !entry.depth || !image?.texture) continue;
+      slots.push({
+        map: image.texture,
+        depth: entry.depth,
+        view: entry.photo.view,
+        k: entry.photo.k,
+        pixels: image.pixels,
+        sharp: entry.photo.sharp,
+        turn: entry.turn,
+      });
+    }
+    cell.bind(slots);
+  }
+  /** Free GPU copies of a photo no cell shows; its thumbnail bitmap stays for reuse. */
+  function idle(entry: Entry) {
+    if (entry.users.size) return;
+    entry.thumb?.texture?.dispose();
+    if (entry.thumb) entry.thumb.texture = undefined;
+    entry.fullLoad?.abort();
+    entry.fullLoad = undefined;
+    dropFull(entry);
+  }
+  function dropFull(entry: Entry) {
+    if (!entry.full) return;
+    entry.full.texture?.dispose();
+    entry.full.bitmap.close();
+    entry.full = undefined;
+    for (const cell of entry.users) bind(cell);
+  }
+  function forget(entry: Entry) {
+    entry.thumbLoad?.abort();
+    entry.fullLoad?.abort();
+    for (const cell of cells) {
+      if (cell.columns.delete(entry.element.id)) cell.dirty = true;
+    }
+    const users = [...entry.users];
+    entry.users.clear();
+    idle(entry);
+    entry.thumb?.texture?.dispose();
+    entry.thumb?.bitmap.close();
+    entry.depth?.dispose();
+    if (entry.index >= 0) arrivals[entry.index] = undefined;
+    entries.delete(entry.element.id);
+    // Never leave a cell bound to a freed texture.
+    for (const cell of users) choosePhotos(cell);
+  }
+
+  async function decode(e: Element, max: number, signal: AbortSignal) {
+    const data = await (max ? preview(e.version, signal, max) : preview(e.version, signal));
+    signal.throwIfAborted();
+    const kf = keyframe(data);
+    const bitmap = await createImageBitmap(new Blob([kf.jpeg], { type: "image/jpeg" }));
+    if (signal.aborted) {
+      bitmap.close();
+      signal.throwIfAborted();
+    }
+    const turned = inverted(bitmap.width, bitmap.height, kf.k[0], kf.k[1]);
+    return {
+      kf,
+      bitmap,
+      turn: turned ? upright(e.pose, true) / 90 : 0,
+      pixels: turned ? bitmap.height : bitmap.width,
+    };
+  }
+  function loadThumb(entry: Entry) {
+    const abort = new AbortController();
+    entry.thumbLoad = abort;
+    const max = photoMax ?? 0;
+    const e = entry.element;
+    void decode(e, max, abort.signal)
+      .then(async ({ kf, bitmap, turn, pixels }) => {
+        let thumb = bitmap;
+        if (!max) {
+          // No thumbnails on this server: keep a small copy to fall back to.
+          const scale = 320 / Math.max(bitmap.width, bitmap.height);
+          thumb = await createImageBitmap(bitmap, {
+            resizeWidth: Math.max(1, Math.round(bitmap.width * Math.min(1, scale))),
+            resizeHeight: Math.max(1, Math.round(bitmap.height * Math.min(1, scale))),
+          });
+          entry.full = { bitmap, pixels };
+        }
+        if (abort.signal.aborted) {
+          thumb.close();
+          if (!max) bitmap.close();
+          return;
+        }
+        const turnedThumb = turn % 2 === 1;
+        entry.thumb = { bitmap: thumb, pixels: turnedThumb ? thumb.height : thumb.width };
+        const v = variance(thumb);
+        if (Number.isFinite(v)) variances.push(v);
+        const sorted = variances.toSorted((a, b) => a - b);
+        const median = sorted[Math.floor(sorted.length / 2)];
+        const depth = new T.DataTexture(kf.depth, kf.w, kf.h, T.RedFormat, T.FloatType);
+        depth.needsUpdate = true;
+        entry.depth = depth;
+        entry.turn = turn;
+        entry.photo = {
+          id: e.id,
+          version: e.version,
+          ...viewOf(e.pose),
+          k: kf.k,
+          // Selection compares like with like: every photo at its first-read size.
+          pixels: max ? entry.thumb.pixels : pixels,
+          depth: { w: kf.w, h: kf.h, data: kf.depth },
+          sharp: Number.isFinite(v) && median && sorted.length >= 4 ? sharpWeight(v, median) : 1,
+        };
+        entry.index = arrivals.length;
+        arrivals.push(entry);
+        group.userData.thumbnails = Number(group.userData.thumbnails ?? 0) + (max ? 1 : 0);
+        stats.photoLevel ??= max ? "coarse" : "full";
+      })
+      .catch(() => {
+        if (!abort.signal.aborted) entry.retry = Date.now() + RETRY_MS;
+      })
+      .finally(() => {
+        if (entry.thumbLoad === abort) entry.thumbLoad = undefined;
+        if (!closed) invalidate();
+      });
+  }
+  let fullPixels = 0;
+  function loadFull(entry: Entry) {
+    const abort = new AbortController();
+    entry.fullLoad = abort;
+    void decode(entry.element, 0, abort.signal)
+      .then(({ bitmap, pixels }) => {
+        if (abort.signal.aborted || entry.full) {
+          bitmap.close();
+          return;
+        }
+        entry.full = { bitmap, pixels };
+        for (const cell of entry.users) bind(cell);
+        stats.photoLevel = "full";
+      })
+      .catch(() => {
+        if (!abort.signal.aborted) entry.retry = Date.now() + RETRY_MS;
+      })
+      .finally(() => {
+        if (entry.fullLoad === abort) entry.fullLoad = undefined;
+        if (!closed) invalidate();
+      });
+  }
+
+  // Selection: each cell's photos, from the columns of the photos that see it.
+  function choosePhotos(cell: Cell) {
+    cell.dirty = false;
+    const picked = choose(cell.columns, SLOTS);
+    const before = new Set(cell.chosen);
+    cell.chosen = picked;
+    for (const id of picked) {
+      before.delete(id);
+      entries.get(id)?.users.add(cell);
+    }
+    for (const id of before) {
+      const entry = entries.get(id);
+      if (!entry) continue;
+      entry.users.delete(cell);
+      idle(entry);
+    }
+    bind(cell);
+    // A newly shown photo wants its full frame: decide that on the next frame.
+    if (picked.some((id) => !entries.get(id)?.full) && !closed) invalidate();
+  }
+  const eye = () => camera.position;
+  function work() {
+    const until = performance.now() + WORK_MS;
+    const pending = [...cells].filter((c) => c.cursor < arrivals.length || c.dirty);
+    if (!pending.length) return false;
+    if (pending.length > 1)
+      pending.sort((a, b) => a.centre.distanceToSquared(eye()) - b.centre.distanceToSquared(eye()));
+    for (const cell of pending) {
+      while (cell.cursor < arrivals.length) {
+        const entry = arrivals[cell.cursor++];
+        if (!entry?.photo) continue;
+        const values = column(entry.photo, cell.samples);
+        if (values) {
+          cell.columns.set(entry.element.id, values);
+          cell.dirty = true;
+        }
+      }
+      if (cell.dirty) choosePhotos(cell);
+      if (performance.now() > until) return true;
+    }
+    return false;
+  }
+
+  const skin: Skin = {
+    surface(geometry, color, pose) {
+      const node = new T.Group();
+      if (pose) {
+        node.position.fromArray(pose);
+        node.quaternion.fromArray(pose, 3).normalize();
+      }
+      node.updateMatrix();
+      const parts = split(geometry);
+      const owned: { cell: Cell; material: T.ShaderMaterial; geometry: T.BufferGeometry }[] = [];
+      for (const part of parts) {
+        const skinned = projected(cutaway, color || 0xd5dbe2);
+        const { material } = skinned;
+        const surface = new T.Mesh(part, material);
+        surface.userData.pick = true;
+        node.add(surface);
+        const s = samples(part, node.matrix);
+        part.computeBoundingSphere();
+        const cell: Cell = {
+          bind: (slots) => skinned.bind(slots),
+          samples: s,
+          columns: new Map(),
+          cursor: 0,
+          chosen: [],
+          dirty: false,
+          centre: (part.boundingSphere?.center.clone() ?? new T.Vector3()).applyMatrix4(
+            node.matrix,
+          ),
+        };
+        surface.onAfterRender = () => {
+          if (!stats.photoAt && cell.chosen.length) stats.photoAt = String(Date.now());
+        };
+        cells.add(cell);
+        owned.push({ cell, material, geometry: part });
+      }
+      if (!closed) invalidate();
+      return {
+        node,
+        back() {
+          for (const { material } of owned)
+            material.polygonOffsetFactor = material.polygonOffsetUnits = 4;
+        },
+        dispose() {
+          node.removeFromParent();
+          for (const { cell, material, geometry: part } of owned) {
+            cells.delete(cell);
+            for (const id of cell.chosen) {
+              const entry = entries.get(id);
+              entry?.users.delete(cell);
+              if (entry) idle(entry);
+            }
+            material.dispose();
+            part.dispose();
+          }
+          if (!parts.includes(geometry)) geometry.dispose();
+        },
+      };
+    },
+  };
+  const shape = meshWith(context, skin);
+  group.add(shape.group);
+  group.userData.mesh = shape.group;
+
+  // After the build: the published textured mesh.
+  const built = new T.Group();
+  built.name = "mesh-lod";
+  group.add(built);
+  const tiles = new Map<string, { row: LodRow; node: T.Object3D }>();
+  const reads = new Map<string, AbortController>();
+  const failedTiles = new Map<string, number>();
+  let loader: Promise<{ parse: (data: ArrayBuffer) => Promise<T.Object3D> }> | undefined;
+  const gltf = () =>
+    (loader ??= import("three/examples/jsm/loaders/GLTFLoader.js").then(({ GLTFLoader }) => {
+      const instance = new GLTFLoader();
+      return {
+        parse: async (data: ArrayBuffer) => (await instance.parseAsync(data, "")).scene,
+      };
+    }));
+  async function glb(url: string, signal: AbortSignal) {
+    if (/^(https?:)?\/\//.test(url)) {
+      const response = await fetch(url, { signal });
+      if (!response.ok) throw Error("Mesh unavailable");
+      return response.arrayBuffer();
+    }
+    if (!bytes) throw Error("Mesh unavailable");
+    return bytes(url, signal);
+  }
+  function readTile(row: LodRow) {
+    const abort = new AbortController();
+    reads.set(row.key, abort);
+    void Promise.all([glb(row.url, abort.signal), gltf()])
+      .then(async ([data, { parse }]) => {
+        const node = await parse(data);
+        if (abort.signal.aborted || closed) {
+          release(node);
+          return;
+        }
+        unlit(node, row.lod, cutaway);
+        node.name = "lod:" + String(row.lod);
+        built.add(node);
+        tiles.set(row.key, { row, node });
+      })
+      .catch(() => {
+        if (abort.signal.aborted) return;
+        failedTiles.set(row.key, Date.now() + RETRY_MS);
+        // Retry on a frame of its own: a finished scan may never draw another.
+        setTimeout(() => {
+          if (!closed) invalidate();
+        }, RETRY_MS + 10);
+      })
+      .finally(() => {
+        reads.delete(row.key);
+        if (!closed) invalidate();
+      });
+  }
+  /** Draw the build's levels; true once the live textured mesh can go. */
+  function builds(elements: readonly Element[]) {
+    const rows = lodRows(elements);
+    const keys = new Set(rows.map((r) => r.key));
+    for (const [key, tile] of tiles)
+      if (!keys.has(key)) {
+        release(tile.node);
+        tiles.delete(key);
+      }
+    for (const [key, abort] of reads) if (!keys.has(key)) abort.abort();
+    if (!rows.length) {
+      delete stats.realLod;
+      return false;
+    }
+    const { visible, next, liveHidden } = plan(rows, new Set(tiles.keys()), camera.position);
+    for (const { row, node } of tiles.values()) node.visible = visible.has(row.lod);
+    for (const row of next) {
+      if (reads.size >= LOD_READS) break;
+      if (reads.has(row.key) || (failedTiles.get(row.key) ?? 0) > Date.now()) continue;
+      readTile(row);
+    }
+    stats.realLod = [...visible].join(" ");
+    return liveHidden;
+  }
+
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let rows: readonly Element[] | undefined;
+  return {
+    group,
+    frame(ms) {
+      if (!group.visible) return;
+      const elements = state.at(ms).elements;
+      const hidden = builds(elements);
+      shape.group.visible = !hidden;
+      stats.realLive = String(!hidden);
+      if (hidden) return;
+      shape.frame?.(ms);
+      if (elements !== rows) {
+        rows = elements;
+        const photos = new Map(
+          elements
+            .filter((e) => e.layer === "photo" && e.class === "keyframe")
+            .map((e) => [e.id, e]),
+        );
+        for (const entry of [...entries.values()]) {
+          const e = photos.get(entry.element.id);
+          if (e?.version !== entry.element.version) forget(entry);
+        }
+        for (const [id, e] of photos)
+          if (!entries.has(id))
+            entries.set(id, { element: e, turn: 0, retry: 0, users: new Set(), index: -1 });
+      }
+      if (ready) {
+        const now = Date.now();
+        const distance = (entry: Entry) =>
+          new T.Vector3().fromArray(entry.element.pose).distanceToSquared(eye());
+        let busy = 0;
+        const missing: Entry[] = [];
+        const wanted: Entry[] = [];
+        let fulls = 0;
+        for (const entry of entries.values()) {
+          if (entry.thumbLoad) busy++;
+          if (entry.fullLoad) fulls++;
+          if (!entry.photo && !entry.thumbLoad && entry.retry <= now) missing.push(entry);
+          else if (entry.users.size && !entry.full && !entry.fullLoad && entry.retry <= now)
+            wanted.push(entry);
+        }
+        missing.sort((a, b) => distance(a) - distance(b));
+        for (const entry of missing) {
+          if (busy >= THUMBS) break;
+          busy++;
+          loadThumb(entry);
+        }
+        // Sharpen the photos on screen nearest the camera, within the GPU budget.
+        wanted.sort((a, b) => distance(a) - distance(b));
+        fullPixels = 0;
+        const held: Entry[] = [];
+        for (const entry of entries.values())
+          if (entry.full) {
+            fullPixels += entry.full.bitmap.width * entry.full.bitmap.height;
+            held.push(entry);
+          }
+        held.sort((a, b) => distance(b) - distance(a));
+        for (const entry of wanted) {
+          if (fulls >= FULLS) break;
+          const area = (entry.thumb?.bitmap.width ?? 0) * (entry.thumb?.bitmap.height ?? 0);
+          // A full frame is about (full / thumb)² larger; assume 4× when unknown.
+          const estimate = Math.max(area * 4, 1);
+          for (let far = held[0]; far?.full && fullPixels + estimate > FULL_PIXELS; far = held[0]) {
+            if (distance(far) < distance(entry) * HYSTERESIS * HYSTERESIS) break;
+            held.shift();
+            fullPixels -= far.full.bitmap.width * far.full.bitmap.height;
+            dropFull(far);
+          }
+          if (fullPixels + estimate > FULL_PIXELS) break;
+          fulls++;
+          fullPixels += estimate;
+          loadFull(entry);
+        }
+        const retryAt = [...entries.values()].reduce(
+          (soonest, e) => (e.retry > now ? Math.min(soonest, e.retry) : soonest),
+          Infinity,
+        );
+        if (retryAt < Infinity && !retry)
+          retry = setTimeout(() => {
+            retry = undefined;
+            invalidate();
+          }, retryAt - now);
+      }
+      if (work()) invalidate();
+      let textured = 0;
+      for (const cell of cells) if (cell.chosen.length) textured++;
+      stats.realPhotos = String(arrivals.filter(Boolean).length);
+      stats.realFull = String([...entries.values()].filter((e) => e.full).length);
+      stats.realCells = String(cells.size);
+      stats.realTextured = String(textured);
+    },
+    packet: shape.packet,
+    leave: shape.leave,
+    dispose() {
+      closed = true;
+      clearTimeout(retry);
+      void shape.dispose?.();
+      for (const abort of reads.values()) abort.abort();
+      for (const { node } of tiles.values()) release(node);
+      tiles.clear();
+      for (const entry of [...entries.values()]) forget(entry);
+    },
+  };
+};

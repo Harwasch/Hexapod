@@ -34,8 +34,9 @@ test("bench: Office place load, orbit fps and heap", async ({ page }) => {
       mark("canvas", !!canvas);
       mark("mesh", Number(stage?.dataset.mesh ?? 0) > 0);
       mark("photo", !!canvas?.dataset.photoAt);
-      mark("splats", Number(canvas?.dataset.splats ?? 0) > 0);
-      mark("settled", canvas?.dataset.splatSettled === "true");
+      // Real is the photo-textured mesh: first textured cell, first full-resolution photo.
+      mark("textured", Number(canvas?.dataset.realTextured ?? 0) > 0);
+      mark("sharp", Number(canvas?.dataset.realFull ?? 0) > 0);
     };
     new MutationObserver(seen).observe(document, {
       subtree: true,
@@ -53,8 +54,8 @@ test("bench: Office place load, orbit fps and heap", async ({ page }) => {
   const canvas = stage.locator("canvas");
   await expect(stage).toHaveAttribute("data-mesh", String(chunks), { timeout: 60000 });
   const meshAll = await page.evaluate(() => performance.now());
-  await expect(canvas).toHaveAttribute("data-splats", /^[1-9]/, { timeout: 60000 });
-  await expect(canvas).toHaveAttribute("data-splat-settled", "true", { timeout: 90000 });
+  await expect(canvas).toHaveAttribute("data-real-textured", /^[1-9]/, { timeout: 60000 });
+  await expect(canvas).toHaveAttribute("data-real-full", /^[1-9]/, { timeout: 90000 });
   // Quiet window for the time-to-interactive rule: 5 s with no long task.
   await page.waitForTimeout(5000);
   const load = await page.evaluate(() => {

@@ -164,7 +164,7 @@ print(json.dumps([evidence(walk(mesh,None,83)[0]),evidence(walk(mesh,-0.84,109)[
         ),
       )
       .toBe(true);
-    await expect(page.locator(".stage canvas")).toHaveAttribute("data-splats", /^[1-9]/);
+    await expect(page.locator(".stage canvas")).toHaveAttribute("data-real-textured", /^[1-9]/);
     await shot("place-timeline");
     await panel.getByRole("button", { name: "Move scan 2" }).click();
     await panel.getByLabel("Destination").selectOption(other.sceneId);

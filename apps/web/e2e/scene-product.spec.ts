@@ -96,7 +96,7 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
     await expect(stage).toHaveAttribute("data-mesh", /^[1-9]/);
     await expect(stage).toHaveAttribute("data-keyframes", /^[1-9]/);
     await shot("keyframes");
-    await expect(stage.locator("canvas")).toHaveAttribute("data-splats", /^[1-9]/, {
+    await expect(stage.locator("canvas")).toHaveAttribute("data-real-textured", /^[1-9]/, {
       timeout: 30000,
     });
     await shot("buildup");
@@ -182,7 +182,7 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
     await expect(stage).toHaveAttribute("data-tiles", "0");
     await expect(stage).toHaveAttribute("data-cameras", "1");
     await layer("Real").click();
-    await expect(stage.locator("canvas")).toHaveAttribute("data-splats", /^[1-9]/);
+    await expect(stage.locator("canvas")).toHaveAttribute("data-real-textured", /^[1-9]/);
     await shot("history-scan");
     await page.getByRole("button", { name: "Now", exact: true }).click();
     await expect(stage).toHaveAttribute("data-moved", "1");

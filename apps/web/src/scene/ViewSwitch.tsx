@@ -25,11 +25,7 @@ export function ViewSwitch({
             aria-pressed={on.includes(layer)}
             title={
               layer === "Photo" && coverage
-                ? "Observed · " +
-                  String(coverage.frames) +
-                  " frames · Inferred · " +
-                  coverage.splats.toLocaleString() +
-                  " splats"
+                ? "Observed · " + String(coverage.frames) + " frames"
                 : layer
             }
             onClick={() => change([layer, ...on.filter((n) => n === "Cameras" || n === "Live")])}

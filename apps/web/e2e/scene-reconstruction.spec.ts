@@ -141,6 +141,9 @@ test("a place builds up from recorded frames and a live phone", async ({ page })
   await expect(stage).toHaveAttribute("data-mesh-visible", "true");
   await expect(stage).toHaveAttribute("data-mesh", "2");
   // The Mesh layer is displaying photo depth fallback, not stored room planes.
+  // The cut (off by default) fits walls only while on; keep it on from here.
+  await page.getByRole("button", { name: "Cutaway" }).click();
+  await expect(stage).toHaveAttribute("data-cutaway", "true");
   await expect(stage).toHaveAttribute("data-walls", "0");
   await toggle("Trail");
   await toggle("Live");

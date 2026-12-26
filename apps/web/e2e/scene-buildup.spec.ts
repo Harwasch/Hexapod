@@ -13,7 +13,7 @@ test.use({
   trace: "off",
 });
 
-test("scan projects the phone image, then draws additive Spark tiles", async ({ page }) => {
+test("scan projects the phone image onto the LiDAR mesh, then sharpens it", async ({ page }) => {
   const state = resolve(tmpdir(), "room-" + randomUUID());
   const env = { ...process.env, LIVE_STATE: state };
   const stamp = state + "/first-frame";
@@ -52,27 +52,21 @@ test("scan projects the phone image, then draws additive Spark tiles", async ({ 
         path: resolve(live, "../../docs/images/live-reality/keyframes.jpg"),
         quality: 80,
       });
-    await expect.poll(() => count("splat-at"), { timeout: 30000 }).toBeGreaterThan(start);
-    const splat = (await count("splat-at")) - start;
-    const first = await count("first-splats");
-    expect(first).toBeGreaterThan(0);
-    await expect.poll(() => count("splats")).toBeGreaterThan(first);
-    await expect.poll(() => count("tiles")).toBeGreaterThan(1);
-    console.info("BUILDUP", JSON.stringify({ photo, splat, first, grown: await count("splats") }));
+    // The photo lands on the LiDAR mesh, then its full frame sharpens it. No splat in Real.
+    await expect.poll(() => count("real-textured"), { timeout: 30000 }).toBeGreaterThan(0);
+    await expect.poll(() => count("real-full"), { timeout: 30000 }).toBeGreaterThan(0);
+    console.info("BUILDUP", JSON.stringify({ photo, textured: await count("real-textured") }));
     expect(photo).toBeLessThan(2000);
-    expect(splat).toBeGreaterThan(photo);
-    expect(splat).toBeLessThan(30000);
-    if (shots) {
-      await expect.poll(() => count("tiles")).toBeGreaterThanOrEqual(3);
+    expect(await count("splats")).toBe(0);
+    if (shots)
       await page.screenshot({
         path: resolve(live, "../../docs/images/live-reality/buildup.jpg"),
         quality: 80,
       });
-    }
     await expect(page.locator('[data-sensor="iPhone"]')).toContainText("Simulated");
     await expect(page.getByRole("button", { name: "Real", exact: true })).toHaveAttribute(
       "title",
-      /Inferred/,
+      /Observed · \d+ frames/,
     );
     expect(errors).toEqual([]);
   } finally {
