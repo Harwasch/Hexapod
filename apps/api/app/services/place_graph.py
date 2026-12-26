@@ -25,6 +25,7 @@ from __future__ import annotations
 import heapq
 import logging
 import math
+import time
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -286,19 +287,21 @@ def anchor_of(scans: list[SceneScan]) -> SceneScan | None:
     return min(placed or scans, key=lambda x: (x.started_at, str(x.id)), default=None)
 
 
-def place_scans(db: Session, place: UUID) -> list[SceneScan]:
-    return list(
-        db.scalars(
-            select(SceneScan)
-            .where(
-                SceneScan.scene_id == place,
-                SceneScan.deleted_at.is_(None),
-                SceneScan.sensor_id.is_not(None),
-                SceneScan.result != "pending",
-            )
-            .order_by(SceneScan.started_at, SceneScan.id)
+def place_scans(db: Session, place: UUID, *, fresh: bool = False) -> list[SceneScan]:
+    """`fresh`: reload rows this session read before, as a writer under the lock must."""
+    stmt = (
+        select(SceneScan)
+        .where(
+            SceneScan.scene_id == place,
+            SceneScan.deleted_at.is_(None),
+            SceneScan.sensor_id.is_not(None),
+            SceneScan.result != "pending",
         )
+        .order_by(SceneScan.started_at, SceneScan.id)
     )
+    if fresh:
+        stmt = stmt.execution_options(populate_existing=True)
+    return list(db.scalars(stmt))
 
 
 def start_link(db: Session, place: UUID, scan: SceneScan, fit: Fit, now: datetime) -> None:
@@ -935,97 +938,195 @@ def describe(view: View, centres: Array, idf: Array) -> Array:
     return out / norm if norm else out
 
 
-def realign(db: Session, place_id: UUID, scan_id: UUID) -> dict[str, Any]:
-    """Compare all of a stopped scan's keyframes with all others in the place, link every
-    scan it verifiably overlaps, and settle the place. The caller commits."""
-    from app.api.v1.scenes import scene
+#: A re-align compares the new scan with at most this many other scans, the most recent.
+MAX_REALIGN_SCANS = 12
+#: And stops starting new verifications once it has spent this long comparing.
+REALIGN_BUDGET_S = 20.0
 
-    head = scene(db, place_id, lock=True)
-    scan = db.get(SceneScan, scan_id, with_for_update=True)
-    if not scan or scan.scene_id != head.id or scan.deleted_at or not scan.sensor_id:
+
+@dataclass
+class Candidate:
+    other: UUID
+    relative: Array
+    sigma: tuple[float, float]
+    stats: dict[str, Any]
+
+
+@dataclass
+class Comparison:
+    """What a re-align found, read without locks (`compare`), for `apply_plan` to write.
+
+    `poses` are the scans' poses when their views were read: a link's transform is in
+    scan frames (P_other^-1 @ fit @ P_this), valid whatever moved since, provided both
+    poses are the ones the views were read under. A pose that changed between the read
+    and the lock drops its candidate instead.
+    """
+
+    place_id: UUID
+    scan_id: UUID
+    mine: list[View]
+    poses: dict[UUID, list[float]]
+    candidates: list[Candidate] = field(default_factory=list)
+    tried: list[dict[str, Any]] = field(default_factory=list)
+
+
+def _refused_and_existing(
+    db: Session, place: UUID, scan: UUID, scans: list[SceneScan]
+) -> tuple[set[frozenset[UUID]], set[frozenset[UUID]]]:
+    # A person undid a link from this scan: never link it again to that scene.
+    group = {x.id: x.scene_group or x.id for x in scans}
+    undone = {
+        group.get(r.b_scan_id if r.a_scan_id == scan else r.a_scan_id)
+        for r in db.scalars(
+            select(PlaceLink).where(
+                PlaceLink.scene_id == place,
+                PlaceLink.removed_reason == "undone",
+                (PlaceLink.a_scan_id == scan) | (PlaceLink.b_scan_id == scan),
+            )
+        )
+    }
+    refused = {frozenset((scan, k)) for k, g in group.items() if g in undone}
+    existing = {
+        frozenset((r.a_scan_id, r.b_scan_id))
+        for r in db.scalars(
+            select(PlaceLink).where(
+                PlaceLink.scene_id == place,
+                PlaceLink.removed_at.is_(None),
+                PlaceLink.kind == "vision",
+            )
+        )
+    }
+    return refused, existing
+
+
+def compare(
+    db: Session,
+    place_id: UUID,
+    scan_id: UUID,
+    *,
+    max_scans: int | None = None,
+    budget_s: float | None = None,
+) -> Comparison:
+    """The expensive half of a re-align, without locks: the stopped scan's keyframes
+    against the `max_scans` most recent other scans of the place, each verified pair
+    solved until `budget_s` is spent. Writes nothing."""
+    max_scans = MAX_REALIGN_SCANS if max_scans is None else max_scans
+    budget_s = REALIGN_BUDGET_S if budget_s is None else budget_s
+    deadline = time.monotonic() + budget_s
+    scan = db.get(SceneScan, scan_id)
+    if not scan or scan.scene_id != place_id or scan.deleted_at or not scan.sensor_id:
         raise NotFoundError("scan", scan_id)
     if scan.stopped_at is None:
         raise ConflictError("Scan still recording")
     now = utcnow()
-    batch = uuid4()
-    scans = place_scans(db, head.id)
-    by_id = {x.id: x for x in scans}
-    views = scan_views(db, head.id, scans, now)
+    scans = place_scans(db, place_id)
+    others_by_time = sorted(
+        (x for x in scans if x.id != scan.id), key=lambda x: (x.started_at, str(x.id))
+    )[::-1][:max_scans]
+    chosen = [scan, *others_by_time]
+    views = scan_views(db, place_id, chosen, now)
     mine = views.get(scan.id, [])
-    refresh_relocalized(db, scan, mine)
+    plan = Comparison(place_id, scan.id, mine, {x.id: list(x.pose) for x in chosen})
     others = {k: v for k, v in views.items() if k != scan.id and v}
-    tried: list[dict[str, Any]] = []
-    if mine and others:
-        everything = mine + [v for vs in others.values() for v in vs]
-        vocab = vocabulary(everything)
-        assert vocab is not None
-        centres, idf = vocab
-        keys = [describe(v, centres, idf) for v in mine]
-        # Per scan: its views most like the new scan's, and the new views most like
-        # those. Verifying every pair would be views x views SIFT matches per scan.
-        shortlist: dict[UUID, tuple[list[int], list[int]]] = {}
-        for other, refs in others.items():
-            sims = np.array([[float(describe(v, centres, idf) @ k) for v in refs] for k in keys])
-            theirs = np.argsort(-sims.max(0))[:SHORTLIST]
-            ours = np.argsort(-sims[:, theirs].max(1))[:SHORTLIST]
-            shortlist[other] = (sorted(ours.tolist()), sorted(theirs.tolist()))
-        # A person undid a link from this scan: never link it again to that scene.
-        group = {x.id: x.scene_group or x.id for x in scans}
-        undone = {
-            group.get(r.b_scan_id if r.a_scan_id == scan.id else r.a_scan_id)
-            for r in db.scalars(
-                select(PlaceLink).where(
-                    PlaceLink.scene_id == head.id,
-                    PlaceLink.removed_reason == "undone",
-                    (PlaceLink.a_scan_id == scan.id) | (PlaceLink.b_scan_id == scan.id),
-                )
-            )
-        }
-        refused = {frozenset((scan.id, k)) for k, g in group.items() if g in undone}
-        existing = {
-            frozenset((r.a_scan_id, r.b_scan_id))
-            for r in db.scalars(
-                select(PlaceLink).where(
-                    PlaceLink.scene_id == head.id,
-                    PlaceLink.removed_at.is_(None),
-                    PlaceLink.kind == "vision",
-                )
-            )
-        }
-        for other, (js, is_) in sorted(shortlist.items(), key=lambda kv: str(kv[0])):
-            pair = frozenset((scan.id, other))
-            if pair in refused or pair in existing:
-                continue
-            fit = solve([mine[j] for j in js], [others[other][i] for i in is_])
-            tried.append(
+    if not (mine and others):
+        return plan
+    everything = mine + [v for vs in others.values() for v in vs]
+    vocab = vocabulary(everything)
+    assert vocab is not None
+    centres, idf = vocab
+    keys = [describe(v, centres, idf) for v in mine]
+    # Per scan: its views most like the new scan's, and the new views most like
+    # those. Verifying every pair would be views x views SIFT matches per scan.
+    shortlist: dict[UUID, tuple[list[int], list[int]]] = {}
+    for other, refs in others.items():
+        sims = np.array([[float(describe(v, centres, idf) @ k) for v in refs] for k in keys])
+        theirs = np.argsort(-sims.max(0))[:SHORTLIST]
+        ours = np.argsort(-sims[:, theirs].max(1))[:SHORTLIST]
+        shortlist[other] = (sorted(ours.tolist()), sorted(theirs.tolist()))
+    refused, existing = _refused_and_existing(db, place_id, scan.id, scans)
+    for other, (js, is_) in sorted(shortlist.items(), key=lambda kv: str(kv[0])):
+        pair = frozenset((scan.id, other))
+        if pair in refused or pair in existing:
+            continue
+        if time.monotonic() > deadline:
+            plan.tried.append(
                 {
                     "scanId": str(other),
-                    "views": [len(js), len(is_)],
-                    "automatic": bool(fit and fit.automatic),
-                    "stats": fit.stats if fit else None,
+                    "views": [0, 0],
+                    "automatic": False,
+                    "stats": None,
+                    "skipped": "budget",
                 }
             )
-            if not fit or not fit.automatic:
-                continue
-            # fit maps this scan's place coordinates onto the other's: in scan frames,
-            # this scan's frame to the other's is P_other^-1 @ fit @ P_this.
-            relative = np.linalg.inv(matrix(by_id[other].pose)) @ fit.transform @ matrix(scan.pose)
-            link(
-                db,
-                head.id,
-                scan,
-                by_id[other],
-                "vision",
-                relative,
-                vision_sigma(fit),
-                dict(fit.stats),
-                batch,
-                now,
-            )
+            continue
+        fit = solve([mine[j] for j in js], [others[other][i] for i in is_])
+        plan.tried.append(
+            {
+                "scanId": str(other),
+                "views": [len(js), len(is_)],
+                "automatic": bool(fit and fit.automatic),
+                "stats": fit.stats if fit else None,
+            }
+        )
+        if not fit or not fit.automatic:
+            continue
+        # fit maps this scan's place coordinates onto the other's: in scan frames,
+        # this scan's frame to the other's is P_other^-1 @ fit @ P_this.
+        relative = (
+            np.linalg.inv(matrix(plan.poses[other])) @ fit.transform @ matrix(plan.poses[scan.id])
+        )
+        plan.candidates.append(Candidate(other, relative, vision_sigma(fit), dict(fit.stats)))
+    return plan
+
+
+def apply_plan(db: Session, plan: Comparison) -> dict[str, Any]:
+    """The cheap half: lock the place, re-check what `compare` read, write the links that
+    still hold and settle the place. The caller commits."""
+    from app.api.v1.scenes import scene
+
+    head = scene(db, plan.place_id, lock=True)
+    scan = db.get(SceneScan, plan.scan_id, with_for_update=True, populate_existing=True)
+    if not scan or scan.scene_id != head.id or scan.deleted_at or not scan.sensor_id:
+        raise NotFoundError("scan", plan.scan_id)
+    if scan.stopped_at is None:
+        raise ConflictError("Scan still recording")
+    now = utcnow()
+    batch = uuid4()
+    scans = place_scans(db, head.id, fresh=True)
+    by_id = {x.id: x for x in scans}
+    refresh_relocalized(db, scan, plan.mine)
+    refused, existing = _refused_and_existing(db, head.id, scan.id, scans)
+    for candidate in plan.candidates:
+        other = by_id.get(candidate.other)
+        pair = frozenset((scan.id, candidate.other))
+        if other is None or pair in refused or pair in existing:
+            continue
+        if list(other.pose) != plan.poses[other.id] or list(scan.pose) != plan.poses[scan.id]:
+            # Moved between the read and the lock: its views may be torn; next re-align.
+            continue
+        link(
+            db,
+            head.id,
+            scan,
+            other,
+            "vision",
+            candidate.relative,
+            candidate.sigma,
+            candidate.stats,
+            batch,
+            now,
+        )
     scan.realigned_at = now
     summary = settle(db, head, "realign", now, batch)
-    summary["compared"] = tried
+    summary["compared"] = plan.tried
     return summary
+
+
+def realign(db: Session, place_id: UUID, scan_id: UUID) -> dict[str, Any]:
+    """Compare a stopped scan's keyframes with the place's other scans (`compare`), link
+    every scan it verifiably overlaps and settle the place (`apply_plan`). The caller
+    commits. The comparison takes no lock; only the write holds the place."""
+    return apply_plan(db, compare(db, place_id, scan_id))
 
 
 def refresh_relocalized(db: Session, scan: SceneScan, views: list[View]) -> None:

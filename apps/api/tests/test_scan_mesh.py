@@ -565,14 +565,16 @@ def test_stop_without_an_upload_realigns_the_place(
     from app.services import place_graph
 
     calls: list[tuple[uuid.UUID, uuid.UUID]] = []
+    applied: list[uuid.UUID] = []
 
-    def realign(_db: Session, place: uuid.UUID, scan: uuid.UUID) -> dict[str, Any]:
+    def compare(_db: Session, place: uuid.UUID, scan: uuid.UUID) -> Any:
         calls.append((place, scan))
-        return {}
+        return place_graph.Comparison(place, scan, [], {})
 
-    monkeypatch.setattr(place_graph, "realign", realign)
+    monkeypatch.setattr(place_graph, "compare", compare)
+    monkeypatch.setattr(place_graph, "apply_plan", lambda _db, plan: applied.append(plan.scan_id))
     place, scan = stopped_scan(client)
-    assert calls == [(uuid.UUID(place), scan)]
+    assert calls == [(uuid.UUID(place), scan)] and applied == [scan]
     # A second Stop is a no-op; a scan with an archive waits for its build instead.
     assert client.post(f"{ROOT}/phone/{scan}/stop", headers=PHONE).status_code == 200
     other = uuid.uuid4()
@@ -580,6 +582,50 @@ def test_stop_without_an_upload_realigns_the_place(
     upload(client, other)
     client.post(f"{ROOT}/phone/{other}/stop", headers=PHONE)
     assert len(calls) == 1
+
+
+def test_stop_answers_before_the_realign_and_compares_without_the_place_lock(
+    client: TestClient, db: Session, engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlalchemy import text
+
+    from app.services import place_graph
+
+    seen: list[tuple[bool, bool]] = []
+
+    def compare(_db: Session, place: uuid.UUID, scan: uuid.UUID) -> Any:
+        # Another connection: Stop has committed, and nobody holds the place row.
+        with engine.connect() as other:
+            other.execute(text("SET lock_timeout = '1s'"))
+            stopped = other.execute(
+                text("SELECT stopped_at IS NOT NULL FROM scene_scans WHERE id = :id"),
+                {"id": scan},
+            ).scalar()
+            free = other.execute(
+                text("SELECT true FROM scenes WHERE id = :id FOR UPDATE NOWAIT"), {"id": place}
+            ).scalar()
+            other.rollback()
+        seen.append((bool(stopped), bool(free)))
+        return place_graph.Comparison(place, scan, [], {})
+
+    monkeypatch.setattr(place_graph, "compare", compare)
+    monkeypatch.setattr(place_graph, "apply_plan", lambda *_: {})
+    order: list[str] = []
+    from app.api.v1 import scenes
+
+    original = scenes.realign_without_upload
+
+    def task(*args: Any) -> None:
+        order.append("realign")
+        original(*args)
+
+    monkeypatch.setattr(scenes, "realign_without_upload", task)
+    scan = uuid.uuid4()
+    client.post(ROOT + "/phone", headers=PHONE, json={"name": "Room", "scanId": str(scan)})
+    stopped = client.post(f"{ROOT}/phone/{scan}/stop", headers=PHONE)
+    assert stopped.status_code == 200
+    # Queued as a background task (run after the response is sent), not inside Stop.
+    assert order == ["realign"] and seen == [(True, True)]
 
 
 def test_a_failed_realign_never_fails_stop(
@@ -590,11 +636,86 @@ def test_a_failed_realign_never_fails_stop(
     def boom(*_: Any) -> None:
         raise RuntimeError("no views")
 
-    monkeypatch.setattr(place_graph, "realign", boom)
+    monkeypatch.setattr(place_graph, "compare", boom)
     scan = uuid.uuid4()
     grant = client.post(ROOT + "/phone", headers=PHONE, json={"name": "Room", "scanId": str(scan)})
     stopped = client.post(f"{ROOT}/phone/{scan}/stop", headers=PHONE)
     assert stopped.status_code == 200 and stopped.json()["id"] == grant.json()["sceneId"]
+
+
+def realign_place(db: Session, others: int) -> tuple[Scene, list[SceneScan]]:
+    head = Scene(id=uuid.uuid4(), name="House", phone_owned=True)
+    db.add(head)
+    db.flush()
+    scans = []
+    for i in range(others + 1):
+        phone = Sensor(
+            id=uuid.uuid4(), scene_id=head.id, name=f"p{i}", kind="phone", simulated=False
+        )
+        db.add(phone)
+        db.flush()
+        scan = SceneScan(
+            id=uuid.uuid4(),
+            scene_id=head.id,
+            sensor_id=phone.id,
+            started_at=STARTED + timedelta(minutes=i),
+            stopped_at=STARTED + timedelta(minutes=i, seconds=30),
+            pose=[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+            result="new",
+            scene_group=None,
+        )
+        db.add(scan)
+        scans.append(scan)
+    db.commit()
+    return head, scans
+
+
+def test_compare_reads_only_the_most_recent_scans_within_its_budget(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services import place_graph
+
+    head, scans = realign_place(db, 4)
+    newest = scans[-1]
+    read: list[list[uuid.UUID]] = []
+    solved: list[int] = []
+
+    def views(_db: Session, _place: uuid.UUID, chosen: list[SceneScan], _now: Any) -> Any:
+        read.append([x.id for x in chosen])
+        return {x.id: [object()] for x in chosen}
+
+    monkeypatch.setattr(place_graph, "scan_views", views)
+    monkeypatch.setattr(place_graph, "vocabulary", lambda _v: (None, None))
+    monkeypatch.setattr(place_graph, "describe", lambda *_: np.ones(1))
+    monkeypatch.setattr(place_graph, "solve", lambda *_: solved.append(1))
+    plan = place_graph.compare(db, head.id, newest.id, max_scans=2)
+    # The scan itself, then its two most recent neighbours, never the oldest two.
+    assert read == [[newest.id, scans[3].id, scans[2].id]]
+    assert len(solved) == 2 and not plan.candidates
+    solved.clear()
+    plan = place_graph.compare(db, head.id, newest.id, budget_s=0)
+    assert not solved and {t["skipped"] for t in plan.tried} == {"budget"}
+
+
+def test_apply_plan_rechecks_under_the_lock(db: Session) -> None:
+    from app.models.scene import PlaceLink
+    from app.services import place_graph
+
+    head, (gone, moved, kept, scan) = realign_place(db, 3)
+    poses = {x.id: list(x.pose) for x in (gone, moved, kept, scan)}
+    plan = place_graph.Comparison(head.id, scan.id, [], poses)
+    plan.candidates = [
+        place_graph.Candidate(x.id, np.eye(4), (0.01, 0.1), {"inliers": 50})
+        for x in (gone, moved, kept)
+    ]
+    # Between the unlocked read and the write: one scan deleted, one moved.
+    gone.deleted_at = datetime.now(tz=UTC)
+    moved.pose = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    db.commit()
+    place_graph.apply_plan(db, plan)
+    db.commit()
+    links = db.scalars(select(PlaceLink).where(PlaceLink.kind == "vision")).all()
+    assert [(x.a_scan_id, x.b_scan_id) for x in links] == [(scan.id, kept.id)]
 
 
 def test_relocalized_event_is_kept_for_the_phones_own_scan(client: TestClient, db: Session) -> None:

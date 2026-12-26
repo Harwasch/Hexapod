@@ -24,7 +24,7 @@ from livekit import api
 from pydantic import AwareDatetime
 from sqlalchemy import String, cast, func, select, text, tuple_
 from sqlalchemy.exc import DBAPIError, IntegrityError
-from sqlalchemy.orm import Session, defer
+from sqlalchemy.orm import Session, defer, sessionmaker
 
 from app.api.deps import DbSession, RequireWriteOrPhoneKey, SettingsDep, require_scene_operator
 from app.api.scene_access import RequireBuild, Scope, viewer
@@ -981,7 +981,9 @@ def preview(
 
 
 @router.post("/phone/{scan_id}/stop", dependencies=[RequireWriteOrPhoneKey])
-def stop_scan(scan_id: UUID, request: Request, db: DbSession) -> s.SceneRead:
+def stop_scan(
+    scan_id: UUID, request: Request, db: DbSession, background: BackgroundTasks
+) -> s.SceneRead:
     # Match and transfer take the scan advisory lock, then the place, then
     # the visit. Serialize the founding decision across visits in that order.
     lock_scan(db, scan_id)
@@ -1010,24 +1012,34 @@ def stop_scan(scan_id: UUID, request: Request, db: DbSession) -> s.SceneRead:
             scan.seed = None
         db.commit()
         if scan.capture_id is None:
-            realign_without_upload(db, scan)
-            head = scene(db, scan.scene_id)
+            factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
+            background.add_task(realign_without_upload, factory, scan.scene_id, scan.id)
     return describe(db, head, scan)
 
 
-def realign_without_upload(db: Session, scan: SceneScan) -> None:
+def realign_without_upload(factory: sessionmaker[Session], place: UUID, scan_id: UUID) -> None:
     """A scan stopped with no archive gets no photo pass or mesh build, whose finish
-    re-aligns its place (worker/runner.py `_realign`): re-align it now, on its live
-    keyframes. Best effort after the stop's own commit, so a refusal never fails Stop."""
-    try:
-        place_graph.realign(db, scan.scene_id, scan.id)
-        db.commit()
-    except (ConflictError, InvalidInputError, NotFoundError) as error:
-        db.rollback()
-        logger.warning("Scene re-align skipped for scan %s: %s", scan.id, error)
-    except Exception:
-        db.rollback()
-        logger.exception("Scene re-align failed for scan %s", scan.id)
+    re-aligns its place (worker/runner.py `_realign`): re-align it on its live keyframes.
+
+    A background task, after Stop has committed and answered, in its own session. The
+    comparison (`place_graph.compare`, bounded in scans and seconds) holds no lock; only
+    `apply_plan` takes the place, re-checks and writes. Best effort: a refusal or failure
+    is a log line, and the manual re-align (POST /places/{id}/scans/{scanId}/realign)
+    stays. Not durable: a restart in between drops it, like the worker wake.
+    """
+    with factory() as db:
+        try:
+            plan = place_graph.compare(db, place, scan_id)
+            db.rollback()  # end the read: the write below starts with the lock
+            lock_scan(db, scan_id)
+            place_graph.apply_plan(db, plan)
+            db.commit()
+        except (ConflictError, InvalidInputError, NotFoundError) as error:
+            db.rollback()
+            logger.warning("Scene re-align skipped for scan %s: %s", scan_id, error)
+        except Exception:
+            db.rollback()
+            logger.exception("Scene re-align failed for scan %s", scan_id)
 
 
 @router.post("/{scene_id}/build", dependencies=[RequireBuild])
