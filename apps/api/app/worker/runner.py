@@ -128,6 +128,7 @@ from app.worker.pipeline_bridge import (
     live_checkpoint_keys,
     live_records,
     mesh_cache,
+    mesh_estimate,
     plan_recipe,
     read_live_payload,
     run_cost,
@@ -294,8 +295,9 @@ class JobSupervisor:
             load_impl_modules(self._config.impl_modules)
             recipe = resolve_recipe(job.recipe, self._recipe_dir())
             plan = plan_recipe(recipe)
-            stage_params = self._stage_params(db, job, plan)
+            stage_params = None
             if job.recipe == "photo-mesh":
+                stage_params = self._stage_params(db, job, plan)
                 self._mesh_plan(db, job, plan, stage_params)
                 recipe = mesh_cache.plan(recipe, stage_params)
                 plan = plan_recipe(recipe)
@@ -307,6 +309,8 @@ class JobSupervisor:
                 preparation = steps.prepare_step(
                     db, job.id, stage_id=first.id, ordinal=first.index, impl=first.impl.name
                 )
+            if stage_params is None:
+                stage_params = self._stage_params(db, job, plan)
         except (PipelineError, ValueError) as error:
             # A recipe that will not resolve will not resolve on the next attempt either,
             # and neither will a `params` of the wrong shape, so this dead-letters
@@ -1278,10 +1282,8 @@ class JobSupervisor:
         if not scan or not capture or scan.deleted_at:
             return
         identity = mesh_reuse.source(db, self._storage, capture, plan.recipe)
-        if not identity:
-            return
         mesh = params.setdefault("mesh", {})
-        if job.id == scan.build_job_id and not job.params:
+        if identity and job.id == scan.build_job_id and not job.params:
             mesh["_mesh_source"] = identity
             if self._config.mesh_register_revisits and scan.device_hash:
                 prior = db.scalar(
@@ -1316,6 +1318,13 @@ class JobSupervisor:
                 )
             ):
                 raise ValueError("cache expired while resuming refinement")
+            elif self._config.cost_cap_usd:
+                # The hit quoted by the API may have expired on the queue.
+                from app.services.scan_improve import scan_seconds
+
+                full = mesh_estimate.estimate(scan.improve_option, scan_seconds(scan))
+                if full.usd[1] > self._config.cost_cap_usd:
+                    raise ValueError("uncached improvement exceeds the per-job cost cap")
 
     def _recipe_dir(self) -> str | None:
         return str(self._config.recipe_dir) if self._config.recipe_dir else None

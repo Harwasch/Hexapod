@@ -104,3 +104,32 @@ def test_worker_only_uses_its_own_receipt(tmp_path: Path, monkeypatch: Any) -> N
         job.params = {"mesh": {key: "forged"}}
         with pytest.raises(ValueError, match="reserved"):
             params.stage_params(plan, Capture(), job)
+
+
+def test_expiry_before_dispatch_rechecks_cap_and_cannot_restart_a_hit(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import pytest
+
+    from app.models import Job
+    from app.worker.config import WorkerConfig
+    from app.worker.pipeline_bridge import plan_recipe
+    from app.worker.runner import JobSupervisor
+
+    db = Mock()
+    job = Job(id=uuid4(), capture_id=uuid4(), recipe="photo-mesh")
+    scan = SceneScan(capture_id=job.capture_id, improve_job_id=job.id, improve_option="texture")
+    db.scalar.side_effect = [scan, None, scan, uuid4()]
+    plan = plan_recipe(load_recipe("photo-mesh"))
+    worker = JobSupervisor(
+        Mock(),
+        Mock(),
+        WorkerConfig(
+            workdir_root=tmp_path, runner="cloud", cloud_providers=("modal",), cost_cap_usd=0.01
+        ),
+    )
+    monkeypatch.setattr(mesh_reuse, "source", Mock(return_value=None))
+    with pytest.raises(ValueError, match="cost cap"):
+        worker._mesh_plan(db, job, plan, {})
+    with pytest.raises(ValueError, match="resuming"):
+        worker._mesh_plan(db, job, plan, {})
