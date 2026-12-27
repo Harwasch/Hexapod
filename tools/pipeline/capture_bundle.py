@@ -728,6 +728,7 @@ def unpack(archive: Path, destination: Path, segments: Sequence[Path] = ()) -> B
 
 
 MAX_SEGMENT = 8 << 20
+VIDEO_PIECE = 4 << 20
 
 
 def segment_members(data: bytes) -> dict[str, bytes]:
@@ -805,6 +806,28 @@ def phone_photo(path: Path, capture: Bundle) -> tuple[int, str, bytes]:
     return index, digest, jpeg
 
 
+def join_movie(directory: Path, seen: set[str], size: int, digest: str) -> None:
+    """Only the finished whole-file digest is authoritative, including rewritten headers."""
+    if not 0 < size <= MAX_BYTES:
+        raise ArchiveIncompleteError("invalid rgb.mov length")
+    checksum = hashlib.sha256()
+    with (directory / "rgb.mov").open("xb") as movie:
+        for index, offset in enumerate(range(0, size, VIDEO_PIECE)):
+            name = f"rgb.mov.part_{index:08d}"
+            part = directory / name
+            if name not in seen or part.stat().st_size != min(VIDEO_PIECE, size - offset):
+                raise ArchiveIncompleteError(f"missing or truncated {name}")
+            with part.open("rb") as source:
+                while chunk := source.read(1 << 20):
+                    checksum.update(chunk)
+                    movie.write(chunk)
+            part.unlink()
+            seen.remove(name)
+        if movie.tell() != size or checksum.hexdigest() != digest:
+            raise ArchiveIncompleteError("rgb.mov differs from the finished movie")
+    seen.add("rgb.mov")
+
+
 def fill_from_segments(
     destination: Path, seen: set[str], segments: Sequence[Path], budget: int
 ) -> int:
@@ -825,6 +848,7 @@ def fill_from_segments(
         for entry in entries
         if isinstance(entry, dict) and entry.get("path") not in seen and "sha256" in entry
     }
+    movie = wanted.get("rgb.mov")
     added = 0
     if len(segments) > 4096:
         raise ValueError("too many live segments")
@@ -840,7 +864,12 @@ def fill_from_segments(
             # Another copy may survive. read_bundle rejects any remaining hole.
             continue
         for name, payload in members.items():
-            if name not in wanted or wanted[name] != (
+            # Never replace a piece in the final archive with a stale live copy.
+            if movie and name not in seen and re.fullmatch(r"rgb\.mov\.part_[0-9]{8}", name):
+                offset = int(name[-8:]) * VIDEO_PIECE
+                if len(payload) != min(VIDEO_PIECE, movie[0] - offset):
+                    continue
+            elif name not in wanted or wanted[name] != (
                 len(payload),
                 hashlib.sha256(payload).hexdigest(),
             ):
@@ -851,7 +880,10 @@ def fill_from_segments(
             with (destination / name).open("xb") as target:
                 target.write(payload)
             seen.add(name)
-            del wanted[name]
+            wanted.pop(name, None)
+    if movie and "rgb.mov" in wanted:
+        join_movie(destination, seen, *movie)
+        del wanted["rgb.mov"]
     if wanted:
         raise ArchiveIncompleteError(
             f"{len(wanted)} promised members are in no live segment: "

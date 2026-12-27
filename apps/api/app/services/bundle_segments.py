@@ -95,7 +95,7 @@ def to_read(segment: BundleSegment) -> SegmentRead:
         bundle_id=segment.bundle_id,
         bytes=segment.bytes,
         status=segment.status.value,
-        members=[SegmentMember.model_validate(m) for m in segment.members],
+        members=[SegmentMember(path=m["path"], bytes=m["bytes"]) for m in segment.members],
     )
 
 
@@ -168,6 +168,11 @@ def register(
     if not upload_diff.owns_segments(db, bundle_id, device, phone=phone):
         raise NotFoundError("scan", bundle_id)
     names = [m.path for m in payload.members]
+    for member in payload.members:
+        if member.path.startswith("rgb.mov.part_") and (
+            not re.fullmatch(r"rgb\.mov\.part_[0-9]{8}", member.path) or member.bytes != 4 << 20
+        ):
+            raise InvalidInputError("live movie pieces must be full 4 MiB ranges")
     if any(name.startswith("photo_") for name in names) and (
         not photos_enabled() or not _photo_names(names)
     ):
@@ -182,7 +187,7 @@ def register(
         if (
             existing.bundle_id != bundle_id
             or existing.device_hash != device
-            or existing.members != members
+            or to_read(existing).members != payload.members
             or existing.bytes != payload.bytes
         ):
             raise ConflictError("segment identifier belongs to another upload")
@@ -264,6 +269,13 @@ def finish(
         raise InvalidInputError("segment size differs from its member list")
     segment.status = UploadStatus.COMPLETE
     db.commit()
+    # Release the scan lock before reading storage. Cache only server-computed
+    # hashes on immutable objects, never fields supplied by a registering phone.
+    # A racing diff (or a pre-upgrade row) can still verify the object itself.
+    if not is_photo(segment) and (checked := verified(storage, segment)):
+        hashes = {name: digest for name, _, digest in checked}
+        segment.members = [{**m, "sha256": hashes[m["path"]]} for m in segment.members]
+        db.commit()
     return to_read(segment)
 
 

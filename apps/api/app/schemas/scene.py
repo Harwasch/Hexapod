@@ -429,6 +429,7 @@ class LiveReceived(CamelModel):
 
 
 class BundleDiff(CamelModel):
+    video_pieces: bool = True
     # Archive members the server already holds byte for byte at that size.
     have: list[BundleMember]
     live: LiveReceived

@@ -2910,6 +2910,11 @@
           },
           "live": {
             "$ref": "#/components/schemas/LiveReceived"
+          },
+          "videoPieces": {
+            "default": true,
+            "title": "Videopieces",
+            "type": "boolean"
           }
         },
         "required": [

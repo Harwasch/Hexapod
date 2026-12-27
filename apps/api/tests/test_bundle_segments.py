@@ -509,3 +509,77 @@ def test_only_the_normalizers_own_error_asks_for_a_full_archive(
     error_type: str, error: str, expected: bool
 ) -> None:
     assert bundle_segments.archive_incomplete(error_type, error) is expected
+
+
+def test_diff_advertises_pieces_and_matches_only_finished_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.models import BundleSegment, UploadStatus
+    from app.schemas import scene
+    from app.schemas.capture import CaptureFileComplete
+    from app.services import upload_diff
+
+    scan_id = uuid.uuid4()
+    name = "rgb.mov.part_00000001"
+    movie = bytes(4 << 20)
+    monkeypatch.setitem(DATA, name, movie)
+    body = ustar([name])
+    segment = BundleSegment(
+        id=uuid.uuid4(),
+        bundle_id=scan_id,
+        device_hash="mine",
+        bytes=len(body),
+        status=UploadStatus.IN_PROGRESS,
+        upload_id="open",
+        storage_key="key",
+        members=[{"path": name, "bytes": len(movie)}],
+    )
+    db, storage = Mock(spec=Session), Mock()
+    db.get.return_value = segment
+    storage.complete_multipart.return_value.size = len(body)
+    storage.get_object_range.return_value = body
+    monkeypatch.setattr(upload_diff, "owns_segments", Mock(return_value=True))
+    monkeypatch.setattr(upload_diff, "received", Mock(return_value=scene.LiveReceived()))
+    monkeypatch.setattr(bundle_segments, "complete", Mock(return_value=[segment]))
+    payload = CaptureFileComplete.model_validate({"parts": [{"partNumber": 1, "etag": "e"}]})
+    bundle_segments.finish(db, storage, scan_id, segment.id, payload, "mine")
+    storage.get_object_range.assert_called_once()
+    for member, matches in [
+        (scene.BundleMember(path="rgb.mov", bytes=len(movie)), False),
+        (scene.BundleMember(path=name, bytes=len(movie), sha256="a" * 64), False),
+        (
+            scene.BundleMember(
+                path=name, bytes=len(movie), sha256=hashlib.sha256(movie).hexdigest()
+            ),
+            True,
+        ),
+    ]:
+        query = scene.BundleDiffQuery(scan_id=scan_id, files=[member])
+        reply = upload_diff.diff(db, storage, scan_id, query, "mine", phone=True)
+        assert reply.model_dump(by_alias=True)["videoPieces"] is True
+        assert reply.have == ([member] if matches else [])
+        assert bool(segment.promised) == matches
+    storage.get_object_range.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("name", "size"),
+    [("rgb.mov.part_00000000", 1024), ("rgb.mov.part_1", 4 << 20)],
+)
+def test_only_full_fixed_width_movie_pieces_can_register_live(
+    monkeypatch: pytest.MonkeyPatch, name: str, size: int
+) -> None:
+    from app.schemas.scene import SegmentCreate, SegmentMember
+    from app.services import upload_diff
+    from app.services.errors import InvalidInputError
+
+    monkeypatch.setattr(bundle_segments, "expire_unused", Mock())
+    monkeypatch.setattr(upload_diff, "owns_segments", Mock(return_value=True))
+    body = SegmentCreate(
+        members=[SegmentMember(path=name, bytes=size)],
+        bytes=bundle_segments.ustar_size_of([size]),
+    )
+    with pytest.raises(InvalidInputError, match="movie pieces"):
+        bundle_segments.register(
+            Mock(), Mock(), uuid.uuid4(), uuid.uuid4(), body, "mine", phone=True
+        )

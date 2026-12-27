@@ -6582,6 +6582,11 @@ export interface components {
             /** Have */
             have: components["schemas"]["BundleMember"][];
             live: components["schemas"]["LiveReceived"];
+            /**
+             * Videopieces
+             * @default true
+             */
+            videoPieces?: boolean;
         };
         /**
          * BundleDiffQuery

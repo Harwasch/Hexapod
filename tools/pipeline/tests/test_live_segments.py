@@ -147,3 +147,31 @@ def test_duplicate_invalidates_entire_segment(tmp_path: Path) -> None:
     record = tar(tmp_path / "depth", {"depth.u8": b"x"}).read_bytes()[:1024]
     with pytest.raises(ValueError):
         capture_bundle.segment_members(record * 2 + bytes(1024))
+
+
+@pytest.mark.parametrize("fault", ["none", "missing", "damaged", "short", "bad_tail"])
+def test_movie_reassembled_from_archive_and_live(tmp_path: Path, fault: str) -> None:
+    files = {p.name: p.read_bytes() for p in SOURCE.iterdir()}
+    size = 4 << 20
+    movie = b"a" * size + b"b" * size + files.pop("rgb.mov")
+    manifest = json.loads(files["manifest.json"])
+    entry = next(f for f in manifest["files"] if f["path"] == "rgb.mov")
+    entry.update(bytes=len(movie), sha256=hashlib.sha256(movie).hexdigest())
+    files["manifest.json"] = json.dumps(manifest).encode()
+    files["rgb.mov.part_00000002"] = movie[2 * size :] if fault != "bad_tail" else b"x"
+    files["rgb.mov.part_00000000"] = movie[:size]
+    archive = tar(tmp_path / "capture.hexcap", files)
+    # The live header was rewritten at finish. Archive bytes win.
+    segments = [tar(tmp_path / "stale", {"rgb.mov.part_00000000": bytes(size)})]
+    if fault != "missing":
+        data = {"damaged": bytes(size), "short": b"x"}.get(fault, movie[size : 2 * size])
+        segments.append(tar(tmp_path / "middle", {"rgb.mov.part_00000001": data}))
+    out = tmp_path / "out"
+    if fault == "none":
+        capture_bundle.unpack(archive, out, segments)
+        assert (out / "rgb.mov").read_bytes() == movie
+        assert not list(out.glob("*.part_*"))
+    else:
+        with pytest.raises(capture_bundle.ArchiveIncompleteError):
+            capture_bundle.unpack(archive, out, segments)
+        assert not out.exists()
