@@ -5,6 +5,7 @@ import base64
 import hmac
 import logging
 import re
+import struct
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -71,6 +72,7 @@ from app.services.phone_device import check_scan, device_id
 from app.services.scene_history import (
     MODEL_PREFIX,
     agent_layer,
+    element_history,
     hidden_publishers,
     publisher,
     visible_elements,
@@ -689,6 +691,76 @@ def versions(
     return [s.RevisionRead.model_validate(row) for row in db.scalars(stmt)]
 
 
+@dataclass
+class Prefetched:
+    """What `append` would otherwise ask the database for each item of a batch.
+
+    A live scan saves its surface 32 pieces at a time, and the database is a network round
+    trip away: asked piece by piece, a batch took 3.5 s and every photo waited behind it.
+    """
+
+    #: Each named element's newest revision as of `now`: (version, op).
+    current: dict[str, tuple[int, str]]
+    #: Sensors that may no longer publish, with the reason.
+    refused: dict[UUID, str]
+
+
+def publishers_of(key: str, element: s.ElementCreate) -> set[UUID]:
+    found = set()
+    for ref in [key, *element.evidence_refs]:
+        sid, _, _ = ref.removeprefix("kf:").partition(":")
+        try:
+            found.add(UUID(sid))
+        except ValueError:
+            continue
+    return found
+
+
+def refused_publishers(db: Session, scene_id: UUID, publishers: set[UUID]) -> dict[UUID, str]:
+    if not publishers:
+        return {}
+    deleted = select(SceneScan.sensor_id).where(
+        SceneScan.sensor_id.in_(publishers), SceneScan.deleted_at.is_not(None)
+    )
+    retired = select(Sensor.id).where(
+        Sensor.scene_id == scene_id, Sensor.retired, Sensor.id.in_(publishers)
+    )
+    out = {key: "Scan deleted" for key in db.scalars(deleted) if key}
+    return out | dict.fromkeys(db.scalars(retired), "Sensor retired")
+
+
+def prefetch(
+    db: Session, scene_id: UUID, values: list[s.RevisionCreate], now: datetime
+) -> Prefetched | None:
+    """For a batch of plain writes at `now`. None when an item needs `append`'s own reads."""
+    if len(values) < 2 or any(
+        value.op not in ("upsert", "remove") or value.effective_at is not None for value in values
+    ):
+        return None
+    publishers: set[UUID] = set()
+    keys = set()
+    for value in values:
+        key = value.element.id if value.op == "upsert" and value.element else value.id
+        if key:
+            keys.add(key)
+        if value.element:
+            publishers |= publishers_of(value.element.id, value.element)
+    rows = db.execute(
+        select(Revision.element_id, Revision.version, Revision.op)
+        .where(
+            Revision.scene_id == scene_id,
+            Revision.element_id.in_(keys),
+            Revision.effective_at <= now,
+        )
+        .distinct(Revision.element_id)
+        .order_by(Revision.element_id, Revision.effective_at.desc(), Revision.version.desc())
+    )
+    return Prefetched(
+        {key: (version, op) for key, version, op in rows.tuples() if key},
+        refused_publishers(db, scene_id, publishers),
+    )
+
+
 def append(
     db: DbSession,
     head: Scene,
@@ -696,6 +768,7 @@ def append(
     now: datetime,
     *,
     model_publication: bool = False,
+    known: Prefetched | None = None,
 ) -> Revision:
     # All callers, including internal scan transfers, pass this boundary.
     # Only modeling.publish opts in, inside its version/rollback transaction.
@@ -728,25 +801,11 @@ def append(
         # A scan may move while a worker still has frames in flight. Take
         # the same head lock as the move before accepting new evidence.
         if value.op == "upsert" and value.element:
-            publishers = set()
-            for ref in [key, *value.element.evidence_refs]:
-                sid, _, _ = ref.removeprefix("kf:").partition(":")
-                try:
-                    publishers.add(UUID(sid))
-                except ValueError:
-                    continue
-            if publishers and db.scalar(
-                select(Sensor.id).where(
-                    Sensor.scene_id == scene_id, Sensor.retired, Sensor.id.in_(publishers)
-                )
-            ):
-                raise ConflictError("Sensor retired")
-            if publishers and db.scalar(
-                select(SceneScan.id).where(
-                    SceneScan.sensor_id.in_(publishers), SceneScan.deleted_at.is_not(None)
-                )
-            ):
-                raise ConflictError("Scan deleted")
+            publishers = publishers_of(key, value.element)
+            refused = known.refused if known else refused_publishers(db, scene_id, publishers)
+            reasons = {refused[p] for p in publishers if p in refused}
+            if reasons:
+                raise ConflictError(max(reasons))
         if key == "tile:place" and value.element and value.op == "upsert":
             refs = [ref for ref in value.element.evidence_refs if ref.startswith("kf:")]
             if not refs or db.scalar(
@@ -758,21 +817,25 @@ def append(
             ):
                 raise ConflictError("Place membership changed during fusion")
         if value.expected_version is not None:
-            db.flush()
-            previous = db.scalar(
-                select(Revision)
-                .where(
-                    Revision.scene_id == scene_id,
-                    Revision.element_id == key,
-                    Revision.effective_at <= effective,
+            if known:
+                version, op = known.current.get(key, (0, "remove"))
+            else:
+                db.flush()
+                previous = db.scalar(
+                    select(Revision)
+                    .where(
+                        Revision.scene_id == scene_id,
+                        Revision.element_id == key,
+                        Revision.effective_at <= effective,
+                    )
+                    .order_by(Revision.effective_at.desc(), Revision.version.desc())
+                    .limit(1)
                 )
-                .order_by(Revision.effective_at.desc(), Revision.version.desc())
-                .limit(1)
-            )
-            if value.expected_version != (
-                previous.version if previous and previous.op == "upsert" else 0
-            ):
+                version, op = (previous.version, previous.op) if previous else (0, "remove")
+            if value.expected_version != (version if op == "upsert" else 0):
                 raise ConflictError("Element changed since preview was built")
+        if known:
+            known.current[key] = (head.version, value.op)
         if value.op == "upsert" and value.element:
             edited = any(getattr(value.element, name) not in (None, False) for name in s.MODEL_ONLY)
             if edited and not target.startswith(MODEL_PREFIX):
@@ -845,7 +908,10 @@ def batch(
                 .limit(1)
             ):
                 raise ConflictError("Live photo layer already replaced")
-        result = [s.RevisionRead.model_validate(append(db, head, value, now)) for value in values]
+        known = prefetch(db, scene_id, values, now)
+        rows = [append(db, head, value, now, known=known) for value in values]
+        db.flush()
+        result = [s.RevisionRead.model_validate(row) for row in rows]
     db.commit()
     return result
 
@@ -976,6 +1042,50 @@ def snapshot(
         sensors=[sensor for sensor in roster if sensor.id not in moved_later],
         elements=visible_elements(db, scene_id, instant, known),
         events=visible_events(db, scene_id, at, known),
+    )
+
+
+@router.get("/{scene_id}/history", dependencies=viewer)
+def history(scene_id: UUID, db: SnapshotReader, at: AwareDatetime) -> s.History:
+    """The elements and sensors of a whole stretch of time around `at`, as known now.
+
+    The timeline moves inside the stretch without asking again. `/snapshot?at=` answers one
+    instant, so scrubbing with it read the whole place at every step."""
+    scene(db, scene_id)
+    start, end, rows = element_history(db, scene_id, at, utcnow())
+    sensors = list(
+        db.scalars(
+            select(Sensor)
+            .where(Sensor.scene_id == scene_id, Sensor.id.not_in(deleted_sensors(scene_id)))
+            .order_by(Sensor.registered_at.desc(), Sensor.id)
+        )
+    )
+    placed: dict[UUID, list[s.CalibrationRead]] = {}
+    for cal in db.scalars(
+        select(Calibration)
+        .where(Calibration.sensor_id.in_([row.id for row in sensors]))
+        .order_by(Calibration.version)
+    ):
+        placed.setdefault(cal.sensor_id, []).append(calibration_read(cal))
+    return s.History(
+        start=start,
+        end=end,
+        elements=rows,
+        sensors=[
+            s.HistorySensor(
+                id=row.id,
+                name=row.name,
+                kind=row.kind,
+                simulated=row.simulated,
+                bridge=row.bridge_slot is not None,
+                calibration=next(reversed(placed.get(row.id, [])), None),
+                calibrations=placed.get(row.id, []),
+                device_id=device_id(scene_id, row.device_hash) if row.device_hash else None,
+                registered_at=row.registered_at,
+                retired_at=row.retired_at,
+            )
+            for row in sensors
+        ],
     )
 
 
@@ -1117,6 +1227,58 @@ def preview(
         # The held-out split's input: the stored bytes, before any read-time correction.
         headers[held_split.HEADER] = held_split.digest(row.content).hex()
     return Response(content, media_type="application/octet-stream", headers=headers)
+
+
+#: Surface pieces per request, and the bytes after which the rest are left to ask for again.
+CHUNKS_MAX = 128
+CHUNKS_BYTES = 8 * 1024 * 1024
+
+
+@router.get(
+    "/{scene_id}/chunks",
+    dependencies=viewer,
+    response_class=Response,
+    responses={200: {"content": {"application/octet-stream": {}}}},
+)
+def chunks(
+    scene_id: UUID,
+    db: DbSession,
+    versions: Annotated[list[int], Query(min_length=1, max_length=CHUNKS_MAX)],
+) -> Response:
+    """Many mesh chunks in one answer: for each, u32 version, u32 length (little endian)
+    and its `/previews/{version}` bytes. A chunk that is gone, hidden or past the size
+    limit is absent."""
+    scene(db, scene_id)
+    hidden = hidden_publishers(db, scene_id)
+    rows = db.execute(
+        select(ScenePreview, Revision.element_id)
+        .join(
+            Revision,
+            (Revision.scene_id == ScenePreview.scene_id)
+            & (Revision.version == ScenePreview.version),
+        )
+        .where(
+            ScenePreview.scene_id == scene_id,
+            ScenePreview.version.in_(versions),
+            Revision.element_id.like("mesh:%"),
+        )
+        .order_by(ScenePreview.version)
+    )
+    parts: list[bytes] = []
+    total = 0
+    for row, element_id in rows.tuples():
+        if publisher(element_id or "") in hidden:
+            continue
+        content = blob_store.read(row)
+        if parts and total + len(content) > CHUNKS_BYTES:
+            break
+        total += len(content)
+        parts += [struct.pack("<II", row.version, len(content)), content]
+    return Response(
+        b"".join(parts),
+        media_type="application/octet-stream",
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @router.post("/phone/{scan_id}/stop", dependencies=[RequireWriteOrPhoneKey])

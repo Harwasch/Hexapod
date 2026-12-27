@@ -48,7 +48,7 @@ test("Device shows a code, the phone redeems it and streams into that place", as
     await expect(page.getByRole("heading", { name: "Kitchen" })).toBeVisible();
     place = decodeURIComponent(new URL(page.url()).hash.slice(1));
     await expect(page.getByTestId("pair-code")).toHaveCount(0);
-    await page.getByRole("button", { name: "Device" }).click();
+    await page.getByRole("button", { name: "Add device" }).click();
     await page.getByRole("button", { name: "Phone" }).click();
     const code = page.getByTestId("pair-code");
     await expect(code).toHaveText(/^[0-9A-Z]{4}-[0-9A-Z]{4}$/);

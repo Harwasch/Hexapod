@@ -8,7 +8,8 @@ before   counts what the operator key can open, to compare with after the releas
 access   the same, plus: signed-out and made-up keys are refused (docs/SCAN_LOCKDOWN.md),
          and the phone key and the reads that phone builds up to 71 send without one work.
 web      every public page of the website answers with its own scripts, the live bundle is
-         served, and the public report form's list is shut.
+         served, and the public report form's list is shut. The earlier globe app answers at
+         its own address, old links to it still arrive, and no page of the website names it.
 sim      opens each place's robot physics as the Simulator does, which queues the conversion
          of a place that has none, and says how each came out.
 """
@@ -26,7 +27,11 @@ from collections import Counter
 
 PLACE_READS = ("", "/snapshot", "/lod", "/sensors", "/activity", "/versions")
 WEB = "https://twin-web-f57.pages.dev"
-PAGES = ("/", "/scene", "/camera", "/report", "/privacy", "/terms", "/upload", "/signed-in")
+PAGES = ("/", "/scene", "/camera", "/report", "/privacy", "/terms", "/signed-in", "/globe-embed")
+# The earlier globe app's own address and pages (apps/web/src/sites.ts).
+GLOBE = "https://globe.twin-web-f57.pages.dev"
+MOVED = ("/view", "/upload", "/admin", "/worlds", "/landing", "/finder")
+GLOBE_LINK = re.compile(r"\b(?:view|upload|admin|worlds|landing|finder)\.html\b|globe\.twin-web")
 SIM_WAIT_S, SIM_POLL_S = 420, 15
 SHUT = ("/captures", "/sites", "/jobs", "/scenes")
 
@@ -122,19 +127,70 @@ class Release:
         except (urllib.error.URLError, TimeoutError):
             return 0, ""
 
-    def web(self, base):
-        for path in PAGES:
+    def site(self, base, paths, label):
+        """Opens each page with its scripts; returns {path: (title, all the text it loaded)}."""
+        seen = {}
+        for path in paths:
             status, text = self.page(base + path)
             title = re.search(r"<title>(.*?)</title>", text, re.S)
             scripts = re.findall(r'<script[^>]+src="(/[^"]+)"', text)
-            served = [self.page(base + src)[0] for src in scripts]
+            loaded = [self.page(base + src) for src in scripts]
+            served = [code for code, _ in loaded]
             self.say(
                 status == 200 and title is not None and set(served) <= {200},
-                f"page {path}: {status}, title {title and title[1].strip()!r}, scripts {served}",
+                f"{label} {path}: {status}, title {title and title[1].strip()!r}, scripts {served}",
             )
+            seen[path] = (title and title[1], text + "".join(body for _, body in loaded))
+        return seen
+
+    def moved(self, url):
+        """(status, Location) of one answer, not followed."""
+        request = urllib.request.Request(url, headers={"User-Agent": "release-check"})
+        try:
+            with self.opener.open(request, timeout=60) as response:
+                return response.status, ""
+        except urllib.error.HTTPError as error:
+            return error.code, error.headers.get("Location", "")
+        except (urllib.error.URLError, TimeoutError):
+            return 0, ""
+
+    def globe(self, base, globe, pages):
+        self.say(pages["/"][0] == pages["/scene"][0], "page / is the list of places")
+        for path, (_, text) in pages.items():
+            link = GLOBE_LINK.search(text)
+            self.say(not link, f"page {path} names no globe page: {link and link[0]}")
+        for path in MOVED:
+            for old in (path, path + ".html"):
+                # No "#" in the answer, so a browser keeps the link's own.
+                got = self.moved(base + old)
+                self.say(got == (302, globe + path), f"old link {old}: {got[0]} to {got[1]}")
+        self.site(globe, ("/", *MOVED), "globe page")
+        request = urllib.request.Request(
+            self.base + "/captures",
+            method="OPTIONS",
+            headers={
+                "Origin": globe,
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "authorization",
+            },
+        )
+        try:
+            with self.opener.open(request, timeout=60) as response:
+                allowed = response.headers.get("Access-Control-Allow-Origin")
+        except (urllib.error.URLError, TimeoutError):
+            allowed = None
+        self.say(allowed == globe, f"the API answers the globe site: {allowed}")
+
+    def web(self, base, globe):
+        self.globe(base, globe, self.site(base, PAGES, "page"))
         for path, want in (("/reports", 401), ("/me", 401), ("/health", 200)):
             status, _ = self.get(path, "none")
             self.say(status == want, f"none key {path}: {status}")
+        # Customer sign-in is forwarded by the website itself (functions/neon-auth/).
+        status, text = self.page(base + "/neon-auth/get-session")
+        self.say(status == 200 and text.strip() == "null", f"signed-out session: {status}")
+        status, _ = self.page(base + "/neon-auth/ok")
+        self.say(status == 404, f"sign-in forwards nothing else: {status}")
 
     def sim(self):
         _, places = self.rows("/scenes", "operator")
@@ -189,6 +245,7 @@ def main(argv=None):
     parser.add_argument("--api", required=True)
     parser.add_argument("--check", choices=("before", "access", "web", "sim"), required=True)
     parser.add_argument("--web", default=WEB)
+    parser.add_argument("--globe", default=GLOBE)
     args = parser.parse_args(argv)
     operator, phone = (
         os.environ.get("API_WRITE_TOKEN"),
@@ -199,7 +256,7 @@ def main(argv=None):
         return 1
     release = Release(args.api, operator, phone)
     if args.check == "web":
-        release.web(args.web)
+        release.web(args.web, args.globe)
         return int(release.failed)
     if args.check == "sim":
         release.sim()

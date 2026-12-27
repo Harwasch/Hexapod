@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { Aperture, Pin, SlidersHorizontal, Smartphone, Video, Wifi } from "lucide-react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { Aperture, Pin, Smartphone, Video, Wifi, X } from "lucide-react";
 import { presets, type Level } from "@twin/live";
 import type { join, Sensor } from "./room";
 import { display } from "./orientation";
@@ -10,6 +10,35 @@ import { MountEditor } from "./MountEditor";
 import { Registration } from "./Observe";
 import { Busy } from "./Status";
 type Session = ReturnType<typeof join>;
+
+/** The live picture, whole and upright, at the top of the device's sheet. */
+function Picture({
+  track,
+  rotation,
+  size,
+}: {
+  track: NonNullable<Sensor["track"]>;
+  rotation: number;
+  size: { width: number; height: number };
+}) {
+  const ref = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    const video = ref.current;
+    if (!video) return;
+    track.attach(video);
+    return () => {
+      track.detach(video);
+    };
+  }, [track]);
+  const turned = rotation === 90 || rotation === 270;
+  const ratio = turned ? size.height / size.width : size.width / size.height;
+  return (
+    <div className="picture" data-rotation={rotation} style={{ "--ratio": ratio } as CSSProperties}>
+      <video ref={ref} muted playsInline autoPlay />
+    </div>
+  );
+}
+
 export function SensorPanel({
   editing,
   edit,
@@ -100,6 +129,8 @@ export function SensorPanel({
   );
   const last = seen ? new Date(seen) : undefined;
   const phone = s.color === 0xffb400;
+  const placed = s.calibration?.registration;
+  const unsure = placed === "lost" || placed === "drift";
   return (
     <article
       ref={panel}
@@ -109,7 +140,10 @@ export function SensorPanel({
       data-sensor={s.name}
     >
       <h3>
-        {phone ? <Smartphone color="#ffb400" /> : <Video color="#5898ff" />}
+        <i
+          aria-label={fresh ? "Online" : "Offline"}
+          className={!fresh ? "" : unsure ? "amber" : "red"}
+        />
         <span className="device-name" title={s.name}>
           {s.name}
         </span>
@@ -122,7 +156,7 @@ export function SensorPanel({
             aria-expanded={details}
             onClick={() => setDetails(!details)}
           >
-            <SlidersHorizontal />
+            {offline && (phone ? <Smartphone /> : <Video />)}
           </button>
         )}
       </h3>
@@ -146,44 +180,49 @@ export function SensorPanel({
       {!offline && cursor === null && !!s.track && !size.width && (
         <Busy label="Waiting for video" className="preview-wait" />
       )}
-      {cursor === null && (
-        <div className="last-seen">
-          <i aria-label={fresh ? "Online" : "Offline"} className={fresh ? "green" : ""} />
-          <time title={last?.toLocaleString()} aria-label="Last seen">
-            {fresh
-              ? "Now"
-              : (last?.toLocaleString(undefined, {
-                  month: "short",
-                  day: "numeric",
-                  hour: "numeric",
-                  minute: "2-digit",
-                }) ?? "—")}
-          </time>
-        </div>
-      )}
-      {!phone && cursor === null && (
-        <div className="placement-status">
-          <Registration sensor={s} />
-          {!hidden &&
-            isCamera(s.kind) &&
-            !isBrowserSession() &&
-            (s.kind !== "browser" || s.fixed === true) &&
-            (editing ? (
-              <MountEditor session={session} sensor={s} close={() => edit(false)} />
-            ) : (
-              <button
-                onClick={() => {
-                  setDetails(false);
-                  edit(true);
-                }}
-              >
-                Adjust camera
-              </button>
-            ))}
+      {editing && !hidden && cursor === null && (
+        <div className="sensor-detail">
+          <MountEditor session={session} sensor={s} close={() => edit(false)} />
         </div>
       )}
       {cursor === null && (
         <div className="sensor-detail" hidden={!details}>
+          <div className="sheet-head">
+            <h2>{s.name}</h2>
+            <time title={last?.toLocaleString()} aria-label="Last seen">
+              {fresh
+                ? "Now"
+                : (last?.toLocaleString(undefined, {
+                    month: "short",
+                    day: "numeric",
+                    hour: "numeric",
+                    minute: "2-digit",
+                  }) ?? "—")}
+            </time>
+            <button aria-label="Close" onClick={() => setDetails(false)}>
+              <X />
+            </button>
+          </div>
+          {details && s.track && size.width > 0 && (
+            <Picture track={s.track} rotation={rotation} size={size} />
+          )}
+          {!phone && (
+            <div className="placement-status">
+              <Registration sensor={s} />
+              {isCamera(s.kind) &&
+                !isBrowserSession() &&
+                (s.kind !== "browser" || s.fixed === true) && (
+                  <button
+                    onClick={() => {
+                      setDetails(false);
+                      edit(true);
+                    }}
+                  >
+                    Adjust camera
+                  </button>
+                )}
+            </div>
+          )}
           <div className="rate">
             <Wifi />
             {s.rate.toFixed(2)} <em>Mbit/s</em>

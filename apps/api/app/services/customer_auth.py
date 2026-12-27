@@ -114,13 +114,16 @@ def account_for(
         account_id, age_confirmed = FOUNDER_ACCOUNT_ID, True
     else:
         known = db.scalar(select(Account.id).where(Account.principal_id == principal))
-        if known is None and admit is not None:
-            admit()  # sign-up is open: the brakes in services/usage.py
-        db.execute(
-            insert(Account)
-            .values(id=uuid.uuid4(), principal_id=principal, email=email)
-            .on_conflict_do_nothing(index_elements=[Account.principal_id])
-        )
+        if known is None:
+            if admit is not None:
+                admit()  # sign-up is open: the brakes in services/usage.py
+            db.execute(
+                insert(Account)
+                .values(id=uuid.uuid4(), principal_id=principal, email=email)
+                .on_conflict_do_nothing(index_elements=[Account.principal_id])
+            )
+            # Now, not with the route's work: the route reads it from its own session.
+            db.commit()
         row = db.execute(
             select(Account.id, Account.deleted_at, Account.age_confirmed_at).where(
                 Account.principal_id == principal

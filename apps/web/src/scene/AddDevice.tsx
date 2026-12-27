@@ -48,9 +48,21 @@ function Observations({ id }: { id: string }) {
   );
 }
 
-export function AddDevice({ id, paired }: { id: string; paired: boolean }) {
-  const [open, setOpen] = useState(false);
-  const [kind, setKind] = useState<"Phone" | "Camera" | "Browser">();
+export function AddDevice({
+  id,
+  paired,
+  tile = true,
+  open,
+  setOpen,
+}: {
+  id: string;
+  paired: boolean;
+  /** Its own button. A place with no device yet has a larger one on its floor. */
+  tile?: boolean;
+  open: boolean;
+  setOpen: (open: boolean) => void;
+}) {
+  const [kind, setKind] = useState<"Phone" | "Camera" | "Browser">("Phone");
   const [offer, setOffer] = useState<{ test: boolean } | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -64,14 +76,20 @@ export function AddDevice({ id, paired }: { id: string; paired: boolean }) {
   }, [open, id]);
   function close() {
     setOpen(false);
-    setKind(undefined);
+    setKind("Phone");
   }
   return (
     <>
-      <button className="add-device" onClick={() => setOpen(true)}>
-        <Plus />
-        Device
-      </button>
+      {tile && (
+        <button
+          className="add-device"
+          aria-label="Add device"
+          title="Add device"
+          onClick={() => setOpen(true)}
+        >
+          <Plus />
+        </button>
+      )}
       {open && (
         <dialog
           className="scene-confirm add-visit"
@@ -79,27 +97,28 @@ export function AddDevice({ id, paired }: { id: string; paired: boolean }) {
           ref={dialog}
           onCancel={close}
         >
-          <div className="device-head">
-            <div className="segments">
-              <button aria-pressed={kind === "Phone"} onClick={() => setKind("Phone")}>
-                <Smartphone />
-                Phone
-              </button>
-              <button aria-pressed={kind === "Camera"} onClick={() => setKind("Camera")}>
-                <Video />
-                Camera
-              </button>
-              {offer && (
-                <button aria-pressed={kind === "Browser"} onClick={() => setKind("Browser")}>
-                  <Globe />
-                  Browser
-                  {offer.test && <em className="test-mark">Test</em>}
-                </button>
-              )}
-            </div>
+          <div className="sheet-head">
+            <h2>Add device</h2>
             <button aria-label="Close" title="Close" onClick={close}>
               <X />
             </button>
+          </div>
+          <div className="segments">
+            <button aria-pressed={kind === "Phone"} onClick={() => setKind("Phone")}>
+              <Smartphone />
+              Phone
+            </button>
+            <button aria-pressed={kind === "Camera"} onClick={() => setKind("Camera")}>
+              <Video />
+              Camera
+            </button>
+            {offer && (
+              <button aria-pressed={kind === "Browser"} onClick={() => setKind("Browser")}>
+                <Globe />
+                Browser
+                {offer.test && <em className="test-mark">Test</em>}
+              </button>
+            )}
           </div>
           {kind === "Phone" && <PairCode placeId={id} large fallback="Unavailable" />}
           {kind === "Browser" && <BrowserCamera id={id} />}

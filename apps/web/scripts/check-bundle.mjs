@@ -3,6 +3,10 @@
 //
 //   node apps/web/scripts/check-bundle.mjs            # reads apps/web/dist
 //   node apps/web/scripts/check-bundle.mjs /tmp/dist  # or any other build directory
+//   WEB_SITE=app node apps/web/scripts/check-bundle.mjs  # one site's build (sites.ts)
+//
+// One site's build is held to its own pages: a page of the other site in it is a failure, so
+// the globe cannot come back into the app unnoticed.
 //
 // Every entry but the globe has no use for one: `admin.html` is a table of runs,
 // `upload.html` is what a phone opens over cellular to pick one file, `view.html` renders a
@@ -78,6 +82,9 @@ export const INDEX_ENTRY_GZIP_BUDGET = 197_000;
  * the shell's own framing helper looks the panel up by it.)
  */
 export const LAND_MARKERS = ["land-library", "land-workspace-tabs", "signinRedirect"];
+
+/** A link from the app to a page of the globe site (sites.ts), which it must not have. */
+const GLOBE_SITE_LINK = /\b(?:view|upload|admin|worlds|landing|finder)\.html\b|globe\.twin-web/;
 
 /** Engine chunks by name, and by the GLSL built-in prefix only CesiumJS's shaders use. */
 const CESIUM_CHUNK_NAME = /^cesium[-.]/i;
@@ -228,13 +235,23 @@ function checkGlobePage(root, page, files, log) {
 }
 
 /** Runs the check over one build directory. Returns the exit status; prints a report. */
-export function checkBundle(root, log = console) {
+export function checkBundle(root, log = console, site = null) {
   if (!existsSync(root)) {
     log.error(`check-bundle: no build at ${root} (run \`pnpm --filter @twin/web build\`)`);
     return 2;
   }
   let status = 0;
-  for (const page of [GLOBE_PAGE, EMBED_PAGE, ...CESIUM_FREE_PAGES]) {
+  const every = [GLOBE_PAGE, EMBED_PAGE, ...CESIUM_FREE_PAGES];
+  const kept = site ? site.pages.map((name) => `${name}.html`) : every;
+  // The app's root is its list of places, not a globe.
+  const placesAtRoot = site?.name === "app";
+  if (placesAtRoot) kept.push(GLOBE_PAGE);
+  for (const page of every.filter((name) => !kept.includes(name))) {
+    if (!existsSync(join(root, page))) continue;
+    log.error(`  ${page} belongs to the other site and is in the ${site.name} build`);
+    status = 1;
+  }
+  for (const page of every.filter((name) => kept.includes(name))) {
     if (!existsSync(join(root, page))) {
       log.error(`check-bundle: ${page} is missing from ${root}`);
       status = 2;
@@ -265,7 +282,7 @@ export function checkBundle(root, log = console) {
       }
       continue;
     }
-    if (page === GLOBE_PAGE) {
+    if (page === GLOBE_PAGE && !placesAtRoot) {
       if (checkGlobePage(root, page, files, log) && status === 0) status = 1;
       continue;
     }
@@ -281,6 +298,11 @@ export function checkBundle(root, log = console) {
     }
     // On demand: what the page's dynamic imports reach, beyond what it loads up front.
     for (const [path, contents] of pageGraph(root, page, { dynamic: true }).files) {
+      const link = placesAtRoot && /\.m?js$/.test(path) && GLOBE_SITE_LINK.exec(contents);
+      if (link) {
+        log.error(`  ${page} links to the globe site: ${path} ("${link[0]}")`);
+        if (status === 0) status = 1;
+      }
       if (files.has(path) || !/\.m?js$/.test(path)) continue;
       if (!isCesiumChunk(path, contents.toString("utf8"))) continue;
       log.error(`  ${page} loads CesiumJS on demand: ${path} (${kilobytes(contents.length)})`);
@@ -288,8 +310,13 @@ export function checkBundle(root, log = console) {
     }
   }
   if (status === 0) {
-    log.info(`check-bundle: ${CESIUM_FREE_PAGES.join(", ")} load no CesiumJS, even on demand`);
-    log.info(`check-bundle: ${GLOBE_PAGE} keeps its entry budget and loads no Land code up front`);
+    const free = CESIUM_FREE_PAGES.filter((page) => kept.includes(page));
+    log.info(`check-bundle: ${free.join(", ")} load no CesiumJS, even on demand`);
+    log.info(
+      placesAtRoot
+        ? `check-bundle: ${GLOBE_PAGE} is the list of places, and nothing links to the globe site`
+        : `check-bundle: ${GLOBE_PAGE} keeps its entry budget and loads no Land code up front`,
+    );
   }
   return status;
 }
@@ -297,5 +324,7 @@ export function checkBundle(root, log = console) {
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const here = dirname(fileURLToPath(import.meta.url));
   const root = resolve(process.argv[2] ?? join(here, "..", "dist"));
-  process.exitCode = checkBundle(root);
+  const { SITE_PAGES, siteFrom } = process.env.WEB_SITE ? await import("../src/sites.ts") : {};
+  const name = siteFrom?.(process.env.WEB_SITE);
+  process.exitCode = checkBundle(root, console, name && { name, pages: SITE_PAGES[name] });
 }

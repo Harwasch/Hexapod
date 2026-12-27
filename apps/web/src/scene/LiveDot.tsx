@@ -16,5 +16,10 @@ export function LiveDot({
     if (scene.scanId && !scene.stoppedAt) markVisit(scene.id, scene.scanId);
   }, [scene.id, scene.scanId, scene.stoppedAt]);
   if (history || !online || !active) return null;
-  return <i role="img" aria-label="Live" title="Live" className="red" />;
+  return (
+    <span className="scene-live">
+      <i role="img" aria-label="Live" className="red pulse" />
+      Live
+    </span>
+  );
 }

@@ -1,6 +1,6 @@
 import type { components } from "@twin/contracts";
 import { useSettings } from "@/state/settings";
-import { customerToken } from "./account";
+import { accountReady, customerToken } from "./account";
 
 export type Failure = "token" | "missing" | "offline";
 export const apiBase = (import.meta.env.VITE_API_BASE_URL ?? "") + "/api/v1";
@@ -32,6 +32,8 @@ export class SceneError extends Error {
 }
 
 export async function read<T>(path: string, signal: AbortSignal): Promise<T> {
+  const ready = accountReady();
+  if (ready) await ready;
   const response = await fetch(path, { signal, cache: "no-store", headers: sceneHeaders() });
   if (!response.ok) throw new SceneError(response.status);
   return (await response.json()) as T;
@@ -77,6 +79,8 @@ export class AgentConflict extends SceneError {
 }
 
 async function send<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
+  const ready = accountReady();
+  if (ready) await ready;
   const response = await fetch(path, {
     method: "POST",
     signal,

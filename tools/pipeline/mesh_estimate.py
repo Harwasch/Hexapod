@@ -17,6 +17,9 @@ Assumptions (OpenMVS 2.3 on Modal's L4 function, which reserves
   (4096 pages) 0.8-2.4 s, and RefineMesh, which only a focus build runs, 1.6-2.9 s.
   Not timed: level 0 has 4x the pixels: densify x3.5, reconstruct x2.5, refine x3.0;
   8192 pages: texture x1.4;
+- a focus build takes the finished build's photos and cameras and builds only the area
+  (`focus_region.py`): 538 s where the whole scan took 2,111 s, and no pose stage. The low
+  end is that; the high end is a scan whose finished build has no files left to start from;
 - fixed L4 time: container start and frame transfer 120-360 s, the coarse lod's
   second TextureMesh 40-120 s, gltfpack 30-120 s;
 - normalize (ffmpeg on the worker) and publishing run on the always-on Fly worker and
@@ -48,6 +51,7 @@ L4_PER_FRAME: dict[str, Range] = {
 FULL_RESOLUTION = {"densify": 3.5, "reconstruct": 2.5, "refine": 3.0}
 TEXTURE_8K = 1.4
 SPACED = 0.55
+REUSED_FOCUS = 0.25
 L4_FIXED: Range = (190.0, 600.0)
 #: The mesh function may use 8 cores while reserving 2; Modal bills the larger.
 BURST_CORES = 6.0
@@ -59,9 +63,14 @@ class Option:
     label: str
     overrides: dict[str, dict[str, Any]]
     needs_focus: bool = False
+    #: Shown to people. The others stay runnable, for jobs already queued and the bench.
+    offered: bool = True
 
 
 #: The automatic build is the recipe's own parameters; each option overrides them.
+#: On a real scan (2026-12-27, held-out photos, same cameras) Focus area scored 25.0 dB
+#: where the automatic build scored 23.1. More detail and Sharper texture gained nothing
+#: and More detail broke thin objects, so they are not offered.
 AUTO = Option("auto", "Automatic", {})
 OPTIONS: tuple[Option, ...] = (
     Option(
@@ -76,6 +85,7 @@ OPTIONS: tuple[Option, ...] = (
                 "fine_triangles": 1_500_000,
             },
         },
+        offered=False,
     ),
     Option(
         "texture",
@@ -84,6 +94,7 @@ OPTIONS: tuple[Option, ...] = (
             "normalize": {"max_frames": 450},
             "mesh": {"max_texture_size": 8192, "fine_texture": None},
         },
+        offered=False,
     ),
     Option(
         "area",
@@ -187,6 +198,8 @@ def estimate(option: str, scan_seconds: float) -> Estimate:
         gpu = L4_FIXED[bound] + sum(
             per[bound] * scale[stage] * count for stage, per in L4_PER_FRAME.items()
         )
+        if chosen.needs_focus and bound == 0:
+            pose, gpu = 0.0, REUSED_FOCUS * gpu
         seconds.append((pose, gpu))
     usd = (
         seconds[0][0] / 3600 * cpu4 + seconds[0][1] / 3600 * l4_low,

@@ -213,6 +213,31 @@ def test_cross_origin_boundary_revision_preflight() -> None:
         assert response.headers["access-control-allow-origin"] == "https://world.example"
 
 
+def test_the_globe_site_may_call_the_api_beside_the_app() -> None:
+    app = create_app(
+        Settings(
+            api_cors_origins=["https://world.example"],
+            globe_site_origin="https://globe.world.example/",
+        )
+    )
+
+    def allowed(origin: str) -> str | None:
+        with TestClient(app) as client:
+            response = client.options(
+                "/api/v1/captures",
+                headers={
+                    "Origin": origin,
+                    "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": "authorization,content-type",
+                },
+            )
+        return response.headers.get("access-control-allow-origin")
+
+    for origin in ("https://world.example", "https://globe.world.example"):
+        assert allowed(origin) == origin
+    assert allowed("https://other.world.example") is None
+
+
 def test_split_preserves_holes_and_merges_kept_pieces(client: TestClient) -> None:
     outer = polygon()
     outer["coordinates"].append(

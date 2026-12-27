@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import type { Snapshot } from "../src/scene/store";
+import { openHistory } from "./sceneHistory";
 import { pick as pickView } from "./sceneViews";
 
 const live = resolve(import.meta.dirname, "../../../tools/live");
@@ -67,6 +68,7 @@ test("three cameras track a person and pet, rebuild only the chair and rewind", 
     await expect(stage).toHaveAttribute("data-movers", /person/);
     await expect(stage).toHaveAttribute("data-movers", /pet/);
     await expect(stage).toHaveAttribute("data-moved", "1");
+    await openHistory(page);
     await expect(page.getByText("chair moved", { exact: true })).toBeVisible();
     if (photos) {
       await pickView(page, "Trail");
@@ -76,6 +78,7 @@ test("three cameras track a person and pet, rebuild only the chair and rewind", 
       });
       await pickView(page, "Trail");
     }
+    await page.keyboard.press("Escape");
     const after = await snapshot();
     const moved = after.events.find((e) => e.kind === "moved");
     expect(moved?.elementRefs).toEqual(["chair"]);
@@ -128,12 +131,6 @@ test("three cameras track a person and pet, rebuild only the chair and rewind", 
         path: resolve(live, "../../docs/images/live-reality/reality.jpg"),
         quality: 78,
       });
-    const then = page.locator(".belief");
-    await then.click();
-    await expect(then).toHaveAttribute("aria-pressed", "true");
-    await expect(stage).toHaveAttribute("data-moved", "0");
-    await then.click();
-    await expect(stage).toHaveAttribute("data-moved", "1");
     await page.getByRole("button", { name: "Jump to entered" }).first().click();
     await expect(stage).toHaveAttribute("data-moved", "0");
     await page.getByRole("button", { name: "Play", exact: true }).click();
@@ -160,7 +157,9 @@ test("three cameras track a person and pet, rebuild only the chair and rewind", 
     });
     expect(response.ok()).toBe(true);
     await page.reload();
+    await openHistory(page);
     await expect(page.getByText("person occluded", { exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Jump to moved" }).click();
     await expect(stage).toHaveAttribute("data-movers", /person/);
     await expect(stage).toHaveAttribute("data-moved", "1");

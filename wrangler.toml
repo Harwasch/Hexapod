@@ -1,11 +1,12 @@
 # Cloudflare Pages configuration for apps/web's static bundle.
 #
 # A static, multi-page bundle (index.html, upload.html, admin.html -- see
-# apps/web/vite.config.ts) that talks to the Fly-hosted API over CORS, plus one Pages
-# Function, functions/r2/, that serves the public tile bucket on this origin over HTTP/2-3
-# with cache lifetimes (r2.dev gives HTTP/1.1 and none). `wrangler pages deploy`, run from
-# the repository root, finds and bundles functions/ by itself; the web app uses it only once
-# it answers (apps/web/src/lib/tileProxy.ts). This file exists so that the deploy needs no
+# apps/web/vite.config.ts) that talks to the Fly-hosted API over CORS, plus two Pages
+# Functions: functions/neon-auth/ is customer sign-in on this origin, and functions/r2/
+# serves the public tile bucket on it over HTTP/2-3 with cache lifetimes (r2.dev gives
+# HTTP/1.1 and none). `wrangler pages deploy`, run from the repository root, finds and
+# bundles functions/ by itself; the web app uses the tile proxy only once it answers
+# (apps/web/src/lib/tileProxy.ts). This file exists so that the deploy needs no
 # arguments and no dashboard state to know which project and directory it is publishing.
 #
 # It is a **Direct Upload** project, not a Git-integrated one: the build happens in
@@ -53,5 +54,10 @@ compatibility_date = "2026-09-01"
 # computed; a plain dispatch reads the R2_PUBLIC_URL variable, then the offline catalog's
 # host). A custom domain is not written here at all: Cloudflare already serves one over
 # HTTP/2 with caching, and the web app routes only r2.dev hosts through /r2/.
+#
+# NEON_AUTH_URL is the customer sign-in service functions/neon-auth/ forwards to. deploy.yml
+# writes it in from fly.toml's CUSTOMER_AUTH_BASE_URL, so the site and the API can't name
+# different ones. Empty, sign-in is off.
 [vars]
 TILE_PROXY_HOST = ""
+NEON_AUTH_URL = ""

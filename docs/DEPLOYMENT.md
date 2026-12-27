@@ -63,7 +63,20 @@ cp infra/pages/_headers apps/web/dist/   # Pages reads this from the deployed ro
 pnpm dlx wrangler pages deploy           # project and directory come from wrangler.toml
 ```
 
-`.github/workflows/deploy.yml` runs exactly those four commands.
+`.github/workflows/deploy.yml` runs those four commands, for one of two websites
+(`apps/web/src/sites.ts`, `WEB_SITE` at build time; unset builds every page together):
+
+| Site    | Address                                | `deploy.yml` target | Pages                                                                   |
+| ------- | -------------------------------------- | ------------------- | ----------------------------------------------------------------------- |
+| `app`   | `https://twin-web-f57.pages.dev`       | `web`, `everything` | places (also the root), camera, report, legal pages, `globe-embed.html` |
+| `globe` | `https://globe.twin-web-f57.pages.dev` | `globe`             | the earlier globe (root), scans, upload, data console, Worlds, landing  |
+
+Nothing in the app links to the globe site; each site redirects the other's old addresses, and
+a browser keeps the part after `#`. The globe site changes only when `globe` is dispatched. It
+calls the same API (`GLOBE_SITE_ORIGIN` in `fly.toml`) and buckets (that target adds it to
+their CORS rules; `provision.yml` replaces those rules, so dispatch `globe` again after it).
+The write token is kept per address, so it is entered once on each. `globe-embed.html` stays
+with the app because installed iPhone builds load it from there and refuse any other origin.
 
 It is a **Direct Upload** Pages project, not a Git-integrated one: the build happens in the
 workflow, where the `VITE_*` values live as repository secrets and variables. There is
@@ -72,9 +85,8 @@ therefore nothing to connect and no build command to configure, which is why
 
 The bundle is **three HTML entry points**, not a single-page app — `index.html` (the globe),
 `upload.html` (what a phone opens after scanning the handoff QR: no CesiumJS), and
-`admin.html` (the data console). So there is deliberately no `_redirects` file and no
-SPA fallback: Pages serves each document, and a catch-all rewrite to `index.html` would turn
-every typo into a silently-served globe instead of a 404. The handoff URL the API mints is
+`admin.html` (the data console). So there is no SPA fallback: Pages serves each document, and
+`_redirects` (written by the site's build) names only the pages that live on the other site. The handoff URL the API mints is
 `<PUBLIC_WEB_BASE>/upload.html#<token>` — a literal path, which must keep working.
 
 Only `index.html` may load CesiumJS. `node apps/web/scripts/check-bundle.mjs [dist]` reads a
@@ -1922,6 +1934,13 @@ start while a deploy is queued or running. Success is the command exiting 0, rea
 marker the machine prints only then. **Rollback:** the apply run's summary prints what each
 correction replaced in full: an epoch's old date and source, a site's old boundary and
 centroid as WKT. Nothing is deleted.
+
+`repaint-models` (`ids`: places) takes the orange patches out of finished models built
+before 2026-12-27, when the build started colouring surfaces no photo saw. It repairs the
+published file, so it needs no rebuild and no GPU, and writes it as a new version; the old
+one is kept. It takes about a minute per model and stops if the machine is short of memory.
+On the machine itself, without `--place`, `python -m app.scripts.repaint_models` lists every
+place's models that need it.
 
 ### Re-queue uploaded iPhone bundles after the pose fix
 

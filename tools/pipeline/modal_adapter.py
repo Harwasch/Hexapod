@@ -418,6 +418,7 @@ class ModalAdapter:
             self._mesh_split
             and request.impl == "textured_mesh_lods"
             and not request.params.get("refine", True)
+            and not request.params.get("focus")
         ):
             try:
                 return self._function("mesh_split").spawn(request.to_dict())

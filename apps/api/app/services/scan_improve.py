@@ -55,6 +55,8 @@ def options(scan: SceneScan) -> s.ImproveOptions:
     seconds = scan_seconds(scan)
     found = []
     for option in estimator.OPTIONS:
+        if not option.offered:
+            continue
         guess = estimator.estimate(option.id, seconds)
         found.append(
             s.ImproveOption(

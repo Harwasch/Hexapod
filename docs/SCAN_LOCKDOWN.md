@@ -36,7 +36,7 @@ all three.
 | `CUSTOMER_MIN_AGE` and the other `CUSTOMER_*` caps | `fly.toml`                             | no     | Age 18, 200 new accounts, 10 builds and 20 scans a day, 25 places                        |
 
 `FOUNDER_EMAILS` is optional because the founder can link a sign-in without it: in the browser that
-already has the web key, open Places, **Sign in**, then **Use for my existing places**. From then on that
+already has the web key, open Places, **Sign in**, then **Use my existing places** (also on the empty list, after **Start empty**). From then on that
 sign-in opens the same places on any device. Until then the saved key keeps working by itself.
 
 ## Turn it on
@@ -84,3 +84,16 @@ it keeps using the shared key.
   `HEX_SIGN_IN_PROVIDERS: "google,apple"` in `apps/ios/project.yml` and build. Apple needs a
   Services ID, a Team ID, a Key ID and its `.p8` key, entered in Neon Auth, not in this repo.
 - Neon returns those sign-ins to `/signed-in.html` on the website, which opens the app.
+
+## Web sign-in goes through this site
+
+The website calls `/neon-auth/…` on its own address (`functions/neon-auth/[[path]].js`), which forwards the ten
+routes it uses to Neon Auth. iPhone browsers refuse cookies from another site, so calling Neon directly signed people
+out on reload. `deploy.yml` builds the site with `VITE_NEON_AUTH_URL=/neon-auth` and pins the forwarder to fly.toml's
+`CUSTOMER_AUTH_BASE_URL`. The API and the phone app still use Neon's address.
+
+- A new site address (custom domain, preview) must be added to Neon Auth's trusted domains first, or every step is
+  refused.
+- Neon sees Cloudflare's address instead of the visitor's, so its own per-address limits are shared.
+- Check: `curl https://<site>/neon-auth/get-session` answers `null`; `/neon-auth/ok` answers 404.
+- Roll back: build with `VITE_NEON_AUTH_URL` set to Neon's address. Everyone signs in again.

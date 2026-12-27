@@ -1,4 +1,12 @@
-import { cpSync, createReadStream, existsSync, readFileSync, statSync } from "node:fs";
+import {
+  copyFileSync,
+  cpSync,
+  createReadStream,
+  existsSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { extname, isAbsolute, join, normalize, resolve } from "node:path";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
@@ -6,6 +14,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import react from "@vitejs/plugin-react";
 import { defineConfig, loadEnv, type Plugin } from "vite";
+
+import { redirects, SITE_PAGES, siteFrom, type Site } from "./src/sites";
 
 const cesiumSource = fileURLToPath(new URL("./node_modules/cesium/Build/Cesium", import.meta.url));
 const cesiumVersion = (
@@ -27,6 +37,8 @@ const cesiumVersion = (
  * pnpm patch only touches `@cesium/engine`'s sources. Dev serves the same path.
  */
 const embedded = process.env.GLOBE_EMBED === "1";
+/** The one website to build (sites.ts), or null for every page together. */
+const site = embedded ? null : siteFrom(process.env.WEB_SITE);
 const CESIUM_BASE_URL = `${embedded ? "./" : "/"}cesium/${cesiumVersion}/`;
 /**
  * CesiumJS's static build directories the app loads at runtime through CESIUM_BASE_URL. Not
@@ -106,6 +118,34 @@ function cesiumBuildAssets(): Plugin {
   };
 }
 
+/** What a single site's build adds: its redirects, and the list of places at the app's root. */
+function siteFiles(built: Site): Plugin {
+  let outDir = "dist";
+  return {
+    name: "site-files",
+    apply: "build",
+    configResolved(config) {
+      outDir = resolve(config.root, config.build.outDir);
+    },
+    closeBundle() {
+      writeFileSync(join(outDir, "_redirects"), redirects(built));
+      if (built === "app") copyFileSync(join(outDir, "scene.html"), join(outDir, "index.html"));
+    },
+  };
+}
+
+/** Every page, or only the ones `WEB_SITE` names. */
+function pagesOf(pages: Record<string, string>): Record<string, string> {
+  if (!site) return pages;
+  return Object.fromEntries(
+    SITE_PAGES[site].map((name) => {
+      const page = pages[name === "globe-embed" ? "globeEmbed" : name];
+      if (!page) throw new Error(`sites.ts names a page this build does not have: ${name}`);
+      return [name, page];
+    }),
+  );
+}
+
 /** `functions/r2/[[path]].js`: a Request in, a Response out, as Pages runs it. */
 interface TileProxyFunction {
   onRequest: (context: {
@@ -179,7 +219,13 @@ function tileProxyDev(): Plugin {
 export default defineConfig({
   base: embedded ? "./" : "/",
   publicDir: embedded ? false : "public",
-  plugins: [react(), cesiumDevAssets(), cesiumBuildAssets(), tileProxyDev()],
+  plugins: [
+    react(),
+    cesiumDevAssets(),
+    cesiumBuildAssets(),
+    tileProxyDev(),
+    ...(site ? [siteFiles(site)] : []),
+  ],
   define: {
     CESIUM_BASE_URL: JSON.stringify(CESIUM_BASE_URL),
     ...(embedded ? { "import.meta.url": "document.baseURI" } : {}),
@@ -220,7 +266,7 @@ export default defineConfig({
       // and fails CI when any of these pages reaches a Cesium chunk.
       input: embedded
         ? { globeEmbed: resolve(import.meta.dirname, "globe-embed.html") }
-        : {
+        : pagesOf({
             globeEmbed: resolve(import.meta.dirname, "globe-embed.html"),
             // Offline benchmark only: absent from ordinary production builds.
             ...(process.env.VIEWER_PERF === "1"
@@ -245,7 +291,7 @@ export default defineConfig({
             // The site finder the landing page opens in a dialog: the app's globe and parcel
             // picker on a page of their own, so the landing page never loads CesiumJS itself.
             finder: resolve(import.meta.dirname, "finder.html"),
-          },
+          }),
       // Keep shared chunks out of the entries. From rolldown 1.2.9 the common-chunk merge
       // (on by default) folded the globe page's lazy modules (demoRanchData, planFlow,
       // landPlanning, queries, ...) into index-*.js: 190 kB gz to 238 kB, past check-bundle's

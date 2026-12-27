@@ -267,7 +267,7 @@ def test_a_whole_split_build_through_the_code_the_containers_run(
 
 def test_refinement_is_refused_without_a_gpu(tmp_path: Path) -> None:
     ctx = context(tmp_path, "textured_mesh_lods", {"refine": True}, dmaps=tmp_path)
-    with pytest.raises(ValueError, match="RefineMesh needs a GPU"):
+    with pytest.raises(ValueError, match="needs the GPU"):
         model_scan.openmvs(ctx)
 
 
@@ -291,6 +291,7 @@ class Function:
         (False, request(), False, ["mesh_l4"]),
         (True, request(), False, ["mesh_split"]),
         (True, request(refine=True), False, ["mesh_l4"]),
+        (True, request(focus={"center": [0, 0, 0], "radiusM": 1}), False, ["mesh_l4"]),
         (True, replace(request(), impl="textured_mesh"), False, ["mesh_l4"]),
         (True, request(), True, ["mesh_split", "mesh_l4"]),
     ],

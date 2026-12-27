@@ -344,7 +344,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=settings.api_cors_origins,
+        allow_origins=[
+            *settings.api_cors_origins,
+            *filter(None, [settings.globe_site_origin.strip().rstrip("/")]),
+        ],
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         # Authorization carries the write token, so the preflight has to allow it or

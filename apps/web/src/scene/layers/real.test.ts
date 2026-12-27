@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
   PerspectiveCamera,
+  Vector3,
   type Group,
   type Mesh,
   type Object3D,
@@ -137,6 +138,9 @@ test("the live mesh shows the photo that sees it, and reads that photo's full fr
   await vi.waitFor(() => expect(stats.realFull).toBe("1"));
   expect(calls).toContain("1");
   expect(stats.photoLevel).toBe("coarse");
+  // Live surfaces may leave where a photo is drawn, and only there.
+  expect(layer.shows?.(new Vector3(0, 0, -2), "a", 9)).toBe(true);
+  expect(layer.shows?.(new Vector3(0, 0, 5), "a", 9)).toBe(false);
   // Never a splat: the Real layer reads no tile.
   void layer.dispose?.();
 });
@@ -207,6 +211,9 @@ test("after the build the coarse mesh replaces the live one, then finer tiles, n
   frame();
   expect(live()).toBe(false);
   expect(stats.realLive).toBe("false");
+  // The model stands in for what was seen before it was built, not for a later visit.
+  expect(layer.shows?.(new Vector3(9, 9, 9), "a", 50)).toBe(true);
+  expect(layer.shows?.(new Vector3(9, 9, 9), "a", 500)).toBe(false);
   await vi.waitFor(() => {
     frame();
     expect(reads.size).toBe(3);

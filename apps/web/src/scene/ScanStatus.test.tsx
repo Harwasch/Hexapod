@@ -14,15 +14,11 @@ const at = (step: ScanProgress["step"], extra: Partial<ScanProgress> = {}): Scan
   ...extra,
 });
 
-test("recording: Live with a pulsing dot only while data arrives, else Waiting for phone", () => {
-  const { rerender, container } = render(
-    <ScanStatus {...base} recording arriving progress={null} />,
-  );
-  expect(screen.getByRole("status")).toHaveTextContent("Live");
-  expect(container.querySelector("i.pulse")).not.toBeNull();
+test("recording: Waiting for phone only while no data arrives; the name says Live", () => {
+  const { rerender } = render(<ScanStatus {...base} recording arriving progress={null} />);
+  expect(screen.queryByRole("status")).toBeNull();
   rerender(<ScanStatus {...base} recording progress={null} />);
   expect(screen.getByRole("status")).toHaveTextContent("Waiting for phone");
-  expect(container.querySelector("i.pulse")).toBeNull();
   rerender(<ScanStatus {...base} empty progress={null} />);
   expect(screen.getByRole("status")).toHaveTextContent("Waiting for phone");
   rerender(<ScanStatus {...base} progress={null} />);

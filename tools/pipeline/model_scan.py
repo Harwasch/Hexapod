@@ -13,12 +13,15 @@ import numpy as np
 import arkit_ingest
 import capture_bundle as bundle
 import fill_depth
+import focus_region
 import live
 import live_payload
 from contracts import StageContext, StageOutcome
 
 #: An optional input of the mesh stage: OpenMVS depth maps, already estimated.
 DMAPS = "dmaps"
+#: What TextureMesh paints where no photo looked, instead of its bright orange: 0x808080.
+EMPTY_COLOR = "8421504"
 
 
 def partition(capture: bundle.Bundle, frames: Path, held: Path) -> dict[str, Any]:
@@ -73,10 +76,10 @@ def _progress(ctx: StageContext, phase: str, done: int = 0, total: int = 1) -> N
     ctx.log(live.MODEL_TAG + json.dumps(payload))
 
 
-def _densify(ctx: StageContext, device: str) -> list[str]:
+def _densify(ctx: StageContext, device: str, scene: str = "scene.mvs") -> list[str]:
     return [
         "DensifyPointCloud",
-        "scene.mvs",
+        scene,
         "-o",
         "dense.mvs",
         "--resolution-level",
@@ -86,7 +89,7 @@ def _densify(ctx: StageContext, device: str) -> list[str]:
     ]
 
 
-def _undistort(ctx: StageContext) -> list[list[str]]:
+def _undistort(ctx: StageContext, poses: Path) -> list[list[str]]:
     dense = str(ctx.work_dir)
     return [
         [
@@ -95,7 +98,7 @@ def _undistort(ctx: StageContext) -> list[list[str]]:
             "--image_path",
             str(ctx.input("frames")),
             "--input_path",
-            str(ctx.input("poses")),
+            str(poses),
             "--output_path",
             dense,
             "--output_type",
@@ -113,7 +116,7 @@ def no_gpu(ctx: StageContext) -> list[str]:
 def depth(ctx: StageContext) -> StageOutcome:
     """Only the depth maps: the part of `openmvs` that needs a GPU (`mesh_split.py`)."""
     ctx.work_dir.mkdir(exist_ok=True)
-    undistort, interface = _undistort(ctx)
+    undistort, interface = _undistort(ctx, ctx.input("poses"))
     threads = ["--max-threads", str(int(ctx.param("threads", 4)))]
     estimate = [*_densify(ctx, "0"), "--fusion-mode", "1"]
     commands = [undistort, [*interface, *threads], [*estimate, *threads]]
@@ -130,10 +133,49 @@ def depth(ctx: StageContext) -> StageOutcome:
     return StageOutcome(metrics={"depthMaps": len(maps)})
 
 
-def openmvs(ctx: StageContext, measured: float | None = None) -> Path:
+def _around(
+    ctx: StageContext, focus: arkit_ingest.Focus, measured: float | None
+) -> tuple[Path, bool]:
+    """The solved cameras that see `focus`, and whether there are enough to build it alone."""
+    poses = ctx.input("poses")
+    lidar: dict[str, Any] = {}
+    if ctx.has_input(fill_depth.LIDAR):
+        with np.load(ctx.input(fill_depth.LIDAR)) as planes:
+            lidar = dict(planes)
+    near, rest = focus_region.photos(poses, focus, lidar, measured)
+    ctx.log(f"focus: {len(near)} of {len(near) + len(rest)} photos see it")
+    if len(near) < arkit_ingest.MIN_TRACKED_FRAMES:
+        return poses, False
+    (ctx.work_dir / "roi.txt").write_text(focus_region.box(focus))
+    if not rest:
+        return poses, True
+    kept = ctx.work_dir / "near"
+    kept.mkdir(exist_ok=True)
+    (ctx.work_dir / "far.txt").write_text("".join(f"{name}\n" for name in rest))
+    ctx.run(
+        [
+            "colmap",
+            "image_deleter",
+            "--input_path",
+            str(poses),
+            "--output_path",
+            str(kept),
+            "--image_names_path",
+            str(ctx.work_dir / "far.txt"),
+        ]
+    )
+    return kept, True
+
+
+def openmvs(
+    ctx: StageContext,
+    measured: float | None = None,
+    focus: arkit_ingest.Focus | None = None,
+) -> Path:
     """Dense depth, surface and texture; the final surface is `high.ply` in the work dir.
 
     `measured`: the scan's size over the LiDAR's (`true_scale.py`), for the LiDAR fill.
+    `focus`: build only around this sphere (`focus_region.py`), when enough photos see it.
 
     The defaults are model-reconstruct's. The scan build's faster path is these params:
 
@@ -160,13 +202,20 @@ def openmvs(ctx: StageContext, measured: float | None = None) -> Path:
     spacing = ctx.param("point_spacing")
     fill = bool(ctx.param("fill_lidar", False)) and ctx.has_input(fill_depth.LIDAR)
     given = ctx.has_input(DMAPS)
-    if given and refine:
-        raise ValueError("RefineMesh needs a GPU: build this one in a single container")
-    densify = _densify(ctx, "-2" if given else "0")
-    mesh = [
-        *_undistort(ctx),
-        [*densify, "--fusion-mode", "1"] if fill or given else densify,
-    ]
+    if given and (refine or focus is not None):
+        raise ValueError("a focus or RefineMesh needs the GPU: build it in a single container")
+    poses, near = ctx.input("poses"), False
+    if focus is not None:
+        poses, near = _around(ctx, focus, measured)
+    densify = _densify(ctx, "-2" if given else "0", "region.mvs" if near else "scene.mvs")
+    mesh = _undistort(ctx, poses)
+    if near:
+        # Importing a region only saves the scene again, so it is a run of its own.
+        mesh.append(
+            ["DensifyPointCloud", "scene.mvs", "--import-roi-file", "roi.txt", "-o", "region.mvs"]
+        )
+    mesh.append([*densify, "--fusion-mode", "1"] if fill or given else densify)
+    estimated = len(mesh) - 1
     if fill or given:
         # Saved depth maps are loaded, not estimated again, and must not be filtered a
         # second time: the filter would compare filled pixels with their own neighbours.
@@ -199,7 +248,7 @@ def openmvs(ctx: StageContext, measured: float | None = None) -> Path:
             ]
         )
     for index, command in enumerate(mesh):
-        if given and index == 2:
+        if given and index == estimated:
             maps = sorted(ctx.input(DMAPS).glob("depth*.dmap"))
             if not maps:
                 raise ValueError("no depth maps to build from")
@@ -207,9 +256,9 @@ def openmvs(ctx: StageContext, measured: float | None = None) -> Path:
                 shutil.move(path, dense / path.name)
         else:
             # The depth maps came first, so the repeated undistortion is not a step back.
-            _progress(ctx, "mesh", max(index, 2) if given else index, len(mesh))
+            _progress(ctx, "mesh", max(index, estimated) if given else index, len(mesh))
             ctx.run(command if index == 0 else [*command, "--max-threads", threads])
-        if fill and index == 2:
+        if fill and index == estimated:
             with np.load(ctx.input(fill_depth.LIDAR)) as lidar:
                 report = fill_depth.fill(dense, ctx.input("poses"), lidar, measured)
             ctx.log(f"lidar fill: {json.dumps(report)}")
@@ -230,6 +279,8 @@ def openmvs(ctx: StageContext, measured: float | None = None) -> Path:
             str(int(ctx.param("texture_resolution_level", 0))),
             "--max-texture-size",
             str(int(ctx.param("max_texture_size", 8192))),
+            "--empty-color",
+            EMPTY_COLOR,
             *no_gpu(ctx),
             "--max-threads",
             threads,
