@@ -83,6 +83,8 @@ interface Cell {
   displayed: string[];
   dirty: boolean;
   centre: T.Vector3;
+  /** Squared radius around `centre` that holds the whole cell. */
+  reach: number;
 }
 
 function texture(bitmap: ImageBitmap, anisotropy: number) {
@@ -425,6 +427,7 @@ export const real: Factory = (context) => {
           centre: (part.boundingSphere?.center.clone() ?? new T.Vector3()).applyMatrix4(
             node.matrix,
           ),
+          reach: (part.boundingSphere?.radius ?? 0) ** 2,
         };
         surface.onAfterRender = () => {
           if (!stats.photoAt && cell.chosen.length) stats.photoAt = String(Date.now());
@@ -693,6 +696,13 @@ export const real: Factory = (context) => {
     packet(id, p, color) {
       if (p.kind === "add" || p.kind === "update") scanning.set(id, state.store.getState().version);
       shape.packet?.(id, p, color);
+    },
+    shows(point, sensor, head) {
+      if (build && head < build.builtThrough("mesh:" + sensor)) return true;
+      for (const cell of cells)
+        if (cell.displayed.length && cell.centre.distanceToSquared(point) <= cell.reach)
+          return true;
+      return false;
     },
     leave(id) {
       scanning.delete(id);
