@@ -80,6 +80,15 @@ def test_an_api_restart_keeps_running_scans_where_they_are(clock: Clock) -> None
     assert fresh.assign("m2", 1, [], [A]).scenes == []
 
 
+def test_an_outage_that_silenced_every_builder_moves_no_scan(pool: Builders, clock: Clock) -> None:
+    pool.assign("m1", 1, [], [A])
+    clock.now += SILENT_AFTER_S * 4
+    pool.demand()
+    clock.now += SILENT_AFTER_S
+    assert pool.assign("m2", 1, [], [A]).scenes == []
+    assert pool.assign("m1", 1, [A], [A]).scenes == [A]
+
+
 def test_a_paused_scan_returns_to_the_builder_still_holding_it(pool: Builders) -> None:
     pool.assign("m1", 1, [], [A])
     pool.assign("m1", 1, [A], [])

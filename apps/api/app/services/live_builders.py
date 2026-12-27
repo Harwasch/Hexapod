@@ -16,7 +16,8 @@ The rules it keeps:
 * **what a builder holds wins over memory.** This state lives in the API's process, like
   the wake mark (live_wake.py), because the API is one machine (fly.toml). After an API
   restart the builders' polls rebuild it, and nothing new is handed out for `SETTLE_S`, so
-  a running scan is not given to a second builder first.
+  a running scan is not given to a second builder first. The same goes for an outage that
+  silenced every builder at once: a room that does not answer fails their polls too.
 * **one idle builder stays warm.** The rest are not told about recent wakes and stop
   themselves after their idle window.
 """
@@ -56,6 +57,7 @@ class Builders:
         self._clock = clock
         self._lock = threading.Lock()
         self._began = clock()
+        self._lost = False
         self._builders: dict[str, _Builder] = {}
         self._claims: dict[UUID, str] = {}
         self._waiting: dict[UUID, float] = {}
@@ -66,8 +68,10 @@ class Builders:
         """One poll of one builder. `active` is every active scene, oldest first."""
         with self._lock:
             now = self._clock()
-            self._builders[builder] = _Builder(now, set(held))
             self._forget(now)
+            if self._lost:
+                self._began, self._lost = now, False
+            self._builders[builder] = _Builder(now, set(held))
             for scene in held:
                 self._claims.setdefault(scene, builder)
             for scene, owner in list(self._claims.items()):
@@ -108,6 +112,8 @@ class Builders:
         for name, state in list(self._builders.items()):
             if now - state.seen >= SILENT_AFTER_S:
                 del self._builders[name]
+        if self._claims and not self._builders:
+            self._lost = True
         self._claims = {s: b for s, b in self._claims.items() if b in self._builders}
 
 
