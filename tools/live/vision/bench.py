@@ -43,11 +43,25 @@ class Sink:
     def __init__(self) -> None:
         self.local_participant = self
         self.poses: dict[int, np.ndarray] = {}
+        self.full: dict[int, tuple[float, ...]] = {}
 
     async def publish_data(self, data: bytes, *, topic: str, reliable: bool = True) -> None:
         p = Packet.decode(base64.b64decode(json.loads(data)["packet"]))
         if p.kind == "pose":
             self.poses[p.ms] = np.array(p.values[:3])
+            self.full[p.ms] = p.values
+
+
+def turn(q: tuple[float, ...]) -> np.ndarray:
+    """An x, y, z, w quaternion as a matrix."""
+    x, y, z, w = np.array(q) / np.linalg.norm(q)
+    return np.array(
+        [
+            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+        ]
+    )
 
 
 def gravity_up(c2w: np.ndarray) -> np.ndarray:
@@ -106,7 +120,12 @@ def diagnosis(
 
 
 async def bench(
-    folder: Path, remote: Remote, limit: int, diagnose: bool = False, paced: bool = True
+    folder: Path,
+    remote: Remote,
+    limit: int,
+    diagnose: bool = False,
+    paced: bool = True,
+    track: Path | None = None,
 ) -> dict[str, object]:
     frames = sorted(folder.glob("*.jpg"), key=lambda p: int(p.stem))
     truth_file = folder / "truth.json"
@@ -181,6 +200,15 @@ async def bench(
         out["metric_ratio"] = round(float(np.nanmedian([f[1] for f in found])), 3)
         out["depth_pose_ratio"] = round(float(np.nanmedian([f[2] for f in found])), 3)
     out |= score(sink.poses, truth)
+    if track is not None:
+        # As the API hands a finished recording's build its live track.
+        rows = []
+        for ms, p in sorted(sink.full.items()):
+            c2w = np.eye(4)
+            c2w[:3, :3] = turn(p[3:7])
+            c2w[:3, 3] = p[:3]
+            rows.append({"ms": ms, "c2w": c2w.ravel().tolist()})
+        track.write_text(json.dumps(rows))
     # The same GPU replies placed with other pulls toward each window's metric depth
     # (0: chained through the overlap from the first window, 1: each window's own).
     # Each with the turn from the cameras' orientations (the default) and from centres.
@@ -233,6 +261,7 @@ def main() -> None:
     parser.add_argument(
         "--rays", action="store_true", help="cameras from the ray head, not the decoder"
     )
+    parser.add_argument("--track", type=Path, help="write the live track here, as JSON")
     args = parser.parse_args()
 
     async def run() -> None:
@@ -246,7 +275,9 @@ def main() -> None:
 
         print(
             json.dumps(
-                await bench(args.frames, remote, args.windows, args.diagnose, not args.pause)
+                await bench(
+                    args.frames, remote, args.windows, args.diagnose, not args.pause, args.track
+                )
             )
         )
 
