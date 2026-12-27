@@ -229,7 +229,12 @@ export function meshWith(
     }
     finished.clear();
   }
-  const saved = new Map<string, { version: number; abort: AbortController }>();
+  interface Read {
+    version: number;
+    abort: AbortController;
+    result?: "loaded" | "failed";
+  }
+  const saved = new Map<string, Read>();
   let pending = 0;
   let closed = false;
   const raw = new Set<string>();
@@ -267,12 +272,10 @@ export function meshWith(
   let coarse: Level | undefined;
   let lower: Level | undefined;
   // The whole-place level after a covered chunk changed: still drawn, behind,
-  // until every chunk it stood for is on screen on its own.
+  // until each replacement chunk draws or its revision cannot be loaded.
   let stale: Level | undefined;
   const lodAbort = new AbortController();
   const coveredVersions = new Set<number>();
-  // Require both a matching revision and a completed draw for the stale level swap.
-  const shown = new Map<string, number>();
   function fallback() {
     lodAbort.abort();
     if (coarse) {
@@ -442,18 +445,19 @@ export function meshWith(
           )
             continue;
           saved.delete(id);
-          shown.delete(id);
           drop(id);
         }
       if (
         stale &&
-        rows.every(
-          (e) =>
-            e.layer !== "mesh" ||
-            e.class !== "chunk" ||
-            (shown.get(e.id) === e.version && anchors.get(e.id)?.drawn === true) ||
-            anchors.get(liveKey(e.id) ?? "")?.drawn,
-        )
+        rows.every((e) => {
+          if (e.layer !== "mesh" || e.class !== "chunk") return true;
+          if (anchors.get(liveKey(e.id) ?? "")?.drawn) return true;
+          const job = saved.get(e.id);
+          return (
+            job?.version === e.version &&
+            (job.result === "failed" || (job.result === "loaded" && anchors.get(e.id)?.drawn))
+          );
+        })
       ) {
         stale.dispose();
         lower?.dispose();
@@ -472,7 +476,8 @@ export function meshWith(
         if (pending >= CONCURRENT) break;
         const id = e.id;
         const abort = new AbortController();
-        saved.set(id, { version: e.version, abort });
+        const job: Read = { version: e.version, abort };
+        saved.set(id, job);
         pending++;
         void preview(e.version, abort.signal)
           .then((data) => {
@@ -480,19 +485,22 @@ export function meshWith(
             if (e.layer === "photo") draw(id, depthPatch(data).geometry, 0xb4c6d8, e.pose);
             else {
               const p = decode(new Uint8Array(data));
-              if ((p.kind !== "add" && p.kind !== "update") || !p.indices.length) return;
-              shown.set(id, e.version);
+              if ((p.kind !== "add" && p.kind !== "update") || !p.indices.length) {
+                job.result = "failed";
+                return;
+              }
               const key = liveKey(id);
               if (key && transient.delete(key)) {
                 raw.delete(key);
                 incoming.delete(key);
               }
               draw(id, triangles(p), p.color, e.pose, key && anchors.has(key) ? key : id);
+              job.result = "loaded";
               if (key) release(key);
             }
           })
           .catch(() => {
-            /* A corrupt revision must not break the remaining anchors. */
+            if (!abort.signal.aborted) job.result = "failed";
           })
           .finally(() => {
             pending--;

@@ -615,3 +615,38 @@ test("a saved part stays visible while its live replacement waits behind the fra
   expect(saved.parent).toBe(layer.group);
   void layer.dispose?.();
 });
+
+test.each(["failed", "empty", "remove"])(
+  "chunk read (%s) releases the stale level after the other chunks draw",
+  async (failure) => {
+    const { context, push } = fixture();
+    push(1, "mesh:a:1", "mesh");
+    push(2, "mesh:a:2", "mesh");
+    const layer = mesh({
+      ...context,
+      bytes: () => Promise.resolve(triangle(1, 0).slice().buffer),
+      lod: Promise.resolve({ version: 2, mesh: [{ level: 0, triangles: 1, path: "/lod/mesh/0" }] }),
+    });
+    await vi.waitFor(() => expect(layer.group.userData.lod).toBe(1));
+    if (failure === "failed") context.preview.mockRejectedValueOnce(Error("missing"));
+    else {
+      const packet =
+        failure === "remove"
+          ? encode({ kind: "remove", anchor: 2, ms: 3 })
+          : encode({ kind: "add", anchor: 2, ms: 3, color: 0, values: [], indices: [] });
+      context.preview.mockResolvedValueOnce(packet.slice().buffer);
+    }
+    push(3, "mesh:a:1", "mesh");
+    layer.frame?.(Infinity);
+    await vi.waitFor(() => expect(layer.group.children).toHaveLength(2));
+    layer.frame?.(Infinity);
+    expect(layer.group.getObjectByName("lod-stale")).toBeDefined();
+    layer.group.traverse((node) =>
+      node.onAfterRender(...([] as unknown as Parameters<typeof node.onAfterRender>)),
+    );
+    layer.frame?.(Infinity);
+    expect(layer.group.getObjectByName("lod-stale")).toBeUndefined();
+    expect(layer.group.children).toHaveLength(1);
+    void layer.dispose?.();
+  },
+);
