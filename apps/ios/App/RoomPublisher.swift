@@ -24,19 +24,34 @@
     private var schedule: SurfaceSchedule
     let faster: Bool
     private var rate: MeshRate
-    var meshHz: Int { faster ? lock.withLock { rate.admission(at: nowMS()) } : 10 }
+    private var meshFailure: Error?
+    var meshHz: Int {
+      guard faster else { return 10 }
+      return lock.withLock { meshFailure == nil ? rate.admission(at: nowMS()) : 0 }
+    }
+    func checkMesh() throws {
+      if faster, let error = lock.withLock({ meshFailure }) { throw error }
+    }
 
     func beginSend() -> ContinuousClock.Instant {
       lock.withLock { rate.beginReliable() }
       return .now
     }
-    func finishSend(_ start: ContinuousClock.Instant, mesh: Bool) {
-      lock.withLock { rate.finishReliable(elapsed: start.duration(to: .now), mesh: mesh) }
+    func finishSend(_ start: ContinuousClock.Instant, mesh: Bool, failure: Error? = nil) {
+      lock.withLock {
+        if mesh, let failure { meshFailure = failure }
+        rate.finishReliable(elapsed: start.duration(to: .now), mesh: mesh, succeeded: failure == nil)
+      }
     }
     func reliable(_ data: Data, room: Room, options: DataPublishOptions) async throws {
       let start = faster ? beginSend() : nil
-      defer { if let start { finishSend(start, mesh: false) } }
-      try await room.localParticipant.publish(data: data, options: options)
+      do {
+        try await room.localParticipant.publish(data: data, options: options)
+        if let start { finishSend(start, mesh: false) }
+      } catch {
+        if let start { finishSend(start, mesh: false, failure: error) }
+        throw error
+      }
     }
 
     var progress: SurfaceSchedule { lock.withLock { schedule } }
@@ -294,7 +309,7 @@
       var streaming = false
       var connectedSince: ContinuousClock.Instant? = .now
       let local = room.localParticipant
-      var meshTask: Task<Void, Error>?
+      var meshTask: Task<Void, Never>?
       defer { meshTask?.cancel() }
       // A founding scan need not even wait for the next AR frame or mesh copy.
       if let opening, let topic = controls.topic() {
@@ -309,6 +324,7 @@
         guard let frame = await preview.next(.stream(demand), alignment: alignment,
           meshHz: { controls.meshHz }) else { break }
         try Task.checkCancellation()
+        try controls.checkMesh()
         if room.connectionState == .disconnected { throw URLError(.networkConnectionLost) }
         if room.connectionState != .connected {
           connectedSince = nil
@@ -420,13 +436,14 @@
               }
             }
             if controls.faster {
-              // Admission excludes an outstanding send. Check the previous
-              // result, then reserve this turn before asking for another pose.
-              try await meshTask?.value
+              // Reserve the only mesh slot before requesting the next pose.
+              // A failure stops admission until the publisher reconnects.
               let start = controls.beginSend()
               meshTask = Task {
-                defer { controls.finishSend(start, mesh: true) }
-                try await publish()
+                do {
+                  try await publish()
+                  controls.finishSend(start, mesh: true)
+                } catch { controls.finishSend(start, mesh: true, failure: error) }
               }
             } else {
               try await publish()

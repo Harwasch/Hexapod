@@ -28,6 +28,10 @@ private func send(_ rate: inout MeshRate, _ elapsed: Duration = .milliseconds(1)
     send(&rate, .milliseconds(8), mesh: mesh)
     #expect(rate.admission(at: 1200) == 10)
   }
+  send(&rate)
+  rate.beginReliable()
+  rate.finishReliable(elapsed: .milliseconds(1), mesh: true, succeeded: false)
+  #expect(rate.admission(at: 1200) == 10)
   for _ in 0..<50 {
     send(&rate, .milliseconds(60))
     #expect(rate.admission(at: 1200) == 10)
@@ -45,6 +49,11 @@ private func send(_ rate: inout MeshRate, _ elapsed: Duration = .milliseconds(1)
   #expect(rate.admission(at: 1300) == 10)
   send(&rate)
   #expect(rate.admission(at: 1400) == 11)
+  // Even an overlap that clears between pose ticks is congestion.
+  rate.beginReliable()
+  send(&rate, mesh: false)
+  rate.finishReliable(elapsed: .milliseconds(2), mesh: true)
+  #expect(rate.admission(at: 1500) == 10)
 }
 
 @Test func boostNeedsRecentViewerAndThisSensorsPersistedDetail() {
@@ -67,20 +76,29 @@ private func send(_ rate: inout MeshRate, _ elapsed: Duration = .milliseconds(1)
     var regular = PreviewAdmission(), fast = PreviewAdmission()
     var off = connected(enabled: false), on = connected()
     var normalTicks = [Int](), fastTicks = [Int]()
-    for i in 0..<120 {
-      send(&off)
-      send(&on)
+    for i in 0..<240 {
+      let ms = UInt64(1000 + i * 1000 / 60)
+      if i % 60 == 0 { on.viewerPing(at: ms) }
+      if i % 30 == 0 { on.workerState(saved(ms), sensor: "phone") }
+      // A blocked send on the last second must only suppress mesh.
+      if i == 180 { on.beginReliable() }
       regular.request(.stream(level))
       fast.request(.stream(level))
       let time = Double(i) / 60
-      let a = regular.take(at: time, recording: true, meshHz: off.admission(at: 1200))
-      let b = fast.take(at: time, recording: true, meshHz: on.admission(at: 1200))
+      let a = regular.take(at: time, recording: true, meshHz: off.admission(at: ms))
+      let b = fast.take(at: time, recording: true, meshHz: on.admission(at: ms))
       #expect((a == nil) == (b == nil))
       #expect(a?.video == b?.video && a?.depth == b?.depth)
-      if a?.mesh == true { normalTicks.append(i) }
-      if b?.mesh == true { fastTicks.append(i) }
+      if a?.mesh == true {
+        normalTicks.append(i)
+        send(&off)
+      }
+      if b?.mesh == true {
+        fastTicks.append(i)
+        send(&on)
+      }
     }
-    #expect(normalTicks == (level.preset.mesh ? Array(stride(from: 0, to: 120, by: 6)) : []))
-    #expect(fastTicks.filter { $0 >= 60 }.count == (level.preset.mesh ? 30 : 0))
+    #expect(normalTicks == (level.preset.mesh ? Array(stride(from: 0, to: 240, by: 6)) : []))
+    #expect(fastTicks.filter { $0 >= 120 } == (level.preset.mesh ? Array(stride(from: 120, to: 180, by: 2)) : []))
   }
 }

@@ -34,10 +34,10 @@ public struct MeshRate: Sendable {
     outstanding += 1
   }
 
-  public mutating func finishReliable(elapsed: Duration, mesh: Bool) {
+  public mutating func finishReliable(elapsed: Duration, mesh: Bool, succeeded: Bool = true) {
     outstanding -= 1
     // Reserve at least three quarters of a 30 Hz pose interval for other work.
-    if congested || elapsed >= .milliseconds(8) {
+    if !succeeded || congested || elapsed >= .milliseconds(8) {
       hz = 10
     } else if mesh && enabled {
       hz = min(30, hz + 1)
