@@ -40,6 +40,7 @@ stages:
     impl: textured_mesh_lods
     params:
       backend: openmvs
+      threads: 8
       # Depth at half the 1920x1440 frame; full resolution is the Make it better detail.
       densify_resolution_level: 1
       refine_resolution_level: 1

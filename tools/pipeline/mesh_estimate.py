@@ -7,7 +7,7 @@ estimate is a range [lo, hi]. Replace them with recorded `jobs.duration_s` / ste
 once real runs exist; the ranges are deliberately wide until then.
 
 Assumptions (phone frames 1920x1440, OpenMVS 2.3 on Modal's L4 function, which reserves
-2 cores + 16 GiB and may burst to 4 cores, `infra/modal/app.py` `run_stage_mesh_l4`):
+2 cores + 16 GiB and may burst to 8 cores, `infra/modal/app.py` `run_stage_mesh_l4`):
 
 - frames kept: 1.5-3.0 per scan second after the 5 cm / 5 deg motion gate, capped by the
   option's `max_frames`, never fewer than 40;
@@ -48,8 +48,8 @@ L4_PER_FRAME: dict[str, Range] = {
 FULL_RESOLUTION = {"densify": 3.5, "reconstruct": 2.5, "refine": 3.0}
 TEXTURE_8K = 1.4
 L4_FIXED: Range = (190.0, 600.0)
-#: The mesh function may use 4 cores while reserving 2; Modal bills the larger.
-BURST_CORES = 2.0
+#: The mesh function may use 8 cores while reserving 2; Modal bills the larger.
+BURST_CORES = 6.0
 
 
 @dataclass(frozen=True)
