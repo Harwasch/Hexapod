@@ -1,13 +1,16 @@
 """Serialize one modeling job per place. The room is only a fan-out channel."""
 
 from datetime import timedelta
+from typing import Annotated, Any
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession
 from app.api.v1.scenes import append, operator, scene
+from app.models.agent_step import AgentStep
 from app.models.base import utcnow
 from app.models.scene import Scene, SceneScan
 from app.models.scene_library import LibraryEntry
@@ -18,12 +21,67 @@ from app.services.model_ratchet import assess
 from app.services.scene_history import MODEL_PREFIX, visible_elements
 
 router = APIRouter(prefix="/scenes/{scene_id}/agent", tags=["scenes"], dependencies=operator)
+#: One page of steps. The Simulator polls every 2 s, so this is one indexed query.
+STEP_PAGE = 50
+#: Kept on the record by the API itself, never stored in it.
+DERIVED = {"agent_enabled", "steps", "steps_before"}
 
 
-def status(db: DbSession, head: Scene) -> m.AgentStatus:
+def steps(
+    db: Session, sid: UUID, before: int | None = None
+) -> tuple[list[m.StepRecord], int | None]:
+    stmt = select(AgentStep).where(AgentStep.scene_id == sid)
+    if before is not None:
+        stmt = stmt.where(AgentStep.seq < before)
+    rows = list(db.scalars(stmt.order_by(AgentStep.seq.desc()).limit(STEP_PAGE + 1)))
+    more = len(rows) > STEP_PAGE
+    rows = rows[:STEP_PAGE][::-1]
+    return [
+        m.StepRecord(
+            seq=row.seq,
+            at=row.at,
+            action=row.action,
+            tool=row.tool,
+            note=row.note,
+            cost_cents=row.cost_cents,
+            **row.data,
+        )
+        for row in rows
+    ], rows[0].seq if more else None
+
+
+def record_step(
+    db: Session,
+    sid: UUID,
+    action: str,
+    *,
+    tool: str | None = None,
+    note: str | None = None,
+    cost_cents: int = 0,
+    key_id: UUID | None = None,
+    data: dict[str, Any] | None = None,
+) -> None:
+    """Append a step. The caller commits, with whatever the step did."""
+    db.add(
+        AgentStep(
+            scene_id=sid,
+            at=utcnow(),
+            action=action,
+            tool=tool,
+            note=note[:160] if note else None,
+            cost_cents=cost_cents,
+            key_id=key_id,
+            data=data or {},
+        )
+    )
+
+
+def status(db: Session, head: Scene, before: int | None = None) -> m.AgentStatus:
     record = db.get(LibraryEntry, (head.id, "agent", "queue", 1))
-    state = m.AgentStatus.model_validate(record.data) if record else m.AgentStatus()
+    data = {k: v for k, v in (record.data if record else {}).items() if k not in ("steps",)}
+    state = m.AgentStatus.model_validate(data)
     state.agent_enabled = head.agent_enabled
+    state.steps, state.steps_before = steps(db, head.id, before)
     return state
 
 
@@ -34,17 +92,18 @@ def enabled_scene(db: DbSession, scene_id: UUID) -> Scene:
     return head
 
 
-def save(db: DbSession, sid: UUID, state: m.AgentStatus) -> m.AgentStatus:
+def save(db: Session, sid: UUID, state: m.AgentStatus) -> m.AgentStatus:
     db.merge(
         LibraryEntry(
             scene_id=sid,
             kind="agent",
             key="queue",
             version=1,
-            data=state.model_dump(mode="json", exclude={"agent_enabled"}),
+            data=state.model_dump(mode="json", exclude=DERIVED),
         )
     )
     db.commit()
+    state.steps, state.steps_before = steps(db, sid)
     return state
 
 
@@ -74,8 +133,13 @@ def owner(
 
 
 @router.get("")
-def read(scene_id: UUID, db: DbSession) -> m.AgentStatus:
-    return status(db, scene(db, scene_id))
+def read(
+    scene_id: UUID,
+    db: DbSession,
+    steps_before: Annotated[int | None, Query(alias="stepsBefore", ge=1)] = None,
+) -> m.AgentStatus:
+    """Cheap enough to poll: the record, the switch and one page of steps, three reads."""
+    return status(db, scene(db, scene_id), steps_before)
 
 
 @router.get("/enabled")
@@ -104,7 +168,8 @@ def nudge(scene_id: UUID, value: m.Nudge, db: DbSession) -> m.AgentStatus:
     state = status(db, head)
     if len(state.tasks) >= 100:
         raise ConflictError("Task queue full")
-    state.tasks.append(m.Task(id=uuid4(), text=value.text, due=utcnow()))
+    assert value.text is not None
+    state.tasks.append(m.Task(id=uuid4(), text=value.text, source=value.source, due=utcnow()))
     return save(db, scene_id, state)
 
 
@@ -156,7 +221,13 @@ def step(scene_id: UUID, value: m.Step, db: DbSession) -> m.AgentStatus:
                     due=utcnow() + timedelta(seconds=value.schedule_seconds),
                 )
             )
-    state.steps = [*state.steps[-31:], value]
+    record_step(
+        db,
+        scene_id,
+        value.action,
+        note=value.reason,
+        data=value.model_dump(mode="json", exclude={"action"}, exclude_defaults=True),
+    )
     return save(db, scene_id, state)
 
 

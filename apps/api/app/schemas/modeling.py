@@ -108,10 +108,22 @@ class ObjectModel(CamelModel):
 
 
 class Nudge(CamelModel):
-    text: str = Field(min_length=1, max_length=500)
+    """A request for another modeling pass. The Simulator's Run button sends only its source."""
+
+    text: str | None = Field(default=None, min_length=1, max_length=500)
+    source: Literal["owner", "simulator"] = "owner"
+
+    @model_validator(mode="after")
+    def need_text(self) -> "Nudge":
+        if self.text is None:
+            if self.source != "simulator":
+                raise ValueError("Missing text")
+            self.text = "Simulator run"
+        return self
 
 
 class Task(Nudge):
+    text: str = Field(min_length=1, max_length=500)
     region: Name | None = None
     id: UUID
     due: AwareDatetime
@@ -137,6 +149,31 @@ class Step(CamelModel):
     reason: Name | None = None
     reserve_cents: int = Field(default=0, ge=0, le=500)
     schedule_seconds: int | None = Field(default=None, ge=60, le=86400)
+
+
+class StepRecord(CamelModel):
+    """A stored step: the runner's lease steps and every MCP tool call, oldest first."""
+
+    seq: int
+    at: AwareDatetime | None = None
+    action: Literal[
+        "building",
+        "checking",
+        "reviewing",
+        "touches",
+        "blocked",
+        "rejected",
+        "done",
+        "reserve",
+        "tool",
+    ]
+    tool: str | None = None
+    note: str | None = None
+    cost_cents: int = 0
+    lease: UUID | None = None
+    reason: Name | None = None
+    reserve_cents: int = 0
+    schedule_seconds: int | None = None
 
 
 class ModelDraft(CamelModel):
@@ -189,7 +226,9 @@ class AgentEnabled(CamelModel):
 class AgentStatus(CamelModel):
     agent_enabled: bool = True
     tasks: list[Task] = []
-    steps: list[Step] = []
+    #: The newest 50 steps, oldest first. `stepsBefore`, when set, pages to older ones.
+    steps: list[StepRecord] = []
+    steps_before: int | None = None
     versions: list[ModelVersion] = []
     lease: Lease | None = None
     completed: dict[str, str] = {}

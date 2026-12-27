@@ -3229,7 +3229,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Read */
+        /**
+         * Read
+         * @description Cheap enough to poll: the record, the switch and one page of steps, three reads.
+         */
         get: operations["read_api_v1_scenes__scene_id__agent_get"];
         put?: never;
         post?: never;
@@ -5264,7 +5267,9 @@ export interface components {
              * Steps
              * @default []
              */
-            steps?: components["schemas"]["Step"][];
+            steps?: components["schemas"]["StepRecord"][];
+            /** Stepsbefore */
+            stepsBefore?: number | null;
             /**
              * Tasks
              * @default []
@@ -11665,10 +11670,19 @@ export interface components {
             /** Title */
             title: string;
         };
-        /** Nudge */
+        /**
+         * Nudge
+         * @description A request for another modeling pass. The Simulator's Run button sends only its source.
+         */
         Nudge: {
+            /**
+             * Source
+             * @default owner
+             * @enum {string}
+             */
+            source?: "owner" | "simulator";
             /** Text */
-            text: string;
+            text?: string | null;
         };
         /** ObjectClass */
         ObjectClass: {
@@ -15469,6 +15483,41 @@ export interface components {
             updatedAt: string;
         };
         /**
+         * StepRecord
+         * @description A stored step: the runner's lease steps and every MCP tool call, oldest first.
+         */
+        StepRecord: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "building" | "checking" | "reviewing" | "touches" | "blocked" | "rejected" | "done" | "reserve" | "tool";
+            /** At */
+            at?: string | null;
+            /**
+             * Costcents
+             * @default 0
+             */
+            costCents?: number;
+            /** Lease */
+            lease?: string | null;
+            /** Note */
+            note?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /**
+             * Reservecents
+             * @default 0
+             */
+            reserveCents?: number;
+            /** Scheduleseconds */
+            scheduleSeconds?: number | null;
+            /** Seq */
+            seq: number;
+            /** Tool */
+            tool?: string | null;
+        };
+        /**
          * StorageReconciliation
          * @description One pass over the prefixes this system owns, against the rows that claim them.
          */
@@ -15808,6 +15857,12 @@ export interface components {
             id: string;
             /** Region */
             region?: string | null;
+            /**
+             * Source
+             * @default owner
+             * @enum {string}
+             */
+            source?: "owner" | "simulator";
             /** Text */
             text: string;
         };
@@ -16963,6 +17018,7 @@ export type SchemaStatedAccuracy = components['schemas']['StatedAccuracy'];
 export type SchemaStatusEvent = components['schemas']['StatusEvent'];
 export type SchemaStep = components['schemas']['Step'];
 export type SchemaStepProgress = components['schemas']['StepProgress'];
+export type SchemaStepRecord = components['schemas']['StepRecord'];
 export type SchemaStorageReconciliation = components['schemas']['StorageReconciliation'];
 export type SchemaStoredModel = components['schemas']['StoredModel'];
 export type SchemaSuggestion = components['schemas']['Suggestion'];
@@ -30523,7 +30579,9 @@ export interface operations {
     };
     read_api_v1_scenes__scene_id__agent_get: {
         parameters: {
-            query?: never;
+            query?: {
+                stepsBefore?: number | null;
+            };
             header?: never;
             path: {
                 scene_id: string;

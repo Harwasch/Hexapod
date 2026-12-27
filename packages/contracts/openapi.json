@@ -230,10 +230,21 @@
           "steps": {
             "default": [],
             "items": {
-              "$ref": "#/components/schemas/Step"
+              "$ref": "#/components/schemas/StepRecord"
             },
             "title": "Steps",
             "type": "array"
+          },
+          "stepsBefore": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stepsbefore"
           },
           "tasks": {
             "default": [],
@@ -18715,17 +18726,31 @@
       },
       "Nudge": {
         "additionalProperties": false,
+        "description": "A request for another modeling pass. The Simulator's Run button sends only its source.",
         "properties": {
-          "text": {
-            "maxLength": 500,
-            "minLength": 1,
-            "title": "Text",
+          "source": {
+            "default": "owner",
+            "enum": [
+              "owner",
+              "simulator"
+            ],
+            "title": "Source",
             "type": "string"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
           }
         },
-        "required": [
-          "text"
-        ],
         "title": "Nudge",
         "type": "object"
       },
@@ -29684,6 +29709,117 @@
         "title": "StepProgress",
         "type": "object"
       },
+      "StepRecord": {
+        "additionalProperties": false,
+        "description": "A stored step: the runner's lease steps and every MCP tool call, oldest first.",
+        "properties": {
+          "action": {
+            "enum": [
+              "building",
+              "checking",
+              "reviewing",
+              "touches",
+              "blocked",
+              "rejected",
+              "done",
+              "reserve",
+              "tool"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "costCents": {
+            "default": 0,
+            "title": "Costcents",
+            "type": "integer"
+          },
+          "lease": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lease"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "reserveCents": {
+            "default": 0,
+            "title": "Reservecents",
+            "type": "integer"
+          },
+          "scheduleSeconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scheduleseconds"
+          },
+          "seq": {
+            "title": "Seq",
+            "type": "integer"
+          },
+          "tool": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool"
+          }
+        },
+        "required": [
+          "seq",
+          "action"
+        ],
+        "title": "StepRecord",
+        "type": "object"
+      },
       "StorageReconciliation": {
         "additionalProperties": false,
         "description": "One pass over the prefixes this system owns, against the rows that claim them.",
@@ -30598,6 +30734,15 @@
               }
             ],
             "title": "Region"
+          },
+          "source": {
+            "default": "owner",
+            "enum": [
+              "owner",
+              "simulator"
+            ],
+            "title": "Source",
+            "type": "string"
           },
           "text": {
             "maxLength": 500,
@@ -53956,6 +54101,7 @@
     },
     "/api/v1/scenes/{scene_id}/agent": {
       "get": {
+        "description": "Cheap enough to poll: the record, the switch and one page of steps, three reads.",
         "operationId": "read_api_v1_scenes__scene_id__agent_get",
         "parameters": [
           {
@@ -53966,6 +54112,23 @@
               "format": "uuid",
               "title": "Scene Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "stepsBefore",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Stepsbefore"
             }
           }
         ],
