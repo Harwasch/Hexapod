@@ -87,12 +87,19 @@ FROM ubuntu:24.04 AS runtime
 # `colmap` for georeference's model_aligner (and pose, when it runs here); ffmpeg is not
 # here because the pipeline uses the binary in the imageio-ffmpeg wheel, never a system
 # one (tools/pipeline/video.py says why).
-# `postgresql-client` (16 on 24.04) for the API's daily database copy
-# (app/services/db_backup.py): pg_dump must be at least the server's major, and Neon's
-# project is PostgreSQL 16 (provision.yml). A move to 17 needs the PGDG client here first.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends python3.12 ca-certificates colmap postgresql-client \
+ && apt-get install -y --no-install-recommends python3.12 ca-certificates colmap \
     poppler-utils tesseract-ocr tesseract-ocr-eng tesseract-ocr-spa tesseract-ocr-fra tesseract-ocr-deu \
+ && rm -rf /var/lib/apt/lists/*
+# pg_dump 18 for the API's daily database copy (app/services/db_backup.py). pg_dump refuses
+# a server newer than itself and production is PostgreSQL 18 (measured 2026-12-27;
+# provision.yml's 16 is only for a project it creates), while 24.04 ships 16. So it comes
+# from PostgreSQL's own repository, whose signing key Ubuntu's postgresql-common carries.
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends postgresql-common \
+ && /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y \
+ && apt-get install -y --no-install-recommends postgresql-client-18 \
+ && pg_dump --version | grep -F ' 18.' \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 # uid 1000 is the stock image's `ubuntu` user; the worker's volume was written as uid 1000
