@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 import app.worker.pipeline_bridge  # noqa: F401 - puts tools/pipeline on sys.path
 from app.api.v1.scenes import append, revise
+from app.config import get_settings
 from app.models import Capture, CaptureFile, Job
 from app.models.enums import CaptureKind, RunStatus, UploadStatus
 from app.models.scene import Revision, Scene, ScenePreview, SceneScan, Sensor
@@ -413,6 +414,7 @@ def test_unsafe_replacements_leave_the_scene_alone(
                 op="upsert", element=element(key, "keyframe", pose_of(PLACE), ["other"])
             ),
             db,
+            get_settings(),
         )
     db.commit()
     before = current(db, head)
@@ -453,6 +455,7 @@ def test_only_video_and_its_own_tiles_are_replaced(
                 preview_base64=preview(320 if item.id == still else 640),
             ),
             db,
+            get_settings(),
         )
     before = current(db, head)
     photo.publish(db, scan.capture_id, out)
@@ -486,6 +489,7 @@ def test_delayed_buildup_cannot_resurrect_live_layer(
                 op="upsert", element=item, expected_version=0, preview_base64=preview()
             ),
             db,
+            get_settings(),
         )
 
 
@@ -529,6 +533,7 @@ def test_late_conflict_rolls_back_the_entire_publish(
         head.id,
         s.RevisionCreate(op="upsert", element=element(key, "spz", pose_of(PLACE), ["other"])),
         db,
+        get_settings(),
     )
     before, version = current(db, head), head.version
     with pytest.raises(photo.PhotoRefusedError):
@@ -578,7 +583,7 @@ def test_undo_refuses_a_later_edit(
     photo.publish(db, scan.capture_id, out)
     db.commit()
     edited = next(e for e in current(db, head).values() if e.source == "capture")
-    revise(head.id, s.RevisionCreate(op="remove", id=edited.id), db)
+    revise(head.id, s.RevisionCreate(op="remove", id=edited.id), db, get_settings())
     before = current(db, head)
     with pytest.raises(ConflictError):
         script.undo(db, scan, apply=True)
