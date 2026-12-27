@@ -5,6 +5,7 @@ from app.models.account import (
     DeletionReceipt,
     PlaceKey,
     SupportGrant,
+    UsageEvent,
 )
 from app.models.ask import AskRun, ScanEntity
 from app.models.asset import Asset
@@ -163,6 +164,7 @@ __all__ = [
     "SiteFrameSource",
     "SupportGrant",
     "UploadStatus",
+    "UsageEvent",
     "Workspace",
     "WorkspaceInvitation",
     "WorkspaceProfile",

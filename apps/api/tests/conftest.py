@@ -35,6 +35,7 @@ TABLES = (
     "deletion_receipts",
     "place_keys",
     "support_grants",
+    "usage_events",
     "browser_sessions",
     "scenes",
     "live_gpu_days",

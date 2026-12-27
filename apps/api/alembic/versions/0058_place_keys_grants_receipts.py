@@ -23,6 +23,15 @@ def upgrade() -> None:
     # The sign-up age check (api/gate.py): null until the customer confirms.
     op.add_column("accounts", _at("age_confirmed_at"))
     op.add_column("accounts", sa.Column("age_minimum", sa.SmallInteger))
+    # The daily caps on what a customer can start (services/usage.py).
+    op.create_table(
+        "usage_events",
+        sa.Column("id", sa.BigInteger, primary_key=True, autoincrement=True),
+        _uuid("owner_id", sa.ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("kind", sa.String(16), nullable=False),
+        _at("at", nullable=False),
+    )
+    op.create_index("usage_events_owner", "usage_events", ["owner_id", "kind", "at"])
     owner = lambda: _uuid(  # noqa: E731
         "owner_id", sa.ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False
     )
@@ -84,7 +93,13 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    for table in ("deletion_receipts", "access_log", "support_grants", "place_keys"):
+    for table in (
+        "deletion_receipts",
+        "access_log",
+        "support_grants",
+        "place_keys",
+        "usage_events",
+    ):
         op.drop_table(table)
     op.drop_column("accounts", "age_minimum")
     op.drop_column("accounts", "age_confirmed_at")

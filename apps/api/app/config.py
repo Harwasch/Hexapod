@@ -138,6 +138,14 @@ class Settings(BaseSettings):
     customer_auth_audience: str | None = None
     #: The age a customer confirms at sign-up before reaching anything but /me.
     customer_min_age: int = Field(default=18, ge=13, le=21)
+    #: Sign-up is open, so these brakes bound what strangers can cost (services/usage.py).
+    #: New accounts a day across the whole service, then sign-up pauses until tomorrow.
+    customer_new_accounts_per_day: int = Field(default=200, ge=0)
+    #: Per customer, per rolling 24 h: builds and "Make it better" runs (GPU), and scans.
+    customer_daily_builds: int = Field(default=10, ge=0)
+    customer_daily_scans: int = Field(default=20, ge=0)
+    #: Live places one customer may keep.
+    customer_max_places: int = Field(default=25, ge=0)
     #: sha256(issuer NUL subject) of the founder's own sign-in: it becomes the founder
     #: account, which owns everything made before sign-in (models/account.py).
     founder_principal_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")

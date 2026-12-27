@@ -76,10 +76,19 @@ def cleared_by_gate(request: Request | None) -> bool:
     key's scope, and owner-checked every id in its path. Those callers carry no write
     token; the gate is their whole check, and it is deny-by-default."""
     caller = getattr(request.state, "caller", None) if request is not None else None
-    return bool(
+    cleared = bool(
         caller is not None
         and (caller.customer_route or caller.place_key is not None or caller.kind == "service")
     )
+    if (
+        cleared
+        and caller is not None
+        and request is not None
+        and not hasattr(request.state, "api_credential")
+    ):
+        # Handlers branch on it (phone vs write); these callers are neither.
+        request.state.api_credential = caller.kind
+    return cleared
 
 
 def require_write_token(

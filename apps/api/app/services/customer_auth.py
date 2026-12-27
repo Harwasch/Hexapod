@@ -8,6 +8,7 @@ origin of the auth URL, and expires tokens after 15 minutes. Its public keys are
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 from urllib.parse import urlsplit
@@ -82,7 +83,12 @@ def claims_of(token: str, settings: Settings) -> dict[str, object]:
     return claims
 
 
-def account_for(db: Session, settings: Settings, claims: dict[str, object]) -> Customer:
+def account_for(
+    db: Session,
+    settings: Settings,
+    claims: dict[str, object],
+    admit: Callable[[], None] | None = None,
+) -> Customer:
     """The account for these verified claims, made on first sight.
 
     The founder's own sign-in (FOUNDER_PRINCIPAL_ID) is the founder account, so the
@@ -94,6 +100,9 @@ def account_for(db: Session, settings: Settings, claims: dict[str, object]) -> C
     if settings.founder_principal_id and principal == settings.founder_principal_id:
         account_id, age_confirmed = FOUNDER_ACCOUNT_ID, True
     else:
+        known = db.scalar(select(Account.id).where(Account.principal_id == principal))
+        if known is None and admit is not None:
+            admit()  # sign-up is open: the brakes in services/usage.py
         db.execute(
             insert(Account)
             .values(id=uuid.uuid4(), principal_id=principal, email=email)

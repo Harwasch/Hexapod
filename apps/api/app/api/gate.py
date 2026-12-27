@@ -41,8 +41,9 @@ from app.models import Capture, Job, Site
 from app.models.account import FOUNDER_ACCOUNT_ID, AccessLog, SupportGrant
 from app.models.base import utcnow
 from app.models.scene import Scene, SceneScan
-from app.services import customer_auth, place_keys
+from app.services import customer_auth, place_keys, usage
 from app.services.errors import ForbiddenError, NotFoundError, UnauthorizedError
+from app.services.ratelimit import client_key, limits_of
 
 Kind = Literal[
     "anonymous", "customer", "operator", "agent", "browser", "device", "place-key", "service"
@@ -148,6 +149,12 @@ _CUSTOMER = _compile(
     # The same routes spelled with {place_id}, as some handlers name the slot.
     + [(m, p.replace("{scene_id}", "{place_id}")) for m, p in CUSTOMER_ROUTES]
 )
+#: What a customer starts that costs money, counted against their daily caps (services/usage.py).
+#: Counted once the route is allowed and its ids checked, whatever the handler answers.
+_COSTLY: dict[usage.Kind, tuple[tuple[str, re.Pattern[str]], ...]] = {
+    "build": _compile([("POST", _SCENE + "/build"), ("POST", _SCAN + "/improve")]),
+    "scan": _compile([("POST", V1 + "/scenes/phone"), ("POST", V1 + "/places/phone")]),
+}
 #: All a customer reaches before the sign-up age check: who am I, say my age, or leave.
 _BEFORE_AGE = _compile([("GET", V1 + "/me"), ("DELETE", V1 + "/me"), ("POST", V1 + "/me/age")])
 
@@ -287,12 +294,20 @@ def identify(request: Request, settings: Settings, session: Callable[[], Session
         return Caller("place-key", grant.owner_id, place_key=grant)
     if customer_auth.enabled(settings) and customer_auth.looks_like_jwt(supplied):
         claims = customer_auth.claims_of(supplied, settings)
-        customer = customer_auth.account_for(session(), settings, claims)
+        customer = customer_auth.account_for(
+            session(), settings, claims, admit=lambda: _admit(request, settings, session())
+        )
         return Caller("customer", customer.account_id, age_confirmed=customer.age_confirmed)
     if supplied.startswith("hex_browser_"):
         return Caller("browser", FOUNDER_ACCOUNT_ID)
     # Phone key, capture handoff token, Tapo bridge code: the routes verify these.
     return Caller("device", FOUNDER_ACCOUNT_ID)
+
+
+def _admit(request: Request, settings: Settings, db: Session) -> None:
+    """Before a new customer account is made: one network's bucket, then the daily total."""
+    limits_of(request).new_accounts.take(client_key(request, settings))
+    usage.admit_new_account(db, settings)
 
 
 def service_keys(settings: Settings) -> dict[str, str]:
@@ -341,9 +356,20 @@ def gate(
             raise ForbiddenError("Outside this service's scope.")
         return
     params = dict(request.path_params)
-    if not any(slot in params for slot in _UUID_SLOTS):
-        return
-    db = lazy()
+    if any(slot in params for slot in _UUID_SLOTS):
+        _check_owners(lazy(), caller, params, method, path)
+    if caller.kind == "customer":
+        kind = next((k for k, routes in _COSTLY.items() if _matches(routes, method, path)), None)
+        if kind is not None:
+            assert caller.owner_id is not None
+            db = lazy()
+            usage.spend(db, settings, caller.owner_id, kind)
+            db.commit()
+
+
+def _check_owners(
+    db: Session, caller: Caller, params: dict[str, object], method: str, path: str
+) -> None:
     for slot, value, owner in owners_of(db, params):
         if owner == caller.owner_id:
             continue

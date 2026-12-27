@@ -98,6 +98,9 @@ CELL_MAP = Limit(burst=20, per_minute=60)
 #: Live pre-wakes (`POST /live/wake`). The phone asks once per foreground and the web once per
 #: place opened; answers are shared for seconds, so this only stops a loop pinning Fly's API.
 LIVE_WAKE = Limit(burst=10, per_minute=20)
+#: New customer accounts from one network: sign-up is open, so a script must not mint
+#: thousands. Three at once (a household), then one every 20 minutes.
+NEW_ACCOUNTS = Limit(burst=3, per_minute=1 / 20)
 
 #: Clients remembered per bucket before the least recently seen is forgotten. Forgetting
 #: one only ever gives it a full bucket again, so the bound is on memory, not on safety.
@@ -174,6 +177,7 @@ class RateLimits:
         self.public_parcels = TokenBucket(PUBLIC_PARCELS, clock=clock)
         self.scan_requests = TokenBucket(SCAN_REQUESTS, clock=clock)
         self.live_wake = TokenBucket(LIVE_WAKE, clock=clock)
+        self.new_accounts = TokenBucket(NEW_ACCOUNTS, clock=clock)
 
 
 #: The header Fly's proxy sets on every request, which is `API_CLIENT_IP_HEADER`'s default.

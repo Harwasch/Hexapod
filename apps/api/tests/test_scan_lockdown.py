@@ -458,3 +458,34 @@ def test_require_place_key_names_the_scopes_a_handler_needs() -> None:
         require_place_key("model:propose")(keyed)
     with pytest.raises(UnauthorizedError):
         require_place_key("place:read")(request(None))
+
+
+def test_open_sign_up_is_braked_per_network_and_per_day(locked: TestClient) -> None:
+    # Three new accounts at once from one network, then the bucket waits.
+    for name in ("d1", "d2", "d3"):
+        assert locked.get("/api/v1/me", headers=bearer(token(name))).status_code == 200
+    blocked = locked.get("/api/v1/me", headers=bearer(token("d4")))
+    assert blocked.status_code == 429 and "Retry-After" in blocked.headers
+    # An account that already exists is never braked.
+    assert locked.get("/api/v1/me", headers=bearer(token("d1"))).status_code == 200
+
+
+def test_the_service_wide_daily_total_pauses_sign_up(
+    locked: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(locked.app.state.settings, "customer_new_accounts_per_day", 0)  # type: ignore[attr-defined]
+    assert locked.get("/api/v1/me", headers=bearer(token("e1"))).status_code == 429
+
+
+def test_a_customer_gets_a_daily_number_of_builds(
+    locked: TestClient, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(locked.app.state.settings, "customer_daily_builds", 2)  # type: ignore[attr-defined]
+    url = f"{ROOT}/{world.place}/build"
+    for _ in range(2):
+        answer = locked.post(url, headers=world.alice, json={})
+        assert answer.status_code < 500 and answer.status_code != 429, answer.text
+    over = locked.post(url, headers=world.alice, json={})
+    assert over.status_code == 429
+    # Bob's count is his own, and the operator is not counted.
+    assert locked.post(url, headers=OPERATOR, json={}).status_code != 429

@@ -36,6 +36,20 @@ class Account(UUIDPrimaryKeyMixin, Base):
     age_minimum: Mapped[int | None] = mapped_column(SmallInteger)
 
 
+class UsageEvent(Base):
+    """One costly thing a customer started (a build, a scan), for the daily caps."""
+
+    __tablename__ = "usage_events"
+    __table_args__ = (Index("usage_events_owner", "owner_id", "kind", "at"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("accounts.id", ondelete="CASCADE")
+    )
+    kind: Mapped[str] = mapped_column(String(16))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class PlaceKey(UUIDPrimaryKeyMixin, Base):
     """A bearer key for one place and a few scopes (Simulator tools, a build machine).
 
