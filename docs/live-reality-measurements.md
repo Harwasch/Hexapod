@@ -302,7 +302,162 @@ through both refinement steps and scaling frame brightness fixed this on the sam
 show the separate LiveKit/go2rtc integration test at 1440 × 900 @2×. The pixel residual
 shown is inlier RMS, independent of the metric pose gate.
 
-### Real room · procedure pending credentials
+### Camera release settings
+
+The installed WorldOps Bridge uses **Device → Camera → Pair Tapo** in the place.
+Copy the code and choose **Paste code** in the installed app within three minutes.
+It sends a bearer code to `POST /api/v1/tapo/exchange` and receives the place's
+publish-only credential. **Revoke Tapo** invalidates it. Device-request approval
+is available to compatible clients. Only approve a request started on your PC,
+check the request age and computer name, and compare the word with the app itself.
+A different network requires a second confirmation.
+
+The API setting `BROWSER_CAMERA_ENABLED` defaults to false. The place snapshot
+carries this setting to **Device → Camera**. With the setting off the browser
+camera link is hidden and a browser join returns 404. Tapo works independently.
+The installed PC sends only its code or its device token. The signed-in place
+owner pairs or revokes it and can correct calibration. The live service key
+can register a camera automatically and cannot approve a bridge.
+
+Migration `0063_bridge_requests` follows `0062_reports`. Both directions
+retain the old phone and bridge codes. Downgrade cancels device requests.
+
+### Moving browser sessions · CPU registration
+
+Use one `register.moving.Session` per sensor and tracking origin, after v1.10 has
+authenticated and paired the sensor's video and estimated geometry. Supply measured
+phone keyframes in the place frame or the API's precomputed `relocalize.View` objects.
+The phone matcher itself requires depth on both sides and fixes scale at one.
+
+```python
+from register.moving import Session
+
+session = Session(place_frames)
+for batch in paired_browser_keyframes:
+    result = session.update(batch)
+    if result.transform is None:
+        print(result.state, result.reason)
+        continue
+    place_pose = result.transform.apply(batch[-1].pose)
+    print(result.confidence, place_pose)
+```
+
+Pass ordered `buildup.geometry.Frame` objects or `register.moving.Keyframe(sensor, ms,
+pose, rgb, k)` with session xyz and xyzw, sensor-clock milliseconds and optional
+normalized intrinsics. Use `buildup.places.unpack(row, preview)` for saved T2KF
+frames with `deviceMs`. Pass only one session from one sensor. Reset on a tracking
+restart. The caller handles transport and retains inferred provenance. Estimated
+depth is ignored during localization. Apply the scale to distances, never to quaternions.
+
+The transform maps a session centre x to `translation + scale * Ry(yaw_deg) * x`,
+with translation in metres, yaw about +Y and scale in place metres per session metre.
+Recheck each batch. Only the last 12 localizations contribute. At least three views,
+40 cm of separation and 60% support within 6 cm and 2° are required. The latest
+view must support the fit, even when earlier views agree. Confidence reflects coverage, feature
+quality and geometric agreement. It is a heuristic. Discard the old transform on
+**not sure**. Run `heavy uv run pytest -qs tests/test_moving.py` from `tools/live`
+for ±10% scale, wrong-room, tracking reset, replay and outlier checks. First-fit
+timings include place feature preparation and PnP with input frames already available.
+
+These simulation errors assume accurate session poses apart from a uniform scale
+error. Live browser tracking has shown 32–36 cm session-pose errors. A single
+similarity transform cannot correct non-rigid drift. A test injects 35 cm of
+drift, both gradually and after a stable fit. Both cases return **Not sure**.
+A consistent bias that resembles a change of origin or scale cannot be
+identified from these observations alone.
+
+### Fixed cameras · held-out lens and lighting stress test
+
+From `tools/live`, run `heavy uv run python -m sim.holdout` on CPU. The original
+`sim.mounts` cases and separate development rooms were used for tuning.
+The evaluation seeds, layouts, lenses and scoring in `sim.holdout` were fixed
+before tuning. The previous solver was measured on the same captures. Each of the six
+reserved rooms varies the layout of the same synthetic furniture, surface textures,
+depth noise and mounts. Each condition has two rooms with seven lens models
+(205–925 px focal length at 640 × 360), two mounts per lens per room. The phone
+sweep has five daylight RGB-D keyframes. The low-texture rooms have bare floors,
+walls and rugs.
+
+IR simulates a different spectral response, lamp falloff, compression and noise.
+The IR-cut switch changes focal length by ±1–3%, centre by up to one pixel per
+axis, and both radial coefficients. These are simulated perturbations. The two
+IR rows use identical captures. The paired run estimates a daytime calibration
+on that mount from its own noisy frames. It receives no ground truth. If that
+solve fails it uses the independent night result. Count each night camera once
+in each total. All uncertain solves count as misses.
+
+| Condition             | Previous ≤2 cm / 0.5° | New ≤2 cm / 0.5° | New ≤10 cm / 2° | Not sure |
+| --------------------- | --------------------: | ---------------: | --------------: | -------: |
+| Day                   |                 24/28 |            28/28 |           28/28 |        0 |
+| Low texture           |                 22/28 |            27/28 |           28/28 |        0 |
+| IR                    |                 19/28 |            26/28 |           26/28 |        2 |
+| IR with daytime prior |                 19/28 |            26/28 |           26/28 |        2 |
+| Total using IR alone  |                 65/84 |            81/84 |           82/84 |        2 |
+| Total using paired IR |                 65/84 |            81/84 |           82/84 |        2 |
+
+The independent solves account for all 16 additional strict passes. Using a
+daytime prior changed no pass/fail outcomes. The two IR failures happen before
+confirmation. The previous and new solvers both pass 82 of 84 at the looser
+threshold. These are simulation results. Real rooms, scan quality and IR optics
+still need marker verification.
+
+- Low texture, room 72883, 205 px, side −1 produced a registered pose with
+  3.00 cm / 0.39° error.
+- IR, room 93607, 205 px, side −1 returned **Not sure** for uncertain geometry.
+  The paired daytime estimate itself missed at 4.23 cm / 0.27°.
+- IR, room 93607, 520 px, side −1 had too few scan matches in both the
+  daytime and night captures and returned **Not sure**.
+
+The worker detects near-monochrome video as a possible filter switch and starts
+a new 30-frame window. It matches SIFT landmarks on greyscale images, solves
+pose and lens, then warps small scan patches onto the camera pixel grid. Local
+normalized correlation tolerates exposure changes. The joint adjustment allows
+small errors shared by all matches in a phone keyframe and downweights the
+component of each reprojection error most sensitive to LiDAR depth. It rejects
+poor coverage, ill-conditioned positions and unstable fits. Detected ArUco
+markers stay out of both matching stages.
+
+A full colour calibration on the same sensor can refine an independent night
+solve. The worker compares both poses, combines consistent estimates and refits
+the night lens against the current pixels. Disagreement produces **Not sure**.
+An independently detected pan, reported lens change or switch to moving mode
+invalidates the mount. The worker caches the daytime reference in memory. After
+a restart it can recover the pose if the current saved calibration is a full
+colour solve. Otherwise a new night solve runs without that prior.
+
+### Fixed cameras · marker verification
+
+Real cameras remain unverified. Use a new place for a test cohort so old visits and
+retired hardware cannot mix layouts. Pair the installed bridge with the code
+as described above. Leave it running. A parked browser, if enabled, must report
+itself fixed.
+
+1. Print the six A4 pages in `dist/WorldOps-ArUco-A4.pdf`. To regenerate from
+   `tools/live`, run `uv run python -m register.markers print ../../dist/WorldOps-ArUco-A4.pdf`.
+   Mount one of each ID flat, with white margins, on different walls and at different
+   depths and heights. Keep at least three widely separated, noncoplanar squares
+   visible in each camera. Lock pan, tilt and zoom. Leave the prints in place.
+2. Make a daytime LiDAR phone scan. Pause close to each print from two or more angles
+   so the full square and surrounding textured room are clear. Stop the scan. Automatic
+   placement masks detected targets. If it says **Not sure**, use **Adjust camera**,
+   drag the arrows, use **Rotate** and drag the rings, then **Save pose**.
+3. From `tools/live` with the operator's `API_WRITE_TOKEN` already in the environment,
+   run `uv run python -m register.verify PLACE_UUID` with the ID after `scene.html#`.
+   It reads the published phone RGB/depth keyframes and joins as a viewer to sample
+   each stream. No tape measurements or exported images are needed. Repeat under IR
+   after the switch settles. Use `--phone SENSOR_UUID` to limit the reference to one visit.
+4. Check the per-camera centimetres, degrees, reprojection RMS (analysis pixels) and
+   pass flag. Missing video, inconsistent mapping and weak marker geometry count as
+   failures. Rescan if IDs are missing. Only automatic placements within both 2 cm
+   and 0.5° contribute to `nineInTen`. The command exits nonzero unless at least ten
+   real cameras were evaluated and at least 90% met both limits. Compare the same
+   camera IDs across day and night. A manual fix cannot establish automatic accuracy.
+
+Marker-only PnP uses the camera's stored lens and the scan's metric coordinate system.
+The check is independent of the placement correspondences but shares possible lens
+and depth bias. Repeat with a fresh scan and layout near the acceptance boundary.
+
+### Legacy mesh baseline and surveyed corner check
 
 No `~/.config/hexapod/tapo.env` was present. No measured hardware result yet.
 

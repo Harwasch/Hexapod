@@ -1,4 +1,4 @@
-"""Independent tape-survey check. Never supply these correspondences to registration."""
+"""Independent marker check. Never supply these correspondences to registration."""
 
 import argparse
 import json
@@ -28,7 +28,7 @@ def print_targets(path: Path) -> None:
 def reference(
     world: np.ndarray, image: np.ndarray, k: np.ndarray, dist: np.ndarray | None
 ) -> tuple[np.ndarray, float]:
-    if len(world) < 12 or np.linalg.matrix_rank(world - world.mean(0)) < 3:
+    if len(world) < 12 or np.linalg.eigvalsh(np.cov(world.T))[0] < 0.0025:
         raise ValueError("Use at least three markers on different planes")
     ok, r, t = cv2.solvePnP(world, image, k, dist, flags=cv2.SOLVEPNP_ITERATIVE)
     if not ok:
@@ -41,19 +41,29 @@ def reference(
     return pose, float(np.sqrt(np.mean(np.sum((pred - image) ** 2, axis=1))))
 
 
-def compare(frame: np.ndarray, survey: dict, cal: dict) -> tuple[float, float, float]:
-    if list(frame.shape[1::-1]) != cal["resolution"] or cal["registration"] != "registered":
-        raise ValueError("Need a registered fix and its native stream resolution")
+def detect(frame: np.ndarray) -> dict[str, np.ndarray]:
     params = cv2.aruco.DetectorParameters()
     params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
     corners, ids, _ = cv2.aruco.ArucoDetector(CODES, params).detectMarkers(frame)
     if ids is None:
-        raise ValueError("No survey targets")
-    pairs = {str(i): xy for i, xy in zip(ids.ravel(), corners, strict=True) if str(i) in survey}
+        return {}
+    if len(set(ids.ravel())) != len(ids):
+        raise ValueError("Duplicate marker ID")
+    return {
+        str(i): xy.reshape(4, 2).astype(float) for i, xy in zip(ids.ravel(), corners, strict=True)
+    }
+
+
+def compare(frame: np.ndarray, survey: dict, cal: dict) -> tuple[float, float, float]:
+    if not cal or cal.get("registration") != "registered" or not cal.get("resolution"):
+        raise ValueError("Need a registered camera and its lens")
+    pairs = {i: xy for i, xy in detect(frame).items() if i in survey}
     if len(pairs) < 3:
         raise ValueError("Too few surveyed targets")
     xyz = np.array([survey[i] for i in pairs], float).reshape(-1, 3)
     pixels = np.array(list(pairs.values()), float).reshape(-1, 2)
+    # Detect at native resolution, then undo the analysis resize (pixel centres).
+    pixels = (pixels + 0.5) * np.array(cal["resolution"]) / frame.shape[1::-1] - 0.5
     fx, fy, cx, cy = cal["intrinsics"]
     k = np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1]], float)
     dist = np.array(cal["distortion"], float) if cal.get("distortion") else None

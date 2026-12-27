@@ -84,3 +84,40 @@ async def test_live_uses_a_second_reader_only_for_direct_cameras(monkeypatch, di
         reader.assert_called_once_with("main")
     else:
         reader.assert_not_called()
+
+
+async def test_recycled_video_receiver_cannot_write_under_the_old_sensor():
+    from types import SimpleNamespace
+
+    from livekit import rtc
+
+    from register.streams import follow_video
+
+    room = rtc.EventEmitter()
+    tasks = set()
+    readers = {}
+    camera = SimpleNamespace(identity="sensor:a")
+
+    async def read(sid, track):
+        assert sid == "a"
+        readers[track.sid] = asyncio.current_task()
+        await asyncio.Event().wait()
+
+    follow_video(room, tasks, read)
+    first, second, third = [
+        SimpleNamespace(sid=sid, kind=rtc.TrackKind.KIND_VIDEO) for sid in "123"
+    ]
+    room.emit("track_subscribed", first, first, camera)
+    await asyncio.sleep(0)
+    room.emit("track_subscribed", second, second, camera)
+    room.emit("track_unpublished", first, camera)
+    await asyncio.sleep(0)
+    assert readers["1"].cancelled() and not readers["2"].done()
+    room.emit("track_unsubscribed", second, second, camera)
+    await asyncio.sleep(0)
+    assert readers["2"].cancelled()
+    room.emit("track_subscribed", third, third, camera)
+    await asyncio.sleep(0)
+    room.emit("participant_disconnected", camera)
+    await asyncio.sleep(0)
+    assert readers["3"].cancelled()
