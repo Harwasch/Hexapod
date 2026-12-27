@@ -3416,6 +3416,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/scenes/{scene_id}/agent/versions/{version}/elements/{key}/mesh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Object Mesh
+         * @description One object's full triangle mesh, in place metres with +Y up (gravity-aligned): its
+         *     stored geometry (or its box parts) with the owner's offset applied. `auto` answers
+         *     triangles-v1 up to 1 MB, else an indexed GLB.
+         */
+        get: operations["object_mesh_api_v1_scenes__scene_id__agent_versions__version__elements__key__mesh_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/scenes/{scene_id}/agent/versions/{version}/restore": {
         parameters: {
             query?: never;
@@ -7983,23 +8005,32 @@ export interface components {
         ElementCreate: {
             /** Bounds */
             bounds: number[];
+            box?: components["schemas"]["OrientedBox"] | null;
             /** Class */
             class: string;
             /** Devicems */
             deviceMs?: number | null;
             /** Evidencerefs */
             evidenceRefs: string[];
+            /** Footprint */
+            footprint?: number[][] | null;
             /**
              * Hidden
              * @default false
              */
             hidden?: boolean;
+            /** Hinge */
+            hinge?: ("left" | "right" | "top") | null;
             /** Id */
             id: string;
             /** Layer */
             layer: string;
             /** Lod */
             lod?: number | null;
+            /** Material */
+            material?: ("wood" | "metal" | "fabric" | "soil" | "stone" | "glass" | "plastic" | "other") | null;
+            /** Movable */
+            movable?: boolean | null;
             /** Offset */
             offset?: number[] | null;
             /** Parts */
@@ -8024,6 +8055,7 @@ export interface components {
         ElementRead: {
             /** Bounds */
             bounds: number[];
+            box?: components["schemas"]["OrientedBox"] | null;
             /** Class */
             class: string;
             /**
@@ -8035,17 +8067,25 @@ export interface components {
             deviceMs?: number | null;
             /** Evidencerefs */
             evidenceRefs: string[];
+            /** Footprint */
+            footprint?: number[][] | null;
             /**
              * Hidden
              * @default false
              */
             hidden?: boolean;
+            /** Hinge */
+            hinge?: ("left" | "right" | "top") | null;
             /** Id */
             id: string;
             /** Layer */
             layer: string;
             /** Lod */
             lod?: number | null;
+            /** Material */
+            material?: ("wood" | "metal" | "fabric" | "soil" | "stone" | "glass" | "plastic" | "other") | null;
+            /** Movable */
+            movable?: boolean | null;
             /** Offset */
             offset?: number[] | null;
             /** Parts */
@@ -11836,10 +11876,14 @@ export interface components {
         };
         /** ObjectEdit */
         ObjectEdit: {
+            /** Class */
+            class?: string | null;
             /** Hidden */
             hidden?: boolean | null;
             /** Id */
             id: string;
+            /** Movable */
+            movable?: boolean | null;
             /** Pose */
             pose?: number[] | null;
         };
@@ -11929,6 +11973,8 @@ export interface components {
         ObjectModel: {
             /** Bounds */
             bounds: number[];
+            /** Class */
+            class?: string | null;
             /** Edited */
             edited?: number | null;
             /**
@@ -11936,8 +11982,12 @@ export interface components {
              * @default false
              */
             hidden?: boolean;
+            /** Hinge */
+            hinge?: ("left" | "right" | "top") | null;
             /** Key */
             key: string;
+            /** Material */
+            material?: ("wood" | "metal" | "fabric" | "soil" | "stone" | "glass" | "plastic" | "other") | null;
             /** Meshbase64 */
             meshBase64?: string | null;
             /**
@@ -11946,12 +11996,16 @@ export interface components {
              * @enum {string}
              */
             meshFormat?: "triangles-v1" | "photo-v1";
+            /** Movable */
+            movable?: boolean | null;
             /** Name */
             name: string;
             /** Offset */
             offset?: number[] | null;
             /** Parts */
             parts: components["schemas"]["TilePart"][];
+            /** Pinned */
+            pinned?: ("class" | "movable")[];
             /**
              * Stage
              * @enum {string}
@@ -12026,6 +12080,18 @@ export interface components {
              * @constant
              */
             type: "offer";
+        };
+        /**
+         * OrientedBox
+         * @description Gravity-aligned: rotation is about +Y only. `size` is full extents (x, y, z).
+         */
+        OrientedBox: {
+            /** Center */
+            center: number[];
+            /** Rotation */
+            rotation: number[];
+            /** Size */
+            size: number[];
         };
         /**
          * OrphanObject
@@ -13138,6 +13204,11 @@ export interface components {
             /** Revisions */
             revisions: components["schemas"]["RevisionRead"][];
             version: components["schemas"]["ModelVersion"];
+            /**
+             * Warnings
+             * @default []
+             */
+            warnings?: string[];
         };
         /**
          * PublicParcelRequest
@@ -15632,7 +15703,7 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "building" | "checking" | "reviewing" | "touches" | "blocked" | "rejected" | "done" | "reserve" | "tool";
+            action: "building" | "checking" | "reviewing" | "touches" | "blocked" | "rejected" | "done" | "reserve" | "tool" | "warning";
             /** At */
             at?: string | null;
             /**
@@ -17002,6 +17073,7 @@ export type SchemaObjectPart = components['schemas']['ObjectPart'];
 export type SchemaObservation = components['schemas']['Observation'];
 export type SchemaObservedAtSource = components['schemas']['ObservedAtSource'];
 export type SchemaOffer = components['schemas']['Offer'];
+export type SchemaOrientedBox = components['schemas']['OrientedBox'];
 export type SchemaOrphanObject = components['schemas']['OrphanObject'];
 export type SchemaOutline = components['schemas']['Outline'];
 export type SchemaOutlinePoint = components['schemas']['OutlinePoint'];
@@ -31362,6 +31434,69 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Publication"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    object_mesh_api_v1_scenes__scene_id__agent_versions__version__elements__key__mesh_get: {
+        parameters: {
+            query?: {
+                format?: "auto" | "triangles-v1" | "glb";
+            };
+            header?: never;
+            path: {
+                key: string;
+                scene_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description triangles-v1, or a binary GLB when that would pass 1 MB. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": unknown;
+                    "model/gltf-binary": unknown;
                 };
             };
             /** @description Missing or wrong write token */

@@ -7481,6 +7481,16 @@
             "title": "Bounds",
             "type": "array"
           },
+          "box": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OrientedBox"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "class": {
             "maxLength": 160,
             "minLength": 1,
@@ -7506,10 +7516,45 @@
             "title": "Evidencerefs",
             "type": "array"
           },
+          "footprint": {
+            "anyOf": [
+              {
+                "items": {
+                  "items": {
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Footprint"
+          },
           "hidden": {
             "default": false,
             "title": "Hidden",
             "type": "boolean"
+          },
+          "hinge": {
+            "anyOf": [
+              {
+                "enum": [
+                  "left",
+                  "right",
+                  "top"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hinge"
           },
           "id": {
             "maxLength": 160,
@@ -7535,6 +7580,38 @@
               }
             ],
             "title": "Lod"
+          },
+          "material": {
+            "anyOf": [
+              {
+                "enum": [
+                  "wood",
+                  "metal",
+                  "fabric",
+                  "soil",
+                  "stone",
+                  "glass",
+                  "plastic",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Material"
+          },
+          "movable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Movable"
           },
           "offset": {
             "anyOf": [
@@ -7663,6 +7740,16 @@
             "title": "Bounds",
             "type": "array"
           },
+          "box": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OrientedBox"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "class": {
             "maxLength": 160,
             "minLength": 1,
@@ -7693,10 +7780,45 @@
             "title": "Evidencerefs",
             "type": "array"
           },
+          "footprint": {
+            "anyOf": [
+              {
+                "items": {
+                  "items": {
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Footprint"
+          },
           "hidden": {
             "default": false,
             "title": "Hidden",
             "type": "boolean"
+          },
+          "hinge": {
+            "anyOf": [
+              {
+                "enum": [
+                  "left",
+                  "right",
+                  "top"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hinge"
           },
           "id": {
             "maxLength": 160,
@@ -7722,6 +7844,38 @@
               }
             ],
             "title": "Lod"
+          },
+          "material": {
+            "anyOf": [
+              {
+                "enum": [
+                  "wood",
+                  "metal",
+                  "fabric",
+                  "soil",
+                  "stone",
+                  "glass",
+                  "plastic",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Material"
+          },
+          "movable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Movable"
           },
           "offset": {
             "anyOf": [
@@ -19024,6 +19178,19 @@
       "ObjectEdit": {
         "additionalProperties": false,
         "properties": {
+          "class": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Class"
+          },
           "hidden": {
             "anyOf": [
               {
@@ -19039,6 +19206,17 @@
             "pattern": "^[A-Za-z0-9_-]{1,64}$",
             "title": "Id",
             "type": "string"
+          },
+          "movable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Movable"
           },
           "pose": {
             "anyOf": [
@@ -19318,6 +19496,19 @@
             "title": "Bounds",
             "type": "array"
           },
+          "class": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Class"
+          },
           "edited": {
             "anyOf": [
               {
@@ -19334,10 +19525,47 @@
             "title": "Hidden",
             "type": "boolean"
           },
+          "hinge": {
+            "anyOf": [
+              {
+                "enum": [
+                  "left",
+                  "right",
+                  "top"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hinge"
+          },
           "key": {
             "pattern": "^[A-Za-z0-9_-]{1,64}$",
             "title": "Key",
             "type": "string"
+          },
+          "material": {
+            "anyOf": [
+              {
+                "enum": [
+                  "wood",
+                  "metal",
+                  "fabric",
+                  "soil",
+                  "stone",
+                  "glass",
+                  "plastic",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Material"
           },
           "meshBase64": {
             "anyOf": [
@@ -19359,6 +19587,17 @@
             ],
             "title": "Meshformat",
             "type": "string"
+          },
+          "movable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Movable"
           },
           "name": {
             "maxLength": 160,
@@ -19389,6 +19628,18 @@
             "maxItems": 100,
             "minItems": 1,
             "title": "Parts",
+            "type": "array"
+          },
+          "pinned": {
+            "items": {
+              "enum": [
+                "class",
+                "movable"
+              ],
+              "type": "string"
+            },
+            "maxItems": 2,
+            "title": "Pinned",
             "type": "array"
           },
           "stage": {
@@ -19587,6 +19838,46 @@
           "sdp"
         ],
         "title": "Offer",
+        "type": "object"
+      },
+      "OrientedBox": {
+        "additionalProperties": false,
+        "description": "Gravity-aligned: rotation is about +Y only. `size` is full extents (x, y, z).",
+        "properties": {
+          "center": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Center",
+            "type": "array"
+          },
+          "rotation": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 4,
+            "minItems": 4,
+            "title": "Rotation",
+            "type": "array"
+          },
+          "size": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Size",
+            "type": "array"
+          }
+        },
+        "required": [
+          "center",
+          "size",
+          "rotation"
+        ],
+        "title": "OrientedBox",
         "type": "object"
       },
       "OrphanObject": {
@@ -22624,6 +22915,14 @@
           },
           "version": {
             "$ref": "#/components/schemas/ModelVersion"
+          },
+          "warnings": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
           }
         },
         "required": [
@@ -29976,7 +30275,8 @@
               "rejected",
               "done",
               "reserve",
-              "tool"
+              "tool",
+              "warning"
             ],
             "title": "Action",
             "type": "string"
@@ -55399,6 +55699,115 @@
           }
         ],
         "summary": "Edit",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/agent/versions/{version}/elements/{key}/mesh": {
+      "get": {
+        "description": "One object's full triangle mesh, in place metres with +Y up (gravity-aligned): its\nstored geometry (or its box parts) with the owner's offset applied. `auto` answers\ntriangles-v1 up to 1 MB, else an indexed GLB.",
+        "operationId": "object_mesh_api_v1_scenes__scene_id__agent_versions__version__elements__key__mesh_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "default": "auto",
+              "enum": [
+                "auto",
+                "triangles-v1",
+                "glb"
+              ],
+              "title": "Format",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {},
+              "model/gltf-binary": {}
+            },
+            "description": "triangles-v1, or a binary GLB when that would pass 1 MB."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Object Mesh",
         "tags": [
           "scenes"
         ]

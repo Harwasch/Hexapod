@@ -10,7 +10,7 @@ from uuid import UUID
 from pydantic import AwareDatetime, Field, FiniteFloat, StrictBool, model_validator
 
 from app.schemas.base import CamelModel
-from app.schemas.scene import Name, Pose, RevisionRead, TilePart
+from app.schemas.scene import Material, Name, Pose, RevisionRead, TilePart
 
 #: The runner's two models. Only they submit `POST /agent/versions`.
 Role = Literal["opus", "astra"]
@@ -111,11 +111,20 @@ class ObjectModel(CamelModel):
     name: Name
     parts: list[TilePart] = Field(min_length=1, max_length=100)
     bounds: list[FiniteFloat] = Field(min_length=6, max_length=6)
+    # Hints the agent fills for the live-camera and robot threads: the object's class
+    # (chair, table, door, rock; `name` stays its display name), whether it can move, what
+    # it is made of, and for a door where it hinges. Unknown is null.
+    class_name: Name | None = Field(default=None, alias="class")
+    movable: StrictBool | None = None
+    material: Material | None = None
+    hinge: Literal["left", "right", "top"] | None = None
     # Owner edits, carried from version to version by key; a proposal cannot set them.
     offset: Pose | None = None
     hidden: bool = False
     #: The version of the last owner edit to this object.
     edited: int | None = None
+    #: Hints the owner set (`class`, `movable`): later proposals keep the owner's values.
+    pinned: list[Literal["class", "movable"]] = Field(default_factory=list, max_length=2)
 
 
 class Nudge(CamelModel):
@@ -177,6 +186,7 @@ class StepRecord(CamelModel):
         "done",
         "reserve",
         "tool",
+        "warning",
     ]
     tool: str | None = None
     note: str | None = None
@@ -227,10 +237,13 @@ class ObjectEdit(CamelModel):
     # A rigid delta [x, y, z, qx, qy, qz, qw] applied after the object's current offset.
     pose: Pose | None = None
     hidden: StrictBool | None = None
+    # The owner's corrections to the agent's hints; they stick across later proposals.
+    movable: StrictBool | None = None
+    class_name: Name | None = Field(default=None, alias="class")
 
     @model_validator(mode="after")
     def some_change(self) -> "ObjectEdit":
-        if self.pose is None and self.hidden is None:
+        if (self.pose, self.hidden, self.movable, self.class_name) == (None, None, None, None):
             raise ValueError("An edit moves or hides an object")
         if self.pose is not None and math.hypot(*self.pose[3:]) < 1e-6:
             raise ValueError("Invalid rotation")
@@ -286,6 +299,8 @@ class AgentStatus(CamelModel):
 class Publication(CamelModel):
     version: ModelVersion
     revisions: list[RevisionRead]
+    #: Not refusals: e.g. two movable objects, or one and the shell, overlapping > 1 cm.
+    warnings: list[str] = []
 
 
 class ComparePair(CamelModel):

@@ -49,6 +49,8 @@ class Proposal(CamelModel):
     worst_regions: list[Region]
     cost_cents: int
     judge_run: UUID
+    #: The commit check's notes (e.g. movable objects overlapping > 1 cm); not refusals.
+    warnings: list[str] = []
 
 
 def budget_key(db: Session, scene_id: UUID) -> str:
@@ -201,7 +203,12 @@ def propose(
     except ConflictError as exc:
         db.rollback()
         return Proposal(committed=False, reason=str(exc), **answer)
-    return Proposal(committed=True, version=published.version.version, **answer)
+    return Proposal(
+        committed=True,
+        version=published.version.version,
+        warnings=published.warnings,
+        **answer,
+    )
 
 
 def feedback(db: Session, storage: ObjectStorage, scene_id: UUID) -> dict[str, Any]:

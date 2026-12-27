@@ -32,7 +32,7 @@ then every tool except `place_summary` answers `agent_disabled`.
 | `list_frames`       | Training frames only, paged (`cursor`, `limit` ≤ 50): id, pose, time                                  |
 | `get_frame`         | 15-minute presigned links to a training frame's JPEG and uint16 depth grid, intrinsics, pose          |
 | `get_photo_mesh`    | The photo mesh levels and a 15-minute GLB link to one (`lod`, coarsest by default)                    |
-| `get_current_model` | The latest committed version: objects with ids, element ids, parts, offsets, hidden flags             |
+| `get_current_model` | The latest committed version: objects with ids, element ids, parts, hints, box, footprint, meshPath   |
 | `propose_model`     | Judges a whole candidate (`triangles-v1`/`photo-v1`). Metrics, verdicts, worst regions, committed?    |
 | `get_feedback`      | The last judgement's worst regions and coarse error-map image links                                   |
 | `log_step`          | Writes a short note to the place's agent log                                                          |
@@ -46,6 +46,40 @@ then every tool except `place_summary` answers `agent_disabled`.
   and evidence partition. The author is always `customer` and the reviewer the judge. Nothing the caller sends can
   approve its own proposal. The owner's offsets and hidden flags stay attached to each object id, and a proposal
   that renames an unchanged object is refused (`unstable_id`).
+
+## Objects
+
+Separate objects come only from the modeling agent, on places where the person said yes. Plain scans are not split.
+Each object can carry hints for the live-camera and robot threads. Unknown is null.
+
+- `class`: a free string such as chair, table, door or rock. The element's `class` is this hint, or else the
+  object's name.
+- `movable`: true, false or null.
+- `material`: wood, metal, fabric, soil, stone, glass, plastic, other, or null.
+- `hinge`: for doors, left, right, top or null.
+
+`propose_model` and the runner set them. An owner edit can change `movable` and `class`
+(`POST /agent/versions/{n}/edits` with `{"id", "movable"?, "class"?}`). Those values are then pinned: later
+proposals keep the owner's values.
+
+The server adds two fields to each object's element:
+
+- `box`: a gravity-aligned oriented box (`center`, full `size`, and a `rotation` about +Y only).
+- `footprint`: the floor polygon `[[x, z], ...]`, the convex hull counter-clockwise in (x, z).
+
+Both are in place metres with +Y up, computed from the object's geometry with the owner's offset applied.
+
+`GET /scenes/{id}/agent/versions/{n}/elements/{key}/mesh` returns one object's full triangle mesh. It is in place
+metres with +Y up, which is gravity-aligned, and has the offset applied. Without mesh bytes the object's box parts
+are used. The format is `triangles-v1` (`X-Mesh-Format`) up to 1 MB, otherwise an indexed binary GLB (glTF is +Y up
+in metres too). `?format=triangles-v1|glb` forces either one.
+
+The route accepts the owner's token, or a place key with `place:read` for that same place while the agent is on.
+Keys stay stable across versions, so `{key}` names the same object in every version.
+
+Commit check: when two movable objects overlap each other or a shell object by more than 1 cm, the commit still
+goes through, but a `warning` step is written. The warning is also listed in the publication's and
+`propose_model`'s `warnings`. Box parts are the collision proxies, and hidden objects are skipped.
 
 ## Held-out frames
 

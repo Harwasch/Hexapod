@@ -7,6 +7,7 @@ import {
   failure,
   getAgentEnabled,
   getAgentStatus,
+  getObjectMesh,
   restoreVersion,
   runSimulator,
   sceneBase,
@@ -80,4 +81,30 @@ test("the Simulator calls run, page, compare, edit and restore on the place's ag
   expect(request.mock.lastCall?.[0]).toBe(agent);
   await compareVersion("p", 4, signal);
   expect(request.mock.lastCall?.[0]).toBe(agent + "/versions/4/compare");
+});
+
+test("object meshes come back as triangles-v1 or GLB by content type", async () => {
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(new Uint8Array(48)))
+    .mockResolvedValueOnce(
+      new Response(new Uint8Array(12), { headers: { "Content-Type": "model/gltf-binary" } }),
+    )
+    .mockResolvedValueOnce(new Response(null, { status: 403 }));
+  vi.stubGlobal("fetch", request);
+  const versions = sceneBase("p") + "/agent/versions";
+  const { signal } = new AbortController();
+  const flat = await getObjectMesh("p", 2, "desk chair", signal);
+  expect(flat.format).toBe("triangles-v1");
+  expect(flat.data.byteLength).toBe(48);
+  expect(request.mock.lastCall?.[0]).toBe(versions + "/2/elements/desk%20chair/mesh");
+  const glb = await getObjectMesh("p", 2, "wall", signal, "glb");
+  expect(glb.format).toBe("glb");
+  expect(request.mock.lastCall?.[0]).toBe(versions + "/2/elements/wall/mesh?format=glb");
+  expect(await getObjectMesh("p", 2, "wall", signal).catch(failure)).toBe("token");
+  request.mockResolvedValueOnce(Response.json({}));
+  await editVersion("p", 2, [{ id: "wall", movable: false, class: "door" }]);
+  expect((request.mock.lastCall?.[1] as RequestInit).body).toBe(
+    '{"edits":[{"id":"wall","movable":false,"class":"door"}]}',
+  );
 });

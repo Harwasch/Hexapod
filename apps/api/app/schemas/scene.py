@@ -1,7 +1,14 @@
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import AfterValidator, AwareDatetime, BeforeValidator, Field, FiniteFloat
+from pydantic import (
+    AfterValidator,
+    AwareDatetime,
+    BeforeValidator,
+    Field,
+    FiniteFloat,
+    StrictBool,
+)
 
 from app.schemas.base import CamelModel
 from app.schemas.capture import UploadWindow
@@ -117,6 +124,17 @@ class TilePart(CamelModel):
     color: int = Field(ge=0, le=0xFFFFFF)
 
 
+Material = Literal["wood", "metal", "fabric", "soil", "stone", "glass", "plastic", "other"]
+
+
+class OrientedBox(CamelModel):
+    """Gravity-aligned: rotation is about +Y only. `size` is full extents (x, y, z)."""
+
+    center: Annotated[list[FiniteFloat], Field(min_length=3, max_length=3)]
+    size: Annotated[list[FiniteFloat], Field(min_length=3, max_length=3)]
+    rotation: Annotated[list[FiniteFloat], Field(min_length=4, max_length=4)]
+
+
 class ElementCreate(CamelModel):
     parts: list[TilePart] | None = Field(default=None, max_length=100)
     id: Name
@@ -148,6 +166,19 @@ class ElementCreate(CamelModel):
     offset: Pose | None = None
     # Hidden by the owner: still in the version, not drawn and not judged.
     hidden: bool = False
+    # Hints for the live-camera and robot threads, set by the modeling agent (the class
+    # itself is `class`). Unknown is null.
+    movable: StrictBool | None = None
+    material: Material | None = None
+    hinge: Literal["left", "right", "top"] | None = None
+    # Computed by the server from the object's geometry with its offset applied, in place
+    # metres with +Y up: a gravity-aligned oriented box and the floor footprint.
+    box: OrientedBox | None = None
+    footprint: list[Annotated[list[FiniteFloat], Field(min_length=2, max_length=2)]] | None = None
+
+
+#: The element fields only agent model objects carry; other rows store none of them.
+MODEL_ONLY = frozenset({"offset", "hidden", "movable", "material", "hinge", "box", "footprint"})
 
 
 class ElementRead(ElementCreate):

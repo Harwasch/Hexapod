@@ -4,11 +4,20 @@ from datetime import timedelta
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.deps import DbSession, SettingsDep, Storage
+from app.api.deps import (
+    PLACE_KEY_PREFIX,
+    DbSession,
+    SettingsDep,
+    Storage,
+    require_scene_operator,
+    write_token_scheme,
+)
+from app.api.place_keys_stub import require_place_key
 from app.api.v1.scenes import append, operator, scene
 from app.models.agent_consent import AgentConsent
 from app.models.agent_step import AgentStep
@@ -17,12 +26,14 @@ from app.models.scene import Scene, SceneScan
 from app.models.scene_library import LibraryEntry
 from app.schemas import modeling as m
 from app.schemas.scene import ElementCreate, RevisionCreate, RevisionRead
-from app.services import model_edits, model_proposals
+from app.services import model_edits, model_geometry, model_proposals
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.model_ratchet import assess
 from app.services.scene_history import MODEL_PREFIX, visible_elements
 
 router = APIRouter(prefix="/scenes/{scene_id}/agent", tags=["scenes"], dependencies=operator)
+#: Reads the owner and a place key (place:read, its own place) share; each route checks.
+shared = APIRouter(prefix="/scenes/{scene_id}/agent", tags=["scenes"])
 #: One page of steps. The Simulator polls every 2 s, so this is one indexed query.
 STEP_PAGE = 50
 #: Kept on the record by the API itself, never stored in it.
@@ -345,13 +356,14 @@ def publish(
             cited += draft.evidence
             if obj.edited:
                 cited.append(f"edit:{obj.edited}")
+            box, footprint = model_geometry.summary(obj)
             write = RevisionCreate(
                 op="upsert",
                 expected_version=expected,
                 preview_base64=obj.mesh_base64,
                 element=ElementCreate(
                     id=eid,
-                    class_name=obj.name,
+                    class_name=obj.class_name or obj.name,
                     layer="agent/" + obj.stage,
                     pose=obj.parts[0].pose,
                     bounds=obj.bounds,
@@ -360,6 +372,11 @@ def publish(
                     evidence_refs=cited,
                     offset=obj.offset,
                     hidden=obj.hidden,
+                    movable=obj.movable,
+                    material=obj.material,
+                    hinge=obj.hinge,
+                    box=box,
+                    footprint=footprint,
                 ),
             )
         result.append(
@@ -388,9 +405,13 @@ def publish(
             data=draft.model_dump(mode="json"),
         )
     )
+    # Warnings, not refusals: the agent's next step reads them, the version stands.
+    warnings = model_geometry.overlaps(draft.objects)
+    for warning in warnings:
+        record_step(db, head.id, "warning", note=f"v{info.version}: {warning}")
     state.versions = [*state.versions[-49:], info]
     save(db, head.id, state)
-    return m.Publication(version=info, revisions=result)
+    return m.Publication(version=info, revisions=result, warnings=warnings)
 
 
 @router.post("/versions")
@@ -455,3 +476,57 @@ def edit(scene_id: UUID, version: int, value: m.ModelEdits, db: DbSession) -> m.
     draft.author, draft.reviewer, draft.approved = "owner", None, False
     draft.samples, draft.comparison, draft.judge_run, draft.lease = [], None, None, None
     return publish(db, head, state, draft, "edit", provenance="edited")
+
+
+def object_reader(
+    request: Request,
+    db: DbSession,
+    settings: SettingsDep,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(write_token_scheme)],
+) -> None:
+    """The owner's write token, or a place key with place:read for this place (while the
+    agent is on there, as for the MCP tools)."""
+    if credentials and credentials.credentials.startswith(PLACE_KEY_PREFIX):
+        grant = require_place_key("place:read")(request, db, credentials)
+        head = scene(db, grant.scene_id)
+        if not head.agent_enabled:
+            raise ConflictError("The modeling agent is off for this place", code="agent_disabled")
+        return
+    require_scene_operator(request, settings, credentials)
+
+
+@shared.get(
+    "/versions/{version}/elements/{key}/mesh",
+    dependencies=[Depends(object_reader)],
+    response_class=Response,
+    responses={
+        200: {
+            "content": {"application/octet-stream": {}, "model/gltf-binary": {}},
+            "description": "triangles-v1, or a binary GLB when that would pass 1 MB.",
+        }
+    },
+)
+def object_mesh(
+    scene_id: UUID,
+    version: int,
+    key: str,
+    db: DbSession,
+    kind: Annotated[Literal["auto", "triangles-v1", "glb"], Query(alias="format")] = "auto",
+) -> Response:
+    """One object's full triangle mesh, in place metres with +Y up (gravity-aligned): its
+    stored geometry (or its box parts) with the owner's offset applied. `auto` answers
+    triangles-v1 up to 1 MB, else an indexed GLB."""
+    head = scene(db, scene_id)
+    if not any(v.version == version for v in status(db, head).versions):
+        raise NotFoundError("Agent model", version)
+    obj = next((o for o in model(scene_id, version, db).objects if o.key == key), None)
+    if obj is None:
+        raise NotFoundError("Agent model object", key)
+    mesh = model_geometry.shown(obj)
+    headers = {"X-Mesh-Frame": "place", "Cache-Control": "private, max-age=3600"}
+    if kind == "glb" or (kind == "auto" and 48 * len(mesh.faces) > model_geometry.TRIANGLES_CAP):
+        return Response(model_geometry.glb(mesh), media_type="model/gltf-binary", headers=headers)
+    headers["X-Mesh-Format"] = "triangles-v1"
+    return Response(
+        model_geometry.triangles_v1(mesh), media_type="application/octet-stream", headers=headers
+    )

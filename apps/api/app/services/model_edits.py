@@ -1,4 +1,5 @@
-"""Owner edits on agent model objects: rigid offsets and hiding, never rewritten bytes.
+"""Owner edits on agent model objects: rigid offsets, hiding and the `class`/`movable`
+hints, never rewritten bytes.
 
 A pose is [x, y, z, qx, qy, qz, qw] in the place frame. An object's `offset` maps its
 built geometry to where it is shown: p' = R p + t. An edit's pose is a delta applied
@@ -7,6 +8,7 @@ after the current offset, so edits compose: offset' = delta ∘ offset.
 
 import math
 from collections.abc import Sequence
+from typing import Literal
 
 from app.schemas import modeling as m
 from app.services.errors import ConflictError
@@ -60,10 +62,26 @@ def apply(edits: m.ModelEdits, objects: list[m.ObjectModel], version: int) -> li
         obj = by_key[edit.id]
         offset = compose(edit.pose, obj.offset) if edit.pose is not None else obj.offset
         hidden = obj.hidden if edit.hidden is None else edit.hidden
-        if offset == obj.offset and hidden == obj.hidden:
+        hints: dict[str, object] = {}
+        pinned: list[Literal["class", "movable"]] = list(obj.pinned)
+        if edit.movable is not None and edit.movable != obj.movable:
+            hints["movable"] = edit.movable
+        if edit.class_name is not None and edit.class_name != obj.class_name:
+            hints["class_name"] = edit.class_name
+        if "movable" in hints and "movable" not in pinned:
+            pinned.append("movable")
+        if "class_name" in hints and "class" not in pinned:
+            pinned.append("class")
+        if offset == obj.offset and hidden == obj.hidden and not hints:
             continue  # Nothing to mark as edited; all no-ops make an empty diff (409).
         by_key[edit.id] = obj.model_copy(
-            update={"offset": offset, "hidden": hidden, "edited": version}
+            update={
+                "offset": offset,
+                "hidden": hidden,
+                "edited": version,
+                "pinned": pinned,
+                **hints,
+            }
         )
     return [by_key[o.key] for o in objects]
 
@@ -72,7 +90,8 @@ def carry(previous: list[m.ObjectModel], proposed: list[m.ObjectModel]) -> list[
     """A proposal keeps the owner's edits by object key, and cannot make its own.
 
     Keys are the objects' identities across versions: the Simulator edits by key, and
-    the next run's baseline is the latest version with its edits. A proposal that drops
+    the next run's baseline is the latest version with its edits. Hints the owner set
+    (`class`, `movable`) override the proposal's. A proposal that drops
     an object and adds the same geometry under a new key would silently shed those
     edits, so it is refused.
     """
@@ -92,12 +111,20 @@ def carry(previous: list[m.ObjectModel], proposed: list[m.ObjectModel]) -> list[
                 raise ConflictError(
                     f"Object {same} came back as {obj.key}: keep its id", code="unstable_id"
                 )
+        pinned = list(before.pinned) if before else []
+        owner: dict[str, object] = {}
+        if before and "class" in pinned:
+            owner["class_name"] = before.class_name
+        if before and "movable" in pinned:
+            owner["movable"] = before.movable
         result.append(
             obj.model_copy(
                 update={
                     "offset": before.offset if before else None,
                     "hidden": before.hidden if before else False,
                     "edited": before.edited if before else None,
+                    "pinned": pinned,
+                    **owner,
                 }
             )
         )

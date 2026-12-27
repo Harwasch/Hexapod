@@ -112,6 +112,24 @@ export function editVersion(id: string, version: number, edits: ModelEdit[], sig
   return send<Publication>(`${agentBase(id)}/versions/${version}/edits`, body, signal);
 }
 
+/** One object's full mesh in place metres (+Y up), offset applied: triangles-v1 up to 1 MB,
+ * else a binary GLB. `key` is the object's stable id. */
+export async function getObjectMesh(
+  id: string,
+  version: number,
+  key: string,
+  signal: AbortSignal,
+  format: "auto" | "triangles-v1" | "glb" = "auto",
+) {
+  const query = format === "auto" ? "" : `?format=${format}`;
+  const path = `${agentBase(id)}/versions/${version}/elements/${encodeURIComponent(key)}/mesh${query}`;
+  const response = await fetch(path, { signal, cache: "no-store", headers: sceneHeaders() });
+  if (!response.ok) throw new SceneError(response.status);
+  const kind =
+    response.headers.get("Content-Type") === "model/gltf-binary" ? "glb" : "triangles-v1";
+  return { format: kind, data: await response.arrayBuffer() };
+}
+
 /** A new version copying `version`, edits included. */
 export function restoreVersion(id: string, version: number, signal?: AbortSignal) {
   return send<Publication>(`${agentBase(id)}/versions/${version}/restore`, {}, signal);

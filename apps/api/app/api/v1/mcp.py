@@ -35,7 +35,7 @@ from app.api.v1.scenes import scene
 from app.models.base import utcnow
 from app.models.scene import SceneScan
 from app.schemas import modeling as m
-from app.services import model_proposals, place_frames
+from app.services import model_geometry, model_proposals, place_frames
 from app.services.errors import ConflictError, ForbiddenError, InvalidInputError, NotFoundError
 from app.services.model_judge import Judge, JudgeUnavailableError, get_judge
 from app.services.scene_history import MODEL_PREFIX, agent_layer, visible_elements
@@ -230,6 +230,7 @@ def get_current_model(call: Call, args: GetCurrentModel) -> dict[str, Any]:
         return {"version": None, "objects": [], "baseline": "the classical photo mesh"}
     stored = modeling.model(head.id, latest.version, call.db)
     exclude = None if args.include_meshes else {"mesh_base64"}
+    summaries = {obj.key: model_geometry.summary(obj) for obj in stored.objects}
     return {
         "version": latest.version,
         "provenance": latest.provenance,
@@ -240,6 +241,10 @@ def get_current_model(call: Call, args: GetCurrentModel) -> dict[str, Any]:
                 "elementId": MODEL_PREFIX + obj.key,
                 "hasMesh": obj.mesh_base64 is not None,
                 **obj.model_dump(mode="json", by_alias=True, exclude=exclude),
+                "box": summaries[obj.key][0].model_dump(mode="json", by_alias=True),
+                "footprint": summaries[obj.key][1],
+                "meshPath": f"/api/v1/scenes/{head.id}/agent/versions/{latest.version}"
+                f"/elements/{obj.key}/mesh",
             }
             for obj in stored.objects
         ],
@@ -305,15 +310,18 @@ TOOLS = {
         Tool(
             "get_current_model",
             "Get the current model",
-            "The latest committed model version: objects with ids, parts, bounds, the "
-            "owner's offsets and hidden flags (keep each object's id when you change it).",
+            "The latest committed model version: objects with ids, parts, bounds, hints "
+            "(class, movable, material, hinge), a gravity-aligned box and floor footprint, "
+            "the owner's offsets and hidden flags, and meshPath for the full mesh with this "
+            "key (keep each object's id when you change it).",
             GetCurrentModel,
             get_current_model,
         ),
         Tool(
             "propose_model",
             "Propose a model",
-            "Submit a whole candidate model (objects in triangles-v1 or photo-v1). The judge "
+            "Submit a whole candidate model (objects in triangles-v1 or photo-v1, with the "
+            "class/movable/material/hinge hints filled where known). The judge "
             "measures it on held-out cameras; it is committed only if it beats the current "
             "version beyond noise with no metric worse. Costs the judge's cents from the "
             "scan's 500-cent budget. Returns the metrics, the verdict and the worst regions.",

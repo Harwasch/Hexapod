@@ -2,6 +2,7 @@ import base64
 import math
 import struct
 import zlib
+from typing import Any
 from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
@@ -149,7 +150,16 @@ def test_leased_review_and_history(client: TestClient, monkeypatch: MonkeyPatch)
     assert restored_version["comparison"] == first["version"]["comparison"]
     historical = client.get(versions + "/1")
     assert historical.is_success, historical.text
-    unedited = dict(offset=None, hidden=False, edited=None)
+    unedited: dict[str, Any] = {
+        "offset": None,
+        "hidden": False,
+        "edited": None,
+        "pinned": [],
+        "class": None,
+        "movable": None,
+        "material": None,
+        "hinge": None,
+    }
     assert historical.json()["objects"] == [dict(box, **unedited), dict(lamp, **unedited)]
     lamp_id = "agent:model:lamp"
     assert client.post(scene + "/versions", json={"op": "remove", "id": lamp_id}).status_code == 422
