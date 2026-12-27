@@ -239,3 +239,31 @@ test("mesh-lod rows: tolerant fields, coarse first, nearest first within a level
   const level1 = plan(rows, new Set([rows[2]!.key, rows[0]!.key, rows[1]!.key]), eye);
   expect([...level1.visible]).toEqual([1]);
 });
+
+test("a rotated revisit and its focus patch keep both rooms visible", async () => {
+  const { context, push } = fixture([]);
+  const tri = glb([0, 0, 0, 1, 0, 0, 0, 1, 0], [0, 1, 2]);
+  const layer = real({ ...context, bytes: () => Promise.resolve(tri) });
+  for (const [id, lod] of [
+    ["real:a:lod0", 0],
+    ["real:b:lod1", 1],
+    ["real:b:focus:c:lod2", 2],
+  ] as const) {
+    push({
+      id,
+      layer: "real",
+      class: "mesh-lod",
+      pose: lod ? [2, 0, 3, 0, 1, 0, 0] : [0, 0, 0, 0, 0, 0, 1],
+      ...({ lod, url: "/" + id + ".glb" } as object),
+    });
+  }
+  await settle(layer, () => {
+    const nodes = layer.group.getObjectByName("mesh-lod")!.children.filter((c) => c.visible);
+    expect(nodes.map((c) => c.name).sort()).toEqual(["lod:0", "lod:1", "lod:2"]);
+    for (const node of nodes.filter((c) => c.name !== "lod:0")) {
+      expect(node.position.toArray()).toEqual([2, 0, 3]);
+      expect(node.quaternion.toArray()).toEqual([0, 1, 0, 0]);
+    }
+  });
+  void layer.dispose?.();
+});

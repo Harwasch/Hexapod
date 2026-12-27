@@ -15,6 +15,9 @@ export interface LodRow {
   lod: number;
   url: string;
   centre: T.Vector3;
+  pose: Element["pose"];
+  sensor: string;
+  patch: boolean;
 }
 
 type Loose = Element & {
@@ -46,7 +49,15 @@ export function lodRows(elements: readonly Element[]): LodRow[] {
             ((b[2] ?? 0) + (b[5] ?? 0)) / 2,
           )
         : new T.Vector3();
-    rows.push({ key: e.id + "@" + String(e.version), lod, url, centre });
+    rows.push({
+      key: e.id + "@" + String(e.version),
+      lod,
+      url,
+      centre,
+      pose: e.pose,
+      sensor: /^real:([^:]+):/.exec(e.id)?.[1] ?? "",
+      patch: e.id.includes(":focus:"),
+    });
   }
   return rows;
 }
@@ -57,19 +68,32 @@ export function lodRows(elements: readonly Element[]): LodRow[] {
  * complete; fetches go coarse first, nearest the camera first within a level.
  */
 export function plan(rows: readonly LodRow[], drawn: ReadonlySet<string>, eye: T.Vector3) {
-  const levels = [...new Set(rows.map((r) => r.lod))].sort((a, b) => a - b);
-  const complete = (lod: number) => rows.every((r) => r.lod !== lod || drawn.has(r.key));
+  const shown = new Set<string>();
   const visible = new Set<number>();
-  levels.forEach((lod, i) => {
-    const finer = levels[i + 1];
-    const any = rows.some((r) => r.lod === lod && drawn.has(r.key));
-    if (any && (finer === undefined || !complete(finer))) visible.add(lod);
-  });
+  const sensors = new Set(rows.filter((r) => !r.patch).map((r) => r.sensor));
+  let liveHidden = sensors.size > 0;
+  for (const sensor of sensors) {
+    const whole = rows.filter((r) => !r.patch && r.sensor === sensor);
+    const levels = [...new Set(whole.map((r) => r.lod))].sort((a, b) => b - a);
+    let complete = false;
+    for (const lod of levels) {
+      const tiles = whole.filter((r) => r.lod === lod);
+      for (const tile of tiles) if (drawn.has(tile.key)) shown.add(tile.key);
+      if (tiles.every((tile) => drawn.has(tile.key))) {
+        complete = true;
+        break;
+      }
+    }
+    liveHidden &&= complete;
+  }
+  for (const r of rows) {
+    if (r.patch && drawn.has(r.key)) shown.add(r.key);
+    if (shown.has(r.key)) visible.add(r.lod);
+  }
   const next = rows
     .filter((r) => !drawn.has(r.key))
     .sort((a, b) => a.lod - b.lod || a.centre.distanceTo(eye) - b.centre.distanceTo(eye));
-  const first = levels[0];
-  return { visible, next, liveHidden: first !== undefined && complete(first) };
+  return { visible, shown, next, liveHidden };
 }
 
 /** Photo textures are already lit: draw them unlit, finer levels in front of coarser. */

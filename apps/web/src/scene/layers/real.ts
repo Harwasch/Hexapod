@@ -410,6 +410,10 @@ export const real: Factory = (context) => {
           release(node);
           return;
         }
+        if (row.pose?.length === 7) {
+          node.position.fromArray(row.pose);
+          node.quaternion.fromArray(row.pose, 3).normalize();
+        }
         unlit(node, row.lod, cutaway);
         node.name = "lod:" + String(row.lod);
         built.add(node);
@@ -442,8 +446,8 @@ export const real: Factory = (context) => {
       delete stats.realLod;
       return false;
     }
-    const { visible, next, liveHidden } = plan(rows, new Set(tiles.keys()), camera.position);
-    for (const { row, node } of tiles.values()) node.visible = visible.has(row.lod);
+    const { visible, shown, next, liveHidden } = plan(rows, new Set(tiles.keys()), camera.position);
+    for (const { row, node } of tiles.values()) node.visible = shown.has(row.key);
     for (const row of next) {
       if (reads.size >= LOD_READS) break;
       if (reads.has(row.key) || (failedTiles.get(row.key) ?? 0) > Date.now()) continue;
