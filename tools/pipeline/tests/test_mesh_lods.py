@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import struct
 from pathlib import Path
@@ -177,7 +178,7 @@ def test_every_level_is_resized_by_the_lidar(
     lidar = tmp_path / "lidar.npz"
     with lidar.open("wb") as handle:
         np.savez(handle, none=np.zeros(1))
-    monkeypatch.setattr(ctx, "_inputs", {**ctx._inputs, "lidar.npz": lidar})
+    ctx = dataclasses.replace(ctx, _inputs={**ctx._inputs, "lidar.npz": lidar})
     size = {"factor": 1.1, "centre": [0.0, 0.0, 0.0]}
     monkeypatch.setattr(true_scale, "measure", lambda poses, lidar: size)
     (tmp_path / "work").mkdir()
