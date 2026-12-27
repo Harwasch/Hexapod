@@ -19,6 +19,7 @@ on:
           - photo-fullres
           - photo-mesh
           - browser-mesh
+          - live-mesh
       dry_run:
         description: Inspect the capture without queueing a job
         type: boolean
@@ -53,10 +54,10 @@ jobs:
           # app.services.recipes reads these names from tools/pipeline/recipes.
           if os.environ["RECIPE"] not in {
               "photo-reconstruct", "model-reconstruct", "splat-ingest", "photo-fullres",
-              "photo-mesh", "browser-mesh",
+              "photo-mesh", "browser-mesh", "live-mesh",
           }:
               raise SystemExit(
-                  "::error::recipe must be photo-reconstruct, model-reconstruct, splat-ingest, photo-fullres, photo-mesh or browser-mesh"
+                  "::error::recipe must be photo-reconstruct, model-reconstruct, splat-ingest, photo-fullres, photo-mesh, browser-mesh or live-mesh"
               )
           if os.environ["DRY_RUN"] not in {"true", "false"}:
               raise SystemExit("::error::dry_run must be true or false")
