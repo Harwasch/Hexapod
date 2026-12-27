@@ -3,7 +3,10 @@ import { watchStarts } from "./follow";
 
 test("a visible list discovers an admission before room presence and stops on abort", async () => {
   vi.useFakeTimers();
-  const read = vi.fn().mockResolvedValueOnce([]).mockResolvedValue([["room", "scan"]]);
+  const read = vi
+    .fn()
+    .mockResolvedValueOnce([])
+    .mockResolvedValue([["room", "scan"]]);
   const open = vi.fn();
   const control = new AbortController();
   try {

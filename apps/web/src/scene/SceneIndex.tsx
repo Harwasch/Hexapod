@@ -204,10 +204,14 @@ function useActive(
       stop();
       if (document.hidden) return;
       const { signal } = (starts = new AbortController());
-      watchStarts(signal, () => read(apiBase + "/scenes/starts", signal), (id) => {
-        prefetchPlace(id);
-        location.hash = encodeURIComponent(id);
-      });
+      watchStarts(
+        signal,
+        () => read(apiBase + "/scenes/starts", signal),
+        (id) => {
+          prefetchPlace(id);
+          location.hash = encodeURIComponent(id);
+        },
+      );
       void poll();
     }
     visibility();
