@@ -30,7 +30,8 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
   page.on("pageerror", (e) => errors.push(e.message));
   // The dev API has no progress or activity routes until the live-clarity API lands; the web
   // reads them, gets a 404 and stops. TODO(live-clarity): drop this filter once they exist.
-  const pending = /\/(progress|activity|improve-options)(\?|$)/;
+  // The robots' scene answers 404 `sim_pending` until its conversion is done, then is asked again.
+  const pending = /\/(progress|activity|improve-options|sim\/manifest)(\?|$)/;
   page.on("console", (msg) => {
     if (msg.type() === "error" && !pending.test(msg.location().url)) errors.push(msg.text());
   });
