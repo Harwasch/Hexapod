@@ -64,6 +64,7 @@ class Reality:
         self.engine = Engine(tiles, notify)
         self.tiles = tiles
         self.visible: dict[str, str] = {}
+        self.previous_people: dict[str, str] = {}
         self.last = -1
 
     def step(self, ms: int, frames: list[Frame]) -> list[Message]:
@@ -226,9 +227,12 @@ class Writer:
             folder = Path(os.getenv("LIVE_STATE", tempfile.gettempdir()))
             self.queue = Scheduler(folder / f"refine-{UUID(self.scene.rsplit('/', 1)[1])}.sqlite")
         await self.refine(snapshot)
-        reality.visible = {
-            e["id"]: e["class"] for e in snapshot["elements"] if e["layer"] == "live"
-        }
+        for e in snapshot["elements"]:
+            if e["layer"] == "live":
+                previous = (
+                    reality.previous_people if e.get("source") == "live-people" else reality.visible
+                )
+                previous[e["id"]] = e["class"]
         return reality
 
     @scene_job

@@ -5,6 +5,7 @@ import json
 import logging
 import struct
 import sys
+from collections.abc import Iterator
 from typing import Any
 
 import aiohttp
@@ -13,9 +14,9 @@ import numpy as np
 from livekit import rtc
 
 from buildup.worker import intrinsics, valid_pose
-from change.people import People
+from change.people import People, lost
 from change.view import Camera, Frame
-from change.worker import BaselinePending, Writer
+from change.worker import BaselinePending, Message, Writer
 from link import ms
 from protocol import Packet, offset
 from register.check import drifted
@@ -211,6 +212,18 @@ class Receiver:
             await stream.aclose()
 
 
+def batches(ops: list[Message]) -> Iterator[list[Message]]:
+    # The API links each remove to the marked lost event immediately after it.
+    start = 0
+    while len(ops) - start > 128:
+        end = start + 128
+        if ops[end - 1]["op"] == "remove":
+            end -= 1
+        yield ops[start:end]
+        start = end
+    yield ops[start:]
+
+
 async def run(scene: str) -> None:
     writer = Writer(scene)
     receiver = Receiver()
@@ -266,12 +279,12 @@ async def run(scene: str) -> None:
                 stamp = max((f.ms for f in frames), default=ms() - 200)
                 ops = reality.step(stamp, frames)
                 if people:
+                    for key, kind in reality.previous_people.items():
+                        ops.extend(lost(key, kind, ms()))
+                    reality.previous_people.clear()
                     ops.extend(await people.tick(reality.tiles.boxes))
-                if len(ops) > 128:
-                    for i in range(0, len(ops), 128):
-                        await writer.publish(ops[i : i + 128])
-                else:
-                    await writer.publish(ops)
+                for batch in batches(ops):
+                    await writer.publish(batch)
                 delay = 0.5
             except BaselinePending:
                 await asyncio.sleep(3)

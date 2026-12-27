@@ -63,3 +63,118 @@ def test_worker_permission_and_writes_follow_the_place_owner(
             assert len(rows) == int(allowed)
             if allowed:
                 assert rows[0].data["source"] == "live-people"
+
+
+def test_expire_only_marked_observations_and_their_revisions(
+    client: TestClient, db: Session, monkeypatch: MonkeyPatch
+) -> None:
+    from datetime import timedelta
+
+    from app.api.v1.scenes import append
+    from app.models.account import FOUNDER_ACCOUNT_ID
+    from app.models.base import utcnow
+    from app.models.scene import Revision, SceneEvent
+    from app.schemas.scene import RevisionCreate
+    from app.services import retention_schedule
+
+    monkeypatch.setattr(get_settings(), "live_people", "owner")
+    scene = Scene(name="Mixed history")
+    db.add(scene)
+    db.commit()
+    path = f"/api/v1/scenes/{scene.id}"
+    now = utcnow()
+    old = (now - timedelta(hours=25)).isoformat()
+    fresh = (now - timedelta(hours=1)).isoformat()
+
+    def event(key: str, kind: str, when: str, marked: bool = True) -> dict[str, Any]:
+        return {
+            "op": "event",
+            "event": {
+                "time": when,
+                "kind": kind,
+                "elementRefs": [key],
+                "payload": {"source": "live-people"} if marked else {},
+            },
+        }
+
+    def batch(*ops: dict[str, Any]) -> None:
+        assert client.post(path + "/versions/batch", json=ops).status_code == 200
+
+    def retained() -> list[int]:
+        return [r["version"] for r in client.get(path + "/versions").json()]
+
+    def snapshot(when: str) -> dict[str, Any]:
+        response = client.get(path + "/snapshot", params={"at": when})
+        assert response.status_code == 200
+        result: dict[str, Any] = response.json()
+        return result
+
+    # Same prefix and class as a feature track, but no explicit source.
+    legacy = position("seen-other")
+    del legacy["element"]["source"]
+    phone = position("kf:phone:1", "keyframe")
+    phone["element"].update(layer="photo", source="live")
+    batch(
+        dict(legacy, effectiveAt=old),
+        dict(phone, effectiveAt=old),
+        event("seen-other", "entered", old, False),
+    )
+    agent = position("agent:model:item", "chair")
+    agent["element"].update(layer="agent", source=None)
+    append(
+        db,
+        scene,
+        RevisionCreate.model_validate(dict(agent, effectiveAt=old)),
+        now,
+        model_publication=True,
+    )
+    db.commit()
+    batch(
+        dict(position("old"), effectiveAt=old),
+        event("old", "entered", old),
+        {"op": "remove", "id": "old", "effectiveAt": old},
+        event("old", "lost", old),
+    )
+    batch(
+        dict(position("pet", "pet"), effectiveAt=old),
+        event("pet", "entered", old),
+        dict(position("pet", "pet"), effectiveAt=fresh),
+        dict(position("last"), effectiveAt=old),
+        {"op": "remove", "id": "last", "effectiveAt": fresh},
+        event("last", "lost", fresh),
+        event("seen-other", "changed", old),
+    )
+    assert len(retained()) == 15
+    assert len(snapshot(old)["elements"]) == 5
+    monkeypatch.setattr(get_settings(), "live_people", "off")
+    dry = retention_schedule.sweep(db, [], write=False)
+    assert dry and dry["peopleRows"] == 6
+    assert len(retained()) == 15
+    retention_schedule.sweep(db, [], write=True, keep_owner=FOUNDER_ACCOUNT_ID)
+    db.expire_all()
+    assert retained() == [1, 2, 3, 4, 11, 13, 14, 15]
+    assert {e["id"] for e in snapshot(old)["elements"]} == {
+        "seen-other",
+        "kf:phone:1",
+        "agent:model:item",
+    }
+    current = snapshot(fresh)
+    assert {e["id"] for e in current["elements"]} == {
+        "seen-other",
+        "kf:phone:1",
+        "agent:model:item",
+        "pet",
+    }
+    assert [e["kind"] for e in current["events"]] == ["entered", "changed", "lost"]
+    assert current["events"][-1]["elementRefs"] == []
+    assert current["scene"]["version"] == 15
+    assert set(db.scalars(select(Element.version))) == {1, 2, 4, 11}
+    assert set(db.scalars(select(SceneEvent.version))) == {3, 14, 15}
+    assert set(db.scalars(select(Revision.version))) == set(retained())
+    assert Settings.model_fields["live_people_retention_hours"].default == 24
+    monkeypatch.setenv("LIVE_PEOPLE_RETENTION_HOURS", "48")
+    assert Settings().live_people_retention_hours == 48
+    retention_schedule.sweep(db, [], write=True, people_hours=0.5)
+    assert retained() == [1, 2, 3, 4, 15]
+    batch(dict(legacy, effectiveAt=now.isoformat()))
+    assert retained()[-1] == 16

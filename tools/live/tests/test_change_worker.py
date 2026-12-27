@@ -283,3 +283,31 @@ async def test_fixed_browser_register_uses_the_senders_color_matrix(monkeypatch)
     first, second = [c.args[1][0, 0].astype(int) for c in receiver.placement.offer.call_args_list]
     assert np.max(np.abs(first - [254, 0, 0])) <= 2
     assert np.max(np.abs(second - [247, 0, 0])) <= 2
+
+
+async def test_restart_never_loses_the_source_of_a_people_row(tmp_path, monkeypatch):
+    from uuid import uuid4
+
+    monkeypatch.setenv("LIVE_STATE", str(tmp_path))
+    writer = Writer("fixture/" + str(uuid4()))
+    floor = next(t for t in baseline() if t.name == "floor")
+    person = {"layer": "live", "class": "person", "id": "seen-a", "source": "live-people"}
+    snapshot = {"elements": [floor.element([]), person]}
+    monkeypatch.setattr(writer, "request", AsyncMock(return_value=snapshot))
+    monkeypatch.setattr(writer, "refine", AsyncMock())
+    try:
+        reality = await writer.load()
+        assert not reality.step(10, [])
+        assert reality.previous_people == {"seen-a": "person"}
+    finally:
+        await writer.close()
+
+
+def test_keep_feature_removal_and_lost_event_in_one_batch():
+    from change.people import lost
+
+    pair = lost("fixture", "pet", 100)
+    assert pair[1]["event"]["payload"]["source"] == "live-people"
+    groups = list(worker.batches([{"op": "version"}] * 127 + pair))
+    assert len(groups[0]) == 127
+    assert groups[1] == pair

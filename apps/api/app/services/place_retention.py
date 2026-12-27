@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import delete, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, tuple_, update
 from sqlalchemy.orm import Session
 
 from app.models.account import FOUNDER_ACCOUNT_ID
@@ -168,3 +168,68 @@ def purge(
         db.flush()
         counts["accounts"] = full_delete.finish_accounts(db, now)
     return counts
+
+
+def expire_people(db: Session, hours: float, *, write: bool) -> int:
+    """Expire by observation time, even for active places and disabled detectors."""
+    cutoff = utcnow() - timedelta(hours=hours)
+    observation = and_(
+        Element.data["source"].as_string() == "live-people",
+        Element.data["layer"].as_string() == "live",
+        Element.data["class_name"].as_string().in_(("person", "pet")),
+    )
+    movement = and_(
+        SceneEvent.payload["source"].as_string() == "live-people",
+        SceneEvent.kind.in_(("entered", "lost")),
+    )
+    positions = observation & (Element.created_at < cutoff)
+    events = movement & (SceneEvent.time < cutoff)
+    if not write:
+        return (db.scalar(select(func.count()).select_from(Element).where(positions)) or 0) + (
+            db.scalar(select(func.count()).select_from(SceneEvent).where(events)) or 0
+        )
+
+    # One PostgreSQL snapshot for the three deletes. Even a backdated
+    # observation committed concurrently must keep its own revision.
+    removed = delete(Element).where(positions).returning(Element.scene_id, Element.version).cte()
+    expired = delete(SceneEvent).where(events).returning(SceneEvent.id).cte()
+    # Keep the scene head monotonic. A removed version is never reused.
+    versions = (
+        delete(Revision)
+        .where(
+            or_(
+                tuple_(Revision.scene_id, Revision.version).in_(select(removed)),
+                Revision.event_id.in_(select(expired)),
+            )
+        )
+        .cte()
+    )
+    rows = db.scalar(
+        select(
+            select(func.count()).select_from(removed).scalar_subquery()
+            + select(func.count()).select_from(expired).scalar_subquery()
+        ).add_cte(versions)
+    )
+    # A fresh loss can outlive the final observation. Preserve its time and
+    # label, but do not return a dangling element reference on replay.
+    exists = (
+        select(Element.id)
+        .where(
+            observation,
+            Element.scene_id == SceneEvent.scene_id,
+            Element.id == SceneEvent.element_refs[0].as_string(),
+        )
+        .exists()
+    )
+    db.execute(
+        update(SceneEvent)
+        .where(
+            movement,
+            SceneEvent.kind == "lost",
+            func.jsonb_array_length(SceneEvent.element_refs) == 1,
+            ~exists,
+        )
+        .values(element_refs=[])
+        .execution_options(synchronize_session=False)
+    )
+    return int(rows or 0)
