@@ -12,7 +12,7 @@ import SwiftUI
 
   var body: some View {
     VStack(spacing: 20) {
-      Label(label ?? "Browser", systemImage: "laptopcomputer").foregroundStyle(HexStyle.teal)
+      Label(label ?? "Browser", systemImage: "display").foregroundStyle(HexStyle.teal)
       Text("\(code.prefix(4))-\(code.suffix(4))").font(.counter(26))
       if failed {
         Button("Retry") { attempt += 1 }
