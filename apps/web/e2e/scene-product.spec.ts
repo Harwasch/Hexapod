@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import type { Snapshot } from "../src/scene/store";
 import { trackRoomRetries } from "./sceneOffline";
+import { pick as pickView } from "./sceneViews";
 
 const live = resolve(import.meta.dirname, "../../../tools/live");
 const shots = process.env.PRODUCT_SHOTS === "1";
@@ -24,17 +25,21 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
 }) => {
   test.setTimeout(150000);
   const state = resolve(tmpdir(), "product-" + randomUUID());
-  const env = { ...process.env, LIVE_STATE: state };
+  const env = { ...process.env, LIVE_STATE: state, BROWSER_CAMERA: "off" };
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
+  // Chromium logs a missing simulator scene and a disabled camera offer as
+  // errors. Check the API replies below before accepting those exact URLs.
+  const expectedMisses = new Set<string>();
   // The dev API has no progress or activity routes until the live-clarity API lands; the web
   // reads them, gets a 404 and stops. TODO(live-clarity): drop this filter once they exist.
   const pending = /\/(progress|activity|improve-options)(\?|$)/;
   page.on("console", (msg) => {
-    if (msg.type() === "error" && !pending.test(msg.location().url)) errors.push(msg.text());
+    if (msg.type() !== "error" || pending.test(msg.location().url)) return;
+    if (msg.text().includes("404") && expectedMisses.delete(msg.location().url)) return;
+    errors.push(msg.text());
   });
   const stage = page.locator(".stage");
-  const layer = (name: string) => page.locator("nav").getByRole("button", { name, exact: true });
   const shot = async (name: string) => {
     if (movie && ["quality", "reality-live", "reality", "history-scan"].includes(name))
       await page.waitForTimeout(1900);
@@ -52,14 +57,26 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
     const path = api + "/scenes/" + scene;
     const snapshot = async () => (await (await request.get(path + "/snapshot")).json()) as Snapshot;
     let empty = shots;
-    // The place's scene listing (GET /places/{id}/scenes) is read from the same stack too.
+    const cameraOffer = "/api/v1/places/" + scene + "/browser-camera";
     await page.route(
-      /\/api\/v1\/(?:scenes\/|places\/[^/]+\/scenes$|live\/wake$)/,
+      /\/api\/v1\/(?:scenes\/|places\/[^/]+\/(?:scenes|browser-camera)$|live\/wake$)/,
       async (route) => {
         const url = new URL(route.request().url());
         const response = await route.fetch({
           url: api + url.pathname.slice("/api/v1".length) + url.search,
         });
+        if (url.pathname === cameraOffer) {
+          expect(response.status()).toBe(404);
+          expect(await response.json()).toMatchObject({
+            detail: "browser camera " + scene + " not found",
+          });
+          expectedMisses.add(url.href);
+        }
+        if (url.pathname.endsWith("/sim/manifest") && response.status() === 404) {
+          const problem = (await response.json()) as { code: string };
+          expect(["not_scanned", "sim_pending"]).toContain(problem.code);
+          expectedMisses.add(url.href);
+        }
         if (empty && url.pathname.endsWith("/snapshot")) {
           const data = (await response.json()) as Snapshot;
           return route.fulfill({ response, json: { ...data, sensors: [] } });
@@ -110,8 +127,13 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
     await detail.click();
     await captureUX(page, "sensor-detail");
     await detail.click();
+    const offer = page.waitForResponse((r) => new URL(r.url()).pathname === cameraOffer);
     await page.getByRole("button", { name: "Device" }).click();
+    await offer;
     await captureUX(page, "add-device");
+    await expect(page.getByRole("button", { name: /^Browser/ })).toHaveCount(0);
+    await page.getByRole("button", { name: "Camera", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Pair Tapo" })).toBeVisible();
     await page.getByRole("button", { name: "Close" }).click();
     const scanTime = Date.now();
     if (movie) {
@@ -127,12 +149,12 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
         timeout: 35000,
       })
       .toBeTruthy();
-    await layer("Model").click();
+    await pickView(page, "Model");
     await expect(stage).toHaveAttribute("data-agent-committed", "0");
     await expect(stage).toHaveAttribute("data-agent-empty", "true");
     await expect(page.locator(".agent-key")).toHaveCount(0);
     await shot("objects");
-    await layer("Real").click();
+    await pickView(page, "Real");
     const menu = page.getByRole("button", { name: "Place menu" });
     await menu.click();
     await page.getByRole("switch", { name: "Keep improving" }).click();
@@ -141,8 +163,20 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
     // still asks for High, and the API keeps accepting it.
     await expect(page.getByRole("button", { name: /^(Fast|High|Max)/ })).toHaveCount(0);
     await shot("quality");
+    // Stop closes the phone scan while Builder can still be publishing its last
+    // batch. Compare the rebuild with all of the original tiles, including that batch.
+    await expect
+      .poll(async () => {
+        const { elements } = await snapshot();
+        const frames = elements.filter((e) => e.class === "keyframe");
+        const tiled = new Set(
+          elements.filter((e) => e.class === "spz").flatMap((e) => e.evidenceRefs),
+        );
+        return frames.length > 0 && frames.every((frame) => tiled.has(frame.id));
+      })
+      .toBe(true);
     const before = await snapshot();
-    await layer("Shape").click();
+    await pickView(page, "Shape");
     const build = await request.post(path + "/build", {
       data: { scanId: before.scene.scanId, quality: "high", keepImproving: true },
     });
@@ -186,7 +220,7 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
     await expect(stage).toHaveAttribute("data-movers", "");
     await expect(stage).toHaveAttribute("data-tiles", "0");
     await expect(stage).toHaveAttribute("data-cameras", "1");
-    await layer("Real").click();
+    await pickView(page, "Real");
     await expect(stage.locator("canvas")).toHaveAttribute("data-real-textured", /^[1-9]/);
     await shot("history-scan");
     await page.getByRole("button", { name: "Now", exact: true }).click();

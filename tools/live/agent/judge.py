@@ -12,6 +12,8 @@ from agent.scan_assets import default_photos, photo_catalog
 from agent.vision import jpeg
 
 Distance = Callable[[np.ndarray, np.ndarray], float]
+#: Told of every candidate render: the held frame, its image and depth, and its metrics.
+Seen = Callable[[Frame, np.ndarray, np.ndarray, dict[str, float]], None]
 
 
 def perceptual() -> Distance:
@@ -40,7 +42,12 @@ class _Scores:
         self.worst: list[tuple[float, str]] = []
 
     def measure(
-        self, scene: list[Geometry], f: Frame, distance: Distance, current: np.ndarray | None = None
+        self,
+        scene: list[Geometry],
+        f: Frame,
+        distance: Distance,
+        current: np.ndarray | None = None,
+        seen: Seen | None = None,
     ) -> np.ndarray:
         rendered, depth = render(scene, f)
         if rendered.shape != f.image.shape:
@@ -55,6 +62,8 @@ class _Scores:
         if not np.isfinite(list(metrics.values())).all():
             raise ValueError("nonfinite evaluation")
         self.samples.append(metrics)
+        if seen:
+            seen(f, rendered, depth, metrics)
         error = metrics["lpips"]
         if self.evidence and (len(self.worst) < 3 or error > self.worst[-1][0]):
             panels = (f.image, rendered) if current is None else (f.image, current, rendered)
@@ -90,8 +99,10 @@ def evaluate(
     old: list[dict],
     new: list[dict],
     distance: Distance | None = None,
+    seen: Seen | None = None,
 ) -> dict[str, Any]:
-    if not train or {f.ref for f in train} & {f.ref for f in held}:
+    # The classical baseline is built from training photos; a model baseline needs none.
+    if not (train or old) or {f.ref for f in train} & {f.ref for f in held}:
         raise ValueError("invalid partition")
     distance = distance or perceptual()
     baseline = geometry(old) if old else classical(train)
@@ -104,7 +115,7 @@ def evaluate(
         # Render and score again from the exact same decoded reference. No
         # extra Modal invocation, texture import, or second set of review images.
         repeat.measure(baseline, frame, distance)
-        proposal.measure(candidate, frame, distance, current)
+        proposal.measure(candidate, frame, distance, current, seen)
     before, after = previous.result(), proposal.result()
     return {
         "before": before["metrics"],

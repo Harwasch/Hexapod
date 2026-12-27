@@ -1214,15 +1214,28 @@ private struct ReconstructionStatus: View {
     }
   }
 
+  private var accountValue: String {
+    switch PhoneAccount.shared.step {
+    case .signedIn(let email, _): email
+    case .lapsed: "Sign in again"
+    case .age, .code: "Sign in"
+    case .signedOut: APICredentials.token.isEmpty ? "Sign in" : "Signed in"
+    }
+  }
+
   private var personal: some View {
     group {
       toggle("Voice", "mic", HexStyle.lilac, $voice)
       divider
       Button { account.toggle() } label: {
-        row("Account", "person.crop.circle", HexStyle.lilac, value: APICredentials.token.isEmpty ? "Sign in" : "Signed in")
+        row("Account", "person.crop.circle", HexStyle.lilac, value: accountValue)
       }.accessibilityLabel("Account").accessibilityIdentifier("settings.account")
         .accessibilityValue(account ? "Expanded" : "Collapsed")
-      if account { credentials.padding(.horizontal, 14) }
+      if account {
+        if PhoneAccount.shared.auth != nil { AccountSection(account: .shared) }
+        // The shared key is for our own builds, not customers.
+        if testingAvailable || PhoneAccount.shared.auth == nil { credentials.padding(.horizontal, 14) }
+      }
       divider
       row("Storage", "internaldrive", HexStyle.muted, value: storage, chevron: false)
         .accessibilityElement(children: .combine).accessibilityIdentifier("settings.storage")

@@ -33,7 +33,14 @@ def unpack(row: Row, blob: bytes) -> Frame:
         if max(view.size) > 1024:
             view.thumbnail((1024, 1024))
         rgb = np.asarray(view)
-    return Frame(row["evidenceRefs"][0], 0, pose, intrinsics({"k": k}), supported_depth(depth), rgb)
+    return Frame(
+        row["evidenceRefs"][0],
+        row.get("deviceMs") or 0,
+        pose,
+        intrinsics({"k": k}),
+        supported_depth(depth),
+        rgb,
+    )
 
 
 def fuse(patches: list[tuple[Row, bytes]]) -> tuple[Row, bytes]:

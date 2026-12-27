@@ -32,6 +32,8 @@ AUTH = {"Authorization": f"Bearer {TOKEN}"}
 #: matrix in test_phone_app_access.py verifies it never opens any other operation.
 GATING_SCHEMES = {
     "writeToken",
+    # A signed-in customer (Neon Auth JWT), checked in app.api.gate.
+    "customerSession",
     "uploadToken",
     "phoneKey",
     "writeOrPhoneKey",
@@ -47,10 +49,15 @@ GATING_SCHEMES = {
 #: POST only because its body is a GeoJSON point; it reads county services and writes nothing.
 #: `POST /scan-requests` is the landing page's request form, approved by Harrison on 2026-10-20
 #: ("scan requests go to our own API and database"); its list is read with the write token.
+#: `POST /reports` is the /report page, asked for by the launch coordinator on 2026-12-27 as part
+#: of the public launch; its list is read with the write token too.
 PUBLIC_OPERATIONS = {
+    # Harrison's bridge flow starts before sign-in. Only the operator can approve.
+    "POST /api/v1/tapo/device",
     "POST /api/v1/places/pairing/browser",
     "POST /api/v1/places/pairing/browser/poll",
     "POST /api/v1/public/parcels/near",
+    "POST /api/v1/reports",
     "POST /api/v1/scan-requests",
 }
 
@@ -92,11 +99,12 @@ def client(db: Session) -> Iterator[TestClient]:
         yield test_client
 
 
-def test_reads_stay_open(client: TestClient) -> None:
-    assert client.get("/api/v1/sites").status_code == 200
-    assert client.get("/api/v1/captures").status_code == 200
-    assert client.get("/api/v1/jobs").status_code == 200
-    assert client.get("/api/v1/layers").status_code == 200
+def test_reads_need_a_credential_once_a_token_is_set(client: TestClient) -> None:
+    # Customer scans are private: with a token configured, a signed-out visitor reads only
+    # the public routes (health, sign-in). The operator token still reads everything.
+    for path in ("/api/v1/sites", "/api/v1/captures", "/api/v1/jobs", "/api/v1/layers"):
+        assert client.get(path).status_code == 401, path
+        assert client.get(path, headers=AUTH).status_code == 200, path
     assert client.get("/api/v1/health").status_code == 200
 
 
@@ -107,7 +115,7 @@ def test_a_write_without_a_token_is_refused(client: TestClient) -> None:
     body = response.json()
     assert body["title"] == "Unauthorized"
     assert body["status"] == 401
-    assert client.get("/api/v1/sites").json() == []  # and nothing was created
+    assert client.get("/api/v1/sites", headers=AUTH).json() == []  # and nothing was created
 
 
 @pytest.mark.parametrize(

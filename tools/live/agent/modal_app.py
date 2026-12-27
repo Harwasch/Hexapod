@@ -40,3 +40,11 @@ def dispatch(operation: str, data: Row) -> Row:
     from agent.compute import dispatch as run
 
     return run(operation, data)
+
+
+@app.function(image=image, gpu="L4", timeout=300, retries=0, max_containers=2, scaledown_window=2)
+def judge_place(data: Row) -> Row:
+    """A proposal from a customer's own agent, called by the API (services/model_judge.py)."""
+    from agent.place_judge import judge
+
+    return judge(data)

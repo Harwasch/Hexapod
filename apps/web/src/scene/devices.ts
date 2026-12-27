@@ -46,9 +46,22 @@ export function expandRoster<S extends { id: string; aliases?: string[] }>(rows:
   return rows.flatMap((row) => [row, ...(row.aliases ?? []).map((id) => ({ ...row, id }))]);
 }
 
+export function isCamera(kind?: string) {
+  return !!kind && ["tapo", "browser", "camera", "rtsp", "onvif"].includes(kind.toLowerCase());
+}
+
 export function receiving(
-  s: { track?: unknown; bridge?: boolean; lastFrame?: number },
+  s: { track?: unknown; kind?: string; bridge?: boolean; lastFrame?: number; lastDecoded?: number },
   now: number,
 ) {
-  return !!s.track && (!s.bridge || (s.lastFrame !== undefined && now - s.lastFrame < 3500));
+  if (!s.track) return false;
+  if (isCamera(s.kind)) {
+    if (s.lastDecoded === undefined || now - s.lastDecoded >= 3500) return false;
+    // Generic video-only publishers have no capture notices.
+    if (!s.bridge && s.kind !== "browser" && s.lastFrame === undefined) return true;
+  }
+  return (
+    (!s.bridge && !isCamera(s.kind)) ||
+    (s.lastFrame !== undefined && now - s.lastFrame < 3500 && s.lastFrame <= now)
+  );
 }

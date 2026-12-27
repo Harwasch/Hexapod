@@ -4,16 +4,23 @@ import { presets, type Level } from "@twin/live";
 import type { join, Sensor } from "./room";
 import { display } from "./orientation";
 import { usePopover } from "./usePopover";
+import { isBrowserSession } from "./api";
+import { isCamera } from "./devices";
+import { MountEditor } from "./MountEditor";
 import { Registration } from "./Observe";
 import { Busy } from "./Status";
 type Session = ReturnType<typeof join>;
 export function SensorPanel({
+  editing,
+  edit,
   sensor: s,
   members,
   session,
   cursor,
   hidden,
 }: {
+  editing: boolean;
+  edit: (active: boolean) => void;
   sensor: Sensor;
   members: Sensor[];
   session: Session;
@@ -153,6 +160,27 @@ export function SensorPanel({
           </time>
         </div>
       )}
+      {!phone && cursor === null && (
+        <div className="placement-status">
+          <Registration sensor={s} />
+          {!hidden &&
+            isCamera(s.kind) &&
+            !isBrowserSession() &&
+            (s.kind !== "browser" || s.fixed === true) &&
+            (editing ? (
+              <MountEditor session={session} sensor={s} close={() => edit(false)} />
+            ) : (
+              <button
+                onClick={() => {
+                  setDetails(false);
+                  edit(true);
+                }}
+              >
+                Adjust camera
+              </button>
+            ))}
+        </div>
+      )}
       {cursor === null && (
         <div className="sensor-detail" hidden={!details}>
           <div className="rate">
@@ -180,7 +208,6 @@ export function SensorPanel({
               </button>
             ))}
           </div>
-          {!phone && <Registration sensor={s} />}
         </div>
       )}
     </article>

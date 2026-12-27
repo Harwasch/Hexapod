@@ -1,16 +1,26 @@
-import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { ArrowLeft, ScanLine, WifiOff } from "lucide-react";
 import { ProductHeader } from "@/shared/ProductHeader";
 import { useSettings } from "@/state/settings";
+import { ageNeeded, customerToken, linkOffered, restore, resumeBridge } from "./account";
+import { AccountMenu } from "./AccountMenu";
 import { failure, type Failure } from "./api";
 import { loadRoomView, openSnapshot, prefetchLod, warmSplats } from "./prefetch";
+import { BridgeApproval } from "./BridgeApproval";
 import { SignIn } from "./SignIn";
 import { SceneIndex } from "./SceneIndex";
 import { Busy } from "./Status";
+import { No3D, ViewBoundary } from "./has3d";
+import { has3D } from "./webgl";
 import type { Snapshot } from "./store";
 import "./scene.css";
 import "./index.css";
+
+import { startErrorReporting } from "@/lib/errorReport";
+
+resumeBridge();
+startErrorReporting();
 
 const RoomView = lazy(loadRoomView);
 
@@ -19,10 +29,16 @@ function subscribe(change: () => void) {
   return () => window.removeEventListener("hashchange", change);
 }
 
-function Route({ id, retry }: { id: string; retry: () => void }) {
+function Route({ id, retry, requestId }: { id: string; retry: () => void; requestId: string }) {
   const [error, setError] = useState<Failure | null>(() =>
-    import.meta.env.PROD && !useSettings.getState().writeToken.trim() ? "token" : null,
+    // Back from Google with a question still open, or no credential at all.
+    ageNeeded() ||
+    linkOffered() ||
+    (import.meta.env.PROD && !useSettings.getState().writeToken.trim() && !customerToken())
+      ? "token"
+      : null,
   );
+  const requireOperator = useCallback(() => setError("token"), []);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   useEffect(() => {
     if (!id || error) return;
@@ -44,18 +60,32 @@ function Route({ id, retry }: { id: string; retry: () => void }) {
     return () => controller.abort();
   }, [id, error]);
 
+  const [gl] = useState(() => !id || has3D());
+  if (id && !gl)
+    return (
+      <div className="scene-browser">
+        <ProductHeader />
+        <No3D />
+      </div>
+    );
   if (snapshot && !error)
     return (
-      <Suspense fallback={<Busy label="Connecting" />}>
-        <RoomView initial={snapshot} onFailure={setError} />
-      </Suspense>
+      <ViewBoundary>
+        <Suspense fallback={<Busy label="Connecting" />}>
+          <RoomView initial={snapshot} onFailure={setError} />
+        </Suspense>
+      </ViewBoundary>
     );
 
   return (
     <div className="scene-browser">
-      <ProductHeader />
+      <ProductHeader>
+        {!id && error !== "token" && (
+          <AccountMenu signIn={() => setError("token")} changed={retry} />
+        )}
+      </ProductHeader>
       {error === "token" ? (
-        <SignIn retry={retry} />
+        <SignIn retry={retry} ownerOnly={!!requestId} />
       ) : error === "missing" ? (
         <div className="scene-prompt">
           <h1>
@@ -75,6 +105,8 @@ function Route({ id, retry }: { id: string; retry: () => void }) {
           </h1>
           <button onClick={retry}>Reconnect</button>
         </div>
+      ) : requestId ? (
+        <BridgeApproval requestId={requestId} signIn={requireOperator} />
       ) : id ? (
         <Busy label="Connecting" />
       ) : (
@@ -87,10 +119,20 @@ function Route({ id, retry }: { id: string; retry: () => void }) {
 export function App() {
   const hash = useSyncExternalStore(subscribe, () => location.hash.slice(1));
   const [attempt, setAttempt] = useState(0);
+  const requestId = /^bridge\/([A-Za-z0-9_-]{43})$/.exec(hash)?.[1] ?? "";
   return (
-    <Route key={hash + ":" + String(attempt)} id={hash} retry={() => setAttempt(attempt + 1)} />
+    <Route
+      requestId={requestId}
+      key={hash + ":" + String(attempt)}
+      id={requestId ? "" : hash}
+      retry={() => setAttempt(attempt + 1)}
+    />
   );
 }
 
 const root = document.getElementById("root");
-if (root) createRoot(root).render(<App />);
+// A session from an earlier visit first, so a signed-in customer never sees Sign in.
+if (root)
+  void restore()
+    .catch(() => false)
+    .then(() => createRoot(root).render(<App />));

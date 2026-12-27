@@ -1,21 +1,19 @@
 import { expect, test, type Page } from "@playwright/test";
 import { encode } from "@twin/live";
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
 import type { Element } from "../src/scene/store";
 import type { components } from "@twin/contracts";
+import { pick as pickView } from "./sceneViews";
 
 type PlaceScenes = components["schemas"]["PlaceScenes"];
 type Placement = components["schemas"]["PlaceSceneRead"]["placement"];
 
 // After-screenshots for the live-clarity review, at twice the CSS pixels.
-const SHOTS = "/home/harrison/Documents/live-clarity-screens/web-place/";
 test.use({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2, trace: "off" });
 
 async function shot(page: Page, name: string) {
-  mkdirSync(SHOTS, { recursive: true });
   await page.evaluate(() => document.fonts.ready);
-  await page.screenshot({ path: SHOTS + name + ".png" });
+  await page.screenshot({ path: test.info().outputPath(name + ".png") });
 }
 
 // The room transport only: a worker's `state` delta arrives through a `fixture` event.
@@ -160,7 +158,7 @@ test("an approximate scene draws faint in its ring, slides when placed, and is n
   await page.goto("/scene.html#" + scene.id);
   const stage = page.locator(".stage");
   // The surfaces show in Shape; Real has no photos in this fixture.
-  await page.locator("nav").getByRole("button", { name: "Shape", exact: true }).click();
+  await pickView(page, "Shape");
   await expect(stage).toHaveAttribute("data-mesh-visible", "true");
   // Both scans' surfaces are drawn; only the approximate one is faint, in one ring.
   await expect(stage).toHaveAttribute("data-mesh", "2");

@@ -412,6 +412,8 @@ def evaluate_gate(
 #: because a name is how a failure crosses the worker's line protocol.
 BAD_INPUT_ERRORS: frozenset[str] = frozenset(
     {
+        # browser_track.py: solving the same pictures again finds no size either.
+        "UnsizedError",
         "RecipeError",
         "UnknownImplError",
         "UnresolvedArtifactError",

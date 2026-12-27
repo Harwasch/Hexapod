@@ -28,6 +28,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES
 
 from app.api.deps import restrict_phone_routes, scope_agent_request
+from app.api.gate import gate
 from app.api.v1.ask import router as ask_router
 from app.api.v1.places import read_view, thumbnail
 from app.api.v1.places import router as places_router
@@ -38,6 +39,7 @@ from app.config import REPO_ROOT, Settings, get_settings
 from app.db import get_session_factory
 from app.observability import configure_logging, init_sentry
 from app.schemas.common import Problem
+from app.services import retention_schedule
 from app.services.errors import (
     ConflictError,
     ForbiddenError,
@@ -92,8 +94,11 @@ def _problem(
 #: radius are well under a hundred; a scan request's outline is up to fifty county parcels'
 #: polygons, a few kilobytes each.
 PUBLIC_BODY_LIMITS: dict[str, int] = {
+    "/api/v1/tapo/device": 1024,
     "/api/v1/places/pairing/browser": 1024,
     "/api/v1/public/": 4_096,
+    # 2,000 characters of reason, each up to 12 bytes as escaped JSON, and the short fields.
+    "/api/v1/reports": 32_768,
     "/api/v1/scan-requests": 262_144,
 }
 BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
@@ -102,9 +107,12 @@ BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
 #: Each open route's per-client bucket (an attribute of RateLimits), taken in the same middleware
 #: as the body cap: before the body is read, so a malformed body spends a token like any other.
 PUBLIC_RATE_LIMITS: dict[str, str] = {
+    "/api/v1/tapo/device": "bridge_create",
+    "/api/v1/tapo/poll": "bridge_poll",
     "/api/v1/places/pairing/browser": "browser_create",
     "/api/v1/places/pairing/browser/poll": "browser_poll",
     "/api/v1/public/parcels/near": "public_parcels",
+    "/api/v1/reports": "reports",
     "/api/v1/scan-requests": "scan_requests",
 }
 
@@ -181,6 +189,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     warm = app.state.settings.api_warm_start
     if warm:
         await warm_routes(app)
+    backups = None
+    if app.state.settings.backup_target and app.state.settings.is_production:
+        # Production and the test copy only: a checkout's database is nobody's to keep.
+        from app.services.db_backup import Scheduler
+
+        backups = Scheduler(app.state.settings)
+        backups.start()
     async with worlds_lifespan(app):
         if app.state.settings.livekit_url:
             await asyncio.to_thread(warm_admission)
@@ -191,7 +206,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             # Frozen, a full collection only walks what requests allocate (1-5 ms).
             gc.collect()
             gc.freeze()
-        yield
+        purging = retention_schedule.start(app.state.settings, lambda: get_session_factory()())
+        try:
+            yield
+        finally:
+            if purging is not None:
+                purging.set()
+            if backups:
+                backups.stop()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -262,7 +284,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
     app = FastAPI(
         lifespan=lifespan,
-        dependencies=[Depends(restrict_phone_routes)],
+        dependencies=[Depends(restrict_phone_routes), Depends(gate)],
         title=settings.app_name,
         version="1.0.0",
         description=API_DESCRIPTION,
@@ -368,7 +390,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(NotFoundError)
     async def not_found_handler(_: Request, exc: NotFoundError) -> JSONResponse:
-        return _problem(status.HTTP_404_NOT_FOUND, "Not found", str(exc))
+        return _problem(status.HTTP_404_NOT_FOUND, "Not found", str(exc), code=exc.code)
 
     @app.exception_handler(ConflictError)
     async def conflict_handler(_: Request, exc: ConflictError) -> JSONResponse:

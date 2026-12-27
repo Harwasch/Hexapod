@@ -63,7 +63,11 @@ def raster(v: np.ndarray, k: np.ndarray, inv_z: np.ndarray, tex: np.ndarray) -> 
     if x1 <= x0 or y1 <= y0 or abs(np.linalg.det(p)) < 1e-9:
         return
     y, x = np.ogrid[y0:y1, x0:x1]
-    coeff = np.linalg.inv(p.T)
+    try:
+        coeff = np.linalg.inv(p.T)
+    except np.linalg.LinAlgError:
+        # An edge-on triangle has no image area even if det(p) rounded up.
+        return
     a, b, c = (r[0] * x + r[1] * y + r[2] for r in coeff)
     d = a + b + c
     z = inv_z[y0:y1, x0:x1]

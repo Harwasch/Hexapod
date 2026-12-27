@@ -5,6 +5,7 @@ from uuid import UUID
 from fastapi import APIRouter, Request, Response
 from sqlalchemy.orm import Session
 
+from app.api import gate
 from app.api.deps import DbSession, RequireWriteOrPhoneKey, RequireWriteToken
 from app.api.scene_access import viewer
 from app.api.v1.scenes import SnapshotReader, describe, save, scene
@@ -34,7 +35,9 @@ def phone_history(value: s.HistoryQuery, request: Request, db: DbSession) -> s.H
     """This installation's visits, newest first. Retry-safe. An offered legacy id
     is claimed for this installation on its first lookup (docs/live-protocol.md)."""
     phone = request.state.api_credential == "phone"
-    found = phone_history_service.rows(db, device_hash(request), value, phone=phone)
+    found = phone_history_service.rows(
+        db, device_hash(request), value, phone=phone, owner=gate.creator(request)
+    )
     return phone_history_service.page(found, value.cursor)
 
 

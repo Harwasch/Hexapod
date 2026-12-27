@@ -18,6 +18,7 @@ from change.worker import BaselinePending, Writer
 from link import ms
 from protocol import Packet, offset
 from register.check import drifted
+from register.streams import FrameColors, follow_video
 from register.worker import Placement
 
 
@@ -26,6 +27,7 @@ class Receiver:
 
     def __init__(self) -> None:
         self.placement = Placement()
+        self.colors = FrameColors()
         self.cameras: dict[str, Camera] = {}
         self.fixed: set[str] = set()
         self.phones: set[str] = set()
@@ -52,14 +54,18 @@ class Receiver:
                 if not cal or cal.get("registration") != "registered":
                     continue
             if cal and cal["quality"] > 0 and cal.get("registration") not in ("drift", "lost"):
-                # The local box renderer uses a 384x216 analysis image. Intrinsics
-                # for centred, uncropped 16:9 sensors scale with preview resolution.
+                # OpenCV stores integer pixel centres. The renderer uses a 384x216
+                # image with its origin at the outer corner of the first pixel.
                 fx, fy, cx, cy = cal["intrinsics"]
                 pose = tuple(cal["pose"])
-                if min(fx, fy, cx, cy) > 0 and np.linalg.norm(pose[3:]) > 0:
-                    self.cameras[sensor["id"]] = Camera(
-                        pose, (fx * 192 / cx, fy * 108 / cy, 192, 108)
-                    )
+                if cal.get("resolution"):
+                    width, height = cal["resolution"]
+                    cx, cy = cx + 0.5, cy + 0.5
+                else:
+                    width, height = 2 * cx, 2 * cy  # legacy centred calibrations
+                if min(fx, fy, width, height) > 0 and np.linalg.norm(pose[3:]) > 0:
+                    sx, sy = 384 / width, 216 / height
+                    self.cameras[sensor["id"]] = Camera(pose, (fx * sx, fy * sy, cx * sx, cy * sy))
 
         for sid in self.pending.keys() - self.cameras.keys():
             self.pending.pop(sid)
@@ -75,9 +81,15 @@ class Receiver:
                 sent, remote = int(body["sent"]), int(body["remote"])
                 if 0 <= now - sent < self.clocks.get(sid, (1000, 0))[0]:
                     self.clocks[sid] = (now - sent, offset(sent, remote, now))
+            elif packet.topic == "budget":
+                notice = json.loads(packet.data)
+                if isinstance(notice, dict) and isinstance(notice.get("fixed"), bool):
+                    self.placement.budget(sid, notice["fixed"])
             elif packet.topic == "frame":
+                self.colors.data(packet)
                 timing = json.loads(packet.data)
                 self.times[sid] = int(timing["ms"])
+                self.placement.lens(sid, intrinsics(timing) if "k" in timing else None)
                 self.lenses.pop(sid, None)
                 if sid in self.phones and "k" in timing:
                     self.lenses[sid] = tuple(intrinsics(timing) * [384, 216, 384, 216])
@@ -136,13 +148,10 @@ class Receiver:
         )
 
     async def read(self, sid: str, track: rtc.Track) -> None:
-        stream = rtc.VideoStream(track, capacity=1, format=rtc.VideoBufferType.RGB24)
+        stream = rtc.VideoStream(track, capacity=1, format=rtc.VideoBufferType.I420)
         try:
             async for sample in stream:
-                f = sample.frame
-                self.receive(
-                    sid, np.frombuffer(f.data, np.uint8).reshape(f.height, f.width, 3), ms()
-                )
+                self.receive(sid, self.colors.rgb(sid, sample.frame), ms())
         finally:
             await stream.aclose()
 
@@ -152,16 +161,17 @@ async def run(scene: str) -> None:
     receiver = Receiver()
     tasks: set[asyncio.Task[None]] = set()
 
-    def subscribe(
-        track: rtc.Track, _: rtc.RemoteTrackPublication, participant: rtc.RemoteParticipant
-    ) -> None:
-        if participant.identity.startswith("sensor:") and track.kind == rtc.TrackKind.KIND_VIDEO:
-            task = asyncio.create_task(receiver.read(participant.identity[7:], track))
-            tasks.add(task)
-            task.add_done_callback(tasks.discard)
-
-    writer.room.on("track_subscribed", subscribe)
+    follow_video(writer.room, tasks, receiver.read)
     writer.room.on("data_received", receiver.data)
+    writer.room.on("participant_disconnected", receiver.colors.leave)
+    writer.room.on(
+        "participant_disconnected",
+        lambda person: (
+            receiver.placement.leave(person.identity[7:])
+            if person.identity.startswith("sensor:")
+            else None
+        ),
+    )
     try:
         connected = False
         reality = None

@@ -15,7 +15,7 @@ export interface LogEvent {
 
 export type LogSink = (event: LogEvent) => void;
 
-const consoleSink: LogSink = (event) => {
+export const consoleSink: LogSink = (event) => {
   const line = `[${event.scope}] ${event.message}`;
   if (event.level === "error") console.error(line, event.data ?? "");
   else if (event.level === "warn") console.warn(line, event.data ?? "");

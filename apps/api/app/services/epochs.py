@@ -365,6 +365,9 @@ def requested_site(db: Session, capture: Capture) -> Site | None:
         log.warning("capture %s: metadata.siteId %r is not a site id", capture.id, raw)
         return None
     site = db.get(Site, site_id)
+    if site is not None and site.owner_id != capture.owner_id:
+        log.warning("capture %s names another account's site %s", capture.id, site_id)
+        return None
     if site is None:
         log.warning("capture %s names site %s, which no longer exists", capture.id, site_id)
     return site
@@ -379,6 +382,7 @@ def nearest_framed_site(
     lat: float,
     lon: float,
     *,
+    owner: uuid.UUID,
     buffer_m: float = SPATIAL_JOIN_BUFFER_M,
     phone_made_only: bool = False,
 ) -> Site | None:
@@ -390,7 +394,7 @@ def nearest_framed_site(
     so the key cannot reach by standing in a site what it may not reach by naming it.
     """
     statement = nearest_framed_site_statement(
-        lat, lon, buffer_m=buffer_m, phone_made_only=phone_made_only
+        lat, lon, owner=owner, buffer_m=buffer_m, phone_made_only=phone_made_only
     )
     return db.scalars(statement).first()
 
@@ -399,6 +403,7 @@ def nearest_framed_site_statement(
     lat: float,
     lon: float,
     *,
+    owner: uuid.UUID,
     buffer_m: float = SPATIAL_JOIN_BUFFER_M,
     phone_made_only: bool = False,
 ) -> Select[tuple[Site]]:
@@ -410,7 +415,10 @@ def nearest_framed_site_statement(
     statement = (
         select(Site)
         .join(SiteFrame, SiteFrame.site_id == Site.id)
+        # Never another account's: standing near a customer's site must not join it.
         .where(func.ST_DWithin(boundary, point, buffer_m))
+        # Written so that only the spatial index can answer it: one account owns most sites.
+        .where(Site.owner_id.is_not_distinct_from(owner))
     )
     if phone_made_only:
         maker = select(Capture.id).where(
@@ -503,6 +511,7 @@ def site_for_run(
         db,
         point.lat,
         point.lon,
+        owner=capture.owner_id,
         buffer_m=point.buffer_m,
         phone_made_only=is_phone_capture(capture),
     )

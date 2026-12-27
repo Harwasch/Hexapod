@@ -21,6 +21,7 @@ not cheap, or open to anyone who would abuse them:
 * **Scan requests** (`POST /scan-requests`) store what a visitor who has not signed in sends
   from the landing page's form. A person sends one, perhaps again after an error; a flood is
   rows in the database, so the bucket is the tightest here.
+* **Reports** (`POST /reports`) are the same: rows from anyone, from the /report page.
 * **Dated imagery** (`/imagery/dated`, `/imagery/usgs-topo/tiles`) asks Planetary Computer,
   The National Map and USGS's sheet bucket on the caller's behalf, before sign-in: public
   data, but not an open proxy either.
@@ -88,6 +89,8 @@ PUBLIC_PARCELS = Limit(burst=8, per_minute=12)
 #: Scan requests. Three at once, for a person who corrects a mistake and sends again, then one
 #: a minute: a person asks once, and a script gets 1,440 rows a day from one address at most.
 SCAN_REQUESTS = Limit(burst=3, per_minute=1)
+#: Reports (`POST /reports`), open to anyone from the /report page. A person sends one or two.
+REPORTS = Limit(burst=3, per_minute=1)
 #: Historical map tiles (`/imagery/usgs-topo/tiles`): each a few byte-range reads of a USGS
 #: sheet. A lens sweeping a sheet asks a few dozen a second at first, then browsers cache them.
 TOPO_TILE = Limit(burst=200, per_minute=600)
@@ -98,6 +101,9 @@ CELL_MAP = Limit(burst=20, per_minute=60)
 #: Live pre-wakes (`POST /live/wake`). The phone asks once per foreground and the web once per
 #: place opened; answers are shared for seconds, so this only stops a loop pinning Fly's API.
 LIVE_WAKE = Limit(burst=10, per_minute=20)
+#: New customer accounts from one network: sign-up is open, so a script must not mint
+#: thousands. Three at once (a household), then one every 20 minutes.
+NEW_ACCOUNTS = Limit(burst=3, per_minute=1 / 20)
 
 #: Clients remembered per bucket before the least recently seen is forgotten. Forgetting
 #: one only ever gives it a full bucket again, so the bound is on memory, not on safety.
@@ -162,6 +168,8 @@ class RateLimits:
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self.phone_key = TokenBucket(PHONE_KEY, clock=clock)
         self.pairing = TokenBucket(PAIRING, clock=clock)
+        self.bridge_create = TokenBucket(PAIRING, clock=clock)
+        self.bridge_poll = TokenBucket(Limit(burst=20, per_minute=90), clock=clock)
         self.browser_create = TokenBucket(PAIRING, clock=clock)
         # The browser checks every 1.5s while the phone is deciding.
         self.browser_poll = TokenBucket(Limit(burst=10, per_minute=60), clock=clock)
@@ -173,7 +181,9 @@ class RateLimits:
         self.cell_map = TokenBucket(CELL_MAP, clock=clock)
         self.public_parcels = TokenBucket(PUBLIC_PARCELS, clock=clock)
         self.scan_requests = TokenBucket(SCAN_REQUESTS, clock=clock)
+        self.reports = TokenBucket(REPORTS, clock=clock)
         self.live_wake = TokenBucket(LIVE_WAKE, clock=clock)
+        self.new_accounts = TokenBucket(NEW_ACCOUNTS, clock=clock)
 
 
 #: The header Fly's proxy sets on every request, which is `API_CLIENT_IP_HEADER`'s default.

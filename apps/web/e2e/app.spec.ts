@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 
-import { API_RETRY_BUDGET_MS } from "../src/api/coldStart";
+import { API_RETRY_BUDGET_MS } from "../src/api/retryBudget";
 
 import {
   addOnScreenCredit,

@@ -22,7 +22,7 @@ import type {
   UploadWindow,
 } from "@twin/contracts";
 
-import { fetchApi } from "@/api/coldStart";
+import { fetchApi, PHONE_KEY_STORAGE } from "@/api/coldStart";
 import { ApiError, isAbort } from "@/api/error";
 import { partSizeFor, putPart } from "@/api/putPart";
 import { classify, SUPPORTED_TEXT, unsupported } from "@/features/captures/recipes";
@@ -31,10 +31,13 @@ import { mountFilmingGuide } from "./filmingGuide";
 import { mountOptions, type OptionsPanel, paramsFor, previewParamsFor } from "./options";
 import { forecast, qualityOf, refineAdvice, summary } from "./quality";
 
+import { startErrorReporting } from "@/lib/errorReport";
+
+startErrorReporting();
+
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "";
 
 /** Where the phone key is remembered. Only on this phone, only in this browser. */
-const KEY_STORAGE = "twin.phoneKey";
 /** How often the page asks how processing is going, once it has started a run. */
 const POLL_MS = 10_000;
 
@@ -72,7 +75,7 @@ interface Upload {
 
 function readStoredKey(): string | null {
   try {
-    return window.localStorage.getItem(KEY_STORAGE);
+    return window.localStorage.getItem(PHONE_KEY_STORAGE);
   } catch {
     return null;
   }
@@ -80,8 +83,8 @@ function readStoredKey(): string | null {
 
 function storeKey(key: string | null): void {
   try {
-    if (key) window.localStorage.setItem(KEY_STORAGE, key);
-    else window.localStorage.removeItem(KEY_STORAGE);
+    if (key) window.localStorage.setItem(PHONE_KEY_STORAGE, key);
+    else window.localStorage.removeItem(PHONE_KEY_STORAGE);
   } catch {
     // A private window: the key works for this visit and is asked for again next time.
   }
@@ -996,7 +999,7 @@ let mineTimer = 0;
  * What this key has sent, newest first, with what can be done about each. The state
  * comes from each capture's latest run, not from the capture's own status, which does
  * not change while a run is going -- reading that is how a capture that was training
- * still offered "Process". Reads are open in this API, so listing needs no key.
+ * still offered "Process". `fetchApi` sends the key saved on this phone.
  */
 function refreshMine(ui: Ui): void {
   const list = ui.mineList;

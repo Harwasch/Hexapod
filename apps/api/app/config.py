@@ -76,6 +76,11 @@ class Settings(BaseSettings):
     # (app.main.warm_routes), then freeze the start-up heap out of the garbage collector's
     # reach (app.main.lifespan). Off only in the test suite, which starts an app per test.
     api_warm_start: bool = True
+    # How often the API purges places past their restore window from every store
+    # (services/retention_schedule.py). Production only; 0 turns it off.
+    retention_purge_every_s: float = Field(default=6 * 3600, ge=0)
+    # Also purge the founder's own deleted places on that schedule. Off until they say so.
+    retention_purge_founder: bool = False
     api_cors_origins: list[str] = Field(
         default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
     )
@@ -100,8 +105,21 @@ class Settings(BaseSettings):
     # only tolerable outside production, so `create_app` refuses to start when
     # `is_production` and this is empty; see app/main.py.
     api_write_token: str | None = Field(default=None, repr=False)
+    #: Machine keys narrower than the write token: "live=<sha256 hex of the key>,...".
+    #: Only the hash is configured here. Scopes are in app.api.gate.SERVICE_SCOPES.
+    api_service_keys: str | None = Field(default=None, repr=False)
+    # Lets a browser join a place as a camera (camera.html, app/api/v1/browser_camera.py):
+    # off, owner (the founder's places only, marked as a test version) or on for everyone.
+    # Not on until its estimated positions are shown accurate on more than one real scan.
+    browser_camera: Literal["off", "owner", "on"] = "off"
     # Separate credential scoped to the modeling service (app.api.deps).
     agent_write_token: str | None = Field(default=None, repr=False)
+    # The deployed Modal app whose `judge_place` scores proposals from a customer's own
+    # agent (services/model_judge.py), e.g. "hex-agent". Unset: propose_model answers
+    # judge_unavailable. The cents are the most one call can cost (an L4 for 300 s is
+    # about 8), reserved against the scan's 500.
+    agent_judge_app: str = ""
+    agent_judge_cents: int = Field(default=10, ge=1, le=500)
 
     # OIDC workspaces and the legacy single-operator pilot are separate auth modes.
     land_document_workspace_quota_bytes: int = Field(
@@ -117,11 +135,43 @@ class Settings(BaseSettings):
     #: later: a cap the per-process rate limits cannot give, and a bound on how fast the table
     #: can grow (app/services/scan_requests.py).
     scan_requests_daily_cap: int = Field(default=200, ge=1)
+    #: Reports stored in any 24 hours, across all clients (app/services/reports.py).
+    reports_daily_cap: int = Field(default=500, ge=1)
     #: How long dissolving a request's outline in PostGIS may take (ms) before it is refused.
     scan_request_clean_timeout_ms: int = Field(default=1_500, ge=1)
     land_oidc_issuer: str | None = None
     land_oidc_audience: str | None = None
     land_oidc_jwks_url: str | None = None
+
+    #: Customer sign-in: the Neon Auth (Managed Better Auth) base URL, e.g.
+    #: https://ep-x.neonauth.us-east-2.aws.neon.tech/neondb/auth. Unset: no customer can
+    #: sign in, and every request acts as today's founder credentials do.
+    customer_auth_base_url: str | None = None
+    #: Override the JWT issuer / audience. Neon Auth sets both to the base URL's origin.
+    customer_auth_issuer: str | None = None
+    customer_auth_audience: str | None = None
+    #: The age a customer confirms at sign-up before reaching anything but /me.
+    customer_min_age: int = Field(default=18, ge=13, le=21)
+    #: Sign-up is open, so these brakes bound what strangers can cost (services/usage.py).
+    #: New accounts a day across the whole service, then sign-up pauses until tomorrow.
+    customer_new_accounts_per_day: int = Field(default=200, ge=0)
+    #: Per customer, per rolling 24 h: builds and "Make it better" runs (GPU), and scans.
+    customer_daily_builds: int = Field(default=10, ge=0)
+    customer_daily_scans: int = Field(default=20, ge=0)
+    #: Live places one customer may keep.
+    customer_max_places: int = Field(default=25, ge=0)
+    #: sha256(issuer NUL subject) of the founder's own sign-in: it becomes the founder
+    #: account, which owns everything made before sign-in (models/account.py).
+    #: Verified sign-in emails that ARE the founder account (comma separated; a secret, the
+    #: repo is public). Lets the owner in on the first sign-in, before a principal id exists.
+    founder_emails: str | None = Field(default=None, repr=False)
+    #: How far signed-out reads are closed (app/api/gate.py; docs/SCAN_LOCKDOWN.md).
+    #: off: the founder's places read as before sign-in existed. compat: every list is
+    #: closed, and only COMPAT_READS (one capture or site by its exact id) stay open for app
+    #: builds that send no key. full: health and sign-in only. Customers' rows are closed
+    #: to everybody else in all three.
+    scan_lockdown: Literal["off", "compat", "full"] = "full"
+    founder_principal_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
     @model_validator(mode="after")
     def validate_land_identity(self) -> Settings:
@@ -182,13 +232,13 @@ class Settings(BaseSettings):
 
     # Mission planning agent. With a key the plan drafter calls Claude through the official
     # SDK; without one it falls back to a rule-based drafter and says so in every draft.
-    ask_model: str = "claude-opus-5"
+    ask_model: str = "claude-opus-5-6"
     ask_analysis_app: str = "hex-analysis"
     ask_analysis_enabled: bool = False
     ask_reasoner: Literal["claude", "mock"] = "claude"
     ask_mode: Literal["live", "replay"] = "live"
     anthropic_api_key: str | None = None
-    anthropic_model: str = "claude-opus-5"
+    anthropic_model: str = "claude-opus-5-6"
 
     # Local 3D Tiles served by the API at /api/v1/tiles. **Development only.** The
     # container image built from infra/api.Dockerfile copies apps/api/ and the two
@@ -338,6 +388,26 @@ class Settings(BaseSettings):
     # period (30 days), a grace longer than a cold start (10 min). A secret: logs redact it.
     queue_check_url: str | None = None
 
+    # --- Where builds run (app/services/build_dispatch.py, infra/modal/builds.py) -----
+    # `fly`: queueing a job starts the Fly worker machine, which runs builds one at a
+    # time. `modal`: queueing a job spawns one Modal CPU container per job (many at once);
+    # the Fly worker is not started. Research always stays on Fly.
+    build_runner: Literal["fly", "modal"] = "fly"
+    # The Modal app and function `modal` spawns (infra/modal/builds.py).
+    build_modal_app: str = "twin-builds"
+    build_modal_function: str = "run_build"
+    # The Modal environment it is deployed in; None is the workspace's default. A test
+    # copy uses its own (e.g. `staging`), never production's.
+    build_modal_environment: str | None = None
+    # Write finished models to object storage instead of their database row
+    # (app/services/blob_store.py). Code older than migration 0059 cannot read such a
+    # model, so turn it on only once a release that has it is staying.
+    preview_offload: bool = False
+    # A finished model kept in object storage (app/services/blob_store.py) is answered
+    # with a 307 to a short-lived bucket link instead of being streamed through the API.
+    # Off until the web viewer is checked against the bucket's CORS rule.
+    preview_redirect: bool = False
+
     api_host: str = "0.0.0.0"  # noqa: S104 - container default, documented in DEPLOYMENT.md
     api_port: int = 8000
 
@@ -350,6 +420,25 @@ class Settings(BaseSettings):
     sentry_dsn: str | None = None
     # The share of requests traced for performance. 0 sends errors only.
     sentry_traces_sample_rate: float = Field(default=0.0, ge=0.0, le=1.0)
+
+    # --- Daily database copy (app/services/db_backup.py) ----------------------------
+    # A bucket of its own, with a key that opens only that bucket: a bug or a stolen
+    # app key that deletes customer files must not reach the copies too. Unset, the API
+    # takes no copies (Neon's own restore window is then the only backup). The endpoint
+    # and region default to OBJECT_STORAGE_*'s, which is the same R2 account.
+    backup_bucket: str | None = None
+    # Without a bucket of its own: put the copies in the app's private bucket, with the
+    # app's key. Covers losing the database, not losing the storage key.
+    backup_to_storage: bool = False
+    backup_access_key: str | None = None
+    backup_secret_key: str | None = None
+    backup_endpoint_url: str | None = None
+    # Hours between copies. The API checks the newest copy's age once an hour (a listing
+    # in R2, so the database stays asleep) and takes one only when it is older than this.
+    backup_every_h: float = Field(default=24.0, gt=0)
+    # A healthchecks.io-style URL: `/start` when a copy begins, `<url>` when it is saved,
+    # `/fail` when it is not. Period 1 day, grace 2 hours. A secret: logs redact it.
+    backup_check_url: str | None = None
 
     @field_validator("log_level", "log_format", mode="before")
     @classmethod
@@ -373,7 +462,31 @@ class Settings(BaseSettings):
 
     @property
     def is_production(self) -> bool:
-        return self.environment.lower() in {"production", "prod"}
+        """Production, or the test copy: `staging` keeps every production guard (a write
+        token, real storage, JSON logs), because a test copy that is laxer than what it
+        tests passes changes that production then refuses. Sentry and the check URLs
+        tell the two apart by `environment` itself."""
+        return self.environment.lower() in {"production", "prod", "staging"}
+
+    @property
+    def is_staging(self) -> bool:
+        return self.environment.lower() == "staging"
+
+    @property
+    def backup_target(self) -> str | None:
+        """The bucket the daily database copy goes to; None takes no copies."""
+        if self.backup_bucket_configured:
+            return self.backup_bucket
+        return self.object_storage_bucket if self.backup_to_storage else None
+
+    @property
+    def backup_bucket_configured(self) -> bool:
+        return bool(
+            self.backup_bucket
+            and self.backup_access_key
+            and self.backup_secret_key
+            and (self.backup_endpoint_url or self.object_storage_endpoint_url)
+        )
 
     @property
     def tiles_source_configured(self) -> bool:

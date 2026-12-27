@@ -7,6 +7,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, BackgroundTasks, Query, Request, status
 from fastapi.responses import RedirectResponse
 
+from app.api import gate
 from app.api.deps import (
     DbSession,
     PhoneCaptureScope,
@@ -40,6 +41,7 @@ from app.schemas.scene import (
     SegmentUpload,
 )
 from app.services import (
+    browser_scan,
     bundle_segments,
     capture_bundles,
     phone_access,
@@ -65,10 +67,14 @@ Offset = Annotated[int, Query(ge=0)]
 
 
 @router.get("", response_model=list[CaptureRead], summary="List captures, newest first")
-def list_captures(db: DbSession, limit: Limit = 50, offset: Offset = 0) -> list[CaptureRead]:
+def list_captures(
+    request: Request, db: DbSession, limit: Limit = 50, offset: Offset = 0
+) -> list[CaptureRead]:
     return [
         capture_service.capture_to_read(c)
-        for c in capture_service.list_captures(db, limit=limit, offset=offset)
+        for c in capture_service.list_captures(
+            db, limit=limit, offset=offset, owners=gate.list_owners(request, db)
+        )
     ]
 
 
@@ -152,6 +158,15 @@ def complete_file(
         except Exception as exc:
             db.rollback()
             logger.warning("Scan build dispatch failed for %s (%s)", capture_id, type(exc).__name__)
+    elif file.capture.metadata_.get("origin") == browser_scan.ORIGIN:
+        try:
+            browser_scan.recording_ready(db, settings, capture_id, background)
+        except Exception as exc:
+            # The recording is safe in storage; only its automatic build is missing.
+            db.rollback()
+            logger.warning(
+                "Browser build dispatch failed for %s (%s: %s)", capture_id, type(exc).__name__, exc
+            )
     return result
 
 
@@ -256,6 +271,7 @@ def begin_bundle(
             payload,
             phone_settings=settings if request.state.api_credential == "phone" else None,
             device=device_hash(request),
+            owner=gate.creator(request),
         )
     )
 

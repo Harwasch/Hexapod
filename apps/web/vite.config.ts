@@ -233,11 +233,15 @@ export default defineConfig({
             // globe. Also free of CesiumJS, which e2e asserts the same way.
             view: resolve(import.meta.dirname, "view.html"),
             scene: resolve(import.meta.dirname, "scene.html"),
+            // A browser's own camera streaming into a place: no three.js, no CesiumJS.
+            camera: resolve(import.meta.dirname, "camera.html"),
             // A separate neural-world product on the same host, with no globe dependency.
             worlds: resolve(import.meta.dirname, "worlds.html"),
             // The landing page: the fleet, its use cases and the request form. Its scenes are
             // three.js, loaded on demand; no CesiumJS, which check-bundle.mjs asserts too.
             landing: resolve(import.meta.dirname, "landing.html"),
+            // The /report form, open to anyone: plain HTML and a few lines of script.
+            report: resolve(import.meta.dirname, "report.html"),
             // The site finder the landing page opens in a dialog: the app's globe and parcel
             // picker on a page of their own, so the landing page never loads CesiumJS itself.
             finder: resolve(import.meta.dirname, "finder.html"),
@@ -292,6 +296,13 @@ export default defineConfig({
     // worker imports is found on the worker's first load instead, re-bundled, and the open
     // page reloaded: on a cold server, the first scan drawn under PlayCanvas reloaded the
     // app mid-test (e2e cameraRest.spec.ts in CI). Listed here, they are bundled at start.
-    include: ["cesium", "@spz-loader/core"],
+    // The Simulator's robots load the same way, through that worker's import of them.
+    include: [
+      "cesium",
+      "@spz-loader/core",
+      "@mujoco/mujoco",
+      "three/examples/jsm/loaders/GLTFLoader.js",
+      "three/examples/jsm/utils/BufferGeometryUtils.js",
+    ],
   },
 });

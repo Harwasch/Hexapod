@@ -39,6 +39,7 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
 from app.db import get_session_factory
+from app.models.account import FOUNDER_ACCOUNT_ID
 from app.seed.captures import STORAGE_PREFIX, capture_descriptions, tiles_root
 from app.services import sites as site_service
 from app.storage import ObjectStorage
@@ -108,7 +109,11 @@ def catalog_document(db: Session) -> dict[str, object]:
     Same schema as the live API on purpose: the console parses it with the generated
     contract types and nothing has to agree with anything by hand.
     """
-    sites = [site_service.site_to_read(db, site) for site in site_service.list_sites(db)]
+    sites = [
+        site_service.site_to_read(db, site)
+        for site in site_service.list_sites(db)
+        if site.owner_id == FOUNDER_ACCOUNT_ID  # a public snapshot: never a customer's
+    ]
     return {
         "version": 1,
         "sites": [site.model_dump(mode="json", by_alias=True) for site in sites],

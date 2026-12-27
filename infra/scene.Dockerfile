@@ -5,7 +5,7 @@ COPY --from=uv /uv /bin/uv
 WORKDIR /app/tools/live
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 COPY tools/live/pyproject.toml tools/live/uv.lock ./
-RUN uv sync --frozen --no-dev
+RUN uv sync --frozen --no-dev --group vision
 
 FROM python:3.12-slim-bookworm
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libgomp1 \
@@ -17,5 +17,5 @@ COPY tools/captures/*.py ../captures/
 ENV PATH="/app/tools/live/.venv/bin:$PATH" PYTHONUNBUFFERED=1 \
     OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 OPENCV_FOR_THREADS_NUM=1
 USER scene
-RUN python -c "import agent.room, buildup.worker, change.worker, refine, supervisor"
+RUN python -c "import agent.room, buildup.worker, change.worker, refine, supervisor, vision.worker"
 CMD ["python", "-m", "supervisor"]

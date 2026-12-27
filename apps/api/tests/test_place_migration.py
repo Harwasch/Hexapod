@@ -227,6 +227,7 @@ def test_bridge_round_trip_preserves_only_phone_codes(
     migration = load("alembic/versions/0049_tapo_bridge.py")
     ids = {"place": uuid4(), "phone": uuid4(), "bridge": uuid4(), "later": uuid4()}
     with engine.connect() as db, Operations.context(MigrationContext.configure(db)):
+        load("alembic/versions/0063_bridge_requests.py").downgrade()
         migration.downgrade()
         db.execute(
             text("""
@@ -261,3 +262,51 @@ def test_bridge_round_trip_preserves_only_phone_codes(
         assert before == original and later.id == ids["later"]
         migration.upgrade()
         assert [row.kind for row in db.execute(rows, ids)] == ["phone", "phone"]
+
+
+def test_device_request_upgrade_with_existing_codes(engine: Engine) -> None:
+    migration = load("alembic/versions/0063_bridge_requests.py")
+    with engine.connect() as db, Operations.context(MigrationContext.configure(db)):
+        migration.downgrade()
+        place = uuid4()
+        db.execute(
+            text("INSERT INTO scenes (id,name,created_at,version) VALUES (:id,'Room',now(),0)"),
+            dict(id=place),
+        )
+        for kind in ("bridge", "phone"):
+            db.execute(
+                text(
+                    "INSERT INTO place_pairings (id,scene_id,code_hash,kind,expires_at) "
+                    "VALUES (:id,:place,:kind,:kind,now()+interval '1 minute')"
+                ),
+                dict(id=uuid4(), place=place, kind=kind),
+            )
+        rows = text("SELECT id,scene_id,code_hash,kind,expires_at FROM place_pairings ORDER BY id")
+        original = db.execute(rows).all()
+        migration.upgrade()
+        assert db.execute(rows).all() == original
+        assert db.scalar(
+            text(
+                "SELECT count(*) FROM place_pairings WHERE requester_hash IS NULL AND request_hash IS NULL"
+            )
+        ) == len(original)
+        db.execute(
+            text("""
+            INSERT INTO place_pairings(id,kind,code_hash,request_hash,requester_hash,computer,word,expires_at)
+            VALUES (:id,'bridge','poll','request','network','Simulated','Pine-123',now()+interval '2 minutes')
+        """),
+            dict(id=uuid4()),
+        )
+        migration.downgrade()
+        assert db.execute(rows).all() == original
+        columns = {
+            row.column_name: row.is_nullable
+            for row in db.execute(
+                text("""
+                SELECT column_name, is_nullable FROM information_schema.columns
+                WHERE table_schema = current_schema() AND table_name = 'place_pairings'
+            """)
+            )
+        }
+        assert columns["scene_id"] == "NO"
+        assert not {"request_hash", "requester_hash", "computer", "word"} & columns.keys()

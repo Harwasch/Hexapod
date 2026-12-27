@@ -4,7 +4,7 @@ import { LineGeometry } from "three/examples/jsm/lines/LineGeometry.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import type { Factory } from "./layer";
 
-function camera(color: number) {
+export function camera(color: number) {
   const corners = [
     [-0.36, 0.203, -0.51],
     [0.36, 0.203, -0.51],

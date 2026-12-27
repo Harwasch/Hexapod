@@ -1,7 +1,8 @@
+import { useSettings } from "@/state/settings";
+import { API_RETRY_BUDGET_MS } from "./retryBudget";
 import { apiUnavailable, beginApiWake, setApiUnavailable } from "./waking";
 
-// Tune against the production measurements in docs/DEPLOYMENT.md.
-export const API_RETRY_BUDGET_MS = 45_000;
+export { API_RETRY_BUDGET_MS };
 export const API_RETRY_DELAYS_MS = [1000, 2000, 4000, 8000] as const;
 export const API_ATTEMPT_TIMEOUT_MS = 10_000;
 
@@ -70,6 +71,34 @@ async function attempt(
   }
 }
 
+/** Where the phone page (src/upload) keeps the key typed on it. */
+export const PHONE_KEY_STORAGE = "twin.phoneKey";
+
+function savedPhoneKey(): string {
+  try {
+    return window.localStorage.getItem(PHONE_KEY_STORAGE) ?? "";
+  } catch {
+    return ""; // a private window
+  }
+}
+
+/** The token saved in this browser, on plain reads of our own API that name no credential.
+ * Requests built by api/client.ts already carry theirs. */
+function withSavedToken(
+  input: RequestInfo | URL,
+  init: RequestInit | undefined,
+): RequestInit | undefined {
+  if (input instanceof Request) return init;
+  const token = useSettings.getState().writeToken.trim() || savedPhoneKey();
+  if (!token || new Headers(init?.headers).has("Authorization")) return init;
+  if (!SAFE_METHODS.has((init?.method ?? "GET").toUpperCase())) return init;
+  const api = new URL((import.meta.env.VITE_API_BASE_URL ?? "") + "/api/v1/", location.href);
+  if (!new URL(input, location.href).href.startsWith(api.href)) return init;
+  const headers = new Headers(init?.headers);
+  headers.set("Authorization", "Bearer " + token);
+  return { ...init, headers };
+}
+
 /**
  * The one API transport for all four pages. Safe reads wait out a sleeping Fly machine;
  * writes keep fetch's single-attempt semantics. Final HTTP failures remain Responses so
@@ -77,7 +106,8 @@ async function attempt(
  * Once a budget is spent, recovery reads make one bounded attempt without a waking note
  * until a successful response proves the API is back.
  */
-export async function fetchApi(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+export async function fetchApi(input: RequestInfo | URL, options?: RequestInit): Promise<Response> {
+  const init = withSavedToken(input, options);
   const request = input instanceof Request ? input : undefined;
   const method = (init?.method ?? request?.method ?? "GET").toUpperCase();
   const signal = init?.signal ?? request?.signal;

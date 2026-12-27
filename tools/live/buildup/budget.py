@@ -94,7 +94,7 @@ class Budget:
 
 
 class Policy:
-    """Phones always; other sensors only inside a change burst."""
+    """Scanning phones and browsers always; other sensors only inside a change burst."""
 
     def __init__(
         self,
@@ -125,7 +125,7 @@ class Policy:
             kind = await self.kind(sensor)
             if kind is not None:
                 self.kinds[sensor] = kind
-        return self.kinds.get(sensor) == "phone" or self.clock() < self.until
+        return self.kinds.get(sensor) in ("phone", "browser") or self.clock() < self.until
 
 
 def sensor_kind(scene: str) -> Callable[[str], Awaitable[str | None]]:

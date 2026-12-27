@@ -347,8 +347,8 @@ def test_phone_cannot_reach_other_capture_or_site(app_client: TestClient, db: Se
         for scope in ({"scanId": cid}, {"scope": "property", "siteId": site["id"]}, {}):
             response = client.post(path, headers=PHONE, json={**QUESTION, **scope})
             assert response.status_code in (401, 403), response.text
-    # Public read behavior and write-token access remain unchanged.
-    assert client.get(f"/api/v1/captures/{cid}").status_code == 200
+    # Signed out reads are closed; write-token access is unchanged.
+    assert client.get(f"/api/v1/captures/{cid}").status_code == 401
     assert client.get(f"/api/v1/captures/{cid}", headers=ADMIN).status_code == 200
     assert client.get(f"/api/v1/properties/{site['id']}/entities", headers=ADMIN).status_code == 200
 

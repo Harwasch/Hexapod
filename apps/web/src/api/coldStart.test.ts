@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { useSettings } from "@/state/settings";
 import { fetchApi, API_RETRY_BUDGET_MS, API_ATTEMPT_TIMEOUT_MS } from "./coldStart";
 import { apiWaking } from "./waking";
 
@@ -20,6 +21,31 @@ afterEach(() => {
   expect(vi.getTimerCount()).toBe(0);
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+describe("the saved token", () => {
+  afterEach(() => {
+    useSettings.getState().reset();
+    vi.unstubAllEnvs();
+    vi.clearAllTimers(); // settings save themselves on a short delay
+  });
+  const sent = () => new Headers(transport.mock.lastCall?.[1]?.headers).get("Authorization");
+
+  it("rides on plain reads of our own API and nowhere else", async () => {
+    vi.stubEnv("VITE_API_BASE_URL", "https://api.invalid");
+    transport.mockImplementation(() => Promise.resolve(new Response()));
+    await fetchApi(url);
+    expect(sent()).toBeNull();
+    useSettings.getState().set({ writeToken: "saved" });
+    await fetchApi(url);
+    expect(sent()).toBe("Bearer saved");
+    await fetchApi(url, { headers: { Authorization: "Bearer handoff" } });
+    expect(sent()).toBe("Bearer handoff");
+    for (const other of ["https://tiles.invalid/api/v1/x", "https://api.invalid.evil/api/v1/x"]) {
+      await fetchApi(other);
+      expect(sent()).toBeNull();
+    }
+  });
 });
 
 describe("cold-start transport", () => {

@@ -30,6 +30,8 @@ on:
           - web
           - preflight
           - scene-room
+          - staging
+          - restore-check
         default: everything
       enable_land:
         description: Enable Land in the web build and back up/rehearse the database before an API release
@@ -57,6 +59,10 @@ on:
         default: false
       scene_cold_smoke:
         description: target=scene-room only; time scan start after the room and services stop on their own (no deploy)
+        type: boolean
+        default: false
+      skip_staging_gate:
+        description: Emergency only; deploy a commit the test copy has not run (REQUIRE_STAGING)
         type: boolean
         default: false
   # provision.yml calls this workflow rather than repeating its steps: there is one
@@ -103,9 +109,33 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # With the REQUIRE_STAGING variable set to true, production takes only a commit that
+  # deploy-staging.yml deployed successfully first (docs/OPERATIONS.md § Test copy).
+  # Unset, this passes: the gate is off until the test copy exists.
+  staging-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: This commit ran on the test copy
+        env:
+          REQUIRED: ${{ vars.REQUIRE_STAGING }}
+          SKIP: ${{ inputs.skip_staging_gate || false }}
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          if [ "$REQUIRED" != "true" ]; then echo "test copy gate off"; exit 0; fi
+          if [ "$SKIP" = "true" ]; then echo "::warning::test copy gate skipped by hand"; exit 0; fi
+          ok=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/deploy-staging.yml/runs?head_sha=${SHA}&status=success&per_page=1" --jq '.total_count')
+          if [ "${ok:-0}" -lt 1 ]; then
+            echo "::error::${SHA} has not been deployed to the test copy. Run 'Deploy test copy' on this branch first."
+            exit 1
+          fi
+          echo "test copy ran ${SHA}"
+
   # LiveKit room + scene services (hex-scene-room, hex-scene-services). Not part of
   # `everything`: it is released first, on its own, before the API that mints its grants.
   scene-room:
+    needs: staging-gate
     if: inputs.target == 'scene-room'
     uses: ./.github/workflows/scene-room.yml
     with:
@@ -117,8 +147,17 @@ jobs:
       FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
       API_WRITE_TOKEN: ${{ secrets.API_WRITE_TOKEN }}
 
+  # The test copy, or a restore of the newest database copy. Neither touches production.
+  staging:
+    if: inputs.target == 'staging' || inputs.target == 'restore-check'
+    uses: ./.github/workflows/deploy-staging.yml
+    with:
+      target: ${{ inputs.target == 'restore-check' && 'restore-check' || 'everything' }}
+    secrets: inherit
+
   api:
     name: API and worker · Fly.io
+    needs: staging-gate
     if: inputs.target == 'everything' || inputs.target == 'api' || inputs.target == 'preflight'
     runs-on: ubuntu-latest
     steps:
@@ -311,8 +350,8 @@ jobs:
 
   web:
     name: Web · Cloudflare Pages
-    needs: api
-    if: always() && !cancelled() && (inputs.target == 'web' || (inputs.target == 'everything' && needs.api.result == 'success'))
+    needs: [staging-gate, api]
+    if: always() && !cancelled() && needs.staging-gate.result == 'success' && (inputs.target == 'web' || (inputs.target == 'everything' && needs.api.result == 'success'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -365,6 +404,9 @@ jobs:
           if [ -z "${VITE_OFFLINE_CATALOG_URL}" ]; then
             echo "::warning::no offline catalog URL: the console has no fallback catalogue when the API is down."
           fi
+          # Customer sign-in: the web app and the API must name the same Neon Auth.
+          VITE_NEON_AUTH_URL=$(sed -n 's/^ *CUSTOMER_AUTH_BASE_URL *= *"\(.*\)"/\1/p' fly.toml | head -1)
+          export VITE_NEON_AUTH_URL
           VITE_API_BASE_URL="$api" pnpm --filter @twin/web build
           # The origin is inlined into the bundle; not finding it there is the bug above.
           grep -rqF "$api" apps/web/dist/assets || { echo "::error::$api is not in the built bundle"; exit 1; }

@@ -119,7 +119,10 @@ class ToolModel:
         ) as client:
             response = await client.messages.create(
                 model=self.settings.ask_model,
-                max_tokens=1024,
+                # Thinking can't be turned off and counts here; effort is what keeps a
+                # spoken answer quick.
+                max_tokens=4096,
+                output_config={"effort": "low"},
                 system=SYSTEM,
                 tools=cast(list[ToolParam], self.tools),
                 messages=cast(list[MessageParam], messages),
@@ -167,6 +170,9 @@ class Reasoner:
             blocks = response["content"]
             messages.append({"role": "assistant", "content": blocks})
             calls = [block for block in blocks if block["type"] == "tool_use"]
+            if calls and response.get("stop_reason") != "tool_use":
+                # Cut off or declined mid-call: its arguments may be half written.
+                raise RuntimeError("answer did not finish")
             if not calls:
                 text = " ".join(
                     block["text"] for block in blocks if block["type"] == "text"

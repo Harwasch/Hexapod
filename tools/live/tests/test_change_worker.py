@@ -236,3 +236,50 @@ async def test_low_ceiling_is_rendered_but_never_tracked_as_furniture(tmp_path, 
             tiles.refresh()
     finally:
         await writer.close()
+
+
+def test_off_axis_calibration_uses_stored_resolution():
+    receiver = worker.Receiver()
+    cal = {
+        "pose": [0, 0, 0, 0, 0, 0, 1],
+        "intrinsics": [440, 440, 332.5, 170.5],
+        "resolution": [640, 360],
+        "quality": 0.7,
+        "registration": "registered",
+    }
+    receiver.calibrate([{"id": "lens", "kind": "rtsp", "calibration": cal}])
+    assert np.allclose(receiver.cameras["lens"].intrinsics, [264, 264, 199.8, 102.6])
+
+
+async def test_fixed_browser_register_uses_the_senders_color_matrix(monkeypatch):
+    from livekit import rtc
+
+    receiver = worker.Receiver()
+    sid = "desk"
+
+    def signal(topic, body):
+        event = MagicMock(topic=topic, data=body)
+        event.participant.identity = "sensor:" + sid
+        receiver.data(event)
+
+    signal("budget", b'{"fixed":true}')
+    await receiver.placement.tick(
+        MagicMock(request=AsyncMock(return_value=[])), [{"kind": "browser", "id": sid}]
+    )
+    assert sid in receiver.placement.active
+    receiver.placement.offer = MagicMock()
+    # A uniform full-range BT.709 sample of red. The alternate conversion clips
+    # green differently even on the exact same planes.
+    sample = rtc.VideoFrame(4, 4, rtc.VideoBufferType.I420, bytes([54] * 16 + [99] * 4 + [255] * 4))
+
+    async def frames():
+        signal("frame", b'{"ms":1,"color":"bt709-full","k":[0.6,1.2,0.5,0.5]}')
+        yield MagicMock(frame=sample)
+        signal("frame", b'{"ms":2,"color":"bt601-video","k":[0.6,1.2,0.5,0.5]}')
+        yield MagicMock(frame=sample)
+
+    monkeypatch.setattr(worker.rtc, "VideoStream", lambda *args, **kwargs: frames())
+    await receiver.read(sid, MagicMock())
+    first, second = [c.args[1][0, 0].astype(int) for c in receiver.placement.offer.call_args_list]
+    assert np.max(np.abs(first - [254, 0, 0])) <= 2
+    assert np.max(np.abs(second - [247, 0, 0])) <= 2

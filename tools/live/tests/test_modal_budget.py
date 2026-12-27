@@ -23,6 +23,7 @@ async def test_preflight_leaves_work_unclaimed_until_affordable(
 ):
     monkeypatch.setenv("AGENT_MODAL_APP", name)
     monkeypatch.setenv("AGENT_MODAL_CALL_CENTS", price)
+    monkeypatch.setenv("AGENT_AUTH", "keys")  # The personal-plan scope has its own tests.
     snapshot = {"scene": {"id": "place"}, "scans": [{"id": scan}] if scan else [], "sensors": []}
     status = {"reservedCents": {scan or "place": used, "other": 500}}
     claim = {"scan": scan}

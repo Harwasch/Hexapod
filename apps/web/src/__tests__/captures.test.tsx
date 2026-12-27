@@ -325,36 +325,39 @@ describe("the chunked uploader", () => {
 });
 
 describe("the write token", () => {
-  it("authenticates private land reads while keeping public catalog reads anonymous", async () => {
+  it("authenticates land and catalog reads alike", async () => {
     useSettings.getState().set({ writeToken: "land-token" });
     const onRequest = auth.onRequest as (input: {
       request: Request;
     }) => Promise<Request | undefined> | Request | undefined;
-    for (const path of ["/api/v1/land?limit=50", "/api/v1/land/area-id/revisions"]) {
+    for (const path of [
+      "/api/v1/land?limit=50",
+      "/api/v1/land/area-id/revisions",
+      "/api/v1/sites",
+    ]) {
       expect(
         (await onRequest({ request: new Request(`https://api.invalid${path}`) }))?.headers.get(
           "Authorization",
         ),
       ).toBe("Bearer land-token");
     }
-    expect(
-      (await onRequest({ request: new Request("https://api.invalid/api/v1/sites") }))?.headers.get(
-        "Authorization",
-      ),
-    ).toBeNull();
   });
 
-  it("authenticates the scan-request list, which holds contact details", async () => {
-    useSettings.getState().set({ writeToken: "console-token" });
-    const onRequest = auth.onRequest as (input: {
-      request: Request;
-    }) => Promise<Request | undefined> | Request | undefined;
-    const request = new Request("https://api.invalid/api/v1/scan-requests?limit=200");
-    expect((await onRequest({ request }))?.headers.get("Authorization")).toBe(
-      "Bearer console-token",
-    );
-  });
-  it("rides on writes, stays off reads, and is asked for only after a 401", async () => {
+  it.each(["scan-requests", "reports"])(
+    "authenticates %s, which holds contact details",
+    async (path) => {
+      useSettings.getState().set({ writeToken: "console-token" });
+      const onRequest = auth.onRequest as (input: {
+        request: Request;
+      }) => Promise<Request | undefined> | Request | undefined;
+      const request = new Request(`https://api.invalid/api/v1/${path}?limit=200`);
+      expect((await onRequest({ request }))?.headers.get("Authorization")).toBe(
+        "Bearer console-token",
+      );
+    },
+  );
+
+  it("rides on reads and writes, and is asked for only after a write gets a 401", async () => {
     useSettings.getState().set({ writeToken: "s3cret" });
     const read = new Request("https://api.invalid/api/v1/captures");
     const write = new Request("https://api.invalid/api/v1/captures", { method: "POST" });
@@ -363,7 +366,10 @@ describe("the write token", () => {
     }) => Promise<Request | undefined> | Request | undefined;
     const onResponse = auth.onResponse as (input: { request: Request; response: Response }) => void;
 
-    expect((await onRequest({ request: read }))?.headers.get("Authorization")).toBeNull();
+    // Lists of scans are closed to signed-out visitors (SCAN_LOCKDOWN).
+    expect((await onRequest({ request: read }))?.headers.get("Authorization")).toBe(
+      "Bearer s3cret",
+    );
     expect((await onRequest({ request: write }))?.headers.get("Authorization")).toBe(
       "Bearer s3cret",
     );

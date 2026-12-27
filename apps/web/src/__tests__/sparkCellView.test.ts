@@ -46,7 +46,7 @@ vi.mock("@sparkjsdev/spark", async () => {
   class SparkRenderer extends three.Object3D {
     sorting = false;
     sortDirty = false;
-    sortTimeoutId = -1;
+    sortTimeoutId: ReturnType<typeof setTimeout> | undefined = undefined;
     readonly display = { mapping: [] };
     readonly current = this.display;
     override dispose = (): void => undefined;

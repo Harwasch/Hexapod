@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.config import Settings
 from app.models import Artifact, Capture, CaptureDevice, CaptureFile, Job, JobStep, Site
+from app.models.account import FOUNDER_ACCOUNT_ID
 from app.models.enums import ArtifactKind, CaptureStatus, RunStatus, UploadStatus
 from app.models.scene import SceneScan
 from app.schemas.capture import (
@@ -107,6 +108,7 @@ def create_capture(
     *,
     scan_id: uuid.UUID | None = None,
     device: str | None = None,
+    owner: uuid.UUID = FOUNDER_ACCOUNT_ID,
 ) -> Capture:
     """A new capture, awaiting its files.
 
@@ -118,10 +120,12 @@ def create_capture(
         raise ConflictError(f"capture slug '{payload.slug}' already exists")
     metadata = dict(payload.metadata)
     if payload.site_id is not None:
-        if db.get(Site, payload.site_id) is None:
+        site = db.get(Site, payload.site_id)
+        if site is None or site.owner_id != owner:
             raise NotFoundError("site", payload.site_id)
         metadata["siteId"] = str(payload.site_id)
     capture = Capture(
+        owner_id=owner,
         slug=payload.slug or _unique_slug(db, slugify(payload.name)),
         name=payload.name,
         description=payload.description,
@@ -159,11 +163,14 @@ def create_capture(
     return capture
 
 
-def list_captures(db: Session, *, limit: int = 50, offset: int = 0) -> list[Capture]:
+def list_captures(
+    db: Session, *, limit: int = 50, offset: int = 0, owners: Sequence[uuid.UUID]
+) -> list[Capture]:
     """Newest first: a capture panel is about what was just uploaded."""
     stmt = (
         select(Capture)
         .options(selectinload(Capture.files))
+        .where(Capture.owner_id.in_(owners))
         .order_by(Capture.created_at.desc(), Capture.id.desc())
         .limit(limit)
         .offset(offset)

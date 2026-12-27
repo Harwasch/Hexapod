@@ -606,7 +606,17 @@ Independent archived captures and their R2 objects survive scene deletion.
   the media path saves. Drain sessions and stop the old supervisor before
   relocating. The bootstrap only destroys stopped services machines outside
   `primary_region` so the deploy can recreate one there. It has no
-  public listener. Keep one machine per app.
+  public listener. Keep one machine for the room.
+- **One live builder per scan.** `hex-scene-services` is a pool of six machines
+  (`flyctl scale count` in `scene-room.yml`), stopped until needed. A wake keeps
+  one idle builder up; a scan takes it, and the next wake or waiting scan starts
+  another. The API assigns scans in memory
+  (`apps/api/app/services/live_builders.py`), so it must stay one machine. With
+  all six busy, builders share up to `MAX_SCENES` each (twelve scans), and later
+  scans wait. A silent builder's scan moves to another after 30 seconds.
+  **Deploy the API before the services, and roll the services back before the
+  API**: a builder refuses an API that does not assign scans and logs
+  `discovery_failed` with `NotAssigned`.
   The supervisor polls `GET /api/v1/scenes/active` every two seconds. Only
   connected, non-retired sensors count. Stop ends recording while observation
   may continue. Empty scenes retain a slot for 30 seconds. `MAX_SCENES` defaults
@@ -1096,6 +1106,52 @@ Nothing in the upload path limits size or type, and a video needs nothing Lane 1
 - **Which lane runs is the client's choice.** `POST /captures/{id}/process` takes a
   `recipe`. A video must be sent as `photo-reconstruct`. Sent as `splat-ingest`, it fails
   at `normalize` naming the formats Lane 1 reads (`.ply`, `.spz`), not silently.
+
+## Builds on Modal
+
+`BUILD_RUNNER=modal` moves builds off the one Fly worker machine. Queueing a job spawns
+`twin-builds.run_build` (`infra/modal/builds.py`), a Modal CPU container (8 cores, 32 GB,
+100 GB scratch) that runs the same `Worker` loop with one slot: it claims a job with the
+usual `SKIP LOCKED` lease, runs the stages without `gpu:` itself, dispatches the ones with
+`gpu:` to `twin-pipeline` as before, claims again while the queue has work, and exits
+after 45 s idle. Up to `BUILD_MAX_CONCURRENT` (default 10) run at once. Research stays on
+Fly. The default, `fly`, keeps today's behaviour, so deploying the code changes nothing.
+
+Turning it on, in order (each step is the operator's, and none spends money until a scan
+is built):
+
+1. Create the Modal secret `twin-builds-env` with the Fly worker's own secrets:
+   `DATABASE_URL`, the `OBJECT_STORAGE_*` set, `OBJECT_STORAGE_PUBLIC_BUCKET` where set,
+   `QUEUE_CHECK_URL` and `WORKER_HEARTBEAT_URL` where set. Nothing else: the container
+   calls `twin-pipeline` with Modal's own in-container credentials.
+2. `modal deploy infra/modal/builds.py` from the repo root (the image is
+   `infra/api.Dockerfile`, so the first build takes a while).
+3. On the API: `fly secrets set BUILD_RUNNER=modal` (the API already holds
+   `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET` for the worker image). Queue one scan and watch
+   it claim in the Modal dashboard.
+4. Keep the Fly `worker` machine: stopped, it costs only its volume, and the API starts it
+   when Modal cannot be reached. Rolling back is `BUILD_RUNNER=fly`.
+
+**A test copy** deploys its own app and secret in its own Modal environment, so a test
+build never reads production's database or bucket:
+`BUILD_MODAL_APP=twin-builds-test BUILD_MODAL_SECRET=twin-builds-test-env modal deploy --env staging infra/modal/builds.py`,
+and the test API sets `BUILD_MODAL_APP=twin-builds-test` and `BUILD_MODAL_ENVIRONMENT=staging`. Its GPU stages look up
+`WORKER_MODAL_APP` (default `twin-pipeline`) in the same environment, so `infra/modal/app.py`
+is deployed there too, with that environment's own `twin-object-storage` secret.
+
+A container that dies loses its lease; Modal retries the call (3 times), and the next
+container reclaims the job from its recorded stages. A job queued and never claimed still
+trips `QUEUE_CHECK_URL`.
+
+**Finished models in R2.** With `PREVIEW_OFFLOAD=true` (off by default; set it on the API,
+the Fly worker and in `twin-builds-env`), a finished model's GLB level of 1 MB or more is
+written to the private bucket at `places/<scene>/previews/<version>` and its row keeps
+only `object_key` (`app/services/blob_store.py`, migration 0059). The preview route
+streams it, or, with `PREVIEW_REDIRECT=true`, answers 307 to a 15-minute presigned link
+so the browser loads it from R2 directly (the private bucket's CORS rule already allows
+GET). Rows already moved stay readable with the switch off, but a rollback to code from before
+0059 serves them empty, so turn it on only once that release is staying. Models written before this stay inline until
+`python -m app.scripts.offload_previews --apply` moves them (dry run without `--apply`).
 
 ## Database — Neon
 
@@ -2552,3 +2608,10 @@ backends. Do not enable it expecting GPU inference: dependency/weight provisioni
 GPU allocation, plant-backend choice and live verification remain open. If a chosen
 backend requires a new weights secret, document its exact name here before adding it.
 See [Ask](ASK.md) for coordinates, persistence, replay and verification limits.
+
+### Test copy and backup checks (optional)
+
+None of these is needed for production. [Operations](OPERATIONS.md) says how to make each one.
+
+- Secrets: `BACKUP_ENDPOINT_URL`, `BACKUP_READ_ACCESS_KEY`, `BACKUP_READ_SECRET_KEY`, `FLY_STAGING_API_TOKEN`, `STAGING_API_PHONE_KEY_HASH`, `STAGING_API_WRITE_TOKEN`, `STAGING_DATABASE_URL`, `STAGING_MODAL_TOKEN_ID`, `STAGING_MODAL_TOKEN_SECRET`, `STAGING_OBJECT_STORAGE_ACCESS_KEY`, `STAGING_OBJECT_STORAGE_ENDPOINT_URL`, `STAGING_OBJECT_STORAGE_SECRET_KEY`, `STAGING_SENTRY_DSN`.
+- Variables: `BACKUP_BUCKET`, `FLY_STAGING_ORG`, `REQUIRE_STAGING`, `STAGING_API_CORS_ORIGINS`, `STAGING_OBJECT_STORAGE_BUCKET`, `STAGING_OBJECT_STORAGE_PUBLIC_BUCKET`, `STAGING_OBJECT_STORAGE_PUBLIC_URL`, `STAGING_VITE_SENTRY_DSN`.

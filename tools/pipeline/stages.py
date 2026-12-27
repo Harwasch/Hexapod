@@ -4980,3 +4980,30 @@ def textured_mesh_lods(ctx: StageContext) -> StageOutcome:
     import mesh_lods
 
     return mesh_lods.build(ctx)
+
+
+@stage_impl(
+    "browser_frames",
+    consumes=("upload",),
+    produces=(FRAMES, SOURCE_META, FRAMES_META),
+    summary="A browser camera's recording to frames, with the poses the browser measured",
+)
+def browser_frames(ctx: StageContext) -> StageOutcome:
+    import browser_track
+
+    outcome = ffmpeg_frames(ctx)
+    browser_track.keep_seeds(ctx)
+    return outcome
+
+
+@stage_impl(
+    "browser_poses",
+    consumes=("frames", "frames_meta.json"),
+    optional_consumes=("source_meta.json",),
+    produces=(POSES,),
+    summary="COLMAP poses of a browser recording, sized and placed by its live track",
+)
+def browser_poses(ctx: StageContext) -> StageOutcome:
+    import browser_track
+
+    return browser_track.place(ctx, colmap(ctx))

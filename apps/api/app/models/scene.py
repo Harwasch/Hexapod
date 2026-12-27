@@ -3,10 +3,21 @@ from typing import Any, Literal
 from uuid import UUID
 
 from geoalchemy2 import Geography
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, String, text, true
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    String,
+    Text,
+    false,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.models.account import FOUNDER_ACCOUNT_ID
 from app.models.base import Base, UUIDPrimaryKeyMixin, utcnow
 
 
@@ -14,8 +25,16 @@ class Scene(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "scenes"
     __table_args__ = (Index("places_nearby", "centre", postgresql_using="gist"),)
     name: Mapped[str] = mapped_column(String(160))
+    #: The account this belongs to (models/account.py). Every customer request is checked
+    #: against it. Rows from before sign-in belong to the founder.
+    owner_id: Mapped[UUID] = mapped_column(
+        ForeignKey("accounts.id", ondelete="RESTRICT"),
+        index=True,
+        server_default=text(f"'{FOUNDER_ACCOUNT_ID}'::uuid"),
+    )
     phone_owned: Mapped[bool] = mapped_column(default=False)
-    agent_enabled: Mapped[bool] = mapped_column(server_default=true())
+    # Off until the person says yes (legal requirement B1; agent_consents keeps the record).
+    agent_enabled: Mapped[bool] = mapped_column(server_default=false())
     keep_improving: Mapped[bool] = mapped_column(default=False)
     centre: Mapped[Any | None] = mapped_column(Geography("POINT", srid=4326, spatial_index=False))
     version: Mapped[int] = mapped_column(default=0)
@@ -188,7 +207,10 @@ class ScenePreview(Base):
         ForeignKey("scenes.id", ondelete="CASCADE"), primary_key=True
     )
     version: Mapped[int] = mapped_column(primary_key=True)
+    # Empty when `object_key` is set: the bytes are that object (app/services/blob_store.py).
     content: Mapped[bytes]
+    object_key: Mapped[str | None] = mapped_column(Text)
+    size_bytes: Mapped[int | None] = mapped_column(BigInteger)
 
 
 class PlacePairing(UUIDPrimaryKeyMixin, Base):
@@ -201,7 +223,13 @@ class PlacePairing(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "place_pairings"
     __table_args__ = (CheckConstraint("kind IN ('phone', 'bridge')", name="place_pairings_kind"),)
     kind: Mapped[str] = mapped_column(String(6), server_default="phone")
-    scene_id: Mapped[UUID] = mapped_column(ForeignKey("scenes.id", ondelete="CASCADE"), index=True)
+    request_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
+    requester_hash: Mapped[str | None] = mapped_column(String(64))
+    computer: Mapped[str | None] = mapped_column(String(64))
+    word: Mapped[str | None] = mapped_column(String(24))
+    scene_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("scenes.id", ondelete="CASCADE"), index=True
+    )
     code_hash: Mapped[str] = mapped_column(String(64), unique=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

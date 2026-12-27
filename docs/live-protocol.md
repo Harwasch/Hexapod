@@ -532,6 +532,26 @@ coordinates and aligned depth. The flag must be the JSON boolean true.
   carries the same marker after the keyframe IDs, including refinements.
   Measured frames keep their usual provenance. T2KF and binary v1 stay unchanged.
 
+**Browser cameras.** A sensor of kind `browser` publishes the same video track
+and topics as a phone. JSON fields it adds, all optional for a receiver:
+
+| Topic    | Field      | Meaning                                                             |
+| -------- | ---------- | ------------------------------------------------------------------- |
+| `frame`  | `color`    | `bt709-full` (Chromium) or `bt601-video`. Absent: full-range BT.601 |
+| `frame`  | `rotation` | Always 0, because frames are drawn upright before encoding          |
+| `budget` | `fixed`    | True for a camera that stays put, such as a laptop                  |
+| `budget` | `estimate` | True while it needs positions worked out from its video             |
+
+Topic `motion` is lossy JSON `{ms, g, r, screen}` from the device's motion
+sensors. A moving browser without WebXR has no pose of its own. `worker:vision`
+estimates pose and depth for it and names the frame by its exact `ms`, seconds
+later. Buildup therefore keeps 8 s of that sensor's frames and pairs on the
+exact `ms`. The GPU behind it sleeps between scans and takes about 20 s to start.
+On `estimate` the worker wakes it and sends that sensor reliable JSON
+`{"ready": bool}` on topic `vision`: once at once, and again when it is up, or with
+`null` when it will not start. The page starts its scan then. WebXR sensors send measured `pose` and `depth` like a phone. The
+vision worker skips fixed cameras.
+
 **Simulated room benchmark.** With Swift on PATH, run
 `node tools/bench/instant.mjs --room` from a checkout containing the pre-change
 commit `a2248bbfe`. Compare the full-only Swift schedule and that commit's

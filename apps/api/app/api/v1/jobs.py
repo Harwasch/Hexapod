@@ -3,8 +3,9 @@ from __future__ import annotations
 import uuid
 from typing import Annotated, Any
 
-from fastapi import APIRouter, BackgroundTasks, Query
+from fastapi import APIRouter, BackgroundTasks, Query, Request
 
+from app.api import gate
 from app.api.deps import DbSession, LimitStepLog, RequireWriteToken, Storage
 from app.models.enums import RunStatus
 from app.schemas.common import Problem
@@ -23,6 +24,7 @@ LOG_RESPONSES: dict[int | str, dict[str, Any]] = {
 
 @router.get("", response_model=list[JobRead], summary="List jobs, newest first")
 def list_jobs(
+    request: Request,
     db: DbSession,
     capture_id: Annotated[uuid.UUID | None, Query(alias="captureId")] = None,
     status: Annotated[RunStatus | None, Query()] = None,
@@ -30,7 +32,12 @@ def list_jobs(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[JobRead]:
     jobs = job_service.list_jobs(
-        db, capture_id=capture_id, status=status, limit=limit, offset=offset
+        db,
+        capture_id=capture_id,
+        status=status,
+        limit=limit,
+        offset=offset,
+        owners=gate.list_owners(request, db),
     )
     return [job_service.job_to_read(job) for job in jobs]
 

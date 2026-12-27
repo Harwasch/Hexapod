@@ -342,3 +342,64 @@
   height: 23px;
   color: var(--muted);
 }
+.sign-in form {
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.sign-in form.failed input {
+  outline: 1px solid #ff6b6b;
+}
+.sign-in .sign-google {
+  background: white;
+  color: #1f1f1f;
+}
+.sign-in .sign-age {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+}
+
+.account-menu .place-options {
+  right: 0;
+  left: auto;
+}
+
+.account-menu,
+.account-sign-in {
+  margin-left: auto;
+}
+
+.scene-browser .bridge-approval {
+  margin: 12vh auto 24px;
+  max-width: 420px;
+  padding: 0 16px;
+  text-align: center;
+  overflow-wrap: anywhere;
+  gap: 16px;
+}
+.bridge-approval p {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.45;
+}
+.bridge-approval small {
+  display: block;
+  color: var(--muted);
+}
+.bridge-approval [role="alert"] {
+  color: #ffcb80;
+}
+.bridge-approval label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  font-size: 17px;
+  min-height: 44px;
+}
+.bridge-approval input[type="checkbox"] {
+  width: 21px;
+  height: 21px;
+  accent-color: var(--blue);
+}

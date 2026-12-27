@@ -15,6 +15,8 @@ import sys
 import threading
 from types import FrameType
 
+from app.config import get_settings
+from app.observability import init_sentry
 from app.worker.loop import Worker
 
 log = logging.getLogger("app.worker")
@@ -29,6 +31,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--log-level", default="INFO")
     args = parser.parse_args(argv)
     logging.basicConfig(level=args.log_level.upper(), stream=sys.stderr)
+    # The worker's errors are the ones a person waits two hours for; until this, only the
+    # API's reached Sentry. Same redaction, same opt-in (SENTRY_DSN).
+    init_sentry(get_settings())
 
     worker = Worker.from_settings()
     stop = threading.Event()

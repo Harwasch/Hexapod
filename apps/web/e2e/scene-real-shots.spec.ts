@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { hasOffice, office } from "./officeFixture";
 import type { Element } from "../src/scene/store";
+import { pick as pickView } from "./sceneViews";
 
 // Review screenshots, not a check: REAL_SHOTS=<directory> REAL_TAG=before|after. Uses the
 // read-only Office copy (officeFixture.ts); skipped in the normal suite.
@@ -145,7 +146,7 @@ test("shots: live Real view sharpness after a photo arrives", async ({ page }) =
   await shot(page, "live-10s");
   await replay;
   // The same view in Shape: which surfaces the LiDAR mesh has there.
-  await page.getByRole("button", { name: "Shape", exact: true }).click();
+  await pickView(page, "Shape");
   await page.waitForTimeout(1500);
   await shot(page, "live-shape");
 });
@@ -157,7 +158,7 @@ test("shots: mesh after a mid-scan join while chunks revise", async ({ page }) =
   const { scene, delta } = await serve(page, elements, { lod: true, slow: 1500 });
   await page.goto("/scene.html#" + scene.id);
   const stage = page.locator(".stage");
-  await page.getByRole("button", { name: "Shape", exact: true }).click();
+  await pickView(page, "Shape");
   await expect(stage).toHaveAttribute("data-mesh-lod", "1", { timeout: 60000 });
   await look(page, overview, centre);
   await shot(page, "join-mesh-open");

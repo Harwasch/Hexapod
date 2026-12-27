@@ -7,6 +7,11 @@ on:
         description: API origin (blank uses repository variable, then fly.toml)
         type: string
         default: ""
+      check:
+        description: "upload = phone key smoke (writes a test upload); before/access = read-only release check; sim = robot physics of each place"
+        type: choice
+        options: [upload, before, access, sim]
+        default: upload
 
 permissions:
   contents: read
@@ -23,6 +28,8 @@ jobs:
       - name: Phone upload, Ask and scope refusals
         env:
           PHONE_API_TOKEN: ${{ secrets.PHONE_API_TOKEN }}
+          API_WRITE_TOKEN: ${{ inputs.check != 'upload' && secrets.API_WRITE_TOKEN || '' }}
+          CHECK: ${{ inputs.check }}
           INPUT_API_BASE_URL: ${{ inputs.api_base_url }}
           REPOSITORY_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
         shell: bash
@@ -35,7 +42,12 @@ jobs:
             api_base_url=$(python3 -c 'import tomllib; print("https://" + tomllib.load(open("fly.toml", "rb"))["app"] + ".fly.dev")')
           fi
           set +e
-          python3 scripts/phone_smoke.py --api "$api_base_url" | tee phone-smoke.log
+          if [ "$CHECK" = upload ]; then
+            smoke=(scripts/phone_smoke.py)
+          else
+            smoke=(scripts/release_check.py --check "$CHECK")
+          fi
+          python3 "${smoke[@]}" --api "$api_base_url" | tee phone-smoke.log
           smoke_status=${PIPESTATUS[0]}
           cat phone-smoke.log >> "$GITHUB_STEP_SUMMARY"
           exit "$smoke_status"

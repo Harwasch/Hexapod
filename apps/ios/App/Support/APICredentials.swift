@@ -6,7 +6,10 @@ import Foundation
 
 /// Resolves the effective API credential; Settings edits only the pasted Keychain value.
 struct TokenProvider {
-  static func resolve(pasted: String, bundled: String?) -> String? {
+  /// A sign-in always wins, even while its token waits to be renewed: falling back to the
+  /// shared key would file a customer's scan under someone else's account.
+  static func resolve(account: String? = nil, pasted: String, bundled: String?) -> String? {
+    if let account { return account }
     let pasted = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
     if !pasted.isEmpty { return pasted }
     let bundled = (bundled ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -27,6 +30,7 @@ enum APICredentials {
 
   static var token: String {
     TokenProvider.resolve(
+      account: AccountKeeper.shared.session?.jwt,
       pasted: writeToken,
       bundled: Bundle.main.object(forInfoDictionaryKey: "HEX_API_PHONE_TOKEN") as? String
     ) ?? ""
