@@ -6,14 +6,18 @@ scene_history.hidden_publishers and scenes.scene). Restoring clears the
 mark. Only `purge` removes rows, and only after RETENTION.
 """
 
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 
 from sqlalchemy import delete, or_, select, update
 from sqlalchemy.orm import Session
 
+from app.models.account import FOUNDER_ACCOUNT_ID
 from app.models.base import utcnow
 from app.models.scene import Element, Revision, Scene, SceneEvent, ScenePreview, SceneScan, Sensor
+from app.services import full_delete
 from app.services.errors import ConflictError, GoneError
+from app.storage import ObjectStorage
 
 RETENTION = timedelta(days=7)
 
@@ -75,7 +79,13 @@ def visit_elements(db: Session, scene_id: object, sensor: object) -> list[str]:
     )
 
 
-def purge(db: Session, now: datetime | None = None, *, write: bool = False) -> dict[str, int]:
+def purge(
+    db: Session,
+    now: datetime | None = None,
+    *,
+    write: bool = False,
+    stores: Sequence[ObjectStorage] = (),
+) -> dict[str, int]:
     """Remove places and visits deleted more than RETENTION ago.
 
     Read-only unless write. The caller commits. Places go with everything
@@ -83,6 +93,11 @@ def purge(db: Session, now: datetime | None = None, *, write: bool = False) -> d
     chunks, per-keyframe tiles, their preview bytes and its sensor. Shared
     elements (tile:place, agent, library) stay: their evidence lists name
     the visit but are not owned by it.
+
+    With `stores`, a purged place also loses every file of its uploads and
+    builds, and gets a DeletionReceipt (services/full_delete.py). Purging a
+    place without its stores leaves its files behind, so production always
+    passes them (scripts/purge_deleted.py).
     """
     cutoff = (now or utcnow()) - RETENTION
     # A cascade must never shorten a child's own recovery window, even
@@ -121,6 +136,13 @@ def purge(db: Session, now: datetime | None = None, *, write: bool = False) -> d
                     Revision.scene_id == scan.scene_id, Revision.element_id.in_(ids)
                 )
             )
+        if stores:
+            owner = db.scalar(select(Scene.owner_id).where(Scene.id == scan.scene_id))
+            receipt = full_delete.purge_scan_upload(
+                db, scan, stores, owner or FOUNDER_ACCOUNT_ID, now
+            )
+            if receipt is not None:
+                counts["objects"] = counts.get("objects", 0) + receipt.counts.get("objects", 0)
         sensor = db.get(Sensor, scan.sensor_id) if scan.sensor_id else None
         db.delete(scan)
         db.flush()
@@ -132,7 +154,12 @@ def purge(db: Session, now: datetime | None = None, *, write: bool = False) -> d
             )
             db.delete(sensor)
     if write:
+        if stores:
+            receipts = full_delete.purge_places(db, places, stores, now)
+            counts["objects"] = sum(r.counts.get("objects", 0) for r in receipts)
+            counts["objectsRemaining"] = sum(r.counts.get("objectsRemaining", 0) for r in receipts)
         for place in places:
             db.delete(place)
         db.flush()
+        counts["accounts"] = full_delete.finish_accounts(db, now)
     return counts

@@ -1,0 +1,455 @@
+"""Who is asking, and may they reach this route and these ids? Runs before every route.
+
+Deny by default, in three layers:
+
+1. **Signed out.** With a write token configured (always, in production) a request with
+   no credential reaches only PUBLIC routes: health, the open landing-page forms and
+   browser pairing. Every scan, place, job, site and model read needs a credential.
+2. **Customers.** A signed-in customer (a Neon Auth JWT) reaches only CUSTOMER routes,
+   and on those only ids their account owns. Anything not listed answers 403, so a new
+   route is closed to customers until someone adds it here and owner-checks it.
+3. **Everyone else** (the operator token, phone key, paired browsers, the modeling
+   worker): today's credentials, all the founder's. Their routes keep their own checks,
+   and the ids in the path must belong to the founder, or to a customer who said yes
+   (a live SupportGrant), in which case the access is logged.
+
+A place key (`wo_pk_...`) reaches only its own place and the routes its scopes list.
+
+Ownership is checked here from the path's ids, once, the same way for every route, so a
+route cannot forget it. A mismatch answers 404, never 403: a stranger learns nothing.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import re
+import uuid
+from collections.abc import Callable, Generator, Iterable, Iterator
+from dataclasses import dataclass, field
+from typing import Annotated, Literal
+
+from fastapi import Depends, Request
+from fastapi.security.utils import get_authorization_scheme_param
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from starlette.routing import compile_path
+
+from app.api.deps import SettingsDep, _db
+from app.config import Settings
+from app.models import Capture, Job, Site
+from app.models.account import FOUNDER_ACCOUNT_ID, AccessLog, SupportGrant
+from app.models.base import utcnow
+from app.models.scene import Scene, SceneScan
+from app.services import customer_auth, place_keys, usage
+from app.services.errors import ForbiddenError, NotFoundError, UnauthorizedError
+from app.services.ratelimit import client_key, limits_of
+
+Kind = Literal[
+    "anonymous", "customer", "operator", "agent", "browser", "device", "place-key", "service"
+]
+
+
+@dataclass
+class Caller:
+    kind: Kind
+    #: The account whose rows this caller may reach. None: signed out.
+    owner_id: uuid.UUID | None
+    #: Set once the gate has matched a CUSTOMER route and checked every id on it.
+    customer_route: bool = False
+    place_key: place_keys.PlaceGrant | None = None
+    #: A machine with its own narrow key (SERVICE_SCOPES), instead of the operator token.
+    service: str | None = None
+    #: Places opened under a customer's SupportGrant, for the access log.
+    granted: dict[uuid.UUID, uuid.UUID] = field(default_factory=dict)
+    #: A customer who has not yet confirmed their age reaches only _BEFORE_AGE.
+    age_confirmed: bool = True
+
+    @property
+    def founder(self) -> bool:
+        return self.owner_id == FOUNDER_ACCOUNT_ID and self.kind != "customer"
+
+
+def _compile(routes: Iterable[tuple[str, str]]) -> tuple[tuple[str, re.Pattern[str]], ...]:
+    return tuple((method, compile_path(path)[0]) for method, path in routes)
+
+
+def _matches(table: tuple[tuple[str, re.Pattern[str]], ...], method: str, path: str) -> bool:
+    return any(m == method and pattern.fullmatch(path) for m, pattern in table)
+
+
+V1 = "/api/v1"
+#: Open to a signed-out visitor. Each carries its own rate limit and body cap (main.py).
+PUBLIC = _compile(
+    [
+        ("GET", "/healthz"),
+        ("GET", V1 + "/health"),
+        ("GET", V1 + "/health/live"),
+        ("GET", V1 + "/openapi.json"),
+        ("GET", V1 + "/docs"),
+        ("POST", V1 + "/places/pairing/browser"),
+        ("POST", V1 + "/places/pairing/browser/poll"),
+        ("POST", V1 + "/public/parcels/near"),
+        ("POST", V1 + "/scan-requests"),
+    ]
+)
+
+_SCENE = V1 + "/scenes/{scene_id}"
+_PLACE = V1 + "/places/{scene_id}"
+_SCAN = _SCENE + "/scans/{scan_id}"
+#: What a signed-in customer may do. Every id in these paths is owner-checked below,
+#: and list routes filter by owner (scenes.scenes, scenes.active_scenes).
+CUSTOMER_ROUTES = [
+    ("GET", V1 + "/me"),
+    ("DELETE", V1 + "/me"),
+    ("POST", V1 + "/me/age"),
+    ("GET", V1 + "/scenes"),
+    ("POST", V1 + "/live/wake"),
+    ("GET", _SCENE),
+    ("PATCH", _SCENE),
+    ("DELETE", _SCENE),
+    ("POST", _SCENE + "/restore"),
+    ("GET", _SCENE + "/snapshot"),
+    ("GET", _SCENE + "/lod"),
+    ("GET", _SCENE + "/lod/mesh/{level}"),
+    ("GET", _SCENE + "/library"),
+    ("GET", _SCENE + "/library/{kind}/{version}/{key}"),
+    ("GET", _SCENE + "/previews/{version}"),
+    ("GET", _SCENE + "/thumbnail/{version}"),
+    ("GET", _SCENE + "/versions"),
+    ("GET", _SCENE + "/events"),
+    ("GET", _SCENE + "/elements"),
+    ("GET", _SCENE + "/activity"),
+    ("GET", _SCENE + "/sensors"),
+    ("GET", _SCENE + "/sensors/{sensor_id}"),
+    ("GET", _SCENE + "/sensors/{sensor_id}/calibration"),
+    ("POST", _SCENE + "/token"),  # viewer role only (scenes.room_grant)
+    ("POST", _SCENE + "/build"),
+    ("GET", _SCAN + "/progress"),
+    ("GET", _SCAN + "/improve-options"),
+    ("POST", _SCAN + "/improve"),
+    ("DELETE", _SCENE + "/scans/{scan_id}"),
+    ("POST", _SCENE + "/scans/{scan_id}/restore"),
+    ("GET", _PLACE + "/scenes"),
+    ("GET", _PLACE + "/lod"),
+    ("PATCH", _PLACE),
+    ("DELETE", _PLACE),
+    ("POST", _PLACE + "/restore"),
+    ("DELETE", _PLACE + "/scans/{scan_id}"),
+    ("POST", _PLACE + "/scans/{scan_id}/restore"),
+    ("GET", _PLACE + "/keys"),
+    ("POST", _PLACE + "/keys"),
+    ("DELETE", _PLACE + "/keys/{key_id}"),
+    ("GET", _PLACE + "/support"),
+    ("POST", _PLACE + "/support"),
+    ("DELETE", _PLACE + "/support/{grant_id}"),
+    # The Simulator's agent panel. Not /agent/tasks: that queue is the home runner's,
+    # which never works on a customer's place.
+    ("GET", _SCENE + "/agent"),
+    ("GET", _SCENE + "/agent/enabled"),
+    ("PUT", _SCENE + "/agent/enabled"),
+    ("GET", _SCENE + "/agent/versions/{version}"),
+    ("GET", _SCENE + "/agent/versions/{version}/compare"),
+    ("GET", _SCENE + "/agent/versions/{version}/elements/{key}/mesh"),
+    ("POST", _SCENE + "/agent/versions/{version}/edits"),
+    ("POST", _SCENE + "/agent/versions/{version}/restore"),
+    ("POST", _SCENE + "/agent/rollback/{version}"),
+]
+_CUSTOMER = _compile(
+    [(m, p) for m, p in CUSTOMER_ROUTES]
+    # The same routes spelled with {place_id}, as some handlers name the slot.
+    + [(m, p.replace("{scene_id}", "{place_id}")) for m, p in CUSTOMER_ROUTES]
+)
+#: What a customer starts that costs money, counted against their daily caps (services/usage.py).
+#: Counted once the route is allowed and its ids checked, whatever the handler answers.
+_COSTLY: dict[usage.Kind, tuple[tuple[str, re.Pattern[str]], ...]] = {
+    "build": _compile([("POST", _SCENE + "/build"), ("POST", _SCAN + "/improve")]),
+    "scan": _compile([("POST", V1 + "/scenes/phone"), ("POST", V1 + "/places/phone")]),
+}
+#: All a customer reaches before the sign-up age check: who am I, say my age, or leave.
+_BEFORE_AGE = _compile([("GET", V1 + "/me"), ("DELETE", V1 + "/me"), ("POST", V1 + "/me/age")])
+
+#: What each machine key may do (settings.api_service_keys). The live room and scene
+#: services build every customer's live scan, so they cross owners, but only on place
+#: routes: never uploads, jobs, sites, land, accounts or deleting a place.
+_LIVE = [
+    ("GET", V1 + "/scenes"),
+    ("GET", V1 + "/scenes/active"),
+    ("POST", V1 + "/live/gpu"),
+    ("POST", V1 + "/live/wake"),
+    *(
+        (method, _SCENE + tail)
+        for method in ("GET", "POST", "PUT", "PATCH")
+        for tail in ("", "/{rest:path}")
+    ),
+    ("DELETE", _SCENE + "/{rest:path}"),
+]
+SERVICE_SCOPES = {"live": _compile(_LIVE)}
+
+#: Path slots that name a row with an owner, and how to find it.
+_UUID_SLOTS = ("scene_id", "place_id", "scan_id", "capture_id", "site_id", "job_id")
+
+
+def _uuid(value: object) -> uuid.UUID | None:
+    try:
+        return value if isinstance(value, uuid.UUID) else uuid.UUID(str(value))
+    except ValueError:
+        return None
+
+
+def owners_of(db: Session, params: dict[str, object]) -> list[tuple[str, uuid.UUID, uuid.UUID]]:
+    """(slot, id, owner) for every owned row the path names. Unknown ids are left out:
+    the route itself answers 404 for those."""
+    found: list[tuple[str, uuid.UUID, uuid.UUID]] = []
+    scene_ids: set[uuid.UUID] = set()
+    for slot in _UUID_SLOTS:
+        value = _uuid(params.get(slot)) if slot in params else None
+        if value is None:
+            continue
+        if slot in ("scene_id", "place_id"):
+            owner = db.scalar(select(Scene.owner_id).where(Scene.id == value))
+            scene_ids.add(value)
+        elif slot == "scan_id":
+            row = db.execute(
+                select(Scene.owner_id, Scene.id)
+                .join(SceneScan, SceneScan.scene_id == Scene.id)
+                .where(SceneScan.id == value)
+            ).first()
+            owner = row.owner_id if row else None
+            if row is not None and scene_ids and row.id not in scene_ids:
+                # A scan of another place, under this place's path.
+                raise NotFoundError("scan", value)
+        elif slot == "capture_id":
+            owner = db.scalar(select(Capture.owner_id).where(Capture.id == value))
+        elif slot == "site_id":
+            owner = db.scalar(select(Site.owner_id).where(Site.id == value))
+        else:  # job_id: a job belongs to its capture's owner
+            owner = db.scalar(
+                select(Capture.owner_id)
+                .join(Job, Job.capture_id == Capture.id)
+                .where(Job.id == value)
+            )
+        if owner is not None:
+            found.append((slot, value, owner))
+    return found
+
+
+def _place_of(db: Session, slot: str, value: uuid.UUID) -> uuid.UUID | None:
+    if slot in ("scene_id", "place_id"):
+        return value
+    if slot == "scan_id":
+        return db.scalar(select(SceneScan.scene_id).where(SceneScan.id == value))
+    return None
+
+
+def _grant(db: Session, scene_id: uuid.UUID, owner: uuid.UUID) -> uuid.UUID | None:
+    now = utcnow()
+    return db.scalar(
+        select(SupportGrant.id).where(
+            SupportGrant.scene_id == scene_id,
+            SupportGrant.owner_id == owner,
+            SupportGrant.revoked_at.is_(None),
+            SupportGrant.expires_at > now,
+        )
+    )
+
+
+class LazyDb:
+    """A database session opened only when the gate needs one: liveness checks and
+    signed-out public routes never touch the database (tests/test_health_live.py)."""
+
+    def __init__(self, request: Request) -> None:
+        self._request = request
+        self._source: Generator[Session] | None = None
+        self._session: Session | None = None
+
+    def __call__(self) -> Session:
+        if self._session is None:
+            factory = self._request.app.dependency_overrides.get(_db, _db)
+            made = factory()
+            if isinstance(made, Session):
+                self._session = made
+            else:
+                self._source = made
+                self._session = next(made)
+        return self._session
+
+    def close(self) -> None:
+        if self._source is not None:
+            self._source.close()
+
+
+def lazy_db(request: Request) -> Iterator[LazyDb]:
+    session = LazyDb(request)
+    try:
+        yield session
+    finally:
+        session.close()
+
+
+def identify(request: Request, settings: Settings, session: Callable[[], Session]) -> Caller:
+    if getattr(request.state, "api_credential", None) == "agent":
+        # scope_agent_request already matched and removed the modeling bearer.
+        return Caller("agent", FOUNDER_ACCOUNT_ID)
+    scheme, supplied = get_authorization_scheme_param(request.headers.get("authorization"))
+    if scheme.lower() != "bearer" or not supplied:
+        return Caller("anonymous", None)
+    token = settings.api_write_token
+    if token and hmac.compare_digest(supplied.encode(), token.encode()):
+        return Caller("operator", FOUNDER_ACCOUNT_ID)
+    service = service_of(settings, supplied)
+    if service is not None:
+        return Caller("service", None, service=service)
+    if supplied.startswith(place_keys.PREFIX):
+        grant = place_keys.authenticate(session(), supplied)
+        return Caller("place-key", grant.owner_id, place_key=grant)
+    if customer_auth.enabled(settings) and customer_auth.looks_like_jwt(supplied):
+        claims = customer_auth.claims_of(supplied, settings)
+        customer = customer_auth.account_for(
+            session(), settings, claims, admit=lambda: _admit(request, settings, session())
+        )
+        return Caller("customer", customer.account_id, age_confirmed=customer.age_confirmed)
+    if supplied.startswith("hex_browser_"):
+        return Caller("browser", FOUNDER_ACCOUNT_ID)
+    # Phone key, capture handoff token, Tapo bridge code: the routes verify these.
+    return Caller("device", FOUNDER_ACCOUNT_ID)
+
+
+def _admit(request: Request, settings: Settings, db: Session) -> None:
+    """Before a new customer account is made: one network's bucket, then the daily total."""
+    limits_of(request).new_accounts.take(client_key(request, settings))
+    usage.admit_new_account(db, settings)
+
+
+def service_keys(settings: Settings) -> dict[str, str]:
+    """name -> sha256 hex, from API_SERVICE_KEYS="live=<sha256>,other=<sha256>"."""
+    pairs = (
+        item.split("=", 1) for item in (settings.api_service_keys or "").split(",") if "=" in item
+    )
+    return {name.strip(): digest.strip().lower() for name, digest in pairs}
+
+
+def service_of(settings: Settings, supplied: str) -> str | None:
+    if not settings.api_service_keys or len(supplied) < 32:
+        return None
+    mine = hashlib.sha256(supplied.encode()).hexdigest()
+    for name, digest in service_keys(settings).items():
+        if name in SERVICE_SCOPES and hmac.compare_digest(mine, digest):
+            return name
+    return None
+
+
+def gate(
+    request: Request, settings: SettingsDep, lazy: Annotated[LazyDb, Depends(lazy_db)]
+) -> None:
+    caller = identify(request, settings, lazy)
+    request.state.caller = caller
+    method, path = request.method, request.scope.get("path", "")
+    if method == "OPTIONS":
+        return
+    if caller.kind == "anonymous":
+        # Writes are open on a development checkout with no token (deps.require_write_token);
+        # reads follow the same switch. Production always has a token (main.create_app).
+        if settings.api_write_token and not _matches(PUBLIC, method, path):
+            raise UnauthorizedError("Sign in to continue.")
+        return
+    if caller.kind == "customer":
+        if not _matches(_CUSTOMER, method, path):
+            raise ForbiddenError("Not available to your account.")
+        caller.customer_route = True
+        if not caller.age_confirmed and not _matches(_BEFORE_AGE, method, path):
+            raise ForbiddenError("Confirm your age to continue.")
+    if caller.kind == "place-key":
+        assert caller.place_key is not None
+        place_keys.allow(caller.place_key, method, path, request.path_params)
+    if caller.kind == "service":
+        if not _matches(SERVICE_SCOPES[caller.service or ""], method, path):
+            raise ForbiddenError("Outside this service's scope.")
+        return
+    params = dict(request.path_params)
+    if any(slot in params for slot in _UUID_SLOTS):
+        _check_owners(lazy(), caller, params, method, path)
+    if caller.kind == "customer":
+        kind = next((k for k, routes in _COSTLY.items() if _matches(routes, method, path)), None)
+        if kind is not None:
+            assert caller.owner_id is not None
+            db = lazy()
+            usage.spend(db, settings, caller.owner_id, kind)
+            db.commit()
+
+
+def _check_owners(
+    db: Session, caller: Caller, params: dict[str, object], method: str, path: str
+) -> None:
+    for slot, value, owner in owners_of(db, params):
+        if owner == caller.owner_id:
+            continue
+        # The modeling worker runs on our personal plans: a support grant is not for it.
+        granted = caller.founder and caller.kind != "agent"
+        place = _place_of(db, slot, value) if granted else None
+        grant = _grant(db, place, owner) if place is not None else None
+        if grant is None:
+            raise NotFoundError(slot.removesuffix("_id"), value)
+        caller.granted[place] = grant  # type: ignore[index]
+        db.add(
+            AccessLog(
+                owner_id=owner,
+                scene_id=place,
+                grant_id=grant,
+                credential=caller.kind,
+                method=method,
+                path=path[:2000],
+            )
+        )
+        db.commit()
+
+
+def caller_of(request: Request) -> Caller:
+    caller = getattr(request.state, "caller", None)
+    return caller if isinstance(caller, Caller) else Caller("anonymous", None)
+
+
+def _all_live_places(db: Session) -> list[uuid.UUID]:
+    return list(db.scalars(select(Scene.id).where(Scene.deleted_at.is_(None))))
+
+
+def visible_owners(request: Request, db: Session) -> tuple[list[uuid.UUID], list[uuid.UUID]]:
+    """(owners whose places a list shows in full, extra place ids shown under a grant)."""
+    caller = caller_of(request)
+    if caller.kind == "anonymous" and not request.app.state.settings.api_write_token:
+        # A development checkout with no token is open, as its writes are (gate).
+        caller = Caller("operator", FOUNDER_ACCOUNT_ID)
+    if caller.kind == "service":
+        # Machines see every place; their routes are the scene ones only (SERVICE_SCOPES).
+        return [], list(_all_live_places(db))
+    if caller.owner_id is None:
+        return [], []
+    if not caller.founder or caller.kind == "agent":
+        return [caller.owner_id], []
+    now = utcnow()
+    granted = list(
+        db.scalars(
+            select(SupportGrant.scene_id).where(
+                SupportGrant.revoked_at.is_(None), SupportGrant.expires_at > now
+            )
+        )
+    )
+    return [caller.owner_id], granted
+
+
+def require_place_key(*scopes: str) -> Callable[[Request], place_keys.PlaceGrant]:
+    """A route dependency for place-key clients (MCP tools, browser cameras): the caller's
+    PlaceGrant, with every scope named. The gate has already checked the key's place and
+    route; this names what the handler needs, so a key without it gets 403."""
+
+    def dependency(request: Request) -> place_keys.PlaceGrant:
+        caller = caller_of(request)
+        grant = caller.place_key
+        if grant is None:
+            raise UnauthorizedError("A place key is required.")
+        missing = [scope for scope in scopes if scope not in grant.scopes]
+        if missing:
+            raise ForbiddenError("This key lacks " + ", ".join(missing) + ".")
+        return grant
+
+    return dependency

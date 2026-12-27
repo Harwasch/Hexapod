@@ -6,10 +6,9 @@ from fastapi.testclient import TestClient
 from pytest import MonkeyPatch
 from sqlalchemy.orm import Session
 
-from app.api.place_keys_stub import issue
 from app.config import get_settings
 from app.services.model_edits import compose, rotate
-from tests.modeling_fixtures import box, place, publish
+from tests.modeling_fixtures import box, issue, place, publish
 
 QUARTER = [0, 0, math.sin(math.pi / 4), math.cos(math.pi / 4)]  # 90 degrees about z
 
@@ -150,7 +149,7 @@ def test_edits_need_the_owner_token(
     scene = place(client)
     url = scene + "/agent/versions/1"
     sid = UUID(scene.rsplit("/", 1)[1])
-    key, _ = issue(db, owner_id=uuid4(), scene_id=sid, scopes=["place:read", "model:propose"])
+    key = issue(db, scene_id=sid, scopes=["place:read", "model:propose"])
     db.commit()
     owner, agent = uuid4().hex, uuid4().hex
     monkeypatch.setattr(get_settings(), "api_write_token", owner)
@@ -159,7 +158,7 @@ def test_edits_need_the_owner_token(
     for path in ("/edits", "/restore"):
         assert client.post(url + path, json=body).status_code == 401
         place_key = client.post(url + path, json=body, headers={"Authorization": "Bearer " + key})
-        assert place_key.status_code == 401
+        assert place_key.status_code == 403
         worker = client.post(url + path, json=body, headers={"Authorization": "Bearer " + agent})
         assert worker.status_code == 403
     assert client.post(

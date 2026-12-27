@@ -15,10 +15,9 @@ from pydantic import ValidationError
 from pytest import MonkeyPatch
 from sqlalchemy.orm import Session
 
-from app.api.place_keys_stub import issue
 from app.config import get_settings
 from app.schemas.modeling import ObjectModel
-from tests.modeling_fixtures import box, place, publish
+from tests.modeling_fixtures import box, issue, place, publish
 
 TURN = [0, math.sin(math.pi / 4), 0, math.cos(math.pi / 4)]  # 90 degrees about +Y
 EIGHTH = [0, math.sin(math.pi / 8), 0, math.cos(math.pi / 8)]  # 45 degrees about +Y
@@ -253,9 +252,9 @@ def test_mesh_reads_take_the_owner_or_a_place_key(
     url = scene + "/agent/versions/1/elements/lamp/mesh"
     sid = UUID(scene.rsplit("/", 1)[1])
     oid = UUID(other.rsplit("/", 1)[1])
-    reader, _ = issue(db, owner_id=uuid4(), scene_id=sid, scopes=["place:read"])
-    proposer, _ = issue(db, owner_id=uuid4(), scene_id=sid, scopes=["model:propose"])
-    elsewhere, _ = issue(db, owner_id=uuid4(), scene_id=oid, scopes=["place:read"])
+    reader = issue(db, scene_id=sid, scopes=["place:read"])
+    proposer = issue(db, scene_id=sid, scopes=["model:propose"])
+    elsewhere = issue(db, scene_id=oid, scopes=["place:read"])
     db.commit()
     owner, agent = uuid4().hex, uuid4().hex
     monkeypatch.setattr(get_settings(), "api_write_token", owner)

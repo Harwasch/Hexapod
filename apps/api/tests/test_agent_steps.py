@@ -95,7 +95,7 @@ def test_0060_moves_record_steps_into_rows_and_back(
     for action in ("building", "checking"):
         client.post(url + "/steps", json=dict(lease=lease["lease"]["id"], action=action))
     db.close()
-    command.downgrade(alembic_config, "0055_upload_progress")
+    command.downgrade(alembic_config, "0058_place_keys_grants_receipts")
     try:
         with engine.begin() as connection:
             stored = connection.execute(

@@ -2032,6 +2032,49 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Me */
+        get: operations["me_api_v1_me_get"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete Me
+         * @description Delete the account: every place goes at once, files and rows are purged after the
+         *     restore window, and a receipt records it (services/account_deletion.py).
+         */
+        delete: operations["delete_me_api_v1_me_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/age": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm Age
+         * @description The sign-up age check. A customer who says no reaches nothing; the app signs them
+         *     out. Only a yes is stored, with the minimum it was asked against.
+         */
+        post: operations["confirm_age_api_v1_me_age_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/phone/captures": {
         parameters: {
             query?: never;
@@ -2256,6 +2299,41 @@ export interface paths {
         patch: operations["update_place_api_v1_places__scene_id__patch"];
         trace?: never;
     };
+    "/api/v1/places/{scene_id}/keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Keys */
+        get: operations["keys_api_v1_places__scene_id__keys_get"];
+        put?: never;
+        /** Issue Key */
+        post: operations["issue_key_api_v1_places__scene_id__keys_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/places/{scene_id}/keys/{key_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke Key */
+        delete: operations["revoke_key_api_v1_places__scene_id__keys__key_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/places/{scene_id}/lod": {
         parameters: {
             query?: never;
@@ -2354,6 +2432,44 @@ export interface paths {
          */
         post: operations["place_scene_api_v1_places__scene_id__scenes__group__pose_post"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/places/{scene_id}/support": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Support */
+        get: operations["support_api_v1_places__scene_id__support_get"];
+        put?: never;
+        /**
+         * Allow Support
+         * @description The owner's yes for us to open this place, for a few hours or days.
+         */
+        post: operations["allow_support_api_v1_places__scene_id__support_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/places/{scene_id}/support/{grant_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Withdraw Support */
+        delete: operations["withdraw_support_api_v1_places__scene_id__support__grant_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -3272,8 +3388,9 @@ export interface paths {
          * Set Enabled
          * @description The person's yes or withdrawal. Every call is recorded in agent_consents.
          *
-         *     Only the owner's write token reaches this (the modeling worker's token and place keys
-         *     are refused), so the actor is the owner; "open" marks a development API with no token.
+         *     Only the place's owner reaches this (the modeling worker's token and place keys are
+         *     refused): the signed-in customer, or us with the write token on our own places.
+         *     "open" marks a development API with no token.
          */
         put: operations["set_enabled_api_v1_scenes__scene_id__agent_enabled_put"];
         post?: never;
@@ -5346,6 +5463,11 @@ export interface components {
              * Format: date-time
              */
             start: string;
+        };
+        /** AgeConfirmation */
+        AgeConfirmation: {
+            /** Confirmed */
+            confirmed: boolean;
         };
         /** AgentEnabled */
         AgentEnabled: {
@@ -9519,6 +9641,28 @@ export interface components {
             configured: boolean;
             reconstruction: components["schemas"]["IonReconstructionCapabilities"];
         };
+        /** IssuedKey */
+        IssuedKey: {
+            /** Createdat */
+            createdAt: unknown;
+            /** Expiresat */
+            expiresAt: unknown;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Lastusedat */
+            lastUsedAt: unknown | null;
+            /** Revokedat */
+            revokedAt: unknown | null;
+            /** Scopes */
+            scopes: string[];
+        };
         /** Job */
         Job: {
             /** Activationcompatible */
@@ -9743,6 +9887,38 @@ export interface components {
             index: number;
             /** Pose */
             pose: string;
+        };
+        /** KeyRead */
+        KeyRead: {
+            /** Createdat */
+            createdAt: unknown;
+            /** Expiresat */
+            expiresAt: unknown;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Label */
+            label: string;
+            /** Lastusedat */
+            lastUsedAt: unknown | null;
+            /** Revokedat */
+            revokedAt: unknown | null;
+            /** Scopes */
+            scopes: string[];
+        };
+        /** KeyRequest */
+        KeyRequest: {
+            /** Label */
+            label: string;
+            /** Scopes */
+            scopes: string[];
+            /**
+             * Ttls
+             * @default 86400
+             */
+            ttlS?: number;
         };
         /** KnowledgeCellRead */
         KnowledgeCellRead: {
@@ -11608,6 +11784,22 @@ export interface components {
             trackingResets?: number | null;
             /** Walkedm */
             walkedM?: number | null;
+        };
+        /** Me */
+        Me: {
+            /**
+             * Accountid
+             * Format: uuid
+             */
+            accountId: string;
+            /** Ageconfirmed */
+            ageConfirmed: boolean;
+            /** Email */
+            email: string | null;
+            /** Minage */
+            minAge: number;
+            /** Places */
+            places: number;
         };
         /** MemberRead */
         MemberRead: {
@@ -15834,6 +16026,32 @@ export interface components {
             /** Thumbnailurl */
             thumbnailUrl?: string | null;
         };
+        /** SupportRead */
+        SupportRead: {
+            /** Createdat */
+            createdAt: unknown;
+            /** Expiresat */
+            expiresAt: unknown;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Reason */
+            reason: string;
+            /** Revokedat */
+            revokedAt: unknown | null;
+        };
+        /** SupportRequest */
+        SupportRequest: {
+            /**
+             * Hours
+             * @default 72
+             */
+            hours?: number;
+            /** Reason */
+            reason: string;
+        };
         /** SurveyCreate */
         SurveyCreate: {
             /** Assessedstrata */
@@ -16760,6 +16978,7 @@ export type SchemaActionConstraint = components['schemas']['ActionConstraint'];
 export type SchemaActionMissionCreate = components['schemas']['ActionMissionCreate'];
 export type SchemaActivity = components['schemas']['Activity'];
 export type SchemaActivitySpan = components['schemas']['ActivitySpan'];
+export type SchemaAgeConfirmation = components['schemas']['AgeConfirmation'];
 export type SchemaAgentEnabled = components['schemas']['AgentEnabled'];
 export type SchemaAgentStatus = components['schemas']['AgentStatus'];
 export type SchemaAgentSwitch = components['schemas']['AgentSwitch'];
@@ -16971,6 +17190,7 @@ export type SchemaInvitationToken = components['schemas']['InvitationToken'];
 export type SchemaIonAssetMetadata = components['schemas']['IonAssetMetadata'];
 export type SchemaIonReconstructionCapabilities = components['schemas']['IonReconstructionCapabilities'];
 export type SchemaIonStatus = components['schemas']['IonStatus'];
+export type SchemaIssuedKey = components['schemas']['IssuedKey'];
 export type SchemaJob = components['schemas']['Job'];
 export type SchemaJobCreate = components['schemas']['JobCreate'];
 export type SchemaJobList = components['schemas']['JobList'];
@@ -16982,6 +17202,8 @@ export type SchemaJoinPointSource = components['schemas']['JoinPointSource'];
 export type SchemaJsonValue = components['schemas']['JsonValue'];
 export type SchemaKeyframe = components['schemas']['Keyframe'];
 export type SchemaKeyframeRef = components['schemas']['KeyframeRef'];
+export type SchemaKeyRead = components['schemas']['KeyRead'];
+export type SchemaKeyRequest = components['schemas']['KeyRequest'];
 export type SchemaKnowledgeCellRead = components['schemas']['KnowledgeCellRead'];
 export type SchemaKnowledgeCellRecord = components['schemas']['KnowledgeCellRecord'];
 export type SchemaKnowledgeClassRead = components['schemas']['KnowledgeClassRead'];
@@ -17067,6 +17289,7 @@ export type SchemaMapFeature = components['schemas']['MapFeature'];
 export type SchemaMapOutput = components['schemas']['MapOutput'];
 export type SchemaMaskReference = components['schemas']['MaskReference'];
 export type SchemaMatchScan = components['schemas']['MatchScan'];
+export type SchemaMe = components['schemas']['Me'];
 export type SchemaMemberRead = components['schemas']['MemberRead'];
 export type SchemaMembershipWrite = components['schemas']['MembershipWrite'];
 export type SchemaMemoryQuery = components['schemas']['MemoryQuery'];
@@ -17270,6 +17493,8 @@ export type SchemaStepRecord = components['schemas']['StepRecord'];
 export type SchemaStorageReconciliation = components['schemas']['StorageReconciliation'];
 export type SchemaStoredModel = components['schemas']['StoredModel'];
 export type SchemaSuggestion = components['schemas']['Suggestion'];
+export type SchemaSupportRead = components['schemas']['SupportRead'];
+export type SchemaSupportRequest = components['schemas']['SupportRequest'];
 export type SchemaSurveyCreate = components['schemas']['SurveyCreate'];
 export type SchemaSurveyLocator = components['schemas']['SurveyLocator'];
 export type SchemaSurveyPlot = components['schemas']['SurveyPlot'];
@@ -26274,6 +26499,180 @@ export interface operations {
             };
         };
     };
+    me_api_v1_me_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Me"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_me_api_v1_me_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: string;
+                    };
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    confirm_age_api_v1_me_age_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgeConfirmation"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Me"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     create_phone_capture_api_v1_phone_captures_post: {
         parameters: {
             query?: never;
@@ -27027,6 +27426,183 @@ export interface operations {
             };
         };
     };
+    keys_api_v1_places__scene_id__keys_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KeyRead"][];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    issue_key_api_v1_places__scene_id__keys_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KeyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IssuedKey"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    revoke_key_api_v1_places__scene_id__keys__key_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key_id: string;
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     lod_api_v1_places__scene_id__lod_get: {
         parameters: {
             query?: never;
@@ -27285,6 +27861,183 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["PlacementBatch"];
                 };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    support_api_v1_places__scene_id__support_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportRead"][];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    allow_support_api_v1_places__scene_id__support_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SupportRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportRead"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    withdraw_support_api_v1_places__scene_id__support__grant_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                grant_id: string;
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Missing or wrong write token */
             401: {

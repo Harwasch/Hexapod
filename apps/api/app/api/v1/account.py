@@ -1,0 +1,235 @@
+"""The signed-in account: who am I, delete me, and per-place keys and support access.
+
+Ownership of the place in each path is checked by app.api.gate before these run.
+Keys and support grants are the owner's alone: we never mint or extend them for a
+customer's place while looking at it under their grant.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Annotated, Any
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, ConfigDict, Field
+from pydantic.alias_generators import to_camel
+from sqlalchemy import CursorResult, select, update
+
+from app.api.deps import DbSession, SettingsDep
+from app.api.gate import Caller, caller_of
+from app.models.account import Account, PlaceKey, SupportGrant
+from app.models.base import utcnow
+from app.models.scene import Scene
+from app.services import account_deletion, place_keys
+from app.services.errors import ForbiddenError, NotFoundError, UnauthorizedError
+
+router = APIRouter(tags=["account"])
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, from_attributes=True)
+
+
+class Me(_Model):
+    account_id: UUID
+    email: str | None
+    places: int
+    #: False until POST /me/age; the app asks before anything else.
+    age_confirmed: bool
+    min_age: int
+
+
+class AgeConfirmation(_Model):
+    #: "I am at least min_age years old."
+    confirmed: bool
+
+
+class KeyRequest(_Model):
+    label: str = Field(min_length=1, max_length=80)
+    scopes: list[str] = Field(min_length=1, max_length=4)
+    ttl_s: int = Field(default=86_400, ge=60, le=30 * 86_400)
+
+
+class KeyRead(_Model):
+    id: UUID
+    label: str
+    scopes: list[str]
+    created_at: object
+    expires_at: object
+    revoked_at: object | None
+    last_used_at: object | None
+
+
+class IssuedKey(KeyRead):
+    key: str
+
+
+class SupportRequest(_Model):
+    reason: str = Field(min_length=1, max_length=200)
+    hours: int = Field(default=72, ge=1, le=24 * 14)
+
+
+class SupportRead(_Model):
+    id: UUID
+    reason: str
+    created_at: object
+    expires_at: object
+    revoked_at: object | None
+
+
+#: Documents the credential. app.api.gate verified it before this route runs.
+customer_session = HTTPBearer(
+    auto_error=False,
+    scheme_name="customerSession",
+    description="A Neon Auth session JWT (customers) or the operator write token.",
+)
+
+
+def signed_in(
+    request: Request,
+    _: Annotated[HTTPAuthorizationCredentials | None, Depends(customer_session)],
+) -> Caller:
+    caller = caller_of(request)
+    if caller.owner_id is None or caller.kind not in ("customer", "operator"):
+        raise UnauthorizedError("Sign in to continue.")
+    return caller
+
+
+SignedIn = Annotated[Caller, Depends(signed_in)]
+
+
+def own_place(db: DbSession, caller: Caller, scene_id: UUID) -> Scene:
+    row = db.get(Scene, scene_id)
+    if row is None or row.deleted_at is not None:
+        raise NotFoundError("scene", scene_id)
+    if row.owner_id != caller.owner_id:
+        # Reached under a support grant: looking is allowed, granting is not.
+        raise ForbiddenError("Only the owner can do this.")
+    return row
+
+
+@router.get("/me")
+def me(db: DbSession, settings: SettingsDep, caller: SignedIn) -> Me:
+    account = db.get(Account, caller.owner_id)
+    places = db.scalars(
+        select(Scene.id).where(Scene.owner_id == caller.owner_id, Scene.deleted_at.is_(None))
+    ).all()
+    confirmed = caller.founder or bool(account and account.age_confirmed_at)
+    return Me(
+        account_id=caller.owner_id,
+        email=account.email if account else None,
+        places=len(places),
+        age_confirmed=confirmed,
+        min_age=settings.customer_min_age,
+    )
+
+
+@router.post("/me/age")
+def confirm_age(
+    value: AgeConfirmation, db: DbSession, settings: SettingsDep, caller: SignedIn
+) -> Me:
+    """The sign-up age check. A customer who says no reaches nothing; the app signs them
+    out. Only a yes is stored, with the minimum it was asked against."""
+    if not value.confirmed:
+        raise ForbiddenError(f"You must be {settings.customer_min_age} or older to use this.")
+    account = db.get(Account, caller.owner_id)
+    if caller.kind == "customer" and account is not None and account.age_confirmed_at is None:
+        account.age_confirmed_at = utcnow()
+        account.age_minimum = settings.customer_min_age
+        db.commit()
+    caller.age_confirmed = True
+    return me(db, settings, caller)
+
+
+@router.delete("/me", status_code=202)
+def delete_me(db: DbSession, caller: SignedIn) -> dict[str, str]:
+    """Delete the account: every place goes at once, files and rows are purged after the
+    restore window, and a receipt records it (services/account_deletion.py)."""
+    if caller.kind != "customer":
+        raise ForbiddenError("The founder account can't be deleted from here.")
+    when = account_deletion.request(db, caller.owner_id)  # type: ignore[arg-type]
+    db.commit()
+    return {"purgeAfter": when.isoformat()}
+
+
+@router.get("/places/{scene_id}/keys")
+def keys(scene_id: UUID, db: DbSession, caller: SignedIn) -> list[KeyRead]:
+    own_place(db, caller, scene_id)
+    rows = db.scalars(
+        select(PlaceKey).where(PlaceKey.scene_id == scene_id).order_by(PlaceKey.created_at.desc())
+    )
+    return [KeyRead.model_validate(row) for row in rows]
+
+
+@router.post("/places/{scene_id}/keys", status_code=201)
+def issue_key(scene_id: UUID, value: KeyRequest, db: DbSession, caller: SignedIn) -> IssuedKey:
+    place = own_place(db, caller, scene_id)
+    row, key = place_keys.issue(
+        db,
+        owner_id=place.owner_id,
+        scene_id=scene_id,
+        label=value.label,
+        scopes=value.scopes,
+        ttl=timedelta(seconds=value.ttl_s),
+    )
+    db.commit()
+    return IssuedKey(key=key, **KeyRead.model_validate(row).model_dump())
+
+
+@router.delete("/places/{scene_id}/keys/{key_id}", status_code=204)
+def revoke_key(scene_id: UUID, key_id: UUID, db: DbSession, caller: SignedIn) -> None:
+    own_place(db, caller, scene_id)
+    if not place_keys.revoke(db, scene_id=scene_id, key_id=key_id):
+        raise NotFoundError("key", key_id)
+    db.commit()
+
+
+@router.get("/places/{scene_id}/support")
+def support(scene_id: UUID, db: DbSession, caller: SignedIn) -> list[SupportRead]:
+    own_place(db, caller, scene_id)
+    rows = db.scalars(
+        select(SupportGrant)
+        .where(SupportGrant.scene_id == scene_id)
+        .order_by(SupportGrant.created_at.desc())
+    )
+    return [SupportRead.model_validate(row) for row in rows]
+
+
+@router.post("/places/{scene_id}/support", status_code=201)
+def allow_support(
+    scene_id: UUID, value: SupportRequest, db: DbSession, caller: SignedIn
+) -> SupportRead:
+    """The owner's yes for us to open this place, for a few hours or days."""
+    if caller.kind != "customer":
+        raise ForbiddenError("Only a customer can let us in.")
+    place = own_place(db, caller, scene_id)
+    now = utcnow()
+    row = SupportGrant(
+        owner_id=place.owner_id,
+        scene_id=scene_id,
+        reason=value.reason,
+        created_at=now,
+        expires_at=now + timedelta(hours=value.hours),
+    )
+    db.add(row)
+    db.commit()
+    return SupportRead.model_validate(row)
+
+
+@router.delete("/places/{scene_id}/support/{grant_id}", status_code=204)
+def withdraw_support(scene_id: UUID, grant_id: UUID, db: DbSession, caller: SignedIn) -> None:
+    own_place(db, caller, scene_id)
+    done: CursorResult[Any] = db.execute(
+        update(SupportGrant)
+        .where(
+            SupportGrant.id == grant_id,
+            SupportGrant.scene_id == scene_id,
+            SupportGrant.revoked_at.is_(None),
+        )
+        .values(revoked_at=utcnow())
+    )  # type: ignore[assignment]
+    if not done.rowcount:
+        raise NotFoundError("grant", grant_id)
+    db.commit()

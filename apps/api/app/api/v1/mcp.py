@@ -32,7 +32,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import DbSession, SettingsDep, Storage
-from app.api.place_keys_stub import PlaceGrant, require_place_key
+from app.api.gate import require_place_key
 from app.api.v1 import modeling
 from app.api.v1.scenes import scene
 from app.models.base import utcnow
@@ -41,6 +41,7 @@ from app.schemas import modeling as m
 from app.services import model_geometry, model_proposals, place_frames
 from app.services.errors import ConflictError, ForbiddenError, InvalidInputError, NotFoundError
 from app.services.model_judge import Judge, JudgeUnavailableError, get_judge
+from app.services.place_keys import PlaceGrant
 from app.services.scene_history import MODEL_PREFIX, agent_layer, visible_elements
 from app.storage import ObjectStorage, StorageUnavailableError
 

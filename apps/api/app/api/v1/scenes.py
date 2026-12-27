@@ -22,10 +22,11 @@ from fastapi import (
 )
 from livekit import api
 from pydantic import AwareDatetime
-from sqlalchemy import String, cast, func, select, text, tuple_
+from sqlalchemy import Select, String, cast, func, select, text, tuple_
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session, defer, sessionmaker
 
+from app.api import gate
 from app.api.deps import DbSession, RequireWriteOrPhoneKey, SettingsDep, require_scene_operator
 from app.api.scene_access import RequireBuild, Scope, viewer
 from app.models import Capture
@@ -266,8 +267,15 @@ def create_scene(value: s.SceneCreate, db: DbSession) -> s.SceneRead:
     return describe(db, row)
 
 
+def owned(stmt: Select[Any], request: Request, db: Session) -> Select[Any]:
+    """Only the caller's own places, plus any a customer let us into (gate.SupportGrant)."""
+    owners, granted = gate.visible_owners(request, db)
+    return stmt.where(Scene.owner_id.in_(owners) | Scene.id.in_(granted))
+
+
 @router.get("")
 def scenes(
+    request: Request,
     db: DbSession,
     device: Scope,
     capture_id: Annotated[UUID | None, Query(alias="captureId")] = None,
@@ -277,7 +285,7 @@ def scenes(
         return []
     if deleted:
         # The restore list: soft-deleted places not yet purged, newest first.
-        trash = select(Scene).where(Scene.deleted_at.is_not(None))
+        trash = owned(select(Scene).where(Scene.deleted_at.is_not(None)), request, db)
         rows = []
         for row in db.scalars(trash.order_by(Scene.deleted_at.desc())):
             item = s.SceneRead.model_validate(row)
@@ -285,7 +293,11 @@ def scenes(
                 item.restore_until = row.deleted_at + place_retention.RETENTION
             rows.append(item)
         return rows
-    stmt = select(Scene).where(Scene.deleted_at.is_(None)).order_by(Scene.created_at.desc())
+    stmt = owned(
+        select(Scene).where(Scene.deleted_at.is_(None)).order_by(Scene.created_at.desc()),
+        request,
+        db,
+    )
     if device:
         stmt = stmt.where(Scene.id.in_(browser_pairing.places(device)))
     if capture_id:
@@ -453,6 +465,7 @@ def scan_starts(device: Scope, db: DbSession, response: Response) -> list[tuple[
 
 @router.get("/active")
 def active_scenes(
+    request: Request,
     device: Scope,
     db: DbSession,
     present: Annotated[list[tuple[UUID, UUID]], Depends(room_sensors)],
@@ -478,6 +491,7 @@ def active_scenes(
         .group_by(Sensor.scene_id)
         .order_by(func.min(Sensor.registered_at), Sensor.scene_id)
     )
+    stmt = owned(stmt, request, db)
     if device:
         stmt = stmt.where(Scene.id.in_(browser_pairing.places(device)))
     return list(db.scalars(stmt))
@@ -934,6 +948,12 @@ def room_grant(
     scene(db, scene_id)
     if getattr(request.state, "browser_device", None) and value.role != "viewer":
         raise UnauthorizedError("Viewer only")
+    caller = gate.caller_of(request)
+    if caller.kind == "customer" and value.role != "viewer":
+        # Phone scanning as a customer comes with the phone's sign-in.
+        raise ForbiddenError("Viewer only")
+    if caller.place_key is not None and value.role != "sensor":
+        raise ForbiddenError("This key can only join as a camera.")
     participant = uuid4()
     if value.role == "sensor":
         if not value.sensor_id:

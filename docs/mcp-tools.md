@@ -12,17 +12,17 @@ then every tool except `place_summary` answers `agent_disabled`.
 ## Endpoint and auth
 
 - `POST https://<api>/api/v1/mcp`: MCP Streamable HTTP, stateless (2025-06-18; 2025-03-26 and 2025-11-25 are
-  accepted too). Each JSON-RPC request gets one JSON response. There is no SSE stream and no `Mcp-Session-Id`, so
-  any API machine can answer any call. `GET` and `DELETE` return 405, batches are refused, and a request with an
+  accepted too). Each JSON-RPC request gets one JSON response, except `propose_model`,
+  which answers as a short event stream because judging can take minutes. There is no `Mcp-Session-Id`, so any API
+  machine can answer any call. `GET` and `DELETE` return 405, batches are refused, and a request with an
   `Origin` outside `API_CORS_ORIGINS` gets a 403.
 - `Authorization: Bearer wo_pk_…` is a **place key**: `wo_pk_` plus 43 URL-safe characters, for one place. Only
-  its SHA-256 is stored (`place_keys`). An unknown, expired or revoked key gets a 401
-  (`place_key_unknown|expired|revoked`). The key's place is the only place: no tool takes a place id. A place key
-  works on this endpoint only. Any other write with one is a 401, and the owner's write token is not a place key.
+  its SHA-256 is stored (`place_keys`). An unknown, expired or revoked key gets a 401. The key's place is the only
+  place: no tool takes a place id. The owner issues and revokes keys with `POST`/`DELETE /places/{id}/keys`. A key
+  reaches this endpoint and a few reads of its place (`app/services/place_keys.SCOPES`), none with keyframe pixels,
+  because some keyframes are held out to judge proposals. Anything else is a 403.
 - Scopes: `place:read` (every tool except `propose_model`) and `model:propose` (`propose_model`). `tools/list`
   shows only the tools the key's scopes allow.
-- Stub: `app/api/place_keys_stub.py` has the same interface as the real `app.api.deps.require_place_key`
-  (another branch, migration 0058). There is no route that issues keys yet. Tests call `issue()`.
 
 ## Tools
 
@@ -88,18 +88,26 @@ computed in Postgres, so the split is the same on every machine. Held-out frames
 link. `get_frame` on a held-out id gives the same answer as on an id that does not exist. All links are presigned
 GETs under `scenes/<place>/mcp/`. The judge's held photo and render pairs are stored under
 `scenes/<place>/agent/judge/` for the owner's compare view (`GET /agent/versions/{n}/compare`). A builder only gets
-greyscale error maps of at most 64 × 48 pixels.
+greyscale error maps of 16 × 12 cells.
 
 The runner splits frames by the same rule. It reads the digest from each preview's `X-Keyframe-SHA256` header (`held_split.py`, the same file in both), so the two splits never disagree.
 
+## Connecting the judge
+
+`judge_place` in the runner's Modal app (`tools/live/agent/modal_app.py`). Deploy it with
+`cd tools/live && uv run modal deploy --name hex-agent agent/modal_app.py`, then set `AGENT_JUDGE_APP=hex-agent` on
+the API (`AGENT_JUDGE_CENTS`, default 10, is reserved per proposal). The API also needs `MODAL_TOKEN_ID` and
+`MODAL_TOKEN_SECRET`. While `AGENT_JUDGE_APP` is unset, `place_summary` says `judgeConnected: false` and
+`propose_model` answers `judge_unavailable` before it reserves anything. A judgement takes one to a few minutes, so
+`propose_model` answers as an event stream with a sign of life every 10 seconds.
+
+## Whose places the home runner works on
+
+The runner on HWGeekom uses our personal Claude and ChatGPT plans, so `POST /agent/claim` refuses its token on any
+place we don't own, whatever the owner said yes to. Customers bring their own agent through this endpoint.
+
 ## Not connected yet
 
-- **Judge**: `judge_place` in the runner's Modal app (`tools/live/agent/modal_app.py`). Deploy it with
-  `cd tools/live && uv run modal deploy --name hex-agent agent/modal_app.py`, then set `AGENT_JUDGE_APP=hex-agent` on
-  the API (`AGENT_JUDGE_CENTS`, default 10, is reserved per proposal). The API also needs `MODAL_TOKEN_ID` and
-  `MODAL_TOKEN_SECRET`. While `AGENT_JUDGE_APP` is unset, `place_summary` says `judgeConnected: false` and
-  `propose_model` answers `judge_unavailable` before it reserves anything. A judgement takes one to a few minutes, so
-  `propose_model` answers as an event stream with a sign of life every 10 seconds.
 - **Adding it to Claude or ChatGPT as a custom connector**: _on hold until Anthropic and OpenAI answer in writing._
   The plan is to add the endpoint URL as a custom (remote MCP) connector. Whether the place key can be sent as a
   static bearer token, or the connector requires OAuth, is one of the open questions. We do not build a customer

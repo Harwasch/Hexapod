@@ -4,11 +4,16 @@ import base64
 import hashlib
 import io
 import struct
+from collections.abc import Iterable
 from typing import Any
+from uuid import UUID
 
 from fastapi.testclient import TestClient
 from PIL import Image
+from sqlalchemy.orm import Session
 
+from app.models.account import FOUNDER_ACCOUNT_ID
+from app.services import place_keys
 from app.services.model_judge import JudgeRequest, JudgeResult, Region, Render
 
 ROOT = "/api/v1/scenes"
@@ -155,3 +160,11 @@ class FakeJudge:
             overlays=[overlay()],
             renders=[Render(ref=held[0], photo=jpeg((1, 2, 3)), render=jpeg((4, 5, 6)))],
         )
+
+
+def issue(db: Session, *, scene_id: UUID, scopes: Iterable[str]) -> str:
+    """A place key for one of our own places."""
+    _, key = place_keys.issue(
+        db, owner_id=FOUNDER_ACCOUNT_ID, scene_id=scene_id, label="test", scopes=list(scopes)
+    )
+    return key

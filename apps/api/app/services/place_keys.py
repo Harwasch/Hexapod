@@ -1,0 +1,157 @@
+"""Place keys: a bearer for one place and a few scopes, issued by its owner.
+
+Used by the Simulator tool server (place:read, model:propose) and by a browser camera
+join link (sensor:publish). Format: "wo_pk_" + 43 url-safe characters (256 bits). Only
+the SHA-256 is stored. A key never reaches another place, and never a route its
+scopes don't list (app.api.gate).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import secrets
+import uuid
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any
+
+from sqlalchemy import CursorResult, select, update
+from sqlalchemy.orm import Session
+from starlette.routing import compile_path
+
+from app.models.account import PlaceKey
+from app.models.base import utcnow
+from app.services.errors import ForbiddenError, InvalidInputError, UnauthorizedError
+
+PREFIX = "wo_pk_"
+DEFAULT_TTL = timedelta(hours=24)
+MAX_TTL = timedelta(days=30)
+MAX_LIVE_PER_PLACE = 20
+
+#: Names no place: its tools work on the key's own (app/api/v1/mcp.py).
+MCP = "/api/v1/mcp"
+#: GET and DELETE answer 405, which is how a client learns there is no stream or session.
+_MCP = (("POST", MCP), ("GET", MCP), ("DELETE", MCP))
+_SCENE = "/api/v1/scenes/{scene_id}"
+_PLACE = "/api/v1/places/{scene_id}"
+#: No keyframe pixels (previews, thumbnails, library files): some are held out to judge
+#: proposals, and an agent with a place key must never see those. Its frames come from
+#: the MCP tools, which serve training frames only.
+_READS = (
+    "",
+    "/snapshot",
+    "/lod",
+    "/lod/mesh/{level}",
+    "/library",
+    "/versions",
+    "/events",
+    "/elements",
+    "/sensors",
+    "/sensors/{sensor_id}",
+    "/sensors/{sensor_id}/calibration",
+)
+SCOPES: dict[str, tuple[tuple[str, str], ...]] = {
+    "place:read": (
+        *tuple(("GET", _SCENE + tail) for tail in _READS),
+        ("GET", _PLACE + "/scenes"),
+        ("GET", _PLACE + "/lod"),
+        ("GET", _SCENE + "/agent/versions/{version}/elements/{key}/mesh"),
+        *_MCP,
+    ),
+    "model:propose": (
+        # Not the runner's own routes: they take the caller's judge scores on trust.
+        *_MCP,
+    ),
+    # Sensor role only: scenes.room_grant refuses any other role for a place key.
+    "sensor:publish": (("POST", _SCENE + "/token"),),
+}
+_PATTERNS = {
+    scope: tuple((m, compile_path(p)[0]) for m, p in routes) for scope, routes in SCOPES.items()
+}
+
+
+@dataclass(frozen=True)
+class PlaceGrant:
+    key_id: uuid.UUID
+    owner_id: uuid.UUID
+    scene_id: uuid.UUID
+    scopes: tuple[str, ...]
+
+
+def digest(key: str) -> str:
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def issue(
+    db: Session,
+    *,
+    owner_id: uuid.UUID,
+    scene_id: uuid.UUID,
+    label: str,
+    scopes: list[str],
+    ttl: timedelta = DEFAULT_TTL,
+) -> tuple[PlaceKey, str]:
+    unknown = sorted(set(scopes) - SCOPES.keys())
+    if not scopes or unknown:
+        raise InvalidInputError(f"Unknown scopes: {', '.join(unknown) or 'none given'}")
+    if not timedelta(minutes=1) <= ttl <= MAX_TTL:
+        raise InvalidInputError("A key lasts between a minute and 30 days.")
+    now = utcnow()
+    live = db.scalars(
+        select(PlaceKey.id).where(
+            PlaceKey.scene_id == scene_id,
+            PlaceKey.revoked_at.is_(None),
+            PlaceKey.expires_at > now,
+        )
+    ).all()
+    if len(live) >= MAX_LIVE_PER_PLACE:
+        raise InvalidInputError("This place has too many keys. Revoke one first.")
+    key = PREFIX + secrets.token_urlsafe(32)
+    row = PlaceKey(
+        owner_id=owner_id,
+        scene_id=scene_id,
+        key_hash=digest(key),
+        label=label[:80],
+        scopes=sorted(set(scopes)),
+        created_at=now,
+        expires_at=now + ttl,
+    )
+    db.add(row)
+    db.flush()
+    return row, key
+
+
+def authenticate(db: Session, key: str) -> PlaceGrant:
+    if not key.startswith(PREFIX) or len(key) > 128:
+        raise UnauthorizedError("That key is not valid.")
+    now = utcnow()
+    row = db.scalar(select(PlaceKey).where(PlaceKey.key_hash == digest(key)))
+    if row is None or row.revoked_at is not None or row.expires_at <= now:
+        raise UnauthorizedError("That key is not valid.")
+    if row.last_used_at is None or now - row.last_used_at > timedelta(minutes=5):
+        db.execute(update(PlaceKey).where(PlaceKey.id == row.id).values(last_used_at=now))
+        db.commit()
+    return PlaceGrant(row.id, row.owner_id, row.scene_id, tuple(row.scopes))
+
+
+def allow(grant: PlaceGrant, method: str, path: str, params: dict[str, object]) -> None:
+    """Refuse a route outside the key's scopes, or a path naming another place."""
+    if not any(
+        m == method and pattern.fullmatch(path)
+        for scope in grant.scopes
+        for m, pattern in _PATTERNS.get(scope, ())
+    ):
+        raise ForbiddenError("Outside this key's scopes.")
+    if path == MCP:
+        return
+    place = params.get("scene_id", params.get("place_id"))
+    if place is None or str(place) != str(grant.scene_id):
+        raise ForbiddenError("This key is for another place.")
+
+
+def revoke(db: Session, *, scene_id: uuid.UUID, key_id: uuid.UUID | None = None) -> int:
+    stmt = update(PlaceKey).where(PlaceKey.scene_id == scene_id, PlaceKey.revoked_at.is_(None))
+    if key_id is not None:
+        stmt = stmt.where(PlaceKey.id == key_id)
+    result: CursorResult[Any] = db.execute(stmt.values(revoked_at=utcnow()))  # type: ignore[assignment]
+    return result.rowcount or 0

@@ -16,6 +16,7 @@
     "samples": "node scripts/fetch-sample-object.mjs --slug rock_09 --lon -122.1385 --lat 47.645 && node scripts/fetch-sample-object.mjs --slug weed_plant_02 --lon -122.13835 --lat 47.6452"
   },
   "dependencies": {
+    "@neon/auth": "0.10.0",
     "@sparkjsdev/spark": "2.2.0",
     "@spz-loader/core": "0.3.1",
     "@tanstack/react-query": "^5.102.8",

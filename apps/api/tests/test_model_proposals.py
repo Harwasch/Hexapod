@@ -5,7 +5,6 @@ from fastapi.testclient import TestClient
 from pytest import MonkeyPatch
 from sqlalchemy.orm import Session
 
-from app.api.place_keys_stub import issue
 from app.config import get_settings
 from app.schemas import modeling as m
 from app.services import place_frames
@@ -13,7 +12,7 @@ from app.services.errors import ConflictError
 from app.services.model_judge import UnavailableJudge
 from app.services.model_proposals import feedback, propose
 from app.storage import S3Storage, get_storage
-from tests.modeling_fixtures import ROOT, FakeJudge, agent_on, box, frames
+from tests.modeling_fixtures import ROOT, FakeJudge, agent_on, box, frames, issue
 
 
 def new_place(client: TestClient, storage: S3Storage) -> tuple[str, UUID, dict[str, list[str]]]:
@@ -138,14 +137,14 @@ def test_compare_is_the_owners_view(
 ) -> None:
     scene, sid, _ = new_place(client, storage)
     assert propose(db, storage, FakeJudge(), sid, objects("lamp")).committed
-    key, _ = issue(db, owner_id=uuid4(), scene_id=sid, scopes=["place:read", "model:propose"])
+    key = issue(db, scene_id=sid, scopes=["place:read", "model:propose"])
     db.commit()
     owner, agent = uuid4().hex, uuid4().hex
     monkeypatch.setattr(get_settings(), "api_write_token", owner)
     monkeypatch.setattr(get_settings(), "agent_write_token", agent)
     url = scene + "/agent/versions/1/compare"
     assert client.get(url, headers={"Authorization": "Bearer " + agent}).status_code == 403
-    assert client.get(url, headers={"Authorization": "Bearer " + key}).status_code == 401
+    assert client.get(url, headers={"Authorization": "Bearer " + key}).status_code == 403
     assert client.get(url).status_code == 401
     assert client.get(url, headers={"Authorization": "Bearer " + owner}).json()["pairs"]
     assert (

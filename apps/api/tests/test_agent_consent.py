@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from alembic import command
 from app.config import get_settings
+from app.models.account import FOUNDER_ACCOUNT_ID
 from app.models.agent_consent import AgentConsent
 from app.models.scene import Scene
 from tests.test_places import rooms, start  # noqa: F401  (the live-room fixture)
@@ -54,7 +55,7 @@ def test_each_yes_and_withdrawal_is_recorded(
     ).all()
     assert [(r.enabled, r.actor_kind, r.source, r.actor_id) for r in rows] == [
         (True, "open", "simulator", None),
-        (False, "owner_token", "web", None),
+        (False, "owner_token", "web", FOUNDER_ACCOUNT_ID),
     ]
 
 

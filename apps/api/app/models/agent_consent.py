@@ -20,8 +20,9 @@ class AgentConsent(Base):
     scene_id: Mapped[UUID] = mapped_column(ForeignKey("scenes.id", ondelete="CASCADE"))
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     enabled: Mapped[bool] = mapped_column()
-    # "owner_token" (the write token), "open" (a deployment without one: development
-    # only, production refuses to start so), or "place_key" with the key's owner_id.
+    # "customer" (a signed-in owner), "owner_token" (our write token, our places), or
+    # "open" (a deployment without one: development only, production refuses to start so).
+    # actor_id is the account; null only for rows from before accounts and "open".
     actor_kind: Mapped[str] = mapped_column(String(32))
     actor_id: Mapped[UUID | None] = mapped_column()
     # Where the person said it: "simulator", "web" or "api".

@@ -76,6 +76,9 @@ class Settings(BaseSettings):
     # (app.main.warm_routes), then freeze the start-up heap out of the garbage collector's
     # reach (app.main.lifespan). Off only in the test suite, which starts an app per test.
     api_warm_start: bool = True
+    # How often the API purges places past their restore window from every store
+    # (services/retention_schedule.py). Production only; 0 turns it off.
+    retention_purge_every_s: float = Field(default=6 * 3600, ge=0)
     api_cors_origins: list[str] = Field(
         default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
     )
@@ -100,6 +103,9 @@ class Settings(BaseSettings):
     # only tolerable outside production, so `create_app` refuses to start when
     # `is_production` and this is empty; see app/main.py.
     api_write_token: str | None = Field(default=None, repr=False)
+    #: Machine keys narrower than the write token: "live=<sha256 hex of the key>,...".
+    #: Only the hash is configured here. Scopes are in app.api.gate.SERVICE_SCOPES.
+    api_service_keys: str | None = Field(default=None, repr=False)
     # Separate credential scoped to the modeling service (app.api.deps).
     agent_write_token: str | None = Field(default=None, repr=False)
     # The deployed Modal app whose `judge_place` scores proposals from a customer's own
@@ -128,6 +134,27 @@ class Settings(BaseSettings):
     land_oidc_issuer: str | None = None
     land_oidc_audience: str | None = None
     land_oidc_jwks_url: str | None = None
+
+    #: Customer sign-in: the Neon Auth (Managed Better Auth) base URL, e.g.
+    #: https://ep-x.neonauth.us-east-2.aws.neon.tech/neondb/auth. Unset: no customer can
+    #: sign in, and every request acts as today's founder credentials do.
+    customer_auth_base_url: str | None = None
+    #: Override the JWT issuer / audience. Neon Auth sets both to the base URL's origin.
+    customer_auth_issuer: str | None = None
+    customer_auth_audience: str | None = None
+    #: The age a customer confirms at sign-up before reaching anything but /me.
+    customer_min_age: int = Field(default=18, ge=13, le=21)
+    #: Sign-up is open, so these brakes bound what strangers can cost (services/usage.py).
+    #: New accounts a day across the whole service, then sign-up pauses until tomorrow.
+    customer_new_accounts_per_day: int = Field(default=200, ge=0)
+    #: Per customer, per rolling 24 h: builds and "Make it better" runs (GPU), and scans.
+    customer_daily_builds: int = Field(default=10, ge=0)
+    customer_daily_scans: int = Field(default=20, ge=0)
+    #: Live places one customer may keep.
+    customer_max_places: int = Field(default=25, ge=0)
+    #: sha256(issuer NUL subject) of the founder's own sign-in: it becomes the founder
+    #: account, which owns everything made before sign-in (models/account.py).
+    founder_principal_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
     @model_validator(mode="after")
     def validate_land_identity(self) -> Settings:

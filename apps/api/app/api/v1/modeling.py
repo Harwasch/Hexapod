@@ -10,15 +10,15 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import (
-    PLACE_KEY_PREFIX,
     DbSession,
     SettingsDep,
     Storage,
     require_scene_operator,
     write_token_scheme,
 )
-from app.api.place_keys_stub import require_place_key
+from app.api.gate import caller_of, require_place_key
 from app.api.v1.scenes import append, operator, scene
+from app.models.account import FOUNDER_ACCOUNT_ID
 from app.models.agent_consent import AgentConsent
 from app.models.agent_step import AgentStep
 from app.models.base import utcnow
@@ -176,21 +176,25 @@ def get_enabled(scene_id: UUID, db: DbSession) -> m.AgentEnabled:
 
 @router.put("/enabled")
 def set_enabled(
-    scene_id: UUID, value: m.AgentSwitch, db: DbSession, settings: SettingsDep
+    scene_id: UUID, value: m.AgentSwitch, db: DbSession, request: Request
 ) -> m.AgentEnabled:
     """The person's yes or withdrawal. Every call is recorded in agent_consents.
 
-    Only the owner's write token reaches this (the modeling worker's token and place keys
-    are refused), so the actor is the owner; "open" marks a development API with no token.
+    Only the place's owner reaches this (the modeling worker's token and place keys are
+    refused): the signed-in customer, or us with the write token on our own places.
+    "open" marks a development API with no token.
     """
     head = scene(db, scene_id, lock=True)
     head.agent_enabled = value.enabled
+    caller = caller_of(request)
+    kinds = {"customer": "customer", "anonymous": "open"}
     db.add(
         AgentConsent(
             scene_id=scene_id,
             at=utcnow(),
             enabled=value.enabled,
-            actor_kind="owner_token" if settings.api_write_token else "open",
+            actor_kind=kinds.get(caller.kind, "owner_token"),
+            actor_id=caller.owner_id,
             source=value.source,
         )
     )
@@ -217,8 +221,13 @@ def nudge(scene_id: UUID, value: m.Nudge, db: DbSession) -> m.AgentStatus:
 
 
 @router.post("/claim")
-def claim(scene_id: UUID, value: m.Claim, db: DbSession) -> m.AgentStatus:
+def claim(scene_id: UUID, value: m.Claim, db: DbSession, request: Request) -> m.AgentStatus:
     head = enabled_scene(db, scene_id)
+    if caller_of(request).kind == "agent" and head.owner_id != FOUNDER_ACCOUNT_ID:
+        # The home runner works on the founder's personal Claude and ChatGPT plans, which
+        # are never used for a customer's place, consent or support grant or not. It also
+        # checks its own list (AGENT_PERSONAL_SCENES), but older ones don't have it.
+        raise ConflictError("The home modeling worker does not work on customers' places")
     check_scan(db, head, value.scan)
     state = status(db, head)
     now = utcnow()
@@ -486,8 +495,8 @@ def object_reader(
 ) -> None:
     """The owner's write token, or a place key with place:read for this place (while the
     agent is on there, as for the MCP tools)."""
-    if credentials and credentials.credentials.startswith(PLACE_KEY_PREFIX):
-        grant = require_place_key("place:read")(request, db, credentials)
+    if caller_of(request).kind == "place-key":
+        grant = require_place_key("place:read")(request)
         head = scene(db, grant.scene_id)
         if not head.agent_enabled:
             raise ConflictError("The modeling agent is off for this place", code="agent_disabled")

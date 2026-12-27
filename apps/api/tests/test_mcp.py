@@ -13,14 +13,13 @@ from pytest import MonkeyPatch
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.place_keys_stub import issue
 from app.api.v1 import mcp
 from app.config import get_settings
 from app.models.agent_step import AgentStep
 from app.services import model_proposals
 from app.services.model_judge import get_judge
 from app.storage import S3Storage, get_storage
-from tests.modeling_fixtures import ROOT, FakeJudge, agent_on, box, frames
+from tests.modeling_fixtures import ROOT, FakeJudge, agent_on, box, frames, issue
 
 MCP = "/api/v1/mcp"
 TOOLS = {
@@ -95,9 +94,7 @@ def place(
     agent_on(client, scene)
     sid = UUID(scene.rsplit("/", 1)[1])
     sides = frames(client, scene, held=2, train=3)
-    key, _ = issue(
-        db, owner_id=uuid4(), scene_id=sid, scopes=scopes or ("place:read", "model:propose")
-    )
+    key = issue(db, scene_id=sid, scopes=scopes or ("place:read", "model:propose"))
     db.commit()
     return scene, sid, sides, key
 

@@ -28,6 +28,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES
 
 from app.api.deps import restrict_phone_routes, scope_agent_request
+from app.api.gate import gate
 from app.api.v1.ask import router as ask_router
 from app.api.v1.places import read_view, thumbnail
 from app.api.v1.places import router as places_router
@@ -38,6 +39,7 @@ from app.config import REPO_ROOT, Settings, get_settings
 from app.db import get_session_factory
 from app.observability import configure_logging, init_sentry
 from app.schemas.common import Problem
+from app.services import retention_schedule
 from app.services.errors import (
     ConflictError,
     ForbiddenError,
@@ -191,7 +193,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             # Frozen, a full collection only walks what requests allocate (1-5 ms).
             gc.collect()
             gc.freeze()
-        yield
+        purging = retention_schedule.start(app.state.settings, lambda: get_session_factory()())
+        try:
+            yield
+        finally:
+            if purging is not None:
+                purging.set()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -262,7 +269,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
     app = FastAPI(
         lifespan=lifespan,
-        dependencies=[Depends(restrict_phone_routes)],
+        dependencies=[Depends(restrict_phone_routes), Depends(gate)],
         title=settings.app_name,
         version="1.0.0",
         description=API_DESCRIPTION,

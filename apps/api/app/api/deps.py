@@ -71,9 +71,30 @@ write_token_scheme = HTTPBearer(
 )
 
 
+def cleared_by_gate(request: Request | None) -> bool:
+    """Whether app.api.gate already matched this request to a customer route or a place
+    key's scope, and owner-checked every id in its path. Those callers carry no write
+    token; the gate is their whole check, and it is deny-by-default."""
+    caller = getattr(request.state, "caller", None) if request is not None else None
+    cleared = bool(
+        caller is not None
+        and (caller.customer_route or caller.place_key is not None or caller.kind == "service")
+    )
+    if (
+        cleared
+        and caller is not None
+        and request is not None
+        and not hasattr(request.state, "api_credential")
+    ):
+        # Handlers branch on it (phone vs write); these callers are neither.
+        request.state.api_credential = caller.kind
+    return cleared
+
+
 def require_write_token(
     settings: SettingsDep,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(write_token_scheme)],
+    request: Request = None,  # type: ignore[assignment]
 ) -> None:
     """Gate every mutating endpoint on the single shared write token.
 
@@ -84,6 +105,8 @@ def require_write_token(
     `create_app` refuses to start a production environment without a token -- the
     unset case cannot reach production, it can only stay local.
     """
+    if cleared_by_gate(request):
+        return
     expected = settings.api_write_token
     if not expected:
         return
@@ -165,7 +188,7 @@ def require_scene_operator(
         if not request.state.agent_allowed:
             raise ForbiddenError("Outside the modeling worker's scope.")
         return
-    require_write_token(settings, credentials)
+    require_write_token(settings, credentials, request)
 
 
 write_or_phone_key_scheme = HTTPBearer(
@@ -192,6 +215,8 @@ def require_write_or_phone_key(
     settings: SettingsDep,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(write_or_phone_key_scheme)],
 ) -> None:
+    if cleared_by_gate(request):
+        return
     supplied = credentials.credentials if credentials is not None else ""
     if settings.api_write_token and hmac.compare_digest(
         supplied.encode("utf-8"), settings.api_write_token.encode("utf-8")
@@ -291,10 +316,6 @@ _TAPO_BEARER_LENGTHS = {
 }
 
 
-#: `app.api.place_keys_stub.PREFIX`, spelled here so deps does not import its dependents.
-PLACE_KEY_PREFIX = "wo_pk_"
-PLACE_KEY_PATHS = frozenset({"/api/v1/mcp"})
-
 _BROWSER_WRITES = (
     ("POST", compile_path("/api/v1/live/wake")[0]),
     ("POST", compile_path("/api/v1/scenes/{scene_id}/token")[0]),
@@ -329,11 +350,9 @@ def restrict_phone_routes(request: Request, settings: SettingsDep) -> None:
     ):
         return
     path = request.scope.get("path", "")
-    if supplied.startswith(PLACE_KEY_PREFIX):
-        # A customer's place key reaches the MCP endpoint and nothing else. Never fall
-        # through to the phone-key check, which would spend that rate limit per call.
-        if path not in PLACE_KEY_PATHS:
-            raise UnauthorizedError("Place keys work only on the MCP endpoint")
+    if supplied.startswith("wo_pk_") or (supplied.count(".") == 2 and supplied.startswith("eyJ")):
+        # Place keys and customer sign-ins: app.api.gate checks these, deny by default.
+        # Never run them through the slow phone-key hash.
         return
     if supplied.startswith(browser_pairing.PREFIX):
         # These handlers independently validate the bearer and its place. Reject

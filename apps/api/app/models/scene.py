@@ -7,6 +7,7 @@ from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index,
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.models.account import FOUNDER_ACCOUNT_ID
 from app.models.base import Base, UUIDPrimaryKeyMixin, utcnow
 
 
@@ -14,6 +15,13 @@ class Scene(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "scenes"
     __table_args__ = (Index("places_nearby", "centre", postgresql_using="gist"),)
     name: Mapped[str] = mapped_column(String(160))
+    #: The account this belongs to (models/account.py). Every customer request is checked
+    #: against it. Rows from before sign-in belong to the founder.
+    owner_id: Mapped[UUID] = mapped_column(
+        ForeignKey("accounts.id", ondelete="RESTRICT"),
+        index=True,
+        server_default=text(f"'{FOUNDER_ACCOUNT_ID}'::uuid"),
+    )
     phone_owned: Mapped[bool] = mapped_column(default=False)
     # Off until the person says yes (legal requirement B1; agent_consents keeps the record).
     agent_enabled: Mapped[bool] = mapped_column(server_default=false())
