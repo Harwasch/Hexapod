@@ -1,22 +1,22 @@
 """What a photo-mesh run costs, before it runs: the automatic build and Make it better.
 
-Price = the providers table (`providers.py`, Modal list prices) x stage seconds. No
-photo-mesh run has been timed yet (none was run for this change), so the seconds below
-are assumptions, stated per selected frame so they scale with the scan, and every
-estimate is a range [lo, hi]. Replace them with recorded `jobs.duration_s` / step times
-once real runs exist; the ranges are deliberately wide until then.
+Price = the providers table (`providers.py`, Modal list prices) x stage seconds. The L4
+seconds were timed on two real scans on 2026-12-27 (`infra/modal/mesh_bench.py`, 8 threads):
+80 photos took 665 s and 315 photos 4,259 s, so a frame costs more in a larger scan and every
+estimate stays a range [lo, hi].
 
-Assumptions (phone frames 1920x1440, OpenMVS 2.3 on Modal's L4 function, which reserves
+Assumptions (OpenMVS 2.3 on Modal's L4 function, which reserves
 2 cores + 16 GiB and may burst to 8 cores, `infra/modal/app.py` `run_stage_mesh_l4`):
 
 - frames kept: 1.5-3.0 per scan second after the 5 cm / 5 deg motion gate, capped by the
   option's `max_frames`, never fewer than 40;
 - pose (Modal cpu4): SIFT at 1600 px + sequential matching (overlap 10) + triangulation
   and the ARKit-refine bundle adjustment: 1.4-2.9 s a frame, plus 60-180 s fixed;
-- on the L4, per frame at depth resolution level 1 (960x720): undistort 0.15-0.3 s,
-  DensifyPointCloud 2.0-3.4 s, ReconstructMesh 0.5-1.7 s, RefineMesh 0.9-2.6 s,
-  TextureMesh (4096 pages) 0.7-1.7 s. Level 0 has 4x the pixels: densify x3.5,
-  reconstruct x2.5, refine x3.0. 8192 pages: texture x1.4;
+- on the L4, per frame at depth resolution level 1: undistort 0.05-0.15 s,
+  DensifyPointCloud with the LiDAR fill 1.2-2.3 s, ReconstructMesh 2.6-8.2 s, TextureMesh
+  (4096 pages) 0.8-2.4 s, and RefineMesh, which only a focus build runs, 1.6-2.9 s.
+  Not timed: level 0 has 4x the pixels: densify x3.5, reconstruct x2.5, refine x3.0;
+  8192 pages: texture x1.4;
 - fixed L4 time: container start and frame transfer 120-360 s, the coarse lod's
   second TextureMesh 40-120 s, gltfpack 30-120 s;
 - normalize (ffmpeg on the worker) and publishing run on the always-on Fly worker and
@@ -39,11 +39,11 @@ MIN_FRAMES = 40
 POSE_PER_FRAME: Range = (1.4, 2.9)
 POSE_FIXED: Range = (60.0, 180.0)
 L4_PER_FRAME: dict[str, Range] = {
-    "undistort": (0.15, 0.3),
-    "densify": (2.0, 3.4),
-    "reconstruct": (0.5, 1.7),
-    "refine": (0.9, 2.6),
-    "texture": (0.7, 1.7),
+    "undistort": (0.05, 0.15),
+    "densify": (1.2, 2.3),
+    "reconstruct": (2.6, 8.2),
+    "refine": (1.6, 2.9),
+    "texture": (0.8, 2.4),
 }
 FULL_RESOLUTION = {"densify": 3.5, "reconstruct": 2.5, "refine": 3.0}
 TEXTURE_8K = 1.4

@@ -43,7 +43,8 @@ stages:
     params:
       backend: openmvs
       fill_lidar: true
-      # What the web gets. Building tens of millions to throw most away was the slow part.
+      # The size the web gets, built directly and not refined: refining a bigger surface and
+      # simplifying it afterwards left thousands of pinholes.
       surface_triangles: 1000000
       refine: false
       threads: 8

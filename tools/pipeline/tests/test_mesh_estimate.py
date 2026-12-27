@@ -37,8 +37,9 @@ def test_automatic_build_of_a_four_minute_scan_costs_cents_not_dollars() -> None
     # 360-720 kept frames before the 350 cap.
     assert auto.frames == (350, 350)
     low, high = auto.usd
-    assert 0.3 < low < high < 1.5
-    assert 20 < auto.minutes < 70
+    assert 0.3 < low < high < 2.0
+    # The timed 350-photo scan: 71 min on the L4 and 13 for its cameras.
+    assert 45 < auto.minutes < 90
 
 
 def test_options_cost_more_than_the_automatic_build_and_rank_sensibly() -> None:
