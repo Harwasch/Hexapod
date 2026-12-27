@@ -338,3 +338,16 @@ def judge_result_without_samples() -> Any:
 
     before = {"psnr": 1.0, "lpips": 0.1, "depthMm": 1.0}
     return JudgeResult(before=before, score=before, samples=[])
+
+
+def test_a_deleted_place_answers_not_found(
+    client: TestClient, db: Session, judge: FakeJudge
+) -> None:
+    scene, _, _, key = place(client, db)
+    assert client.delete(scene).is_success
+    agent = Agent(client, key)
+    for name in ("place_summary", "list_frames", "log_step"):
+        assert (
+            agent.refused(name, **({"note": "x"} if name == "log_step" else {}))["code"]
+            == "not_found"
+        )

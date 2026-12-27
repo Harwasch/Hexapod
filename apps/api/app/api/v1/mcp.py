@@ -351,17 +351,20 @@ def call_tool(call: Call, name: str, arguments: Any) -> dict[str, Any]:
     tool = TOOLS[name]
     if tool.scope not in call.grant.scopes:
         raise ToolRefusedError("forbidden", f"This place key lacks {tool.scope}")
-    if not tool.when_disabled and not scene(call.db, call.place).agent_enabled:
-        raise ToolRefusedError("agent_disabled", "The owner switched the agent off for this place")
     try:
-        args = tool.args.model_validate(arguments or {})
-    except ValidationError as exc:
-        detail = "; ".join(
-            f"{'.'.join(str(p) for p in e['loc']) or 'arguments'}: {e['msg']}"
-            for e in exc.errors()[:5]
-        )
-        raise ToolRefusedError("invalid_arguments", detail) from None
-    try:
+        # Every tool, place_summary too, answers not_found for a deleted place.
+        if not scene(call.db, call.place).agent_enabled and not tool.when_disabled:
+            raise ToolRefusedError(
+                "agent_disabled", "The owner switched the agent off for this place"
+            )
+        try:
+            args = tool.args.model_validate(arguments or {})
+        except ValidationError as exc:
+            detail = "; ".join(
+                f"{'.'.join(str(p) for p in e['loc']) or 'arguments'}: {e['msg']}"
+                for e in exc.errors()[:5]
+            )
+            raise ToolRefusedError("invalid_arguments", detail) from None
         return tool.run(call, args)
     except ConflictError as exc:
         raise ToolRefusedError(exc.code or "conflict", str(exc)) from exc
