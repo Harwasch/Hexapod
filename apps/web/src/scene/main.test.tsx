@@ -180,7 +180,7 @@ test("loading and empty states are icons, never blank", async () => {
   render(<App />);
   await screen.findByRole("heading", { name: scene.name });
   expect(screen.getByRole("status", { name: "Connecting" })).toBeVisible();
-  const update = vi.mocked(join).mock.calls.at(-1)![2];
+  const update = await joined();
   act(() => update(scene.name, [], "Offline", scene));
   expect(screen.getByLabelText("Offline")).toBeVisible();
   expect(screen.getByRole("button", { name: "Reconnect" })).toBeVisible();
