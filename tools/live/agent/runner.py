@@ -11,6 +11,7 @@ from typing import Any
 
 import aiohttp
 
+from agent import personal
 from agent.compute import Compute, modal_plan
 from agent.evidence import Row, Window, decode, simulated_sensors
 from agent.model_ratchet import assess
@@ -419,6 +420,11 @@ async def tick(room: Room) -> bool:
     status = await room.api("/agent")
     if not status.get("agentEnabled", True):
         raise AgentStopped
+    # Checked again here, not only in the poll loop: an explicit scene URL reaches tick too.
+    scene_id = snapshot.get("scene", {}).get("id")
+    if not personal.allowed(scene_id):
+        print(personal.refusal(scene_id), flush=True)
+        return False
     scans = snapshot.get("scans", [])
     key = scans[-1]["id"] if scans else snapshot["scene"]["id"]
     try:

@@ -16,6 +16,8 @@ Set `AGENT_WRITE_TOKEN` as a Fly secret on `twin-api`. Generate it independently
 
 The scoped token grants scene polling, snapshots, previews, library and model reads, lease claims, steps and reviewed version publication. It can join LiveKit only as a worker to publish data. The operator retains control of the switch, task creation and rollback.
 
+Personal plans cover the owner's own places only. That is a legal requirement (B1): the owner's personal Claude and ChatGPT subscriptions are never used for a customer's place. Under subscription auth (the default, anything but `AGENT_AUTH=keys`), the runner claims and works only on the scene ids in `AGENT_PERSONAL_SCENES`, a comma-separated list in the environment or `modeling.env`. If the list is empty or unset, it works on nothing. It logs one `agent skipped <id>` line for each other scene. `AGENT_AUTH=keys` is unaffected. Customers' places run through the customer's own agent and the MCP tools ([mcp-tools.md](mcp-tools.md)).
+
 Direct CLI runs can fall back to `API_WRITE_TOKEN` when the scoped token is absent. Use only trusted scene URLs. The direct entry point is `uv run python -m agent`. Supplying a scene URL and `--once` runs one poll. This is a **writing** worker.
 
 - Default authentication uses the Claude Agent SDK with the Max CLI login and model `claude-opus-5-5`, and an ephemeral `codex exec` with the ChatGPT login and `gpt-6.3-astra`. Only `AGENT_AUTH=keys` forwards the appropriate provider variable to each process, respectively `ANTHROPIC_API_KEY` and `CODEX_API_KEY`. There is no automatic paid retry.

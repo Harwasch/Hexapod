@@ -4,6 +4,11 @@
 one of their places. The agent reads the scan and proposes better models of it. Our judge decides which proposals
 are kept. A hosted agent machine will use the same tools later.
 
+A customer's place is modeled only through the customer's own agent with these tools. Our runner's personal Claude
+and ChatGPT plans never work on it (legal requirement B1, [agent-runner.md](agent-runner.md)). Every place starts
+with its agent off. The owner's yes (`PUT /scenes/{id}/agent/enabled`) is recorded in `agent_consents`, and until
+then every tool except `place_summary` answers `agent_disabled`.
+
 ## Endpoint and auth
 
 - `POST https://<api>/api/v1/mcp`: MCP Streamable HTTP, stateless (2025-06-18; 2025-03-26 and 2025-11-25 are

@@ -9,6 +9,7 @@ from uuid import UUID
 
 import aiohttp
 
+from agent import personal
 from agent.compute import modal_plan
 from agent.evidence import Row
 from agent.room import AgentStopped, Room
@@ -41,6 +42,7 @@ async def run() -> None:
         raise SystemExit("API_BASE_URL and AGENT_WRITE_TOKEN required")
     previous: dict[str, tuple] = {}
     blocked: dict[str, str] = {}
+    skipped: set[str] = set()  # One log line per refused scene, not one per poll.
     async with aiohttp.ClientSession(headers=headers) as http:
         while True:
             try:
@@ -50,6 +52,11 @@ async def run() -> None:
                     data = await response.json()
                 for entry in [data] if explicit else data:
                     url = explicit or base + "/scenes/" + str(UUID(entry["id"]))
+                    if not personal.allowed(entry["id"]):
+                        if entry["id"] not in skipped:
+                            print(personal.refusal(entry["id"]), flush=True)
+                            skipped.add(entry["id"])
+                        continue
                     if not entry.get("agentEnabled", True):
                         # Re-enabling need not change the version or task queue.
                         previous.pop(url, None)
