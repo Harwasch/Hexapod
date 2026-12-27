@@ -630,8 +630,14 @@ def to_mjcf(
     )
 
 
+def _num(a: float) -> str:
+    """4 decimals, trailing zeros cut, never "-0". The web Worker writes the same text."""
+    s = f"{float(a):.4f}".rstrip("0").rstrip(".")
+    return "0" if s == "-0" else s
+
+
 def _v(x: object) -> str:
-    return " ".join(f"{float(a):.4f}".rstrip("0").rstrip(".") for a in x)  # type: ignore[attr-defined]
+    return " ".join(_num(a) for a in x)  # type: ignore[attr-defined]
 
 
 def check(mjcf: str, report: Report, seconds: float = 1.0) -> None:
