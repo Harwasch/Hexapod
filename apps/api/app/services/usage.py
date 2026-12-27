@@ -42,7 +42,9 @@ def _retry_after(db: Session, owner_id: uuid.UUID, kind: Kind) -> float:
     return max(60.0, ((oldest + DAY) - utcnow()).total_seconds()) if oldest else 60.0
 
 
-def spend(db: Session, settings: Settings, owner_id: uuid.UUID, kind: Kind) -> None:
+def spend(
+    db: Session, settings: Settings, owner_id: uuid.UUID, kind: Kind, *, new_place: bool = False
+) -> None:
     """Count one `kind` for this customer, or raise RateLimited past the daily cap.
 
     The row is added to the request's session, so a request that fails rolls it back."""
@@ -53,7 +55,7 @@ def spend(db: Session, settings: Settings, owner_id: uuid.UUID, kind: Kind) -> N
     )
     if (used or 0) >= limit_of(settings, kind):
         raise RateLimited(_retry_after(db, owner_id, kind))
-    if kind == "scan":
+    if new_place:
         places = db.scalar(
             select(func.count()).where(Scene.owner_id == owner_id, Scene.deleted_at.is_(None))
         )

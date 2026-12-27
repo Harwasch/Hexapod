@@ -1,18 +1,28 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import * as api from "./api";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import { AddDevice } from "./AddDevice";
 import { SignIn } from "./SignIn";
 
-test.each([undefined, false, true])(
-  "Tapo stays available when the API reports browser capture %s",
-  (flag) => {
-    render(<AddDevice id="room" paired={false} browserCameraEnabled={flag} />);
-    fireEvent.click(screen.getByText("Device"));
-    fireEvent.click(screen.getByText("Camera"));
-    expect(screen.getByText("Pair Tapo")).toBeInTheDocument();
-    const link = screen.queryByText("Browser camera");
-    if (flag === true) expect(link).toHaveAttribute("href", "camera.html#room");
-    else expect(link).toBeNull();
+test.each([null, { test: true }, { test: false }])(
+  "Tapo stays available with browser camera offer %j",
+  async (offer) => {
+    const request = vi.spyOn(api, "browserCamera").mockResolvedValue(offer);
+    try {
+      render(<AddDevice id="room" paired={false} />);
+      await act(async () => {
+        fireEvent.click(screen.getByText("Device"));
+      });
+      expect(request).toHaveBeenCalledWith("room", expect.any(AbortSignal));
+      const browser = screen.queryByRole("button", { name: /^Browser/ });
+      if (offer) expect(browser).toBeVisible();
+      else expect(browser).toBeNull();
+      fireEvent.click(screen.getByText("Camera"));
+      expect(screen.getByText("Pair Tapo")).toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "Browser camera" })).toBeNull();
+    } finally {
+      request.mockRestore();
+    }
   },
 );
 

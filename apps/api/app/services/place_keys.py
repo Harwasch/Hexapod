@@ -63,7 +63,11 @@ SCOPES: dict[str, tuple[tuple[str, str], ...]] = {
         *_MCP,
     ),
     # Sensor role only: scenes.room_grant refuses any other role for a place key.
-    "sensor:publish": (("POST", _SCENE + "/token"),),
+    "sensor:publish": (
+        ("POST", _SCENE + "/token"),
+        ("POST", _PLACE + "/browser-camera"),
+        ("POST", _PLACE + "/browser-camera/{sensor_id}/recordings"),
+    ),
 }
 _PATTERNS = {
     scope: tuple((m, compile_path(p)[0]) for m, p in routes) for scope, routes in SCOPES.items()

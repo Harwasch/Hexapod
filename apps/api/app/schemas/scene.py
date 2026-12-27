@@ -222,7 +222,6 @@ class RevisionRead(CamelModel):
 
 
 class Snapshot(CamelModel):
-    browser_camera_enabled: bool = False
     scans: list[ScanRead] = Field(default_factory=list)
     scene: SceneRead
     sensors: list[SensorRead]

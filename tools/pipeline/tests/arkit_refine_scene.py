@@ -16,7 +16,12 @@ import sfm
 
 
 def scene(
-    root: Path, pycolmap: Any, *, short_baseline: bool = False, seed: int = 120
+    root: Path,
+    pycolmap: Any,
+    *,
+    short_baseline: bool = False,
+    seed: int = 120,
+    glitch: int | None = None,
 ) -> tuple[Path, Path, Path, list[dict[str, Any]], np.ndarray]:
     rng = np.random.default_rng(seed)
     frames, source = root / "frames", root / "fixed"
@@ -40,6 +45,9 @@ def scene(
         else:
             noisy = centre + (rng.normal(0, 0.006, 3) if index > 1 else 0)
         rotation = pycolmap.Rotation3d(np.array([0, 0.02 * np.sin(theta), 0])).matrix()
+        if index == glitch:  # ARKit's own orientation is 8 degrees off for one frame
+            tilt = pycolmap.Rotation3d(np.array([np.radians(8), 0, 0])).matrix()
+            rotation = tilt @ rotation
         translation = -rotation @ noisy
         transform = capture_bundle.camera_to_world(rotation, translation)
         k = np.array([[500 + 0.2 * np.sin(theta), 0, 320], [0, 500, 240], [0, 0, 1]])

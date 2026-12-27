@@ -859,7 +859,6 @@ def revise(scene_id: UUID, value: s.RevisionCreate, db: DbSession) -> s.Revision
 def snapshot(
     scene_id: UUID,
     db: SnapshotReader,
-    settings: SettingsDep,
     at: AwareDatetime | None = None,
     as_believed_at: AwareDatetime | None = None,
 ) -> s.Snapshot:
@@ -972,7 +971,6 @@ def snapshot(
         result.quality = current.quality if current else None
         result.build_job_id = current.build_job_id if current else None
     return s.Snapshot(
-        browser_camera_enabled=settings.browser_camera_enabled,
         scans=ordered,
         scene=result,
         sensors=[sensor for sensor in roster if sensor.id not in moved_later],

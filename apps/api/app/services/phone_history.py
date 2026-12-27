@@ -50,7 +50,7 @@ def decode(cursor: str) -> tuple[datetime, str]:
 
 
 def rows(
-    db: Session, device: str | None, query: s.HistoryQuery, *, phone: bool
+    db: Session, device: str | None, query: s.HistoryQuery, *, phone: bool, owner: UUID
 ) -> list[s.HistoryRow]:
     scan_ids, capture_ids = set(query.scan_ids), set(query.capture_ids)
     if not device and not scan_ids and not capture_ids:
@@ -67,7 +67,7 @@ def rows(
         select(SceneScan, Scene, Sensor.simulated)
         .join(Scene, Scene.id == SceneScan.scene_id)
         .outerjoin(Sensor, Sensor.id == SceneScan.sensor_id)
-        .where(or_(*claims))
+        .where(or_(*claims), Scene.owner_id == owner)
         .order_by(SceneScan.id)
     )
     for scan, place, simulated in db.execute(stmt).tuples():
@@ -104,7 +104,7 @@ def rows(
     captures = (
         select(Capture, CaptureDevice.device_hash)
         .outerjoin(CaptureDevice, CaptureDevice.capture_id == Capture.id)
-        .where(or_(*claims))
+        .where(or_(*claims), Capture.owner_id == owner)
     )
     slugs = {f"hex-{key}" for key in linked}
     for capture, bound in db.execute(captures).tuples():

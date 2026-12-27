@@ -29,6 +29,7 @@ async function run(input: StartInput, speed: number) {
   const mj = await loadMujoco(wasmUrl);
   const engine = new Engine(mj, input, (m) => {
     if (m.frame) post({ type: "frame", frame: m.frame });
+    if (m.path) post({ type: "path", path: m.path });
     if (m.event) post({ type: "event", event: m.event });
   });
   post({

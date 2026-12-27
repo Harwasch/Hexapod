@@ -40,6 +40,7 @@ enum UploadRefresh {
     private static func run(_ task: BGTask) {
       let finish = RefreshCompletion(task)
       let work = Task { @MainActor in
+        await PhoneAccount.shared.refresh()
         await CaptureUploadQueue.shared.resumeQueued(models: .shared)
         guard !Task.isCancelled else { return }
         finish.complete(success: true, reschedule: CaptureUploadQueue.shared.hasUnfinishedUploads)

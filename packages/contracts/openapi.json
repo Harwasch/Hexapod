@@ -2674,9 +2674,14 @@
             "format": "uuid",
             "title": "Sensorid",
             "type": "string"
+          },
+          "test": {
+            "title": "Test",
+            "type": "boolean"
           }
         },
         "required": [
+          "test",
           "sensorId",
           "grant"
         ],
@@ -2705,6 +2710,50 @@
           "device"
         ],
         "title": "BrowserCameraJoin",
+        "type": "object"
+      },
+      "BrowserCameraLink": {
+        "additionalProperties": false,
+        "properties": {
+          "expiresAt": {
+            "format": "date-time",
+            "title": "Expiresat",
+            "type": "string"
+          },
+          "qrSvg": {
+            "title": "Qrsvg",
+            "type": "string"
+          },
+          "test": {
+            "title": "Test",
+            "type": "boolean"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "test",
+          "url",
+          "qrSvg",
+          "expiresAt"
+        ],
+        "title": "BrowserCameraLink",
+        "type": "object"
+      },
+      "BrowserCameraOffer": {
+        "additionalProperties": false,
+        "properties": {
+          "test": {
+            "title": "Test",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "test"
+        ],
+        "title": "BrowserCameraOffer",
         "type": "object"
       },
       "BrowserChallenge": {
@@ -2791,6 +2840,48 @@
           "issuedAt"
         ],
         "title": "BrowserRead",
+        "type": "object"
+      },
+      "BrowserRecording": {
+        "additionalProperties": false,
+        "properties": {
+          "durationS": {
+            "exclusiveMaximum": 86400.0,
+            "minimum": 0.0,
+            "title": "Durations",
+            "type": "number"
+          },
+          "startedAt": {
+            "format": "date-time",
+            "title": "Startedat",
+            "type": "string"
+          }
+        },
+        "required": [
+          "startedAt",
+          "durationS"
+        ],
+        "title": "BrowserRecording",
+        "type": "object"
+      },
+      "BrowserRecordingUpload": {
+        "additionalProperties": false,
+        "properties": {
+          "captureId": {
+            "format": "uuid",
+            "title": "Captureid",
+            "type": "string"
+          },
+          "token": {
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "captureId",
+          "token"
+        ],
+        "title": "BrowserRecordingUpload",
         "type": "object"
       },
       "BrowserToken": {
@@ -29460,11 +29551,6 @@
       "Snapshot": {
         "additionalProperties": false,
         "properties": {
-          "browserCameraEnabled": {
-            "default": false,
-            "title": "Browsercameraenabled",
-            "type": "boolean"
-          },
           "elements": {
             "items": {
               "$ref": "#/components/schemas/ElementRead"
@@ -50859,6 +50945,83 @@
       }
     },
     "/api/v1/places/{scene_id}/browser-camera": {
+      "get": {
+        "description": "Whether this place's owner may add a browser camera. 404 when not.",
+        "operationId": "browser_camera_api_v1_places__scene_id__browser_camera_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserCameraOffer"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Browser Camera",
+        "tags": [
+          "places"
+        ]
+      },
       "post": {
         "operationId": "join_browser_camera_api_v1_places__scene_id__browser_camera_post",
         "parameters": [
@@ -50941,6 +51104,184 @@
           }
         ],
         "summary": "Join Browser Camera",
+        "tags": [
+          "places"
+        ]
+      }
+    },
+    "/api/v1/places/{scene_id}/browser-camera/link": {
+      "post": {
+        "description": "A QR code that turns the phone scanning it into a camera of this place.",
+        "operationId": "link_browser_camera_api_v1_places__scene_id__browser_camera_link_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserCameraLink"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Link Browser Camera",
+        "tags": [
+          "places"
+        ]
+      }
+    },
+    "/api/v1/places/{scene_id}/browser-camera/{sensor_id}/recordings": {
+      "post": {
+        "description": "Somewhere to upload one recording. Its build starts when the files have landed.",
+        "operationId": "add_browser_recording_api_v1_places__scene_id__browser_camera__sensor_id__recordings_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sensor_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Sensor Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BrowserRecording"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserRecordingUpload"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Add Browser Recording",
         "tags": [
           "places"
         ]

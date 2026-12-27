@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, CircleAlert, Plus, Smartphone, Upload, Video, X } from "lucide-react";
-import { apiBase, sceneHeaders } from "./api";
+import { Check, CircleAlert, Globe, Plus, Smartphone, Upload, Video, X } from "lucide-react";
+import { apiBase, browserCamera, sceneHeaders } from "./api";
+import { BrowserCamera } from "./BrowserCamera";
 import { Tapo } from "./Tapo";
 import { PairCode } from "./Pairing";
 function Observations({ id }: { id: string }) {
@@ -47,21 +48,20 @@ function Observations({ id }: { id: string }) {
   );
 }
 
-export function AddDevice({
-  id,
-  paired,
-  browserCameraEnabled,
-}: {
-  id: string;
-  paired: boolean;
-  browserCameraEnabled?: boolean;
-}) {
+export function AddDevice({ id, paired }: { id: string; paired: boolean }) {
   const [open, setOpen] = useState(false);
-  const [kind, setKind] = useState<"Phone" | "Camera">();
+  const [kind, setKind] = useState<"Phone" | "Camera" | "Browser">();
+  const [offer, setOffer] = useState<{ test: boolean } | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
-    if (open) dialog.current?.showModal?.();
-  }, [open]);
+    if (!open) return;
+    dialog.current?.showModal?.();
+    const controller = new AbortController();
+    void browserCamera(id, controller.signal).then((found) => {
+      if (!controller.signal.aborted) setOffer(found);
+    });
+    return () => controller.abort();
+  }, [open, id]);
   function close() {
     setOpen(false);
     setKind(undefined);
@@ -89,16 +89,21 @@ export function AddDevice({
                 <Video />
                 Camera
               </button>
+              {offer && (
+                <button aria-pressed={kind === "Browser"} onClick={() => setKind("Browser")}>
+                  <Globe />
+                  Browser
+                  {offer.test && <em className="test-mark">Test</em>}
+                </button>
+              )}
             </div>
             <button aria-label="Close" title="Close" onClick={close}>
               <X />
             </button>
           </div>
           {kind === "Phone" && <PairCode placeId={id} large fallback="Unavailable" />}
+          {kind === "Browser" && <BrowserCamera id={id} />}
           {kind === "Camera" && <Tapo id={id} paired={paired} />}
-          {kind === "Camera" && browserCameraEnabled === true && (
-            <a href={"camera.html#" + encodeURIComponent(id)}>Browser camera</a>
-          )}
           {new URLSearchParams(location.search).get("dev") === "1" && <Observations id={id} />}
         </dialog>
       )}

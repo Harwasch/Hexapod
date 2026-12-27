@@ -128,7 +128,7 @@ async def exercise(stack: ExitStack, log: Any, private: list[str], report: list[
             DATABASE_URL=db,
             API_WRITE_TOKEN=operator,
             API_SERVICE_KEYS="live=" + hashlib.sha256(service.encode()).hexdigest(),
-            BROWSER_CAMERA_ENABLED="false",
+            BROWSER_CAMERA="off",
             SCAN_LOCKDOWN="full",
             LIVEKIT_URL=f"ws://{HOST}:{ws}",
             LIVEKIT_API_KEY=key,

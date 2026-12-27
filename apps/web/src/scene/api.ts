@@ -144,3 +144,21 @@ export function failure(error: unknown): Failure {
   }
   return "offline";
 }
+
+export const cameraPath = (id: string) =>
+  apiBase + "/places/" + encodeURIComponent(id) + "/browser-camera";
+
+/** Whether this place may use a browser as a camera, or null. Asked when the dialog opens. */
+export async function browserCamera(
+  id: string,
+  signal: AbortSignal,
+): Promise<components["schemas"]["BrowserCameraOffer"] | null> {
+  try {
+    const response = await fetch(cameraPath(id), { signal, headers: sceneHeaders() });
+    return response.ok
+      ? ((await response.json()) as components["schemas"]["BrowserCameraOffer"])
+      : null;
+  } catch {
+    return null;
+  }
+}

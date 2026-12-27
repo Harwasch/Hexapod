@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Bot, Check, Crosshair, Flag, Pause, Play, Square } from "lucide-react";
+import { Bot, Check, Crosshair, Flag, Hand, Pause, Play, Square } from "lucide-react";
 import {
   advance,
   followManifest,
@@ -77,7 +77,12 @@ export function RobotCard({ id }: { id: string }) {
   const robot = robots.find((r) => r.name === state.robot) ?? robots[0];
   if (!robot) return null;
   const running = state.phase === "running";
-  const ready = !!state.from && !!state.to && !running;
+  // Something the agent made loose; without it there is nothing to pick up here.
+  const loose = state.scene.objects.some((o) => o.movable && o.parts.length);
+  const can = (kind: string) =>
+    (robot.jobs as readonly string[]).includes(kind) && (kind !== "pick" || loose);
+  const picking = state.job === "pick" && can("pick");
+  const ready = !!state.from && !!state.to && (!picking || !!state.object) && !running;
   const result = state.last;
   return (
     <section className="model-agent robot-card" aria-label="Robot">
@@ -90,7 +95,9 @@ export function RobotCard({ id }: { id: string }) {
         aria-label="Robot"
         value={robot.name}
         disabled={running}
-        onChange={(event) => state.set({ robot: event.target.value as typeof robot.name })}
+        onChange={(event) =>
+          state.set({ robot: event.target.value as typeof robot.name, job: "goto" })
+        }
       >
         {robots.map((r) => (
           <option key={r.name} value={r.name}>
@@ -100,17 +107,24 @@ export function RobotCard({ id }: { id: string }) {
       </select>
       <div className="robot-jobs" role="radiogroup" aria-label="Job">
         {jobs.map((job) => {
-          const can = (robot.jobs as readonly string[]).includes(job.kind);
+          const able = can(job.kind);
+          const why = (robot.jobs as readonly string[]).includes(job.kind)
+            ? "Nothing loose here"
+            : job.needs;
           return (
             <button
               key={job.kind}
               role="radio"
-              aria-checked={can && job.kind === "goto"}
-              disabled={!can || running}
-              title={can ? job.label : job.needs}
+              aria-checked={able && job.kind === (picking ? "pick" : "goto")}
+              disabled={!able || running}
+              title={able ? job.label : why}
+              onClick={() => {
+                if (job.kind !== "walk")
+                  state.set({ robot: robot.name, job: job.kind, object: undefined, to: undefined });
+              }}
             >
               {job.label}
-              {!can && <small>{job.needs}</small>}
+              {!able && <small>{why}</small>}
             </button>
           );
         })}
@@ -120,16 +134,33 @@ export function RobotCard({ id }: { id: string }) {
           aria-pressed={state.phase === "from"}
           disabled={running}
           onClick={() =>
-            state.set({ robot: robot.name, phase: "from", from: undefined, to: undefined })
+            state.set({
+              robot: robot.name,
+              phase: "from",
+              from: undefined,
+              object: undefined,
+              to: undefined,
+            })
           }
         >
           <Crosshair />
           Start
           {state.from && <Check />}
         </button>
+        {picking && (
+          <button
+            aria-pressed={state.phase === "object"}
+            disabled={running || !state.from}
+            onClick={() => state.set({ phase: "object", object: undefined, to: undefined })}
+          >
+            <Hand />
+            Object
+            {state.object && <Check />}
+          </button>
+        )}
         <button
           aria-pressed={state.phase === "to"}
-          disabled={running || !state.from}
+          disabled={running || !state.from || (picking && !state.object)}
           onClick={() => state.set({ phase: "to", to: undefined })}
         >
           <Flag />
@@ -147,7 +178,7 @@ export function RobotCard({ id }: { id: string }) {
           className="primary"
           disabled={!ready}
           onClick={() => {
-            state.set({ robot: robot.name });
+            state.set({ robot: robot.name, job: picking ? "pick" : "goto" });
             void run();
           }}
         >

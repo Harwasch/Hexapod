@@ -108,9 +108,10 @@ class Settings(BaseSettings):
     #: Machine keys narrower than the write token: "live=<sha256 hex of the key>,...".
     #: Only the hash is configured here. Scopes are in app.api.gate.SERVICE_SCOPES.
     api_service_keys: str | None = Field(default=None, repr=False)
-    # Lets any browser join a place as a camera (camera.html, POST /places/{id}/browser-camera).
-    # Off until its estimated positions are shown accurate enough on real scans.
-    browser_camera_enabled: bool = False
+    # Lets a browser join a place as a camera (camera.html, app/api/v1/browser_camera.py):
+    # off, owner (the founder's places only, marked as a test version) or on for everyone.
+    # Not on until its estimated positions are shown accurate on more than one real scan.
+    browser_camera: Literal["off", "owner", "on"] = "off"
     # Separate credential scoped to the modeling service (app.api.deps).
     agent_write_token: str | None = Field(default=None, repr=False)
     # The deployed Modal app whose `judge_place` scores proposals from a customer's own

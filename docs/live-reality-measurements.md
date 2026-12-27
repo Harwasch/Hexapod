@@ -312,9 +312,10 @@ is available to compatible clients. Only approve a request started on your PC,
 check the request age and computer name, and compare the word with the app itself.
 A different network requires a second confirmation.
 
-The API setting `BROWSER_CAMERA_ENABLED` defaults to false. The place snapshot
-carries this setting to **Device → Camera**. With the setting off the browser
-camera link is hidden and a browser join returns 404. Tapo works independently.
+The API setting `BROWSER_CAMERA` defaults to `off`. **Device** checks the place’s
+browser camera offer. With the setting off the browser option is hidden and
+a browser join returns 404. The `owner` mode limits testing to the founder’s
+places. The `on` mode enables customer access. Tapo works independently.
 The installed PC sends only its code or its device token. The signed-in place
 owner pairs or revokes it and can correct calibration. The live service key
 can register a camera automatically and cannot approve a bridge.

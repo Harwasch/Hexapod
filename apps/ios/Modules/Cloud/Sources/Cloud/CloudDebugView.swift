@@ -46,7 +46,8 @@ public struct CloudDebugView: View {
                     guard let url = URL(string: baseURL),
                           ["http", "https"].contains(url.scheme ?? ""), url.host != nil
                     else { throw CloudError.invalidResponse }
-                    answerer = CloudAnswerer(baseURL: url, writeToken: token)
+                    let pasted = token
+                    answerer = CloudAnswerer(baseURL: url, writeToken: pasted)
                 }
                 let request = AskRequest(
                     id: UUID().uuidString, question: question,

@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.models import Asset, CameraBookmark, Epoch, Site
+from app.models.account import FOUNDER_ACCOUNT_ID
 from app.models.enums import SiteBoundarySource
 from app.schemas.asset import AssetBase, AssetRead
 from app.schemas.bookmark import CameraBookmarkCreate, CameraBookmarkRead
@@ -36,7 +37,13 @@ def _validate_asset_sources(assets: Sequence[AssetBase]) -> None:
             validate_dataset_url(str(asset.source.url))
 
 
-def create_site(db: Session, payload: SiteCreate, *, commit: bool = True) -> Site:
+def create_site(
+    db: Session,
+    payload: SiteCreate,
+    *,
+    commit: bool = True,
+    owner: uuid.UUID = FOUNDER_ACCOUNT_ID,
+) -> Site:
     """`commit=False` flushes and returns the unreloaded row, so a caller can add the site's
     frame, epoch and asset in the same transaction (`app/worker/registration.py`)."""
     _validate_asset_sources(payload.assets)
@@ -44,6 +51,7 @@ def create_site(db: Session, payload: SiteCreate, *, commit: bool = True) -> Sit
         raise ConflictError(f"site slug '{payload.slug}' already exists")
     centroid = payload.centroid or geometry.centroid_of(payload.boundary)
     site = Site(
+        owner_id=owner,
         slug=payload.slug or _unique_slug(db, slugify(payload.name)),
         name=payload.name,
         description=payload.description,

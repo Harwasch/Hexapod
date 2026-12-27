@@ -276,21 +276,50 @@ export function block(g: Grid, x: number, y: number, radius: number) {
   g.clearance = distanceField(g.solid, g.nx, g.ny);
 }
 
+/** Cost of driving to every cell from here (Infinity where it can't get to). */
+export function reach(g: Grid, robot: RobotSpec, from: Pt) {
+  return search(g, robot, from).cost;
+}
+
 /**
  * A* over free cells, 8-connected, preferring the middle of corridors; then string-pulled
  * to waypoints in a straight line of sight. Null when the goal can't be reached.
  */
 export function plan(g: Grid, robot: RobotSpec, from: Pt, to: Pt): Pt[] | null {
-  const [si, sj] = cellOf(g, from[0], from[1]);
   const [gi, gj] = cellOf(g, to[0], to[1]);
-  const startFree = free(g, robot, si, sj);
   if (!free(g, robot, gi, gj)) return null;
+  const goal = gj * g.nx + gi;
+  const { cost, prev } = search(g, robot, from, [gi, gj]);
+  if (!Number.isFinite(cost[goal])) return null;
+  const cells: number[] = [];
+  for (let k = goal; k !== -1; k = at(prev, k)) cells.push(k);
+  cells.reverse();
+  const centre = (k: number): Pt => [
+    g.x0 + ((k % g.nx) + 0.5) * g.res,
+    g.y0 + (Math.floor(k / g.nx) + 0.5) * g.res,
+  ];
+  const path: Pt[] = [from];
+  let anchor = from;
+  for (let a = 1; a < cells.length; a++) {
+    const next = a + 1 < cells.length ? centre(at(cells, a + 1)) : to;
+    if (!sight(g, robot, anchor, next)) {
+      anchor = centre(at(cells, a));
+      path.push(anchor);
+    }
+  }
+  path.push(to);
+  return path;
+}
+
+function search(g: Grid, robot: RobotSpec, from: Pt, to?: Pt) {
+  const [si, sj] = cellOf(g, from[0], from[1]);
+  const startFree = free(g, robot, si, sj);
   const n = g.nx * g.ny;
   const cost = new Float64Array(n).fill(Infinity);
   const prev = new Int32Array(n).fill(-1);
   const closed = new Uint8Array(n);
   const s = sj * g.nx + si;
-  const goal = gj * g.nx + gi;
+  const goal = to ? to[1] * g.nx + to[0] : -1;
   cost[s] = 0;
   const heap = new MinHeap();
   heap.push(s, 0);
@@ -329,29 +358,11 @@ export function plan(g: Grid, robot: RobotSpec, from: Pt, to: Pt): Pt[] | null {
         if (c < (cost[nk] ?? Infinity)) {
           cost[nk] = c;
           prev[nk] = k;
-          heap.push(nk, c + Math.hypot(ni - gi, nj - gj) * g.res);
+          heap.push(nk, c + (to ? Math.hypot(ni - to[0], nj - to[1]) * g.res : 0));
         }
       }
   }
-  if (!Number.isFinite(cost[goal])) return null;
-  const cells: number[] = [];
-  for (let k = goal; k !== -1; k = at(prev, k)) cells.push(k);
-  cells.reverse();
-  const centre = (k: number): Pt => [
-    g.x0 + ((k % g.nx) + 0.5) * g.res,
-    g.y0 + (Math.floor(k / g.nx) + 0.5) * g.res,
-  ];
-  const path: Pt[] = [from];
-  let anchor = from;
-  for (let a = 1; a < cells.length; a++) {
-    const next = a + 1 < cells.length ? centre(at(cells, a + 1)) : to;
-    if (!sight(g, robot, anchor, next)) {
-      anchor = centre(at(cells, a));
-      path.push(anchor);
-    }
-  }
-  path.push(to);
-  return path;
+  return { cost, prev };
 }
 
 /** Every cell along the segment is free. */

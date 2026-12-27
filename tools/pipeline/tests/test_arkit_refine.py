@@ -101,6 +101,49 @@ def test_recorded_sim3_accounts_for_changed_pose() -> None:
         arkit_refine.verify(model, records, bad)
 
 
+def test_a_few_dropped_frames_pass_but_many_do_not() -> None:
+    report = evidence()
+    report["corrections"] = {f"frame_{i:08d}.png": {} for i in range(89)}
+    report["dropped"] = ["frame_00000089.png"]
+    assert arkit_refine.guard(report) is None
+    report["dropped"] = [f"frame_{i:08d}.png" for i in range(89, 99)]
+    assert "too many" in (arkit_refine.guard(report) or "")
+
+
+def test_a_dropped_frame_may_not_stay_in_the_model() -> None:
+    r = np.diag([1.0, -1.0, -1.0])
+    image = sfm.Image(
+        1, "frame_00000000.png", tuple(capture_bundle.quaternion(r)), (0, 0, 0), 1, 0, 0
+    )
+    kept: dict[str, Any] = {f"frame_{i:08d}.png": {} for i in range(1, 20)}
+    report = {**evidence(), "corrections": kept, "dropped": [image.name]}
+    records = [{"index": 0, "transform": np.eye(4).ravel().tolist()}]
+    arkit_refine.verify(sfm.Model((), (), 0, 1), records, report)
+    with pytest.raises(ValueError, match="still in the refined model"):
+        arkit_refine.verify(sfm.Model((), (image,), 1, 1), records, report)
+
+
+def test_one_glitched_frame_does_not_discard_the_refined_poses(tmp_path: Path) -> None:
+    pycolmap = pytest.importorskip("pycolmap")
+    from arkit_refine_scene import scene
+
+    source, database, frames, records, truth = scene(tmp_path, pycolmap, glitch=5)
+    work = tmp_path / "refine"
+    work.mkdir()
+    report = arkit_refine.refine(pycolmap, source, database, frames, work / "model", lens=True)
+    assert report["status"] == "accepted", report["fallbackReason"]
+    assert report["dropped"] == ["frame_00000005.png"]
+    assert report["rotationDeg"]["max"] < 2
+    model = sfm.read_model(work / "model")
+    assert model.registered == len(records) - 1
+    arkit_refine.verify(model, records, report)
+    index = [int(i.name[6:14]) for i in model.images]
+    off = np.linalg.norm(np.array([i.centre for i in model.images]) - truth[index], axis=1)
+    assert off.mean() < 0.01
+    summary = {"refinement": report, "images": [i.to_dict() for i in model.images]}
+    assert arkit_refine.verified_summary(summary)
+
+
 def test_degenerate_trajectory_cannot_claim_gravity() -> None:
     line = np.column_stack([np.arange(4), np.zeros((4, 2))]).astype(np.float64)
     with pytest.raises(ValueError, match="degenerate"):
