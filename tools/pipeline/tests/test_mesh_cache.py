@@ -37,6 +37,7 @@ def test_private_generation_verified_and_selective(tmp_path: Path) -> None:
         "poses/poses.json",
         "dense.mvs",
         "dense.ply",
+        "visibility.npz",
         "depth0000.dmap",
         "high.ply",
         "atlas.obj",
@@ -106,6 +107,7 @@ def test_two_remote_jobs_share_private_bytes_not_outputs(
             "sparse/images.bin",
             "dense.mvs",
             "dense.ply",
+            "visibility.npz",
             "depth0000.dmap",
             "neighbors.txt",
         ):
@@ -140,3 +142,22 @@ def test_two_remote_jobs_share_private_bytes_not_outputs(
     remote.execute(hit, store, tmp_path / "hit")
     assert [c[0] for c, _ in calls] == ["TextureMesh", "gltfpack"]
     assert not (tmp_path / "hit/work/dense.ply").exists()
+
+
+def test_depth_samples_confirm_visibility_in_the_capture_frame(tmp_path: Path) -> None:
+    import struct
+
+    import numpy as np
+
+    path = tmp_path / "depth0001.dmap"
+    name = b"images/one.jpg"
+    path.write_bytes(
+        struct.pack("<2sBB4IffH", b"DR", 1, 0, 2, 2, 2, 2, 0.1, 5, len(name))
+        + name
+        + struct.pack("<III", 2, 1, 2)
+        + np.stack([np.eye(3)] * 2).astype("<f8").tobytes()
+        + struct.pack("<3d4f", 1, 0, 0, 2, 0, 0, 0)
+    )
+    image, samples = cache.visible_samples(path)
+    assert image == "one.jpg"
+    np.testing.assert_array_equal(samples, [[1, 0, 2]])

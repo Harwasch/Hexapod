@@ -11,6 +11,7 @@ import hashlib
 import json
 import re
 import shutil
+import struct
 import sys
 import tempfile
 from dataclasses import replace
@@ -18,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+import numpy.typing as npt
 from PIL import Image
 
 import sfm
@@ -48,8 +50,30 @@ def plan(recipe: Recipe, params: dict[str, dict[str, Any]]) -> Recipe:
     return replace(recipe, inputs=(), stages=(replace(mesh, impl="refine_mesh_lods"),))
 
 
+def visible_samples(path: Path) -> tuple[str, npt.NDArray[np.float32]]:
+    """Backproject a sparse grid from OpenMVS HeaderDepthDataRaw in capture metres."""
+    with path.open("rb") as f:
+        magic, flags, _, _, _, w, h, _, _, length = struct.unpack("<2sBB4IffH", f.read(30))
+        if magic != b"DR" or not flags & 1 or not 0 < w * h <= 8192**2:
+            raise ValueError("invalid OpenMVS depth map")
+        name = Path(f.read(length).decode()).name
+        (count,) = struct.unpack("<I", f.read(4))
+        f.seek(4 * count, 1)
+        camera = np.fromfile(f, "<f8", 21)
+        k, rotation = camera[:9].reshape(3, 3), camera[9:18].reshape(3, 3)
+        stride = max(1, max(w, h) // 64)
+        sample = np.fromfile(f, "<f4", w * h).reshape(h, w)[::stride, ::stride]
+        y, x = np.nonzero(np.isfinite(sample) & (sample > 0))
+        rays = np.column_stack((x * stride, y * stride, np.ones(len(x)))) @ np.linalg.inv(k).T
+        return name, np.asarray(
+            (rays * sample[y, x, None]) @ rotation + camera[18:], dtype=np.float32
+        )
+
+
 def quality(root: Path) -> None:
     """High frequency energy and fraction of features matched to the sparse model."""
+    samples = dict(visible_samples(p) for p in root.glob("*.dmap"))
+    np.savez(root / "visibility.npz", allow_pickle=False, **samples)
     views = {}
     for image in sfm.read_model(root / "sparse").images:
         with Image.open(root / "images" / image.name) as photo:
@@ -81,7 +105,9 @@ def save(
         "atlas": ["atlas.obj", "atlas.mtl", "atlas*.png", "atlas*.jpg"],
     }
     if previous is None:
-        groups.update(core=["images", "quality.json"], cold=["poses", "dense.ply", "*.dmap"])
+        groups.update(
+            core=["images", "quality.json", "visibility.npz"], cold=["poses", "dense.ply", "*.dmap"]
+        )
         if (root / "revisit.json").exists():
             groups["cold"].append("revisit.json")
         receipt["frames"] = len(list((root / "images").glob("*")))

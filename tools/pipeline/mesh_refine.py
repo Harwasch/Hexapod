@@ -271,7 +271,13 @@ def local_inputs(root: Path, local: Path, focus: arkit_ingest.Focus, border: flo
         )
         if sees(image.cam_from_world() * centre, radius + border, intrinsics):
             names.append(image.name)
-    names.sort()
+    with np.load(root / "visibility.npz", allow_pickle=False) as samples:
+        names = sorted(
+            name
+            for name in names
+            if name in samples
+            and np.any(np.linalg.norm(samples[name] - centre, axis=1) <= radius + border)
+        )
     if len(names) < arkit_ingest.MIN_TRACKED_FRAMES:
         raise ValueError("too few cameras see the focus area")
     if len(names) > 120:
