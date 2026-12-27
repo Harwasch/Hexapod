@@ -472,8 +472,9 @@ surfaces while the rest of each grid remains visible.
 with its existing operator or scoped browser credential. The response is
 up to 16 recent `[sceneId, scanId]` pairs, newest first, from an overlapping
 eight-second window. Stopped, deleted and unnamed provisional visits are
-excluded. Check 350 ms after each reply and keep the five-second room
-presence check for recovery.
+excluded. Check 350 ms after each reply, slowing to two seconds after a
+minute without a new start. Keep the five-second room presence check for
+recovery.
 
 **Local simulation.** Run `node tools/bench/instant.mjs` for 24 simulated
 starts in Chromium. A red triangle must colour the centre pixel and the next

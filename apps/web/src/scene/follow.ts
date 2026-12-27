@@ -14,12 +14,17 @@ export function watchStarts(
   open: (id: string) => void,
 ) {
   let timer: number | undefined;
+  let lastStart = Date.now();
   async function check() {
     let delay = 350;
     try {
       const newest = (await read())[0];
       if (signal.aborted) return;
-      if (newest && markVisit(...newest)) open(newest[0]);
+      if (newest && markVisit(...newest)) {
+        lastStart = Date.now();
+        open(newest[0]);
+      }
+      if (Date.now() - lastStart >= 60000) delay = 2000;
     } catch {
       delay = 5000;
     }

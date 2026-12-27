@@ -438,6 +438,7 @@ def scan_starts(device: Scope, db: DbSession, response: Response) -> list[tuple[
             SceneScan.stopped_at.is_(None),
             SceneScan.started_at >= utcnow() - timedelta(seconds=8),
             (SceneScan.result != "pending") | SceneScan.joined,
+            Sensor.scene_id == Scene.id,
             Sensor.kind == "phone",
             ~Sensor.retired,
         )
