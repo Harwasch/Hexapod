@@ -178,6 +178,17 @@ CUSTOMER_ROUTES = [
     ("GET", _PLACE + "/support"),
     ("POST", _PLACE + "/support"),
     ("DELETE", _PLACE + "/support/{grant_id}"),
+    # The Simulator's agent panel. Not /agent/tasks: that queue is the home runner's,
+    # which never works on a customer's place.
+    ("GET", _SCENE + "/agent"),
+    ("GET", _SCENE + "/agent/enabled"),
+    ("PUT", _SCENE + "/agent/enabled"),
+    ("GET", _SCENE + "/agent/versions/{version}"),
+    ("GET", _SCENE + "/agent/versions/{version}/compare"),
+    ("GET", _SCENE + "/agent/versions/{version}/elements/{key}/mesh"),
+    ("POST", _SCENE + "/agent/versions/{version}/edits"),
+    ("POST", _SCENE + "/agent/versions/{version}/restore"),
+    ("POST", _SCENE + "/agent/rollback/{version}"),
 ]
 #: Where a phone key, handoff token, Tapo code or browser session is worth presenting: the
 #: handlers of exactly these routes verify it. On any other route an unrecognised bearer is
@@ -550,7 +561,9 @@ def _check_owners(
     for slot, value, owner in owners_of(db, params):
         if owner == caller.owner_id:
             continue
-        place = _place_of(db, slot, value) if caller.founder else None
+        # The modeling worker runs on our personal plans: a support grant is not for it.
+        granted = caller.founder and caller.kind != "agent"
+        place = _place_of(db, slot, value) if granted else None
         grant = _grant(db, place, owner) if place is not None else None
         if grant is None:
             raise NotFoundError(slot.removesuffix("_id"), value)
@@ -588,9 +601,7 @@ def visible_owners(request: Request, db: Session) -> tuple[list[uuid.UUID], list
         return [], list(_all_live_places(db))
     if caller.owner_id is None:
         return [], []
-    if caller.kind == "anonymous":
-        return [caller.owner_id], []
-    if not caller.founder:
+    if not caller.founder or caller.kind == "agent":  # an anonymous reader is never the founder
         return [caller.owner_id], []
     now = utcnow()
     granted = list(

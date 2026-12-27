@@ -110,6 +110,12 @@ class Settings(BaseSettings):
     api_service_keys: str | None = Field(default=None, repr=False)
     # Separate credential scoped to the modeling service (app.api.deps).
     agent_write_token: str | None = Field(default=None, repr=False)
+    # The deployed Modal app whose `judge_place` scores proposals from a customer's own
+    # agent (services/model_judge.py), e.g. "hex-agent". Unset: propose_model answers
+    # judge_unavailable. The cents are the most one call can cost (an L4 for 300 s is
+    # about 8), reserved against the scan's 500.
+    agent_judge_app: str = ""
+    agent_judge_cents: int = Field(default=10, ge=1, le=500)
 
     # OIDC workspaces and the legacy single-operator pilot are separate auth modes.
     land_document_workspace_quota_bytes: int = Field(
@@ -220,13 +226,13 @@ class Settings(BaseSettings):
 
     # Mission planning agent. With a key the plan drafter calls Claude through the official
     # SDK; without one it falls back to a rule-based drafter and says so in every draft.
-    ask_model: str = "claude-opus-5"
+    ask_model: str = "claude-opus-5-6"
     ask_analysis_app: str = "hex-analysis"
     ask_analysis_enabled: bool = False
     ask_reasoner: Literal["claude", "mock"] = "claude"
     ask_mode: Literal["live", "replay"] = "live"
     anthropic_api_key: str | None = None
-    anthropic_model: str = "claude-opus-5"
+    anthropic_model: str = "claude-opus-5-6"
 
     # Local 3D Tiles served by the API at /api/v1/tiles. **Development only.** The
     # container image built from infra/api.Dockerfile copies apps/api/ and the two

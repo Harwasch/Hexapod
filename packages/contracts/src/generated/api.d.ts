@@ -3366,7 +3366,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Read */
+        /**
+         * Read
+         * @description Cheap enough to poll: the record, the switch and one page of steps, three reads.
+         */
         get: operations["read_api_v1_scenes__scene_id__agent_get"];
         put?: never;
         post?: never;
@@ -3402,7 +3405,14 @@ export interface paths {
         };
         /** Get Enabled */
         get: operations["get_enabled_api_v1_scenes__scene_id__agent_enabled_get"];
-        /** Set Enabled */
+        /**
+         * Set Enabled
+         * @description The person's yes or withdrawal. Every call is recorded in agent_consents.
+         *
+         *     Only the place's owner reaches this (the modeling worker's token and place keys are
+         *     refused): the signed-in customer, or us with the write token on our own places.
+         *     "open" marks a development API with no token.
+         */
         put: operations["set_enabled_api_v1_scenes__scene_id__agent_enabled_put"];
         post?: never;
         delete?: never;
@@ -3493,6 +3503,93 @@ export interface paths {
         get: operations["model_api_v1_scenes__scene_id__agent_versions__version__get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/scenes/{scene_id}/agent/versions/{version}/compare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Compare
+         * @description Held-out photo and render pairs from the judge's stored renders, and the version's
+         *     measurements: the Simulator's compare view. No new GPU work. The owner's view only:
+         *     the modeling worker's token and place keys cannot reach it.
+         */
+        get: operations["compare_api_v1_scenes__scene_id__agent_versions__version__compare_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/scenes/{scene_id}/agent/versions/{version}/edits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Edit
+         * @description The owner moves or hides objects of the latest version. Not judged: the version
+         *     says `provenance: edited` and keeps its parent's scores. Parts and mesh bytes stay as
+         *     built; offsets compose. Only the owner's write token reaches this (the modeling
+         *     worker's token and place keys do not).
+         */
+        post: operations["edit_api_v1_scenes__scene_id__agent_versions__version__edits_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/scenes/{scene_id}/agent/versions/{version}/elements/{key}/mesh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Object Mesh
+         * @description One object's full triangle mesh, in place metres with +Y up (gravity-aligned): its
+         *     stored geometry (or its box parts) with the owner's offset applied. `auto` answers
+         *     triangles-v1 up to 1 MB, else an indexed GLB.
+         */
+        get: operations["object_mesh_api_v1_scenes__scene_id__agent_versions__version__elements__key__mesh_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/scenes/{scene_id}/agent/versions/{version}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore
+         * @description The Simulator's Restore: a new version copying `version`, edits included.
+         */
+        post: operations["restore_api_v1_scenes__scene_id__agent_versions__version__restore_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5395,6 +5492,10 @@ export interface components {
         };
         /** AgentEnabled */
         AgentEnabled: {
+            /** Consentat */
+            consentAt?: string | null;
+            /** Consentsource */
+            consentSource?: ("simulator" | "web" | "api") | null;
             /** Enabled */
             enabled: boolean;
         };
@@ -5402,7 +5503,7 @@ export interface components {
         AgentStatus: {
             /**
              * Agentenabled
-             * @default true
+             * @default false
              */
             agentEnabled?: boolean;
             /**
@@ -5426,7 +5527,9 @@ export interface components {
              * Steps
              * @default []
              */
-            steps?: components["schemas"]["Step"][];
+            steps?: components["schemas"]["StepRecord"][];
+            /** Stepsbefore */
+            stepsBefore?: number | null;
             /**
              * Tasks
              * @default []
@@ -5437,6 +5540,17 @@ export interface components {
              * @default []
              */
             versions?: components["schemas"]["ModelVersion"][];
+        };
+        /** AgentSwitch */
+        AgentSwitch: {
+            /** Enabled */
+            enabled: boolean;
+            /**
+             * Source
+             * @default api
+             * @enum {string}
+             */
+            source?: "simulator" | "web" | "api";
         };
         /**
          * AlignmentCapRead
@@ -7444,6 +7558,21 @@ export interface components {
              */
             source?: "vision-llm";
         };
+        /**
+         * ComparePair
+         * @description One held-out camera: its photo and the judge's render of the version, as 15-minute
+         *     links, with that camera's measurements where the version kept them.
+         */
+        ComparePair: {
+            before?: components["schemas"]["Metrics"] | null;
+            /** Photourl */
+            photoUrl: string;
+            /** Ref */
+            ref: string;
+            /** Renderurl */
+            renderUrl: string;
+            score?: components["schemas"]["Metrics"] | null;
+        };
         /** Comparison */
         Comparison: {
             depthMm: components["schemas"]["MetricDecision"];
@@ -8039,18 +8168,34 @@ export interface components {
         ElementCreate: {
             /** Bounds */
             bounds: number[];
+            box?: components["schemas"]["OrientedBox"] | null;
             /** Class */
             class: string;
             /** Devicems */
             deviceMs?: number | null;
             /** Evidencerefs */
             evidenceRefs: string[];
+            /** Footprint */
+            footprint?: number[][] | null;
+            /**
+             * Hidden
+             * @default false
+             */
+            hidden?: boolean;
+            /** Hinge */
+            hinge?: ("left" | "right" | "top") | null;
             /** Id */
             id: string;
             /** Layer */
             layer: string;
             /** Lod */
             lod?: number | null;
+            /** Material */
+            material?: ("wood" | "metal" | "fabric" | "soil" | "stone" | "glass" | "plastic" | "other") | null;
+            /** Movable */
+            movable?: boolean | null;
+            /** Offset */
+            offset?: number[] | null;
             /** Parts */
             parts?: components["schemas"]["TilePart"][] | null;
             /** Pose */
@@ -8059,7 +8204,7 @@ export interface components {
              * Provenance
              * @enum {string}
              */
-            provenance: "observed" | "inferred" | "predicted" | "unknown";
+            provenance: "observed" | "inferred" | "predicted" | "unknown" | "edited";
             /** Receivedms */
             receivedMs?: number | null;
             /** Source */
@@ -8073,6 +8218,7 @@ export interface components {
         ElementRead: {
             /** Bounds */
             bounds: number[];
+            box?: components["schemas"]["OrientedBox"] | null;
             /** Class */
             class: string;
             /**
@@ -8084,12 +8230,27 @@ export interface components {
             deviceMs?: number | null;
             /** Evidencerefs */
             evidenceRefs: string[];
+            /** Footprint */
+            footprint?: number[][] | null;
+            /**
+             * Hidden
+             * @default false
+             */
+            hidden?: boolean;
+            /** Hinge */
+            hinge?: ("left" | "right" | "top") | null;
             /** Id */
             id: string;
             /** Layer */
             layer: string;
             /** Lod */
             lod?: number | null;
+            /** Material */
+            material?: ("wood" | "metal" | "fabric" | "soil" | "stone" | "glass" | "plastic" | "other") | null;
+            /** Movable */
+            movable?: boolean | null;
+            /** Offset */
+            offset?: number[] | null;
             /** Parts */
             parts?: components["schemas"]["TilePart"][] | null;
             /** Pose */
@@ -8098,7 +8259,7 @@ export interface components {
              * Provenance
              * @enum {string}
              */
-            provenance: "observed" | "inferred" | "predicted" | "unknown";
+            provenance: "observed" | "inferred" | "predicted" | "unknown" | "edited";
             /** Receivedms */
             receivedMs?: number | null;
             /** Source */
@@ -11825,6 +11986,11 @@ export interface components {
             /** Source */
             source: string;
         };
+        /** ModelEdits */
+        ModelEdits: {
+            /** Edits */
+            edits: components["schemas"]["ObjectEdit"][];
+        };
         /** ModelVersion */
         ModelVersion: {
             /**
@@ -11836,22 +12002,25 @@ export interface components {
              * Author
              * @enum {string}
              */
-            author: "opus" | "astra";
+            author: "opus" | "astra" | "customer" | "owner";
             before: components["schemas"]["Metrics"];
             /** Changed */
             changed: string[];
             comparison?: components["schemas"]["Comparison"] | null;
+            /**
+             * Provenance
+             * @default inferred
+             * @enum {string}
+             */
+            provenance?: "inferred" | "edited";
             /** Region */
             region: string;
             /** Removed */
             removed: string[];
             /** Restored */
             restored?: number | null;
-            /**
-             * Reviewer
-             * @enum {string}
-             */
-            reviewer: "opus" | "astra";
+            /** Reviewer */
+            reviewer: ("opus" | "astra" | "judge") | null;
             score: components["schemas"]["Metrics"];
             /** Version */
             version: number;
@@ -11904,10 +12073,19 @@ export interface components {
             /** Title */
             title: string;
         };
-        /** Nudge */
+        /**
+         * Nudge
+         * @description A request for another modeling pass. The Simulator's Run button sends only its source.
+         */
         Nudge: {
+            /**
+             * Source
+             * @default owner
+             * @enum {string}
+             */
+            source?: "owner" | "simulator";
             /** Text */
-            text: string;
+            text?: string | null;
         };
         /** ObjectClass */
         ObjectClass: {
@@ -11935,6 +12113,19 @@ export interface components {
             primitive: "box" | "cylinder" | "capsule";
             /** Version */
             version: number;
+        };
+        /** ObjectEdit */
+        ObjectEdit: {
+            /** Class */
+            class?: string | null;
+            /** Hidden */
+            hidden?: boolean | null;
+            /** Id */
+            id: string;
+            /** Movable */
+            movable?: boolean | null;
+            /** Pose */
+            pose?: number[] | null;
         };
         /** ObjectEvidence */
         ObjectEvidence: {
@@ -12022,8 +12213,21 @@ export interface components {
         ObjectModel: {
             /** Bounds */
             bounds: number[];
+            /** Class */
+            class?: string | null;
+            /** Edited */
+            edited?: number | null;
+            /**
+             * Hidden
+             * @default false
+             */
+            hidden?: boolean;
+            /** Hinge */
+            hinge?: ("left" | "right" | "top") | null;
             /** Key */
             key: string;
+            /** Material */
+            material?: ("wood" | "metal" | "fabric" | "soil" | "stone" | "glass" | "plastic" | "other") | null;
             /** Meshbase64 */
             meshBase64?: string | null;
             /**
@@ -12032,10 +12236,16 @@ export interface components {
              * @enum {string}
              */
             meshFormat?: "triangles-v1" | "photo-v1";
+            /** Movable */
+            movable?: boolean | null;
             /** Name */
             name: string;
+            /** Offset */
+            offset?: number[] | null;
             /** Parts */
             parts: components["schemas"]["TilePart"][];
+            /** Pinned */
+            pinned?: ("class" | "movable")[];
             /**
              * Stage
              * @enum {string}
@@ -12110,6 +12320,18 @@ export interface components {
              * @constant
              */
             type: "offer";
+        };
+        /**
+         * OrientedBox
+         * @description Gravity-aligned: rotation is about +Y only. `size` is full extents (x, y, z).
+         */
+        OrientedBox: {
+            /** Center */
+            center: number[];
+            /** Rotation */
+            rotation: number[];
+            /** Size */
+            size: number[];
         };
         /**
          * OrphanObject
@@ -13222,6 +13444,11 @@ export interface components {
             /** Revisions */
             revisions: components["schemas"]["RevisionRead"][];
             version: components["schemas"]["ModelVersion"];
+            /**
+             * Warnings
+             * @default []
+             */
+            warnings?: string[];
         };
         /**
          * PublicParcelRequest
@@ -14443,7 +14670,7 @@ export interface components {
         SceneRead: {
             /**
              * Agentenabled
-             * @default true
+             * @default false
              */
             agentEnabled?: boolean;
             /** Buildjobid */
@@ -15708,6 +15935,41 @@ export interface components {
             updatedAt: string;
         };
         /**
+         * StepRecord
+         * @description A stored step: the runner's lease steps and every MCP tool call, oldest first.
+         */
+        StepRecord: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "building" | "checking" | "reviewing" | "touches" | "blocked" | "rejected" | "done" | "reserve" | "tool" | "warning";
+            /** At */
+            at?: string | null;
+            /**
+             * Costcents
+             * @default 0
+             */
+            costCents?: number;
+            /** Lease */
+            lease?: string | null;
+            /** Note */
+            note?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /**
+             * Reservecents
+             * @default 0
+             */
+            reserveCents?: number;
+            /** Scheduleseconds */
+            scheduleSeconds?: number | null;
+            /** Seq */
+            seq: number;
+            /** Tool */
+            tool?: string | null;
+        };
+        /**
          * StorageReconciliation
          * @description One pass over the prefixes this system owns, against the rows that claim them.
          */
@@ -15744,27 +16006,23 @@ export interface components {
              * Author
              * @enum {string}
              */
-            author: "opus" | "astra";
+            author: "opus" | "astra" | "customer" | "owner";
             before: components["schemas"]["Metrics"];
             comparison?: components["schemas"]["Comparison"] | null;
             /** Evidence */
             evidence: string[];
             /** Held */
             held: string[];
-            /**
-             * Lease
-             * Format: uuid
-             */
-            lease: string;
+            /** Judgerun */
+            judgeRun?: string | null;
+            /** Lease */
+            lease?: string | null;
             /** Objects */
             objects: components["schemas"]["ObjectModel"][];
             /** Parent */
             parent: number;
-            /**
-             * Reviewer
-             * @enum {string}
-             */
-            reviewer: "opus" | "astra";
+            /** Reviewer */
+            reviewer: ("opus" | "astra" | "judge") | null;
             /** Samples */
             samples?: components["schemas"]["CameraSample"][];
             score: components["schemas"]["Metrics"];
@@ -16073,6 +16331,12 @@ export interface components {
             id: string;
             /** Region */
             region?: string | null;
+            /**
+             * Source
+             * @default owner
+             * @enum {string}
+             */
+            source?: "owner" | "simulator";
             /** Text */
             text: string;
         };
@@ -16275,6 +16539,21 @@ export interface components {
             meanChange: number | null;
             /** Observations */
             observations: components["schemas"]["VegetationObservation"][];
+        };
+        /** VersionCompare */
+        VersionCompare: {
+            before: components["schemas"]["Metrics"];
+            comparison: components["schemas"]["Comparison"] | null;
+            /** Pairs */
+            pairs: components["schemas"]["ComparePair"][];
+            /**
+             * Provenance
+             * @enum {string}
+             */
+            provenance: "inferred" | "edited";
+            score: components["schemas"]["Metrics"];
+            /** Version */
+            version: number;
         };
         /** VersionReference */
         VersionReference: {
@@ -16730,6 +17009,7 @@ export type SchemaActivitySpan = components['schemas']['ActivitySpan'];
 export type SchemaAgeConfirmation = components['schemas']['AgeConfirmation'];
 export type SchemaAgentEnabled = components['schemas']['AgentEnabled'];
 export type SchemaAgentStatus = components['schemas']['AgentStatus'];
+export type SchemaAgentSwitch = components['schemas']['AgentSwitch'];
 export type SchemaAlignmentCapRead = components['schemas']['AlignmentCapRead'];
 export type SchemaAnchor = components['schemas']['Anchor'];
 export type SchemaAppearancePackage = components['schemas']['AppearancePackage'];
@@ -16826,6 +17106,7 @@ export type SchemaClarificationOption = components['schemas']['ClarificationOpti
 export type SchemaCoarseLocation = components['schemas']['CoarseLocation'];
 export type SchemaCommandRequest = components['schemas']['CommandRequest'];
 export type SchemaCommandResult = components['schemas']['CommandResult'];
+export type SchemaComparePair = components['schemas']['ComparePair'];
 export type SchemaComparison = components['schemas']['Comparison'];
 export type SchemaConsistencyRequest = components['schemas']['ConsistencyRequest'];
 export type SchemaConsistencyResult = components['schemas']['ConsistencyResult'];
@@ -17046,6 +17327,7 @@ export type SchemaMetricDecision = components['schemas']['MetricDecision'];
 export type SchemaMetrics = components['schemas']['Metrics'];
 export type SchemaMissingObject = components['schemas']['MissingObject'];
 export type SchemaModelDraft = components['schemas']['ModelDraft'];
+export type SchemaModelEdits = components['schemas']['ModelEdits'];
 export type SchemaModelVersion = components['schemas']['ModelVersion'];
 export type SchemaMoveScan = components['schemas']['MoveScan'];
 export type SchemaMultiPolygon = components['schemas']['MultiPolygon'];
@@ -17053,6 +17335,7 @@ export type SchemaMvtSource = components['schemas']['MvtSource'];
 export type SchemaNotCountedRead = components['schemas']['NotCountedRead'];
 export type SchemaNudge = components['schemas']['Nudge'];
 export type SchemaObjectClass = components['schemas']['ObjectClass'];
+export type SchemaObjectEdit = components['schemas']['ObjectEdit'];
 export type SchemaObjectEvidence = components['schemas']['ObjectEvidence'];
 export type SchemaObjectInstance = components['schemas']['ObjectInstance'];
 export type SchemaObjectiveAssessment = components['schemas']['ObjectiveAssessment'];
@@ -17062,6 +17345,7 @@ export type SchemaObjectPart = components['schemas']['ObjectPart'];
 export type SchemaObservation = components['schemas']['Observation'];
 export type SchemaObservedAtSource = components['schemas']['ObservedAtSource'];
 export type SchemaOffer = components['schemas']['Offer'];
+export type SchemaOrientedBox = components['schemas']['OrientedBox'];
 export type SchemaOrphanObject = components['schemas']['OrphanObject'];
 export type SchemaOutline = components['schemas']['Outline'];
 export type SchemaOutlinePoint = components['schemas']['OutlinePoint'];
@@ -17234,6 +17518,7 @@ export type SchemaStatedAccuracy = components['schemas']['StatedAccuracy'];
 export type SchemaStatusEvent = components['schemas']['StatusEvent'];
 export type SchemaStep = components['schemas']['Step'];
 export type SchemaStepProgress = components['schemas']['StepProgress'];
+export type SchemaStepRecord = components['schemas']['StepRecord'];
 export type SchemaStorageReconciliation = components['schemas']['StorageReconciliation'];
 export type SchemaStoredModel = components['schemas']['StoredModel'];
 export type SchemaSuggestion = components['schemas']['Suggestion'];
@@ -17265,6 +17550,7 @@ export type SchemaVector3 = components['schemas']['Vector3'];
 export type SchemaVegetationObservation = components['schemas']['VegetationObservation'];
 export type SchemaVegetationPeriod = components['schemas']['VegetationPeriod'];
 export type SchemaVegetationTimeline = components['schemas']['VegetationTimeline'];
+export type SchemaVersionCompare = components['schemas']['VersionCompare'];
 export type SchemaVersionReference = components['schemas']['VersionReference'];
 export type SchemaWeakArea = components['schemas']['WeakArea'];
 export type SchemaWeakAreasRead = components['schemas']['WeakAreasRead'];
@@ -31384,7 +31670,9 @@ export interface operations {
     };
     read_api_v1_scenes__scene_id__agent_get: {
         parameters: {
-            query?: never;
+            query?: {
+                stepsBefore?: number | null;
+            };
             header?: never;
             path: {
                 scene_id: string;
@@ -31571,7 +31859,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AgentEnabled"];
+                "application/json": components["schemas"]["AgentSwitch"];
             };
         };
         responses: {
@@ -31886,6 +32174,250 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StoredModel"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    compare_api_v1_scenes__scene_id__agent_versions__version__compare_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionCompare"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    edit_api_v1_scenes__scene_id__agent_versions__version__edits_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelEdits"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Publication"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    object_mesh_api_v1_scenes__scene_id__agent_versions__version__elements__key__mesh_get: {
+        parameters: {
+            query?: {
+                format?: "auto" | "triangles-v1" | "glb";
+            };
+            header?: never;
+            path: {
+                key: string;
+                scene_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description triangles-v1, or a binary GLB when that would pass 1 MB. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": unknown;
+                    "model/gltf-binary": unknown;
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    restore_api_v1_scenes__scene_id__agent_versions__version__restore_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Publication"];
                 };
             };
             /** @description Missing or wrong write token */

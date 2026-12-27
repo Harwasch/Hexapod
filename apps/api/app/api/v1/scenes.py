@@ -45,6 +45,7 @@ from app.schemas import scene as s
 from app.services import (
     activity,
     browser_pairing,
+    held_split,
     keyframes,
     live_wake,
     place_graph,
@@ -705,6 +706,9 @@ def append(
             ):
                 raise ConflictError("Element changed since preview was built")
         if value.op == "upsert" and value.element:
+            edited = any(getattr(value.element, name) not in (None, False) for name in s.MODEL_ONLY)
+            if edited and not target.startswith(MODEL_PREFIX):
+                raise InvalidInputError("Only agent model objects carry edits and object hints")
             if value.element.received_ms is None:
                 # One server clock for every sensor: stamp receipt here.
                 value.element.received_ms = int(now.timestamp() * 1000)
@@ -714,7 +718,8 @@ def append(
                     id=key,
                     version=head.version,
                     created_at=effective,
-                    data=value.element.model_dump(),
+                    # Other elements' rows stay as they were before model edits existed.
+                    data=value.element.model_dump(exclude=None if edited else set(s.MODEL_ONLY)),
                 )
             )
     elif value.op == "event":
@@ -1019,14 +1024,11 @@ def preview(
             content,
             lambda: place_lod.small_keyframe(content, longest),
         )
-    return Response(
-        content,
-        media_type="application/octet-stream",
-        headers={
-            "Cache-Control": "private, no-store",
-            "X-Content-Type-Options": "nosniff",
-        },
-    )
+    headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+    if max is None:
+        # The held-out split's input: the stored bytes, before any read-time correction.
+        headers[held_split.HEADER] = held_split.digest(row.content).hex()
+    return Response(content, media_type="application/octet-stream", headers=headers)
 
 
 @router.post("/phone/{scan_id}/stop", dependencies=[RequireWriteOrPhoneKey])

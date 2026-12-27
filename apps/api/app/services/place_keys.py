@@ -28,17 +28,21 @@ DEFAULT_TTL = timedelta(hours=24)
 MAX_TTL = timedelta(days=30)
 MAX_LIVE_PER_PLACE = 20
 
+#: Names no place: its tools work on the key's own (app/api/v1/mcp.py).
+MCP = "/api/v1/mcp"
+#: GET and DELETE answer 405, which is how a client learns there is no stream or session.
+_MCP = (("POST", MCP), ("GET", MCP), ("DELETE", MCP))
 _SCENE = "/api/v1/scenes/{scene_id}"
 _PLACE = "/api/v1/places/{scene_id}"
+#: No keyframe pixels (previews, thumbnails, library files): some are held out to judge
+#: proposals, and an agent with a place key must never see those. Its frames come from
+#: the MCP tools, which serve training frames only.
 _READS = (
     "",
     "/snapshot",
     "/lod",
     "/lod/mesh/{level}",
     "/library",
-    "/library/{kind}/{version}/{key}",
-    "/previews/{version}",
-    "/thumbnail/{version}",
     "/versions",
     "/events",
     "/elements",
@@ -51,13 +55,12 @@ SCOPES: dict[str, tuple[tuple[str, str], ...]] = {
         *tuple(("GET", _SCENE + tail) for tail in _READS),
         ("GET", _PLACE + "/scenes"),
         ("GET", _PLACE + "/lod"),
+        ("GET", _SCENE + "/agent/versions/{version}/elements/{key}/mesh"),
+        *_MCP,
     ),
     "model:propose": (
-        ("GET", _SCENE + "/agent"),
-        ("GET", _SCENE + "/agent/versions/{version}"),
-        ("POST", _SCENE + "/agent/claim"),
-        ("POST", _SCENE + "/agent/steps"),
-        ("POST", _SCENE + "/agent/versions"),
+        # Not the runner's own routes: they take the caller's judge scores on trust.
+        *_MCP,
     ),
     # Sensor role only: scenes.room_grant refuses any other role for a place key.
     "sensor:publish": (("POST", _SCENE + "/token"),),
@@ -139,6 +142,8 @@ def allow(grant: PlaceGrant, method: str, path: str, params: dict[str, object]) 
         for m, pattern in _PATTERNS.get(scope, ())
     ):
         raise ForbiddenError("Outside this key's scopes.")
+    if path == MCP:
+        return
     place = params.get("scene_id", params.get("place_id"))
     if place is None or str(place) != str(grant.scene_id):
         raise ForbiddenError("This key is for another place.")

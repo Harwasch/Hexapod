@@ -5,8 +5,8 @@ function active(): AgentStatus {
   const id = crypto.randomUUID();
   return {
     steps: [
-      { action: "building", lease: id },
-      { action: "blocked", lease: id, reason: "Budget" },
+      { seq: 1, action: "building", lease: id },
+      { seq: 2, action: "blocked", lease: id, reason: "Budget" },
     ],
     versions: [
       {

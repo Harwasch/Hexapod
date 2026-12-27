@@ -3,7 +3,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from geoalchemy2 import Geography
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, String, text, true
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, String, false, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -23,7 +23,8 @@ class Scene(UUIDPrimaryKeyMixin, Base):
         server_default=text(f"'{FOUNDER_ACCOUNT_ID}'::uuid"),
     )
     phone_owned: Mapped[bool] = mapped_column(default=False)
-    agent_enabled: Mapped[bool] = mapped_column(server_default=true())
+    # Off until the person says yes (legal requirement B1; agent_consents keeps the record).
+    agent_enabled: Mapped[bool] = mapped_column(server_default=false())
     keep_improving: Mapped[bool] = mapped_column(default=False)
     centre: Mapped[Any | None] = mapped_column(Geography("POINT", srid=4326, spatial_index=False))
     version: Mapped[int] = mapped_column(default=0)

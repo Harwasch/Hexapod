@@ -14,7 +14,7 @@ from mcp.server.fastmcp import FastMCP
 from agent.tools import endpoint
 from agent.workspace import Blocked
 
-OPUS = "claude-opus-5-5"
+OPUS = "claude-opus-5-6"
 ASTRA = "gpt-6.3-astra"
 
 

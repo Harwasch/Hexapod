@@ -9,6 +9,7 @@ from typing import Any
 import cv2
 import moderngl as gl
 import numpy as np
+from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 
 from agent.geometry import Frame, Part, rgb
 from agent.photo_patch import Patch
@@ -210,6 +211,27 @@ def triangles(encoded: str) -> Geometry:
     )
 
 
+def placed(surface: Geometry, offset: list[float] | None) -> Geometry:
+    """The owner's edit: a rigid move in the place frame, after the object as built."""
+    if offset is None:
+        return surface
+    turn = Rotation.from_quat(offset[3:]).as_matrix()
+    vertices = surface.vertices.copy()
+    vertices[:, :3] = vertices[:, :3] @ turn.T + offset[:3]
+    return Geometry(vertices, surface.faces, surface.texture)
+
+
 def geometry(objects: list[dict]) -> list[Geometry]:
-    parts = [Part.load(p) for obj in objects if not obj.get("meshBase64") for p in obj["parts"]]
-    return [boxes(parts), *(asset(o) for o in objects if o.get("meshBase64"))]
+    """What the viewer draws: hidden objects are left out and moved ones are moved."""
+    shown = [o for o in objects if not o.get("hidden")]
+    still = [o for o in shown if not o.get("meshBase64") and o.get("offset") is None]
+    moved = [o for o in shown if not o.get("meshBase64") and o.get("offset") is not None]
+
+    def built(rows: list[dict]) -> Geometry:
+        return boxes([Part.load(p) for obj in rows for p in obj["parts"]])
+
+    return [
+        built(still),
+        *(placed(built([o]), o["offset"]) for o in moved),
+        *(placed(asset(o), o.get("offset")) for o in shown if o.get("meshBase64")),
+    ]

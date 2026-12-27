@@ -90,6 +90,10 @@ def studio_tools(job: Studio) -> FastMCP:
     async def shell(command: str) -> str:
         """Full bash in /job. Python, git, node (three), blender -b -t 4. Each step commits.
         Write scene.json as an array of {key,name,stage:shell|big|small|movers,parts:[{pose:[x,y,z,qx,qy,qz,qw],size:[x,y,z],color:RGB_integer}]}.
+        Give each object you separate its hints where the evidence shows them: class (chair,
+        table, door, rock...), movable (true/false), material (wood|metal|fabric|soil|stone|
+        glass|plastic|other) and, for a door, hinge (left|right|top). Omit what is unknown.
+        Movable objects must not sink >1 cm into each other or the shell.
         Keep imported .atx textures via agent.scene_parts.Scene. For flat assets replace
         parts with "mesh":"item.tri". Convert GLB, USD or .blend with
         blender -b -t 4 --factory-startup --disable-autoexec --python-exit-code 1 -P /asset.py -- source.glb item.tri
