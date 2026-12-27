@@ -153,10 +153,10 @@ async def test_model_start_never_blocks_the_observer(monkeypatch):
 
 
 async def test_rendered_holdout_with_cached_export():
-    from movers.detector import CACHE, Detector
+    from movers.detector import Detector, model_dir
     from sim.people import evaluate
 
-    if not (CACHE / "nano.onnx").is_file():
+    if not (model_dir() / "nano.onnx").is_file():
         pytest.skip("Offline suite: run python -m sim.people to fetch the pinned export")
     scores = await evaluate(Detector())
     assert not scores["night"].fp and not scores["light"].fp

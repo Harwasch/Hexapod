@@ -1,6 +1,7 @@
 """CPU RF-DETR. Only the audited Apache-2.0 exports listed here may run."""
 
 import hashlib
+import os
 import shutil
 import tempfile
 from dataclasses import dataclass
@@ -10,7 +11,9 @@ from urllib.request import urlopen
 import cv2
 import numpy as np
 
-CACHE = Path.home() / ".cache/tapo-bridge-tools/people"
+
+def model_dir() -> Path:
+    return Path(os.getenv("LIVE_PEOPLE_MODELS") or "~/.cache/worldops/models").expanduser()
 
 
 @dataclass(frozen=True)
@@ -45,8 +48,10 @@ EXPORTS = {
 }
 
 
-def weights(name: str, folder: Path = CACHE) -> Path:
+def weights(name: str, folder: Path | None = None) -> Path:
     spec = EXPORTS[name]
+    if folder is None:
+        folder = model_dir()
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{name}.onnx"
     if not path.exists():

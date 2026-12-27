@@ -8,6 +8,31 @@ import pytest
 from movers import detector
 
 
+@pytest.mark.parametrize("override", [None, "~/custom"])
+def test_preloaded_nano_uses_per_user_or_configured_cache_offline(tmp_path, monkeypatch, override):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    if override is None:
+        monkeypatch.delenv("LIVE_PEOPLE_MODELS", raising=False)
+        folder = tmp_path / ".cache/worldops/models"
+    else:
+        monkeypatch.setenv("LIVE_PEOPLE_MODELS", override)
+        folder = tmp_path / "custom"
+    body = b"verified fixture"
+    spec = detector.Export("revision", hashlib.sha256(body).hexdigest(), len(body), 384)
+    monkeypatch.setitem(detector.EXPORTS, "nano", spec)
+    monkeypatch.setattr(
+        detector, "urlopen", Mock(side_effect=AssertionError("unexpected download"))
+    )
+
+    folder.mkdir(parents=True)
+    path = folder / "nano.onnx"
+    path.write_bytes(body)
+    assert detector.weights("nano") == path
+    path.write_bytes(b"x" * len(body))
+    with pytest.raises(ValueError, match="digest"):
+        detector.weights("nano")
+
+
 def test_only_verified_export_can_be_loaded(tmp_path, monkeypatch):
     body = b"test"
     spec = detector.Export("revision", hashlib.sha256(body).hexdigest(), len(body), 384)
