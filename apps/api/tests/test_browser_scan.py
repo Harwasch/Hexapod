@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from app.api.v1.scenes import append
 from app.config import get_settings
 from app.models import Capture, CaptureFile, Job
+from app.models.account import Account
 from app.models.base import utcnow
 from app.models.enums import CaptureKind, UploadStatus
 from app.models.scene import Scene, SceneScan, Sensor
@@ -164,6 +165,19 @@ def test_a_recording_cannot_name_another_places_camera(db: Session) -> None:
     broken, _ = recording(db, place, stranger, sensorId="nope")
     with pytest.raises(InvalidInputError):
         ready(db, broken)
+
+
+def test_a_recording_cannot_join_another_owners_place(db: Session) -> None:
+    place, sensor = camera(db)
+    customer = Account(principal_id="camera-customer")
+    db.add(customer)
+    db.flush()
+    capture, _ = recording(db, place, sensor)
+    capture.owner_id = customer.id
+    db.commit()
+    with pytest.raises(NotFoundError):
+        ready(db, capture)
+    assert db.scalars(select(Job)).all() == [] and db.scalars(select(SceneScan)).all() == []
 
 
 def test_completing_the_upload_starts_the_build_and_never_fails_it(
