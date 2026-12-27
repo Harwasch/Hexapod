@@ -9,6 +9,7 @@ dependencies = [
   # Room tokens and room admin.
   "livekit-api>=1.0",
   "numpy>=1.26",
+  "onnxruntime==1.26.0",
   "scipy>=1.11",
   # Frame comparison, feature matching, PnP registration of fixed cameras.
   "opencv-python-headless>=4.10",
