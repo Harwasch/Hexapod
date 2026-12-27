@@ -32,8 +32,13 @@ def database(*args: str) -> None:
 
 
 def port(kind: int = socket.SOCK_STREAM) -> int:
-    with socket.socket(type=kind) as s:
-        s.bind(("127.0.0.1", 0))
+    # Signaling is local, but LiveKit binds ICE-TCP on the wildcard address
+    # and ICE-UDP on multiple interfaces. Check all of them for conflicts.
+    dual = socket.has_dualstack_ipv6()
+    with socket.socket(socket.AF_INET6 if dual else socket.AF_INET, kind) as s:
+        if dual:
+            s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        s.bind(("", 0))
         return s.getsockname()[1]
 
 
