@@ -60,10 +60,10 @@ def at(day: int, hour: int = 3) -> datetime:
 def test_keys_round_trip_and_ignore_other_objects() -> None:
     now = datetime(2027, 3, 4, 5, 6, 7, tzinfo=UTC)
     key = db_backup.copy_key(now)
-    assert key == "db/2027/03/worldops-20270304T050607Z.dump"
+    assert key == "operations/backups/daily/2027/03/worldops-20270304T050607Z.dump"
     assert db_backup.parse_key(key) == Copy(key=key, taken_at=now)
     assert db_backup.parse_key(key + ".json") is None
-    assert db_backup.parse_key("db/2027/03/notes.dump") is None
+    assert db_backup.parse_key("operations/backups/daily/2027/03/notes.dump") is None
     assert db_backup.parse_key("models/x.dump") is None
 
 
@@ -208,6 +208,30 @@ def test_staging_keeps_production_guards() -> None:
     staging = Settings(_env_file=None, APP_ENV="staging")
     assert staging.is_production and staging.is_staging
     assert not Settings(_env_file=None, APP_ENV="development").is_production
+
+
+def test_where_copies_go() -> None:
+    """A bucket of their own when it has a key; else the private bucket, only if asked."""
+    app_storage = {
+        "object_storage_endpoint_url": "https://app.r2.example",
+        "object_storage_bucket": "private",
+        "object_storage_public_bucket": "public",
+        "object_storage_access_key": "app-key-example",
+        "object_storage_secret_key": "app-secret-example",
+    }
+    bare = {"backup_bucket": None, "backup_to_storage": False}
+    base = settings().model_copy(update=app_storage)
+    assert base.backup_target == BUCKET
+    assert base.model_copy(update=bare).backup_target is None
+    shared = base.model_copy(update=bare | {"backup_to_storage": True})
+    assert shared.backup_target == "private"
+
+    def key(chosen: Settings) -> str:
+        client: Any = db_backup.backup_client(chosen)
+        return str(client._request_signer._credentials.access_key)
+
+    assert key(shared) == "app-key-example"
+    assert key(base) == "AKIAEXAMPLEEXAMPLE"
 
 
 def test_backup_secrets_are_redacted() -> None:

@@ -17,6 +17,13 @@ on:
         type: choice
         options: [everything, api, web, scene, restore-check]
         default: everything
+  # deploy.yml calls this (targets staging and restore-check): GitHub dispatches only
+  # workflows that exist on the default branch, and deploy.yml does.
+  workflow_call:
+    inputs:
+      target:
+        type: string
+        default: everything
 
 permissions:
   contents: read
@@ -164,7 +171,8 @@ jobs:
 
   # Restores the newest production database copy into a throwaway PostGIS on this runner
   # and checks it: every table restores, the schema is at a known migration. Prints
-  # counts only, never a row. Needs read access to the backup bucket (BACKUP_READ_*).
+  # counts only, never a row. Reads BACKUP_BUCKET with BACKUP_READ_* once
+  # they exist, else the private bucket the API copies into (BACKUP_TO_STORAGE).
   restore-check:
     name: Restore the newest database copy
     if: inputs.target == 'restore-check'
@@ -172,7 +180,7 @@ jobs:
     timeout-minutes: 60
     services:
       postgis:
-        image: postgis/postgis:16-3.5
+        image: postgis/postgis:18-3.6
         env:
           POSTGRES_USER: restore
           POSTGRES_PASSWORD: restore
@@ -182,14 +190,19 @@ jobs:
           --health-cmd "pg_isready -U restore" --health-interval 5s --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@v4
-      - name: Install pg_restore 16
-        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends postgresql-client-16 > /dev/null
+      - name: Install pg_restore 18, production's major
+        run: |
+          sudo apt-get update -q > /dev/null
+          sudo apt-get install -y -q --no-install-recommends postgresql-common > /dev/null
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y > /dev/null
+          sudo apt-get install -y -q --no-install-recommends postgresql-client-18 > /dev/null
+          echo "/usr/lib/postgresql/18/bin" >> "$GITHUB_PATH"
       - name: Download, verify and restore
         env:
-          BACKUP_BUCKET: ${{ vars.BACKUP_BUCKET }}
-          BACKUP_ENDPOINT_URL: ${{ secrets.BACKUP_ENDPOINT_URL }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.BACKUP_READ_ACCESS_KEY }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_READ_SECRET_KEY }}
+          BACKUP_BUCKET: ${{ vars.BACKUP_BUCKET || vars.R2_BUCKET || 'twin-assets' }}
+          BACKUP_ENDPOINT_URL: ${{ secrets.BACKUP_ENDPOINT_URL || format('https://{0}.r2.cloudflarestorage.com', secrets.CLOUDFLARE_ACCOUNT_ID) }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.BACKUP_READ_ACCESS_KEY || secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_READ_SECRET_KEY || secrets.R2_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
           PGPASSWORD: restore
         run: python3 .github/scripts/restore_check.py

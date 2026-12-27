@@ -182,7 +182,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if warm:
         await warm_routes(app)
     backups = None
-    if app.state.settings.backup_configured and app.state.settings.is_production:
+    if app.state.settings.backup_target and app.state.settings.is_production:
         # Production and the test copy only: a checkout's database is nobody's to keep.
         from app.services.db_backup import Scheduler
 

@@ -17,7 +17,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-PREFIX = "db/"
+PREFIX = "operations/backups/daily/"
 TARGET = "postgresql://restore@localhost:5432/restore"
 
 
@@ -35,7 +35,7 @@ def newest(listing: list[dict]) -> str:
     dumps = sorted(o["Key"] for o in listing if o["Key"].endswith(".dump"))
     if not dumps:
         raise SystemExit("The backup bucket holds no database copy")
-    # Keys sort by time: db/YYYY/MM/worldops-YYYYMMDDTHHMMSSZ.dump.
+    # Keys sort by time: .../YYYY/MM/worldops-YYYYMMDDTHHMMSSZ.dump.
     return dumps[-1]
 
 

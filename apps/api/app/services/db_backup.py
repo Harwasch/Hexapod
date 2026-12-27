@@ -4,7 +4,9 @@ Neon keeps a restore window of its own (point-in-time, a few days). That covers 
 migration or a bad delete noticed quickly. It does not cover the Neon project itself
 going away, a mistake noticed after the window, or a restore someone wants to rehearse
 without touching production. So once a day the API streams `pg_dump --format=custom`
-into `BACKUP_BUCKET` and keeps the last 35 days.
+into a private bucket and keeps the last 35 days: `BACKUP_BUCKET` with a key of its own
+when that is set, else (`BACKUP_TO_STORAGE`) the app's own private bucket. The second
+survives a lost database but not a stolen app key; it is what needs no new account.
 
 **Why the API, and not a scheduled workflow or a cron machine.** The API is the one
 process that is always running (fly.toml), already holds the database URL, and is
@@ -52,8 +54,9 @@ from app.config import Settings
 
 log = logging.getLogger("twin.backup")
 
-#: Where the copies go in the backup bucket.
-PREFIX = "db/"
+#: Where the copies go, in either bucket: beside the release copies that
+#: scripts/prepare-worlds-land-release.py puts under operations/backups/.
+PREFIX = "operations/backups/daily/"
 DUMP_SUFFIX = ".dump"
 #: Arbitrary, fixed: the advisory lock two API machines take before copying.
 LOCK_KEY = 0x574F_4253  # "WOBS"
@@ -61,9 +64,9 @@ KEEP_DAILY = 14
 KEEP_WEEKLY = 5
 #: How often the scheduler looks at the newest copy's age.
 CHECK_EVERY_S = 3600.0
-#: Multipart parts for the streamed upload. R2 allows 10,000 parts: 64 MB parts take a
-#: dump up to 640 GB, far past anything a records-only database reaches.
-PART_BYTES = 64 * 1024 * 1024
+#: Multipart parts for the streamed upload, held in the API's memory two at a time. R2
+#: allows 10,000 parts, so 16 MB takes a dump up to 160 GB (the database is 0.2 GB).
+PART_BYTES = 16 * 1024 * 1024
 
 
 class ObjectStore(Protocol):
@@ -294,13 +297,18 @@ def backup_client(settings: Settings) -> ObjectStore:
     import boto3
     from botocore.config import Config
 
+    endpoint = settings.object_storage_endpoint_url
+    access, secret = settings.object_storage_access_key, settings.object_storage_secret_key
+    if settings.backup_bucket_configured:
+        endpoint = settings.backup_endpoint_url or endpoint
+        access, secret = settings.backup_access_key, settings.backup_secret_key
     return cast(
         ObjectStore,
         boto3.client(
             "s3",
-            endpoint_url=settings.backup_endpoint_url or settings.object_storage_endpoint_url,
-            aws_access_key_id=settings.backup_access_key,
-            aws_secret_access_key=settings.backup_secret_key,
+            endpoint_url=endpoint,
+            aws_access_key_id=access,
+            aws_secret_access_key=secret,
             region_name=settings.object_storage_region,
             config=Config(signature_version="s3v4", retries={"max_attempts": 5}),
         ),
@@ -381,7 +389,7 @@ class Scheduler:
     def run_once(self) -> Result | None:
         """One look: copy and prune if a copy is due, else nothing. Returns the copy."""
         settings = self._settings
-        bucket = settings.backup_bucket
+        bucket = settings.backup_target
         assert bucket
         client = self._client or backup_client(settings)
         self._client = client

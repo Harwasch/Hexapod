@@ -30,6 +30,8 @@ on:
           - web
           - preflight
           - scene-room
+          - staging
+          - restore-check
         default: everything
       enable_land:
         description: Enable Land in the web build and back up/rehearse the database before an API release
@@ -144,6 +146,14 @@ jobs:
     secrets:
       FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
       API_WRITE_TOKEN: ${{ secrets.API_WRITE_TOKEN }}
+
+  # The test copy, or a restore of the newest database copy. Neither touches production.
+  staging:
+    if: inputs.target == 'staging' || inputs.target == 'restore-check'
+    uses: ./.github/workflows/deploy-staging.yml
+    with:
+      target: ${{ inputs.target == 'restore-check' && 'restore-check' || 'everything' }}
+    secrets: inherit
 
   api:
     name: API and worker · Fly.io

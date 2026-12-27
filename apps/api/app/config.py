@@ -354,6 +354,9 @@ class Settings(BaseSettings):
     # takes no copies (Neon's own restore window is then the only backup). The endpoint
     # and region default to OBJECT_STORAGE_*'s, which is the same R2 account.
     backup_bucket: str | None = None
+    # Without a bucket of its own: put the copies in the app's private bucket, with the
+    # app's key. Covers losing the database, not losing the storage key.
+    backup_to_storage: bool = False
     backup_access_key: str | None = None
     backup_secret_key: str | None = None
     backup_endpoint_url: str | None = None
@@ -397,7 +400,14 @@ class Settings(BaseSettings):
         return self.environment.lower() == "staging"
 
     @property
-    def backup_configured(self) -> bool:
+    def backup_target(self) -> str | None:
+        """The bucket the daily database copy goes to; None takes no copies."""
+        if self.backup_bucket_configured:
+            return self.backup_bucket
+        return self.object_storage_bucket if self.backup_to_storage else None
+
+    @property
+    def backup_bucket_configured(self) -> bool:
         return bool(
             self.backup_bucket
             and self.backup_access_key

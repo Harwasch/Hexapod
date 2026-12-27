@@ -17,14 +17,15 @@ branch and R2 buckets of their own. Everything sleeps when idle.
 | Neon default branch  | Neon branch `staging`, empty, migrated by the deploy   |
 | R2 `twin-assets*`    | R2 `worldops-staging`, `worldops-staging-public`       |
 
-Deploy: Actions, **Deploy test copy** (`deploy-staging.yml`), on the branch to test. The
+Deploy: Actions, **Deploy**, target `staging` (it calls `deploy-staging.yml`), on the branch to test. The
 Fly configs are rendered from production's at deploy time (`.github/scripts/staging.py`),
 so the test copy cannot drift from what it tests. Its data is test scans only: never a
 copy of customers' scans.
 
 **Test copy first.** With the repository variable `REQUIRE_STAGING=true`, production's
 deploy (`deploy.yml`) takes only a commit that **Deploy test copy** has deployed
-successfully. `skip_staging_gate` is for emergencies and says so in the run.
+successfully (dispatched itself, so it needs that workflow on `main` first).
+`skip_staging_gate` is for emergencies and says so in the run.
 
 ### Setting it up (once)
 
@@ -44,34 +45,40 @@ successfully. `skip_staging_gate` is for emergencies and says so in the run.
 
 ## Backups
 
-| What             | How                                                                        | Kept        |
-| ---------------- | -------------------------------------------------------------------------- | ----------- |
-| Database, recent | Neon instant restore (history window, Launch plan: up to 7 days)           | 7 days      |
-| Database, daily  | The API streams `pg_dump` to `BACKUP_BUCKET` (`app/services/db_backup.py`) | 35 days     |
-| Finished models  | In the database today, so in the daily copy; R2 copy once they move        | as above    |
-| Raw scans        | R2 only, one copy (R2 stores each object redundantly)                      | as uploaded |
+| What             | How                                                                           | Kept        |
+| ---------------- | ----------------------------------------------------------------------------- | ----------- |
+| Database, recent | Neon instant restore; the current plan allows no longer (paid plans: 7 days)  | 6 hours     |
+| Database, daily  | The API streams `pg_dump` to the private bucket (`app/services/db_backup.py`) | 35 days     |
+| Finished models  | In the database today, so in the daily copy; R2 copy once they move           | as above    |
+| Raw scans        | R2 only, one copy (R2 stores each object redundantly)                         | as uploaded |
 
 35 days is also the promise a customer's full delete can keep: their data is gone from
 backups within 35 days.
 
-**Turning the daily copy on.** Bucket `worldops-backups`, with a key that opens only that
-bucket, then on `twin-api`: `fly secrets set BACKUP_BUCKET=… BACKUP_ACCESS_KEY=…
-BACKUP_SECRET_KEY=… BACKUP_CHECK_URL=…`. A copy is taken within an hour of the deploy, then
-every 24 hours. A second, read-only key for the restore check: secrets
-`BACKUP_READ_ACCESS_KEY` / `BACKUP_READ_SECRET_KEY` / `BACKUP_ENDPOINT_URL`, variable
-`BACKUP_BUCKET`.
+**Where the daily copy goes.** `BACKUP_TO_STORAGE=true` (`fly.toml`) puts it in the app's
+private bucket under `operations/backups/daily/`, with the app's key. That covers losing
+the database, not losing the storage key. Better, once someone makes them: a bucket
+`worldops-backups` with a key that opens only it, then on `twin-api`
+`fly secrets set BACKUP_BUCKET=… BACKUP_ACCESS_KEY=… BACKUP_SECRET_KEY=…`, which takes over.
+`BACKUP_CHECK_URL` adds the alert. The first copy is taken a minute after a deploy, then
+every 24 hours.
 
-**Proving it.** Actions, **Deploy test copy**, target `restore-check`: restores the newest
-copy into a throwaway PostGIS, checks its sha256, table count and migration. Run it after
-turning backups on, and monthly.
+**Proving it.** Actions, **Deploy**, target `restore-check`: restores the newest copy into a
+throwaway PostgreSQL 18 with PostGIS and checks its sha256, table count and migration. It
+uses the private bucket's key until `BACKUP_READ_ACCESS_KEY` / `BACKUP_READ_SECRET_KEY` /
+`BACKUP_ENDPOINT_URL` and the variable `BACKUP_BUCKET` exist. Run it monthly.
+
+**Before a risky migration.** A Neon snapshot of the production branch, restored to a new
+branch (never finalized) and compared by row counts. The plan allows few manual snapshots,
+so give each an expiry.
 
 ### Restore
 
 - **Minutes or hours ago (bad migration, bad delete):** Neon console, Branches, the
   default branch, Restore, pick the time just before. Neon keeps the pre-restore state as a
   branch, so the restore itself can be undone.
-- **Older, or Neon itself is gone:** take the copy from `worldops-backups/db/YYYY/MM/`,
-  check its sha256 against the `.json` beside it, create an empty PostgreSQL 16 database
+- **Older, or Neon itself is gone:** take the copy from `operations/backups/daily/YYYY/MM/`,
+  check its sha256 against the `.json` beside it, create an empty PostgreSQL 18 database
   with PostGIS, then `pg_restore --no-owner --no-privileges --single-transaction
 --exit-on-error -d <url> <copy>.dump`, point `DATABASE_URL` at it and deploy.
 
