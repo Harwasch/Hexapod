@@ -290,6 +290,34 @@ func backgroundSessionCompletionRunsOnMainActorOnce(corrupt: Bool) async throws 
   #expect(state.transferLabel == "Uploading 100%")
 }
 
+@Test func aPausedUploadRemembersWhyAcrossARelaunch() throws {
+  let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: url) }
+  let full = NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC))
+  let wrapped = NSError(domain: NSCocoaErrorDomain, code: 512, userInfo: [NSUnderlyingErrorKey: full])
+  let reasons: [(any Error, UploadPause)] = [
+    (URLError(.timedOut), .network), (UploadError.http(503), .server), (UploadError.http(0), .interrupted),
+    (UploadError.missingETag, .interrupted), (full, .phoneFull), (wrapped, .phoneFull),
+    (CocoaError(.fileWriteOutOfSpace), .phoneFull), (UploadError.missingCredentials, .signIn),
+    (UploadError.http(401), .signIn), (CancellationError(), .unknown),
+  ]
+  var state = try UploadState(name: "Field", totalBytes: 10)
+  for (error, reason) in reasons {
+    state.record(error)
+    try state.save(to: url)
+    #expect(try UploadState.load(from: url).pauseReason == reason)
+  }
+  let saved = try String(contentsOf: url, encoding: .utf8)
+  try saved.replacingOccurrences(of: "unknown", with: "later").write(to: url, atomically: true, encoding: .utf8)
+  let later = try UploadState.load(from: url)
+  #expect(later.paused == true && later.pauseReason == nil)
+  state.record(UploadError.changedArchive)
+  #expect(state.pauseReason == nil)
+  state.record(URLError(.timedOut))
+  state.clearInterruption()
+  #expect(state.pauseReason == nil)
+}
+
 @Test func modelProgressRoundsAcknowledgementsAcrossRelaunch() throws {
   let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   defer { try? FileManager.default.removeItem(at: url) }

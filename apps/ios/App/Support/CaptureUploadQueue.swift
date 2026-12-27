@@ -340,6 +340,9 @@ import Upload
         return true
       } catch UploadError.missingCredentials {
         issues[id] = "Sign in"
+      } catch UploadError.http(401, _) {
+        // No back-off: the next pass after a sign-in must run at once.
+        issues[id] = "Sign in"
       } catch {
         issues[id] = "Retry upload"
         await record(error, for: capture)
