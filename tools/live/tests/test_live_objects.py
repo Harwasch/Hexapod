@@ -1,0 +1,120 @@
+from math import cos, pi, sin
+from unittest.mock import AsyncMock, MagicMock, Mock
+
+import numpy as np
+import pytest
+
+from change.__main__ import Receiver
+from change.floor_pose import Projection, local_parts, wrap, yaw
+from change.objects import Objects, eligible
+from change.people import People
+from change.worker import Writer
+from movers.detector import Detection
+from movers.single import Mount
+from sim.moved import trial
+
+
+def source(case):
+    return {"id": "fixed", "kind": "tapo", "bridge": True, "calibration": case.calibration}
+
+
+@pytest.mark.parametrize("index", [0, 1, 2])
+async def test_clear_only_single_camera_and_loss(monkeypatch, index):
+    case = trial(811, index)
+    case.model["movable"] = None
+    people = People(Mock(return_value=[]))
+    tracker = Objects((1, 1), [case.model])
+    people.objects = tracker
+    sensor = source(case)
+    tracker.calibrate([sensor])
+    receiver = Receiver(people)
+    receiver.calibrate([sensor])
+    moves = []
+    for i in range(16):
+        stamp = 10000 + 500 * i
+        if i == 4:
+            people.detector = Mock(return_value=[Detection("person", 0.4, 0.1, 0.6, 0.8)])
+        if i == 7:
+            people.detector = Mock(return_value=[])
+        monkeypatch.setattr("change.people.ms", lambda t=stamp: t)
+        receiver.receive("fixed", case.before if i < 4 else case.after, stamp)
+        await people.tick(case.surfaces)
+        ops = tracker.batch(stamp, case.surfaces)
+        if ops:
+            assert i >= 9
+            moves.append(ops)
+            tracker.committed(ops, [{"version": 2}, {"version": 3}])
+    assert len(moves) == 1
+    write, event = moves[0]
+    assert event["event"]["payload"]["state"] == "moved"
+    item = write["element"]
+    assert np.linalg.norm(np.subtract(case.truth[:3], item["pose"][:3])) <= 0.0508
+    assert abs(wrap(yaw(case.truth) - yaw(item["pose"]))) < 0.1
+    assert write["expectedVersion"] == 0 and "offset" not in item
+    tracker.calibrate([])
+    held = tracker.batch(20000, case.surfaces)[0]
+    assert held["expectedVersion"] == 2
+    assert held["element"]["pose"] == item["pose"]
+    assert held["element"]["livePose"]["state"] == "unsure"
+    assert held["element"]["livePose"]["lastSeen"] == item["livePose"]["lastSeen"]
+
+
+def test_near_square_quarter_turn_revision_and_symmetric_ambiguity():
+    case = trial(811, 0)
+    obj = case.model
+    for change in (
+        {"movable": False},
+        {"hidden": True},
+        {"hinge": "left"},
+        {"layer": "agent/shell"},
+    ):
+        assert not eligible({**obj, **change})
+    mount = Mount.read(case.calibration)
+    box = obj["box"]
+    x, _, z = box["center"]
+    a = yaw(box["center"] + box["rotation"])
+    original = Projection(mount, case.before.shape, obj).mask(np.array([x, z, a]))
+    box["rotation"] = [0, sin((a + pi / 2) / 2), 0, cos((a + pi / 2) / 2)]
+    box["size"].reverse()
+    obj["version"] += 1
+    flip = Projection(mount, case.before.shape, obj)
+    assert np.array_equal(original, flip.mask(np.array([x, z, a + pi / 2])))
+    assert local_parts(obj).shape == (48, 3)
+    prior = {"id": "live-object:seat_0", "livePose": {"key": "seat_0", "elementVersion": 1}}
+    assert not Objects((2, 1), [prior, obj]).live
+    obj["parts"] = [obj["parts"][0]]
+    square = Projection(mount, case.before.shape, obj)
+    assert square.match(square.mask(np.array([x, z, a]))) is None
+
+
+async def test_grants_and_rebuilds_flush_frames(monkeypatch):
+    case = trial(811, 1)
+    writer = Writer("fixture")
+    http = MagicMock()
+    response = http.request.return_value.__aenter__.return_value
+    response.raise_for_status = Mock()
+    response.json = AsyncMock(return_value=[source(case)])
+    response.headers = {
+        "X-Live-Moved": "on",
+        "X-Live-Moved-Model": "1",
+        "X-Live-Moved-Consent": "1",
+    }
+    receiver = Receiver()
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(writer, "http", http)
+            patch.setattr(writer, "request", AsyncMock(return_value=[case.model]))
+            await receiver.refresh(writer)
+            assert not receiver.people
+            response.headers["X-Live-People"] = "on"
+            await receiver.refresh(writer)
+            old = receiver.people.objects
+            assert old.objects
+            response.headers["X-Live-Moved-Model"] = "2"
+            await receiver.refresh(writer)
+            assert receiver.people.objects is not old
+            del response.headers["X-Live-Moved"]
+            await receiver.refresh(writer)
+            assert receiver.people.objects is None
+    finally:
+        await writer.close()

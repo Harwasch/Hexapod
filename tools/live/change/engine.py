@@ -8,6 +8,7 @@ from scipy import ndimage  # type: ignore[import-untyped]
 from scipy.optimize import least_squares  # type: ignore[import-untyped]
 from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 
+from change.floor_pose import POSITION_JITTER
 from change.geometry import CORNERS, render
 from change.tiles import ChangeSignal, Tile, Tiles
 from change.view import View
@@ -72,7 +73,9 @@ def relocate(tile: Tile, views: list[View], stable: np.ndarray) -> Tile | None:
                 fit = score(candidate)
                 if fit > best:
                     best, delta = fit, candidate
-    return tile.translate(delta) if best > 0.55 and np.linalg.norm(delta) > 0.18 else None
+    return (
+        tile.translate(delta) if best > 0.55 and np.linalg.norm(delta) > POSITION_JITTER else None
+    )
 
 
 def fit_added(points: np.ndarray, views: list[View], usable: list[np.ndarray]) -> Tile | None:

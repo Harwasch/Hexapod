@@ -14,6 +14,7 @@ import numpy as np
 from livekit import rtc
 
 from buildup.worker import intrinsics, valid_pose
+from change.objects import Objects
 from change.people import People, lost
 from change.view import Camera, Frame
 from change.worker import BaselinePending, Message, Writer
@@ -59,6 +60,18 @@ class Receiver:
         if allowed and self.people is None:
             self.people = People()
         self.calibrate(roster)
+        if self.people:
+            grant = writer.object_grant
+            if not grant:
+                self.people.objects = None
+            else:
+                if not self.people.objects or self.people.objects.grant != grant:
+                    self.people.objects = None
+                    rows = await writer.request("/elements", method="GET")
+                    self.people.objects = Objects(grant, rows)
+                    for watch in self.people.watches.values():
+                        watch.latest = None
+                self.people.objects.calibrate(roster)
         return roster
 
     def calibrate(self, roster: list[dict[str, Any]]) -> None:
@@ -285,6 +298,11 @@ async def run(scene: str) -> None:
                     ops.extend(await people.tick(reality.tiles.boxes))
                 for batch in batches(ops):
                     await writer.publish(batch)
+                if people and people.objects and ms() < refresh:
+                    tracker = people.objects
+                    writes = await asyncio.to_thread(tracker.batch, ms(), reality.tiles.boxes)
+                    if writes:
+                        tracker.committed(writes, await writer.commit(writes))
                 delay = 0.5
             except BaselinePending:
                 await asyncio.sleep(3)

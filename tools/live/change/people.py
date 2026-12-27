@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from change.geometry import Box
+from change.objects import Objects
 from change.worker import Message, event, instant, upsert
 from link import ms
 from movers.detector import Detection, Detector
@@ -35,7 +36,7 @@ class Watch:
     clear: bool = False
     awake: bool = False
 
-    def sample(self) -> None:
+    def sample(self, sid: str, objects: Objects | None) -> None:
         # Keep sampling during CPU debt. Coalesce multiple wakes into one turn.
         if self.latest is None:
             return
@@ -48,6 +49,8 @@ class Watch:
             if self.gate.reference is not previous:
                 self.changed = stamp
                 self.clear = False
+            self.awake = True
+        if objects and objects.wake(sid, stamp, self.changed):
             self.awake = True
         if not self.awake:
             self.latest = None
@@ -115,6 +118,7 @@ def lost(key: str, kind: str, stamp: int) -> list[Message]:
 
 class People:
     def __init__(self, detector: Detect | None = None) -> None:
+        self.objects: Objects | None = None
         self.detector = detector
         self.loading: asyncio.Task[None] | None = None
         self.watches: dict[str, Watch] = {}
@@ -128,10 +132,13 @@ class People:
 
     def reset(self) -> None:
         # Writer.load recovers any previously committed tracks from the snapshot.
+        self.objects = None
         self.watches.clear()
         self.pending.clear()
 
     def retire(self, sid: str) -> None:
+        if self.objects:
+            self.objects.views.pop(sid, None)
         old = self.watches.pop(sid, None)
         if old:
             for track in old.tracks.active:
@@ -196,7 +203,7 @@ class People:
             if watch.received >= 0 and now - watch.received >= VISIBLE_MS:
                 self.retire(sid)
                 continue
-            watch.sample()
+            watch.sample(sid, self.objects)
             if change := watch.settled(sid):
                 self.pending.append(change)
             for track in watch.tracks.active.copy():
@@ -244,6 +251,10 @@ class People:
                 elif finished - stamp < VISIBLE_MS:
                     if stamp >= watch.changed:
                         watch.clear = not boxes
+                        if self.objects:
+                            self.objects.sample(
+                                sid, watch.mount, stamp, rgb, watch.changed, not boxes
+                            )
                     ops.extend(watch.observe(sid, stamp, boxes, surfaces))
             break
         return ops

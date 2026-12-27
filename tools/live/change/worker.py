@@ -164,6 +164,7 @@ class Writer:
             headers={"Authorization": "Bearer " + token} if token else {}
         )
         self.room = rtc.Room()
+        self.object_grant: tuple[int, int] | None = None
         self.chunks: dict[int, Packet] = {}
 
     async def request(self, path: str, body: Any = None, method: str = "POST") -> Any:
@@ -172,9 +173,23 @@ class Writer:
             return await response.json()
 
     async def roster(self) -> tuple[list[Message], bool]:
+        self.object_grant = None
         async with self.http.request("GET", self.scene + "/sensors") as response:
             response.raise_for_status()
-            return await response.json(), response.headers.get("X-Live-People") == "on"
+            rows = await response.json()
+            h = response.headers
+            people = h.get("X-Live-People") == "on"
+            model, consent = h.get("X-Live-Moved-Model", ""), h.get("X-Live-Moved-Consent", "")
+            if (
+                people
+                and h.get("X-Live-Moved") == "on"
+                and all(
+                    0 < len(v) <= 19 and v.isascii() and v.isdecimal() and int(v) > 0
+                    for v in (model, consent)
+                )
+            ):
+                self.object_grant = int(model), int(consent)
+            return rows, people
 
     async def connect(self, subscribe: bool = False) -> None:
         grant = await self.request("/token", {"role": "worker"})
@@ -306,8 +321,9 @@ class Writer:
             self.retry_at = 0.0
             await self.refine()
 
-    async def commit(self, ops: list[Message]) -> None:
-        revisions = await self.request("/versions/batch", ops)
+    @scene_job
+    async def commit(self, ops: list[Message]) -> list[Message]:
+        revisions: list[Message] = await self.request("/versions/batch", ops)
         for op, rev in zip(ops, revisions, strict=True):
             packet = json.dumps(delta(op, rev), separators=(",", ":")).encode()
             if len(packet) > 15 * 1024:
@@ -322,6 +338,8 @@ class Writer:
                     }
                 ).encode()
             await self.room.local_participant.publish_data(packet, topic="state", reliable=True)
+
+        return revisions
 
     async def close(self) -> None:
         if self.queue:
