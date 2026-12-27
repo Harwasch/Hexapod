@@ -12,6 +12,10 @@ import type { Snapshot } from "./store";
 import "./scene.css";
 import "./index.css";
 
+import { startErrorReporting } from "@/lib/errorReport";
+
+startErrorReporting();
+
 const RoomView = lazy(loadRoomView);
 
 function subscribe(change: () => void) {

@@ -9,6 +9,7 @@ from collections.abc import Callable
 
 from app.config import get_settings
 from app.db import get_session_factory
+from app.observability import init_sentry
 from app.research import queue
 from app.research.worker import ResearchWorker
 
@@ -54,6 +55,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)  # Not one line per source request.
     settings = get_settings()
+    init_sentry(settings)
     sessions = get_session_factory(settings.database_url)
     worker = ResearchWorker(sessions, settings)
     try:

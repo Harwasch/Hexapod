@@ -181,6 +181,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     warm = app.state.settings.api_warm_start
     if warm:
         await warm_routes(app)
+    backups = None
+    if app.state.settings.backup_target and app.state.settings.is_production:
+        # Production and the test copy only: a checkout's database is nobody's to keep.
+        from app.services.db_backup import Scheduler
+
+        backups = Scheduler(app.state.settings)
+        backups.start()
     async with worlds_lifespan(app):
         if app.state.settings.livekit_url:
             await asyncio.to_thread(warm_admission)
@@ -191,7 +198,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             # Frozen, a full collection only walks what requests allocate (1-5 ms).
             gc.collect()
             gc.freeze()
-        yield
+        try:
+            yield
+        finally:
+            if backups:
+                backups.stop()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:

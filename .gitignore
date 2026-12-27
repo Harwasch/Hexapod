@@ -110,3 +110,6 @@ camera-settings.dat*
 bridge-secrets.dat*
 worldops-settings.dat*
 /dist/
+fly.staging.toml
+infra/livekit/fly.staging.toml
+infra/scene-services/fly.staging.toml

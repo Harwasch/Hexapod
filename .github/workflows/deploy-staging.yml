@@ -1,0 +1,208 @@
+name: Deploy test copy
+
+# The test copy (docs/OPERATIONS.md § Test copy): production's apps under -staging names,
+# in a Fly organization of their own, on a Neon branch and R2 buckets of their own.
+# Dispatch only. Every credential here is the test copy's own (STAGING_* secrets and a
+# Fly token for the staging organization only); none of production's is read, except by
+# restore-check, which only reads the backup bucket.
+#
+# The repository is public, so no step prints flyctl output, a URL with a credential in
+# it, or a row of customer data.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: What to deploy to the test copy
+        type: choice
+        options: [everything, api, web, scene, restore-check]
+        default: everything
+  # deploy.yml calls this (targets staging and restore-check): GitHub dispatches only
+  # workflows that exist on the default branch, and deploy.yml does.
+  workflow_call:
+    inputs:
+      target:
+        type: string
+        default: everything
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+env:
+  FLY_ORG: ${{ vars.FLY_STAGING_ORG }}
+  STAGING_API: https://twin-api-staging.fly.dev
+
+jobs:
+  api:
+    name: API and worker · test copy
+    if: inputs.target == 'everything' || inputs.target == 'api'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install flyctl
+        run: |
+          curl -fsSL https://fly.io/install.sh | sh
+          echo "$HOME/.fly/bin" >> "$GITHUB_PATH"
+      - name: Render the test copy's Fly configs from production's
+        run: python3 .github/scripts/staging.py render && python3 .github/scripts/check_fly_toml.py fly.staging.toml > /dev/null
+      - name: Create what is missing and stage the API's secrets
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_STAGING_API_TOKEN }}
+          STAGING_DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
+          STAGING_API_WRITE_TOKEN: ${{ secrets.STAGING_API_WRITE_TOKEN }}
+          STAGING_OBJECT_STORAGE_ENDPOINT_URL: ${{ secrets.STAGING_OBJECT_STORAGE_ENDPOINT_URL }}
+          STAGING_OBJECT_STORAGE_BUCKET: ${{ vars.STAGING_OBJECT_STORAGE_BUCKET }}
+          STAGING_OBJECT_STORAGE_PUBLIC_BUCKET: ${{ vars.STAGING_OBJECT_STORAGE_PUBLIC_BUCKET }}
+          STAGING_OBJECT_STORAGE_PUBLIC_URL: ${{ vars.STAGING_OBJECT_STORAGE_PUBLIC_URL }}
+          STAGING_OBJECT_STORAGE_ACCESS_KEY: ${{ secrets.STAGING_OBJECT_STORAGE_ACCESS_KEY }}
+          STAGING_OBJECT_STORAGE_SECRET_KEY: ${{ secrets.STAGING_OBJECT_STORAGE_SECRET_KEY }}
+          STAGING_API_CORS_ORIGINS: ${{ vars.STAGING_API_CORS_ORIGINS }}
+          STAGING_API_PHONE_KEY_HASH: ${{ secrets.STAGING_API_PHONE_KEY_HASH }}
+          STAGING_SENTRY_DSN: ${{ secrets.STAGING_SENTRY_DSN }}
+          STAGING_MODAL_TOKEN_ID: ${{ secrets.STAGING_MODAL_TOKEN_ID }}
+          STAGING_MODAL_TOKEN_SECRET: ${{ secrets.STAGING_MODAL_TOKEN_SECRET }}
+        run: python3 .github/scripts/staging.py provision
+      - name: fly deploy
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_STAGING_API_TOKEN }}
+        run: flyctl deploy --config fly.staging.toml --remote-only --ha=false --wait-timeout 10m > /dev/null
+      # The same ownership fix production's deploy makes: a new volume is root's.
+      - name: The Worlds ledger volume is the API user's
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_STAGING_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          app=twin-api-staging
+          machine=$(flyctl machines list --app "$app" --json | jq -r '[.[] | select(.config.metadata.fly_process_group == "app")][0].id')
+          flyctl machines start "$machine" --app "$app" > /dev/null 2>&1 || true
+          for _ in $(seq 1 24); do
+            state=$(flyctl machines list --app "$app" --json | jq -r ".[] | select(.id == \"$machine\") | .state")
+            [ "$state" = "started" ] && break
+            sleep 5
+          done
+          flyctl ssh console --app "$app" --machine "$machine" --user root --command "chown 1000:1000 /worlds-data" > /dev/null
+          flyctl ssh console --app "$app" --machine "$machine" --user root --command "chmod 700 /worlds-data" > /dev/null
+      - name: The test copy answers
+        run: curl -fsS --retry 8 --retry-all-errors --max-time 30 "$STAGING_API/api/v1/health" > /dev/null && echo "health OK"
+
+  web:
+    name: Web · Pages branch staging
+    needs: api
+    if: always() && !cancelled() && (inputs.target == 'web' || (inputs.target == 'everything' && needs.api.result == 'success'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build against the test copy's API
+        env:
+          VITE_CESIUM_ION_ACCESS_TOKEN: ${{ secrets.VITE_CESIUM_ION_ACCESS_TOKEN }}
+          VITE_SENTRY_DSN: ${{ vars.STAGING_VITE_SENTRY_DSN }}
+          VITE_SENTRY_ENVIRONMENT: staging
+        run: |
+          VITE_API_BASE_URL="$STAGING_API" pnpm --filter @twin/web build
+          grep -rqF "$STAGING_API" apps/web/dist/assets || { echo "::error::$STAGING_API is not in the bundle"; exit 1; }
+          cp infra/pages/_headers apps/web/dist/_headers
+      # `--branch staging` makes a preview deployment at staging.<project>.pages.dev;
+      # production is only ever `--branch main` (deploy.yml).
+      - name: wrangler pages deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: pnpm dlx wrangler pages deploy --branch staging
+
+  scene:
+    name: Live room and builder · test copy
+    needs: api
+    if: always() && !cancelled() && (inputs.target == 'scene' || (inputs.target == 'everything' && needs.api.result == 'success'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      DEPLOY_STAGE: staging
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install flyctl
+        run: |
+          curl -fsSL https://fly.io/install.sh | sh
+          echo "$HOME/.fly/bin" >> "$GITHUB_PATH"
+      - run: python3 .github/scripts/staging.py render
+      - name: Provision apps, dedicated IPv4 and staged Fly secrets
+        id: setup
+        env:
+          TARGET: both
+          FLY_API_TOKEN: ${{ secrets.FLY_STAGING_API_TOKEN }}
+          API_WRITE_TOKEN: ${{ secrets.STAGING_API_WRITE_TOKEN }}
+        run: python3 .github/scripts/scene_room.py
+      - name: Deploy LiveKit
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_STAGING_API_TOKEN }}
+          ROOM_PUBLIC_IP: ${{ steps.setup.outputs.ipv4 }}
+        run: |
+          flyctl deploy . --remote-only --ha=false --config infra/livekit/fly.staging.toml \
+            --env "ROOM_PUBLIC_IP=$ROOM_PUBLIC_IP" > /dev/null
+          curl --fail --silent --show-error --max-time 10 --retry 8 --retry-all-errors https://hex-scene-room-staging.fly.dev/ > /dev/null
+      - name: Deploy the live builder
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_STAGING_API_TOKEN }}
+        run: flyctl deploy . --remote-only --ha=false --config infra/scene-services/fly.staging.toml > /dev/null
+      # The room keys were staged on the API above; a deploy activates them.
+      - name: Activate the API's room keys
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_STAGING_API_TOKEN }}
+        run: flyctl secrets deploy --app twin-api-staging > /dev/null 2>&1 || true
+      - uses: astral-sh/setup-uv@v6
+      - name: Whole Simulated scan on the test copy, then delete it
+        working-directory: tools/live
+        env:
+          API_WRITE_TOKEN: ${{ secrets.STAGING_API_WRITE_TOKEN }}
+        run: |
+          uv sync --frozen --no-dev --python 3.12
+          .venv/bin/python -m scripts.prod_smoke "$STAGING_API" --expected-room wss://hex-scene-room-staging.fly.dev --seconds 25
+
+  # Restores the newest production database copy into a throwaway PostGIS on this runner
+  # and checks it: every table restores, the schema is at a known migration. Prints
+  # counts only, never a row. Reads BACKUP_BUCKET with BACKUP_READ_* once
+  # they exist, else the private bucket the API copies into (BACKUP_TO_STORAGE).
+  restore-check:
+    name: Restore the newest database copy
+    if: inputs.target == 'restore-check'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgis:
+        image: postgis/postgis:18-3.6
+        env:
+          POSTGRES_USER: restore
+          POSTGRES_PASSWORD: restore
+          POSTGRES_DB: restore
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U restore" --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pg_restore 18, production's major
+        run: |
+          sudo apt-get update -q > /dev/null
+          sudo apt-get install -y -q --no-install-recommends postgresql-common > /dev/null
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y > /dev/null
+          sudo apt-get install -y -q --no-install-recommends postgresql-client-18 > /dev/null
+          echo "/usr/lib/postgresql/18/bin" >> "$GITHUB_PATH"
+      - name: Download, verify and restore
+        env:
+          BACKUP_BUCKET: ${{ vars.BACKUP_BUCKET || vars.R2_BUCKET || 'twin-assets' }}
+          BACKUP_ENDPOINT_URL: ${{ secrets.BACKUP_ENDPOINT_URL || format('https://{0}.r2.cloudflarestorage.com', secrets.CLOUDFLARE_ACCOUNT_ID) }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.BACKUP_READ_ACCESS_KEY || secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_READ_SECRET_KEY || secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          PGPASSWORD: restore
+        run: python3 .github/scripts/restore_check.py
