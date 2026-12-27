@@ -233,6 +233,8 @@ export default defineConfig({
             // globe. Also free of CesiumJS, which e2e asserts the same way.
             view: resolve(import.meta.dirname, "view.html"),
             scene: resolve(import.meta.dirname, "scene.html"),
+            // A browser's own camera streaming into a place: no three.js, no CesiumJS.
+            camera: resolve(import.meta.dirname, "camera.html"),
             // A separate neural-world product on the same host, with no globe dependency.
             worlds: resolve(import.meta.dirname, "worlds.html"),
             // The landing page: the fleet, its use cases and the request form. Its scenes are
