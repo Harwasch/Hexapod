@@ -393,7 +393,7 @@ private struct FailingBuild: ModelRebuilding {
   SessionJournal.note(.upload("started"), in: directory)
   let tail = directory.appendingPathComponent("lifecycle.jsonl")
   var data = try Data(contentsOf: tail)
-  data.append(try SessionRecord.line(.reconstruction(stage: "reconstruction-ended", outcome: "ready")).dropLast())
+  data.append(try SessionRecord.line(.reconstruction(stage: "reconstruction-ended", outcome: "ready"), elapsed: 0).dropLast())
   try data.write(to: tail)
   #expect(SessionJournal.reconstructionInterrupted(in: directory))
   // A second attempt repairs the torn suffix and supersedes the crashed attempt.

@@ -151,9 +151,9 @@ private struct UnexpectedBuild: ModelRebuilding {
     switch id {
     case "bad-row": try Data("{broken}\n".utf8).write(to: journal)
     case "truncated":
-      try (SessionRecord.line(.finish) + Data("{".utf8)).write(to: journal)
+      try (SessionRecord.line(.finish, elapsed: 0) + Data("{".utf8)).write(to: journal)
     case "huge-offset":
-      try SessionRecord.line(.mesh(time: 0, anchor: UUID(), ply: .init(offset: .max, bytes: 1)))
+      try SessionRecord.line(.mesh(time: 0, anchor: UUID(), ply: .init(offset: .max, bytes: 1)), elapsed: 0)
         .write(to: journal)
     case "bad-stills":
       let url = directory.appendingPathComponent("stills.json")

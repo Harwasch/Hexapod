@@ -8,13 +8,14 @@ This journal is additive to both bundle versions. Each new scan includes
 the sensor payload as opaque. None of these files becomes a reconstruction
 input implicitly. Ship the reader before shipping new archives.
 
-Each newline commits one UTF-8 object with `version: 1`, `uptime` in seconds
-when written and an `event` object with one tag. Associated values use Swift
+Each newline commits one UTF-8 object with `version: 1`, `elapsed` in seconds
+since the scan began (scans before 2026-12-27 carry raw device `uptime` instead)
+and an `event` object with one tag. Associated values use Swift
 Codable keys, including `_0` for an unlabeled first argument. For example,
 
 ```json
-{"version":1,"uptime":901.3,"event":{"frame":{"index":0,"time":901.2}}}
-{"version":1,"uptime":906.4,"event":{"finish":{}}}
+{"version":1,"elapsed":0.4,"event":{"frame":{"index":0,"time":901.2}}}
+{"version":1,"elapsed":5.5,"event":{"finish":{}}}
 ```
 
 Read in file order. Sensor `time` is monotonic ARFrame seconds. Use the first
