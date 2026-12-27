@@ -102,6 +102,12 @@ class Settings(BaseSettings):
     api_write_token: str | None = Field(default=None, repr=False)
     # Separate credential scoped to the modeling service (app.api.deps).
     agent_write_token: str | None = Field(default=None, repr=False)
+    # The deployed Modal app whose `judge_place` scores proposals from a customer's own
+    # agent (services/model_judge.py), e.g. "hex-agent". Unset: propose_model answers
+    # judge_unavailable. The cents are the most one call can cost (an L4 for 300 s is
+    # about 8), reserved against the scan's 500.
+    agent_judge_app: str = ""
+    agent_judge_cents: int = Field(default=10, ge=1, le=500)
 
     # OIDC workspaces and the legacy single-operator pilot are separate auth modes.
     land_document_workspace_quota_bytes: int = Field(

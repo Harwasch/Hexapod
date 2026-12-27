@@ -17,8 +17,10 @@ caller sends can approve its own proposal.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime
+from threading import BoundedSemaphore
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -37,6 +39,8 @@ from app.services.model_ratchet import assess
 from app.storage import ObjectStorage
 
 RESERVE_CAP = 500
+#: Judgements one API process holds open at once. Each keeps a thread and its frames.
+JUDGING = BoundedSemaphore(2)
 
 
 class Proposal(CamelModel):
@@ -72,6 +76,35 @@ def _ready(db: Session, scene_id: UUID) -> tuple[Scene, m.AgentStatus]:
     if state.lease and state.lease.expires > utcnow():
         raise ConflictError("The modeling worker is running here", code="agent_busy")
     return head, state
+
+
+@contextmanager
+def _slot() -> Iterator[None]:
+    if not JUDGING.acquire(blocking=False):
+        raise ConflictError("The judge is busy; try again in a minute", code="judge_busy")
+    try:
+        yield
+    finally:
+        JUDGING.release()
+
+
+def _refs(db: Session, scene_id: UUID, frames: list[place_frames.Frame]) -> list[FrameRef]:
+    from app.api.v1.scenes import preview_pixels, visible_preview
+
+    return [
+        FrameRef(
+            id=f.id,
+            version=f.version,
+            pose=f.pose,
+            pixels=preview_pixels(db, visible_preview(db, scene_id, f.version)),
+        )
+        for f in frames
+    ]
+
+
+def _partition(latest: m.StoredModel | None, train: list[str], held: list[str]) -> None:
+    if latest and (set(latest.held) & set(train) or set(latest.evidence) & set(held)):
+        raise ConflictError("Evidence changed partition")
 
 
 def _store(
@@ -121,6 +154,19 @@ def propose(
     note: str = "",
     on_reserve: Callable[[int], None] | None = None,
 ) -> Proposal:
+    with _slot():
+        return _propose(db, storage, judge, scene_id, objects, note, on_reserve)
+
+
+def _propose(
+    db: Session,
+    storage: ObjectStorage,
+    judge: Judge,
+    scene_id: UUID,
+    objects: list[m.ObjectModel],
+    note: str,
+    on_reserve: Callable[[int], None] | None,
+) -> Proposal:
     from app.api.v1.modeling import model, publish, save
 
     head, state = _ready(db, scene_id)
@@ -134,6 +180,8 @@ def propose(
     candidate = model_edits.carry(old.objects if old else [], objects)
     if not judge.available:
         raise ConflictError("The hosted judge is not connected yet", code="judge_unavailable")
+    held_refs = [f.id for f in held]
+    _partition(old, [f.id for f in train], held_refs)  # Before it costs anything.
     key = budget_key(db, scene_id)
     cents = judge.cents
     if not 1 <= cents <= RESERVE_CAP or state.reserved_cents.get(key, 0) + cents > RESERVE_CAP:
@@ -143,16 +191,17 @@ def propose(
     if on_reserve:
         on_reserve(cents)
 
-    held_refs = [f.id for f in held]
-    result = judge.evaluate(
-        JudgeRequest(
-            scene_id=scene_id,
-            train=[FrameRef(id=f.id, version=f.version) for f in train],
-            held=[FrameRef(id=f.id, version=f.version) for f in held],
-            old=[o.model_dump(mode="json", by_alias=True) for o in old.objects] if old else [],
-            new=[o.model_dump(mode="json", by_alias=True) for o in candidate],
-        )
+    request = JudgeRequest(
+        scene_id=scene_id,
+        train=[] if old else _refs(db, scene_id, train),
+        held=_refs(db, scene_id, held),
+        old=[o.model_dump(mode="json", by_alias=True) for o in old.objects] if old else [],
+        new=[o.model_dump(mode="json", by_alias=True) for o in candidate],
     )
+    # Judging takes minutes: hold no database connection or loaded frame meanwhile.
+    db.commit()
+    db.expunge_all()
+    result = judge.evaluate(request)
     try:
         check(result, held_refs)
         decision = assess(result.samples, held_refs)
@@ -180,9 +229,7 @@ def propose(
     try:
         head, state = _ready(db, scene_id)
         latest = model(scene_id, state.versions[-1].version, db) if state.versions else None
-        evidence, held_set = {f.id for f in train}, set(held_refs)
-        if latest and (set(latest.held) & evidence or set(latest.evidence) & held_set):
-            raise ConflictError("Evidence changed partition")
+        _partition(latest, [f.id for f in train], held_refs)
         stored = m.StoredModel(
             lease=None,
             parent=parent,

@@ -1,7 +1,8 @@
 """The customer's own agent, our tools: a remote MCP server at /api/v1/mcp.
 
 Streamable HTTP transport, stateless: every JSON-RPC request is one POST answered with
-one JSON body (no SSE stream, no session id), so any API machine can answer any call.
+one JSON body (propose_model with a short event stream, see `_stream`) and no session id,
+so any API machine can answer any call.
 Written here rather than mounted from the `mcp` SDK because the SDK's ASGI app runs
 outside FastAPI's dependencies (the place key, the database session, storage, the judge)
 and needs a session-manager task in the app's lifespan; the four methods a tools-only
@@ -14,16 +15,18 @@ record (tool, short note, cost, time), refused calls included.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import Annotated, Any
 from uuid import UUID
 
+import anyio
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -54,6 +57,7 @@ INSTRUCTIONS = (
 )
 #: A proposal's meshes are capped at 4 MiB of base64 (ModelDraft); leave room for JSON.
 MAX_BODY = 6 * 1024 * 1024
+HEARTBEAT = 10.0
 
 
 class Args(BaseModel):
@@ -192,6 +196,8 @@ def place_summary(call: Call, _: NoArgs) -> dict[str, Any]:
         )
         if latest
         else None,
+        # False: propose_model answers judge_unavailable, and nothing can be committed yet.
+        "judgeConnected": call.judge.available,
         "budget": {
             "capCents": model_proposals.RESERVE_CAP,
             "reservedCents": reserved,
@@ -378,7 +384,9 @@ def call_tool(call: Call, name: str, arguments: Any) -> dict[str, Any]:
         raise ToolRefusedError(exc.code or "conflict", str(exc)) from exc
     except NotFoundError as exc:
         raise ToolRefusedError("not_found", str(exc)) from exc
-    except (InvalidInputError, ForbiddenError, JudgeUnavailableError) as exc:
+    except JudgeUnavailableError as exc:
+        raise ToolRefusedError("judge_failed", str(exc)) from exc
+    except (InvalidInputError, ForbiddenError) as exc:
         raise ToolRefusedError("refused", str(exc)) from exc
     except StorageUnavailableError as exc:
         raise ToolRefusedError(
@@ -450,6 +458,45 @@ def handle(call: Call, message: Any) -> dict[str, Any] | None:
     return {"jsonrpc": "2.0", "id": rid, "result": result}
 
 
+def _slow(message: Any) -> bool:
+    params = message.get("params") if isinstance(message, dict) else None
+    return (
+        isinstance(params, dict)
+        and message.get("method") == "tools/call"
+        and params.get("name") == "propose_model"
+        and message.get("id") is not None
+    )
+
+
+async def _stream(call: Call, message: dict[str, Any]) -> AsyncIterator[str]:
+    """Judging takes minutes, and proxies and clients drop a silent request after one. So
+    the answer comes as the transport's event stream, with a sign of life every
+    `HEARTBEAT` seconds: a progress notification if the client asked for them, which also
+    resets its own timeout, else a comment. A client that leaves loses only the answer:
+    the proposal is finished and get_feedback has it."""
+    work = asyncio.create_task(run_in_threadpool(handle, call, message))
+    meta = message["params"].get("_meta")
+    token = meta.get("progressToken") if isinstance(meta, dict) else None
+    beat = 0
+    try:
+        while not (await asyncio.wait({work}, timeout=HEARTBEAT))[0]:
+            beat += 1
+            if token is None:
+                yield ": judging\n\n"
+                continue
+            note = {"progressToken": token, "progress": beat, "message": "Judging"}
+            yield _event({"jsonrpc": "2.0", "method": "notifications/progress", "params": note})
+        yield _event(work.result())
+    finally:
+        # The database session closes after this: never while the thread still uses it.
+        with anyio.CancelScope(shield=True):
+            await asyncio.wait({work})
+
+
+def _event(message: Any) -> str:
+    return f"event: message\ndata: {json.dumps(message, separators=(',', ':'))}\n\n"
+
+
 Grant = Annotated[PlaceGrant, Depends(require_place_key())]
 JudgeDep = Annotated[Judge, Depends(get_judge)]
 
@@ -483,6 +530,12 @@ async def endpoint(
         # Batches left the protocol in 2025-06-18.
         return JSONResponse(_error(None, -32600, "Batches are not supported"), status_code=400)
     call = Call(db=db, storage=storage, judge=judge, grant=grant)
+    if _slow(message) and "text/event-stream" in request.headers.get("accept", ""):
+        return StreamingResponse(
+            _stream(call, message),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        )
     answer = await run_in_threadpool(handle, call, message)
     if answer is None:
         return Response(status_code=202)

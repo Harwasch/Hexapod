@@ -25,7 +25,7 @@ from app.services.ask_reasoner import Reasoner, ToolModel
 from app.services.errors import InvalidInputError
 from app.services.land_selection import interpret
 from app.services.planner import ClaudePlanner, PlannerError
-from tests.test_ask import REQUEST, TOOL_TURN, Analysis, collect
+from tests.test_ask import REQUEST, Analysis, collect
 from tests.test_land import BODY
 
 MODEL = "claude-opus-5-6"
@@ -232,7 +232,12 @@ def test_search_is_accepted(api: Api) -> None:
     assert api.bodies[0]["output_config"] == {"effort": "low"}
 
 
-TOOL = TOOL_TURN["content"][0]
+TOOL: dict[str, Any] = {
+    "type": "tool_use",
+    "id": "call-1",
+    "name": "count_measure",
+    "input": {"prompt": "plant"},
+}
 
 
 def ask(api: Api) -> Any:
