@@ -312,9 +312,17 @@ export function join(
     for (const person of room.remoteParticipants.values()) admit(person);
     notify();
   }
-  const history = past((t) =>
-    api<History>("/history?" + new URLSearchParams({ at: new Date(t).toISOString() }).toString()),
-  );
+  const history = past(async (t) => {
+    const query = new URLSearchParams({ at: new Date(t).toISOString() });
+    // Not through `api`: an older server's gate refuses this route (403) to a viewer it knows.
+    // `seek` then asks for a snapshot, which does report a sign-in that has really ended.
+    const response = await fetch(base + "/history?" + query.toString(), {
+      signal: abort.signal,
+      headers: sceneHeaders(),
+    });
+    if (!response.ok) throw new SceneError(response.status);
+    return (await response.json()) as History;
+  });
   function showPast(t: number, data: History) {
     const review = snapshotAt(data, t, scene, state.store.getState());
     state.store.setState({ review });
