@@ -62,10 +62,12 @@ def test_options_quote_available_generation_and_miss(monkeypatch: Any) -> None:
         capture_id=uuid4(),
         mesh_cache={"frames": 350},
     )
-    monkeypatch.setattr(mesh_reuse, "source", Mock(return_value="source"))
+    source = Mock(return_value="source")
+    monkeypatch.setattr(mesh_reuse, "source", source)
     monkeypatch.setattr(mesh_reuse, "lookup", Mock(return_value=scan.mesh_cache))
     kwargs = dict(db=Mock(), settings=Mock(), storage=Mock())
     hit = scan_improve.options(scan, **kwargs)
+    source.assert_called_once()
     scan.mesh_cache = None
     miss = scan_improve.options(scan, **kwargs)
     assert hit.options[1].minutes == 15 < miss.options[1].minutes
@@ -92,7 +94,8 @@ def test_worker_only_uses_its_own_receipt(tmp_path: Path, monkeypatch: Any) -> N
         Mock(),
         WorkerConfig(workdir_root=tmp_path, runner="cloud", cloud_providers=("modal",)),
     )
-    monkeypatch.setattr(mesh_reuse, "source", Mock(return_value="source"))
+    source = Mock(return_value="source")
+    monkeypatch.setattr(mesh_reuse, "source", source)
     monkeypatch.setattr(mesh_reuse, "lookup", Mock(return_value={"source": "source"}))
     resolved: dict[str, dict[str, Any]] = {}
     worker._mesh_plan(db, job, plan, resolved)

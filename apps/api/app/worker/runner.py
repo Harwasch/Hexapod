@@ -1267,7 +1267,6 @@ class JobSupervisor:
     def _mesh_plan(
         self, db: Session, job: Job, plan: Plan, params: dict[str, dict[str, Any]]
     ) -> None:
-        mesh = params.setdefault("mesh", {})
         if (
             self._config.runner != "cloud"
             or "modal" not in self._config.cloud_providers
@@ -1281,6 +1280,7 @@ class JobSupervisor:
         identity = mesh_reuse.source(db, self._storage, capture, plan.recipe)
         if not identity:
             return
+        mesh = params.setdefault("mesh", {})
         if job.id == scan.build_job_id and not job.params:
             mesh["_mesh_source"] = identity
             if self._config.mesh_register_revisits and scan.device_hash:

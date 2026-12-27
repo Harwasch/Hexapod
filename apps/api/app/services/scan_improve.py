@@ -1,4 +1,4 @@
-"""Make it better (contracts §3): one more photo-mesh run with a cost or focus option.
+"""Higher quality (contracts §3) uses the existing mesh when its cache is available.
 
 The options, their stage overrides and their price model live in the pipeline
 (`tools/pipeline/mesh_estimate.py`: providers.py list prices x stated stage seconds), so
@@ -52,19 +52,26 @@ def scan_seconds(scan: SceneScan) -> float:
 
 
 def _frames(
-    db: Session, storage: ObjectStorage, scan: SceneScan, settings: Settings, option: str
-) -> int | None:
+    db: Session, storage: ObjectStorage, scan: SceneScan, settings: Settings, *options: str
+) -> dict[str, int]:
     if not scan.mesh_cache or not scan.capture_id:
-        return None
+        return {}
     from app.services import mesh_reuse
     from app.worker.pipeline_bridge import load_recipe
 
     capture = db.get(Capture, scan.capture_id)
     if not capture:
-        return None
+        return {}
     source = mesh_reuse.source(db, storage, capture, load_recipe(MESH_RECIPE))
-    entry = mesh_reuse.lookup(storage, scan, source, settings.mesh_cache_ttl_days, option)
-    return int(entry["frames"]) if entry else None
+    verified: set[str] = set()
+    available = {}
+    for option in options:
+        entry = mesh_reuse.lookup(
+            storage, scan, source, settings.mesh_cache_ttl_days, option, verified=verified
+        )
+        if entry:
+            available[option] = int(entry["frames"])
+    return available
 
 
 def options(
@@ -72,11 +79,10 @@ def options(
 ) -> s.ImproveOptions:
     estimator = _estimator()
     seconds = scan_seconds(scan)
+    frames = _frames(db, storage, scan, settings, *(option.id for option in estimator.OPTIONS))
     found = []
     for option in estimator.OPTIONS:
-        guess = estimator.estimate(
-            option.id, seconds, cached_frames=_frames(db, storage, scan, settings, option.id)
-        )
+        guess = estimator.estimate(option.id, seconds, cached_frames=frames.get(option.id))
         found.append(
             s.ImproveOption(
                 id=option.id,
@@ -122,7 +128,9 @@ def improve(
     if not cid or not scan.sensor_id:
         raise ConflictError("Archive unavailable")
     guess = estimator.estimate(
-        option.id, scan_seconds(scan), cached_frames=_frames(db, storage, scan, settings, option.id)
+        option.id,
+        scan_seconds(scan),
+        cached_frames=_frames(db, storage, scan, settings, option.id).get(option.id),
     )
     cap = settings.worker_job_cost_cap_usd
     if cap and guess.usd[1] > cap:

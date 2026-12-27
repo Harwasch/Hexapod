@@ -38,7 +38,13 @@ def source(db: Session, storage: ObjectStorage, capture: Capture, recipe: Recipe
 
 
 def lookup(
-    storage: ObjectStorage, scan: SceneScan, identity: str | None, days: int, option: str
+    storage: ObjectStorage,
+    scan: SceneScan,
+    identity: str | None,
+    days: int,
+    option: str,
+    *,
+    verified: set[str] | None = None,
 ) -> dict[str, Any] | None:
     entry = scan.mesh_cache
     if not identity or not entry or scan.deleted_at or not scan.capture_id:
@@ -47,6 +53,8 @@ def lookup(
         if not mesh_cache.valid(entry, identity, days, time.time()):
             return None
         for key in mesh_cache.required(entry, option):
+            if verified is not None and key in verified:
+                continue
             expected = json.loads(storage.get_object(key + "/index.json"))
             prefix = key + "/files/"
             token = None
@@ -59,6 +67,8 @@ def lookup(
                     break
             if not actual or actual != expected:
                 return None
+            if verified is not None:
+                verified.add(key)
     except Exception:
         log.warning("Mesh cache unavailable for scan %s", scan.id)
         return None
