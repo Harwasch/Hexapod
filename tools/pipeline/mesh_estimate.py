@@ -53,6 +53,9 @@ TEXTURE_8K = 1.4
 SPACED = 0.55
 REUSED_FOCUS = 0.25
 L4_FIXED: Range = (190.0, 600.0)
+#: The quick build before the full one: 186 s for 81 photos, 101 of them painting.
+QUICK_FIXED: Range = (60.0, 150.0)
+QUICK_PER_FRAME: Range = (0.4, 1.3)
 #: The mesh function may use 8 cores while reserving 2; Modal bills the larger.
 BURST_CORES = 6.0
 
@@ -138,6 +141,8 @@ def params(option: str, focus: dict[str, Any] | None = None) -> dict[str, dict[s
     if chosen.needs_focus != (focus is not None):
         raise ValueError(f"{chosen.label} {'needs' if chosen.needs_focus else 'takes no'} focus")
     overrides = copy.deepcopy(chosen.overrides)
+    # The place already shows the scan's model: no first look to rush out.
+    overrides["quick"] = {"enabled": False}
     if focus is not None:
         overrides.setdefault("normalize", {})["focus"] = focus
         overrides.setdefault("mesh", {})["focus"] = focus
@@ -198,6 +203,8 @@ def estimate(option: str, scan_seconds: float) -> Estimate:
         gpu = L4_FIXED[bound] + sum(
             per[bound] * scale[stage] * count for stage, per in L4_PER_FRAME.items()
         )
+        if chosen is AUTO:
+            gpu += QUICK_FIXED[bound] + QUICK_PER_FRAME[bound] * count
         if chosen.needs_focus and bound == 0:
             pose, gpu = 0.0, REUSED_FOCUS * gpu
         seconds.append((pose, gpu))

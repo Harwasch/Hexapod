@@ -54,6 +54,7 @@ def ensure_importable(directory: Path = PIPELINE_DIR) -> None:
 ensure_importable()
 
 import mesh_estimate  # noqa: E402
+import phone_depth  # noqa: E402
 from adapters import FakeAdapter, LocalTransfer, SubprocessAdapter  # noqa: E402
 from alignment import (  # noqa: E402
     DEFAULT_MAX_FRAMES as DEFAULT_ALIGN_MAX_FRAMES,
@@ -66,6 +67,7 @@ from alignment import (  # noqa: E402
 )
 from arkit_ingest import focus_of  # noqa: E402
 from artifacts import ArtifactRef, checksum_of  # noqa: E402
+from capture_bundle import usable_photo_count  # noqa: E402
 from cloud import (  # noqa: E402
     CALL_BOOK,
     AttemptLedger,
@@ -169,6 +171,7 @@ __all__ = [
     "mesh_estimate",
     "paint_gaps",
     "parse_quality_gate",
+    "phone_depth",
     "plan_recipe",
     "rates_from_env",
     "read_live_payload",
@@ -176,5 +179,6 @@ __all__ = [
     "run_cost",
     "sample_evenly",
     "tail_of",
+    "usable_photo_count",
     "with_rates",
 ]

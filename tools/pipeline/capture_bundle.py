@@ -7,6 +7,7 @@ undeclared payloads, expanded sizes and malformed frame identities fail closed.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import re
@@ -676,6 +677,13 @@ def read_bundle(directory: Path) -> Bundle:
 
 #: Where the worker puts live segments beside the archive (apps/api bundle_segments).
 LIVE_DIR = "live"
+MIN_PHONE_PHOTOS = 120
+MAX_PHONE_PHOTOS = 350
+
+
+def usable_photo_count(count: int) -> bool:
+    """Count gate shared by the archive diff, worker and normalize."""
+    return MIN_PHONE_PHOTOS <= count <= MAX_PHONE_PHOTOS
 
 
 def bundle_input(upload: Path) -> tuple[Path, list[Path]]:
@@ -720,6 +728,7 @@ def unpack(archive: Path, destination: Path, segments: Sequence[Path] = ()) -> B
 
 
 MAX_SEGMENT = 8 << 20
+VIDEO_PIECE = 4 << 20
 
 
 def segment_members(data: bytes) -> dict[str, bytes]:
@@ -756,6 +765,155 @@ def segment_members(data: bytes) -> dict[str, bytes]:
     raise ValueError("missing segment trailer")
 
 
+def _photo(path: Path) -> tuple[int, dict[str, Any], bytes]:
+    """One photo segment, checked against its own sidecar: frame index, sidecar, JPEG."""
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("invalid photo segment")
+    with path.open("rb") as stream:
+        members = segment_members(stream.read(MAX_SEGMENT + 1))
+    if len(members) != 2:
+        raise ValueError("expected a photo and its metadata")
+    name = next(iter(members))
+    if not re.fullmatch(r"photo_[0-9]{8}\.jpg", name):
+        raise ValueError("invalid phone photo name")
+    sidecar = members.get(name[:-4] + ".json")
+    if not sidecar or len(sidecar) > MAX_LINE:
+        raise ValueError("missing photo metadata")
+    metadata = json.loads(sidecar)
+    record = metadata.get("frame") if isinstance(metadata, dict) else None
+    if (
+        not isinstance(record, dict)
+        or record.get("trackingState") != "normal"
+        or not record.get("depth")
+    ):
+        raise ValueError("photo does not match a tracked RGB-D frame")
+    jpeg = members[name]
+    if metadata.get("sha256") != hashlib.sha256(jpeg).hexdigest():
+        raise ValueError("photo digest mismatch")
+    with Image.open(io.BytesIO(jpeg), formats=["JPEG"]) as image:
+        if (
+            image.size != (record["imageWidth"], record["imageHeight"])
+            or image.width * image.height > 4096 * 3072
+            or image.mode != "RGB"
+            or image.getexif().get(274, 1) != 1
+            or not jpeg.endswith(b"\xff\xd9")
+        ):
+            raise ValueError("photo is not native sensor RGB")
+        image.load()
+    return int(name[6:14]), metadata, jpeg
+
+
+def phone_photo(path: Path, capture: Bundle) -> tuple[int, str, bytes]:
+    """Read one optional segment. Only the validated archive supplies camera/depth data."""
+    index, metadata, jpeg = _photo(path)
+    if index >= len(capture.frames) or metadata["frame"] != capture.frames[index]:
+        raise ValueError("photo does not match a tracked RGB-D frame")
+    return index, metadata["sha256"], jpeg
+
+
+@dataclass(frozen=True)
+class LivePhotos:
+    """What a scan still being recorded has sent: photos in time order, and `log`, every
+    frame whose pose and LiDAR are both here (the photos' and those in between)."""
+
+    photos: list[dict[str, Any]]
+    jpegs: list[bytes]
+    log: list[dict[str, Any]]
+
+
+#: The frames between two photos whose poses one sidecar may carry.
+MAX_BETWEEN = 16
+
+
+def live_photos(photos: Sequence[Path], segments: Sequence[Path], directory: Path) -> LivePhotos:
+    """The usable part of a scan with no archive yet; its depth planes go to `directory`.
+
+    The phone's frame log only comes with the archive, so the sidecars supply the poses.
+    Nothing here reaches the final build, which reads the archive.
+    """
+    found: dict[int, tuple[dict[str, Any], bytes]] = {}
+    between: dict[int, dict[str, Any]] = {}
+    for path in photos:
+        try:
+            index, metadata, jpeg = _photo(path)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        frame = metadata["frame"]
+        if frame.get("index") != index or index in found:
+            continue
+        found[index] = frame, jpeg
+        extra = metadata.get("between")
+        for row in extra[:MAX_BETWEEN] if isinstance(extra, list) else ():
+            if isinstance(row, dict) and type(row.get("index")) is int:
+                between.setdefault(row["index"], row)
+    rows = {**between, **{index: frame for index, (frame, _) in found.items()}}
+    wanted: dict[str, None] = {}
+    for row in rows.values():
+        depth = row.get("depth")
+        if isinstance(depth, dict):
+            wanted.update({safe_name(depth.get(key)): None for key in ("file", "confidence")})
+    directory.mkdir(parents=True, exist_ok=True)
+    for path in segments:
+        try:
+            members = segment_members(path.read_bytes()) if path.is_file() else {}
+        except (OSError, ValueError, tarfile.TarError):
+            continue
+        for name, data in members.items():
+            if name in wanted:
+                (directory / name).write_bytes(data)
+    log: list[dict[str, Any]] = []
+    first = previous = None
+    for index in sorted(rows):
+        row = rows[index]
+        try:
+            first = float(row["timestamp"]) if first is None else first
+            shifted = {**row, "index": len(log), "timestamp": float(row["timestamp"]) - first}
+            before = -1.0 if previous is None else previous
+            now = validate_frame(shifted, len(log), before)
+            depth = row["depth"]
+            for key in ("file", "confidence"):
+                path = directory / depth[key]
+                phone_depth.plane(
+                    path,
+                    integer(depth["width"], "depth width", minimum=1),
+                    integer(depth["height"], "depth height", minimum=1),
+                    confidence=key == "confidence",
+                    inventory_size=path.stat().st_size,
+                )
+        except (OSError, ValueError, KeyError, TypeError):
+            if not log:
+                first = None
+            continue
+        previous = now
+        log.append(row)
+    kept = [row for row in log if row["index"] in found]
+    size = [(row["imageWidth"], row["imageHeight"]) for row in kept]
+    same = [row for row, one in zip(kept, size, strict=True) if one == size[0]]
+    return LivePhotos(same, [found[row["index"]][1] for row in same], log)
+
+
+def join_movie(directory: Path, seen: set[str], size: int, digest: str) -> None:
+    """Only the finished whole-file digest is authoritative, including rewritten headers."""
+    if not 0 < size <= MAX_BYTES:
+        raise ArchiveIncompleteError("invalid rgb.mov length")
+    checksum = hashlib.sha256()
+    with (directory / "rgb.mov").open("xb") as movie:
+        for index, offset in enumerate(range(0, size, VIDEO_PIECE)):
+            name = f"rgb.mov.part_{index:08d}"
+            part = directory / name
+            if name not in seen or part.stat().st_size != min(VIDEO_PIECE, size - offset):
+                raise ArchiveIncompleteError(f"missing or truncated {name}")
+            with part.open("rb") as source:
+                while chunk := source.read(1 << 20):
+                    checksum.update(chunk)
+                    movie.write(chunk)
+            part.unlink()
+            seen.remove(name)
+        if movie.tell() != size or checksum.hexdigest() != digest:
+            raise ArchiveIncompleteError("rgb.mov differs from the finished movie")
+    seen.add("rgb.mov")
+
+
 def fill_from_segments(
     destination: Path, seen: set[str], segments: Sequence[Path], budget: int
 ) -> int:
@@ -776,6 +934,7 @@ def fill_from_segments(
         for entry in entries
         if isinstance(entry, dict) and entry.get("path") not in seen and "sha256" in entry
     }
+    movie = wanted.get("rgb.mov")
     added = 0
     if len(segments) > 4096:
         raise ValueError("too many live segments")
@@ -791,7 +950,12 @@ def fill_from_segments(
             # Another copy may survive. read_bundle rejects any remaining hole.
             continue
         for name, payload in members.items():
-            if name not in wanted or wanted[name] != (
+            # Never replace a piece in the final archive with a stale live copy.
+            if movie and name not in seen and re.fullmatch(r"rgb\.mov\.part_[0-9]{8}", name):
+                offset = int(name[-8:]) * VIDEO_PIECE
+                if len(payload) != min(VIDEO_PIECE, movie[0] - offset):
+                    continue
+            elif name not in wanted or wanted[name] != (
                 len(payload),
                 hashlib.sha256(payload).hexdigest(),
             ):
@@ -802,7 +966,10 @@ def fill_from_segments(
             with (destination / name).open("xb") as target:
                 target.write(payload)
             seen.add(name)
-            del wanted[name]
+            wanted.pop(name, None)
+    if movie and "rgb.mov" in wanted:
+        join_movie(destination, seen, *movie)
+        del wanted["rgb.mov"]
     if wanted:
         raise ArchiveIncompleteError(
             f"{len(wanted)} promised members are in no live segment: "

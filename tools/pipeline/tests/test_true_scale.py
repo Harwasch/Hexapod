@@ -139,3 +139,13 @@ def test_scaling_an_obj_moves_only_its_vertices(tmp_path: Path) -> None:
         "vn 0 0 1",
         "f 1/1/1 2/1/1 1/1/1",
     ]
+
+
+def test_a_lidar_surface_follows_the_path_even_when_the_points_disagree() -> None:
+    told = {"factor": 1.0, "reason": "the two LiDAR comparisons disagree", "points": 1.0868}
+    fixed = true_scale.for_lidar_surface({**told, "path": 1.0684})
+    assert fixed["factor"] == 1.0684 and fixed["reason"] is None
+    # No path measured, or one no short walk explains: as before.
+    assert true_scale.for_lidar_surface(told) == told
+    wild = {**told, "path": 1.3}
+    assert true_scale.for_lidar_surface(wild) == wild

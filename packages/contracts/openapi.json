@@ -2910,6 +2910,11 @@
           },
           "live": {
             "$ref": "#/components/schemas/LiveReceived"
+          },
+          "videoPieces": {
+            "default": true,
+            "title": "Videopieces",
+            "type": "boolean"
           }
         },
         "required": [
@@ -7902,7 +7907,8 @@
               {
                 "enum": [
                   "live",
-                  "capture"
+                  "capture",
+                  "live-people"
                 ],
                 "type": "string"
               },
@@ -8166,7 +8172,8 @@
               {
                 "enum": [
                   "live",
-                  "capture"
+                  "capture",
+                  "live-people"
                 ],
                 "type": "string"
               },
@@ -27757,6 +27764,11 @@
           "status": {
             "title": "Status",
             "type": "string"
+          },
+          "videoPieces": {
+            "default": true,
+            "title": "Videopieces",
+            "type": "boolean"
           }
         },
         "required": [

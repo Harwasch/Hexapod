@@ -4,8 +4,8 @@ import Foundation
 
 @main
 enum InstantRoom {
-  static func wall(_ id: UInt32, kind: Packet.Kind, tick: Int) -> Packet {
-    var packet = Packet(kind, ms: UInt64(tick * 100))
+  static func wall(_ id: UInt32, kind: Packet.Kind, ms: UInt64) -> Packet {
+    var packet = Packet(kind, ms: ms)
     packet.anchor = id
     let col = Int(id - 1) % 19
     let row = Int(id - 1) / 19
@@ -23,7 +23,7 @@ enum InstantRoom {
     return packet
   }
 
-  static func trace(progressive: Bool) throws -> [[String: Any]] {
+  static func trace(progressive: Bool, adaptive: Bool = false) throws -> [String: Any] {
     let anchors = Dictionary(
       uniqueKeysWithValues: (1...95).map { i in
         let key = UUID(uuidString: String(format: "00000000-0000-0000-0000-%012d", i))!
@@ -32,7 +32,26 @@ enum InstantRoom {
     var schedule = MeshSchedule()
     var full = Set<UInt32>()
     var messages: [[String: Any]] = []
-    while full.count < anchors.count {
+    var gate = PreviewAdmission()
+    var rate = MeshRate(enabled: adaptive)
+    var poses: [Double] = []
+    var receipts: [(due: UInt64, latest: UInt64)] = []
+    // Fast simulated link. A 400 ms worker batch plus 150 ms each way.
+    let transit: UInt64 = CommandLine.arguments.contains("--loopback") ? 0 : 150
+    for tick in 0..<600 {
+      let time = Double(tick) / 30
+      let ms = UInt64((time * 1000).rounded())
+      if tick % 30 == 0 { rate.viewerPing(at: ms) }
+      if let batch = receipts.first, ms >= batch.due {
+        let state = #"{"op":"upsert","element":{"id":"mesh:room:1","deviceMs":\#(batch.latest)}}"#
+        rate.workerState(Data(state.utf8), sensor: "room")
+        receipts.removeFirst()
+      }
+      gate.request(.stream(.scan))
+      guard let plan = gate.take(at: time, recording: true, meshHz: rate.admission(at: ms)) else { continue }
+      precondition(poses.count == tick)
+      poses.append(time * 1000)
+      guard plan.mesh else { continue }
       let batches: [MeshSchedule.Batch]
       let coarse: Bool
       if progressive {
@@ -46,18 +65,32 @@ enum InstantRoom {
       }
       var bytes = Data()
       for batch in batches {
-        let packet = wall(batch.id, kind: batch.kind, tick: messages.count)
+        let packet = wall(batch.id, kind: batch.kind, ms: ms)
         if !coarse { full.insert(batch.id) }
         bytes.append(try (coarse ? packet.coarseMesh() : packet).encode())
       }
       precondition(!bytes.isEmpty && bytes.count < 15 * 1024 && messages.count < 200)
-      messages.append(["preview": coarse, "body": bytes.base64EncodedString()])
+      messages.append(["preview": coarse, "body": bytes.base64EncodedString(), "sent": time * 1000])
+      rate.beginReliable()
+      rate.finishReliable(elapsed: .milliseconds(1), mesh: true)
+      if !coarse {
+        if let batch = receipts.last, ms + 2 * transit <= batch.due {
+          receipts[receipts.count - 1].latest = ms
+        } else {
+          receipts.append((ms + 400 + 2 * transit, ms))
+        }
+      }
+      if full.count == anchors.count { break }
     }
-    return messages
+    precondition(full.count == anchors.count)
+    if progressive { precondition(messages.count == 119) }
+    return ["messages": messages, "poses": poses]
   }
 
   static func main() throws {
-    let traces = try ["before": trace(progressive: false), "after": trace(progressive: true)]
+    let adaptive = CommandLine.arguments.contains("--adaptive")
+    let traces = try ["before": trace(progressive: adaptive),
+      "after": trace(progressive: true, adaptive: adaptive)]
     FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: traces))
   }
 }

@@ -128,7 +128,8 @@ struct NeonAuth: Sendable {
     switch response.statusCode {
     case 200: return (data, kept)
     case 429: throw AccountError.tooMany
-    case 400, 403 where path == "sign-in/email-otp": throw AccountError.code
+    case 400 where path == "sign-in/email-otp", 403 where path == "sign-in/email-otp":
+      throw AccountError.code
     default: throw AccountError.refused(response.statusCode)
     }
   }

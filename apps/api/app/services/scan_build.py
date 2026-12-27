@@ -26,11 +26,12 @@ from fastapi import BackgroundTasks
 from sqlalchemy import Select, select
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.models import Job
 from app.models.enums import RunStatus, UploadStatus
 from app.models.scene import Scene, SceneScan
 from app.schemas.job import JobCreate
-from app.services import capture_bundles, jobs, phone_access, recipes, worker_wake
+from app.services import capture_bundles, jobs, live_build, phone_access, recipes, worker_wake
 from app.services.errors import (
     ConflictError,
     InvalidInputError,
@@ -277,9 +278,13 @@ def dispatch_mesh(db: Session, head: SceneScan, background: BackgroundTasks) -> 
         ):
             return
         capture_bundles.completed_capture(db, cid)
+        beside = live_build.after_stop(db, get_settings(), head)
         head.build_job_id = uuid5(cid, MESH_RECIPE)
         # The FK is deferred so create_job commits the link and the job together.
-        jobs.create_job(db, cid, JobCreate(recipe=MESH_RECIPE), job_id=head.build_job_id)
+        params = {"quick": {"enabled": False}} if beside else {}
+        jobs.create_job(
+            db, cid, JobCreate(recipe=MESH_RECIPE, params=params), job_id=head.build_job_id
+        )
     except (ConflictError, InvalidInputError, NotFoundError, UnauthorizedError) as exc:
         logger.warning("Automatic mesh not queued for %s (%s)", cid, exc)
         head.build_job_id = None

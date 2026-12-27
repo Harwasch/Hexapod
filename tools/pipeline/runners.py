@@ -290,13 +290,14 @@ def _expand(digest: str, length: int) -> bytes:
 
 @dataclass(frozen=True)
 class RunnerSet:
-    """Which runner gets a stage. The only input is whether the stage declares `gpu:`."""
+    """Which runner gets a stage: whether it declares `gpu:` and is not switched off."""
 
     cpu: Runner
     gpu: Runner | None = None
 
     def for_stage(self, stage: PlannedStage) -> Runner:
-        if stage.gpu is None:
+        # A stage switched off says so in a moment: nothing to start a machine for.
+        if stage.gpu is None or stage.params.get("enabled") is False:
             return self.cpu
         if self.gpu is None:
             raise NoRunnerError(

@@ -40,6 +40,17 @@ struct BuildStatus: Equatable, Sendable {
     }
   }
 
+  static func pauseLabel(_ reason: UploadPause?) -> String {
+    switch reason {
+    case .network: "Paused · no connection"
+    case .server: "Paused · server busy"
+    case .interrupted: "Paused · upload interrupted"
+    case .phoneFull: "Paused · iPhone storage full"
+    case .signIn: "Paused · sign in"
+    case .unknown, nil: "Upload paused"
+    }
+  }
+
   static func speedAndTime(rate: Double?, remaining: UInt64) -> String {
     guard let rate, rate.isFinite, rate > 0, remaining > 0 else { return "" }
     let seconds = ceil(Double(remaining) / rate)
@@ -69,7 +80,7 @@ struct BuildStatus: Equatable, Sendable {
       if offline { return Self(stage: .upload, label: "Waiting for network", fraction: upload.progress, failed: false) }
       if !started { return Self(stage: .upload, label: "Preparing", fraction: nil, failed: false) }
       if upload.phase == .paused {
-        return Self(stage: .upload, label: "Upload paused", fraction: upload.progress, failed: false)
+        return Self(stage: .upload, label: pauseLabel(upload.pause), fraction: upload.progress, failed: false)
       }
       return Self(stage: .upload, label: "Uploading \(upload.percent)" + upload.speedAndTime, fraction: upload.progress, failed: false)
     }

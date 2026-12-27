@@ -136,11 +136,13 @@ PROVIDERS: tuple[Provider, ...] = (
         name="modal",
         label="Modal",
         # `a10`, not `a10g`: A10G is AWS's name for the instance and Modal rejects it.
-        tiers=("cpu4", "l4", "a10", "l40s", "a100"),
+        tiers=("cpu4", "cpu8", "l4", "a10", "l40s", "a100"),
         interruptible=False,
         note="Per-second billing, scale to zero. The reliable default.",
         rates={
             "cpu4": Rate(0.2526, MODAL_CPU_LIST),
+            # The same two prices: 8 x 0.04716 + 16 x 0.007992 = $0.505152 an hour.
+            "cpu8": Rate(0.5052, MODAL_CPU_LIST.replace("4 cores + 8", "8 cores + 16")),
             # Published per second; an hour is an exact multiple, so no precision is
             # invented by storing it this way: $0.000222 and $0.000306 a second.
             "l4": Rate(0.7992, MODAL_LIST),

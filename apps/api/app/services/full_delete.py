@@ -24,6 +24,7 @@ from app.models import Artifact, BundleSegment, Capture, CaptureFile, Job, JobSt
 from app.models.account import Account, DeletionReceipt, PlaceKey, SupportGrant
 from app.models.base import utcnow
 from app.models.scene import Scene, SceneScan
+from app.services import live_build
 from app.services.bundle_segments import bundle_of
 from app.services.db_backup import KEEP_DAILY, KEEP_WEEKLY
 from app.storage import ObjectStorage
@@ -43,9 +44,13 @@ def place_captures(db: Session, scene_ids: Sequence[uuid.UUID]) -> list[Capture]
     elsewhere = select(SceneScan.capture_id).where(
         SceneScan.scene_id.not_in(scene_ids), SceneScan.capture_id.is_not(None)
     )
-    return list(
+    found = list(
         db.scalars(select(Capture).where(Capture.id.in_(linked), Capture.id.not_in(elsewhere)))
     )
+    for scan_id in db.scalars(select(SceneScan.id).where(SceneScan.scene_id.in_(scene_ids))):
+        if (rounds := live_build.capture_of(db, scan_id)) is not None:
+            found.append(rounds)
+    return found
 
 
 def object_keys(db: Session, captures: Iterable[Capture]) -> tuple[set[str], set[str]]:
@@ -149,23 +154,26 @@ def purge_scan_upload(
     now: datetime | None = None,
 ) -> DeletionReceipt | None:
     """A single deleted scan: its raw upload and builds go too, with a receipt."""
-    if scan.capture_id is None:
-        return None
-    capture = db.get(Capture, scan.capture_id)
-    if capture is None or db.scalar(
+    capture = db.get(Capture, scan.capture_id) if scan.capture_id else None
+    if capture is not None and db.scalar(
         select(SceneScan.id).where(SceneScan.capture_id == capture.id, SceneScan.id != scan.id)
     ):
+        capture = None
+    captures = [c for c in (capture, live_build.capture_of(db, scan.id)) if c is not None]
+    if not captures:
         return None
     now = now or utcnow()
-    keys, prefixes = object_keys(db, [capture])
-    counts: Counter[str] = Counter(uploads=1)
+    keys, prefixes = object_keys(db, captures)
+    counts: Counter[str] = Counter(uploads=len(captures))
     for store in stores:
         gone, left = _sweep(store, keys, prefixes)
         counts["objects"] += gone
         counts["objectsRemaining"] += left
-    scan.capture_id = None
-    db.flush()
-    db.delete(capture)
+    if capture is not None:
+        scan.capture_id = None
+        db.flush()
+    for row in captures:
+        db.delete(row)
     receipt = DeletionReceipt(
         owner_id=owner_id,
         subject="scan",
@@ -177,6 +185,30 @@ def purge_scan_upload(
     )
     db.add(receipt)
     return receipt
+
+
+#: The files of a round (its copy of the photos, its model) are of no use once the build of
+#: the whole scan is there. The model shown in the place is stored with the place.
+KEEP_ROUNDS = timedelta(days=2)
+
+
+def purge_rounds(db: Session, stores: Sequence[ObjectStorage], now: datetime | None = None) -> int:
+    """Delete what the builds during a scan left behind. The scan's own upload is not here."""
+    old = (now or utcnow()) - KEEP_ROUNDS
+    rows = list(
+        db.scalars(
+            select(Capture)
+            .where(Capture.metadata_.has_key(live_build.SCAN), Capture.updated_at < old)
+            .limit(50)
+        )
+    )
+    keys, prefixes = object_keys(db, rows)
+    for store in stores:
+        _sweep(store, keys, prefixes)
+    for row in rows:
+        db.delete(row)
+    db.flush()
+    return len(rows)
 
 
 def finish_accounts(db: Session, now: datetime | None = None) -> int:

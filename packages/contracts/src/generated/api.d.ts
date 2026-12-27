@@ -6627,6 +6627,11 @@ export interface components {
             /** Have */
             have: components["schemas"]["BundleMember"][];
             live: components["schemas"]["LiveReceived"];
+            /**
+             * Videopieces
+             * @default true
+             */
+            videoPieces?: boolean;
         };
         /**
          * BundleDiffQuery
@@ -8531,7 +8536,7 @@ export interface components {
             /** Receivedms */
             receivedMs?: number | null;
             /** Source */
-            source?: ("live" | "capture") | null;
+            source?: ("live" | "capture" | "live-people") | null;
             /** Triangles */
             triangles?: number | null;
             /** Url */
@@ -8586,7 +8591,7 @@ export interface components {
             /** Receivedms */
             receivedMs?: number | null;
             /** Source */
-            source?: ("live" | "capture") | null;
+            source?: ("live" | "capture" | "live-people") | null;
             /** Supersededat */
             supersededAt: string | null;
             /** Triangles */
@@ -15275,6 +15280,11 @@ export interface components {
             members: components["schemas"]["SegmentMember"][];
             /** Status */
             status: string;
+            /**
+             * Videopieces
+             * @default true
+             */
+            videoPieces?: boolean;
         };
         /** SegmentUpload */
         SegmentUpload: {

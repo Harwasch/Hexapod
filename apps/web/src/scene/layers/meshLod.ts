@@ -67,19 +67,32 @@ function publisher(row: LodRow) {
   return kind === "real" && sensor ? sensor : "";
 }
 
+/** A build made while its scan was recorded has seen only the place's first `through`
+ * versions: what arrived since is not in it and must stay on screen. */
+function seen(row: LodRow) {
+  const ref = row.element.evidenceRefs.find((r) => r.startsWith("through:"));
+  const version = ref === undefined ? NaN : Number(ref.slice("through:".length));
+  return Number.isInteger(version) ? Math.min(version, row.version) : row.version;
+}
+
 /** A whole-scan build replaces only its publisher's earlier revisions. A revisit
  * can start before the previous build publishes. Legacy levels have no publisher. */
 export function buildCoverage(rows: readonly LodRow[], elements: readonly Element[]) {
   const versions = new Map<string, number>();
   for (const row of rows) {
     const key = publisher(row);
-    if (key !== undefined) versions.set(key, Math.max(versions.get(key) ?? 0, row.version));
+    if (key !== undefined) versions.set(key, Math.max(versions.get(key) ?? 0, seen(row)));
   }
   const legacy = versions.get("") ?? 0;
   // mesh:<sensor>:<anchor>, kf:<sensor>:<frame> and the room's live anchor keys.
   const builtThrough = (id: string) => versions.get(id.split(":")[1] ?? "") ?? legacy;
+  // A surface that changed since such a build is painted by older photos too.
+  const recording = new Set(rows.filter((r) => seen(r) < r.version).map(publisher));
   const live = elements.filter(
-    (e) => (e.layer === "mesh" || e.layer === "photo") && e.version > builtThrough(e.id),
+    (e) =>
+      (e.layer === "mesh" || e.layer === "photo") &&
+      (e.version > builtThrough(e.id) ||
+        (e.layer === "photo" && recording.has(e.id.split(":")[1] ?? ""))),
   );
   // Win depth ties even against the finest built tile, without drawing through walls.
   const offset = -1 - Math.max(...rows.map((row) => row.lod));

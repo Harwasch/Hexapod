@@ -6,7 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter
 from sqlalchemy import select
 
-from app.api.deps import DbSession
+from app.api.deps import DbSession, SettingsDep
 from app.api.scene_access import viewer
 from app.api.v1.scenes import SnapshotReader, operator, revise, scene
 from app.models.base import utcnow
@@ -96,7 +96,9 @@ def learn(scene_id: UUID, value: ObjectClass, db: DbSession) -> ObjectClass:
 
 
 @router.post("/instances", dependencies=operator, status_code=201)
-def commit(scene_id: UUID, value: ObjectInstance, db: DbSession) -> RevisionRead:
+def commit(
+    scene_id: UUID, value: ObjectInstance, db: DbSession, settings: SettingsDep
+) -> RevisionRead:
     scene(db, scene_id, lock=True)
     historical(scene_id, "classes", value.class_version, value.class_name, db)
     key = str(value.id)
@@ -114,4 +116,4 @@ def commit(scene_id: UUID, value: ObjectInstance, db: DbSession) -> RevisionRead
         ],
     )
     # revise owns the commit, so an instance and its scene element become visible together.
-    return revise(scene_id, RevisionCreate(op="upsert", element=element), db)
+    return revise(scene_id, RevisionCreate(op="upsert", element=element), db, settings)

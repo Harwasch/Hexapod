@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sqlite3
+import struct
 import subprocess
+import tempfile
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -25,6 +28,74 @@ from global_sfm import KEEP
 MIN_TRACKED_FRAMES = 10
 
 
+def _coverage(capture: bundle.Bundle, indices: list[int]) -> None:
+    """Require views throughout the scan and distinct cameras, including on revisits."""
+    end = capture.frames[-1]["timestamp"]
+    bins = {min(4, int(5 * capture.frames[i]["timestamp"] / end)) for i in indices}
+    if len(bins) != 5:
+        raise ValueError("photos do not cover every fifth of the scan")
+    poses = np.array([capture.frames[i]["transform"] for i in indices]).reshape(-1, 4, 4)
+    # PhoneTrain's relaxed gates. trace(Ra.T @ Rb) = 1 + 2 cos(angle).
+    rotations = poses[:, :3, :3].reshape(len(indices), 9)
+    trace = rotations @ rotations.T
+    centers = poses[:, :3, 3]
+    distances = np.linalg.norm(centers[:, None] - centers[None, :], axis=2)
+    close = (distances < 0.03) & (trace > 1 + 2 * np.cos(np.deg2rad(3)))
+    distinct: list[int] = []
+    for n in range(len(indices)):
+        if not close[n, distinct].any():
+            distinct.append(n)
+    if len(distinct) < bundle.MIN_PHONE_PHOTOS:
+        raise ValueError("too few distinct viewpoints")
+
+
+def _phone_photos(ctx: StageContext, capture: bundle.Bundle, frames: Path) -> list[int] | None:
+    if ctx.recipe != "photo-mesh" or capture.manifest["version"] != 1:
+        ctx.log("normalize: video (not a v1 photo-mesh scan)")
+        return None
+    if os.getenv("HEX_PHONE_PHOTOS") != "1":
+        ctx.log("normalize: video (phone photos disabled)")
+        return None
+    try:
+        live = ctx.input("upload") / bundle.LIVE_DIR
+        paths = sorted(live.glob("*.hexphoto"))
+        if not bundle.usable_photo_count(len(paths)):
+            raise ValueError(f"{len(paths)} photos outside admission range")
+        # No optional bytes can leak into video fallback, even on the last bad JPEG.
+        with tempfile.TemporaryDirectory(dir=frames.parent, ignore_cleanup_errors=True) as tmp:
+            staging = Path(tmp)
+            seen: set[int] = set()
+            digests: set[str] = set()
+            for path in paths:
+                index, digest, jpeg = bundle.phone_photo(path, capture)
+                if index in seen or digest in digests:
+                    raise ValueError("duplicate phone photo or frame index")
+                seen.add(index)
+                digests.add(digest)
+                (staging / str(index)).write_bytes(jpeg)
+            indices = sorted(seen)
+            selected = select_frames(
+                [capture.frames[i] for i in indices],
+                int(ctx.param("max_frames", bundle.MAX_PHONE_PHOTOS)),
+                focus=focus_of(ctx.param("focus")),
+                reach_m=float(ctx.param("focus_reach_m", FOCUS_REACH_M)),
+            )
+            indices = [indices[i] for i in selected]
+            if len(indices) < bundle.MIN_PHONE_PHOTOS:
+                raise ValueError("too few photos after focus and frame limits")
+            _coverage(capture, indices)
+            ready = staging / "ready"
+            ready.mkdir()
+            for n, index in enumerate(indices):
+                (staging / str(index)).rename(ready / bundle.frame_name(n, ".jpg"))
+            ready.replace(frames)
+    except Exception as exc:
+        ctx.log(f"normalize: video fallback ({type(exc).__name__}: {exc})")
+        return None
+    ctx.log(f"normalize: {len(indices)} phone photos with tracked RGB-D coverage")
+    return indices
+
+
 def normalize(ctx: StageContext) -> StageOutcome:
     archive, segments = bundle.bundle_input(ctx.input("upload"))
     directory = ctx.work_dir / "capture-bundle"
@@ -34,63 +105,31 @@ def normalize(ctx: StageContext) -> StageOutcome:
     if not capture.manifest.get("video"):
         raise ValueError("this capture has no video stream")
     frames = ctx.output("frames")
-    first = capture.frames[0]
-    suffix = bundle.frame_suffix(first["imageWidth"], first["imageHeight"])
-    # No rotation, resizing, deduplication or quality-based selection. `max_frames` (the
-    # mesh recipe's bound) keeps a spread subset of video frames; without it every frame.
-    limit = ctx.param("max_frames")
-    chosen: list[int] | None = None
-    if limit is not None:
-        chosen = select_frames(
-            capture.frames,
-            int(limit),
-            min_move_m=float(ctx.param("min_move_m", 0.0)),
-            min_turn_deg=float(ctx.param("min_turn_deg", 0.0)),
-            focus=focus_of(ctx.param("focus")),
-            reach_m=float(ctx.param("focus_reach_m", FOCUS_REACH_M)),
-        )
-    ctx.run(
-        [
-            imageio_ffmpeg.get_ffmpeg_exe(),
-            "-nostdin",
-            "-y",
-            "-threads",
-            "2",
-            "-noautorotate",
-            "-i",
-            str(directory / "rgb.mov"),
-            "-map",
-            "0:v:0",
-            *(["-vf", select_filter(chosen)] if chosen is not None else []),
-            "-vsync",
-            "0",
-            *(["-q:v", str(bundle.JPEG_QUALITY)] if suffix == ".jpg" else []),
-            "-start_number",
-            "0",
-            "-threads",
-            "2",
-            str(frames / f"frame_%08d{suffix}"),
-        ]
-    )
+    chosen = _phone_photos(ctx, capture, frames)
+    photos = chosen is not None
+    if chosen is None:
+        chosen, suffix = _video(ctx, capture, frames)
+    else:
+        suffix = ".jpg"
     images = sorted(frames.glob(f"*{suffix}"))
     log = capture.frames if chosen is None else renumber(capture.frames, chosen)
     if len(images) != len(log):
         raise ValueError("decoded video count differs from the frame log")
     records = []
-    for path, record in zip(images, log, strict=True):
+    for n, (path, record) in enumerate(zip(images, log, strict=True)):
         with Image.open(path) as image:
             if image.size != (record["imageWidth"], record["imageHeight"]):
                 raise ValueError("decoded RGB dimensions differ from the frame log")
         records.append(
             frame_meta.FrameRecord(
                 name=path.name,
-                original="rgb.mov",
+                original=f"photo_{chosen[n]:08d}.jpg" if photos and chosen else "rgb.mov",
                 original_size=(record["imageWidth"], record["imageHeight"]),
                 frame_size=(record["imageWidth"], record["imageHeight"]),
             ).to_dict()
         )
     platform = {
-        "value": "phone-video",
+        "value": "phone-photo" if photos else "phone-video",
         "source": "capture-bundle",
         "evidence": "ARKit",
         "platformEvidence": "claimed",
@@ -119,6 +158,11 @@ def normalize(ctx: StageContext) -> StageOutcome:
         )
         + "\n"
     )
+    if photos:
+        return StageOutcome(
+            metrics={"frames": len(images), "select": "phone-photos"},
+            summary=f"{len(images)} live phone photos",
+        )
     if chosen is None:
         return StageOutcome(
             metrics={"frames": len(images), "select": "all"}, summary="All bundle frames"
@@ -127,6 +171,97 @@ def normalize(ctx: StageContext) -> StageOutcome:
         metrics={"frames": len(images), "of": len(capture.frames), "select": "bounded"},
         summary=f"{len(images)} of {len(capture.frames)} bundle frames",
     )
+
+
+def live_frames(ctx: StageContext) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The photos a scan has sent so far, as `normalize` leaves an archive's: the kept
+    frames and every frame with LiDAR, whose planes are in `work_dir/capture-bundle`."""
+    live = ctx.input("upload") / bundle.LIVE_DIR
+    directory = ctx.work_dir / "capture-bundle"
+    if directory.exists():
+        shutil.rmtree(directory)
+    sent = bundle.live_photos(
+        sorted(live.glob("*.hexphoto")), sorted(live.glob("*.hexseg")), directory
+    )
+    chosen = select_frames(sent.photos, int(ctx.param("max_frames", bundle.MAX_PHONE_PHOTOS)))
+    if len(chosen) < MIN_TRACKED_FRAMES:
+        raise ValueError(f"only {len(chosen)} photos of this scan are usable yet")
+    log = renumber(sent.photos, chosen)
+    frames = ctx.output("frames")
+    records = []
+    for row, index in zip(log, chosen, strict=True):
+        name = bundle.frame_name(row["index"], ".jpg")
+        (frames / name).write_bytes(sent.jpegs[index])
+        size = row["imageWidth"], row["imageHeight"]
+        original = f"photo_{sent.photos[index]['index']:08d}.jpg"
+        records.append(
+            frame_meta.FrameRecord(
+                name=name, original=original, original_size=size, frame_size=size
+            ).to_dict()
+        )
+    platform = {
+        "value": "phone-photo",
+        "source": "live",
+        "evidence": "ARKit",
+        "platformEvidence": "claimed",
+    }
+    ctx.output("source_meta.json").write_text(
+        json.dumps({"format": "hex-capture-v1", "frames": len(log), "platform": platform}) + "\n"
+    )
+    document = {
+        "schema": "frames_meta/1",
+        "format": "hex-capture-v1",
+        "platform": platform,
+        "frames": records,
+        "arkit": log,
+        "locations": [],
+    }
+    ctx.output("frames_meta.json").write_text(json.dumps(document) + "\n")
+    # `save_lidar` pairs kept frames with the log by time, so both start at the same zero.
+    start = sent.photos[chosen[0]]["timestamp"]
+    return log, [{**row, "timestamp": row["timestamp"] - start} for row in sent.log]
+
+
+def _video(ctx: StageContext, capture: bundle.Bundle, frames: Path) -> tuple[list[int] | None, str]:
+    first = capture.frames[0]
+    suffix = bundle.frame_suffix(first["imageWidth"], first["imageHeight"])
+    # No rotation, resizing, deduplication or quality-based selection. `max_frames` (the
+    # mesh recipe's bound) keeps a spread subset of video frames; without it every frame.
+    limit = ctx.param("max_frames")
+    chosen: list[int] | None = None
+    if limit is not None:
+        chosen = select_frames(
+            capture.frames,
+            int(limit),
+            min_move_m=float(ctx.param("min_move_m", 0.0)),
+            min_turn_deg=float(ctx.param("min_turn_deg", 0.0)),
+            focus=focus_of(ctx.param("focus")),
+            reach_m=float(ctx.param("focus_reach_m", FOCUS_REACH_M)),
+        )
+    ctx.run(
+        [
+            imageio_ffmpeg.get_ffmpeg_exe(),
+            "-nostdin",
+            "-y",
+            "-threads",
+            "2",
+            "-noautorotate",
+            "-i",
+            str(capture.directory / "rgb.mov"),
+            "-map",
+            "0:v:0",
+            *(["-vf", select_filter(chosen)] if chosen is not None else []),
+            "-vsync",
+            "0",
+            *(["-q:v", str(bundle.JPEG_QUALITY)] if suffix == ".jpg" else []),
+            "-start_number",
+            "0",
+            "-threads",
+            "2",
+            str(frames / f"frame_%08d{suffix}"),
+        ]
+    )
+    return chosen, suffix
 
 
 #: How far outside a focus sphere a camera may stand and still be kept for it. A phone
@@ -255,37 +390,34 @@ def seed_model(
     (output / "points3D.txt").write_text("")
 
 
-def pose(ctx: StageContext) -> StageOutcome:
-    metadata = json.loads(ctx.input("frames_meta.json").read_text())
-    if metadata.get("format") not in ("hex-capture-v1", "hex-capture-v2"):
-        raise ValueError("ARKit pose input is not a capture bundle")
-    records = metadata["arkit"]
-    previous = -1.0
-    for i, record in enumerate(records):
-        previous = bundle.validate_frame(record, i, previous)
-    tracked = [record for record in records if record["trackingState"] == "normal"]
-    excluded = dict(Counter(r["trackingState"] for r in records if r["trackingState"] != "normal"))
-    minimum = max(2, int(ctx.param("min_tracked_frames", MIN_TRACKED_FRAMES)))
-    if len(tracked) < minimum:
-        raise ValueError(
-            f"capture bundle has {len(tracked)} of {len(records)} frames with normal "
-            f"ARKit tracking; at least {minimum} are needed"
-        )
-    tracking = {
-        "total": len(records),
-        "normal": len(tracked),
-        "excluded": len(records) - len(tracked),
-        "excludedByState": excluded,
-    }
+def tracked_model(frames: list[dict[str, Any]], output: Path, suffix: str) -> None:
+    """The phone's own cameras as a COLMAP model without points: no features, no matching."""
+    output.mkdir(parents=True, exist_ok=True)
+    cameras, images = [struct.pack("<Q", len(frames))], [struct.pack("<Q", len(frames))]
+    for n, frame in enumerate(frames, 1):
+        k = bundle.matrix(frame["intrinsics"], 3)
+        rotation, translation = bundle.world_to_camera(bundle.matrix(frame["transform"], 4))
+        size = frame["imageWidth"], frame["imageHeight"]
+        lens = k[0, 0], k[1, 1], k[0, 2], k[1, 2]
+        cameras.append(struct.pack("<IiQQ4d", n, 1, *size, *lens))
+        pose = *bundle.quaternion(rotation), *translation
+        name = bundle.frame_name(frame["index"], suffix).encode()
+        images.append(struct.pack("<I7dI", n, *pose, n) + name + b"\0" + struct.pack("<Q", 0))
+    (output / "cameras.bin").write_bytes(b"".join(cameras))
+    (output / "images.bin").write_bytes(b"".join(images))
+    (output / "points3D.bin").write_bytes(struct.pack("<Q", 0))
+
+
+def _solve(
+    ctx: StageContext, tracked: list[dict[str, Any]], out: Path, suffix: str
+) -> tuple[sfm.Model, dict[str, Any]]:
+    """Points matched between the photos, then the cameras refined with them."""
     image_list = ctx.work_dir / "arkit-images.txt"
-    # Normalize chose the extension from the frame size; the names it wrote are the truth.
-    suffix = Path(metadata["frames"][0]["name"]).suffix if metadata.get("frames") else ".png"
     image_list.write_text("".join(bundle.frame_name(r["index"], suffix) + "\n" for r in tracked))
     frames = ctx.input("frames")
     database = ctx.work_dir / "arkit.db"
     database.unlink(missing_ok=True)
     seed = ctx.work_dir / "arkit-seed"
-    out = ctx.output("poses")
     argv = sfm.feature_extractor_argv(
         database,
         frames,
@@ -357,6 +489,43 @@ def pose(ctx: StageContext) -> StageOutcome:
             model = sfm.read_model(out)
         else:
             arkit_refine.verify(model, tracked, None, suffix=suffix)
+    return model, refinement
+
+
+def pose(ctx: StageContext) -> StageOutcome:
+    metadata = json.loads(ctx.input("frames_meta.json").read_text())
+    if metadata.get("format") not in ("hex-capture-v1", "hex-capture-v2"):
+        raise ValueError("ARKit pose input is not a capture bundle")
+    records = metadata["arkit"]
+    previous = -1.0
+    for i, record in enumerate(records):
+        previous = bundle.validate_frame(record, i, previous)
+    tracked = [record for record in records if record["trackingState"] == "normal"]
+    excluded = dict(Counter(r["trackingState"] for r in records if r["trackingState"] != "normal"))
+    minimum = max(2, int(ctx.param("min_tracked_frames", MIN_TRACKED_FRAMES)))
+    if len(tracked) < minimum:
+        raise ValueError(
+            f"capture bundle has {len(tracked)} of {len(records)} frames with normal "
+            f"ARKit tracking; at least {minimum} are needed"
+        )
+    tracking = {
+        "total": len(records),
+        "normal": len(tracked),
+        "excluded": len(records) - len(tracked),
+        "excludedByState": excluded,
+    }
+    # Normalize chose the extension from the frame size; the names it wrote are the truth.
+    suffix = Path(metadata["frames"][0]["name"]).suffix if metadata.get("frames") else ".png"
+    out = ctx.output("poses")
+    if bool(ctx.param("solve", True)):
+        model, refinement = _solve(ctx, tracked, out, suffix)
+    else:
+        # A build while the scan still records: the phone's tracking is good to a few
+        # centimetres at once, and solving takes longer than the texture.
+        tracked_model(tracked, out, suffix)
+        model, refinement = sfm.read_model(out), arkit_refine.empty_report("disabled")
+        if model.registered != len(tracked):
+            raise ValueError("the tracked cameras did not all reach the model")
     if refinement.get("reprojectionBeforePx") is None:
         refinement["reprojectionBeforePx"] = model.mean_reprojection_error
     (out / "poses.json").write_text(

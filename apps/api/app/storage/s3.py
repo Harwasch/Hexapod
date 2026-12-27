@@ -11,6 +11,7 @@ from botocore.exceptions import ClientError
 from app.storage.base import (
     DEFAULT_EXPIRES_IN,
     MultipartPart,
+    ObjectBody,
     ObjectPage,
     ObjectSummary,
     RangeNotHonouredError,
@@ -149,6 +150,9 @@ class S3Storage:
     def get_object(self, key: str) -> bytes:
         response = self._client.get_object(Bucket=self._bucket, Key=key)
         return response["Body"].read()
+
+    def open_object(self, key: str) -> ObjectBody:
+        return self._client.get_object(Bucket=self._bucket, Key=key)["Body"]
 
     def get_object_tail(self, key: str, max_bytes: int) -> tuple[bytes, int]:
         try:
@@ -359,6 +363,13 @@ class S3Storage:
         if stored is None:  # pragma: no cover - S3 just told us it exists
             raise RuntimeError(f"completed multipart upload but {key!r} is not readable")
         return stored
+
+    def has_parts(self, key: str, upload_id: str) -> bool:
+        """Whether an unfinished upload holds at least one finished part."""
+        response = self._client.list_parts(
+            Bucket=self._bucket, Key=key, UploadId=upload_id, MaxParts=1
+        )
+        return bool(response.get("Parts"))
 
     def abort_multipart(self, key: str, upload_id: str) -> None:
         self._client.abort_multipart_upload(Bucket=self._bucket, Key=key, UploadId=upload_id)

@@ -687,6 +687,18 @@ run_stage_mesh_l4 = app.function(
     secrets=[modal.Secret.from_name("twin-object-storage")],
 )(_run)
 
+# The quick build only paints: no GPU, a third of the price (`modal_adapter.QUICK_MESH`).
+MESH_CPU_CORES, MESH_CPU_MEMORY_MIB = 8.0, 16384
+run_stage_mesh_cpu8 = app.function(
+    image=mesh_image,
+    cpu=MESH_CPU_CORES,
+    memory=MESH_CPU_MEMORY_MIB,
+    timeout=TIMEOUT_S,
+    retries=RETRIES,
+    name="run_stage_mesh_cpu8",
+    secrets=[modal.Secret.from_name("twin-object-storage")],
+)(_run)
+
 
 def _run_split(request: dict[str, Any]) -> dict[str, Any]:
     if PIPELINE_DIR not in sys.path:

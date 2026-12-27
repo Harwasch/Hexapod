@@ -61,6 +61,7 @@ struct UploadPresentation {
   let progress: Double
   let percent: String
   let speedAndTime: String
+  let pause: UploadPause?
   var canRetry: Bool { phase == .paused || phase == .failed }
 
   init(_ upload: UploadState?, starting: Bool, waiting: Bool, failed: Bool = false) {
@@ -68,6 +69,7 @@ struct UploadPresentation {
     percent = upload?.progressLabel ?? "0%"
     speedAndTime = BuildStatus.speedAndTime(rate: upload?.bytesPerSecond,
       remaining: (upload?.totalBytes ?? 0) - (upload?.confirmedBytes ?? 0))
+    pause = upload?.pauseReason
     if upload?.uploadComplete == true { phase = .stored }
     else if !starting && (failed || upload?.lastError != nil) { phase = .failed }
     else if waiting || (!starting && (upload == nil || upload?.paused == true)) { phase = .paused }

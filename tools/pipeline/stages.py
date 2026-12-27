@@ -817,17 +817,44 @@ def ffmpeg_frames(ctx: StageContext) -> StageOutcome:
 )
 def phone_frames(ctx: StageContext) -> StageOutcome:
     """A capture bundle's frames plus `lidar.npz`; empty when the phone had no LiDAR."""
+    import capture_bundle
     import fill_depth
 
     outcome = arkit_ingest.normalize(ctx)
     meta = json.loads(ctx.output(FRAMES_META.name).read_text())
+    directory = ctx.work_dir / "capture-bundle"
+    # Only a LiDAR surface uses the frames in between.
+    every = bool(ctx.param("lidar_between", False))
     saved = fill_depth.save_lidar(
-        ctx.work_dir / "capture-bundle",
+        directory,
         meta["arkit"],
         [frame["name"] for frame in meta["frames"]],
         ctx.output(LIDAR.name),
+        capture_bundle.read_bundle(directory).frames if every else None,
     )
     return replace(outcome, metrics={**outcome.metrics, "lidarFrames": saved})
+
+
+@stage_impl(
+    "live_frames",
+    consumes=("upload",),
+    produces=(FRAMES, SOURCE_META, FRAMES_META, LIDAR),
+    summary="phone_frames for a scan still being recorded: the photos and LiDAR sent so far",
+)
+def live_frames(ctx: StageContext) -> StageOutcome:
+    import fill_depth
+
+    kept, log = arkit_ingest.live_frames(ctx)
+    names = [
+        frame["name"] for frame in json.loads(ctx.output(FRAMES_META.name).read_text())["frames"]
+    ]
+    saved = fill_depth.save_lidar(
+        ctx.work_dir / "capture-bundle", kept, names, ctx.output(LIDAR.name), log
+    )
+    return StageOutcome(
+        metrics={"frames": len(kept), "lidarFrames": saved, "logged": len(log)},
+        summary=f"{len(kept)} photos so far",
+    )
 
 
 #: `hdr`: `auto` tonemaps an HLG or PQ clip to 8-bit BT.709 before frames are taken;
@@ -4980,6 +5007,26 @@ def textured_mesh_lods(ctx: StageContext) -> StageOutcome:
     import mesh_lods
 
     return mesh_lods.build(ctx)
+
+
+@stage_impl(
+    "quick_mesh_lods",
+    consumes=("frames", "poses"),
+    optional_consumes=("lidar.npz",),
+    produces=(
+        ArtifactDecl(
+            "quick",
+            kind="dir",
+            required_members=("real.json",),
+            stub_members=("real.json",),
+        ),
+    ),
+    summary="The LiDAR surface painted with the photos, shown while the full build runs",
+)
+def quick_mesh_lods(ctx: StageContext) -> StageOutcome:
+    import mesh_lods
+
+    return mesh_lods.quick(ctx)
 
 
 @stage_impl(

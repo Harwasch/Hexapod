@@ -26,6 +26,8 @@ stages:
       max_frames: 350
       min_move_m: 0.05
       min_turn_deg: 5.0
+      # Every LiDAR frame, not only those of the kept photos, for the quick build.
+      lidar_between: true
 
   - id: pose
     impl: colmap
@@ -36,6 +38,28 @@ stages:
       colmap: "4.2"
     gpu:
       tier: cpu4
+      preemptible: false
+
+  - id: quick
+    # A first model within minutes, shown in the place until the full one replaces it: the
+    # surface comes from the phone's LiDAR, so there is no photo depth to wait for.
+    impl: quick_mesh_lods
+    params:
+      enabled: true
+      backend: openmvs
+      surface: lidar
+      true_scale: true
+      refine: false
+      threads: 8
+      texture_resolution_level: 0
+      max_texture_size: 4096
+      coarse_triangles: 50000
+      coarse_texture: 2048
+      coarse_resolution_level: 1
+      fine_triangles: 1000000
+      fine_texture: 4096
+    gpu:
+      tier: l4
       preemptible: false
 
   - id: mesh

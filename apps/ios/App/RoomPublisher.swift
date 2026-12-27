@@ -22,29 +22,52 @@
     private var requested: Level?
     private var latest: SurfacePair?
     private var schedule: SurfaceSchedule
+    let uplink: ScanUplink
+    private var meshFailure: Error?
+    var meshHz: Int {
+      guard !uplink.sendingReliable, lock.withLock({ meshFailure == nil }) else { return 0 }
+      return uplink.plan.shapeHz
+    }
+
+    func checkMesh() throws {
+      if let error = lock.withLock({ meshFailure }) { throw error }
+    }
+
+    func finishMesh(_ start: ContinuousClock.Instant, failure: Error? = nil) {
+      if let failure { lock.withLock { meshFailure = failure } }
+      uplink.endReliable(start)
+    }
+
+    func reliable(_ data: Data, room: Room, options: DataPublishOptions) async throws {
+      let start = uplink.beginReliable()
+      defer { uplink.endReliable(start) }
+      try await room.localParticipant.publish(data: data, options: options)
+    }
+
     var progress: SurfaceSchedule { lock.withLock { schedule } }
 
     func connected(_ room: Room) {
       lock.withLock { schedule.connected(room: room.sid?.stringValue, sensor: sensor) }
     }
     func topic() -> String? {
-      lock.withLock { schedule.topic(at: ProcessInfo.processInfo.systemUptime, pending: false) }
+      lock.withLock { schedule.topic(at: ProcessInfo.processInfo.systemUptime, pending: false, hz: uplink.plan.pairsHz) }
     }
     func sending(_ ms: UInt64) { lock.withLock { schedule.sending(ms) } }
 
     func remember(_ pair: SurfacePair?) { lock.withLock { latest = pair } }
     func room(_ room: Room, participantDidConnect participant: RemoteParticipant) {
-      guard let viewer = participant.identity, viewer.stringValue.hasPrefix("viewer:"),
+      guard !uplink.plan.stopped, let viewer = participant.identity, viewer.stringValue.hasPrefix("viewer:"),
         let pair = lock.withLock({ latest }) else { return }
       Task {
         for (topic, bytes) in pair.replay {
           let options = DataPublishOptions(destinationIdentities: [viewer], topic: topic, reliable: true)
-          try? await room.localParticipant.publish(data: bytes, options: options)
+          try? await self.reliable(bytes, room: room, options: options)
         }
       }
     }
     var pin: Level? { lock.withLock { requested } }
-    init(sensor: String, schedule: SurfaceSchedule = SurfaceSchedule()) {
+    init(sensor: String, uplink: ScanUplink, schedule: SurfaceSchedule = SurfaceSchedule()) {
+      self.uplink = uplink
       self.sensor = sensor
       self.schedule = schedule
     }
@@ -53,6 +76,9 @@
       forTopic topic: String, encryptionType: EncryptionType
     ) {
       guard let identity = participant?.identity else { return }
+      if topic == "pressure", identity.stringValue.hasPrefix("worker:") {
+        uplink.pressure(data)
+      }
       if topic == "still.ack.v1", identity.stringValue.hasPrefix("worker:"),
         let ms = UInt64(String(decoding: data, as: UTF8.self)) {
         lock.withLock { schedule.acknowledge(ms) }
@@ -94,13 +120,13 @@
     /// The place is picked before Scan: `target` names it, or `target == nil` is a new
     /// place (admission carries choice "new", so the server never guesses or asks).
     @MainActor static func start(
-      scanID: UUID, ingress: ScanIngress, directory: URL, target: UUID?,
+      scanID: UUID, uplink: ScanUplink, ingress: ScanIngress, directory: URL, target: UUID?,
       session: @escaping @MainActor @Sendable () -> ScanSession?,
       location: @escaping @MainActor @Sendable () -> PlaceLocation?
     ) -> Task<Void, Never>? {
       let config = ServiceConfiguration(defaults: .standard)
       guard let root = config.sceneRoot else { return nil }
-      let preview = RoomPreview()
+      let preview = RoomPreview(uplink: uplink)
       let stream = ScanPreferences.enabled(ScanPreferences.stream)
       RoomActivity.shared.begin(scanID)
       ingress.attachPreview(preview)
@@ -142,7 +168,7 @@
             if stream && nextStep == .preview {
               let grant = final
               let frames = preview.startHolding()
-              holding = Task { await hold(grant, frames: frames) }
+              holding = Task { await hold(grant, frames: frames, uplink: uplink) }
             }
             defer {
               preview.stopHolding()
@@ -173,7 +199,7 @@
           SessionJournal.note(.error(stage: "room", code: code), in: directory)
         }) { final, healthy in
           guard stream else { return }
-          try await join(final, scanID: scanID, preview: preview, opening: opening, surfaces: surfaces,
+          try await join(final, scanID: scanID, uplink: uplink, preview: preview, opening: opening, surfaces: surfaces,
             context: context, healthy: healthy)
         }
         if stream {
@@ -184,9 +210,9 @@
 
     // Preview credentials are data-only. No video, mesh, pose, frame notices
     // or worker stills can escape registration through this connection.
-    private static func hold(_ grant: RoomGrant, frames: AsyncStream<RoomFrame>) async {
+    private static func hold(_ grant: RoomGrant, frames: AsyncStream<RoomFrame>, uplink: ScanUplink) async {
       guard (try? prepareRoom()) != nil else { return }
-      let controls = Controls(sensor: String(grant.identity.dropFirst("preview:".count)))
+      let controls = Controls(sensor: String(grant.identity.dropFirst("preview:".count)), uplink: uplink)
       let room = Room(delegate: controls)
       do {
         try await room.connect(url: grant.url, token: grant.token,
@@ -210,9 +236,9 @@
 
     private static func sendPair(_ pair: SurfacePair, topic: String, room: Room, controls: Controls) async throws {
       if topic == "still" { controls.sending(pair.ms) }
-      try await room.localParticipant.publish(data: pair.depth,
+      try await controls.reliable(pair.depth, room: room,
         options: DataPublishOptions(topic: "depth", reliable: true))
-      try await room.localParticipant.publish(data: pair.still,
+      try await controls.reliable(pair.still, room: room,
         options: DataPublishOptions(topic: topic, reliable: true))
       controls.remember(pair)
     }
@@ -232,11 +258,11 @@
       try Task.checkCancellation()
     }
 
-    private static func join(_ grant: RoomGrant, scanID: UUID, preview: RoomPreview,
+    private static func join(_ grant: RoomGrant, scanID: UUID, uplink: ScanUplink, preview: RoomPreview,
       opening: SurfacePair?, surfaces: SurfaceProgress, context: CIContext,
       healthy: (Duration) -> Void) async throws {
       try prepareRoom()
-      let controls = Controls(sensor: String(grant.identity.dropFirst(7)), schedule: surfaces.value)
+      let controls = Controls(sensor: String(grant.identity.dropFirst(7)), uplink: uplink, schedule: surfaces.value)
       let room = Room(delegate: controls)
       do {
         try await room.connect(
@@ -266,14 +292,17 @@
       var changed: UInt64 = 0
       var current: Level?
       var capturer: BufferCapturer?
+      var published: LocalTrackPublication?
+      var videoTrack: LocalVideoTrack?
+      var bitrate = 0
+      var sampleAt = ContinuousClock.now
+      var lastUpgrade = sampleAt
       var rotation: Int?
       var streaming = false
       var connectedSince: ContinuousClock.Instant? = .now
       let local = room.localParticipant
-      func send(_ packet: Packet) async throws {
-        let options = DataPublishOptions(topic: packet.topic, reliable: packet.kind != .pose)
-        try await local.publish(data: packet.encode(), options: options)
-      }
+      var meshTask: Task<Void, Never>?
+      defer { meshTask?.cancel() }
       // A founding scan need not even wait for the next AR frame or mesh copy.
       if let opening, let topic = controls.topic() {
         try await sendPair(opening, topic: topic, room: room, controls: controls)
@@ -284,8 +313,10 @@
         let delay = demand.previewDelay(after: previousDemand)
         if delay > 0 { try await Task.sleep(for: .seconds(delay)) }
         previousDemand = demand
-        guard let frame = await preview.next(.stream(demand), alignment: alignment) else { break }
+        guard let frame = await preview.next(.stream(demand), alignment: alignment,
+          meshHz: { controls.meshHz }) else { break }
         try Task.checkCancellation()
+        try controls.checkMesh()
         if room.connectionState == .disconnected { throw URLError(.networkConnectionLost) }
         if room.connectionState != .connected {
           connectedSince = nil
@@ -297,6 +328,26 @@
           continue
         }
         if connectedSince == nil { controls.connected(room) }
+        // The publishing ICE pair measures this phone's round trip to the
+        // room, without assuming synchronized viewer or worker clocks.
+        let instant = ContinuousClock.now
+        if instant >= sampleAt {
+          sampleAt = instant + .seconds(1)
+          if let stats = videoTrack?.statistics,
+            let id = stats.transportStats?.selectedCandidatePairId,
+            let rtt = stats.iceCandidatePair.first(where: { $0.id == id })?.currentRoundTripTime {
+            controls.uplink.budget.withLock { $0.roomRTT(seconds: rtt) }
+          }
+        }
+        let limits = controls.uplink.plan
+        if limits.stopped {
+          controls.remember(nil)
+          if streaming {
+            streaming = false
+            await RoomActivity.shared.update(scanID, streaming: false)
+          }
+          continue
+        }
         let ms = frame.timing.ms
         let difference = frame.image.map { check.difference(luma($0.pixels)) } ?? 0
         let transform = frame.transform
@@ -313,10 +364,43 @@
         let level = dial.step(
           ms: ms, recording: frame.recording, moving: moving,
           difference: difference, pin: controls.pin)
+        if geometry {
+          let pos = transform.columns.3
+          let q = simd_quatf(transform).vector
+          var pose = Packet(.pose, ms: ms)
+          pose.values = [pos.x, pos.y, pos.z, q.x, q.y, q.z, q.w]
+          try await local.publish(data: pose.encode(), options: DataPublishOptions(topic: pose.topic))
+          if let mesh = frame.mesh {
+            let publish: @Sendable () async throws -> Void = {
+              if mesh.coarse {
+                var bytes = Data()
+                for packet in mesh.packets {
+                  let coarse = packet.coarseMesh()
+                  if !coarse.indices.isEmpty { bytes.append(try coarse.encode()) }
+                }
+                if !bytes.isEmpty && bytes.count < 15 * 1024 {
+                  try await local.publish(data: bytes,
+                    options: DataPublishOptions(topic: "mesh.preview.v1", reliable: true))
+                }
+              } else if let packet = mesh.packets.first {
+                try await local.publish(data: packet.encode(),
+                  options: DataPublishOptions(topic: packet.topic, reliable: true))
+              }
+            }
+            // Reserve the reliable slot before asking for the next pose.
+            let start = controls.uplink.beginReliable()
+            meshTask = Task {
+              do {
+                try await publish()
+                controls.finishMesh(start)
+              } catch { controls.finishMesh(start, failure: error) }
+            }
+          }
+        }
         if difference >= 12 && ms >= changed {
           let data = try JSONEncoder().encode(["difference": difference, "ms": Double(ms)])
-          try await local.publish(
-            data: data, options: DataPublishOptions(topic: "change", reliable: true))
+          try await controls.reliable(data, room: room,
+            options: DataPublishOptions(topic: "change", reliable: true))
           changed = ms + 1000
         }
         if current != level {
@@ -329,8 +413,9 @@
             let topic = controls.topic(),
             let pair = surface(frame, context: context) {
             try await sendPair(pair, topic: topic, room: room, controls: controls)
-          } else {
-            try await send(packet)
+          } else if limits.depth {
+            try await controls.reliable(packet.encode(), room: room,
+              options: DataPublishOptions(topic: packet.topic, reliable: true))
           }
         }
         if let image = frame.image {
@@ -340,22 +425,32 @@
             previous: rotation)
           rotation = degrees
           let orientation = VideoRotation(rawValue: degrees) ?? ._90
+          // LiveKit binds the encoder budget at publication. Drop quality
+          // immediately, but wait for sustained headroom before republishing.
+          if let publication = published, limits.videoBitrate < bitrate
+            || (limits.videoBitrate > bitrate && instant - lastUpgrade >= .seconds(4)) {
+            try await local.unpublish(publication: publication)
+            published = nil
+            videoTrack = nil
+            capturer = nil
+          }
           if let capturer {
             capturer.capture(image.pixels, rotation: orientation)
           } else {
-            // Publish once. Keep the dimensions and encoder fixed across pins,
-            // Stop and Observe. The delegate changes the input rate.
             let size = Dimensions(width: Int32(CVPixelBufferGetWidth(image.pixels)),
               height: Int32(CVPixelBufferGetHeight(image.pixels)))
             let fps = PreviewAdmission.maxFPS
             let options = BufferCaptureOptions(dimensions: size, fps: fps)
-            let track = LocalVideoTrack.createBufferTrack(name: "video", source: .camera, options: options)
+            let track = LocalVideoTrack.createBufferTrack(name: "video", source: .camera, options: options, reportStatistics: true)
             try await track.start()
             guard let buffer = track.capturer as? BufferCapturer else { throw RoomLocalError.noBufferCapturer }
             buffer.capture(image.pixels, rotation: orientation)
-            let encoding = VideoEncoding(maxBitrate: 900_000, maxFps: fps)
-            _ = try await local.publish(videoTrack: track,
+            bitrate = limits.videoBitrate
+            lastUpgrade = instant
+            let encoding = VideoEncoding(maxBitrate: bitrate, maxFps: fps)
+            published = try await local.publish(videoTrack: track,
               options: VideoPublishOptions(encoding: encoding, simulcast: false, preferredCodec: .vp8))
+            videoTrack = track
             capturer = buffer
           }
           try await local.publish(
@@ -368,32 +463,9 @@
             "level": level.rawValue, "pin": controls.pin?.rawValue as Any? ?? NSNull(),
             "simulated": false,
           ]
-          try await local.publish(
-            data: JSONSerialization.data(withJSONObject: state),
+          try await controls.reliable(JSONSerialization.data(withJSONObject: state), room: room,
             options: DataPublishOptions(topic: "budget", reliable: true))
           report = ms + 1000
-        }
-        if geometry {
-          let pos = transform.columns.3
-          let q = simd_quatf(transform).vector
-          var pose = Packet(.pose, ms: ms)
-          pose.values = [pos.x, pos.y, pos.z, q.x, q.y, q.z, q.w]
-          try await send(pose)
-          if let mesh = frame.mesh {
-            if mesh.coarse {
-              var bytes = Data()
-              for packet in mesh.packets {
-                let coarse = packet.coarseMesh()
-                if !coarse.indices.isEmpty { bytes.append(try coarse.encode()) }
-              }
-              if !bytes.isEmpty && bytes.count < 15 * 1024 {
-                try await local.publish(data: bytes,
-                  options: DataPublishOptions(topic: "mesh.preview.v1", reliable: true))
-              }
-            } else if let packet = mesh.packets.first {
-              try await send(packet)
-            }
-          }
         }
         if room.connectionState == .connected {
           if !streaming, capturer != nil {

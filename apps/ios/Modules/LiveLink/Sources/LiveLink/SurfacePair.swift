@@ -56,9 +56,9 @@ public struct SurfaceSchedule: Sendable {
     if outstanding.remove(ms) != nil { received += 1 }
   }
 
-  public mutating func topic(at time: Double, pending: Bool) -> String? {
-    guard time >= next else { return nil }
-    next = time + 0.5
+  public mutating func topic(at time: Double, pending: Bool, hz: Int = 2) -> String? {
+    guard hz > 0, time >= next else { return nil }
+    next = time + 1 / Double(hz)
     guard !pending, received + outstanding.count < 2 else { return SurfacePair.topic }
     return "still"
   }

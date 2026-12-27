@@ -40,7 +40,7 @@ FAILED_WORDS: dict[str, str] = {
     "texturing": "Texturing failed",
 }
 ALIGNING_STAGES = {"normalize", "pose", "georeference", "align", "mask"}
-MESH_IMPLS = {"textured_mesh", "textured_mesh_lods"}
+MESH_IMPLS = {"textured_mesh", "textured_mesh_lods", "quick_mesh_lods"}
 TEXTURE_PHASES = {"texture", "materials", "export"}
 
 
@@ -60,6 +60,9 @@ def _step_of(step: JobStep) -> tuple[s.ProgressStep, float | None]:
     progress = metrics.get("progress") or {}
     if step.stage_id in ALIGNING_STAGES:
         return "aligning", None if step.status != RunStatus.COMPLETE else 1.0
+    if step.impl == "quick_mesh_lods":
+        # Its phases would run the bar to texturing and back to meshing.
+        return "meshing", None
     if step.impl in MESH_IMPLS:
         phase = metrics.get("modelPhase")
         if phase in TEXTURE_PHASES:

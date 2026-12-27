@@ -24,6 +24,7 @@ them; the API worker (apps/api/app/worker/mesh_publish.py) turns it into scene e
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 import struct
@@ -36,9 +37,11 @@ from PIL import Image
 import arkit_ingest
 import fill_depth
 import focus_region
+import lidar_surface
 import live_payload
 import model_scan
 import paint_gaps
+import sfm
 import true_scale
 from contracts import StageContext, StageOutcome
 
@@ -280,11 +283,13 @@ def _true_size(ctx: StageContext) -> dict[str, Any] | None:
         return None
     with np.load(ctx.input(fill_depth.LIDAR)) as lidar:
         report = true_scale.measure(ctx.input("poses"), dict(lidar))
+    if ctx.param("surface", "photos") == "lidar":
+        report = true_scale.for_lidar_surface(report)
     ctx.log(true_scale.summary(report))
     return report
 
 
-def build(ctx: StageContext) -> StageOutcome:
+def build(ctx: StageContext, target: str = "real") -> StageOutcome:
     if ctx.param("backend", "openmvs") != "openmvs":
         raise ValueError("only OpenMVS is enabled")
     ctx = live_payload.observe(ctx)
@@ -296,7 +301,7 @@ def build(ctx: StageContext) -> StageOutcome:
         1 / size["factor"] if size is not None and known else None,
         None if focus is None else focus_region.unscaled(focus, size),
     )
-    out = ctx.output("real")
+    out = ctx.output(target)
     work = ctx.work_dir
     if size is not None and size["factor"] != 1:
         true_scale.scale_obj(source, size["factor"], size["centre"])
@@ -322,18 +327,31 @@ def build(ctx: StageContext) -> StageOutcome:
         # TextureMesh decimates before it textures, so the coarse atlas is spent on the
         # coarse faces only: far sharper than shrinking the fine atlas.
         ratio = min(1.0, coarse_triangles / max(faces, 1))
+        surface, reduce = "high.ply", ["--decimate", f"{ratio:.6f}"]
+        if ctx.param("surface", "photos") == "lidar" and ratio < 1:
+            # OpenMVS's own reduction leaves sheets touching at a point here, and it then
+            # aborts on them. The grid makes a coarse surface as cleanly as a fine one.
+            voxel = float(ctx.param("surface_voxel_m", lidar_surface.VOXEL_M)) / ratio**0.5
+            known_scale = 1 / size["factor"] if size is not None and known else 1.0
+            lidar_surface.build(
+                ctx.input("poses"),
+                ctx.input(fill_depth.LIDAR),
+                work / "coarse.ply",
+                voxel=voxel,
+                scale=known_scale,
+            )
+            surface, reduce = "coarse.ply", []
         ctx.run(
             [
                 "TextureMesh",
                 "dense.mvs",
                 "-m",
-                "high.ply",
+                surface,
                 "-o",
                 "coarse.obj",
                 "--export-type",
                 "obj",
-                "--decimate",
-                f"{ratio:.6f}",
+                *reduce,
                 "--resolution-level",
                 str(int(ctx.param("coarse_resolution_level", 1))),
                 "--max-texture-size",
@@ -369,6 +387,37 @@ def build(ctx: StageContext) -> StageOutcome:
             **{f"lod{level['lod']}Bytes": int(level["bytes"]) for level in levels},
         }
     )
+
+
+#: Up to this many photos the quick build paints at full resolution (1.1 s a photo); a
+#: longer scan would wait too long for its first look.
+QUICK_SHARP = 150
+
+
+def quick(ctx: StageContext) -> StageOutcome:
+    """`build` from the LiDAR alone, into `quick`. It is a first look: whatever goes wrong
+    here, or a phone without LiDAR, leaves no levels and never stops the full build."""
+    reason = None
+    if ctx.param("enabled", True) is False:
+        reason = "off"
+    elif not ctx.has_input(fill_depth.LIDAR):
+        reason = "no LiDAR"
+    else:
+        photos = len(sfm._read_images(ctx.input("poses") / "images.bin"))
+        if photos > QUICK_SHARP:
+            ctx = dataclasses.replace(ctx, params={**ctx.params, "texture_resolution_level": 1})
+        try:
+            return build(ctx, "quick")
+        except (ValueError, OSError, RuntimeError) as error:
+            reason = f"{type(error).__name__}: {error}"[:300]
+    ctx.log(f"no quick build: {reason}")
+    out = ctx.output("quick")
+    for path in out.iterdir():
+        path.unlink()
+    (out / DOCUMENT).write_text(
+        json.dumps({"schema": SCHEMA, "frame": "capture", "focus": None, "lods": []})
+    )
+    return StageOutcome(metrics={"lods": 0, "skipped": reason})
 
 
 def _level(out: Path, lod: int, obj: Path, texture: int | None) -> dict[str, Any]:

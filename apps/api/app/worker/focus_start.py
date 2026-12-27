@@ -68,6 +68,10 @@ def find(
 ) -> Build | None:
     """The build a Focus area `job` can start from, as plain values, or None."""
     *earlier, mesh = plan.stages
+    # A stage switched off for this run (the quick build) has nothing to take over.
+    earlier = [
+        stage for stage in earlier if stage_params.get(stage.id, {}).get("enabled") is not False
+    ]
     focus = stage_params.get(mesh.id, {}).get("focus")
     if focus is None or not earlier:
         return None

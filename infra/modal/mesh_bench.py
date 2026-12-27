@@ -5,7 +5,8 @@
         --upload captures/<...>/ [--segments captures/bundles/<bundle>/live/] \
         [--variants old,new,nofill]
 
-Leave --poses out to run this checkout's pose stage on the frames first, as the recipe does.
+Leave --poses out to run this checkout's pose stage on the frames first, as the recipe does;
+with --tracked it keeps the phone's own cameras instead of solving them.
 
 Every tenth frame is held out of the pose model the build sees, so it reaches neither
 depth nor texture. Photo depth is estimated once and shared. Each variant runs the real
@@ -104,6 +105,8 @@ VARIANTS = {
         "true_scale": True,
         "point_spacing": 4,
     },
+    # No photo depth: the phone's LiDAR surface, painted with the photos. CPU only.
+    "quick": {"fill_lidar": True, "refine": False, "true_scale": True, "surface": "lidar"},
     # Focus area on the same photos and cameras: the whole room then cropped, or only the
     # area (focus_region.py). Both get one sphere in the middle of the scan.
     "focus-whole": {**AREA, "whole": True},
@@ -412,11 +415,12 @@ def _download(prefix, target):
 @app.function(
     image=pose_image, secrets=[SECRET], cpu=4, memory=8192, timeout=7200, ephemeral_disk=524288
 )
-def repose(volume_id, frames, meta, scale_limit=0.0):
+def repose(volume_id, frames, meta, scale_limit=0.0, solve=True):
     """The recipe's pose stage from this checkout, written to the volume as `poses`.
 
     `scale_limit`: stand-in for `arkit_refine.MAX_SCALE_DELTA`, to see what a refinement
-    the real limit refuses is worth.
+    the real limit refuses is worth. `solve` off: the phone's own cameras, as the build
+    during a scan uses them.
     """
     sys.path[:0] = ["/opt/pipeline", "/opt/captures"]
     import subprocess
@@ -437,7 +441,7 @@ def repose(volume_id, frames, meta, scale_limit=0.0):
         work_dir = root / "work"
 
         def param(self, key, default=None):
-            return default
+            return solve if key == "solve" else default
 
         def input(self, key):
             return root / ("meta/frames_meta.json" if key == "frames_meta.json" else key)
@@ -510,7 +514,7 @@ def prepare(volume_id, frames, poses, meta, upload, segments=""):
     capture = capture_bundle.unpack(archive, work / "bundle", segments)
     names = [f["name"] for f in document["frames"]]
     counts["lidar"] = fill_depth.save_lidar(
-        work / "bundle", document["arkit"], names, work / "lidar.npz"
+        work / "bundle", document["arkit"], names, work / "lidar.npz", capture.frames
     )
     model = pycolmap.Reconstruction(str(work / "poses"))
     with np.load(work / "lidar.npz") as lidar:
@@ -543,17 +547,7 @@ def prepare(volume_id, frames, poses, meta, upload, segments=""):
     return counts
 
 
-@app.function(
-    image=build_image,
-    gpu="L4",
-    cpu=8,
-    memory=32768,
-    timeout=3 * 3600,
-    retries=0,
-    single_use_containers=True,
-    ephemeral_disk=524288,
-)
-def build(volume_id, variants):
+def _build(volume_id, variants):
     sys.path[:0] = ["/opt/pipeline", "/opt/captures"]
     import io
     import shutil
@@ -686,6 +680,16 @@ def build(volume_id, variants):
         shutil.rmtree(work)
         print(name, json.dumps(results[name]), flush=True)
     return results
+
+
+BUILD = {"timeout": 3 * 3600, "retries": 0, "single_use_containers": True}
+build = app.function(
+    image=build_image, gpu="L4", cpu=8, memory=32768, ephemeral_disk=524288, name="build", **BUILD
+)(_build)
+#: `--cpu`: the quick variant on the machine production uses for it (`cpu8`).
+build_cpu = app.function(
+    image=build_image, cpu=8, memory=16384, ephemeral_disk=524288, name="build_cpu", **BUILD
+)(_build)
 
 
 @app.function(image=score_image, cpu=8, memory=32768, timeout=2400)
@@ -845,6 +849,8 @@ def main(
     segments="",
     solves: int = 0,
     scale_limit: float = 0.0,
+    tracked: bool = False,
+    cpu: bool = False,
 ):
     names = variants.split(",")
     target = Path(out)
@@ -862,7 +868,7 @@ def main(
     with modal.Volume.ephemeral() as volume:
         volume_id = volume.object_id
         if not poses:
-            posed = repose.remote(volume_id, frames, meta, scale_limit)
+            posed = repose.remote(volume_id, frames, meta, scale_limit, not tracked)
             (target / "pose.json").write_text(json.dumps(posed, indent=1))
             print("posed", posed)
         ready = prepare.remote(volume_id, frames, poses, meta, upload, segments)
@@ -870,7 +876,7 @@ def main(
         print("prepared", ready)
         if not variants:
             return
-        results = build.remote(volume_id, names)
+        results = (build_cpu if cpu else build).remote(volume_id, names)
         (target / "build.json").write_text(json.dumps(results, indent=1))
         built = [name for name in names if "error" not in results.get(name, {"error": 1})]
         print(json.dumps(results, indent=1))

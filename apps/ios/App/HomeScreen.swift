@@ -550,8 +550,6 @@ private struct CaptureQualityBadge: View {
   @State private var queue = CaptureUploadQueue.shared
   @Environment(\.scenePhase) private var phase
   @State private var shareOptions = false
-  private struct ImproveTarget: Identifiable { let id: UUID }
-  @State private var improving: UUID?
   private var upload: UploadPresentation {
     queue.presentation(for: capture.local, backgrounded: phase == .background)
   }
@@ -613,13 +611,6 @@ private struct CaptureQualityBadge: View {
         }
         ReconstructionStatus(capture: capture, compact: false)
         if capture.isModel && refining { ProgressView() }
-        if let sceneID = capture.visit?.sceneID, !capture.local.interrupted {
-          Button { improving = sceneID } label: {
-            Text("Higher quality").font(.headline).frame(maxWidth: .infinity, minHeight: 56)
-              .foregroundStyle(Color(red: 26 / 255, green: 18 / 255, blue: 5 / 255))
-              .background(HexStyle.amber, in: RoundedRectangle(cornerRadius: 18))
-          }.accessibilityIdentifier("capture.improve")
-        }
         if scanTools, capture.showRefine {
           Button {
             refineConfirmation = true
@@ -699,9 +690,6 @@ private struct CaptureQualityBadge: View {
     }
     .fullScreenCover(isPresented: $viewing) {
       ScanViewer(capture: capture.local, source: viewerSource)
-    }
-    .sheet(item: Binding(get: { improving.map(ImproveTarget.init) }, set: { improving = $0?.id })) { target in
-      ImproveSheet(scanID: capture.id, sceneID: target.id, focus: nil)
     }
     .sheet(isPresented: $placing) {
       CameraSitePicker(siteID: capture.details?.siteID, choose: { id, name in
@@ -1126,6 +1114,7 @@ private struct ReconstructionStatus: View {
   @AppStorage(ScanPreferences.quality) private var qualityName = ScanQuality.fast.rawValue
   @AppStorage(ScanPreferences.improve) private var improving = false
   @AppStorage(ScanPreferences.stream) private var stream = true
+  @AppStorage(ScanPreferences.cellularUploads) private var cellularUploads = false
   @AppStorage(ScanPreferences.join) private var join = true
   @AppStorage(ScanPreferences.voice) private var voice = false
   @AppStorage(CameraExtras.mode) private var modeSwitch = false
@@ -1196,6 +1185,9 @@ private struct ReconstructionStatus: View {
       divider
       toggle("Live stream", "dot.radiowaves.left.and.right", HexStyle.teal, $stream)
         .accessibilityIdentifier("settings.stream")
+      divider
+      toggle("Upload 4K video live on cellular", "antenna.radiowaves.left.and.right", HexStyle.teal, $cellularUploads)
+        .accessibilityIdentifier("settings.cellularUploads")
     }
   }
 

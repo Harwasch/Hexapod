@@ -103,7 +103,7 @@ def fake_openmvs(
         if argv[0] == "gltfpack":
             ratio = float(argv[argv.index("-si") + 1]) if "-si" in argv else 1.0
             source = argv[argv.index("-i") + 1]
-            ratio *= decimated[-1] if source.endswith("lod0.obj") else 1.0
+            ratio *= decimated[-1] if decimated and source.endswith("lod0.obj") else 1.0
             if undershoot and source.endswith("lod1.obj"):
                 packs.append(source)
                 ratio *= undershoot[min(len(packs), len(undershoot)) - 1]
@@ -293,9 +293,11 @@ def test_photo_mesh_recipe_runs_frames_pose_then_mesh_on_the_l4_image() -> None:
     assert [(s.id, s.impl.name) for s in plan.stages] == [
         ("normalize", "phone_frames"),
         ("pose", "colmap"),
+        ("quick", "quick_mesh_lods"),
         ("mesh", "textured_mesh_lods"),
     ]
-    normalize, pose, mesh = plan.stages
+    normalize, pose, quick, mesh = plan.stages
+    assert quick.params["surface"] == "lidar" and normalize.params["lidar_between"]
     assert normalize.params["capture_bundle"] and normalize.params["max_frames"] == 350
     assert pose.params["capture_bundle"] and pose.params["arkit_refine"]
     assert mesh.gpu is not None and mesh.gpu.tier == "l4"
@@ -330,3 +332,83 @@ def test_every_level_is_painted_and_no_texture_is_filled_with_orange(
     log = ctx.log_path.read_text()
     assert "lod0.glb: coloured 3 triangles no photo saw, dropped 1 loose ones" in log
     assert "lod1.glb: left the surfaces no photo saw grey" in log
+
+
+def test_a_quick_build_makes_its_coarse_surface_itself(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import lidar_surface
+
+    calls = fake_openmvs(monkeypatch, 200_000)
+    run = StageContext.run
+
+    def started(ctx: StageContext, argv: list[str]) -> None:
+        if argv[0] == "InterfaceCOLMAP":
+            (ctx.work_dir / "scene.mvs").write_text("scene")
+        run(ctx, argv)
+
+    monkeypatch.setattr(StageContext, "run", started)
+    built: list[tuple[str, float]] = []
+
+    def build(poses: Path, lidar: Path, target: Path, *, voxel: float, scale: float) -> Any:
+        built.append((target.name, voxel))
+        faces = 200_000 if target.name == "high.ply" else 50_000
+        target.write_bytes(f"ply\nelement face {faces}\nend_header\n".encode())
+        return {}
+
+    monkeypatch.setattr(lidar_surface, "build", build)
+    ctx = context(tmp_path, surface="lidar", coarse_triangles=50_000, refine=False)
+    ctx = dataclasses.replace(ctx, _inputs={**ctx._inputs, "lidar.npz": tmp_path / "lidar.npz"})
+    np.savez(tmp_path / "lidar.npz", a=np.zeros(1))
+    ctx.work_dir.mkdir(parents=True, exist_ok=True)
+    outcome = mesh_lods.build(ctx)
+    # A quarter of the triangles: a grid twice as wide.
+    assert built == [("high.ply", 0.02), ("coarse.ply", 0.04)]
+    textures = [argv for argv, _ in calls if argv[0] == "TextureMesh"]
+    assert [t[t.index("-m") + 1] for t in textures] == ["high.ply", "coarse.ply"]
+    # OpenMVS's own reduction aborts on this kind of surface.
+    assert not any("--decimate" in t for t in textures)
+    assert outcome.metrics["lods"] == 2
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        ({"enabled": False}, "off"),
+        ({"no lidar": True}, "no LiDAR"),
+        ({}, "ValueError: no surface was seen"),
+    ],
+)
+def test_a_quick_build_that_cannot_be_made_leaves_no_levels_and_no_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: dict[str, Any], said: str
+) -> None:
+    ctx = context(tmp_path, surface="lidar", **change)
+    ctx = dataclasses.replace(ctx, _produces={"quick": ArtifactDecl("quick", kind="dir")})
+    if "no lidar" not in change:
+        ctx = dataclasses.replace(ctx, _inputs={**ctx._inputs, "lidar.npz": tmp_path / "l.npz"})
+        (tmp_path / "l.npz").write_bytes(b"")
+    (tmp_path / "poses").mkdir()
+    (tmp_path / "poses/images.bin").write_bytes(struct.pack("<Q", 0))
+
+    def fails(ctx: StageContext, target: str) -> None:
+        (ctx.output(target) / "lod0.glb").write_bytes(b"half")
+        raise ValueError("no surface was seen")
+
+    monkeypatch.setattr(mesh_lods, "build", fails)
+    outcome = mesh_lods.quick(ctx)
+    assert outcome.metrics == {"lods": 0, "skipped": said}
+    out = ctx.output("quick")
+    assert [p.name for p in out.iterdir()] == ["real.json"]
+    assert json.loads((out / "real.json").read_text())["lods"] == []
+
+
+def test_a_switched_off_stage_needs_no_machine() -> None:
+    from runners import RunnerSet, StubRunner
+
+    remote = StubRunner()
+    recipe = load_recipe("photo-mesh")
+    runners = RunnerSet.cloud(remote)
+    on = {s.id: s for s in plan_recipe(recipe).stages}["quick"]
+    off = {s.id: s for s in plan_recipe(recipe.with_params({"quick": {"enabled": False}})).stages}
+    assert runners.for_stage(on) is remote
+    assert runners.for_stage(off["quick"]) is runners.cpu

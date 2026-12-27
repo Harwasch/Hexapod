@@ -1,0 +1,44 @@
+# The quick build of a scan that is still being recorded: the photos and LiDAR sent so far,
+# on the phone's own cameras. Solving them (photo-mesh's pose stage) takes longer than
+# everything here together, so it is left to the build after Stop.
+#
+# apps/api/app/services/live_build.py queues it, and app/worker/mesh_publish.py shows each
+# round in the place until a build of the whole scan replaces it.
+name: live-mesh
+version: 1
+description: A textured model of the scan so far, while it is recorded.
+
+inputs: [upload]
+
+stages:
+  - id: normalize
+    impl: live_frames
+    params:
+      max_frames: 240
+
+  - id: pose
+    # Writes the phone's cameras in the solver's format: nothing is computed, no machine.
+    impl: colmap
+    params:
+      capture_bundle: true
+      solve: false
+
+  - id: quick
+    impl: quick_mesh_lods
+    params:
+      enabled: true
+      backend: openmvs
+      surface: lidar
+      true_scale: true
+      refine: false
+      threads: 8
+      texture_resolution_level: 0
+      max_texture_size: 4096
+      coarse_triangles: 50000
+      coarse_texture: 2048
+      coarse_resolution_level: 1
+      fine_triangles: 1000000
+      fine_texture: 4096
+    gpu:
+      tier: l4
+      preemptible: false

@@ -177,6 +177,16 @@
       }
     }
 
+    /// Same small raster and Laplacian used in the saved-video preparation pass.
+    public static func liveBlurScore(_ image: CIImage, context: CIContext) throws -> Double {
+      let side = CGFloat(PrepConfig().blurMaxSide)
+      let scale = min(1, side / max(image.extent.width, image.extent.height))
+      let width = max(3, Int(image.extent.width * scale))
+      let height = max(3, Int(image.extent.height * scale))
+      let rgb = try raster(image, context: context, width: width, height: height)
+      return try Keyframes.blurScore(luma: Keyframes.luma(rgb: rgb), width: width, height: height)
+    }
+
     private static func raster(_ image: CIImage, context: CIContext, width: Int, height: Int) throws
       -> [UInt8]
     {

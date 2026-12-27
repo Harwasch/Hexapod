@@ -64,12 +64,17 @@ function figure(person: boolean) {
   let distance = 0;
   return {
     group,
-    update(e: Element) {
+    update(e: Element, opacity?: number) {
+      if (opacity !== undefined) {
+        material.transparent = accent.transparent = true;
+        material.opacity = accent.opacity = opacity;
+        shade.material.opacity = 0.26 * opacity;
+      }
       const next = new T.Vector3().fromArray(e.pose);
       const step = group.position.distanceTo(next);
       const stamp = Date.parse(e.createdAt);
       if (stamp !== previous) {
-        if (previous && step > 0.01 && step < 0.7) {
+        if (opacity === undefined && previous && step > 0.01 && step < 0.7) {
           const dx = next.x - group.position.x,
             dz = next.z - group.position.z;
           body.rotation.y = Math.atan2(dx, dz) + (stamp < previous ? Math.PI : 0);
@@ -120,6 +125,8 @@ export const live: Factory = (context) => {
   const group = new T.Group();
   group.add(moving.group, projection.group);
   const figures = new Map<string, ReturnType<typeof figure>>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  group.addEventListener("removed", () => clearTimeout(timer));
   const changes = new Map<string, { version: number; group: T.Group }>();
   return {
     group,
@@ -132,6 +139,8 @@ export const live: Factory = (context) => {
       moving.leave?.(id);
     },
     frame(ms) {
+      clearTimeout(timer);
+      let redraw = Infinity;
       moving.frame?.(ms);
       Object.assign(group.userData, moving.group.userData);
       const { elements, events } = state.at(ms);
@@ -139,13 +148,21 @@ export const live: Factory = (context) => {
       const movedIds = new Set<string>();
       for (const e of elements) {
         if (e.layer === "live" && (e.class === "person" || e.class === "pet")) {
+          // Single-camera fixes have no path. Age from observation time, including on seek.
+          let opacity;
+          if (e.id.startsWith("seen-")) {
+            const age = ms - Date.parse(e.createdAt);
+            if (age >= 60000) continue;
+            opacity = age < 4000 ? 1 : 0.45;
+            redraw = Math.min(redraw, (age < 4000 ? 4000 : 60000) - age);
+          }
           let item = figures.get(e.id);
           if (!item) {
             item = figure(e.class === "person");
             figures.set(e.id, item);
             group.add(item.group);
           }
-          item.update(e);
+          item.update(e, opacity);
           active.add(e.id);
         }
         if (e.layer !== "tiles") continue;
@@ -169,9 +186,15 @@ export const live: Factory = (context) => {
           release(item.group);
           changes.delete(id);
         }
+      const watching = () => group.visible && !state.store.getState().review;
+      if (redraw < Infinity && watching())
+        timer = setTimeout(() => {
+          if (watching()) context.invalidate();
+        }, redraw);
       group.userData.moved = changes.size;
     },
     dispose() {
+      clearTimeout(timer);
       projection.dispose();
       moving.group.removeFromParent();
       void moving.dispose?.();
