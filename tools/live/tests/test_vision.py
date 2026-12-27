@@ -409,6 +409,40 @@ def test_a_gpu_that_will_not_start_is_tried_again() -> None:
     assert not vision.awake() and not b.busy
 
 
+def test_a_page_hears_when_the_gpu_is_up() -> None:
+    """It is told no at once and yes after the start, and the GPU gets one call for both
+    of the page's questions."""
+    calls, said = [], []
+
+    async def remote(jpegs: list[bytes], metric: bool) -> bytes:
+        calls.append(len(jpegs))
+        await asyncio.sleep(0.01)
+        if len(calls) == 2:
+            raise RuntimeError("closed")
+        return b""
+
+    class Room:
+        @property
+        def local_participant(self) -> "Room":
+            return self
+
+        async def publish_data(self, data: bytes, **to: object) -> None:
+            said.append((json.loads(data)["ready"], to["topic"], to["destination_identities"]))
+
+    async def run() -> None:
+        vision = Vision(Room(), remote)  # type: ignore[arg-type]
+        await asyncio.gather(vision.ready("a"), vision.ready("a"))
+        assert calls == [0]
+        assert [s[0] for s in said] == [False, False, True, True]
+        assert said[0][1:] == ("vision", ["sensor:a"])
+        said.clear()
+        vision.replied = None  # asleep again, and the budget is spent
+        await vision.ready("a")
+        assert [s[0] for s in said] == [False, None]
+
+    asyncio.run(run())
+
+
 def test_the_lens_settles_over_the_scan() -> None:
     """One camera has one focal length, so one window's bad guess does not resize it."""
     from vision.worker import Browser

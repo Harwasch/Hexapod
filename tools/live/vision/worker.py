@@ -56,6 +56,10 @@ PENDING = 64
 MAX_STRIDE = 3
 #: Longer without a reply and the GPU has gone back to sleep (it stays up 30 s).
 AWAKE_S = 25.0
+#: A page that asked for estimates keeps the GPU up by a call this often.
+KEEP_S = 15.0
+#: Tells such a page whether the GPU is up, so nobody walks before it is.
+READY_TOPIC = "vision"
 #: What a start waits for the GPU with: the walk's last 8 s, as long as buildup can still
 #: pair an estimate with its frame (tools/live/buildup).
 HOLD_MS = 8000
@@ -148,14 +152,34 @@ class Vision:
     def awake(self) -> bool:
         return self.replied is not None and time.monotonic() - self.replied < AWAKE_S
 
-    async def wake(self) -> None:
+    async def wake(self, idle: float = AWAKE_S) -> None:
         """Start the GPU without a window: a start takes about 20 s. One call for all."""
-        if self.awake():
+        if self.replied is not None and time.monotonic() - self.replied < idle:
             return
         if self.waking is None or self.waking.done():
             self.waking = asyncio.ensure_future(self.remote([], False))
         await asyncio.shield(self.waking)
         self.replied = time.monotonic()
+
+    async def ready(self, sid: str) -> None:
+        """Answer a page that wants estimates: is the GPU up? If not, again once it is."""
+        try:
+            up = self.awake()
+            await self.tell(sid, up)
+            await self.wake(KEEP_S)
+            if not up:
+                await self.tell(sid, True)
+        except Exception as error:  # noqa: BLE001 - the page asks again in 5 s
+            logger.warning("Vision GPU did not start (%s)", type(error).__name__)
+            await self.tell(sid, None)
+
+    async def tell(self, sid: str, up: bool | None) -> None:
+        await self.room.local_participant.publish_data(
+            json.dumps({"ready": up}).encode(),
+            topic=READY_TOPIC,
+            reliable=True,
+            destination_identities=["sensor:" + sid],
+        )
 
     async def start(self, b: Browser) -> None:
         """Wake the GPU, then let the track go on from what the camera saw last."""
@@ -187,6 +211,8 @@ class Vision:
                 body = json.loads(p.data)
                 if p.topic == "budget":
                     b.fixed = body.get("fixed") is True
+                    if body.get("estimate") is True and not b.fixed and not b.own_pose:
+                        asyncio.ensure_future(self.ready(sid))
                 elif body.get("color") in COLORS:
                     b.color = body["color"]
                 b.camera.update(p.topic, p.data)

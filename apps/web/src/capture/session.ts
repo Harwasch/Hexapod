@@ -9,6 +9,7 @@ import {
 import { encode } from "@twin/live";
 import { apiBase, sceneHeaders } from "@/scene/api";
 import { encoderColor, lumaPrint, printBase64 } from "./print";
+import { Readiness } from "./ready";
 import { Stillness } from "./still";
 
 /** One browser's camera publishing into a place's live room as a sensor.
@@ -115,6 +116,7 @@ export class Session {
   private readonly color = encoderColor();
   readonly still = new Stillness(Date.now(), navigator.maxTouchPoints === 0);
   sent = 0;
+  readonly ready = new Readiness();
 
   constructor(readonly joined: Joined) {}
 
@@ -139,6 +141,17 @@ export class Session {
     });
     this.budget();
     this.budgetTimer = window.setInterval(() => this.budget(), 5000);
+  }
+
+  /** Ask for positions worked out from the video, because this device has none. */
+  wantEstimates() {
+    this.ready.want();
+    this.budget();
+  }
+
+  /** Resolves when a scan may start. A camera left standing needs nobody to follow it. */
+  async whenReady(signal: AbortSignal): Promise<void> {
+    if (!this.still.fixed(Date.now())) await this.ready.wait(signal);
   }
 
   setLevel(level: Level) {
@@ -219,12 +232,27 @@ export class Session {
     if (this.room.state !== ConnectionState.Connected) return;
     // A camera left still is a fixed camera to the place (placed once, then watched).
     this.wasFixed = this.still.fixed(Date.now());
-    const body = { level: this.level, pin: null, simulated: false, fixed: this.wasFixed };
+    const body = {
+      level: this.level,
+      pin: null,
+      simulated: false,
+      fixed: this.wasFixed,
+      estimate: this.ready.asking(this.level === "Scan"),
+    };
     this.publish(encoder.encode(JSON.stringify(body)), "budget", true);
   }
 
   private received(payload: Uint8Array, participant?: RemoteParticipant, topic?: string) {
-    if (topic !== "ping" || !participant) return;
+    if (!participant) return;
+    if (topic === "vision" && participant.identity === "worker:vision") {
+      try {
+        this.ready.answer((JSON.parse(decoder.decode(payload)) as { ready: unknown }).ready);
+      } catch {
+        // Not an answer this sensor understands.
+      }
+      return;
+    }
+    if (topic !== "ping") return;
     try {
       const { sent } = JSON.parse(decoder.decode(payload)) as { sent: unknown };
       if (typeof sent !== "number") return;

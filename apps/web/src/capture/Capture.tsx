@@ -116,6 +116,8 @@ export function Capture() {
   const [problem, setProblem] = useState<Problem | null>(id ? null : "missing");
   const [live, setLive] = useState(false);
   const [recording, setRecording] = useState(false);
+  // Set while a press waits for the server; pressing again calls it off.
+  const [waiting, setWaiting] = useState<AbortController | null>(null);
   const [seconds, setSeconds] = useState(0);
   const [caps, setCaps] = useState<Capabilities>({
     position: false,
@@ -166,6 +168,7 @@ export function Capture() {
         if (controller.signal.aborted) return void s.close();
         session.current = s;
         setLive(true);
+        if (!(await xrAvailable())) s.wantEstimates();
       })
       .catch((reason: unknown) => {
         if (controller.signal.aborted) return;
@@ -253,6 +256,15 @@ export function Capture() {
         await openCamera();
       }
     }
+    if (!xrScan.current) {
+      const wait = new AbortController();
+      setWaiting(wait);
+      // Walking before the server can follow loses the start of the live view.
+      s.wantEstimates();
+      await s.whenReady(wait.signal);
+      setWaiting(null);
+      if (wait.signal.aborted) return;
+    }
     const media = xrScan.current ? s.canvas.captureStream(FPS) : stream.current;
     seeds.current = [];
     if (media) recorder.current = Recorder.start(media);
@@ -330,10 +342,14 @@ export function Capture() {
       {recording ? <div className="cap-clock">{clock(seconds)}</div> : null}
       {sent !== null ? <Sending fraction={sent} retry={() => void send()} /> : null}
       <button
-        className={"cap-record" + (recording ? " on" : "")}
-        aria-label={recording ? "Stop" : "Use this camera"}
+        className={"cap-record" + (recording ? " on" : waiting ? " waiting" : "")}
+        aria-label={recording ? "Stop" : waiting ? "Getting ready. Cancel" : "Use this camera"}
+        aria-busy={waiting !== null}
         disabled={!live || sent !== null}
-        onClick={() => void (recording ? stop() : start())}
+        onClick={() => {
+          if (waiting) waiting.abort();
+          else void (recording ? stop() : start());
+        }}
       >
         <span />
       </button>
