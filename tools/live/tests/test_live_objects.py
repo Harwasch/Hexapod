@@ -149,6 +149,64 @@ def test_stationary_blurred_silhouette_does_not_move_with_one_pixel_camera_shake
     assert fit is None or fit.pose == item.start
 
 
+@pytest.mark.parametrize("index", [2, 3, 14, 15])
+def test_monochrome_move_needs_a_real_signed_exchange(index):
+    from change.floor_pose import solve
+    from sim.moved_stream import SCENARIOS, Room, Stream
+    from sim.moved_stress import MOVE_SEED
+
+    room = Room(MOVE_SEED, index, SCENARIOS[index])
+    stream = Stream(MOVE_SEED + 3000 + index)
+    before = stream.sample(room.before, -7, True)
+    after = stream.sample(room.after, 10, True)
+    obj = room.items[0]
+
+    def fit(image):
+        return solve(
+            obj.model,
+            obj.start,
+            Mount.read(room.case.calibration),
+            room.case.surfaces,
+            before,
+            image,
+        )
+
+    static = fit(stream.sample(room.before, 11, True))
+    assert not static or static.pose == obj.start
+    result = fit(after)
+    if index == 3:
+        # A backrest merges with the wall. This is a miss in the move score.
+        assert result is None
+        return
+    assert result and np.linalg.norm(np.subtract(result.pose[:3], obj.end[:3])) <= 0.0508
+    assert abs(wrap(yaw(result.pose) - yaw(obj.end))) < 0.1
+
+
+async def test_low_contrast_motion_wakes_object_tracking(monkeypatch):
+    from sim.moved_stream import Room, Stream
+    from sim.moved_stress import MOVE_SEED
+
+    room = Room(MOVE_SEED, 14, "ir")
+    stream = Stream(MOVE_SEED + 3014)
+    frames = [stream.sample(room.draw(t), t, True) for t in [-7, -5, -3, 10, 12, 14]]
+    detector = Mock(return_value=[])
+    people = People(detector)
+    roster = [source(room.case)]
+    objects = Objects((1, 1), [room.case.model])
+    objects.calibrate(roster)
+    people.objects = objects
+    people.calibrate(roster)
+    reports = []
+    for i, frame in enumerate(frames):
+        stamp = 10000 + 500 * i
+        monkeypatch.setattr("change.people.ms", lambda t=stamp: t)
+        people.offer("fixed", stamp, frame, None, None)
+        await people.tick(room.case.surfaces)
+        reports.extend(objects.batch(stamp, room.case.surfaces))
+    assert reports and reports[0]["element"]["livePose"]["state"] == "moved"
+    assert len(set(reports[0]["element"]["evidenceRefs"])) == 3
+
+
 async def test_quiet_baseline_costs_one_pass_but_an_arrival_still_needs_two():
     from sim.moved_holdout import Replay
 
@@ -164,3 +222,21 @@ async def test_quiet_baseline_costs_one_pass_but_an_arrival_still_needs_two():
     reports = await replay.feed(13500, case.after)
     assert reports[0]["element"]["livePose"]["state"] == "moved"
     assert len(set(reports[0]["element"]["evidenceRefs"])) == 3
+
+
+def test_duplicate_arriving_cannot_move_a_still_visible_original():
+    from change.floor_pose import solve
+    from sim.moved_stream import Room
+    from sim.moved_stress import DEV_SEED
+
+    room = Room(DEV_SEED, 2, "square")
+    item = room.items[0]
+    image = room.after.copy()
+    # Keep the source visible when a same-colour object arrives elsewhere.
+    mount = Mount.read(room.case.calibration)
+    view = Projection(mount, room.before.shape, item.model)
+    p = item.start
+    mask = view.mask(np.array([p[0], p[2], yaw(p)]))
+    image[mask > 0] = room.before[mask > 0]
+    fit = solve(item.model, p, mount, room.case.surfaces, room.before, image)
+    assert not fit or fit.pose == p

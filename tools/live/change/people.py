@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from change.floor_pose import monochrome
 from change.geometry import Box
 from change.objects import Objects
 from change.worker import Message, event, instant, upsert
@@ -45,7 +46,8 @@ class Watch:
             return
         self.checked = stamp
         previous = self.gate.reference
-        if self.gate.wake(rgb):
+        night = bool(objects and objects.objects and sid in objects.versions and monochrome(rgb))
+        if self.gate.wake(rgb, low_contrast=night):
             if self.gate.reference is not previous:
                 self.changed = stamp
                 self.clear = False

@@ -7,7 +7,7 @@ from math import cos, dist, sin
 import cv2
 import numpy as np
 
-from change.floor_pose import POSITION_JITTER, TURN_JITTER, Fit, solve, wrap, yaw
+from change.floor_pose import POSITION_JITTER, TURN_JITTER, Fit, monochrome, solve, wrap, yaw
 from change.geometry import Box
 from change.worker import Message, event, instant, upsert
 from movers.single import Mount, different
@@ -70,7 +70,9 @@ class Pair:
                     cv2.resize(image, (96, 54), interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2GRAY
                 )
 
-            if different(gray(self.first.image), gray(view.image)):
+            if different(
+                gray(self.first.image), gray(view.image), low_contrast=monochrome(view.image)
+            ):
                 self.first = view
                 self.settled = None
                 return
@@ -206,6 +208,18 @@ class Objects:
             ):
                 continue
             fit = solve(obj, pose, pair.mount, floors, pair.before.image, pair.settled.image)
+            if fit and monochrome(pair.settled.image):
+                # Lost chroma makes a similar shadow a plausible alternative.
+                # Demand agreement on both independently clear frames.
+                if not pair.first:
+                    continue
+                first = solve(obj, pose, pair.mount, floors, pair.before.image, pair.first.image)
+                if (
+                    not first
+                    or dist(first.pose[:3], fit.pose[:3]) > POSITION_JITTER
+                    or abs(wrap(yaw(first.pose) - yaw(fit.pose))) > TURN_JITTER
+                ):
+                    continue
             if fit:
                 votes.append((fit, sid, pair))
         if not votes:

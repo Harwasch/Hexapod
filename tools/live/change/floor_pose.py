@@ -136,18 +136,89 @@ class Projection:
             best - v < MIN_MARGIN and abs(wrap(q[2] - p[2])) > 0.4 for v, q in candidates
         ):
             return None
+        # A few noisy outer pixels can pull the initial bounding-box fit in
+        # depth. Refine the winning silhouette jointly in both horizontal axes.
+        for step in (0.02, 0.01, 0.005):
+            for _ in range(3):
+                previous = best
+                for dx in (-step, 0, step):
+                    for dz in (-step, 0, step):
+                        if not (dx or dz):
+                            continue
+                        q = p + [dx, dz, 0]
+                        quality = score(q)
+                        if quality > best:
+                            best, p = quality, q
+                if best == previous:
+                    break
         a = wrap(float(p[2]))
         return Fit([float(p[0]), self.y, float(p[1]), 0, sin(a / 2), 0, cos(a / 2)], best)
 
 
+def monochrome(image: np.ndarray) -> bool:
+    return bool(np.ptp(image[::8, ::8], axis=2).mean() < 3)
+
+
+def infrared(before: np.ndarray, after: np.ndarray, old: np.ndarray) -> np.ndarray | None:
+    """Use opposite luma changes at source and destination when colour is absent."""
+
+    def smooth(image: np.ndarray) -> np.ndarray:
+        gray = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
+        return cv2.GaussianBlur(gray.astype(np.float32), (9, 9), 1.8)
+
+    first, last = smooth(before), smooth(after)
+    gain = np.median(last[::6, ::6] / np.maximum(first[::6, ::6], 1))
+    if not 0.65 < gain < 1.5:
+        return None
+    diff = last - first * gain
+    noise = np.median(np.abs(diff[::6, ::6]))
+    threshold = max(5.0, 4 * noise)
+    core = cv2.erode(old, np.ones((5, 5), np.uint8))
+    changes = diff[(core > 0) & (np.abs(diff) > threshold)]
+    if len(changes) < 0.1 * old.sum():
+        return None
+    direction = np.sign(changes).mean()
+    if abs(direction) < 0.7:
+        return None
+    diff *= np.sign(direction)
+    # Retain overlapping support for rotations. Remove pieces not connected to
+    # a substantial gain, including remnants of the original silhouette.
+    target = (((old > 0) & (diff < threshold)) | (diff < -threshold)).astype(np.uint8)
+    target = cv2.morphologyEx(target, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    target = cv2.morphologyEx(target, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(target)
+    added = np.bincount(labels[(target > 0) & (old == 0)], minlength=len(stats))
+    keep = (added > max(0.03 * old.sum(), 0.12 * added.max())) & (stats[:, 4] < old.sum() * 6)
+    keep &= stats[:, 4] >= 0.1 * target.sum()
+    filtered = keep[labels].astype(np.uint8)
+    return filtered if exchanged(old, filtered, old, target) else None
+
+
 def silhouette(before: np.ndarray, after: np.ndarray, old: np.ndarray) -> np.ndarray | None:
     """Learn colours only from this camera's occupied pixels. Reject poor baselines."""
+    if cv2.countNonZero(old) < 100:
+        return None
+    was_gray, is_gray = monochrome(before), monochrome(after)
+    if was_gray or is_gray:
+        if was_gray and is_gray:
+            return infrared(before, after, old)
+        return None
     inner = cv2.erode(old, np.ones((3, 3), np.uint8))
 
     def chromaticity(image: np.ndarray) -> np.ndarray:
         scale = 192 / np.maximum(48, image.max(2, keepdims=True).astype(np.float32))
         return (image * scale).astype(np.uint8)
 
+    # Robust global exposure and white-balance gain from this view. Exclude
+    # deep shadows and saturation, where the channel ratio is unstable.
+    left, right = before[::8, ::8], after[::8, ::8]
+    valid = ((left > 24) & (left < 240) & (right > 24) & (right < 240)).all(axis=2)
+    if valid.sum() >= 100:
+        gains = np.median(left[valid] / right[valid], axis=0)
+        if gains.min() < 0.5 or gains.max() > 2:
+            return None
+        levels = np.clip(np.arange(256)[:, None] * gains, 0, 255)
+        after = cv2.LUT(after, np.rint(levels).astype(np.uint8).reshape(256, 1, 3))
     before = chromaticity(before)
     samples = before[inner > 0]
     if len(samples) < 100:
@@ -179,16 +250,18 @@ def silhouette(before: np.ndarray, after: np.ndarray, old: np.ndarray) -> np.nda
             return old
         return None
     target = keep[labels].astype(np.uint8)
-    return target if exchanged(old, target, prior) else None
+    return target if exchanged(old, target, prior, mask) else None
 
 
-def exchanged(old: np.ndarray, target: np.ndarray, prior: np.ndarray) -> bool:
+def exchanged(old: np.ndarray, target: np.ndarray, prior: np.ndarray, current: np.ndarray) -> bool:
     # Opposite one-pixel camera shifts can change both sides of an edge.
     # Require new area outside BOTH the projection and the observed source,
     # plus real vacancy inside the previously occupied projection.
     kernel = np.ones((5, 5), np.uint8)
     arrival = target > cv2.dilate(old | prior, kernel)
-    vacancy = (old & prior) > cv2.dilate(target, kernel)
+    # Check the whole current view. Dropping an unchanged component when
+    # selecting candidates must not create a synthetic vacancy there.
+    vacancy = (old & prior) > cv2.dilate(current, kernel)
     return bool(min(arrival.sum(), vacancy.sum()) >= 0.03 * old.sum())
 
 
@@ -211,6 +284,8 @@ def solve(
     if target is old:
         return Fit(pose, 1)
     fit = view.match(target)
+    if fit and monochrome(after) and fit.score < 0.9:
+        return None
     if fit is None or not supported(floors, fit.pose[0], bottom, fit.pose[2]):
         return None
     if (

@@ -13,14 +13,21 @@ from change.view import Camera
 from movers.detector import Detection
 
 
-def different(reference: np.ndarray, gray: np.ndarray) -> bool:
+def different(reference: np.ndarray, gray: np.ndarray, *, low_contrast: bool = False) -> bool:
     # Fit a global exposure gain and offset. Ignore isolated IR speckle.
     x, y = reference.astype(np.float32), gray.astype(np.float32)
     x -= x.mean()
     y -= y.mean()
     variance = (x * x).mean()
     gain = np.clip((x * y).mean() / variance, 0.25, 4.0) if variance > 16 else 1.0
-    mask = (np.abs(y - gain * x) > 16).astype(np.uint8)
+    residual = y - gain * x
+    if low_contrast:
+        # Require a larger patch changing in one direction in gray video.
+        for sign in (-1, 1):
+            patch = (sign * residual > 7).astype(np.uint8)
+            if cv2.boxFilter(patch, cv2.CV_16U, (6, 6), normalize=False).max() >= 22:
+                return True
+    mask = (np.abs(residual) > 16).astype(np.uint8)
     return bool(cv2.boxFilter(mask, cv2.CV_16U, (4, 4), normalize=False).max() >= 9)
 
 
@@ -31,10 +38,10 @@ class Trigger:
         self.reference: np.ndarray | None = None
         self.tail = 0
 
-    def wake(self, rgb: np.ndarray) -> bool:
+    def wake(self, rgb: np.ndarray, *, low_contrast: bool = False) -> bool:
         small = cv2.resize(rgb, (96, 54), interpolation=cv2.INTER_AREA)
         gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY)
-        if self.reference is None or different(self.reference, gray):
+        if self.reference is None or different(self.reference, gray, low_contrast=low_contrast):
             self.tail = 0 if self.reference is None else 2
             self.reference = gray
             return True
