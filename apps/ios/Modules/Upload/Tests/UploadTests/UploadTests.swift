@@ -371,3 +371,37 @@ func virtualPartsMatchCaptureArchiveAcrossRelaunch(model: Bool) async throws {
     == "bytes=60000000 seconds=60.0 MB/s=1.00 parts=3 retries=1")
   #expect(meter.log(now: start + 61, confirmed: 61_000_000, parts: 4, complete: true) != nil)
 }
+
+@Test func virtualMoviePiecesResumeFromOriginalOffsets() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let size = 4 << 20
+  let original = try makeUploadArchive(root: root, model: false, payloadBytes: 2 * size + 3)
+  let directory = original.deletingLastPathComponent()
+  let folder = root.appendingPathComponent("bundle")
+  let movie = folder.appendingPathComponent("rgb.mov")
+  let tail = Data([11, 22, 33])
+  try (Data(count: size * 2) + tail).write(to: movie)
+  let omit = ["rgb.mov.part_00000001": String(repeating: "a", count: 64)]
+  let digest = String(repeating: "b", count: 64)
+  let initial = try VirtualArchive(bundle: folder, directory: directory, omitting: omit, movieSHA256: digest)
+  let restored = try VirtualArchive(bundle: folder, directory: directory)
+  #expect(restored.totalBytes == initial.totalBytes)
+  let body = directory.appendingPathComponent("body")
+  try restored.materialize(UploadChunk(partNumber: 1, offset: 0, bytes: restored.totalBytes), destination: body)
+  let archive = directory.appendingPathComponent("pieces")
+  try CaptureArchive.write(bundle: folder, to: archive, omitting: omit, movieSHA256: digest)
+  for url in [archive, body] {
+    let bytes = try Data(contentsOf: url)
+    #expect(bytes.count < size + 16384)
+    #expect(bytes.range(of: Data("rgb.mov.part_00000000".utf8)) != nil)
+    #expect(bytes.range(of: Data("rgb.mov.part_00000001".utf8)) == nil)
+    let range = try #require(bytes.range(of: Data("rgb.mov.part_00000002".utf8)))
+    #expect(bytes.dropFirst(range.lowerBound + 512).prefix(3) == tail)
+    #expect(try CaptureArchive.readManifest(from: url).files.first { $0.path == "rgb.mov" }?.sha256 == digest)
+  }
+  try Data(count: 2 * size + 3).write(to: movie, options: .atomic)
+  #expect(throws: UploadError.self) {
+    try restored.materialize(UploadChunk(partNumber: 1, offset: 0, bytes: restored.totalBytes), destination: body)
+  }
+}

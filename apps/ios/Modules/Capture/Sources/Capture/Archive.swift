@@ -46,7 +46,8 @@ public enum CaptureArchive {
   /// those manifests are re-encoded without it. Other manifests keep their bytes.
   ///
   /// Omitted members remain inventoried with their required SHA-256.
-  public static func transportManifest(bundle: URL, omitting: [String: String] = [:], limit: Int = 64 << 20) throws
+  public static func transportManifest(bundle: URL, omitting: [String: String] = [:],
+    movieSHA256: String? = nil, limit: Int = 64 << 20) throws
     -> (data: Data, manifest: CaptureManifest) {
     let url = bundle.appendingPathComponent("manifest.json")
     let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
@@ -57,7 +58,8 @@ public enum CaptureArchive {
     var manifest = stored.transported
     for i in manifest.files.indices {
       let path = manifest.files[i].path
-      if let hash = omitting[path] { manifest.files[i].sha256 = hash }
+      if path == "rgb.mov", let movieSHA256 { manifest.files[i].sha256 = movieSHA256 }
+      else if let hash = omitting[path] { manifest.files[i].sha256 = hash }
     }
     if manifest == stored { return (data, stored) }
     let encoded = try JSONEncoder().encode(manifest)
@@ -94,46 +96,35 @@ public enum CaptureArchive {
 
   /// `omitting` leaves out members the server already holds from the live stream
   /// (upload diff). The manifest still lists the whole recording.
-  public static func write(bundle: URL, to destination: URL, omitting: [String: String] = [:]) throws {
-    let (manifestData, manifest) = try transportManifest(bundle: bundle, omitting: omitting)
+  public static func write(bundle: URL, to destination: URL, omitting: [String: String] = [:],
+    movieSHA256: String? = nil) throws {
+    let (manifestData, manifest) = try transportManifest(bundle: bundle, omitting: omitting, movieSHA256: movieSHA256)
     guard manifest.supported,
       !FileManager.default.fileExists(atPath: destination.path),
       !destination.standardizedFileURL.path.hasPrefix(bundle.standardizedFileURL.path + "/")
     else { throw CaptureError.invalidFile }
-    let names = ["manifest.json"] + manifest.files.map(\.path).filter { omitting[$0] == nil }
-    guard Set(names).count == names.count,
-      Set(manifest.files.map(\.path)).count == manifest.files.count else { throw CaptureError.invalidFile }
+    let entries = try members(manifest, splitMovie: movieSHA256 != nil) { omitting[$0] == nil }
     guard FileManager.default.createFile(atPath: destination.path, contents: nil) else {
       throw CaptureError.invalidFile
     }
     let output = try FileHandle(forWritingTo: destination)
     do {
-      for name in names {
-        guard CaptureBundleWriter.safeName(name) else { throw CaptureError.invalidFile }
-        let url = bundle.appendingPathComponent(name)
-        let size: UInt64
-        if name == "manifest.json" {
-          size = UInt64(manifestData.count)
-        } else {
-          let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-          guard values.isRegularFile == true, values.isSymbolicLink != true else {
-            throw CaptureError.invalidFile
-          }
-          guard let number = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber
-          else { throw CaptureError.invalidFile }
-          size = number.uint64Value
-          guard size < 8_589_934_592,
-            manifest.files.first(where: { $0.path == name })?.bytes == size
-          else { throw CaptureError.invalidFile }
+      let metadataSize = UInt64(manifestData.count)
+      try output.write(contentsOf: header(name: "manifest.json", size: metadataSize))
+      try output.write(contentsOf: manifestData)
+      try output.write(contentsOf: Data(count: padding(metadataSize)))
+      for entry in entries {
+        let url = bundle.appendingPathComponent(entry.source.path)
+        let info = try FileManager.default.attributesOfItem(atPath: url.path)
+        guard info[.type] as? FileAttributeType == .typeRegular,
+          (info[.size] as? NSNumber)?.uint64Value == entry.source.bytes else {
+          throw CaptureError.invalidFile
         }
-        try output.write(contentsOf: header(name: name, size: size))
-        if name == "manifest.json" {
-          try output.write(contentsOf: manifestData)
-          try output.write(contentsOf: Data(repeating: 0, count: Int((512 - size % 512) % 512)))
-          continue
-        }
+        let size = entry.bytes
+        try output.write(contentsOf: header(name: entry.name, size: size))
         let input = try FileHandle(forReadingFrom: url)
         do {
+          try input.seek(toOffset: entry.offset)
           var remaining = size
           while remaining > 0 {
             let bytes = try input.read(upToCount: Int(min(remaining, 1024 * 1024))) ?? Data()

@@ -146,6 +146,7 @@ public actor BundleUploader {
 
   public init(
     directory: URL, archive: URL? = nil, bundle: URL? = nil, omitting: [String: String] = [:],
+    movieSHA256: String? = nil,
     name: String = "Capture", scanID: UUID? = nil,
     placement: BundlePlacementSource = .bundleGPS, siteID: UUID? = nil, apiBase: URL,
     token: @escaping @Sendable () async throws -> String,
@@ -178,7 +179,7 @@ public actor BundleUploader {
         virtual = source
       }
     } else if let bundle {
-      let source = try VirtualArchive(bundle: bundle, directory: directory, omitting: omitting)
+      let source = try VirtualArchive(bundle: bundle, directory: directory, omitting: omitting, movieSHA256: movieSHA256)
       virtual = source
       state = try UploadState(bundleID: scanID ?? UUID(), name: name, totalBytes: source.totalBytes)
       state.virtualArchive = true

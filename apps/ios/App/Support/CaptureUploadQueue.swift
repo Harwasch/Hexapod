@@ -302,26 +302,26 @@ import Upload
         uploader = existing
       } else {
         // Live first: leave out what the server already holds from this scan's stream.
-        var omitting: [String: String] = [:]
+        var plan = UploadDiff.Plan()
         if let scan = UUID(uuidString: capture.id), FullArchive.mayOmit(in: capture.uploadDirectory) {
-          omitting = await UploadDiff.omitted(bundle: capture.directory,
+          plan = await UploadDiff.plan(bundle: capture.directory,
             api: api, bundleID: scan, token: token(), transport: transport)
         }
-        let prepared = try await Task.detached(priority: .utility) { [omitting] in
+        let prepared = try await Task.detached(priority: .utility) { [plan] in
           let directory = capture.uploadDirectory
           let archive = directory.appendingPathComponent("capture.hexcap")
           try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
           // Reuse a legacy archive left between preparation and the first state save.
           let legacy = FileManager.default.fileExists(atPath: archive.path)
           if legacy && !FileManager.default.fileExists(atPath: directory.appendingPathComponent("upload.json").path) {
-            try PreparedArchive.ensure(bundle: capture.directory, archive: archive, omitting: omitting)
+            try PreparedArchive.ensure(bundle: capture.directory, archive: archive, omitting: plan.omitting, movieSHA256: plan.movieSHA256)
           }
           // A site picked manually after Stop may exist only in the rejected state.
           let prior = try? UploadState.load(from: directory.appendingPathComponent(FullArchive.marker))
           if let original = prior?.apiBase, original != api.absoluteString { throw UploadError.invalidState }
           return try BundleUploader(
-            directory: directory, archive: archive, bundle: legacy ? nil : capture.directory, omitting: omitting,
-            name: chosenName ?? prior?.name ?? "Capture", scanID: prior?.bundleID ?? UUID(uuidString: id),
+            directory: directory, archive: archive, bundle: legacy ? nil : capture.directory, omitting: plan.omitting,
+            movieSHA256: plan.movieSHA256, name: chosenName ?? prior?.name ?? "Capture", scanID: prior?.bundleID ?? UUID(uuidString: id),
             placement: prior?.placement.map(BundlePlacementSource.explicit) ?? .bundleGPS,
             siteID: siteID ?? prior?.siteID ?? chosenSiteID, apiBase: api,
             token: token, transport: transport,
@@ -599,16 +599,15 @@ import Upload
 /// The upload state owns an archive once it exists. Before that point a blocked
 /// sign-in or site retry can reuse a complete file without staging another copy.
 enum PreparedArchive {
-  static func ensure(bundle: URL, archive: URL, omitting: [String: String] = [:]) throws {
+  static func ensure(bundle: URL, archive: URL, omitting: [String: String] = [:],
+    movieSHA256: String? = nil) throws {
     // The archived manifest omits the mutable lifecycle tail, even for old scans.
-    let (metadata, manifest) = try CaptureArchive.transportManifest(bundle: bundle, omitting: omitting)
+    let (metadata, manifest) = try CaptureArchive.transportManifest(bundle: bundle, omitting: omitting, movieSHA256: movieSHA256)
     guard manifest.supported else { throw CaptureError.invalidFile }
     func memberSize(_ bytes: UInt64) -> UInt64 { 512 + (bytes + 511) / 512 * 512 }
     var expected = memberSize(UInt64(metadata.count)) + 1024
-    for file in manifest.files {
-      guard file.bytes < 8_589_934_592 else { throw CaptureError.invalidFile }
-      if omitting[file.path] == nil { expected += memberSize(file.bytes) }
-    }
+    let entries = try CaptureArchive.members(manifest, splitMovie: movieSHA256 != nil) { omitting[$0] == nil }
+    for entry in entries { expected += memberSize(entry.bytes) }
     let fm = FileManager.default
     let partial = archive.appendingPathExtension("partial")
     if fm.fileExists(atPath: partial.path) { try fm.removeItem(at: partial) }
@@ -616,7 +615,8 @@ enum PreparedArchive {
       // Ask the file system, not URL resource values: Apple caches those per URL, so a
       // truncated archive could still report its old size and never be rebuilt.
       let size = (try fm.attributesOfItem(atPath: archive.path)[.size] as? NSNumber)?.intValue
-      if size == Int(expected), (try? CaptureArchive.readManifest(from: archive)) == manifest {
+      // Different sets of held ranges can yield the same length and manifest.
+      if movieSHA256 == nil, size == Int(expected), (try? CaptureArchive.readManifest(from: archive)) == manifest {
         return
       }
       try fm.removeItem(at: archive)
@@ -629,7 +629,7 @@ enum PreparedArchive {
         throw CocoaError(.fileWriteOutOfSpace)
       }
     #endif
-    try CaptureArchive.write(bundle: bundle, to: partial, omitting: omitting)
+    try CaptureArchive.write(bundle: bundle, to: partial, omitting: omitting, movieSHA256: movieSHA256)
     try fm.moveItem(at: partial, to: archive)
   }
 }

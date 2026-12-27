@@ -168,9 +168,9 @@ private func drain(_ live: LiveSegments, until count: Int) async throws {
   #expect(Set(await server.held.keys) == Set(half))
 
   let uploads = root.appendingPathComponent("Uploads/" + folder.lastPathComponent)
-  let omit = await UploadDiff.omitted(bundle: folder, api: api,
+  let omit = await UploadDiff.plan(bundle: folder, api: api,
     bundleID: UUID(uuidString: folder.lastPathComponent)!, token: "k", transport: server,
-    phone: PhoneInstance(store: MemoryInstances()))
+    phone: PhoneInstance(store: MemoryInstances())).omitting
   #expect(Set(omit.keys) == Set(half))
   #expect(omit.values.allSatisfy { $0.count == 64 })
   try FileManager.default.createDirectory(at: uploads, withIntermediateDirectories: true)
@@ -194,9 +194,9 @@ private func drain(_ live: LiveSegments, until count: Int) async throws {
   try await drain(live, until: names.count)
   await live.stop()
   let uploads = root.appendingPathComponent("Uploads/x")
-  let omit = await UploadDiff.omitted(bundle: folder, api: api,
+  let omit = await UploadDiff.plan(bundle: folder, api: api,
     bundleID: UUID(uuidString: folder.lastPathComponent)!, token: "k", transport: server,
-    phone: PhoneInstance(store: MemoryInstances()))
+    phone: PhoneInstance(store: MemoryInstances())).omitting
   #expect(omit.isEmpty)
   try FileManager.default.createDirectory(at: uploads, withIntermediateDirectories: true)
   let archive = uploads.appendingPathComponent("capture.hexcap")
@@ -209,9 +209,9 @@ private func drain(_ live: LiveSegments, until count: Int) async throws {
   defer { try? FileManager.default.removeItem(at: root) }
   let (folder, manifest, _) = try recording(root, frames: 2, mesh: true)
   let uploads = root.appendingPathComponent("Uploads/" + folder.lastPathComponent)
-  let omit = await UploadDiff.omitted(bundle: folder, api: api,
+  let omit = await UploadDiff.plan(bundle: folder, api: api,
     bundleID: UUID(uuidString: folder.lastPathComponent)!, token: "k",
-    transport: SegmentServer(meshChunks: chunks), phone: PhoneInstance(store: MemoryInstances()))
+    transport: SegmentServer(meshChunks: chunks), phone: PhoneInstance(store: MemoryInstances())).omitting
   try FileManager.default.createDirectory(at: uploads, withIntermediateDirectories: true)
   let archive = uploads.appendingPathComponent("capture.hexcap")
   try PreparedArchive.ensure(bundle: folder, archive: archive, omitting: omit)

@@ -23,6 +23,7 @@ struct VirtualArchive: Sendable {
   private struct Index: Codable {
     let manifest: Data
     let sources: [String: Stamp]
+    let splitMovie: Bool?
   }
 
   private struct Member: Sendable {
@@ -30,6 +31,7 @@ struct VirtualArchive: Sendable {
     let start: UInt64
     let size: UInt64
     let stamp: Stamp?
+    let range: CaptureArchive.Member?
   }
 
   let manifest: CaptureManifest
@@ -38,18 +40,20 @@ struct VirtualArchive: Sendable {
   private let metadata: Data
   private let members: [Member]
 
-  init(bundle: URL, directory: URL, omitting: [String: String]? = nil) throws {
+  init(bundle: URL, directory: URL, omitting: [String: String]? = nil,
+    movieSHA256: String? = nil) throws {
     self.bundle = bundle
     let url = directory.appendingPathComponent("archive.plist")
     let index: Index
     if let omitting {
-      let (data, manifest) = try CaptureArchive.transportManifest(bundle: bundle, omitting: omitting)
+      let (data, manifest) = try CaptureArchive.transportManifest(bundle: bundle, omitting: omitting, movieSHA256: movieSHA256)
       var sources: [String: Stamp] = [:]
-      for file in manifest.files where omitting[file.path] == nil {
-        guard CaptureBundleWriter.safeName(file.path) else { throw CaptureError.invalidFile }
-        sources[file.path] = try Stamp(bundle.appendingPathComponent(file.path), bytes: file.bytes)
+      let split = movieSHA256 != nil
+      let entries = try CaptureArchive.members(manifest, splitMovie: split) { omitting[$0] == nil }
+      for entry in entries {
+        sources[entry.name] = try Stamp(bundle.appendingPathComponent(entry.source.path), bytes: entry.source.bytes)
       }
-      index = Index(manifest: data, sources: sources)
+      index = Index(manifest: data, sources: sources, splitMovie: split)
       self.manifest = manifest
     } else {
       let info = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
@@ -62,18 +66,15 @@ struct VirtualArchive: Sendable {
     metadata = index.manifest
     var entries: [Member] = []
     var offset: UInt64 = 0
-    func append(_ name: String, _ size: UInt64, _ stamp: Stamp?) {
-      entries.append(Member(name: name, start: offset, size: size, stamp: stamp))
+    func append(_ name: String, _ size: UInt64, _ range: CaptureArchive.Member?) {
+      entries.append(Member(name: name, start: offset, size: size, stamp: index.sources[name], range: range))
       offset += 512 + size + UInt64(CaptureArchive.padding(size))
     }
     append("manifest.json", UInt64(metadata.count), nil)
-    var seen: Set<String> = ["manifest.json"]
-    for file in manifest.files {
-      guard seen.insert(file.path).inserted, CaptureBundleWriter.safeName(file.path),
-        file.bytes < 8_589_934_592 else { throw CaptureError.invalidFile }
-      if let stamp = index.sources[file.path] { append(file.path, file.bytes, stamp) }
-      else if file.sha256 == nil { throw CaptureError.invalidFile }
+    let ranges = try CaptureArchive.members(manifest, splitMovie: index.splitMovie == true) {
+      index.sources[$0] != nil
     }
+    for range in ranges { append(range.name, range.bytes, range) }
     guard entries.count == index.sources.count + 1 else { throw UploadError.invalidState }
     members = entries
     totalBytes = offset + 1024
@@ -103,15 +104,15 @@ struct VirtualArchive: Sendable {
         if start > range.lowerBound {
           try write(CaptureArchive.header(name: entry.name, size: entry.size), at: entry.start)
         }
-        guard let stamp = entry.stamp else { try write(metadata, at: start); continue }
+        guard let stamp = entry.stamp, let member = entry.range else { try write(metadata, at: start); continue }
         let overlap = range.clamped(to: start..<(start + entry.size))
         guard !overlap.isEmpty else { continue }
-        let source = bundle.appendingPathComponent(entry.name)
-        guard try Stamp(source, bytes: entry.size) == stamp else { throw UploadError.changedArchive }
+        let source = bundle.appendingPathComponent(member.source.path)
+        guard try Stamp(source, bytes: member.source.bytes) == stamp else { throw UploadError.changedArchive }
         try output.seek(toOffset: overlap.lowerBound - chunk.offset)
-        try BundleUploader.copy(source, offset: overlap.lowerBound - start,
+        try BundleUploader.copy(source, offset: member.offset + overlap.lowerBound - start,
           bytes: overlap.upperBound - overlap.lowerBound, to: output)
-        guard try Stamp(source, bytes: entry.size) == stamp else { throw UploadError.changedArchive }
+        guard try Stamp(source, bytes: member.source.bytes) == stamp else { throw UploadError.changedArchive }
       }
     }
   }

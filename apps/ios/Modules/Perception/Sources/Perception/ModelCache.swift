@@ -70,8 +70,41 @@ public actor ModelCache {
 }
 
 /// Portable SHA-256 keeps the cache's integrity boundary testable without Apple frameworks.
-public enum SHA256Digest {
+public struct SHA256Digest {
+  public init() {}
   public static func hex(_ data: Data) -> String {
+    var hash = Self()
+    hash.update(data: data)
+    return hash.finalize()
+  }
+
+  private var tail: [UInt8] = []
+  private var count: UInt64 = 0
+  private var state: [UInt32] = [
+    0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a,
+    0x510e_527f, 0x9b05_688c, 0x1f83_d9ab, 0x5be0_cd19,
+  ]
+
+  public mutating func update(data: Data) {
+    count += UInt64(data.count)
+    var bytes = tail
+    bytes.append(contentsOf: data)
+    let end = bytes.count / 64 * 64
+    tail = Array(bytes[end...])
+    compress(bytes, end: end)
+  }
+
+  public mutating func finalize() -> String {
+    var bytes = tail
+    let bits = count * 8
+    bytes.append(0x80)
+    while bytes.count % 64 != 56 { bytes.append(0) }
+    bytes += (0..<8).reversed().map { UInt8(truncatingIfNeeded: bits >> ($0 * 8)) }
+    compress(bytes, end: bytes.count)
+    return state.map { String(format: "%08x", $0) }.joined()
+  }
+
+  private mutating func compress(_ bytes: [UInt8], end: Int) {
     let k: [UInt32] = [
       0x428a_2f98, 0x7137_4491, 0xb5c0_fbcf, 0xe9b5_dba5, 0x3956_c25b, 0x59f1_11f1, 0x923f_82a4,
       0xab1c_5ed5,
@@ -91,16 +124,7 @@ public enum SHA256Digest {
       0xc671_78f2,
     ]
     func rotate(_ x: UInt32, _ n: UInt32) -> UInt32 { (x >> n) | (x << (32 - n)) }
-    var bytes = Array(data)
-    var state: [UInt32] = [
-      0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a,
-      0x510e_527f, 0x9b05_688c, 0x1f83_d9ab, 0x5be0_cd19,
-    ]
-    let bits = UInt64(bytes.count) * 8
-    bytes.append(0x80)
-    while bytes.count % 64 != 56 { bytes.append(0) }
-    bytes += (0..<8).reversed().map { UInt8(truncatingIfNeeded: bits >> ($0 * 8)) }
-    for offset in stride(from: 0, to: bytes.count, by: 64) {
+    for offset in stride(from: 0, to: end, by: 64) {
       var w = [UInt32](repeating: 0, count: 64)
       for i in 0..<16 {
         let j = offset + i * 4
@@ -140,6 +164,5 @@ public enum SHA256Digest {
       let values = [a, b, c, d, e, f, g, h]
       for i in 0..<8 { state[i] = state[i] &+ values[i] }
     }
-    return state.map { String(format: "%08x", $0) }.joined()
   }
 }
