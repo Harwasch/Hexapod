@@ -75,7 +75,7 @@ def target(model: dict, x: float, z: float, a: float) -> Item:
 
 
 class Room:
-    def __init__(self, seed: int, index: int, kind: str):
+    def __init__(self, seed: int, index: int, kind: str, *, alternate: bool = False):
         self.kind = kind
         shape = 4 * index + (0 if "square" in kind else 1 if "bench" in kind else 2)
         self.case: Trial = trial(seed, shape)
@@ -125,8 +125,32 @@ class Room:
             if kind == "seated":
                 a = 0.0
         self.items.append(target(model, x, z, a))
+        if alternate:
+            self.furnish()
         self.before = self.render(-2)
         self.after = self.render(0)
+
+    def furnish(self) -> None:
+        # Second layout. Move the fixed shelf across the room, add a side
+        # wall, and brace the rear legs of the newly sampled furniture.
+        surfaces = self.case.surfaces
+        w, _, d = surfaces[0].size
+        surfaces[-1:] = [
+            Box("wall", (w / 2, 1.5, 0), (0.05, 3, d), 0xBDBFB4),
+            Box("shelf", (1.95, 0.58, -1.45), (0.68, 1.16, 0.48), 0x564538),
+        ]
+        for item in self.items:
+            parts = item.model["parts"]
+            left, right = parts[2], parts[4]
+            midpoint = np.mean([left["pose"][:3], right["pose"][:3]], axis=0)
+            midpoint[1] = 0.18
+            parts.append(
+                {
+                    "pose": [*midpoint.tolist(), *item.start[3:]],
+                    "size": [item.model["box"]["size"][0] - 0.12, 0.058, 0.05],
+                    "color": left["color"],
+                }
+            )
 
     def render(self, t: float) -> np.ndarray:
         parts = [p for item in self.items for p in item.parts(t)]

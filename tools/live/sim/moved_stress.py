@@ -1,4 +1,4 @@
-"""Frozen second split. Use 'moves' and 'day' once each, after a 'smoke' on other seeds."""
+"""Noisy replays. moves and day are development. Reserve moves2 and day2 for evaluation."""
 
 import argparse
 import asyncio
@@ -46,6 +46,7 @@ for await (const line of createInterface({input:process.stdin})) {
 """
 LEAD, TAIL = 12, 20
 MOVE_SEED = 940000
+SECOND_MOVE_SEED = 1640000
 DEV_SEED = 32000
 
 
@@ -53,9 +54,12 @@ class Meter:
     def __init__(self) -> None:
         self.nano = Detector()
         self.calls = self.occupied = 0
+        self.timings: list[tuple[float, float]] = []
 
     def __call__(self, image: np.ndarray) -> list[Detection]:
+        cpu, wall = time.process_time(), time.monotonic()
         boxes = self.nano(image)
+        self.timings.append((time.process_time() - cpu, time.monotonic() - wall))
         self.calls += 1
         self.occupied += bool(boxes)
         return boxes
@@ -187,15 +191,18 @@ def score(room: Room, events: list[tuple[float, dict]]) -> tuple[Counter, list[l
     return counts, errors
 
 
-async def moves(pipe: Connection, smoke: bool, viewer: subprocess.Popen[str]) -> None:
+async def moves(pipe: Connection, mode_name: str, viewer: subprocess.Popen[str]) -> None:
     meter = Meter()
     meter(np.zeros((360, 640, 3), np.uint8))
     totals: dict[str, Counter] = {"burst": Counter(), "sustained": Counter()}
     metrics: dict[str, list[list[float]]] = {mode: [] for mode in totals}
-    seed = DEV_SEED if smoke else MOVE_SEED
+    times: dict[str, list[tuple[float, float]]] = {mode: [] for mode in totals}
+    smoke = mode_name == "smoke"
+    alternate = mode_name == "moves2"
+    seed = DEV_SEED if smoke else SECOND_MOVE_SEED if alternate else MOVE_SEED
     plain = frames_seen = bits = 0
     for i, kind in enumerate(("carry",) if smoke else SCENARIOS):
-        room = Room(seed, i, kind)
+        room = Room(seed, i, kind, alternate=alternate)
         stream = Stream(seed + 3000 + i)
         frames = []
         for n in range((LEAD + TAIL) * FPS):
@@ -204,7 +211,9 @@ async def moves(pipe: Connection, smoke: bool, viewer: subprocess.Popen[str]) ->
         frames_seen += len(frames)
         bits += stream.bits
         for mode, totals_for_mode in totals.items():
+            meter.timings.clear()
             observed = await watch(room, frames, meter, viewer, mode == "sustained", pipe)
+            times[mode].extend(meter.timings)
             counts, errors = score(room, observed.pop("events"))
             totals_for_mode.update(counts)
             totals_for_mode.update(observed)
@@ -219,11 +228,12 @@ async def moves(pipe: Connection, smoke: bool, viewer: subprocess.Popen[str]) ->
     print("video", frames_seen, "kbps", bits * FPS / frames_seen / 1000, "plain ops", plain)
     for mode, counts in totals.items():
         print(mode, dict(counts))
+        print("Nano median/p95 CPU and wall s", np.percentile(times[mode], [50, 95], axis=0))
         if metrics[mode]:
             print("median/max s cm deg", np.percentile(metrics[mode], [50, 100], axis=0))
 
 
-def run(pipe: Connection, smoke: bool) -> None:
+def run(pipe: Connection, mode: str) -> None:
     cv2.setNumThreads(1)
     with subprocess.Popen(
         ["node", "--experimental-strip-types", "--input-type=module", "-e", VIEWER],
@@ -232,15 +242,15 @@ def run(pipe: Connection, smoke: bool) -> None:
         stdout=subprocess.PIPE,
         text=True,
     ) as viewer:
-        asyncio.run(moves(pipe, smoke, viewer))
+        asyncio.run(moves(pipe, mode, viewer))
     pipe.send(None)
 
 
-def governed(smoke: bool) -> None:
+def governed(mode: str) -> None:
     """Linux aggregate CPU clock includes both ONNX threads. The viewer is outside the cap."""
     ctx = mp.get_context("spawn")
     parent, child = ctx.Pipe()
-    worker = ctx.Process(target=run, args=(child, smoke))
+    worker = ctx.Process(target=run, args=(child, mode))
     worker.start()
     child.close()
     pid = worker.pid
@@ -272,12 +282,12 @@ def governed(smoke: bool) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("smoke", "moves", "day"))
+    parser.add_argument("mode", choices=("smoke", "moves", "day", "moves2", "day2"))
     mode = parser.parse_args().mode
-    if mode == "day":
+    if mode in ("day", "day2"):
         from sim.moved_day import day
 
         cv2.setNumThreads(1)
-        asyncio.run(day())
+        asyncio.run(day(alternate=mode == "day2"))
     else:
-        governed(mode == "smoke")
+        governed(mode)

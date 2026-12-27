@@ -15,6 +15,7 @@ from sim.moved_stream import Room, Stream
 from sim.moved_stress import Meter
 
 DAY_SEED = 980000
+SECOND_DAY_SEED = 1780000
 SECOND = 1000 // PERIOD
 HOUR = SECOND * 3600
 END = 24 * HOUR
@@ -27,7 +28,7 @@ class Event:
     side: int
 
 
-def calendar(seed: int) -> dict[int, list[Event]]:
+def calendar(seed: int, *, alternate: bool = False) -> dict[int, list[Event]]:
     rng = np.random.default_rng(seed)
     events: dict[int, list[Event]] = defaultdict(list)
     # Independent renewals can overlap. Each disturbance has its own duration.
@@ -41,7 +42,19 @@ def calendar(seed: int) -> dict[int, list[Event]]:
     ):
         tick = 0
         while True:
-            tick += int(rng.integers(low * SECOND, high * SECOND))
+            interval = int(rng.integers(low * SECOND, high * SECOND))
+            if alternate and kind in ("walk", "pet"):
+                # Busier around meals, quieter at night.
+                hour = tick // HOUR
+                factor = (
+                    0.55
+                    if hour in (7, 8, 12, 13, 18, 19)
+                    else 1.45
+                    if hour < 6 or hour >= 22
+                    else 1.0
+                )
+                interval = round(interval * factor)
+            tick += interval
             if tick >= END:
                 break
             if kind == "tv" and not 7 * HOUR <= tick < 23 * HOUR:
@@ -90,13 +103,14 @@ def background(room: Room, t: float, lights: bool, events: list[Event]) -> tuple
     return cv2.convertScaleAbs(image, alpha=1.08 if lights else 0.78), not (day or lights)
 
 
-async def day() -> None:
-    room = Room(DAY_SEED, 0, "static")
+async def day(*, alternate: bool = False) -> None:
+    seed = SECOND_DAY_SEED if alternate else DAY_SEED
+    room = Room(seed, 0, "static", alternate=alternate)
     meter = Meter()
     replay = Replay(room.case, meter.nano)
     replay.people.detector = meter
-    stream = Stream(DAY_SEED + 1)
-    events = calendar(DAY_SEED + 2)
+    stream = Stream(seed + 1)
+    events = calendar(seed + 2, alternate=alternate)
     lights = False
     counts: Counter = Counter()
     last = -END

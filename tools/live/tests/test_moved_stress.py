@@ -109,3 +109,27 @@ def test_fixture_delivers_real_worker_updates_to_the_viewer():
             )
             rows = receive(viewer, packets=[packet])
             assert len(rows) == 1 and rows[0]["pose"] == item.end
+
+
+def test_alternate_layout_and_traffic_use_development_seeds():
+    first = Room(DEV_SEED, 2, "pair")
+    second = Room(DEV_SEED, 2, "pair", alternate=True)
+    assert first.case.surfaces[-1].center[0] < 0 < second.case.surfaces[-1].center[0]
+    assert len(second.items) == 2
+    for old, new in zip(first.items, second.items, strict=True):
+        assert len(new.parts(0)) == len(old.parts(0)) + 1
+        assert old.end == new.end
+    assert not np.array_equal(first.before, second.before)
+    baseline = calendar(DEV_SEED)
+    busier = calendar(DEV_SEED, alternate=True)
+
+    def walks(events, hour):
+        return sum(
+            e.kind == "walk" and e.phase == 0
+            for tick, batch in events.items()
+            if hour * HOUR <= tick < (hour + 1) * HOUR
+            for e in batch
+        )
+
+    assert walks(busier, 7) > walks(baseline, 7)
+    assert walks(busier, 2) < walks(baseline, 2)
