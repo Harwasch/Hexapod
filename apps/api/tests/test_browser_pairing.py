@@ -306,7 +306,8 @@ def test_browser_reads_progress_and_asks_make_it_better_only_for_its_scans(
 def test_scan_signal_is_scoped_to_the_paired_browser(keys: TestClient) -> None:
     owner, place = paired(keys)
     browser = sign_in(keys, owner)
-    other = sign_in(keys, phone())
+    foreign, _ = paired(keys)
+    other = sign_in(keys, foreign)
     scan = str(uuid4())
     body = {"name": "Visit", "scanId": scan, "placeId": place, "provisional": True}
     assert keys.post(ROOT + "/phone", headers=owner, json=body).status_code == 201

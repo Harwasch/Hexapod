@@ -140,6 +140,7 @@ def test_first_view_or_isolated_revisit(monkeypatch: pytest.MonkeyPatch) -> None
     head.version = 1
     pending = start(placeId=str(head.id))
     assert pending["result"] == "pending" and pending["identity"].startswith("preview:")
+    assert settings.livekit_api_secret
     claims = jwt.decode(pending["token"], settings.livekit_api_secret, algorithms=["HS256"])
     assert claims["sub"] == pending["identity"]
     assert claims["video"]["room"] == f"scene-{head.id}"
