@@ -192,78 +192,78 @@ import Testing
 
 #if os(iOS) && targetEnvironment(simulator)
   import Darwin
-  import XCTest
 
-  extension ScanPerformanceTests {
-    /// Run in the full AppSupport simulator suite. Exercise the same HEVC
-    /// settings and one-second fragments as the recorder, without ARKit input.
-    func testFragmentedMovieRangeStability() async throws {
-      let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-      defer { try? FileManager.default.removeItem(at: directory) }
-      let url = directory.appendingPathComponent("rgb.mov")
-      let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-      let settings = CaptureVideoSettings(width: 1920, height: 1080)
-      let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings.outputSettings)
-      input.expectsMediaDataInRealTime = true
-      input.mediaTimeScale = 1_000_000_000
-      let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input,
-        sourcePixelBufferAttributes: [
-          kCVPixelBufferWidthKey as String: settings.width,
-          kCVPixelBufferHeightKey as String: settings.height,
-          kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-        ])
-      guard writer.canAdd(input) else { return XCTFail("Simulator cannot add the HEVC input") }
-      writer.add(input)
-      writer.movieFragmentInterval = CMTime(seconds: 1, preferredTimescale: 600)
-      guard writer.startWriting() else { throw writer.error ?? CaptureError.recordingFailed }
-      writer.startSession(atSourceTime: .zero)
-      let pool = try XCTUnwrap(adaptor.pixelBufferPool)
-      let deadline = ContinuousClock.now + .seconds(120)
-      var copies: [MoviePiece] = []
-      for i in 0..<300 {
-        while !input.isReadyForMoreMediaData {
-          guard writer.status == .writing, ContinuousClock.now < deadline else {
-            throw writer.error ?? CaptureError.recordingFailed
-          }
-          try await Task.sleep(for: .milliseconds(5))
+  /// The phone sends 4 MiB ranges of the movie while it is still being written, and after
+  /// Stop sends again only those whose hash changed. So closing the file must leave them alone,
+  /// except the first, which holds the header. Same HEVC settings and one-second fragments as
+  /// the recorder, without ARKit input.
+  @Test(.tags(.appleOnly)) func closingTheMovieKeepsThePiecesAlreadySent() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let url = directory.appendingPathComponent("rgb.mov")
+    let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+    let settings = CaptureVideoSettings(width: 1920, height: 1080)
+    let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings.outputSettings)
+    input.expectsMediaDataInRealTime = true
+    input.mediaTimeScale = 1_000_000_000
+    let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input,
+      sourcePixelBufferAttributes: [
+        kCVPixelBufferWidthKey as String: settings.width,
+        kCVPixelBufferHeightKey as String: settings.height,
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+      ])
+    try #require(writer.canAdd(input), "Simulator cannot add the HEVC input")
+    writer.add(input)
+    writer.movieFragmentInterval = CMTime(seconds: 1, preferredTimescale: 600)
+    guard writer.startWriting() else { throw writer.error ?? CaptureError.recordingFailed }
+    writer.startSession(atSourceTime: .zero)
+    let pool = try #require(adaptor.pixelBufferPool)
+    let deadline = ContinuousClock.now + .seconds(120)
+    var copies: [MoviePiece] = []
+    for i in 0..<300 {
+      while !input.isReadyForMoreMediaData {
+        guard writer.status == .writing, ContinuousClock.now < deadline else {
+          throw writer.error ?? CaptureError.recordingFailed
         }
-        try autoreleasepool {
-          var pixel: CVPixelBuffer?
-          XCTAssertEqual(CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pixel), kCVReturnSuccess)
-          let buffer = try XCTUnwrap(pixel)
-          XCTAssertEqual(CVPixelBufferLockBaseAddress(buffer, []), kCVReturnSuccess)
-          // Noise prevents a static fixture compressing to less than one range.
-          let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer))
-          arc4random_buf(base, CVPixelBufferGetDataSize(buffer))
-          CVPixelBufferUnlockBaseAddress(buffer, [])
-          guard adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(i), timescale: 15))
-          else { throw writer.error ?? CaptureError.recordingFailed }
-          let movie = try FileHandle(forReadingFrom: url)
-          defer { try? movie.close() }
-          let length = try movie.seekToEnd()
-          while UInt64(copies.count) < MoviePiece.readyCount(length: length) {
-            let part = MoviePiece(index: UInt64(copies.count), length: length)
-            try part.read(from: movie).write(to: directory.appendingPathComponent(part.name))
-            copies.append(part)
-          }
+        try await Task.sleep(for: .milliseconds(5))
+      }
+      try autoreleasepool {
+        var pixel: CVPixelBuffer?
+        #expect(CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pixel) == kCVReturnSuccess)
+        let buffer = try #require(pixel)
+        #expect(CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess)
+        // Noise prevents a static fixture compressing to less than one range.
+        let base = try #require(CVPixelBufferGetBaseAddress(buffer))
+        arc4random_buf(base, CVPixelBufferGetDataSize(buffer))
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+        guard adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(i), timescale: 15))
+        else { throw writer.error ?? CaptureError.recordingFailed }
+        let movie = try FileHandle(forReadingFrom: url)
+        defer { try? movie.close() }
+        let length = try movie.seekToEnd()
+        while UInt64(copies.count) < MoviePiece.readyCount(length: length) {
+          let part = MoviePiece(index: UInt64(copies.count), length: length)
+          try part.read(from: movie).write(to: directory.appendingPathComponent(part.name))
+          copies.append(part)
         }
-        if copies.count >= 8 { break }
       }
-      input.markAsFinished()
-      await writer.finishWriting()
-      guard writer.status == .completed else { throw writer.error ?? CaptureError.recordingFailed }
-      guard !copies.isEmpty else { return XCTFail("No flushed pieces observed while writing") }
-      let movie = try FileHandle(forReadingFrom: url)
-      defer { try? movie.close() }
-      let length = try movie.seekToEnd()
-      var identical = 0
-      for piece in copies where piece.offset + piece.bytes <= length {
-        let live = try Data(contentsOf: directory.appendingPathComponent(piece.name))
-        if try piece.read(from: movie) == live { identical += 1 }
-      }
-      let percent = 100 * Double(identical) / Double(copies.count)
-      print("HEVC pieces unchanged after finishWriting: \(identical)/\(copies.count) (\(percent)%)")
+      if copies.count >= 8 { break }
     }
+    input.markAsFinished()
+    await writer.finishWriting()
+    guard writer.status == .completed else { throw writer.error ?? CaptureError.recordingFailed }
+    try #require(copies.count > 2, "Too few flushed pieces observed while writing")
+    let movie = try FileHandle(forReadingFrom: url)
+    defer { try? movie.close() }
+    let length = try movie.seekToEnd()
+    var changed: [UInt64] = []
+    for piece in copies {
+      let live = try Data(contentsOf: directory.appendingPathComponent(piece.name))
+      let kept = piece.offset + piece.bytes <= length ? try piece.read(from: movie) == live : false
+      if !kept { changed.append(piece.offset / MoviePiece.size) }
+    }
+    print("MEASURED movie pieces: \(copies.count) sent while writing, changed by closing: \(changed)")
+    #expect(changed.allSatisfy { $0 == 0 })
   }
 #endif
