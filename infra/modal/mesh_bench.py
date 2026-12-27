@@ -58,7 +58,7 @@ if modal.is_local():
     score_image = _code(
         modal.Image.debian_slim("3.12")
         .apt_install("libgl1", "libgomp1", "libglib2.0-0", "libx11-6")
-        .pip_install("pycolmap==4.2.0", "open3d==0.19.0", "trimesh", *PINS)
+        .pip_install("pycolmap==4.2.0", "open3d==0.19.0", *PINS)
     )
 else:
     build_image = score_image = None
@@ -83,6 +83,108 @@ RECIPE = {
 }
 
 
+def _parts(path):
+    """(vertices, faces, uv, texture) of each primitive in an unquantized gltfpack GLB.
+
+    gltfpack squeezes texture coordinates into KHR_texture_transform and keeps that even
+    with -noq. trimesh ignores the extension, so its pictures are scrambled.
+    """
+    import io
+    import struct
+
+    import numpy as np
+    from PIL import Image
+
+    data = Path(path).read_bytes()
+    size = struct.unpack_from("<I", data, 12)[0]
+    document = json.loads(data[20 : 20 + size])
+    blob = data[28 + size :]
+    views = document["bufferViews"]
+
+    def rows(index):
+        accessor = document["accessors"][index]
+        view = views[accessor["bufferView"]]
+        kind = {5123: "<u2", 5125: "<u4", 5126: "<f4"}[accessor["componentType"]]
+        width = {"SCALAR": 1, "VEC2": 2, "VEC3": 3}[accessor["type"]]
+        packed = np.dtype(kind).itemsize * width
+        start = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
+        return np.ndarray(
+            (accessor["count"], width),
+            kind,
+            blob,
+            start,
+            (view.get("byteStride") or packed, np.dtype(kind).itemsize),
+        ).copy()
+
+    def texture(material):
+        entry = material["pbrMetallicRoughness"]["baseColorTexture"]
+        image = document["images"][document["textures"][entry["index"]]["source"]]
+        view = views[image["bufferView"]]
+        start = view.get("byteOffset", 0)
+        picture = Image.open(io.BytesIO(blob[start : start + view["byteLength"]]))
+        moved = entry.get("extensions", {}).get("KHR_texture_transform", {})
+        return (
+            np.asarray(picture.convert("RGB")),
+            moved.get("scale", [1, 1]),
+            moved.get("offset", [0, 0]),
+        )
+
+    out = []
+    for node in document["nodes"]:
+        if "mesh" not in node:
+            continue
+        if {"translation", "rotation", "scale", "matrix"} & node.keys():
+            raise ValueError("expected an unquantized GLB without node transforms")
+        for primitive in document["meshes"][node["mesh"]]["primitives"]:
+            picture, scale, offset = texture(document["materials"][primitive["material"]])
+            uv = rows(primitive["attributes"]["TEXCOORD_0"]) * scale + offset
+            out.append(
+                (
+                    rows(primitive["attributes"]["POSITION"]).astype(np.float32),
+                    rows(primitive["indices"]).reshape(-1, 3).astype(np.uint32),
+                    uv,
+                    picture,
+                )
+            )
+    return out
+
+
+def _agreement(model, lidar):
+    """Per frame: matched points, and their depth over the phone's own depth there.
+
+    A ratio away from 1, or a wide spread, means the cameras are wrong, whatever the mesh
+    step does next. Few points means OpenMVS will skip the frame.
+    """
+    import numpy as np
+
+    rows = {}
+    for image in sorted(model.images.values(), key=lambda i: i.name):
+        if not image.has_pose:
+            continue
+        points = [p for p in image.points2D if p.has_point3D()]
+        stem = Path(image.name).stem
+        ratio = spread = None
+        if points and f"{stem}.depth" in lidar:
+            camera = model.cameras[image.camera_id]
+            xyz = np.array([model.points3D[p.point3D_id].xyz for p in points])
+            z = (image.cam_from_world() * xyz)[:, 2]
+            depth = lidar[f"{stem}.depth"].astype(float)
+            height, width = depth.shape
+            at = np.array([p.xy for p in points]) * [
+                width / camera.width,
+                height / camera.height,
+            ]
+            x = np.clip(at[:, 0].astype(int), 0, width - 1)
+            y = np.clip(at[:, 1].astype(int), 0, height - 1)
+            sure = (lidar[f"{stem}.confidence"][y, x] >= 2) & (depth[y, x] > 0.15)
+            if sure.sum() >= 10:
+                quarter = np.percentile(z[sure] / depth[y, x][sure], [25, 50, 75])
+                ratio = round(float(quarter[1]), 3)
+                spread = round(float(quarter[2] - quarter[0]), 3)
+        rows[stem] = [len(points), ratio, spread]
+    return rows
+
+
 def _download(prefix, target):
     import os
     from concurrent.futures import ThreadPoolExecutor
@@ -97,9 +199,7 @@ def _download(prefix, target):
         region_name=os.environ.get("OBJECT_STORAGE_REGION", "auto"),
     )
     bucket = os.environ["OBJECT_STORAGE_BUCKET"]
-    pages = client.get_paginator("list_objects_v2").paginate(
-        Bucket=bucket, Prefix=prefix
-    )
+    pages = client.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix)
     keys = [o["Key"] for page in pages for o in page.get("Contents", [])]
     if not keys:
         raise ValueError(f"nothing under {prefix}")
@@ -130,6 +230,7 @@ def prepare(volume_id, frames, poses, meta, upload, segments=""):
 
     import capture_bundle
     import fill_depth
+    import numpy as np
     import pycolmap
 
     volume = modal.Volume.from_id(volume_id)
@@ -152,6 +253,9 @@ def prepare(volume_id, frames, poses, meta, upload, segments=""):
         work / "bundle", document["arkit"], names, work / "lidar.npz"
     )
     model = pycolmap.Reconstruction(str(work / "poses"))
+    with np.load(work / "lidar.npz") as lidar:
+        counts["agreement"] = _agreement(model, lidar)
+    counts["error"] = round(model.compute_mean_reprojection_error(), 3)
     held = sorted(i.name for i in model.images.values() if i.has_pose)[5::10]
     for image in list(model.images.values()):
         if image.name in held:
@@ -201,9 +305,7 @@ def build(volume_id, variants):
 
     from concurrent.futures import ThreadPoolExecutor
 
-    entries = [
-        e.path for e in volume.listdir("/", recursive=True) if e.type.name == "FILE"
-    ]
+    entries = [e.path for e in volume.listdir("/", recursive=True) if e.type.name == "FILE"]
     with ThreadPoolExecutor(16) as pool:
         list(pool.map(pull, entries))
     saved = local / "dmaps"
@@ -267,6 +369,7 @@ def build(volume_id, variants):
                 if label == "estimate":
                     for path in work.glob("depth*.dmap"):
                         shutil.copyfile(path, saved / path.name)
+                    print("\n".join(self.log_path.read_text().splitlines()[-60:]))
 
         # The first variant must estimate depth maps alone, before any fill or fusion
         # touches them, so every variant starts from the same files.
@@ -282,9 +385,7 @@ def build(volume_id, variants):
         fine = out / "real" / "lod1.glb"
         fine = fine if fine.exists() else out / "real" / "lod0.glb"
         plain = local / f"{name}.glb"
-        subprocess.run(
-            ["gltfpack", "-i", str(fine), "-o", str(plain), "-noq"], check=True
-        )
+        subprocess.run(["gltfpack", "-i", str(fine), "-o", str(plain), "-noq"], check=True)
         with volume.batch_upload(force=True) as batch:
             batch.put_file(str(plain), f"/meshes/{name}.glb")
         results[name] = {
@@ -309,7 +410,6 @@ def score(volume_id, variants):
     import numpy as np
     import open3d as o3d
     import pycolmap
-    import trimesh
     from PIL import Image
 
     volume = modal.Volume.from_id(volume_id)
@@ -332,27 +432,16 @@ def score(volume_id, variants):
     lidar = np.load(pull("lidar.npz"))
     meshes = {}
     for name in variants:
-        loaded = trimesh.load(pull(f"meshes/{name}.glb"), force="scene").to_geometry()
-        parts = loaded if isinstance(loaded, list) else [loaded]
         scene = o3d.t.geometry.RaycastingScene()
         kept = []
-        for part in parts:
-            scene.add_triangles(
-                o3d.core.Tensor(np.asarray(part.vertices, np.float32)),
-                o3d.core.Tensor(np.asarray(part.faces, np.uint32)),
-            )
-            material = part.visual.material
-            texture = getattr(material, "baseColorTexture", None) or material.image
-            kept.append(
-                (part.faces, part.visual.uv, np.asarray(texture.convert("RGB")))
-            )
+        for vertices, faces, uv, texture in _parts(pull(f"meshes/{name}.glb")):
+            scene.add_triangles(o3d.core.Tensor(vertices), o3d.core.Tensor(faces))
+            kept.append((faces, uv, texture))
         meshes[name] = (scene, kept)
 
     def render(name, origin, directions):
         scene, parts = meshes[name]
-        rays = np.concatenate(
-            [np.broadcast_to(origin, directions.shape), directions], -1
-        )
+        rays = np.concatenate([np.broadcast_to(origin, directions.shape), directions], -1)
         hit = scene.cast_rays(o3d.core.Tensor(rays.astype(np.float32)))
         depth = hit["t_hit"].numpy()
         geometry = hit["geometry_ids"].numpy()
@@ -368,40 +457,30 @@ def score(volume_id, variants):
             map_x = np.full(depth.shape, -1, np.float32)
             map_y = np.full(depth.shape, -1, np.float32)
             map_x[here] = at[:, 0] * width - 0.5
-            # trimesh flips v on load, so v = 0 is the bottom row again.
-            map_y[here] = (1 - at[:, 1]) * height - 0.5
+            map_y[here] = at[:, 1] * height - 0.5
             drawn = cv2.remap(
                 texture, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE
             )
             colour[here] = drawn[here]
         return colour, depth
 
-    rows = {
-        name: {"all": [], "both": [], "cover": [], "gap": [], "hit": []}
-        for name in variants
-    }
+    rows = {name: {"all": [], "both": [], "cover": [], "gap": [], "hit": []} for name in variants}
     pictures = []
     for number, name in enumerate(held):
         image = by_name[name]
         camera = model.cameras[image.camera_id]
         size = (camera.width // 2, camera.height // 2)
         photo = np.asarray(
-            Image.open(pull(f"frames/{name}"))
-            .convert("RGB")
-            .resize(size, Image.Resampling.BOX)
+            Image.open(pull(f"frames/{name}")).convert("RGB").resize(size, Image.Resampling.BOX)
         ).astype(np.float32)
         k = camera.calibration_matrix()
-        distortion = (
-            np.array(camera.params[4:8]) if len(camera.params) >= 8 else np.zeros(4)
-        )
+        distortion = np.array(camera.params[4:8]) if len(camera.params) >= 8 else np.zeros(4)
         gx, gy = np.meshgrid(np.arange(size[0]) + 0.5, np.arange(size[1]) + 0.5)
         pixels = np.stack([gx, gy], -1).reshape(-1, 1, 2) * [
             camera.width / size[0],
             camera.height / size[1],
         ]
-        flat = cv2.undistortPoints(pixels.astype(np.float64), k, distortion).reshape(
-            -1, 2
-        )
+        flat = cv2.undistortPoints(pixels.astype(np.float64), k, distortion).reshape(-1, 2)
         local_rays = np.concatenate([flat, np.ones((len(flat), 1))], 1)
         pose = image.cam_from_world()
         rotation = pose.rotation.matrix()
@@ -415,35 +494,37 @@ def score(volume_id, variants):
         if f"{stem}.depth" in lidar:
             raw = lidar[f"{stem}.depth"].astype(np.float32)
             sure = (lidar[f"{stem}.confidence"] >= 2) & (raw > 0.15) & (raw < 4)
-            truth = cv2.resize(
-                np.where(sure, raw, 0), size, interpolation=cv2.INTER_NEAREST
-            )
+            truth = cv2.resize(np.where(sure, raw, 0), size, interpolation=cv2.INTER_NEAREST)
         for variant, (colour, depth) in drawn.items():
             row = rows[variant]
             error = ((colour - photo) ** 2).mean(-1)
             row["all"].append(-10 * np.log10(error.mean() / 65025))
-            row["both"].append(-10 * np.log10(error[shared].mean() / 65025))
+            if shared.any():
+                row["both"].append(-10 * np.log10(error[shared].mean() / 65025))
             row["cover"].append(np.isfinite(depth).mean())
             if truth is not None:
                 known = truth > 0
-                gap = np.abs(np.where(np.isfinite(depth), depth, 1e3) - truth)[known]
-                row["gap"].append(np.median(gap))
+                gap = np.abs(depth - truth)[known]
+                if not gap.size:
+                    continue
+                # Shape error where there is surface; holes count against "hit" only.
+                if np.isfinite(gap).any():
+                    row["gap"].append(np.median(gap[np.isfinite(gap)]))
                 row["hit"].append((gap < 0.02).mean())
         if number in {len(held) // 4, len(held) // 2, 3 * len(held) // 4}:
             strip = np.concatenate([photo, *(c for c, _ in drawn.values())], 1)
             data = io.BytesIO()
-            Image.fromarray(strip.clip(0, 255).astype(np.uint8)).save(
-                data, "JPEG", quality=85
-            )
+            Image.fromarray(strip.clip(0, 255).astype(np.uint8)).save(data, "JPEG", quality=85)
             pictures.append(data.getvalue())
     table = {
         name: {
             "psnr": round(float(np.mean(r["all"])), 2),
-            "psnrShared": round(float(np.mean(r["both"])), 2),
+            "psnrShared": round(float(np.mean(r["both"])), 2) if r["both"] else None,
+            "frames": [
+                [round(float(p), 1), round(float(c), 2)] for p, c in zip(r["all"], r["cover"])
+            ],
             "covered": round(float(np.mean(r["cover"])), 4),
-            "lidarMedianMm": round(1000 * float(np.mean(r["gap"])), 1)
-            if r["gap"]
-            else None,
+            "lidarMedianMm": round(1000 * float(np.mean(r["gap"])), 1) if r["gap"] else None,
             "within2cm": round(float(np.mean(r["hit"])), 4) if r["hit"] else None,
         }
         for name, r in rows.items()
@@ -452,20 +533,18 @@ def score(volume_id, variants):
 
 
 @app.local_entrypoint()
-def main(
-    frames, poses, meta, upload, variants="new,nofill,old", out="mesh-bench", segments=""
-):
+def main(frames, poses, meta, upload, variants="new,nofill,old", out="mesh-bench", segments=""):
     names = variants.split(",")
     target = Path(out)
     target.mkdir(parents=True, exist_ok=True)
     with modal.Volume.ephemeral() as volume:
         volume_id = volume.object_id
-        print("prepared", prepare.remote(volume_id, frames, poses, meta, upload, segments))
+        ready = prepare.remote(volume_id, frames, poses, meta, upload, segments)
+        (target / "prepare.json").write_text(json.dumps(ready))
+        print("prepared", ready)
         results = build.remote(volume_id, names)
         (target / "build.json").write_text(json.dumps(results, indent=1))
-        built = [
-            name for name in names if "error" not in results.get(name, {"error": 1})
-        ]
+        built = [name for name in names if "error" not in results.get(name, {"error": 1})]
         print(json.dumps(results, indent=1))
         table, pictures = score.remote(volume_id, built)
         (target / "score.json").write_text(json.dumps(table, indent=1))
