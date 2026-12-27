@@ -56,7 +56,7 @@ with 24 upserts. That day samples 12 seconds per hour at 2 Hz, alternating
 people traffic, occlusion, exposure changes and model rebuilds. Quiet gaps
 advance the scene clock without inference.
 
-Keep disabled pending review and real-camera validation. The split does
+Keep disabled pending real-camera validation. The split does
 not establish performance on textured or similarly colored furniture,
 inaccurate model parts, shadows, hidden feet, multiple simultaneous moves,
 camera drift, IR changes, compression, detector misses or sustained CPU

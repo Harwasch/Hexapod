@@ -1,6 +1,6 @@
 # 0025. Keep live object poses separate from the owner's model
 
-Modeling changes approved 2026-12-27. Simulator conversion and reset timing await review.
+Modeling and Simulator changes approved 2026-12-27.
 All scene routes below are relative to `/api/v1/scenes/{id}`.
 
 Use only visible floor objects from the latest committed [agent model](../mcp-tools.md#objects)
@@ -104,15 +104,31 @@ revision order. Fetch a snapshot on join, seek, gap or model change.
 
 Web and Simulator join by key and element revision. Show Live, age and confidence
 for `observed` and `moved`, and mark the held pose old for `unsure`.
-Apply `livePoseTransform × inverse(elementBoxTransform)` once to the
+Use the delta `livePoseTransform × inverse(modelBoxTransform)`. As defined in
+[the object contract](../mcp-tools.md#objects), `modelBoxTransform` is the
+box with the owner's offset already applied. Apply the delta once to the
 offset-adjusted mesh from `GET /agent/versions/{n}/elements/{key}/mesh`.
 Both box and route already include the offset. Web draws built geometry
 with the offset as its node matrix, so use delta × offset × geometry there.
 Never apply the offset twice. Ignore a live pose while that object has an
 unsaved Simulator edit. Show the gap behind it without inventing a surface.
-For matching as-built
-`GET /sim/manifest` parts, compose that delta after the owner offset and
-convert to physics coordinates `(x,−z,y)`. Seed once at reset. Label runs Simulated.
+
+## Simulator reset
+
+Join `GET /sim/manifest` by id `agent:model:<key>`. The manifest version on
+each object is the element revision. A version of 0 means the shape changed
+after conversion. In that case the browser builds stand-in solids from the
+current mesh. Apply the same delta after the owner offset to those solids
+and to matching as-built parts. Convert position to `(x,−z,y)` and rotation
+with `quatToPhysics` in `physics/frame.ts`. Yaw `a` about +Y becomes yaw
+`a` about +Z with the same sign. MuJoCo takes quaternions as `[w,x,y,z]`.
+
+Reset means once per Run press. Before starting, check each live pose for
+overlap with a wall or another visible object. On overlap use that object's
+model position, including the owner's offset, and mark it not live for this
+run so physics cannot push it out of the overlap. Recheck after fallback.
+Use one snapshot for physics, route planning, drawn objects and all three
+tries. Later observations wait for the next Run. Label runs Simulated.
 
 ## Lifetime and release
 
