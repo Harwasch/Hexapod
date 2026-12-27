@@ -112,6 +112,18 @@ describe("floor cleaner in the scanned room", () => {
     expect(events.filter((x) => x.kind === "done")).toHaveLength(3);
   }, 60_000);
 
+  it("isn't called stuck while the way round leads away from the goal", async () => {
+    // Straight through the wall it is 1.6 m; round by the doorway, over 8 s of it backwards.
+    const e = new Engine(await load(), {
+      scene: room,
+      robot: "floor-cleaner",
+      job: { kind: "goto", from: { at: scene(-2.7, -0.4) }, to: scene(-2.7, 0.4) },
+    });
+    const r = e.runAll();
+    e.dispose();
+    expect(r.failures).toEqual([]);
+  }, 60_000);
+
   it("parks under the table: things above its top don't block it", async () => {
     const mj = await load();
     const e = new Engine(mj, {

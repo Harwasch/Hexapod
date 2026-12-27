@@ -58,7 +58,7 @@ async function serve(page: Page, physics: boolean, modelled = true) {
 }
 
 test("a robot drives to a tapped goal and reports how it went", async ({ page }) => {
-  test.setTimeout(90_000);
+  test.setTimeout(200_000);
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await serve(page, true);
@@ -80,8 +80,10 @@ test("a robot drives to a tapped goal and reports how it went", async ({ page })
   await page.mouse.click(box.x + box.width * 0.55, box.y + box.height * 0.55);
   await expect(run).toBeEnabled();
   await run.click();
+  // Three tries at real speed are 38 s at best, and 72 s measured with five browsers drawing in
+  // software on four cores.
   const result = card.getByLabel("Result");
-  await expect(result).toContainText(/Done|Failed/, { timeout: 60_000 });
+  await expect(result).toContainText(/Done|Failed/, { timeout: 150_000 });
   await expect(result).toContainText(/\d\/3/);
   // The run stays to look at again: scrub back, and play on from there.
   const time = card.getByLabel("Run time");
@@ -104,7 +106,7 @@ test("no robot card for a place without a physics scene", async ({ page }) => {
 });
 
 test("a plain scan shows its building, and a robot drives on it", async ({ page }) => {
-  test.setTimeout(90_000);
+  test.setTimeout(200_000);
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await serve(page, true, false);
@@ -120,7 +122,7 @@ test("a plain scan shows its building, and a robot drives on it", async ({ page 
   await expect(card.getByRole("button", { name: "Goal" })).toHaveAttribute("aria-pressed", "true");
   await page.mouse.click(box.x + box.width * 0.55, box.y + box.height * 0.55);
   await card.getByRole("button", { name: "Run" }).click();
-  await expect(card.getByLabel("Result")).toContainText(/\d\/3/, { timeout: 60_000 });
+  await expect(card.getByLabel("Result")).toContainText(/\d\/3/, { timeout: 150_000 });
   if (process.env.ROBOT_SHOT)
     await page.screenshot({ path: process.env.ROBOT_SHOT + ".plain.png" });
   expect(errors).toEqual([]);

@@ -217,8 +217,10 @@ export class Engine {
     if (left < 0.1) return this.end("done", "done", "Reached the spot");
     if (t > timeout)
       return this.end("stuck", "timeout", `Out of time after ${Math.round(timeout)} s`);
-    if (left < this.best - 0.05) {
-      this.best = left;
+    // Along the route, not as the crow flies: the way round to a door leads away from the goal.
+    const togo = this.remaining(x, y);
+    if (togo < this.best - 0.05) {
+      this.best = togo;
       this.bestAt = t;
     } else if (this.mode.kind === "drive" && t - this.bestAt > 8)
       return this.end("stuck", "no-progress", "Stopped moving for 8 s: wedged or going in circles");
@@ -341,10 +343,22 @@ export class Engine {
     return [v, w];
   }
 
+  /** Metres of route left. */
+  private remaining(x: number, y: number) {
+    let sum = 0;
+    let from: [number, number] = [x, y];
+    for (const p of this.path.slice(1)) {
+      sum += Math.hypot(p[0] - from[0], p[1] - from[1]);
+      from = p;
+    }
+    return sum;
+  }
+
   private replan(x: number, y: number) {
     const p = plan(this.grid, this.robot, [x, y], this.goal);
     if (!p) return false;
     this.path = p;
+    this.best = Infinity;
     return true;
   }
 
