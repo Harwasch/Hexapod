@@ -7,6 +7,7 @@ customer's place while looking at it under their grant.
 
 from __future__ import annotations
 
+import hmac
 from datetime import timedelta
 from typing import Annotated, Any
 from uuid import UUID
@@ -17,12 +18,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 from sqlalchemy import CursorResult, select, update
 
-from app.api.deps import DbSession, SettingsDep
+from app.api.deps import DbSession, SettingsDep, limit_pairing
 from app.api.gate import Caller, caller_of
-from app.models.account import Account, PlaceKey, SupportGrant
+from app.models.account import FOUNDER_ACCOUNT_ID, Account, PlaceKey, SupportGrant
 from app.models.base import utcnow
 from app.models.scene import Scene
-from app.services import account_deletion, place_keys
+from app.services import account_deletion, customer_auth, place_keys
 from app.services.errors import ForbiddenError, NotFoundError, UnauthorizedError
 
 router = APIRouter(tags=["account"])
@@ -39,11 +40,17 @@ class Me(_Model):
     #: False until POST /me/age; the app asks before anything else.
     age_confirmed: bool
     min_age: int
+    #: The account that owns every place made before customer sign-in.
+    founder: bool
 
 
 class AgeConfirmation(_Model):
     #: "I am at least min_age years old."
     confirmed: bool
+
+
+class FounderLink(_Model):
+    operator_token: str = Field(min_length=1, max_length=512)
 
 
 class KeyRequest(_Model):
@@ -116,14 +123,32 @@ def me(db: DbSession, settings: SettingsDep, caller: SignedIn) -> Me:
     places = db.scalars(
         select(Scene.id).where(Scene.owner_id == caller.owner_id, Scene.deleted_at.is_(None))
     ).all()
-    confirmed = caller.founder or bool(account and account.age_confirmed_at)
+    confirmed = caller.age_confirmed
     return Me(
         account_id=caller.owner_id,
         email=account.email if account else None,
         places=len(places),
         age_confirmed=confirmed,
         min_age=settings.customer_min_age,
+        founder=caller.owner_id == FOUNDER_ACCOUNT_ID,
     )
+
+
+@router.post("/me/founder", dependencies=[Depends(limit_pairing)])
+def link_founder(value: FounderLink, db: DbSession, settings: SettingsDep, caller: SignedIn) -> Me:
+    """Tie this sign-in to the founder account, for someone who also holds the operator
+    token: the places made before sign-in then open on any device they sign in on."""
+    expected = settings.api_write_token
+    if (
+        caller.kind != "customer"
+        or not expected
+        or not hmac.compare_digest(value.operator_token.encode(), expected.encode())
+    ):
+        raise ForbiddenError("That key can't link this sign-in.")
+    customer_auth.link_founder(db, caller.owner_id)  # type: ignore[arg-type]
+    db.commit()
+    caller.owner_id, caller.age_confirmed = FOUNDER_ACCOUNT_ID, True
+    return me(db, settings, caller)
 
 
 @router.post("/me/age")
@@ -147,7 +172,7 @@ def confirm_age(
 def delete_me(db: DbSession, caller: SignedIn) -> dict[str, str]:
     """Delete the account: every place goes at once, files and rows are purged after the
     restore window, and a receipt records it (services/account_deletion.py)."""
-    if caller.kind != "customer":
+    if caller.kind != "customer" or caller.owner_id == FOUNDER_ACCOUNT_ID:
         raise ForbiddenError("The founder account can't be deleted from here.")
     when = account_deletion.request(db, caller.owner_id)  # type: ignore[arg-type]
     db.commit()

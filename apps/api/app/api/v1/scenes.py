@@ -437,7 +437,9 @@ async def room_sensors(settings: SettingsDep) -> list[tuple[UUID, UUID]]:
 
 
 @router.get("/starts")
-def scan_starts(device: Scope, db: DbSession, response: Response) -> list[tuple[UUID, UUID]]:
+def scan_starts(
+    request: Request, device: Scope, db: DbSession, response: Response
+) -> list[tuple[UUID, UUID]]:
     """Short overlapping window for visible lists. No room RPC or snapshot reads."""
     response.headers["Cache-Control"] = "no-store"
     stmt = (
@@ -457,6 +459,7 @@ def scan_starts(device: Scope, db: DbSession, response: Response) -> list[tuple[
         .order_by(SceneScan.started_at.desc(), SceneScan.id.desc())
         .limit(16)
     )
+    stmt = owned(stmt, request, db)
     if device:
         stmt = stmt.where(Scene.id.in_(browser_pairing.places(device)))
     return [(place, scan) for place, scan in db.execute(stmt)]

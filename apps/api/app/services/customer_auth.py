@@ -20,7 +20,10 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.models.account import FOUNDER_ACCOUNT_ID, Account
-from app.services.errors import UnauthorizedError
+from app.models.capture import Capture
+from app.models.scene import Scene
+from app.models.site import Site
+from app.services.errors import ConflictError, UnauthorizedError
 from app.services.identity import principal_id
 
 ALGORITHMS = ["EdDSA", "ES256", "RS256"]
@@ -83,6 +86,15 @@ def claims_of(token: str, settings: Settings) -> dict[str, object]:
     return claims
 
 
+def is_founder(settings: Settings, principal: str, verified_email: str | None) -> bool:
+    """`verified_email` is None unless the provider verified it: an unverified sign-up with
+    the founder's address is an ordinary new account."""
+    if settings.founder_principal_id and principal == settings.founder_principal_id:
+        return True
+    allowed = {e.strip().lower() for e in (settings.founder_emails or "").split(",") if e.strip()}
+    return verified_email is not None and verified_email.strip().lower() in allowed
+
+
 def account_for(
     db: Session,
     settings: Settings,
@@ -91,13 +103,14 @@ def account_for(
 ) -> Customer:
     """The account for these verified claims, made on first sight.
 
-    The founder's own sign-in (FOUNDER_PRINCIPAL_ID) is the founder account, so the
-    places made before sign-in are theirs. Nobody else ever reaches it.
+    The founder's own sign-in (FOUNDER_EMAILS, FOUNDER_PRINCIPAL_ID, or one linked with
+    the operator token) is the founder account, so the places made before sign-in are
+    theirs. Nobody else ever reaches it.
     """
     principal = principal_id(str(claims["iss"]), str(claims["sub"]))
     raw_email = claims.get("email")
     email = raw_email[:320] if isinstance(raw_email, str) and claims.get("emailVerified") else None
-    if settings.founder_principal_id and principal == settings.founder_principal_id:
+    if is_founder(settings, principal, email):
         account_id, age_confirmed = FOUNDER_ACCOUNT_ID, True
     else:
         known = db.scalar(select(Account.id).where(Account.principal_id == principal))
@@ -115,7 +128,9 @@ def account_for(
         ).one()
         if row.deleted_at is not None:
             raise UnauthorizedError("This account was deleted.")
-        account_id, age_confirmed = row.id, row.age_confirmed_at is not None
+        # The founder's row has a principal once they linked this sign-in (link_founder).
+        account_id = row.id
+        age_confirmed = account_id == FOUNDER_ACCOUNT_ID or row.age_confirmed_at is not None
     return Customer(
         account_id,
         principal,
@@ -123,3 +138,21 @@ def account_for(
         float(claims["exp"]),  # type: ignore[arg-type]
         age_confirmed,
     )
+
+
+def link_founder(db: Session, account_id: uuid.UUID) -> None:
+    """Make this customer's sign-in the founder account's. The caller has checked that they
+    also hold the operator token, which already opens everything the founder owns.
+
+    A later link replaces an earlier one, so a mistyped address is not permanent."""
+    if account_id == FOUNDER_ACCOUNT_ID:
+        return
+    for owned in (Scene, Capture, Site):
+        if db.scalar(select(owned.id).where(owned.owner_id == account_id).limit(1)):
+            raise ConflictError("This sign-in already has places of its own.")
+    account = db.get_one(Account, account_id, with_for_update=True)
+    principal, email = account.principal_id, account.email
+    db.delete(account)
+    db.flush()  # principal_id is unique: let go of it before the founder takes it
+    founder = db.get_one(Account, FOUNDER_ACCOUNT_ID, with_for_update=True)
+    founder.principal_id, founder.email = principal, email

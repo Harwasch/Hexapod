@@ -23,13 +23,15 @@ from moto import mock_aws
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from app.api import gate
 from app.config import get_settings
 from app.models import Capture, CaptureFile, Job, Site
 from app.models.account import FOUNDER_ACCOUNT_ID, AccessLog, Account, DeletionReceipt
 from app.models.base import utcnow
 from app.models.enums import CaptureKind, UploadStatus
 from app.models.scene import Scene, SceneScan
-from app.services import customer_auth, place_retention
+from app.services import customer_auth, phone_key, place_retention, ratelimit
+from app.services.ratelimit import RateLimits
 from app.storage import S3Storage
 from tests.test_places import HERE, ROOT, observation
 from tests.test_places import rooms as rooms
@@ -146,10 +148,26 @@ def world(locked: TestClient, db: Session) -> World:
 
 
 def routes(client: TestClient) -> Iterator[tuple[str, str, APIRoute]]:
-    for route in client.app.routes:  # type: ignore[attr-defined]
-        if isinstance(route, APIRoute):
-            for method in sorted((route.methods or set()) - {"HEAD", "OPTIONS"}):
-                yield method, route.path, route
+    """Every operation the app serves, with its full path. FastAPI keeps included routers
+    nested, so `app.routes` alone holds one APIRoute: walk them (and the count is pinned
+    against the published contract below, so this can't go quietly blind again)."""
+
+    def walk(items: Any) -> Iterator[Any]:
+        for item in items:
+            if hasattr(item, "effective_candidates"):
+                yield from walk(item.effective_candidates())
+                yield from walk(item.effective_low_priority_routes())
+            else:
+                yield item
+
+    seen = set()
+    for item in walk(client.app.routes):  # type: ignore[attr-defined]
+        methods = getattr(item, "methods", None) or set()
+        path = getattr(item, "path", None)
+        for method in sorted(methods - {"HEAD", "OPTIONS"}):
+            if path and (method, path) not in seen:
+                seen.add((method, path))
+                yield method, path, item
 
 
 _SLOT = re.compile(r"\{([a-z_]+)(?::[a-z]+)?\}")
@@ -184,7 +202,19 @@ def alices_ids(w: World) -> dict[str, str]:
     }
 
 
+DOCUMENTS = ("/api/v1/openapi.json", "/api/v1/docs", "/docs/oauth2-redirect", "/healthz")
 OWNED_SLOTS = ("scene_id", "place_id", "scan_id", "capture_id", "site_id", "job_id")
+
+
+def test_the_sweeps_below_cover_every_published_operation(locked: TestClient) -> None:
+    published = {
+        (method.upper(), path)
+        for path, operations in locked.app.openapi()["paths"].items()  # type: ignore[attr-defined]
+        for method in operations
+    }
+    walked = {(method, re.sub(r":[a-z]+}", "}", path)) for method, path, _ in routes(locked)}
+    assert len(published) > 300
+    assert published - walked == set()
 
 
 def test_signed_out_reaches_only_public_routes(locked: TestClient, world: World) -> None:
@@ -199,6 +229,7 @@ def test_signed_out_reaches_only_public_routes(locked: TestClient, world: World)
                 "/api/v1/health",
                 "/api/v1/openapi",
                 "/api/v1/docs",
+                "/docs/oauth2-redirect",
                 "/api/v1/public/",
                 "/api/v1/scan-requests",
                 "/api/v1/places/pairing/browser",
@@ -230,10 +261,12 @@ def test_customers_reach_only_listed_routes(locked: TestClient, world: World) ->
     opened = []
     for method, path, _ in routes(locked):
         concrete = fill(path, alices_ids(world))
-        if _matches(_CUSTOMER, method, concrete):
+        published = "/api" + concrete if concrete.startswith("/v1/") else concrete
+        if _matches(_CUSTOMER, method, published) or path in DOCUMENTS:
             continue
         status = call(locked, method, concrete, world.alice)
-        if status != 403:
+        # 401: the Worlds and land routes also refuse it by themselves.
+        if status not in (401, 403):
             opened.append((method, path, status))
     assert opened == []
 
@@ -489,3 +522,224 @@ def test_a_customer_gets_a_daily_number_of_builds(
     assert over.status_code == 429
     # Bob's count is his own, and the operator is not counted.
     assert locked.post(url, headers=OPERATOR, json={}).status_code != 429
+
+
+PHONE_KEY = "phone-key-for-lockdown"
+
+
+@pytest.fixture
+def phone(locked: TestClient, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """The key today's iPhone builds carry, configured as production configures it."""
+    stored = phone_key.hash_key(PHONE_KEY, salt=b"0123456789abcdef", iterations=1000)
+    monkeypatch.setattr(get_settings(), "api_phone_app_key_hash", stored)
+    return bearer(PHONE_KEY) | {"X-Hex-Phone-Instance": str(uuid.uuid4())}
+
+
+def lockdown(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    monkeypatch.setattr(get_settings(), "scan_lockdown", mode)
+
+
+@pytest.mark.parametrize("made_up", ["junk" * 12, "hex_browser_" + "x" * 43])
+@pytest.mark.parametrize("mode", ["full", "compat"])
+def test_a_made_up_bearer_reaches_nothing(
+    locked: TestClient,
+    world: World,
+    phone: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    made_up: str,
+    mode: str,
+) -> None:
+    lockdown(monkeypatch, mode)
+    monkeypatch.setattr(ratelimit.TokenBucket, "take", lambda *_: None)
+    reached = []
+    for method, path, _ in routes(locked):
+        concrete = fill(path, alices_ids(world))
+        if gate._matches(gate.PUBLIC, method, concrete) or not path.startswith(("/api", "/v1")):
+            continue
+        status = call(locked, method, concrete, bearer(made_up))
+        # 404: compat's exact-id reads and the scan routes answer "no such row" for Alice's.
+        if status not in (401, 404):
+            reached.append((method, path, status))
+    assert reached == []
+    for listing in ("captures", "sites", "jobs", "assets", "artifacts", "scenes", "plans"):
+        assert locked.get(f"/api/v1/{listing}", headers=bearer(made_up)).status_code == 401
+
+
+def test_the_device_and_browser_routes_are_those_that_verify_a_bearer(locked: TestClient) -> None:
+    """An entry here for a route that verifies nothing would trust any bearer on it."""
+    device = {
+        "writeOrPhoneKey",
+        "sceneBuilder",
+        "uploadToken",
+        "phoneKey",
+        "tapoCode",
+        "tapoBridge",
+    }
+    browser = {"sceneViewer", "sceneBuilder"}
+    published: dict[str, set[tuple[str, str]]] = {"device": set(), "browser": set()}
+    for path, operations in locked.app.openapi()["paths"].items():  # type: ignore[attr-defined]
+        for method, operation in operations.items():
+            schemes = {name for entry in operation.get("security", []) for name in entry}
+            if schemes & device:
+                published["device"].add((method.upper(), path))
+            if schemes & browser:
+                published["browser"].add((method.upper(), path))
+    assert set(gate.DEVICE_ROUTES) == published["device"]
+    assert set(gate.BROWSER_ROUTES) == published["browser"]
+
+
+@pytest.mark.parametrize("mode", ["off", "compat", "full"])
+def test_no_mode_shows_a_customers_rows_to_a_stranger(
+    locked: TestClient, world: World, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    lockdown(monkeypatch, mode)
+    seen = []
+    for method, path, _ in routes(locked):
+        if method != "GET" or not any(f"{{{slot}" in path for slot in OWNED_SLOTS):
+            continue
+        for headers in ({}, bearer("junk" * 12)):
+            status = call(locked, method, fill(path, alices_ids(world)), headers)
+            if status not in (401, 403, 404):
+                seen.append((path, status))
+    assert seen == []
+    for listing in ("captures", "sites", "jobs"):
+        answer = locked.get(f"/api/v1/{listing}")
+        if mode == "off":
+            assert answer.status_code == 200
+            assert not {str(world.capture), str(world.site), str(world.job)} & {
+                row["id"] for row in answer.json()
+            }
+        else:
+            assert answer.status_code == 401
+
+
+@pytest.fixture
+def founders(db: Session) -> tuple[uuid.UUID, uuid.UUID]:
+    """(capture, site) of the kind the founder already has in production."""
+    site = Site(
+        name="Founder's yard",
+        slug=f"founder-{uuid.uuid4().hex[:6]}",
+        boundary="SRID=4326;MULTIPOLYGON(((10 10,10.001 10,10.001 10.001,10 10)))",
+        centroid="SRID=4326;POINT(10 10)",
+    )
+    db.add(site)
+    db.flush()
+    capture = Capture(name="Office", slug=f"hex-{uuid.uuid4()}", kind=CaptureKind.VIDEO)
+    capture.site_id = site.id
+    db.add(capture)
+    db.commit()
+    return capture.id, site.id
+
+
+def test_compat_keeps_the_keyless_reads_of_todays_phone_and_closes_the_lists(
+    locked: TestClient, founders: tuple[uuid.UUID, uuid.UUID], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capture, site = founders
+    by_id = [f"/api/v1/captures/{capture}", f"/api/v1/sites/{site}"]
+    lockdown(monkeypatch, "compat")
+    assert [locked.get(url).status_code for url in by_id] == [200, 200]
+    lockdown(monkeypatch, "full")
+    assert [locked.get(url).status_code for url in by_id] == [401, 401]
+
+
+def test_the_phone_key_reads_the_founders_sites_and_never_a_customers(
+    locked: TestClient,
+    world: World,
+    founders: tuple[uuid.UUID, uuid.UUID],
+    phone: dict[str, str],
+) -> None:
+    capture, site = founders
+    listed = locked.get("/api/v1/sites", headers=phone)
+    assert listed.status_code == 200
+    ids = {row["id"] for row in listed.json()}
+    assert str(site) in ids and str(world.site) not in ids
+    assert locked.get(f"/api/v1/sites/{site}", headers=phone).status_code == 200
+    # Allowed through; there is just no finished model on this capture yet.
+    assert locked.get(f"/api/v1/captures/{capture}/splat.ply", headers=phone).status_code == 404
+    assert locked.get(f"/api/v1/sites/{world.site}", headers=phone).status_code == 404
+    # Not on the phone's list: a valid phone key is still nobody there.
+    assert locked.get("/api/v1/assets", headers=phone).status_code == 401
+
+
+def test_todays_phone_still_scans_and_builds_with_its_own_key(
+    locked: TestClient, phone: dict[str, str]
+) -> None:
+    scan = str(uuid.uuid4())
+    body = {"name": "Room", "scanId": scan, "location": HERE, "keyframes": [observation(0)]}
+    started = locked.post(f"{ROOT}/phone", json=body, headers=phone)
+    assert started.status_code == 201, started.text
+    place = started.json()["sceneId"]
+    assert locked.post(f"{ROOT}/phone/{scan}/stop", headers=phone).status_code == 200
+    history = locked.post("/api/v1/places/phone/history", json={}, headers=phone)
+    assert history.status_code == 200, history.text
+    url = f"{ROOT}/{place}/build"
+    built = locked.post(url, headers=phone, json={"scanId": scan})
+    assert built.status_code < 500 and built.status_code not in (401, 403, 404), built.text
+    # What the founder scans stays the founder's, so web sign-in sees it.
+    assert place in [row["id"] for row in locked.get(ROOT, headers=OPERATOR).json()]
+
+
+def test_the_founders_own_sign_in_opens_every_existing_place(
+    locked: TestClient, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "founder_emails", "Owner@Example.com, other@example.com")
+    me = bearer(token("owner-subject", email="owner@example.com"))
+    profile = locked.get("/api/v1/me", headers=me).json()
+    assert profile["accountId"] == str(FOUNDER_ACCOUNT_ID) and profile["ageConfirmed"] is True
+    listed = [row["id"] for row in locked.get(ROOT, headers=me).json()]
+    assert listed == [row["id"] for row in locked.get(ROOT, headers=OPERATOR).json()]
+    assert world.founder_place in listed and world.place not in listed
+    assert locked.get(f"{ROOT}/{world.founder_place}/snapshot", headers=me).status_code == 200
+    room = locked.post(f"{ROOT}/{world.founder_place}/token", headers=me, json={"role": "viewer"})
+    assert room.status_code == 200
+    assert locked.get(f"{ROOT}/{world.place}/snapshot", headers=me).status_code == 404
+
+
+def test_the_operator_key_links_a_sign_in_to_the_founders_places(
+    locked: TestClient, world: World
+) -> None:
+    me = bearer(token("founder-to-be"))
+    assert locked.get("/api/v1/me", headers=me).json()["founder"] is False
+    wrong = locked.post("/api/v1/me/founder", headers=me, json={"operatorToken": "guess"})
+    assert wrong.status_code == 403
+    assert locked.get(f"{ROOT}/{world.founder_place}", headers=me).status_code in (403, 404)
+    # The operator key alone is no sign-in to link.
+    key = {"operatorToken": WRITE}
+    assert locked.post("/api/v1/me/founder", headers=OPERATOR, json=key).status_code == 403
+    linked = locked.post("/api/v1/me/founder", headers=me, json=key)
+    assert linked.status_code == 200, linked.text
+    assert linked.json()["founder"] is True and linked.json()["ageConfirmed"] is True
+    # From here the sign-in alone is enough, and customers' places stay shut.
+    assert locked.get(f"{ROOT}/{world.founder_place}", headers=me).status_code == 200
+    assert locked.get(f"{ROOT}/{world.place}", headers=me).status_code == 404
+    assert locked.delete("/api/v1/me", headers=me).status_code == 403
+    # Linking again with another sign-in moves it; one with its own places is refused.
+    locked.app.state.rate_limits = RateLimits()  # type: ignore[attr-defined]
+    other = bearer(token("founder-second"))
+    assert locked.post("/api/v1/me/founder", headers=other, json=key).status_code == 200
+    assert locked.get("/api/v1/me", headers=me).json()["founder"] is False
+    alice = locked.post("/api/v1/me/founder", headers=bearer(token("alice")), json=key)
+    assert alice.status_code == 409
+
+
+def test_the_phone_web_page_follows_its_runs_with_its_key(
+    locked: TestClient, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "api_phone_key_hash", phone_key.hash_key("p", salt=b"s"))
+    for path in ("/captures?limit=100", "/jobs?limit=100", "/recipes"):
+        answer = locked.get("/api/v1" + path, headers=bearer("p"))
+        assert answer.status_code == 200, path
+        assert str(world.capture) not in answer.text and str(world.job) not in answer.text
+        assert locked.get("/api/v1" + path, headers=bearer("wrong")).status_code == 401
+    assert locked.get(f"/api/v1/jobs/{world.job}", headers=bearer("p")).status_code == 404
+
+
+def test_an_unverified_founder_email_is_a_stranger(
+    locked: TestClient, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "founder_emails", "owner@example.com")
+    claims: dict[str, Any] = {"email": "owner@example.com", "emailVerified": False}
+    imposter = bearer(token("imposter", **claims))
+    profile = locked.get("/api/v1/me", headers=imposter).json()
+    assert profile["accountId"] != str(FOUNDER_ACCOUNT_ID)
+    assert profile["places"] == 0

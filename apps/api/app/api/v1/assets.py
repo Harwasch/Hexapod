@@ -3,8 +3,9 @@ from __future__ import annotations
 import uuid
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Query, Request, status
 
+from app.api import gate
 from app.api.deps import DbSession, PublicStorage, RequireWriteToken, Storage
 from app.schemas.asset import AssetCreate, AssetRead, AssetScaleUpdate, AssetUpdate
 from app.schemas.common import Problem
@@ -17,9 +18,15 @@ router = APIRouter(prefix="/assets", tags=["assets"])
 
 @router.get("", response_model=list[AssetRead], summary="List assets")
 def list_assets(
-    db: DbSession, site_id: Annotated[uuid.UUID | None, Query(alias="siteId")] = None
+    request: Request,
+    db: DbSession,
+    site_id: Annotated[uuid.UUID | None, Query(alias="siteId")] = None,
 ) -> list[AssetRead]:
-    return [asset_service.asset_to_read(a) for a in asset_service.list_assets(db, site_id=site_id)]
+    owners = gate.list_owners(request, db)
+    return [
+        asset_service.asset_to_read(a)
+        for a in asset_service.list_assets(db, site_id=site_id, owners=owners)
+    ]
 
 
 @router.post(

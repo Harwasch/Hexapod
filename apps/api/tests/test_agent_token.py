@@ -70,7 +70,8 @@ def test_default_deny_for_every_other_write() -> None:
         ("POST", "/api/v1/captures/{capture_id}/files"),
     } <= writes
     with TestClient(app, headers=bearer(token)) as agent:
-        assert agent.get("/credential").json() == "agent"
+        # An unlisted read is closed to it too, though its bearer never reaches the handler.
+        forbidden(agent.get("/credential"))
         assert agent.get("/healthz").is_success
         for method, template in sorted(writes - WRITES):
             path = re.sub(r"\{[^}]+\}", str(uuid4()), template)

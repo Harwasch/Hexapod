@@ -2075,6 +2075,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/me/founder": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Link Founder
+         * @description Tie this sign-in to the founder account, for someone who also holds the operator
+         *     token: the places made before sign-in then open on any device they sign in on.
+         */
+        post: operations["link_founder_api_v1_me_founder_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/phone/captures": {
         parameters: {
             query?: never;
@@ -8772,6 +8793,11 @@ export interface components {
             /** Radiusm */
             radiusM: number;
         };
+        /** FounderLink */
+        FounderLink: {
+            /** Operatortoken */
+            operatorToken: string;
+        };
         /** GalleryOutput */
         GalleryOutput: {
             /** Evidenceids */
@@ -11635,6 +11661,8 @@ export interface components {
             ageConfirmed: boolean;
             /** Email */
             email: string | null;
+            /** Founder */
+            founder: boolean;
             /** Minage */
             minAge: number;
             /** Places */
@@ -16864,6 +16892,7 @@ export type SchemaFillTargetsRead = components['schemas']['FillTargetsRead'];
 export type SchemaFindingDisposition = components['schemas']['FindingDisposition'];
 export type SchemaFindingRead = components['schemas']['FindingRead'];
 export type SchemaFocus = components['schemas']['Focus'];
+export type SchemaFounderLink = components['schemas']['FounderLink'];
 export type SchemaGalleryOutput = components['schemas']['GalleryOutput'];
 export type SchemaGameEvent = components['schemas']['GameEvent'];
 export type SchemaGameResult = components['schemas']['GameResult'];
@@ -26337,6 +26366,66 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["AgeConfirmation"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Me"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    link_founder_api_v1_me_founder_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FounderLink"];
             };
         };
         responses: {

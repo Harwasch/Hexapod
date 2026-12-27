@@ -79,6 +79,8 @@ class Settings(BaseSettings):
     # How often the API purges places past their restore window from every store
     # (services/retention_schedule.py). Production only; 0 turns it off.
     retention_purge_every_s: float = Field(default=6 * 3600, ge=0)
+    # Also purge the founder's own deleted places on that schedule. Off until they say so.
+    retention_purge_founder: bool = False
     api_cors_origins: list[str] = Field(
         default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
     )
@@ -148,6 +150,15 @@ class Settings(BaseSettings):
     customer_max_places: int = Field(default=25, ge=0)
     #: sha256(issuer NUL subject) of the founder's own sign-in: it becomes the founder
     #: account, which owns everything made before sign-in (models/account.py).
+    #: Verified sign-in emails that ARE the founder account (comma separated; a secret, the
+    #: repo is public). Lets the owner in on the first sign-in, before a principal id exists.
+    founder_emails: str | None = Field(default=None, repr=False)
+    #: How far signed-out reads are closed (app/api/gate.py; docs/SCAN_LOCKDOWN.md).
+    #: off: the founder's places read as before sign-in existed. compat: every list is
+    #: closed, and only COMPAT_READS (one capture or site by its exact id) stay open for app
+    #: builds that send no key. full: health and sign-in only. Customers' rows are closed
+    #: to everybody else in all three.
+    scan_lockdown: Literal["off", "compat", "full"] = "full"
     founder_principal_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
     @model_validator(mode="after")

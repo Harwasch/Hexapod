@@ -8,6 +8,7 @@ comment on app.models.job.Job).
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 
 from sqlalchemy import Select, select
@@ -140,8 +141,10 @@ def list_jobs(
     status: RunStatus | None = None,
     limit: int = 50,
     offset: int = 0,
+    owners: Sequence[uuid.UUID],
 ) -> list[Job]:
-    stmt = _newest_first().limit(limit).offset(offset)
+    owned = select(Capture.id).where(Capture.owner_id.in_(owners))
+    stmt = _newest_first().where(Job.capture_id.in_(owned)).limit(limit).offset(offset)
     if capture_id is not None:
         stmt = stmt.where(Job.capture_id == capture_id)
     if status is not None:

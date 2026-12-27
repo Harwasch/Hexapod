@@ -35,13 +35,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.routing import compile_path
 
-from app.api.deps import SettingsDep, _db
+from app.api.deps import SettingsDep, _db, check_phone_key
 from app.config import Settings
-from app.models import Capture, Job, Site
+from app.models import Asset, Capture, Job, Site
 from app.models.account import FOUNDER_ACCOUNT_ID, AccessLog, SupportGrant
 from app.models.base import utcnow
 from app.models.scene import Scene, SceneScan
-from app.services import customer_auth, place_keys, usage
+from app.services import customer_auth, identity, phone_key, place_keys, usage
 from app.services.errors import ForbiddenError, NotFoundError, UnauthorizedError
 from app.services.ratelimit import client_key, limits_of
 
@@ -67,7 +67,7 @@ class Caller:
 
     @property
     def founder(self) -> bool:
-        return self.owner_id == FOUNDER_ACCOUNT_ID and self.kind != "customer"
+        return self.owner_id == FOUNDER_ACCOUNT_ID and self.kind not in ("customer", "anonymous")
 
 
 def _compile(routes: Iterable[tuple[str, str]]) -> tuple[tuple[str, re.Pattern[str]], ...]:
@@ -91,8 +91,40 @@ PUBLIC = _compile(
         ("POST", V1 + "/places/pairing/browser/poll"),
         ("POST", V1 + "/public/parcels/near"),
         ("POST", V1 + "/scan-requests"),
+        ("POST", V1 + "/reports"),
     ]
 )
+
+#: SCAN_LOCKDOWN=compat only: what iPhone builds up to 71 read without sending their key.
+#: Each needs the exact random id, which no signed-out list gives away any more.
+COMPAT_READS = _compile(
+    [
+        ("GET", V1 + "/captures/{capture_id:uuid}"),
+        ("GET", V1 + "/captures/{capture_id:uuid}/model.glb"),
+        ("GET", V1 + "/captures/{capture_id:uuid}/splat.ply"),
+        ("GET", V1 + "/sites/{site_id:uuid}"),
+    ]
+)
+#: Reads whose handlers check no credential, opened here to a phone key this gate verifies.
+PHONE_READS = _compile(
+    [
+        ("GET", V1 + "/sites"),
+        ("GET", V1 + "/sites/{site_id:uuid}"),
+        ("GET", V1 + "/captures/{capture_id:uuid}/model.glb"),
+        ("GET", V1 + "/captures/{capture_id:uuid}/splat.ply"),
+        # The phone web page (apps/web/src/upload) follows its runs with these.
+        ("GET", V1 + "/recipes"),
+        ("GET", V1 + "/captures"),
+        ("GET", V1 + "/captures/{capture_id:uuid}/live"),
+        ("GET", V1 + "/captures/{capture_id:uuid}/live/{rest:path}"),
+        ("GET", V1 + "/jobs"),
+        ("GET", V1 + "/jobs/{job_id:uuid}"),
+        ("GET", V1 + "/jobs/{job_id:uuid}/steps/{step_id:uuid}/log"),
+    ]
+)
+#: LAND_AUTH_MODE=oidc only (never with production's "pilot"): the workspace routes, whose
+#: tokens this gate verifies like their own dependency does (workspace_deps).
+_WORKSPACE = re.compile(V1 + r"/(land|research|workspaces|invitations)(/|$)")
 
 _SCENE = V1 + "/scenes/{scene_id}"
 _PLACE = V1 + "/places/{scene_id}"
@@ -103,7 +135,10 @@ CUSTOMER_ROUTES = [
     ("GET", V1 + "/me"),
     ("DELETE", V1 + "/me"),
     ("POST", V1 + "/me/age"),
+    ("POST", V1 + "/me/founder"),
     ("GET", V1 + "/scenes"),
+    ("GET", V1 + "/scenes/active"),
+    ("GET", V1 + "/scenes/starts"),
     ("POST", V1 + "/live/wake"),
     ("GET", _SCENE),
     ("PATCH", _SCENE),
@@ -144,6 +179,86 @@ CUSTOMER_ROUTES = [
     ("POST", _PLACE + "/support"),
     ("DELETE", _PLACE + "/support/{grant_id}"),
 ]
+#: Where a phone key, handoff token, Tapo code or browser session is worth presenting: the
+#: handlers of exactly these routes verify it. On any other route an unrecognised bearer is
+#: nobody (tests/test_scan_lockdown.py holds both lists equal to the published contract).
+DEVICE_ROUTES = [
+    ("POST", V1 + "/ask"),
+    ("PUT", V1 + "/captures/bundles/{bundle_id}"),
+    ("POST", V1 + "/captures/bundles/{bundle_id}/diff"),
+    ("PUT", V1 + "/captures/bundles/{bundle_id}/segments/{segment_id}"),
+    ("POST", V1 + "/captures/bundles/{bundle_id}/segments/{segment_id}/complete"),
+    ("GET", V1 + "/captures/{capture_id}"),
+    ("PUT", V1 + "/captures/{capture_id}/bundle-upload"),
+    ("POST", V1 + "/captures/{capture_id}/files"),
+    ("POST", V1 + "/captures/{capture_id}/files/{file_id}/abort"),
+    ("POST", V1 + "/captures/{capture_id}/files/{file_id}/complete"),
+    ("POST", V1 + "/captures/{capture_id}/files/{file_id}/parts"),
+    ("POST", V1 + "/captures/{capture_id}/process-bundle"),
+    ("POST", V1 + "/live/wake"),
+    ("POST", V1 + "/phone/captures"),
+    ("POST", V1 + "/phone/captures/{capture_id}/process"),
+    ("POST", V1 + "/phone/captures/{capture_id}/refine"),
+    ("POST", V1 + "/phone/captures/{capture_id}/stop"),
+    ("POST", V1 + "/phone/check"),
+    ("GET", V1 + "/places/pairing/browser"),
+    ("POST", V1 + "/places/pairing/browser/approve"),
+    ("POST", V1 + "/places/pairing/browser/details"),
+    ("DELETE", V1 + "/places/pairing/browser/{session_id}"),
+    ("POST", V1 + "/places/pairing/redeem"),
+    ("POST", V1 + "/places/phone"),
+    ("POST", V1 + "/places/phone/history"),
+    ("POST", V1 + "/places/phone/{scan_id}/match"),
+    ("POST", V1 + "/places/phone/{scan_id}/stop"),
+    ("GET", V1 + "/places/phone/{scan_id}/suggestion/thumbnail"),
+    ("GET", V1 + "/properties/{site_id}/entities"),
+    ("POST", V1 + "/properties/{site_id}/entities/search"),
+    ("POST", V1 + "/scenes/phone"),
+    ("POST", V1 + "/scenes/phone/{scan_id}/match"),
+    ("POST", V1 + "/scenes/phone/{scan_id}/stop"),
+    ("POST", _SCENE + "/build"),
+    ("POST", _SCAN + "/events"),
+    ("POST", _SCAN + "/improve"),
+    ("GET", _SCAN + "/improve-options"),
+    ("GET", _SCAN + "/progress"),
+    ("POST", _SCAN + "/upload-progress"),
+    ("POST", V1 + "/tapo/exchange"),
+    ("POST", V1 + "/tapo/lease"),
+    ("POST", V1 + "/tapo/publish"),
+]
+BROWSER_ROUTES = [
+    ("POST", V1 + "/live/wake"),
+    ("PATCH", _PLACE),
+    ("GET", _PLACE + "/lod"),
+    ("GET", _PLACE + "/scenes"),
+    ("GET", V1 + "/scenes"),
+    ("GET", V1 + "/scenes/active"),
+    ("GET", V1 + "/scenes/starts"),
+    ("GET", _SCENE),
+    ("PATCH", _SCENE),
+    ("GET", _SCENE + "/activity"),
+    ("POST", _SCENE + "/build"),
+    ("GET", _SCENE + "/elements"),
+    ("GET", _SCENE + "/events"),
+    ("GET", _SCENE + "/library"),
+    ("GET", _SCENE + "/library/{kind}/{version}/{key}"),
+    ("GET", _SCENE + "/lod"),
+    ("GET", _SCENE + "/lod/mesh/{level}"),
+    ("GET", _SCENE + "/previews/{version}"),
+    ("POST", _SCAN + "/events"),
+    ("POST", _SCAN + "/improve"),
+    ("GET", _SCAN + "/improve-options"),
+    ("GET", _SCAN + "/progress"),
+    ("POST", _SCAN + "/upload-progress"),
+    ("GET", _SCENE + "/sensors"),
+    ("GET", _SCENE + "/sensors/{sensor_id}"),
+    ("GET", _SCENE + "/sensors/{sensor_id}/calibration"),
+    ("GET", _SCENE + "/snapshot"),
+    ("GET", _SCENE + "/thumbnail/{version}"),
+    ("POST", _SCENE + "/token"),
+    ("GET", _SCENE + "/versions"),
+]
+_VERIFIED_BY_ROUTE = {"device": _compile(DEVICE_ROUTES), "browser": _compile(BROWSER_ROUTES)}
 _CUSTOMER = _compile(
     [(m, p) for m, p in CUSTOMER_ROUTES]
     # The same routes spelled with {place_id}, as some handlers name the slot.
@@ -156,7 +271,14 @@ _COSTLY: dict[usage.Kind, tuple[tuple[str, re.Pattern[str]], ...]] = {
     "scan": _compile([("POST", V1 + "/scenes/phone"), ("POST", V1 + "/places/phone")]),
 }
 #: All a customer reaches before the sign-up age check: who am I, say my age, or leave.
-_BEFORE_AGE = _compile([("GET", V1 + "/me"), ("DELETE", V1 + "/me"), ("POST", V1 + "/me/age")])
+_BEFORE_AGE = _compile(
+    [
+        ("GET", V1 + "/me"),
+        ("DELETE", V1 + "/me"),
+        ("POST", V1 + "/me/age"),
+        ("POST", V1 + "/me/founder"),
+    ]
+)
 
 #: What each machine key may do (settings.api_service_keys). The live room and scene
 #: services build every customer's live scan, so they cross owners, but only on place
@@ -176,7 +298,8 @@ _LIVE = [
 SERVICE_SCOPES = {"live": _compile(_LIVE)}
 
 #: Path slots that name a row with an owner, and how to find it.
-_UUID_SLOTS = ("scene_id", "place_id", "scan_id", "capture_id", "site_id", "job_id")
+_UUID_SLOTS = ("scene_id", "place_id", "scan_id", "capture_id", "site_id", "job_id", "asset_id")
+_SLOTS = (*_UUID_SLOTS, "slug")
 
 
 def _uuid(value: object) -> uuid.UUID | None:
@@ -191,6 +314,12 @@ def owners_of(db: Session, params: dict[str, object]) -> list[tuple[str, uuid.UU
     the route itself answers 404 for those."""
     found: list[tuple[str, uuid.UUID, uuid.UUID]] = []
     scene_ids: set[uuid.UUID] = set()
+    if "slug" in params:
+        site = db.execute(
+            select(Site.id, Site.owner_id).where(Site.slug == str(params["slug"]))
+        ).first()
+        if site is not None:
+            found.append(("site_id", site.id, site.owner_id))
     for slot in _UUID_SLOTS:
         value = _uuid(params.get(slot)) if slot in params else None
         if value is None:
@@ -212,6 +341,10 @@ def owners_of(db: Session, params: dict[str, object]) -> list[tuple[str, uuid.UU
             owner = db.scalar(select(Capture.owner_id).where(Capture.id == value))
         elif slot == "site_id":
             owner = db.scalar(select(Site.owner_id).where(Site.id == value))
+        elif slot == "asset_id":  # its site's owner; an asset with no site is shared scenery
+            owner = db.scalar(
+                select(Site.owner_id).join(Asset, Asset.site_id == Site.id).where(Asset.id == value)
+            )
         else:  # job_id: a job belongs to its capture's owner
             owner = db.scalar(
                 select(Capture.owner_id)
@@ -334,14 +467,28 @@ def gate(
     caller = identify(request, settings, lazy)
     request.state.caller = caller
     method, path = request.method, request.scope.get("path", "")
+    if path.startswith("/v1/"):  # the unpublished alias of the same handlers (main.py)
+        path = "/api" + path
     if method == "OPTIONS":
         return
+    if (
+        caller.kind in ("device", "browser", "agent")
+        and settings.api_write_token
+        and not _credential_holds(request, settings, caller, method, path)
+    ):
+        # Nobody verified it, so it is worth no more than no credential at all.
+        caller = request.state.caller = Caller("anonymous", None)
     if caller.kind == "anonymous":
         # Writes are open on a development checkout with no token (deps.require_write_token);
         # reads follow the same switch. Production always has a token (main.create_app).
-        if settings.api_write_token and not _matches(PUBLIC, method, path):
+        if not settings.api_write_token or _matches(PUBLIC, method, path):
+            return
+        if settings.scan_lockdown == "full" or (
+            settings.scan_lockdown == "compat" and not _matches(COMPAT_READS, method, path)
+        ):
             raise UnauthorizedError("Sign in to continue.")
-        return
+        # Reads the founder's places as before; never a customer's, and never by a grant.
+        caller.owner_id = FOUNDER_ACCOUNT_ID
     if caller.kind == "customer":
         if not _matches(_CUSTOMER, method, path):
             raise ForbiddenError("Not available to your account.")
@@ -356,7 +503,7 @@ def gate(
             raise ForbiddenError("Outside this service's scope.")
         return
     params = dict(request.path_params)
-    if any(slot in params for slot in _UUID_SLOTS):
+    if any(slot in params for slot in _SLOTS):
         _check_owners(lazy(), caller, params, method, path)
     if caller.kind == "customer":
         kind = next((k for k, routes in _COSTLY.items() if _matches(routes, method, path)), None)
@@ -365,6 +512,36 @@ def gate(
             db = lazy()
             usage.spend(db, settings, caller.owner_id, kind)
             db.commit()
+
+
+def _bearer(request: Request) -> str:
+    return get_authorization_scheme_param(request.headers.get("authorization"))[1]
+
+
+def _credential_holds(
+    request: Request, settings: Settings, caller: Caller, method: str, path: str
+) -> bool:
+    """Whether this route's handler, or this gate, verifies the bearer behind `caller`."""
+    if caller.kind == "agent":
+        if getattr(request.state, "agent_allowed", False) or _matches(PUBLIC, method, path):
+            return True
+        raise ForbiddenError("Outside the modeling worker's scope.")
+    if _matches(_VERIFIED_BY_ROUTE[caller.kind], method, path):
+        return True
+    if caller.kind != "device":
+        return False
+    if settings.land_auth_mode == "oidc" and _WORKSPACE.match(path):
+        identity.verify_token(_bearer(request), settings)
+        return True
+    if not _matches(PHONE_READS, method, path):
+        return False
+    if settings.scan_lockdown == "off" or not phone_key.enabled(settings):
+        return False
+    try:
+        check_phone_key(request, settings, _bearer(request))
+    except UnauthorizedError:
+        return False
+    return True
 
 
 def _check_owners(
@@ -411,6 +588,8 @@ def visible_owners(request: Request, db: Session) -> tuple[list[uuid.UUID], list
         return [], list(_all_live_places(db))
     if caller.owner_id is None:
         return [], []
+    if caller.kind == "anonymous":
+        return [caller.owner_id], []
     if not caller.founder:
         return [caller.owner_id], []
     now = utcnow()
@@ -422,6 +601,11 @@ def visible_owners(request: Request, db: Session) -> tuple[list[uuid.UUID], list
         )
     )
     return [caller.owner_id], granted
+
+
+def list_owners(request: Request, db: Session) -> list[uuid.UUID]:
+    """Whose rows a list of captures, jobs, sites, assets or artifacts may hold."""
+    return visible_owners(request, db)[0]
 
 
 def require_place_key(*scopes: str) -> Callable[[Request], place_keys.PlaceGrant]:

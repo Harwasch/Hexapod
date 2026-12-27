@@ -9528,6 +9528,21 @@
         "title": "Focus",
         "type": "object"
       },
+      "FounderLink": {
+        "properties": {
+          "operatorToken": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Operatortoken",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operatorToken"
+        ],
+        "title": "FounderLink",
+        "type": "object"
+      },
       "GalleryOutput": {
         "additionalProperties": false,
         "properties": {
@@ -18261,6 +18276,10 @@
             ],
             "title": "Email"
           },
+          "founder": {
+            "title": "Founder",
+            "type": "boolean"
+          },
           "minAge": {
             "title": "Minage",
             "type": "integer"
@@ -18275,7 +18294,8 @@
           "email",
           "places",
           "ageConfirmed",
-          "minAge"
+          "minAge",
+          "founder"
         ],
         "title": "Me",
         "type": "object"
@@ -47424,6 +47444,83 @@
           }
         ],
         "summary": "Confirm Age",
+        "tags": [
+          "account"
+        ]
+      }
+    },
+    "/api/v1/me/founder": {
+      "post": {
+        "description": "Tie this sign-in to the founder account, for someone who also holds the operator\ntoken: the places made before sign-in then open on any device they sign in on.",
+        "operationId": "link_founder_api_v1_me_founder_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FounderLink"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "customerSession": []
+          }
+        ],
+        "summary": "Link Founder",
         "tags": [
           "account"
         ]

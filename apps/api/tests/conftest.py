@@ -127,6 +127,7 @@ def db(engine: Engine) -> Iterator[Session]:
             connection.execute(text(f"TRUNCATE {', '.join(TABLES)} CASCADE"))
             # The founder row is migration data (0057); customer accounts are not.
             connection.execute(text(f"DELETE FROM accounts WHERE id <> '{FOUNDER_ACCOUNT_ID}'"))
+            connection.execute(text("UPDATE accounts SET principal_id = NULL, email = NULL"))
 
 
 #: The bucket the worker's tests write to, inside moto.

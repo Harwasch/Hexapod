@@ -159,11 +159,14 @@ def create_capture(
     return capture
 
 
-def list_captures(db: Session, *, limit: int = 50, offset: int = 0) -> list[Capture]:
+def list_captures(
+    db: Session, *, limit: int = 50, offset: int = 0, owners: Sequence[uuid.UUID]
+) -> list[Capture]:
     """Newest first: a capture panel is about what was just uploaded."""
     stmt = (
         select(Capture)
         .options(selectinload(Capture.files))
+        .where(Capture.owner_id.in_(owners))
         .order_by(Capture.created_at.desc(), Capture.id.desc())
         .limit(limit)
         .offset(offset)
