@@ -4,7 +4,7 @@ Neon keeps a restore window of its own (point-in-time, a few days). That covers 
 migration or a bad delete noticed quickly. It does not cover the Neon project itself
 going away, a mistake noticed after the window, or a restore someone wants to rehearse
 without touching production. So once a day the API streams `pg_dump --format=custom`
-into a private bucket and keeps up to six weeks: `BACKUP_BUCKET` with a key of its own
+into a private bucket and keeps the last 35 days: `BACKUP_BUCKET` with a key of its own
 when that is set, else (`BACKUP_TO_STORAGE`) the app's own private bucket. The second
 survives a lost database but not a stolen app key; it is what needs no new account.
 
@@ -26,7 +26,7 @@ pooler (pg_dump clears its session's search_path, which a transaction-mode poole
 hand to the API's next query), and none of its stderr is logged beyond its last line,
 redacted by the process-wide log filter.
 
-**Retention: up to 42 days.** 14 daily copies and the newest of each of the 5 weeks before
+**Retention: 35 days.** 14 daily copies and the newest of each of the 4 weeks before
 them. Short on purpose: a customer's "delete everything" has to reach the copies too, and
 35 days is the promise that can be kept ("gone from backups within 35 days").
 
@@ -61,7 +61,7 @@ DUMP_SUFFIX = ".dump"
 #: Arbitrary, fixed: the advisory lock two API machines take before copying.
 LOCK_KEY = 0x574F_4253  # "WOBS"
 KEEP_DAILY = 14
-KEEP_WEEKLY = 5
+KEEP_WEEKLY = 4
 #: How often the scheduler looks at the newest copy's age.
 CHECK_EVERY_S = 3600.0
 #: Multipart parts for the streamed upload, held in the API's memory two at a time. R2

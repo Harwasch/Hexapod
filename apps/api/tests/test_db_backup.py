@@ -67,19 +67,19 @@ def test_keys_round_trip_and_ignore_other_objects() -> None:
     assert db_backup.parse_key("models/x.dump") is None
 
 
-def test_retention_keeps_14_days_then_5_weeks() -> None:
+def test_retention_keeps_14_days_then_4_weeks() -> None:
     # 100 days of copies, two a day (a retried copy the same day).
     copies = [Copy(db_backup.copy_key(at(d, h)), at(d, h)) for d in range(100) for h in (3, 9)]
     pruned = {c.key for c in db_backup.to_prune(copies)}
     kept = sorted((c for c in copies if c.key not in pruned), key=lambda c: c.taken_at)
-    assert len(kept) == 14 + 5
+    assert len(kept) == 14 + 4
     newest = at(99, 9)
     # The 14 newest days, one copy each: the newest of that day.
     assert [c.taken_at for c in kept[-14:]] == [at(d, 9) for d in range(86, 100)]
-    # Nothing older than 14 days plus 5 weeks (and the week the daily copies end in).
+    # Nothing older than 14 days plus 4 weeks (and the week the daily copies end in).
     assert newest - kept[0].taken_at <= timedelta(days=14 + 6 * 7)
-    weeks = {c.taken_at.isocalendar()[:2] for c in kept[:5]}
-    assert len(weeks) == 5
+    weeks = {c.taken_at.isocalendar()[:2] for c in kept[:4]}
+    assert len(weeks) == 4
 
 
 def test_retention_keeps_everything_while_young() -> None:
