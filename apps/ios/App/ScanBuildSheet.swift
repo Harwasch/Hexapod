@@ -169,7 +169,7 @@
             }.accessibilityIdentifier("build.retry")
           } else {
             Button { improving = true } label: {
-              Text("Make it better").font(.inter(17)).lineLimit(1).minimumScaleFactor(0.75)
+              Text("Higher quality").font(.inter(17)).lineLimit(1).minimumScaleFactor(0.75)
                 .frame(maxWidth: .infinity, minHeight: 56)
                 .foregroundStyle(Color(red: 26 / 255, green: 18 / 255, blue: 5 / 255))
                 .background(HexStyle.amber, in: RoundedRectangle(cornerRadius: 18))

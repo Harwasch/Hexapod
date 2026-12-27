@@ -615,7 +615,7 @@ private struct CaptureQualityBadge: View {
         if capture.isModel && refining { ProgressView() }
         if let sceneID = capture.visit?.sceneID, !capture.local.interrupted {
           Button { improving = sceneID } label: {
-            Text("Make it better").font(.headline).frame(maxWidth: .infinity, minHeight: 56)
+            Text("Higher quality").font(.headline).frame(maxWidth: .infinity, minHeight: 56)
               .foregroundStyle(Color(red: 26 / 255, green: 18 / 255, blue: 5 / 255))
               .background(HexStyle.amber, in: RoundedRectangle(cornerRadius: 18))
           }.accessibilityIdentifier("capture.improve")
