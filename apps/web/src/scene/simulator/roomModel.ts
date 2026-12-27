@@ -49,11 +49,12 @@ function surface(g: ShellGeom): T.BufferGeometry | undefined {
         .slice(from, to)
         .reduce((sum, p) => sum.add(p), new T.Vector3())
         .divideScalar(to - from);
-    // The converter lists the scanned points first, then the same points pushed back.
+    // A patch is its scanned points, then the same points pushed back.
     const half = points.length / 2;
     const facing = middle(0, half).sub(middle(half, points.length)).normalize();
     try {
-      return facingOnly(new ConvexGeometry(points), facing);
+      const hull = new ConvexGeometry(points);
+      return g.solid ? hull : facingOnly(hull, facing);
     } catch {
       return undefined; // too thin to have a hull; the physics engine skips it as well
     }
