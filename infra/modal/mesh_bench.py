@@ -61,7 +61,7 @@ if modal.is_local():
     score_image = _code(
         modal.Image.debian_slim("3.12")
         .apt_install("libgl1", "libgomp1", "libglib2.0-0", "libx11-6")
-        .pip_install("pycolmap==4.2.0", "open3d==0.19.0", *PINS)
+        .pip_install("pycolmap==4.2.0", "scipy", "open3d==0.19.0", *PINS)
     )
 else:
     build_image = score_image = pose_image = None
@@ -188,6 +188,109 @@ def _agreement(model, lidar):
     return rows
 
 
+def _alignment(model, document, capture, directory):
+    """Does each photo belong to the pose and the LiDAR filed beside it?
+
+    `time`: how far the solved cameras are from the phone's own path when that path is read
+    `n` recorded frames later (after one rigid fit): [n, median degrees, median cm]. The
+    best n should be 0. `depth`: matched points' depth over the LiDAR recorded n frames
+    later: [n, median ratio, median within-frame spread]. `fixed`: the median turn of the
+    solved camera in the camera's own axes (degrees): not zero means a lens centre error.
+    """
+    import numpy as np
+    import phone_depth
+    from scipy.spatial.transform import Rotation
+
+    import capture_bundle
+
+    log = capture.frames
+    kept = [round(f["timestamp"], 6) for f in document["arkit"]]
+    first = next(
+        i for i, f in enumerate(log) if f["transform"] == document["arkit"][0]["transform"]
+    )
+    start = log[first]["timestamp"]
+    at = {round(f["timestamp"] - start, 6): i for i, f in enumerate(log)}
+    index = {f["name"]: at[t] for f, t in zip(document["frames"], kept, strict=True)}
+    images = [i for i in model.images.values() if i.has_pose]
+    poses = [i.cam_from_world() for i in images]
+    turn = np.array([p.rotation.matrix() for p in poses])
+    centre = np.array([-r.T @ p.translation for r, p in zip(turn, poses, strict=True)])
+
+    def path(shift):
+        rows = []
+        for image in images:
+            n = index[image.name] + shift
+            low = int(np.floor(n))
+            a, b = (log[min(max(k, 0), len(log) - 1)] for k in (low, low + 1))
+            ra, ta = capture_bundle.world_to_camera(capture_bundle.matrix(a["transform"], 4))
+            rb, tb = capture_bundle.world_to_camera(capture_bundle.matrix(b["transform"], 4))
+            part = n - low
+            step = Rotation.from_matrix(rb @ ra.T).as_rotvec() * part
+            rows.append(
+                (
+                    Rotation.from_rotvec(step).as_matrix() @ ra,
+                    (1 - part) * -ra.T @ ta + part * -rb.T @ tb,
+                )
+            )
+        return np.array([x for x, _ in rows]), np.array([x for _, x in rows])
+
+    time_rows = []
+    for shift in (-3, -2, -1.5, -1, -0.5, 0, 0.5, 1, 1.5, 2, 3):
+        phone_turn, phone_centre = path(shift)
+        world = Rotation.from_matrix(np.einsum("nji,njk->nik", turn, phone_turn)).mean()
+        relative = np.einsum("nij,jk,nlk->nil", turn, world.as_matrix(), phone_turn)
+        degrees = np.degrees(Rotation.from_matrix(relative).magnitude())
+        moved = phone_centre @ world.as_matrix().T
+        moved += np.median(centre - moved, axis=0)
+        cm = 100 * np.linalg.norm(centre - moved, axis=1)
+        time_rows.append(
+            [shift, round(float(np.median(degrees)), 3), round(float(np.median(cm)), 2)]
+        )
+        if shift == 0:
+            fixed = np.degrees(np.median(Rotation.from_matrix(relative).as_rotvec(), axis=0))
+
+    depth_rows, width, height = [], 0, 0
+    for shift in (-3, -2, -1, 0, 1, 2, 3):
+        ratios, spreads = [], []
+        for image, pose in zip(images, poses, strict=True):
+            points = [p for p in image.points2D if p.has_point3D()]
+            n = index[image.name] + shift
+            reference = log[n].get("depth") if 0 <= n < len(log) else None
+            if len(points) < 40 or not isinstance(reference, dict):
+                continue
+            width, height = int(reference["width"]), int(reference["height"])
+            depth = phone_depth.metres(directory / reference["file"], width, height)
+            camera = model.cameras[image.camera_id]
+            z = (pose * np.array([model.points3D[p.point3D_id].xyz for p in points]))[:, 2]
+            xy = np.array([p.xy for p in points]) / [camera.width, camera.height]
+            x = np.clip((xy[:, 0] * width).astype(int), 0, width - 1)
+            y = np.clip((xy[:, 1] * height).astype(int), 0, height - 1)
+            real = np.nan_to_num(depth[y, x])
+            sure = (real > 0.15) & (real < 5)
+            if sure.sum() < 20:
+                continue
+            quarter = np.percentile(z[sure] / real[sure], [25, 50, 75])
+            ratios.append(quarter[1])
+            spreads.append(quarter[2] - quarter[0])
+        if ratios:
+            depth_rows.append(
+                [shift, *(round(float(np.median(v)), 3) for v in (ratios, spreads)), len(ratios)]
+            )
+    k = np.median([f["intrinsics"] for f in document["arkit"]], axis=0)
+    seconds = np.diff([f["timestamp"] for f in log])
+    return {
+        "time": time_rows,
+        "depth": depth_rows,
+        "fixed": [round(float(v), 3) for v in fixed],
+        "phoneLens": [round(float(k[i]), 1) for i in (0, 4, 2, 5)],
+        "solvedLens": [round(float(v), 4) for v in next(iter(model.cameras.values())).params],
+        "photo": [document["arkit"][0][key] for key in ("imageWidth", "imageHeight")],
+        "lidar": [width, height],
+        "frameSeconds": round(float(np.median(seconds)), 4),
+        "longestGap": round(float(seconds.max()), 3),
+    }
+
+
 def _download(prefix, target):
     import os
     from concurrent.futures import ThreadPoolExecutor
@@ -306,7 +409,7 @@ def prepare(volume_id, frames, poses, meta, upload, segments=""):
         counts["segments"] = _download(segments, work / "upload" / capture_bundle.LIVE_DIR)
     document = json.loads((work / "meta/frames_meta.json").read_text())
     archive, segments = capture_bundle.bundle_input(work / "upload")
-    capture_bundle.unpack(archive, work / "bundle", segments)
+    capture = capture_bundle.unpack(archive, work / "bundle", segments)
     names = [f["name"] for f in document["frames"]]
     counts["lidar"] = fill_depth.save_lidar(
         work / "bundle", document["arkit"], names, work / "lidar.npz"
@@ -314,6 +417,10 @@ def prepare(volume_id, frames, poses, meta, upload, segments=""):
     model = pycolmap.Reconstruction(str(work / "poses"))
     with np.load(work / "lidar.npz") as lidar:
         counts["agreement"] = _agreement(model, lidar)
+    try:
+        counts["alignment"] = _alignment(model, document, capture, work / "bundle")
+    except Exception as error:  # a diagnostic must not cost the run
+        counts["alignment"] = repr(error)
     counts["error"] = round(model.compute_mean_reprojection_error(), 3)
     held = sorted(i.name for i in model.images.values() if i.has_pose)[5::10]
     for image in list(model.images.values()):
@@ -605,6 +712,8 @@ def main(frames, meta, upload, poses="", variants="new,nofill,old", out="mesh-be
         ready = prepare.remote(volume_id, frames, poses, meta, upload, segments)
         (target / "prepare.json").write_text(json.dumps(ready))
         print("prepared", ready)
+        if not variants:
+            return
         results = build.remote(volume_id, names)
         (target / "build.json").write_text(json.dumps(results, indent=1))
         built = [name for name in names if "error" not in results.get(name, {"error": 1})]
