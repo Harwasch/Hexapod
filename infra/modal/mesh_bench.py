@@ -103,6 +103,40 @@ VARIANTS = {
     "texture": {**CURRENT, "improve": "texture"},
     "detail": {**CURRENT, "improve": "detail"},
     "area": {**CURRENT, "improve": "area"},
+    # Full builds with the options' own settings on the same photos and cameras.
+    "fullres": {
+        **CURRENT,
+        "densify_resolution_level": 0,
+        "surface_triangles": 1_500_000,
+        "fine_triangles": 1_500_000,
+        "point_spacing": None,
+    },
+    "fullres4": {
+        **CURRENT,
+        "densify_resolution_level": 0,
+        "surface_triangles": 1_500_000,
+        "fine_triangles": 1_500_000,
+    },
+    "focus": {
+        **CURRENT,
+        "densify_resolution_level": 0,
+        "surface_triangles": 0,
+        "point_spacing": None,
+        "refine": True,
+        "refine_resolution_level": 0,
+        "max_texture_size": 8192,
+        "fine_texture": None,
+        "focus_lod": 2,
+    },
+    "focus-smooth": {
+        **CURRENT,
+        "densify_resolution_level": 0,
+        "surface_triangles": 0,
+        "point_spacing": None,
+        "max_texture_size": 8192,
+        "fine_texture": None,
+        "focus_lod": 2,
+    },
     "nofill": {"surface_triangles": 1_000_000, "refine": False},
     "refined": {"fill_lidar": True, "surface_triangles": 1_000_000},
 }
@@ -555,6 +589,8 @@ def build(volume_id, variants):
     import mesh_cache
     import mesh_estimate
     import mesh_lods
+    import numpy as np
+    import sfm
     from adapters import LocalTransfer
 
     volume = modal.Volume.from_id(volume_id)
@@ -573,8 +609,6 @@ def build(volume_id, variants):
     entries = [e.path for e in volume.listdir("/", recursive=True) if e.type.name == "FILE"]
     with ThreadPoolExecutor(16) as pool:
         list(pool.map(pull, entries))
-    saved = local / "dmaps"
-    saved.mkdir()
     results = {}
     store, kept = LocalTransfer(local / "store"), None
     for name in variants:
@@ -582,6 +616,12 @@ def build(volume_id, variants):
         work.mkdir(parents=True)
         params = {**RECIPE, **VARIANTS[name]}
         steps = []
+        # Depth maps are shared between variants of the same resolution.
+        saved = local / f"dmaps{params['densify_resolution_level']}"
+        saved.mkdir(exist_ok=True)
+        if name.startswith("focus"):
+            middle = np.median(sfm.read_points(local / "train"), axis=0)
+            params["focus"] = {"center": middle.tolist(), "radiusM": 0.8}
         improve = params.get("improve")
         if improve:
             if kept is None:
@@ -620,7 +660,7 @@ def build(volume_id, variants):
                 print(line)
                 self.seen.append(line)
 
-            def run(self, argv, steps=steps, fresh=not improve):
+            def run(self, argv, steps=steps, fresh=not improve, saved=saved):
                 argv, work = list(argv), self.work_dir
                 label = argv[0]
                 estimated = any(saved.glob("depth*.dmap"))
@@ -674,7 +714,9 @@ def build(volume_id, variants):
             }
             print("kept bytes", json.dumps(sizes), flush=True)
         fine = out / "real" / "lod1.glb"
-        fine = fine if fine.exists() else out / "real" / "lod0.glb"
+        fine = next(
+            p for p in (out / "real" / "lod2.glb", fine, fine.with_name("lod0.glb")) if p.exists()
+        )
         plain = local / f"{name}.glb"
         subprocess.run(["gltfpack", "-i", str(fine), "-o", str(plain), "-noq"], check=True)
         with volume.batch_upload(force=True) as batch:
