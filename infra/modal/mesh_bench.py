@@ -2,7 +2,8 @@
 
     modal run infra/modal/mesh_bench.py --frames runs/<job>/.../normalize/frames/ \
         --poses runs/<job>/.../pose/poses/ --meta runs/<job>/.../normalize/frames_meta.json \
-        --upload captures/<...>/  [--variants old,new,nofill]
+        --upload captures/<...>/ [--segments captures/bundles/<bundle>/live/] \
+        [--variants old,new,nofill]
 
 Every tenth frame is held out of the pose model the build sees, so it reaches neither
 depth nor texture. Photo depth is estimated once and shared. Each variant runs the real
@@ -122,7 +123,7 @@ def _download(prefix, target):
     timeout=2400,
     ephemeral_disk=524288,
 )
-def prepare(volume_id, frames, poses, meta, upload):
+def prepare(volume_id, frames, poses, meta, upload, segments=""):
     """Frames, a pose model without the held-out frames, and the kept frames' LiDAR."""
     sys.path[:0] = ["/opt/pipeline", "/opt/captures"]
     import shutil
@@ -139,6 +140,10 @@ def prepare(volume_id, frames, poses, meta, upload):
         "meta": _download(meta, work / "meta"),
         "upload": _download(upload, work / "upload"),
     }
+    # Members the phone sent while recording live beside the archive, as the worker
+    # stages them (captures/bundles/<bundle>/live/*.hexseg).
+    if segments:
+        counts["segments"] = _download(segments, work / "upload" / capture_bundle.LIVE_DIR)
     document = json.loads((work / "meta/frames_meta.json").read_text())
     archive, segments = capture_bundle.bundle_input(work / "upload")
     capture_bundle.unpack(archive, work / "bundle", segments)
@@ -447,13 +452,15 @@ def score(volume_id, variants):
 
 
 @app.local_entrypoint()
-def main(frames, poses, meta, upload, variants="new,nofill,old", out="mesh-bench"):
+def main(
+    frames, poses, meta, upload, variants="new,nofill,old", out="mesh-bench", segments=""
+):
     names = variants.split(",")
     target = Path(out)
     target.mkdir(parents=True, exist_ok=True)
     with modal.Volume.ephemeral() as volume:
         volume_id = volume.object_id
-        print("prepared", prepare.remote(volume_id, frames, poses, meta, upload))
+        print("prepared", prepare.remote(volume_id, frames, poses, meta, upload, segments))
         results = build.remote(volume_id, names)
         (target / "build.json").write_text(json.dumps(results, indent=1))
         built = [
