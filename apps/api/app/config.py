@@ -182,13 +182,13 @@ class Settings(BaseSettings):
 
     # Mission planning agent. With a key the plan drafter calls Claude through the official
     # SDK; without one it falls back to a rule-based drafter and says so in every draft.
-    ask_model: str = "claude-opus-5"
+    ask_model: str = "claude-opus-5-6"
     ask_analysis_app: str = "hex-analysis"
     ask_analysis_enabled: bool = False
     ask_reasoner: Literal["claude", "mock"] = "claude"
     ask_mode: Literal["live", "replay"] = "live"
     anthropic_api_key: str | None = None
-    anthropic_model: str = "claude-opus-5"
+    anthropic_model: str = "claude-opus-5-6"
 
     # Local 3D Tiles served by the API at /api/v1/tiles. **Development only.** The
     # container image built from infra/api.Dockerfile copies apps/api/ and the two

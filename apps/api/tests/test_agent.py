@@ -145,10 +145,10 @@ def test_claude_planner_filters_unknown_ids_and_labels_source() -> None:
             }
         ],
     )
-    settings = Settings(ANTHROPIC_API_KEY="k", ANTHROPIC_MODEL="claude-opus-5", _env_file=None)
+    settings = Settings(ANTHROPIC_API_KEY="k", ANTHROPIC_MODEL="claude-opus-5-6", _env_file=None)
     client = _FakeClient(parsed)
     draft = ClaudePlanner(settings, client=client).draft(request("Clear the thistle"))  # type: ignore[arg-type]
-    assert draft.source == "claude" and draft.model == "claude-opus-5"
+    assert draft.source == "claude" and draft.model == "claude-opus-5-6"
     assert draft.zone_ids == ["Z-14"] and draft.machine_ids == ["TR-04"]
     assert draft.steps[0].machine_ids == ["TR-04"] and draft.steps[0].zone_id is None
     assert draft.steps[0].days == 7 and draft.assumptions == ["1.2 acres/hour"]
@@ -159,7 +159,7 @@ def test_claude_planner_filters_unknown_ids_and_labels_source() -> None:
     assert answered.clarifications == [], "an answered clarification is not asked again"
     assert "deadline" in client.messages.calls[-1]["messages"][0]["content"]
     call = client.messages.calls[0]
-    assert call["model"] == "claude-opus-5" and "Z-14" in call["messages"][0]["content"]
+    assert call["model"] == "claude-opus-5-6" and "Z-14" in call["messages"][0]["content"]
 
 
 def test_plan_draft_endpoint(client: TestClient) -> None:
@@ -649,7 +649,7 @@ def test_claude_planner_sends_paths_not_outlines_and_returns_server_coverage() -
         questions=[],
         clarifications=[],
     )
-    settings = Settings(ANTHROPIC_API_KEY="k", ANTHROPIC_MODEL="claude-opus-5", _env_file=None)
+    settings = Settings(ANTHROPIC_API_KEY="k", ANTHROPIC_MODEL="claude-opus-5-6", _env_file=None)
     client = _FakeClient(parsed)
     fence = PlannerZone(id="L-1a2b3c4d", name="North fence", acres=0.7, geometry=FENCE)
     draft = ClaudePlanner(settings, client=client).draft(  # type: ignore[arg-type]
@@ -1045,7 +1045,7 @@ def _patch_draft(zone_ids: list[str]) -> ModelPlanDraft:
     )
 
 
-CLAUDE = Settings(ANTHROPIC_API_KEY="k", ANTHROPIC_MODEL="claude-opus-5", _env_file=None)
+CLAUDE = Settings(ANTHROPIC_API_KEY="k", ANTHROPIC_MODEL="claude-opus-5-6", _env_file=None)
 
 
 def test_claude_planner_sizes_a_repeated_preferred_zone_once(
