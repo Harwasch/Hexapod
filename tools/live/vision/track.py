@@ -228,9 +228,8 @@ class Track:
             placed = sim.apply(camera)
             if stamp not in self.cameras:
                 out.append((stamp, placed, d * sim.scale))
-            # A repeated view stays where it was first placed, or anchors would drift too.
-            self.cameras.setdefault(stamp, placed)
-        # About three minutes: what the next overlap and its anchors can use.
-        for old in sorted(self.cameras)[:-512]:
+            self.cameras[stamp] = placed
+        # Keep only what the next overlap can use.
+        for old in sorted(self.cameras)[:-64]:
             del self.cameras[old]
         return out

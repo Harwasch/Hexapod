@@ -31,7 +31,7 @@ import numpy as np
 
 from protocol import Packet
 from vision.track import Track, camera_up, gl_from_w2c, metric_scale, umeyama
-from vision.worker import ANCHORS, KEY_MS, MODEL_SIDE, OVERLAP, Browser, Key, Remote, Vision, jpeg
+from vision.worker import KEY_MS, MODEL_SIDE, Browser, Key, Remote, Vision, jpeg
 
 L4_DOLLARS_PER_S = 0.000222
 PULLS = (0.0, 0.05, 0.1, 0.3, 0.5, 1.0)  # Modal list price, as .github/workflows/modal.yml
@@ -106,13 +106,7 @@ def diagnosis(
 
 
 async def bench(
-    folder: Path,
-    remote: Remote,
-    limit: int,
-    diagnose: bool = False,
-    paced: bool = True,
-    overlap: int = OVERLAP,
-    anchors: int = ANCHORS,
+    folder: Path, remote: Remote, limit: int, diagnose: bool = False, paced: bool = True
 ) -> dict[str, object]:
     frames = sorted(folder.glob("*.jpg"), key=lambda p: int(p.stem))
     truth_file = folder / "truth.json"
@@ -127,7 +121,7 @@ async def bench(
     sink = Sink()
     waits: list[float] = []
 
-    b = Browser(overlap=overlap, anchors=anchors)
+    b = Browser()
     lens_file = folder / "lens.json"
     truth_k = json.loads(lens_file.read_text())["k"] if diagnose and lens_file.exists() else None
     found: list[list[float]] = []
@@ -237,10 +231,8 @@ def main() -> None:
     parser.add_argument("--diagnose", action="store_true", help="split the scale error")
     parser.add_argument("--pause", action="store_true", help="stop the walk during GPU waits")
     parser.add_argument(
-        "--decoder", action="store_true", help="cameras from the camera decoder, not rays"
+        "--rays", action="store_true", help="cameras from the ray head, not the decoder"
     )
-    parser.add_argument("--overlap", type=int, default=OVERLAP)
-    parser.add_argument("--anchors", type=int, default=ANCHORS)
     args = parser.parse_args()
 
     async def run() -> None:
@@ -249,20 +241,12 @@ def main() -> None:
         cls = modal.Cls.from_name("worldops-live-vision", "Vision")()
 
         async def remote(jpegs: list[bytes], metric: bool) -> bytes:
-            result: bytes = await cls.window.remote.aio(jpegs, metric, not args.decoder)
+            result: bytes = await cls.window.remote.aio(jpegs, metric, args.rays)
             return result
 
         print(
             json.dumps(
-                await bench(
-                    args.frames,
-                    remote,
-                    args.windows,
-                    args.diagnose,
-                    not args.pause,
-                    args.overlap,
-                    args.anchors,
-                )
+                await bench(args.frames, remote, args.windows, args.diagnose, not args.pause)
             )
         )
 
