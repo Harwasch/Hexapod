@@ -71,6 +71,32 @@ def valid_depth(packet: Packet) -> np.ndarray | None:
     return mm if np.any((mm >= 150) & (mm <= 10000)) else None
 
 
+def estimated_geometry(identity: str, data: bytes, roster: set[str]) -> tuple[str, Packet] | None:
+    """Only a current sensor or the exact vision principal can name that sensor."""
+    if len(data) >= 15 * 1024 or (
+        identity != "worker:vision" and not identity.startswith("sensor:")
+    ):
+        return None
+    try:
+        body = json.loads(data)
+        if not isinstance(body, dict) or body.get("estimated") is not True:
+            return None
+        sid = body["sensorId"]
+        if (
+            not isinstance(sid, str)
+            or sid not in roster
+            or identity not in ("worker:vision", "sensor:" + sid)
+        ):
+            return None
+        packet = Packet.decode(base64.b64decode(body["packet"], validate=True))
+    except (KeyError, ValueError, TypeError, struct.error, RecursionError):
+        return None
+    if packet.kind not in ("pose", "depth"):
+        return None
+    packet.estimated = True
+    return sid, packet
+
+
 # Scan requests both the image and sceneDepth at 15 Hz with the same stamp.
 # Allow at most one 60 Hz AR frame of skew, never a whole preview interval.
 DEPTH_MS = 20
@@ -98,16 +124,20 @@ class Camera:
     printing: bool = False
     geometry_received: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
 
+    def geometry(self, p: Packet) -> None:
+        if p.kind == "pose" and valid_pose(np.array(p.values)):
+            self.poses.append(p)
+        elif p.kind == "depth" and p.width and p.height:
+            self.depths.append(p)
+        else:
+            return
+        self.geometry_received.set()
+
     def update(self, topic: str, data: bytes) -> None:
         if topic in ("pose", "depth"):
             p = Packet.decode(data)
-            if topic == "pose" and p.kind == topic:
-                if valid_pose(np.array(p.values)):
-                    self.poses.append(p)
-                    self.geometry_received.set()
-            elif topic == "depth" and p.kind == topic and p.width and p.height:
-                self.depths.append(p)
-                self.geometry_received.set()
+            if p.kind == topic:
+                self.geometry(p)
         elif topic == "frame":
             timing = json.loads(data)
             k = intrinsics(timing)
@@ -196,7 +226,7 @@ class Camera:
         pose = min(self.poses, key=lambda p: abs(p.ms - stamp))
         return np.array(pose.values) if abs(pose.ms - stamp) <= POSE_MS else None
 
-    def between(self, stamp: int, nearest: np.ndarray) -> np.ndarray:
+    def between(self, stamp: int, nearest: Packet) -> tuple[np.ndarray, bool]:
         """The pose at `stamp` from the poses either side, when its own was lost.
 
         Poses travel on the lossy lane with the same stamp as their frame. A
@@ -206,7 +236,7 @@ class Camera:
         before = max((p for p in self.poses if p.ms < stamp), key=lambda p: p.ms, default=None)
         after = min((p for p in self.poses if p.ms > stamp), key=lambda p: p.ms, default=None)
         if before is None or after is None or after.ms - before.ms > 2 * POSE_MS:
-            return nearest
+            return np.array(nearest.values), nearest.estimated
         a, b = np.array(before.values), np.array(after.values)
         t = (stamp - before.ms) / (after.ms - before.ms)
         qa, qb = a[3:] / np.linalg.norm(a[3:]), b[3:] / np.linalg.norm(b[3:])
@@ -214,9 +244,9 @@ class Camera:
             qb = -qb
         turn = Rotation.from_quat([qa, qb])
         q = Slerp([0, 1], turn)([t]).as_quat()[0]
-        return np.concatenate((a[:3] + t * (b[:3] - a[:3]), q))
+        return np.concatenate((a[:3] + t * (b[:3] - a[:3]), q)), before.estimated or after.estimated
 
-    async def match_video(self, stamp: int) -> tuple[int, np.ndarray, np.ndarray] | None:
+    async def match_video(self, stamp: int) -> tuple[int, np.ndarray, np.ndarray, bool] | None:
         # The phone publishes pose and reliable depth after handing off video.
         # Give them one preview interval to catch up. Only the current frame
         # waits, and the SDK queue holds at most one newer frame.
@@ -231,7 +261,7 @@ class Camera:
                         await self.geometry_received.wait()
         return self.match(stamp)
 
-    def match(self, timestamp: int) -> tuple[int, np.ndarray, np.ndarray] | None:
+    def match(self, timestamp: int) -> tuple[int, np.ndarray, np.ndarray, bool] | None:
         """Depth and pose for a video frame captured at `timestamp` (0: unknown)."""
         if not self.scanning or self.k is None or not self.depths or not self.poses:
             return None
@@ -252,14 +282,15 @@ class Camera:
             or abs(pose.ms - (stamp if timestamp else depth.ms)) > POSE_MS
         ):
             return None
-        values = np.array(pose.values)
         if timestamp and pose.ms != stamp:
-            values = self.between(stamp, values)
+            values, estimated = self.between(stamp, pose)
+        else:
+            values, estimated = np.array(pose.values), pose.estimated
         values[3:] /= np.linalg.norm(values[3:])
         if not self.selector.candidate(stamp, values):
             return None
         mm = valid_depth(depth)
-        return (stamp, values, mm) if mm is not None else None
+        return (stamp, values, mm, estimated or depth.estimated) if mm is not None else None
 
     def still(self, sid: str, data: bytes) -> Frame | None:
         # Scan-only startup JPEG arrives on the same reliable lane as its depth.
@@ -284,7 +315,7 @@ class Camera:
             if image.width > 640 or image.height > 640:
                 return None
             rgb = np.asarray(image.convert("RGB"))
-        return Frame(sid, stamp, pose, intrinsics(timing), mm, rgb, ms())
+        return Frame(sid, stamp, pose, intrinsics(timing), mm, rgb, ms(), depth.estimated)
 
 
 def sensor_pixels(
@@ -400,6 +431,8 @@ class Writer:
         self.room = room
         self.lock = asyncio.Lock()
         self.retired: set[str] = set()
+        self.roster: set[str] = set()
+        self.roster_until = 0.0
 
     async def commit(self, element: dict[str, Any], blob: bytes, expected: int = 0) -> int:
         async with self.lock:
@@ -522,7 +555,8 @@ class Tile:
             "pose": [0, 0, 0, 0, 0, 0, 1],
             "bounds": bounds(self.cloud.means),
             "provenance": "inferred",
-            "evidenceRefs": [f.id for f in self.frames],
+            "evidenceRefs": [f.id for f in self.frames]
+            + (["estimated:true"] if any(f.estimated for f in self.frames) else []),
         }
 
 
@@ -557,8 +591,8 @@ class Builder:
             "layer": "photo",
             "pose": frame.pose.tolist(),
             "bounds": bounds(samples[:, :3]),
-            "provenance": "observed",
-            "evidenceRefs": [frame.sensor],
+            "provenance": "inferred" if frame.estimated else "observed",
+            "evidenceRefs": [frame.sensor] + (["estimated:true"] if frame.estimated else []),
             # Sensor clock, and this worker's receipt on the server clock.
             "deviceMs": frame.ms,
             "receivedMs": frame.received or ms(),
@@ -623,6 +657,12 @@ async def run(
         except (aiohttp.ClientError, PublishDataError, TimeoutError):
             logger.warning("Keyframe unavailable")
 
+    async def acknowledge(identity: str, stamp: int) -> None:
+        with contextlib.suppress(PublishDataError, TimeoutError):
+            await room.local_participant.publish_data(
+                str(stamp), topic="still.ack.v1", reliable=True, destination_identities=[identity]
+            )
+
     def schedule(job: Awaitable[None]) -> None:
         task = asyncio.ensure_future(job)
         tasks.add(task)
@@ -631,11 +671,23 @@ async def run(
     def packet(p: rtc.DataPacket) -> None:
         if listen is not None:
             listen(p)  # the GPU policy's change bursts (buildup/budget.py)
-        if not p.participant or not p.participant.identity.startswith("sensor:") or not p.topic:
+        if not p.participant or not p.topic or p.participant.attributes.get("bridge") == "tapo":
             return
-        sid = p.participant.identity[7:]
-        if p.participant.attributes.get("bridge") == "tapo":
+        identity = p.participant.identity
+        if p.topic == "geometry.v1":
+            writer = builder.writer
+            if asyncio.get_running_loop().time() >= writer.roster_until:
+                return
+            routed = estimated_geometry(identity, p.data, writer.roster)
+            if routed and routed[0] not in writer.retired:
+                sid, geometry = routed
+                if sid not in cameras:
+                    cameras[sid] = Camera()
+                cameras[sid].geometry(geometry)
             return
+        if not identity.startswith("sensor:"):
+            return
+        sid = identity[7:]
         if sid in builder.writer.retired:
             return
         try:
@@ -648,8 +700,10 @@ async def run(
                 return
             if p.topic == "still":
                 still = camera.still(sid, p.data)
-                if still and camera.selector.accept(still):
-                    schedule(add(still))
+                if still:
+                    schedule(acknowledge(identity, still.ms))
+                    if camera.selector.accept(still):
+                        schedule(add(still))
             else:
                 camera.update(p.topic, p.data)
                 # Fixed RGB-only feeds cannot contribute to RGB-D fusion.
@@ -680,10 +734,10 @@ async def run(
                 match = await camera.match_video(stamp)
                 if not match:
                     continue
-                stamp, pose, depth = match
+                stamp, pose, depth, estimated = match
                 k, turned = camera.calibration(stamp, pending=bool(event.rotation))
                 rgb = sensor_rgb(planes or yuv_planes(event.frame), k, pose, turned)
-                frame = Frame(sid, stamp, pose, k, depth, rgb, ms())
+                frame = Frame(sid, stamp, pose, k, depth, rgb, ms(), estimated)
                 if camera.selector.accept(frame):
                     await add(frame)
         finally:
@@ -701,8 +755,8 @@ async def run(
     room.on("data_received", packet)
 
     def left(person: rtc.RemoteParticipant) -> None:
-        cameras.pop(person.identity[7:], None)
         if person.identity.startswith("sensor:"):
+            cameras.pop(person.identity[7:], None)
             archive.left(person.identity[7:])
 
     room.on("participant_disconnected", left)

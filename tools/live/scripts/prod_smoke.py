@@ -261,7 +261,10 @@ async def create(
             r.raise_for_status()
             data = await r.json()
             if hints:
-                report["phone"] = str(UUID(data["identity"].removeprefix("sensor:")))
+                role, _, phone = data["identity"].partition(":")
+                if role not in {"sensor", "preview"}:
+                    raise ValueError("Unexpected phone identity")
+                report["phone"] = str(UUID(phone))
                 return str(UUID(data["sceneId"]))
             return str(UUID(data["id"]))
     except (TimeoutError, aiohttp.ClientError, ValueError, KeyError, asyncio.CancelledError) as exc:

@@ -3,11 +3,12 @@ import {
   PerspectiveCamera,
   type Group,
   type Mesh,
+  type Object3D,
   type ShaderMaterial,
   type WebGLRenderer,
 } from "three";
 import { decode, encode } from "@twin/live";
-import { memory, type Element } from "../store";
+import { memory, type Element, type Snapshot } from "../store";
 import type { Layer } from "./layer";
 import { real } from "./real";
 import { glb } from "./glbFixture";
@@ -84,6 +85,11 @@ function fixture(photos: { version: number; pose: number[]; k?: number[]; hang?:
   };
   let version = 0;
   const push = (element: Partial<Element> & Pick<Element, "id" | "layer" | "class">) => {
+    // Include intervening scene revisions so the head agrees with the build version.
+    while (element.version && version + 1 < element.version) {
+      version++;
+      state.apply({ version, op: "version", ms: version });
+    }
     version++;
     state.apply({
       version,
@@ -112,6 +118,12 @@ const settle = (layer: Layer, check: () => void) =>
     check();
   });
 
+function drawVisible(root: Object3D) {
+  root.traverseVisible((node) =>
+    node.onAfterRender(...([] as unknown as Parameters<typeof node.onAfterRender>)),
+  );
+}
+
 test("the live mesh shows the photo that sees it, and reads that photo's full frame at once", async () => {
   const { context, calls, stats } = fixture([{ version: 1, pose: [0, 0, 0, 0, 0, 0, 1] }]);
   // Frames run only when the layer asks for one, as on the stage.
@@ -124,7 +136,7 @@ test("the live mesh shows the photo that sees it, and reads that photo's full fr
   expect(calls).toContain("1@160");
   await vi.waitFor(() => expect(stats.realFull).toBe("1"));
   expect(calls).toContain("1");
-  expect(stats.photoLevel).toBe("full");
+  expect(stats.photoLevel).toBe("coarse");
   // Never a splat: the Real layer reads no tile.
   void layer.dispose?.();
 });
@@ -165,11 +177,14 @@ test("after the build the coarse mesh replaces the live one, then finer tiles, n
   const lod = (n: number, tile: string, bounds: number[]) =>
     push({
       id: "mesh-lod:b:" + tile,
+      version: 101 + n,
       layer: "real",
       class: "mesh-lod",
       bounds,
       ...({ lod: n, url: "/builds/b/" + tile + ".glb" } as object),
     });
+  // The first phone stays connected throughout the build.
+  layer.packet?.("a", decode(new Uint8Array(wall())), 0);
   lod(0, "0", [-1, -1, -3, 1, 1, -1]);
   lod(1, "1a", [-1, -1, -3, 0, 1, -1]);
   lod(1, "1b", [0, -1, -3, 1, 1, -1]);
@@ -187,6 +202,9 @@ test("after the build the coarse mesh replaces the live one, then finer tiles, n
     frame();
     expect(shown()).toEqual(["lod:0"]);
   });
+  expect(live()).toBe(true);
+  drawVisible(built());
+  frame();
   expect(live()).toBe(false);
   expect(stats.realLive).toBe("false");
   await vi.waitFor(() => {
@@ -201,9 +219,41 @@ test("after the build the coarse mesh replaces the live one, then finer tiles, n
   reads.get("/builds/b/1b.glb")?.();
   await vi.waitFor(() => {
     frame();
-    expect(shown()).toEqual(["lod:1", "lod:1"]);
+    expect(shown().sort()).toEqual(["lod:0", "lod:1", "lod:1"]);
   });
+  drawVisible(built());
+  frame();
+  expect(shown()).toEqual(["lod:1", "lod:1"]);
+  expect(live()).toBe(false);
   expect(frames.every(Boolean)).toBe(true);
+  // Revisit: a prior build remains under the new scan.
+  layer.packet?.(
+    "next",
+    {
+      kind: "add",
+      anchor: 1,
+      color: 0,
+      ms: 1,
+      values: [0, 0, 0, 1, 0, 0, 0, 1, 0],
+      indices: [0, 1, 2],
+    },
+    0,
+  );
+  frame();
+  expect(live()).toBe(true);
+  expect(shown()).toEqual(["lod:1", "lod:1"]);
+  // A parked phone can remain in the room after Stop.
+  context.state.store.setState({
+    scans: [{ sensorId: "next", stoppedAt: new Date().toISOString() }] as NonNullable<
+      Snapshot["scans"]
+    >,
+  });
+  frame();
+  expect(live()).toBe(false);
+  push({ id: "mesh:next:1", layer: "mesh", class: "chunk", version: 103 });
+  layer.leave?.("next");
+  frame();
+  expect(live()).toBe(true);
   void layer.dispose?.();
 });
 
@@ -215,6 +265,9 @@ async function finishedBuild() {
   await settle(layer, () => expect(live.children).toHaveLength(1));
   push({ id: "real:a:lod0", layer: "real", class: "mesh-lod", lod: 0, url: "/a.glb" });
   await settle(layer, () => expect(stats.realLod).toBe("0"));
+  expect(live.visible).toBe(true);
+  drawVisible(layer.group.getObjectByName("mesh-lod")!);
+  layer.frame?.(Infinity);
   return { layer, live, push, stats, preview: context.preview };
 }
 
@@ -254,7 +307,53 @@ test("a room packet draws over the build before its stored revision arrives", as
   expect(layer.group.getObjectByName("lod:0")?.visible).toBe(true);
   layer.leave?.("b");
   push({ id: "real:b:lod0", layer: "real", class: "mesh-lod", lod: 0, url: "/b.glb" });
+  const built = layer.group.getObjectByName("mesh-lod")!;
+  await settle(layer, () => expect(built.children).toHaveLength(2));
+  expect(live.visible).toBe(true);
+  drawVisible(built);
   await settle(layer, () => expect(live.visible).toBe(false));
+  void layer.dispose?.();
+});
+
+test("a fine level from one phone cannot hide another phone's coarse build", async () => {
+  const { layer, live, push } = await finishedBuild();
+  const built = layer.group.getObjectByName("mesh-lod")!;
+  push({ id: "real:a:lod1", layer: "real", class: "mesh-lod", lod: 1, url: "/fine.glb" });
+  await settle(layer, () => expect(built.children).toHaveLength(2));
+  drawVisible(built);
+  layer.frame?.(Infinity);
+  layer.packet?.("b", decode(new Uint8Array(wall())), 0);
+  push({ id: "real:b:lod0", layer: "real", class: "mesh-lod", lod: 0, url: "/b.glb" });
+  await settle(layer, () => expect(built.children).toHaveLength(3));
+  expect(live.children).toHaveLength(1);
+  expect(built.children[2]?.visible).toBe(true);
+  drawVisible(built);
+  layer.frame?.(Infinity);
+  expect(live.visible).toBe(false);
+  expect(built.children.map((tile) => tile.visible)).toEqual([false, true, true]);
+  void layer.dispose?.();
+});
+
+test("queued previews keep their arrival head across a build and a same-phone revisit", async () => {
+  const { context, push } = fixture([]);
+  const tri = glb([-0.5, -0.5, -2, 0.5, -0.5, -2, 0.5, 0.5, -2], [0, 1, 2]);
+  const layer = real({ ...context, bytes: () => Promise.resolve(tri) });
+  const live = layer.group.userData.mesh as Group;
+  const built = layer.group.getObjectByName("mesh-lod")!;
+  const packet = decode(new Uint8Array(wall()));
+  if (packet.kind !== "add") throw Error("Expected a wall");
+  for (let anchor = 1; anchor <= 12; anchor++) layer.previewMesh?.("a", { ...packet, anchor });
+  push({ id: "real:a:lod0", layer: "real", class: "mesh-lod", lod: 0, url: "/a.glb" });
+  layer.frame?.(Infinity);
+  await vi.waitFor(() => expect(built.children).toHaveLength(1));
+  expect(live.children).toHaveLength(4);
+  layer.packet?.("a", { ...packet, anchor: 13 }, 0);
+  drawVisible(built);
+  layer.frame?.(Infinity);
+  expect(live.children).toHaveLength(1);
+  expect(live.visible).toBe(true);
+  layer.frame?.(Infinity);
+  expect(live.children).toHaveLength(1);
   void layer.dispose?.();
 });
 
@@ -282,6 +381,7 @@ test("a late build only replaces its own scan in a mixed whole-place bundle", as
   });
   const live = layer.group.userData.mesh as Group;
   await settle(layer, () => expect(live.getObjectByName("lod")).toBeDefined());
+  drawVisible(live);
   push({
     id: "real:a:lod0",
     layer: "real",
@@ -290,6 +390,14 @@ test("a late build only replaces its own scan in a mixed whole-place bundle", as
     url: "/api/v1/scenes/place/previews/3",
   });
   await settle(layer, () => expect(stats.realLod).toBe("0"));
+  expect(live.getObjectByName("lod")).toBeDefined();
+  drawVisible(layer.group.getObjectByName("mesh-lod")!);
+  await settle(layer, () => expect(live.children).toHaveLength(2));
+  const stale = live.getObjectByName("lod-stale");
+  expect(stale).toBeDefined();
+  const old = stale!.children[0]!.children[0] as Mesh;
+  expect((old.material as ShaderMaterial).polygonOffsetFactor).toBeGreaterThan(0);
+  drawVisible(live);
   await settle(layer, () => expect(live.children.map((node) => node.position.x)).toEqual([1]));
   expect(live.visible).toBe(true);
   expect(bytes.mock.calls.map(([path]) => path)).toEqual(["/bundle", "/previews/3"]);
@@ -334,4 +442,60 @@ test("mesh-lod rows: tolerant fields, coarse first, nearest first within a level
   expect([...coarse.visible]).toEqual([0]);
   const level1 = plan(rows, new Set([rows[2]!.key, rows[0]!.key, rows[1]!.key]), eye);
   expect([...level1.visible]).toEqual([1]);
+});
+
+test("a full projection draws before the thumbnail binding is retired", async () => {
+  const { context, stats } = fixture([{ version: 1, pose: [0, 0, 0, 0, 0, 0, 1] }]);
+  const layer = real(context);
+  await settle(layer, () => expect(stats.realTextured).toBe("1"));
+  const cell = (layer.group.userData.mesh as Group).children[0]!;
+  const surface = cell.children[0]!;
+  const draw = (node: typeof surface) =>
+    node.onAfterRender(...([] as unknown as Parameters<typeof node.onAfterRender>));
+  draw(surface);
+  await settle(layer, () => expect(stats.realFull).toBe("1"));
+  expect(cell.children).toHaveLength(2);
+  const sharper = cell.children[1]!;
+  draw(sharper);
+  layer.frame?.(Infinity);
+  expect(cell.children).toHaveLength(1);
+  expect(stats.photoLevel).toBe("full");
+  void layer.dispose?.();
+});
+
+test("a revised photo cannot clear a drawn projection while its replacement is unavailable", async () => {
+  const { context, stats, push, calls } = fixture([{ version: 1, pose: [0, 0, 0, 0, 0, 0, 1] }]);
+  const layer = real(context);
+  await settle(layer, () => expect(stats.realTextured).toBe("1"));
+  const group = layer.group.userData.mesh as Group;
+  drawVisible(group);
+  push({ id: "kf:a:1", layer: "photo", class: "keyframe", version: 2 });
+  layer.frame?.(Infinity);
+  expect(calls).toContain("2@160");
+  expect(stats.realTextured).toBe("1");
+  void layer.dispose?.();
+});
+
+test("a different phone's build cannot retire the current scan", async () => {
+  const { context, push, stats } = fixture([]);
+  const tri = glb([-0.5, -0.5, -2, 0.5, -0.5, -2, 0.5, 0.5, -2], [0, 1, 2]);
+  const layer = real({ ...context, bytes: () => Promise.resolve(tri) });
+  layer.packet?.("a", decode(new Uint8Array(wall())), 0);
+  const built = layer.group.getObjectByName("mesh-lod")!;
+  for (const [index, sensor] of ["b", "a"].entries()) {
+    push({
+      id: "real:" + sensor + ":lod0",
+      version: 101 + index,
+      layer: "real",
+      class: "mesh-lod",
+      lod: 0,
+      url: "/builds/" + sensor + ".glb",
+    });
+    await settle(layer, () => expect(built.children).toHaveLength(index + 1));
+    expect(stats.realLive).toBe("true");
+    drawVisible(built);
+    layer.frame?.(Infinity);
+    expect(stats.realLive).toBe(sensor === "a" ? "false" : "true");
+  }
+  void layer.dispose?.();
 });

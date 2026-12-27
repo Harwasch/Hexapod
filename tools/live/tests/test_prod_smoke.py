@@ -222,3 +222,16 @@ def test_cold_needs_a_fly_token(capsys, monkeypatch):
     monkeypatch.setattr("sys.argv", ["prod_smoke", "https://api", "--cold"])
     with pytest.raises(SystemExit):
         asyncio.run(smoke.main())
+
+
+@pytest.mark.parametrize("role", ["preview", "sensor"])
+async def test_phone_create_accepts_pending_and_admitted_grants(role):
+    http = MagicMock()
+    scene, phone = str(uuid4()), str(uuid4())
+    response = http.post.return_value.__aenter__.return_value
+    response.raise_for_status = MagicMock()
+    response.json = AsyncMock(return_value={"sceneId": scene, "identity": f"{role}:{phone}"})
+    report = {}
+    assert await smoke.create(http, "local", str(uuid4()), report, {"provisional": True}) == scene
+    assert report["phone"] == phone
+    http.get.assert_not_called()

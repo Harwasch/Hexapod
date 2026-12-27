@@ -50,7 +50,7 @@ export interface Skin {
     geometry: T.BufferGeometry,
     color: number,
     pose?: number[],
-  ): { node: T.Object3D; back(): void; dispose(): void };
+  ): { node: T.Object3D; back(reason: "depth" | "stale"): void; dispose(): void };
   dispose?(): void;
 }
 
@@ -103,11 +103,56 @@ export function grey({ cutaway }: Pick<Context, "cutaway">): Skin {
   };
 }
 
+/** A Real chunk may split into multiple projection cells. Wait for all of
+ * them, including those that still have photo selection work outstanding. */
+export function afterDraw(root: T.Object3D, done: () => void) {
+  let remaining = 0;
+  root.traverse((node) => {
+    if (!(node instanceof T.Mesh)) return;
+    remaining++;
+    const after = node.onAfterRender.bind(node);
+    node.onAfterRender = function (...args) {
+      node.onAfterRender = after;
+      after(...args);
+      if (--remaining === 0) done();
+    };
+  });
+}
+
+// Warm a replacement without drawing two coplanar surfaces into the same
+// buffers. Capture only the original meshes, excluding later photo passes.
+function stageReplacement(root: T.Object3D) {
+  const restore: (() => void)[] = [];
+  root.traverse((node) => {
+    if (node instanceof T.Mesh) {
+      const material = node.material as T.Material;
+      const { colorWrite, depthWrite } = material;
+      const { frustumCulled } = node;
+      material.colorWrite = material.depthWrite = false;
+      node.frustumCulled = false;
+      node.userData.pick = false;
+      restore.push(() => {
+        material.colorWrite = colorWrite;
+        material.depthWrite = depthWrite;
+        node.frustumCulled = frustumCulled;
+        node.userData.pick = true;
+      });
+    } else if (node instanceof T.LineSegments) {
+      node.visible = false;
+      restore.push(() => {
+        node.visible = true;
+      });
+    }
+  });
+  return () => restore.forEach((fn) => fn());
+}
+
 export const mesh: Factory = (context) => meshWith(context, grey(context));
 
 interface MeshLayer extends Layer {
   /** Whether any live surfaces are drawn or waiting to load. */
   frame: (ms: number, build?: BuildCoverage) => boolean;
+  leave: (id: string, stopped?: boolean) => void;
 }
 
 export function meshWith(
@@ -117,41 +162,106 @@ export function meshWith(
   // The coarse level shares the manifest's budget; finer levels get longer.
   const deadline = lodDeadline ?? Date.now() + LOD_FALLBACK_MS;
   const group = new T.Group();
-  const anchors = new Map<string, () => void>();
   const surface = skin.surface.bind(skin);
-  const boxes = new Map<string, T.Box3>();
-  function draw(key: string, geometry: T.BufferGeometry, color: number, pose?: number[]) {
+  type Part = ReturnType<typeof surface>;
+  interface Anchor {
+    part: Part;
+    box: T.Box3;
+    drawn: boolean;
+    previous?: Part;
+    reveal?: () => void;
+  }
+  const anchors = new Map<string, Anchor>();
+  const finished = new Set<string>();
+  function drop(key: string) {
+    incoming.delete(key);
+    transient.delete(key);
+    const anchor = anchors.get(key);
+    anchor?.part.dispose();
+    anchor?.previous?.dispose();
+    anchors.delete(key);
+    finished.delete(key);
+  }
+  function draw(
+    key: string,
+    geometry: T.BufferGeometry,
+    color: number,
+    pose?: number[],
+    replaces = key,
+  ) {
     const part = surface(geometry, color, pose);
-    anchors.get(key)?.();
+    if (geometry.hasAttribute("uv")) part.back("depth");
+    const old = anchors.get(replaces);
+    // At most one displayed part and one candidate, even when culled for minutes.
+    const previous = old?.previous ?? (old?.drawn ? old.part : undefined);
+    if (old && old.part !== previous) old.part.dispose();
+    anchors.delete(replaces);
+    finished.delete(replaces);
     group.add(part.node);
-    anchors.set(key, () => {
-      part.dispose();
-      boxes.delete(key);
-    });
     geometry.computeBoundingBox();
     part.node.updateMatrix();
     const box = (geometry.boundingBox ?? new T.Box3()).clone().applyMatrix4(part.node.matrix);
-    boxes.set(key, box);
-    // A batch drawn over a held copy replaces it, whatever its anchor.
+    const anchor: Anchor = { part, box, drawn: false, previous };
+    if (previous) anchor.reveal = stageReplacement(part.node);
+    anchors.set(key, anchor);
+    afterDraw(part.node, () => {
+      if (anchors.get(key) !== anchor) return;
+      anchor.drawn = true;
+      finished.add(key);
+      invalidate();
+    });
+    if (held.has(key)) return;
+    // A superseded candidate that never drew has no visible pixels to retain.
     for (const other of held.keys()) {
-      const was = boxes.get(other);
-      if (other !== key && was && covers(was, box)) release(other);
+      const was = anchors.get(other);
+      if (other !== key && was && !was.drawn && !was.previous && covers(was.box, box))
+        release(other);
     }
   }
-  const saved = new Map<string, { version: number; abort: AbortController }>();
+  function finishDraws() {
+    // Stage waits on the preceding WebGL fence before starting this frame.
+    for (const key of finished) {
+      const anchor = anchors.get(key);
+      if (!anchor) continue;
+      if (anchor.previous) {
+        anchor.reveal?.();
+        anchor.reveal = undefined;
+        anchor.previous.dispose();
+        anchor.previous = undefined;
+        invalidate();
+      }
+      if (held.has(key)) continue;
+      for (const other of held.keys()) {
+        const was = anchors.get(other);
+        if (other !== key && was && covers(was.box, anchor.box)) release(other);
+      }
+    }
+    finished.clear();
+  }
+  interface Read {
+    version: number;
+    abort: AbortController;
+    result?: "loaded" | "failed";
+  }
+  const saved = new Map<string, Read>();
   let pending = 0;
   let closed = false;
   // Scene head when each packet arrived. Phone clocks cannot date a packet
   // relative to a build, and a packet can precede its durable row.
   const raw = new Map<string, number>();
-  const held = new Map<string, { since: number; head: number; cancel: () => void }>();
-  function hold(key: string) {
+  const held = new Map<
+    string,
+    { since: number; head: number; stopped: boolean; cancel: () => void }
+  >();
+  function hold(key: string, stopped = false) {
     const head = raw.get(key);
-    if (head === undefined || !raw.delete(key) || !anchors.has(key)) return;
+    if (head === undefined) return;
+    raw.delete(key);
     // Wake the frame that ends the grace of a copy with no stored row.
     const grace = setTimeout(invalidate, GRACE_MS);
     held.set(key, {
       head,
+      stopped,
       since: Date.now(),
       cancel() {
         clearTimeout(grace);
@@ -163,22 +273,25 @@ export function meshWith(
     if (!hold) return;
     hold.cancel();
     held.delete(key);
-    anchors.get(key)?.();
-    anchors.delete(key);
+    drop(key);
   }
 
   // Coarse first: the whole place at the lowest level in one read, then finer
   // levels replace it. Chunks committed after the manifest load individually.
   let covered = 0;
   let levels = 0;
-  let coarse: { dispose: () => void; push: () => void } | undefined;
+  interface Level {
+    drawn: boolean;
+    dispose(): void;
+    push(): void;
+  }
+  let coarse: Level | undefined;
+  let lower: Level | undefined;
   // The whole-place level after a covered chunk changed: still drawn, behind,
-  // until every chunk it stood for is on screen on its own.
-  let stale: { dispose: () => void; push: () => void } | undefined;
+  // until each replacement chunk draws or its revision cannot be loaded.
+  let stale: Level | undefined;
   const lodAbort = new AbortController();
   const coveredVersions = new Set<number>();
-  // Chunk revisions on screen (or given up on), for the stale level's swap.
-  const shown = new Map<string, number>();
   function fallback() {
     lodAbort.abort();
     if (coarse) {
@@ -213,18 +326,28 @@ export function meshWith(
       const parts = meshBundle(data).map((p) => surface(triangles(p), p.color));
       if (!parts.length) throw Error("Empty mesh level");
       for (const part of parts) node.add(part.node);
-      coarse?.dispose();
+      if (coarse?.drawn) {
+        lower?.dispose();
+        lower = coarse;
+        lower.push();
+      } else coarse?.dispose();
       group.add(node);
-      coarse = {
+      const current: Level = {
+        drawn: false,
         dispose() {
           parts.forEach((part) => part.dispose());
           node.removeFromParent();
         },
         push() {
           node.name = "lod-stale";
-          for (const part of parts) part.back();
+          for (const part of parts) part.back("stale");
         },
       };
+      coarse = current;
+      afterDraw(node, () => {
+        current.drawn = true;
+        invalidate();
+      });
       levels++;
       group.userData.lod = levels;
       invalidate();
@@ -243,25 +366,57 @@ export function meshWith(
     if (!coarse) fallback();
   });
 
+  const incoming = new Map<string, { packet: Chunk; stored: string }>();
+  const transient = new Set<string>();
+  function enqueue(id: string, packet: Chunk, preview: boolean) {
+    if (closed || !packet.indices.length) return;
+    const stored = "mesh:" + id + ":" + String(packet.anchor);
+    const key = "\0live:" + id + ":" + String(packet.anchor);
+    if (preview && (raw.has(key) || held.has(key) || saved.has(stored))) return;
+    held.get(key)?.cancel();
+    held.delete(key);
+    raw.set(key, state.store.getState().version);
+    if (preview) transient.add(key);
+    else transient.delete(key);
+    incoming.set(key, { packet, stored });
+    invalidate();
+  }
+  function flush() {
+    let count = 0;
+    for (const [key, { packet, stored }] of incoming) {
+      incoming.delete(key);
+      saved.get(stored)?.abort.abort();
+      saved.delete(stored);
+      draw(key, triangles(packet), packet.color, undefined, anchors.has(stored) ? stored : key);
+      if (++count === 4) break;
+    }
+    if (incoming.size) invalidate();
+  }
+
   const where = new T.Vector3();
   return {
     group,
     frame(ms, build) {
-      if (!group.visible || !ready) return group.children.length > 0;
-      const rows = build?.live ?? state.at(ms).elements;
+      if (!group.visible) return group.children.length > 0 || incoming.size > 0;
+      if (coarse?.drawn && lower) {
+        lower.dispose();
+        lower = undefined;
+      }
+      finishDraws();
       if (build) {
-        // Whole-place bundles mix sensors. The finished build now provides
-        // the fallback surface while surviving chunks load individually.
-        if (covered) fallback();
-        stale?.dispose();
-        stale = undefined;
+        // Discard covered packets even if they are still waiting for a frame.
         for (const [key, head] of raw) {
           if (head >= build.builtThrough(key)) continue;
           raw.delete(key);
-          anchors.get(key)?.();
-          anchors.delete(key);
+          drop(key);
         }
       }
+      flush();
+      if (!ready) return group.children.length > 0 || incoming.size > 0;
+      const rows = build?.live ?? state.at(ms).elements;
+      // Bundles mix sensors. Keep the stale level behind the surviving
+      // chunks until each has drawn or its read has failed.
+      if (build && covered) fallback();
       if (covered) {
         // A whole-place packet has no sensor IDs. If any covered anchor
         // disappears or is restored, redraw the surviving revisions separately.
@@ -279,25 +434,38 @@ export function meshWith(
           e.layer === "mesh" &&
           e.class === "chunk" &&
           (!covered || e.version > covered) &&
-          !raw.has(liveKey(e.id) ?? ""),
+          (!raw.has(liveKey(e.id) ?? "") || transient.has(liveKey(e.id) ?? "")),
       );
       const persisted = rows.some((e) => e.layer === "mesh" && e.class === "chunk");
-      // Use measured depth surfaces for older scans with no anchor archive.
-      const wanted = new Map(
-        (raw.size || persisted || covered
-          ? chunks
-          : rows.filter((e) => e.layer === "photo" && e.class === "keyframe")
-        ).map((e) => [e.id, e]),
-      );
+      // Keep depth behind the actual triangles, so each fragment yields
+      // independently. Bound the live fallback even on a long recording.
+      // Don't fetch every historical grid alongside a saved mesh on reload.
+      const photos = rows.filter((e) => e.layer === "photo" && e.class === "keyframe");
+      const grids =
+        persisted || covered
+          ? photos.filter((e) => saved.has(e.id)).slice(-12)
+          : raw.size
+            ? photos.slice(-12)
+            : photos;
+      const wanted = new Map([...chunks, ...grids].map((e) => [e.id, e]));
       const now = Date.now();
       const stored = held.size
         ? new Map(rows.filter((e) => e.layer === "mesh").map((e) => [e.id, e]))
         : undefined;
-      for (const [key, { since, head }] of held) {
+      for (const [key, { since, head, stopped }] of held) {
         const id = "mesh:" + key.slice("\0live:".length);
         const row = stored?.get(id);
-        const drawn = anchors.has(id) || (!!row && !!coarse && row.version <= covered);
-        if (drawn || (build && head < build.builtThrough(key)) || (!row && now - since >= GRACE_MS))
+        const drawn =
+          anchors.get(id)?.drawn === true ||
+          (!!row && (coarse?.drawn === true || lower?.drawn === true) && row.version <= covered);
+        // Stop can return to a drawn build when there is no surviving stored
+        // chunk. A disconnect alone still gets the full grace period.
+        const through = build?.builtThrough(key) ?? 0;
+        if (
+          drawn ||
+          head < through ||
+          (!row && ((stopped && through > 0) || now - since >= GRACE_MS))
+        )
           release(key);
       }
       for (const [id, job] of saved)
@@ -305,19 +473,30 @@ export function meshWith(
           job.abort.abort();
           // At the live head a queued replacement can take several frames.
           // Keep the old surface until draw swaps it. Never do this on rewind.
-          if (ms === Infinity && wanted.get(id)?.layer === "mesh" && anchors.has(id)) continue;
+          if (
+            ms === Infinity &&
+            anchors.has(id) &&
+            (wanted.get(id)?.layer === "mesh" || incoming.has(liveKey(id) ?? ""))
+          )
+            continue;
           saved.delete(id);
-          shown.delete(id);
-          anchors.get(id)?.();
-          anchors.delete(id);
+          drop(id);
         }
       if (
         stale &&
-        [...wanted.values()].every(
-          (e) => shown.get(e.id) === e.version || raw.has(liveKey(e.id) ?? ""),
-        )
+        rows.every((e) => {
+          if (e.layer !== "mesh" || e.class !== "chunk") return true;
+          if (anchors.get(liveKey(e.id) ?? "")?.drawn) return true;
+          const job = saved.get(e.id);
+          return (
+            job?.version === e.version &&
+            (job.result === "failed" || (job.result === "loaded" && anchors.get(e.id)?.drawn))
+          );
+        })
       ) {
         stale.dispose();
+        lower?.dispose();
+        lower = undefined;
         stale = undefined;
       }
       // Nearest first, so the view the user is looking at fills in first.
@@ -332,24 +511,31 @@ export function meshWith(
         if (pending >= CONCURRENT) break;
         const id = e.id;
         const abort = new AbortController();
-        saved.set(id, { version: e.version, abort });
+        const job: Read = { version: e.version, abort };
+        saved.set(id, job);
         pending++;
         void preview(e.version, abort.signal)
           .then((data) => {
             if (abort.signal.aborted) return;
-            shown.set(id, e.version);
             if (e.layer === "photo") draw(id, depthPatch(data).geometry, 0xb4c6d8, e.pose);
             else {
               const p = decode(new Uint8Array(data));
-              if ((p.kind !== "add" && p.kind !== "update") || !p.indices.length) return;
-              draw(id, triangles(p), p.color, e.pose);
+              if ((p.kind !== "add" && p.kind !== "update") || !p.indices.length) {
+                job.result = "failed";
+                return;
+              }
               const key = liveKey(id);
+              if (key && transient.delete(key)) {
+                raw.delete(key);
+                incoming.delete(key);
+              }
+              draw(id, triangles(p), p.color, e.pose, key && anchors.has(key) ? key : id);
+              job.result = "loaded";
               if (key) release(key);
             }
           })
           .catch(() => {
-            /* A corrupt revision must not break the remaining anchors. */
-            if (!abort.signal.aborted) shown.set(id, e.version);
+            if (!abort.signal.aborted) job.result = "failed";
           })
           .finally(() => {
             pending--;
@@ -366,31 +552,27 @@ export function meshWith(
         if (!closed) invalidate();
         return;
       }
-      release(key);
-      // The room copy is newer than the saved revision of the same anchor.
-      const stored = "mesh:" + id + ":" + String(p.anchor);
-      anchors.get(stored)?.();
-      anchors.delete(stored);
-      saved.get(stored)?.abort.abort();
-      saved.delete(stored);
-      raw.set(key, state.store.getState().version);
-      draw(key, triangles(p), p.color);
+      enqueue(id, p, false);
     },
-    leave(id) {
+    previewMesh(id, p) {
+      enqueue(id, p, true);
+    },
+    leave(id, stopped) {
       // No gap: each live copy goes only once its stored chunk is on screen.
-      for (const key of raw.keys()) if (key.startsWith("\0live:" + id + ":")) hold(key);
+      for (const key of raw.keys()) if (key.startsWith("\0live:" + id + ":")) hold(key, stopped);
       if (!closed) invalidate();
     },
     dispose() {
       closed = true;
       lodAbort.abort();
       coarse?.dispose();
+      lower?.dispose();
       stale?.dispose();
       saved.forEach((job) => job.abort.abort());
       held.forEach((hold) => hold.cancel());
       held.clear();
-      anchors.forEach((remove) => remove());
-      anchors.clear();
+      for (const key of anchors.keys()) drop(key);
+      incoming.clear();
       skin.dispose?.();
     },
   };
