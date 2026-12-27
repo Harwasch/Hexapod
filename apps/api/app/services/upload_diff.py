@@ -99,7 +99,17 @@ def held(
     deadline = time.monotonic() + 10
     offered = {(f.path, f.bytes, f.sha256) for f in files if f.sha256}
     stored: set[tuple[str, int, str]] = set()
-    for segment in bundle_segments.complete(db, bundle_id, device, lock=True):
+    segments = bundle_segments.complete(db, bundle_id, device, lock=True)
+    # Pin optional photos for later rebuilds. Never spend the archive diff's
+    # storage deadline downloading JPEGs, or vouch for them as archive bytes.
+    photos = [segment for segment in segments if bundle_segments.is_photo(segment)]
+    pin = 0 < len(photos) <= bundle_segments.MAX_PHOTOS and bundle_segments.photos_enabled()
+    if pin:
+        for segment in photos:
+            segment.promised = True
+    for segment in segments:
+        if bundle_segments.is_photo(segment):
+            continue
         if time.monotonic() >= deadline:
             break
         matched = bundle_segments.verified(storage, segment).intersection(offered)
@@ -107,7 +117,7 @@ def held(
             segment.promised = True
             stored.update(matched)
     # Commit the promise before a sweep can see these rows again.
-    if stored:
+    if stored or pin:
         db.commit()
     return [f for f in files if f.sha256 and (f.path, f.bytes, f.sha256) in stored]
 

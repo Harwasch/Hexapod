@@ -4,7 +4,7 @@ import logging
 import uuid
 from typing import Annotated, Any
 
-from fastapi import APIRouter, BackgroundTasks, Query, Request, status
+from fastapi import APIRouter, BackgroundTasks, Query, Request, Response, status
 from fastapi.responses import RedirectResponse
 
 from app.api.deps import (
@@ -292,7 +292,10 @@ def begin_segment(
     db: DbSession,
     storage: Storage,
     request: Request,
+    response: Response,
 ) -> SegmentUpload:
+    if bundle_segments.photos_enabled():
+        response.headers["X-Hex-Phone-Photos"] = "1"
     phone = request.state.api_credential == "phone"
     return bundle_segments.register(
         db, storage, bundle_id, segment_id, payload, device_hash(request), phone=phone
