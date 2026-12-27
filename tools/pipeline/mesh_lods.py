@@ -8,8 +8,8 @@ surface, refinement and texture, then publishes levels the web can draw at once:
   when OpenMVS needs more than one), so a place opens on one small download;
 - lod 1: the full textured mesh, simplified by gltfpack to at most `fine_triangles`
   (counted after packing, packed again when gltfpack stops short, refused if it never fits);
-- a focus build (Make it better, Focus area) writes one finer level, `focus_lod`, cropped
-  to the focus sphere, instead of the two above.
+- cached refinements write the complete fine level only. An uncached focus build
+  writes a separate `focus_lod` crop over the room.
 
 Every level is held to its ceiling the same way: lod 0 to `coarse_triangles`, lod 1 and a
 focus level to `fine_triangles`.
