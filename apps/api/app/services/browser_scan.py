@@ -99,6 +99,9 @@ def recording_ready(
         return None
     metadata = capture.metadata_ or {}
     place = scene(db, _id(metadata, "sceneId"), lock=True)
+    # The page named the place in the capture's metadata, which any signed-in uploader can write.
+    if capture.owner_id != place.owner_id:
+        raise NotFoundError("scene", place.id)
     # The place's lock serializes two completions of one capture.
     db.refresh(capture)
     if db.scalar(select(SceneScan.id).where(SceneScan.capture_id == capture_id)):
