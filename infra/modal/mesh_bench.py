@@ -404,13 +404,23 @@ def _download(prefix, target):
 @app.function(
     image=pose_image, secrets=[SECRET], cpu=4, memory=8192, timeout=7200, ephemeral_disk=524288
 )
-def repose(volume_id, frames, meta):
-    """The recipe's pose stage from this checkout, written to the volume as `poses`."""
+def repose(volume_id, frames, meta, scale_limit=0.0):
+    """The recipe's pose stage from this checkout, written to the volume as `poses`.
+
+    `scale_limit`: stand-in for `arkit_refine.MAX_SCALE_DELTA`, to see what a refinement
+    the real limit refuses is worth.
+    """
     sys.path[:0] = ["/opt/pipeline", "/opt/captures"]
     import subprocess
 
     import arkit_ingest
 
+    if scale_limit:
+        source = Path("/opt/pipeline/arkit_refine.py")
+        text = source.read_text()
+        line = next(x for x in text.splitlines() if x.startswith("MAX_SCALE_DELTA = "))
+        source.write_text(text.replace(line, f"MAX_SCALE_DELTA = {scale_limit}"))
+        arkit_ingest.arkit_refine.MAX_SCALE_DELTA = scale_limit
     root = Path("/tmp/pose")
     _download(frames, root / "frames")
     _download(meta, root / "meta")
@@ -440,7 +450,7 @@ def repose(volume_id, frames, meta):
     Context.work_dir.mkdir(parents=True)
     began = time.monotonic()
     outcome = arkit_ingest.pose(Context())
-    with modal.Volume.from_id(volume_id).batch_upload() as batch:
+    with modal.Volume.from_id(volume_id).batch_upload(force=True) as batch:
         batch.put_directory(str(root / "out/poses"), "/poses")
     report = json.loads((root / "out/poses/poses.json").read_text())["refinement"]
     return {
@@ -812,14 +822,34 @@ def score(volume_id, variants):
 
 
 @app.local_entrypoint()
-def main(frames, meta, upload, poses="", variants="new,nofill,old", out="mesh-bench", segments=""):
+def main(
+    frames,
+    meta,
+    upload,
+    poses="",
+    variants="new,nofill,old",
+    out="mesh-bench",
+    segments="",
+    solves: int = 0,
+    scale_limit: float = 0.0,
+):
     names = variants.split(",")
     target = Path(out)
     target.mkdir(parents=True, exist_ok=True)
+    if solves:
+        # Only the cameras, that many times side by side: how much does the solve vary?
+        with modal.Volume.ephemeral() as volume:
+            calls = [
+                repose.spawn(volume.object_id, frames, meta, scale_limit) for _ in range(solves)
+            ]
+            found = [call.get() for call in calls]
+        (target / "solves.json").write_text(json.dumps(found, indent=1))
+        print(json.dumps(found, indent=1))
+        return
     with modal.Volume.ephemeral() as volume:
         volume_id = volume.object_id
         if not poses:
-            posed = repose.remote(volume_id, frames, meta)
+            posed = repose.remote(volume_id, frames, meta, scale_limit)
             (target / "pose.json").write_text(json.dumps(posed, indent=1))
             print("posed", posed)
         ready = prepare.remote(volume_id, frames, poses, meta, upload, segments)
