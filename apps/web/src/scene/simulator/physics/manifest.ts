@@ -212,8 +212,9 @@ export function withSandbox(manifest: Manifest, sandbox: SimObject[]) {
   const objects: ManifestObject[] = [...manifest.objects];
   for (const s of sandbox) {
     if (s.hidden) hidden.add(s.id);
-    poses.set(s.id, physicsPose(s.offset));
     const built = byId.get(s.id);
+    const seed = built?.version === s.version && !s.hidden ? s.liveOffset : undefined;
+    poses.set(s.id, physicsPose(seed ?? s.offset));
     if (built && (built.version === undefined || built.version === s.version)) continue;
     const parts = partsFromTriangles(s.positions, s.indices);
     if (!parts.length) continue;

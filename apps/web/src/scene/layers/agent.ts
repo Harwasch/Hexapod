@@ -8,10 +8,10 @@ import { modelPrefix } from "../store";
 import { AgentPanel, type Entry, type Item } from "./AgentPanel";
 import type { Factory } from "./layer";
 import { isBrowserSession } from "../api";
-import { matrix, moved, turned, type Offset } from "../simulator/pose";
+import { fromMatrix, matrix, moved, turned, type Offset } from "../simulator/pose";
 import { editor, offsetOf } from "../simulator/edits";
 import { provide, triangles as flatten, type SimObject } from "../simulator/objects";
-import { pickSpot, type Vec3 } from "../simulator/robots";
+import { pickSpot, robotRun, type Vec3 } from "../simulator/robots";
 import { robotStage } from "../simulator/robotStage";
 
 type Drawn = Item & { node: T.Group; live?: Entry; delta?: T.Matrix4; abort?: AbortController };
@@ -381,7 +381,19 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
       let shape = shapes.get(row.node);
       if (!shape) shapes.set(row.node, (shape = flatten(row.node)));
       const { offset, hidden: gone } = current(row);
-      return { id: row.element.id, offset, hidden: gone, version: row.element.version, ...shape };
+      // Read once when the run starts. The displayed node may already be a playback pose.
+      const liveOffset =
+        row.delta && !overrides.has(row.element.id) && !gone
+          ? fromMatrix(row.delta.clone().multiply(matrix(offset)))
+          : undefined;
+      return {
+        id: row.element.id,
+        offset,
+        liveOffset,
+        hidden: gone,
+        version: row.element.version,
+        ...shape,
+      };
     }),
   );
   host.addEventListener("pointerdown", pointer, { capture: true });
@@ -455,13 +467,16 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
         if (row.live !== live) {
           row.live = live;
           row.delta = objectDelta(e, live);
-          place(row);
+          if (!robotRun.getState().run) place(row);
           dirty = true;
         }
       }
       const chosen = selected ? items.get(selected) : undefined;
       const nextLabel =
-        chosen?.live && chosen.delta && !overrides.has(chosen.element.id)
+        !robotRun.getState().run &&
+        chosen?.live &&
+        chosen.delta &&
+        !overrides.has(chosen.element.id)
           ? liveLabel(chosen.live, ms)
           : undefined;
       if (nextLabel && !Number.isFinite(ms)) ageTimer = setTimeout(invalidate, 1000);

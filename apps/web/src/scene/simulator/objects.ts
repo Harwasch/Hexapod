@@ -6,6 +6,8 @@ export interface SimObject {
   id: string;
   /** Rigid transform on top of the object as built ([x,y,z,qx,qy,qz,qw]); null = as built. */
   offset: Offset | null;
+  /** At run start, delta × owner offset. Only valid for exactly matching manifest parts. */
+  liveOffset?: Offset;
   hidden: boolean;
   version: number;
   /** Triangles in the object's as-built frame (offset not applied). */

@@ -2,6 +2,9 @@ import { act } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import { PerspectiveCamera, type WebGLRenderer } from "three";
 import { memory, type Element } from "../store";
+import { simulatorObjects } from "../simulator/objects";
+import { withSandbox } from "../simulator/physics/manifest";
+import { rotate } from "../simulator/physics/frame";
 import { agent } from "./agent";
 
 function setup(extra: Partial<Element> & Record<string, unknown> = {}) {
@@ -114,6 +117,36 @@ test("a held pose moves only its matching mesh, including on a seek", async () =
   expect(centre(10).x).toBeCloseTo(7);
   expect(centre(90000000).z).toBeCloseTo(-2);
   expect(layer.group.children).toHaveLength(1);
+  const snapshot = simulatorObjects();
+  const seed = (version: number) =>
+    withSandbox(
+      {
+        version: 1,
+        up: "z",
+        units: "m",
+        shell: [],
+        objects: [
+          {
+            id: chair.id,
+            version,
+            movable: true,
+            mass: 1,
+            friction: 0.5,
+            parts: [],
+          },
+        ],
+      },
+      snapshot,
+    ).poses.get(chair.id)!;
+  const body = seed(2);
+  // As-built centre [2,0.5,0] goes to [7,0.5,-2] in scene metres.
+  const point = rotate(body.quat, [2, 0, 0.5]);
+  [7, 2, 0.5].forEach((v, i) => expect(point[i]! + body.pos[i]!).toBeCloseTo(v));
+  expect(seed(1).pos[0]).toBe(1);
+  expect(snapshot[0]?.offset?.[0]).toBe(1);
+  centre(9);
+  expect(simulatorObjects()[0]?.liveOffset).toBeUndefined();
+  expect(seed(2)).toEqual(body);
   state.store.setState({ elements: [{ ...chair, version: 4 }, row] });
   act(() => layer.frame?.(12));
   expect(layer.group.getObjectByName(chair.id)?.matrix.elements[12]).toBe(1);

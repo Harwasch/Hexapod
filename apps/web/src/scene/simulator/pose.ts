@@ -19,7 +19,7 @@ export function matrix(offset: Offset | null | undefined, target = new T.Matrix4
   return target.compose(new T.Vector3(offset[0], offset[1], offset[2]), q, new T.Vector3(1, 1, 1));
 }
 
-function from(m: T.Matrix4): Offset {
+export function fromMatrix(m: T.Matrix4): Offset {
   const p = new T.Vector3(),
     q = new T.Quaternion(),
     s = new T.Vector3();
@@ -30,7 +30,7 @@ function from(m: T.Matrix4): Offset {
 
 /** Slide the object by `delta` in world space. */
 export function moved(offset: Offset | null | undefined, delta: T.Vector3): Offset {
-  return from(new T.Matrix4().makeTranslation(delta).multiply(matrix(offset)));
+  return fromMatrix(new T.Matrix4().makeTranslation(delta).multiply(matrix(offset)));
 }
 
 /** Turn the object about the vertical axis through its current centre `centre`. */
@@ -43,12 +43,12 @@ export function turned(
     .makeTranslation(centre)
     .multiply(new T.Matrix4().makeRotationY(radians))
     .multiply(new T.Matrix4().makeTranslation(centre.clone().negate()));
-  return from(spin.multiply(matrix(offset)));
+  return fromMatrix(spin.multiply(matrix(offset)));
 }
 
 /** The rigid step that takes `before` to `after`: after = delta * before. */
 export function delta(before: Offset | null, after: Offset | null): Offset {
-  return from(matrix(after).multiply(matrix(before).invert()));
+  return fromMatrix(matrix(after).multiply(matrix(before).invert()));
 }
 
 export function same(a: Offset | null | undefined, b: Offset | null | undefined) {
