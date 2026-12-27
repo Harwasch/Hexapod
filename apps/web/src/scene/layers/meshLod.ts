@@ -4,14 +4,14 @@ import type { Cutaway } from "../cutaway";
 
 /**
  * The built textured mesh (contracts.md §5): elements `layer: "real", class: "mesh-lod"`,
- * `lod: 0` one coarse GLB for the whole place, `lod: 1..n` finer tiles, each with its
+ * `lod: 0` one coarse GLB for the whole scan, `lod: 1..n` finer tiles, each with its
  * GLB url and bounds. A newer build supersedes an older one through `supersededAt`.
  *
- * Proposed fields until the API publishes the schema: `lod` and `url` on the element.
- * Also read from `attrs` or `asset`, and the url from a GLB path in `evidenceRefs`.
+ * Legacy rows may supply `lod` and `url` in `attrs` or `asset`, or a GLB path in `evidenceRefs`.
  */
 export interface LodRow {
   key: string;
+  element: Element;
   lod: number;
   url: string;
   centre: T.Vector3;
@@ -46,10 +46,32 @@ export function lodRows(elements: readonly Element[]): LodRow[] {
             ((b[2] ?? 0) + (b[5] ?? 0)) / 2,
           )
         : new T.Vector3();
-    rows.push({ key: e.id + "@" + String(e.version), lod, url, centre });
+    rows.push({ key: e.id + "@" + String(e.version), element: e, lod, url, centre });
   }
   return rows;
 }
+
+/** A whole-scan build replaces only its publisher's earlier revisions. A revisit
+ * can start before the previous build publishes. Legacy levels have no publisher. */
+export function buildCoverage(rows: readonly LodRow[], elements: readonly Element[]) {
+  const versions = new Map<string, number>();
+  for (const { element } of rows) {
+    const [kind, sensor, part] = element.id.split(":");
+    if (part === "focus") continue; // A focus tile only covers part of the scan.
+    const key = kind === "real" && sensor ? sensor : "";
+    versions.set(key, Math.max(versions.get(key) ?? 0, element.version));
+  }
+  const legacy = versions.get("") ?? 0;
+  // mesh:<sensor>:<anchor>, kf:<sensor>:<frame> and the room's live anchor keys.
+  const builtThrough = (id: string) => versions.get(id.split(":")[1] ?? "") ?? legacy;
+  const live = elements.filter(
+    (e) => (e.layer === "mesh" || e.layer === "photo") && e.version > builtThrough(e.id),
+  );
+  // Win depth ties even against the finest built tile, without drawing through walls.
+  const offset = -1 - Math.max(...rows.map((row) => row.lod));
+  return { live, builtThrough, offset };
+}
+export type BuildCoverage = ReturnType<typeof buildCoverage>;
 
 /**
  * What to draw and fetch. The live textured mesh stays until the whole coarsest level is
