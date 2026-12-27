@@ -689,3 +689,19 @@ run_stage_mesh_cpu8 = app.function(
     name="run_stage_mesh_cpu8",
     secrets=[modal.Secret.from_name("twin-object-storage")],
 )(_run)
+
+
+def _paint_model(data: bytes) -> tuple[bytes, dict[str, int]]:
+    """A published model without its orange patches (`app.scripts.repaint_models`).
+
+    No secrets and no storage: the caller has the file and keeps what comes back."""
+    if PIPELINE_DIR not in sys.path:
+        sys.path.insert(0, PIPELINE_DIR)
+    from paint_gaps import paint
+
+    return paint(data)
+
+
+paint_model = app.function(
+    image=cpu_image, cpu=2.0, memory=4096, timeout=1800, name="paint_model"
+)(_paint_model)
