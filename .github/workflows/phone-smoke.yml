@@ -8,9 +8,9 @@ on:
         type: string
         default: ""
       check:
-        description: "upload = phone key smoke (writes a test upload); before/access = read-only release check; web = public pages; sim = robot physics of each place"
+        description: "upload = phone key smoke (writes a test upload); before/access = read-only release check; web = public pages; sim = robot physics of each place; requests = recent API requests, routes and statuses only"
         type: choice
-        options: [upload, before, access, web, sim]
+        options: [upload, before, access, web, sim, requests]
         default: upload
 
 permissions:
@@ -25,7 +25,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Recent API requests
+        if: inputs.check == 'requests'
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://fly.io/install.sh | sh >/dev/null 2>&1
+          export PATH="$HOME/.fly/bin:$PATH"
+          timeout 60 flyctl logs --app twin-api --no-tail 2>/dev/null | python3 scripts/api_requests.py
       - name: Phone upload, Ask and scope refusals
+        if: inputs.check != 'requests'
         env:
           PHONE_API_TOKEN: ${{ secrets.PHONE_API_TOKEN }}
           API_WRITE_TOKEN: ${{ inputs.check != 'upload' && secrets.API_WRITE_TOKEN || '' }}
