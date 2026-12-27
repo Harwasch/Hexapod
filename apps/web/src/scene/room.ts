@@ -1,7 +1,8 @@
 import { Room, RoomEvent, Track, type RemoteParticipant, type RemoteTrack } from "livekit-client";
 import type { components } from "@twin/contracts";
 import { decode, offset, presets, type Level } from "@twin/live";
-import { SceneError, sceneBase, sceneHeaders, wakeLive, type Failure } from "./api";
+import { placed } from "./layers/liveLens";
+import { browserCamera, SceneError, sceneBase, sceneHeaders, wakeLive, type Failure } from "./api";
 import { memory, type Delta, type Snapshot } from "./store";
 import { stage } from "./stage";
 import { previewCache } from "./previews";
@@ -51,6 +52,7 @@ interface Stats {
 
 // Waits of 1, 2, 4 … 32 s: about a minute in all.
 const JOIN_RETRY_MAX_MS = 32_000;
+const BROWSER_OFFER_MS = 60_000;
 const encoder = new TextEncoder(),
   decoder = new TextDecoder();
 export function join(
@@ -74,12 +76,24 @@ export function join(
   );
   // One budget for the manifest and the coarse level together.
   const lodDeadline = Date.now() + LOD_FALLBACK_MS;
-  const view = stage(host, state, preview, api, { lod: manifest(), bytes, lodDeadline });
   const room = new Room();
   let name = "Scene",
     status = "Connecting",
     closed = false;
   const sensors = new Map<string, Sensor>();
+  let browserAllowed = false;
+  let browserIds = new Set<string>();
+  let browserCheck: AbortController | undefined;
+  let nextBrowserCheck = 0;
+  const view = stage(host, state, preview, api, {
+    lod: manifest(),
+    bytes,
+    lodDeadline,
+    cameraSource(id) {
+      const s = sensors.get(id);
+      return status === "Online" && s && placed(s, browserAllowed) ? s : undefined;
+    },
+  });
   // Discovery may precede the roster. Suppress only previously admitted
   // publishers whose identity has been retired by a place correction.
   let admitted = new Set<string>();
@@ -145,6 +159,7 @@ export function join(
     }
   }
   function notify() {
+    if (!closed) view.refreshProjection();
     if (!closed)
       update(
         name,
@@ -199,6 +214,31 @@ export function join(
     view.surfaces.place(data.scans ?? []);
     updateSensors(data.sensors);
   }
+  // Share the place offer across roster polls, including denials. A new
+  // publisher set must wait for its own decision, even if a request is in flight.
+  function refreshBrowserOffer(list: Snapshot["sensors"]) {
+    const browsers = list.filter((s) => s.kind === "browser");
+    const ids = new Set(browsers.map((s) => s.id));
+    if (ids.size !== browserIds.size || browsers.some((s) => !browserIds.has(s.id))) {
+      browserCheck?.abort();
+      browserCheck = undefined;
+      browserIds = ids;
+      browserAllowed = false;
+      nextBrowserCheck = 0;
+    }
+    const now = Date.now();
+    if (now < nextBrowserCheck || !browsers.some((s) => s.calibration)) return;
+    nextBrowserCheck = now + BROWSER_OFFER_MS;
+    browserCheck?.abort();
+    const check = new AbortController();
+    browserCheck = check;
+    void browserCamera(scene.id, check.signal).then((offer) => {
+      if (check.signal.aborted) return;
+      browserCheck = undefined;
+      browserAllowed = typeof offer?.test === "boolean";
+      view.refreshProjection();
+    });
+  }
   function updateSensors(list: Snapshot["sensors"]) {
     list = expandRoster(list);
     const current = new Set(list.map((info) => info.id));
@@ -214,6 +254,7 @@ export function join(
       }
     }
     admitted = current;
+    refreshBrowserOffer(list);
     for (const info of list) {
       retired.delete(info.id);
       const item = sensor(info.id);
@@ -343,6 +384,7 @@ export function join(
     const s = sensors.get(id);
     if (s) {
       s.level = undefined;
+      s.fixed = undefined;
       s.lastFrame = undefined;
       s.track = undefined;
       s.rate = 0;
@@ -713,6 +755,7 @@ export function join(
       clearTimeout(retry);
       clearInterval(refresh);
       closed = true;
+      browserCheck?.abort();
       pendingSeek?.abort();
       abort.abort();
       clearInterval(timer);
