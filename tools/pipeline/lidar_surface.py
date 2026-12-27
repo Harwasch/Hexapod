@@ -1,0 +1,279 @@
+"""The surface of a scan from the phone's LiDAR alone, in seconds and without a GPU.
+
+Photo depth and the surface step are 60 of the 75 minutes of a big scan's build. The phone
+already measured the shape of everything within about 5 m. This fuses those depth images
+with the solved cameras into one surface, which `TextureMesh` then paints with the sharp
+photos. Thin things and anything far away wait for the photo depth of the full build.
+
+A truncated signed distance is averaged on a grid of `voxel` metres, kept only near what
+the LiDAR saw, and its zero crossing is meshed by surface nets: one vertex per cell the
+surface passes through, one quad per grid edge it crosses.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import numpy.typing as npt
+
+import fill_depth
+import sfm
+
+F32 = npt.NDArray[np.float32]
+F64 = npt.NDArray[np.float64]
+I64 = npt.NDArray[np.int64]
+
+#: The LiDAR has a sample about every 1.5 cm at 2 m.
+VOXEL_M = 0.02
+#: Voxels along one side of a block, the unit that is stored or not.
+SIDE = 8
+#: How far from the measured surface a distance is kept, in voxels.
+BAND = 3.0
+#: Frames that must have seen a grid point. One alone may be a flying pixel.
+MIN_FRAMES = 2.0
+#: Blocks per batch when the grid is read.
+BATCH = 4096
+
+_RANGE = 1 << 20
+_AXIS = np.arange(SIDE)
+#: Offset of each voxel of a block, in the order it is stored.
+_INSIDE = np.stack(np.meshgrid(_AXIS, _AXIS, _AXIS, indexing="ij"), -1).reshape(-1, 3)
+_CORNERS = np.array([[i >> 2 & 1, i >> 1 & 1, i & 1] for i in range(8)])
+_EDGES = [(a, a | 1 << bit) for bit in range(3) for a in range(8) if not a & 1 << bit]
+
+
+class NoSurfaceError(ValueError):
+    """The scan has no usable LiDAR near its cameras."""
+
+
+def _key(at: npt.NDArray[Any]) -> I64:
+    shifted = at.astype(np.int64) + _RANGE
+    if shifted.size and (shifted.min() < 0 or shifted.max() >= 2 * _RANGE):
+        raise NoSurfaceError("scan is too large for its grid")
+    return np.asarray(((shifted[..., 0] << 42) | (shifted[..., 1] << 21)) | shifted[..., 2])
+
+
+def _unkey(key: I64) -> I64:
+    mask = 2 * _RANGE - 1
+    return np.stack([key >> 42, key >> 21 & mask, key & mask], -1) - _RANGE
+
+
+def _find(sorted_keys: I64, wanted: I64) -> I64:
+    """Row of each wanted key, or -1."""
+    at = np.minimum(np.searchsorted(sorted_keys, wanted), len(sorted_keys) - 1)
+    return np.where(sorted_keys[at] == wanted, at, -1)
+
+
+def _rays(camera: sfm.Camera, width: int, height: int) -> F64:
+    """The direction (x, y, 1) of each LiDAR pixel, through the photo's own lens."""
+    p = dict(zip(camera.param_names, camera.params, strict=True))
+    fx, fy = p.get("fx", p.get("f", 0.0)), p.get("fy", p.get("f", 0.0))
+    u, v = np.meshgrid(np.arange(width) + 0.5, np.arange(height) + 0.5)
+    u, v = u * camera.width / width, v * camera.height / height
+    goal_x, goal_y = (u - p["cx"]) / fx, (v - p["cy"]) / fy
+    x, y = goal_x.copy(), goal_y.copy()
+    for _ in range(5):  # The lens bends a pixel by a few thousandths: this converges at once.
+        seen_x, seen_y = fill_depth._distort(camera, x, y)
+        x += goal_x - (seen_x - p["cx"]) / fx
+        y += goal_y - (seen_y - p["cy"]) / fy
+    return np.dstack([x, y, np.ones_like(x)])
+
+
+class Grid:
+    def __init__(self, blocks: I64, voxel: float) -> None:
+        self.voxel = voxel
+        self.keys = blocks
+        self.at = _unkey(blocks)
+        self.value = np.zeros((len(blocks), SIDE**3), np.float32)
+        self.weight = np.zeros((len(blocks), SIDE**3), np.float32)
+
+    def add(self, rows: I64, image: sfm.Image, camera: sfm.Camera, depth: F32) -> None:
+        """Average one frame into the blocks `rows`. `depth`: metres, 0 where unknown."""
+        height, width = depth.shape
+        corner = (self.at[rows] * SIDE * self.voxel) @ image.rotation.T + image.tvec
+        points = (corner[:, None] + (_INSIDE * self.voxel) @ image.rotation.T).astype(np.float32)
+        z = points[..., 2]
+        front = z > fill_depth.NEAR_M / 2
+        safe = np.where(front, z, 1)
+        u, v = fill_depth._distort(camera, points[..., 0] / safe, points[..., 1] / safe)
+        col = np.floor(u * width / camera.width)
+        row = np.floor(v * height / camera.height)
+        front &= (col >= 0) & (row >= 0) & (col < width) & (row < height)
+        real = np.zeros_like(z)
+        real[front] = depth[row[front].astype(np.int64), col[front].astype(np.int64)]
+        band = BAND * self.voxel
+        gap = real - z
+        # Behind the surface by more than the band: hidden, so nothing is known.
+        use = (real > 0) & (gap > -band)
+        # Near readings are better: LiDAR noise grows with distance.
+        gain = np.where(use, 1 / np.maximum(real, 0.5) ** 2, 0)
+        weight = self.weight[rows]
+        total = weight + gain
+        self.value[rows] = np.where(
+            use,
+            (self.value[rows] * weight + np.minimum(gap, band) * gain) / np.maximum(total, 1e-9),
+            self.value[rows],
+        )
+        self.weight[rows] = total
+
+
+def fuse(
+    model: sfm.Model,
+    lidar: Mapping[str, npt.NDArray[Any]],
+    *,
+    voxel: float = VOXEL_M,
+    scale: float = 1.0,
+) -> tuple[F32, npt.NDArray[np.int32]]:
+    """Vertices (metres in the solved frame) and triangles. `scale`: that frame's size over
+    the LiDAR's."""
+    cameras = {c.id: c for c in model.cameras}
+    rays: dict[tuple[int, int, int], F64] = {}
+    frames = []
+    counts: dict[int, int] = {}
+    block = SIDE * voxel
+    for image in model.images:
+        stem = Path(image.name).stem
+        if f"{stem}.depth" not in lidar:
+            continue
+        raw = lidar[f"{stem}.depth"].astype(np.float32)
+        depth = np.where(fill_depth.trusted(raw, lidar[f"{stem}.confidence"]), raw * scale, 0)
+        depth = depth.astype(np.float32)
+        height, width = depth.shape
+        camera = cameras[image.camera_id]
+        look = (camera.id, width, height)
+        if look not in rays:
+            rays[look] = _rays(camera, width, height)
+        some = depth > 0
+        some[1::2] = False  # Every other row and column still lands in every block.
+        some[:, 1::2] = False
+        if not some.any():
+            continue
+        ray, z = rays[look][some], depth[some]
+        touched = []
+        for shift in (-BAND * voxel, 0.0, BAND * voxel):
+            world = (ray * (z + shift)[:, None] - image.tvec) @ image.rotation
+            # A point near a side of its block also needs the neighbour: surface nets reads
+            # one voxel further, and the band spreads sideways on a slanted wall.
+            touched.append(np.floor((world + voxel) / block))
+            touched.append(np.floor((world - voxel) / block))
+        keys = np.unique(_key(np.concatenate(touched)))
+        for key in keys.tolist():
+            counts[key] = counts.get(key, 0) + 1
+        frames.append((image, camera, depth, keys))
+    blocks = np.array(sorted(k for k, n in counts.items() if n >= MIN_FRAMES), np.int64)
+    if not len(blocks):
+        raise NoSurfaceError("no LiDAR surface was seen twice")
+    grid = Grid(blocks, voxel)
+    seen = np.zeros(len(blocks), np.int32)
+    for image, camera, depth, keys in frames:
+        rows = _find(grid.keys, keys)
+        rows = rows[rows >= 0]
+        grid.add(rows, image, camera, depth)
+        seen[rows] += 1
+    return _mesh(grid)
+
+
+def _mesh(grid: Grid) -> tuple[F32, npt.NDArray[np.int32]]:
+    """Surface nets over the stored blocks."""
+    known = grid.weight > 0
+
+    def corner_values(at: I64) -> tuple[F32, npt.NDArray[np.bool_]]:
+        """Distance and whether it is known, at grid points (any shape, 3)."""
+        rows = _find(grid.keys, _key(np.floor_divide(at, SIDE)))
+        inside = at % SIDE
+        cell = (inside[..., 0] * SIDE + inside[..., 1]) * SIDE + inside[..., 2]
+        return grid.value[rows, cell], (rows >= 0) & known[rows, cell]
+
+    cells, vertices, crossings = [], [], []
+    for start in range(0, len(grid.keys), BATCH):
+        rows = slice(start, start + BATCH)
+        # Most stored voxels are not next to the surface: skip those the value rules out.
+        near = known[rows] & (np.abs(grid.value[rows]) < 2 * grid.voxel)
+        which, inside = np.nonzero(near)
+        at = grid.at[rows][which] * SIDE + _INSIDE[inside]
+        if not len(at):
+            continue
+        value, valid = corner_values(at[:, None] + _CORNERS)
+        below = value < 0
+        for axis, corner in enumerate((4, 2, 1)):
+            crossed = valid[:, 0] & valid[:, corner] & (below[:, 0] != below[:, corner])
+            crossings.append((axis, at[crossed], below[crossed, 0]))
+        mixed = valid.all(1) & below.any(1) & ~below.all(1)
+        at, value, below = at[mixed], value[mixed], below[mixed]
+        total = np.zeros((len(at), 3), np.float32)
+        count = np.zeros((len(at), 1), np.float32)
+        for a, b in _EDGES:
+            cut = below[:, a] != below[:, b]
+            step = value[:, a] / np.where(cut, value[:, a] - value[:, b], 1)
+            point = _CORNERS[a] + step[:, None] * (_CORNERS[b] - _CORNERS[a])
+            total += np.where(cut[:, None], point, 0)
+            count += cut[:, None]
+        cells.append(_key(at))
+        vertices.append((at + total / count) * grid.voxel)
+    if not cells or not sum(map(len, cells)):
+        raise NoSurfaceError("the LiDAR never crosses a surface")
+    keys = np.concatenate(cells)
+    order = np.argsort(keys)
+    keys, points = keys[order], np.concatenate(vertices)[order]
+    faces = []
+    for axis, at, inside_first in crossings:
+        one, two = np.eye(3, dtype=np.int64)[[(axis + 1) % 3, (axis + 2) % 3]]
+        around = np.stack([at, at - one, at - one - two, at - two], 1)
+        quad = _find(keys, _key(around))
+        whole = (quad >= 0).all(1)
+        quad, flip = quad[whole], inside_first[whole]
+        # Seen from the free side, counter-clockwise. Free space has positive distance.
+        quad[flip] = quad[flip][:, ::-1]
+        faces.append(quad[:, [0, 2, 1]])
+        faces.append(quad[:, [0, 3, 2]])
+    triangles = np.concatenate(faces)
+    used, compact = np.unique(triangles, return_inverse=True)
+    return points[used].astype(np.float32), compact.reshape(-1, 3).astype(np.int32)
+
+
+def drop_specks(
+    vertices: F32, faces: npt.NDArray[np.int32], smallest: int = 200
+) -> tuple[F32, npt.NDArray[np.int32]]:
+    """Without the loose pieces of fewer than `smallest` triangles."""
+    label = np.arange(len(vertices))
+    while True:  # Each round every triangle takes its lowest label, then labels jump ahead.
+        low = label[faces].min(1)
+        before = label.copy()
+        for corner in range(3):
+            np.minimum.at(label, faces[:, corner], low)
+        label = label[label]
+        if np.array_equal(label, before):
+            break
+    owner = label[faces[:, 0]]
+    kept = faces[np.bincount(owner, minlength=len(vertices))[owner] >= smallest]
+    if not len(kept):
+        raise NoSurfaceError("the LiDAR surface is only specks")
+    used, compact = np.unique(kept, return_inverse=True)
+    return vertices[used], compact.reshape(-1, 3).astype(np.int32)
+
+
+def write_ply(path: Path, vertices: F32, faces: npt.NDArray[np.int32]) -> None:
+    head = (
+        "ply\nformat binary_little_endian 1.0\n"
+        f"element vertex {len(vertices)}\n"
+        "property float x\nproperty float y\nproperty float z\n"
+        f"element face {len(faces)}\n"
+        "property list uchar int vertex_indices\nend_header\n"
+    )
+    rows = np.empty(len(faces), np.dtype([("n", "u1"), ("v", "<i4", (3,))]))
+    rows["n"], rows["v"] = 3, faces
+    with path.open("wb") as handle:
+        handle.write(head.encode())
+        handle.write(vertices.astype("<f4").tobytes())
+        handle.write(rows.tobytes())
+
+
+def build(poses: Path, lidar: Path, target: Path, *, voxel: float, scale: float) -> dict[str, int]:
+    with np.load(lidar) as planes:
+        vertices, faces = fuse(sfm.read_model(poses), planes, voxel=voxel, scale=scale)
+    vertices, faces = drop_specks(vertices, faces)
+    write_ply(target, vertices, faces)
+    return {"vertices": len(vertices), "faces": len(faces)}

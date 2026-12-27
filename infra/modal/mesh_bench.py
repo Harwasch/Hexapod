@@ -85,6 +85,8 @@ VARIANTS = {
         "true_scale": True,
         "point_spacing": 4,
     },
+    # No photo depth: the phone's LiDAR surface, painted with the photos. CPU only.
+    "quick": {"fill_lidar": True, "refine": False, "true_scale": True, "surface": "lidar"},
     "nofill": {"surface_triangles": 1_000_000, "refine": False},
     "refined": {"fill_lidar": True, "surface_triangles": 1_000_000},
 }

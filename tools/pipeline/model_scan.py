@@ -13,6 +13,7 @@ import numpy as np
 import arkit_ingest
 import capture_bundle as bundle
 import fill_depth
+import lidar_surface
 import live
 import live_payload
 from contracts import StageContext, StageOutcome
@@ -89,6 +90,9 @@ def openmvs(ctx: StageContext, measured: float | None = None) -> Path:
       Its time grows with their number, and a surface of `surface_triangles` cannot show
       them all;
     - `refine: false`: skip RefineMesh, the slowest step for the least visible gain.
+
+    `surface: lidar` is the quick build: no photo depth and no GPU, the surface comes from
+    the phone's LiDAR (`lidar_surface.py`) and only the texture is made here.
     """
     # InterfaceCOLMAP resolves images/ relative to the process working directory.
     dense = ctx.work_dir
@@ -124,21 +128,27 @@ def openmvs(ctx: StageContext, measured: float | None = None) -> Path:
         ["InterfaceCOLMAP", "-i", str(dense), "-o", "scene.mvs"],
         [*densify, "--fusion-mode", "1"] if fill else densify,
     ]
-    if fill:
+    quick = ctx.param("surface", "photos") == "lidar"
+    if quick:
+        if not ctx.has_input(fill_depth.LIDAR):
+            raise ValueError("a LiDAR surface needs the phone's LiDAR")
+        mesh = mesh[:2]
+    elif fill:
         # Saved depth maps are loaded, not estimated again, and must not be filtered a
         # second time: the filter would compare filled pixels with their own neighbours.
         mesh.append([*densify, "--geometric-iters", "0", "--postprocess-dmaps", "0"])
-    mesh.append(
-        [
-            "ReconstructMesh",
-            "dense.mvs",
-            "-o",
-            "surface.mvs",
-            *(["--target-face-num", str(ceiling)] if ceiling else []),
-            *(["--min-point-distance", str(float(spacing))] if spacing else []),
-        ]
-    )
-    if refine:
+    if not quick:
+        mesh.append(
+            [
+                "ReconstructMesh",
+                "dense.mvs",
+                "-o",
+                "surface.mvs",
+                *(["--target-face-num", str(ceiling)] if ceiling else []),
+                *(["--min-point-distance", str(float(spacing))] if spacing else []),
+            ]
+        )
+    if refine and not quick:
         mesh.append(
             [
                 "RefineMesh",
@@ -157,11 +167,21 @@ def openmvs(ctx: StageContext, measured: float | None = None) -> Path:
     for index, command in enumerate(mesh):
         _progress(ctx, "mesh", index, len(mesh))
         ctx.run(command if index == 0 else [*command, "--max-threads", threads])
-        if fill and index == 2:
+        if fill and not quick and index == 2:
             with np.load(ctx.input(fill_depth.LIDAR)) as lidar:
                 report = fill_depth.fill(dense, ctx.input("poses"), lidar, measured)
             ctx.log(f"lidar fill: {json.dumps(report)}")
-    if not refine:
+    if quick:
+        built = lidar_surface.build(
+            ctx.input("poses"),
+            ctx.input(fill_depth.LIDAR),
+            dense / "high.ply",
+            voxel=float(ctx.param("surface_voxel_m", lidar_surface.VOXEL_M)),
+            scale=1.0 if measured is None else measured,
+        )
+        ctx.log(f"lidar surface: {json.dumps(built)}")
+        (dense / "scene.mvs").replace(dense / "dense.mvs")
+    elif not refine:
         (dense / "surface.ply").replace(dense / "high.ply")
     _progress(ctx, "texture")
     ctx.run(
