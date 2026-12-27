@@ -133,6 +133,17 @@ def test_agent_room_and_scene_access(client: TestClient, monkeypatch: MonkeyPatc
     grant = client.post(scene + "/token", json={"role": "worker"}).json()
     claims = jwt.decode(grant["token"], secret, algorithms=["HS256"])
     assert claims["sub"].startswith("worker:")
+    # Only the live services' operator token may join as the trusted vision worker.
+    forbidden(client.post(scene + "/token", json={"role": "worker", "worker": "vision"}))
+    named = client.post(
+        scene + "/token", headers=bearer(owner), json={"role": "worker", "worker": "vision"}
+    ).json()
+    assert jwt.decode(named["token"], secret, algorithms=["HS256"])["sub"] == "worker:vision"
+    forbidden(
+        client.post(
+            scene + "/token", headers=bearer(owner), json={"role": "viewer", "worker": "vision"}
+        )
+    )
     assert claims["video"]["canPublishData"]
     assert not claims["video"]["canPublish"]
     assert not claims["video"]["canSubscribe"]

@@ -9895,6 +9895,18 @@
               }
             ],
             "title": "Sensorid"
+          },
+          "worker": {
+            "anyOf": [
+              {
+                "const": "vision",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worker"
           }
         },
         "required": [

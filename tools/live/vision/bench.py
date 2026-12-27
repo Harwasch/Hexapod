@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import json
 import time
 from pathlib import Path
@@ -36,8 +37,8 @@ class Sink:
         self.poses: dict[int, np.ndarray] = {}
 
     async def publish_data(self, data: bytes, *, topic: str, reliable: bool = True) -> None:
-        if topic.endswith("/pose"):
-            p = Packet.decode(data)
+        p = Packet.decode(base64.b64decode(json.loads(data)["packet"]))
+        if p.kind == "pose":
             self.poses[p.ms] = np.array(p.values[:3])
 
 

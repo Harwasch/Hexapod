@@ -1,6 +1,7 @@
 """Browser camera track: windows in arbitrary model frames back to one metric, level track."""
 
 import asyncio
+import base64
 import io
 import json
 
@@ -21,7 +22,7 @@ from vision.track import (
     pose7,
     quaternion,
 )
-from vision.worker import OVERLAP, STEP, Key, Vision, still_message
+from vision.worker import OVERLAP, STEP, Key, Vision
 
 
 def rot(axis: str, degrees: float) -> np.ndarray:
@@ -145,20 +146,6 @@ def test_metric_scale_and_grid() -> None:
     assert (w, h) == (60, 80)
 
 
-def test_still_fits_the_packet_budget() -> None:
-    noise = np.random.default_rng(0).integers(0, 255, (378, 504, 3), dtype=np.uint8)
-    ok, frame = cv2.imencode(".jpg", noise, [cv2.IMWRITE_JPEG_QUALITY, 95])
-    assert ok
-    body = still_message(5, [0.8, 1.1, 0.5, 0.5], [0, 0, 0, 0, 0, 0, 1], frame.tobytes())
-    assert body is None or len(body) < 15 * 1024
-    smooth = np.zeros((378, 504, 3), np.uint8)
-    smooth[:, :, 1] = np.linspace(0, 255, 504, dtype=np.uint8)
-    ok, frame = cv2.imencode(".jpg", smooth)
-    body = still_message(5, [0.8, 1.1, 0.5, 0.5], [0, 0, 0, 0, 0, 0, 1], frame.tobytes())
-    assert body is not None and len(body) < 15 * 1024
-    assert json.loads(body)["ms"] == 5
-
-
 class FakeParticipant:
     def __init__(self) -> None:
         self.sent: list[tuple[str, bytes, bool]] = []
@@ -202,15 +189,17 @@ def test_a_window_goes_back_to_the_room_for_its_sensor() -> None:
     keys = [Key(100 * i, frame.tobytes(), False, up_in_camera(truth[0])) for i in range(STEP)]
     asyncio.run(vision.window("abc", b, keys))
     assert calls == [True]
-    topics = [t for t, _, _ in room.local_participant.sent]
-    assert topics == ["vision/abc/pose", "vision/abc/depth", "vision/abc/still"] * STEP
-    pose = Packet.decode(room.local_participant.sent[0][1])
-    assert pose.kind == "pose" and pose.ms == 0 and np.allclose(pose.values[:3], 0, atol=1e-5)
-    depth_packet = Packet.decode(room.local_participant.sent[1][1])
+    sent = room.local_participant.sent
+    assert [t for t, _, _ in sent] == ["geometry.v1"] * 2 * STEP
+    bodies = [json.loads(data) for _, data, _ in sent]
+    assert all(b["sensorId"] == "abc" and b["estimated"] is True for b in bodies)
+    packets = [Packet.decode(base64.b64decode(b["packet"])) for b in bodies]
+    assert [p.kind for p in packets] == ["pose", "depth"] * STEP
+    pose, depth_packet = packets[0], packets[1]
+    assert pose.ms == 0 and np.allclose(pose.values[:3], 0, atol=1e-5)
     assert (depth_packet.width, depth_packet.height) == (80, 60)
     assert set(depth_packet.indices) == {1500}
-    still = json.loads(room.local_participant.sent[2][1])
-    assert still["k"] == pytest.approx([50 / 64, 50 / 48, 0.5, 0.5])
+    assert all(len(data) < 15 * 1024 for _, data, _ in sent)
     assert pose7(np.eye(4)) == [0, 0, 0, 0, 0, 0, 1]
     assert not room.local_participant.sent[0][2]  # pose is lossy, like the phone's
 

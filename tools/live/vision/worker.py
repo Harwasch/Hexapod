@@ -6,10 +6,9 @@
 luma print, as the live builder does, and every few keyframes asks the GPU for that
 window's cameras and depth. Each new camera goes back into the room for that sensor:
 
-- `vision/<sensor>/pose` and `vision/<sensor>/depth`: the v1 binary packets, the
-  frame's own `ms`, so the live builder can pair them with its video.
-- `vision/<sensor>/still`: `{ms, k, pose, jpeg}` like the phone's `still`, under
-  15 KiB, so a builder that has already passed that frame still gets a photo.
+`geometry.v1` envelopes (protocol v1.10) holding the v1 pose and depth packets at the
+frame's own `ms`, sent as `worker:vision`, the one identity buildup trusts for another
+participant's geometry. Buildup pairs them with that sensor's own video and stills.
 
 Estimated, not measured: scale comes from a metric depth model on the first window,
 and later windows are fitted to the overlap. GPU time is reserved from the same
@@ -42,13 +41,12 @@ from vision.track import Track, camera_up, depth_grid, gl_from_w2c, metric_scale
 logger = logging.getLogger(__name__)
 
 #: Keyframe spacing on the sensor clock.
+TOPIC = "geometry.v1"
 KEY_MS = 330
 #: New keyframes per window, and how many of the previous window's it repeats.
 STEP, OVERLAP = 5, 3
 #: Longer side of the frames sent to the GPU (DA3's processing size is about 504).
 MODEL_SIDE = 518
-#: The `still` JPEG: at most 320 px wide, the whole message under 15 KiB.
-STILL_SIDE, STILL_BYTES = 320, 15 * 1024 - 512
 
 Remote = Callable[[list[bytes], bool], Awaitable[bytes]]
 
@@ -96,30 +94,6 @@ def jpeg(rgb: np.ndarray, side: int, quality: int = 90) -> bytes:
     if not ok:
         raise ValueError("JPEG encode failed")
     return data.tobytes()
-
-
-def still_message(stamp: int, k: list[float], pose: list[float], frame: bytes) -> bytes | None:
-    """The `still` body for this frame at the largest JPEG that fits, or None."""
-    decoded = cv2.imdecode(np.frombuffer(frame, np.uint8), cv2.IMREAD_COLOR)
-    if decoded is None:
-        return None
-    rgb = decoded[:, :, ::-1]
-    for side, quality in ((STILL_SIDE, 80), (STILL_SIDE, 60), (256, 60), (200, 55)):
-        body = {"ms": stamp, "k": k, "pose": pose}
-        body["jpeg"] = base64.b64encode(jpeg(rgb, side, quality)).decode()
-        data = json.dumps(body, separators=(",", ":")).encode()
-        if len(data) <= STILL_BYTES:
-            return data
-    return None
-
-
-def lens(intrinsics: np.ndarray, width: int, height: int) -> list[float]:
-    return [
-        float(intrinsics[0, 0] / width),
-        float(intrinsics[1, 1] / height),
-        float(intrinsics[0, 2] / width),
-        float(intrinsics[1, 2] / height),
-    ]
 
 
 class Vision:
@@ -192,7 +166,7 @@ class Vision:
 
     async def place(self, sid: str, b: Browser, keys: list[Key], result: bytes) -> None:
         with np.load(io.BytesIO(result), allow_pickle=False) as out:
-            depth, extrinsics, intrinsics = out["depth"], out["extrinsics"], out["intrinsics"]
+            depth, extrinsics = out["depth"], out["extrinsics"]
             metric = out.get("metric", None)
         h, w = depth.shape[1:]
         cameras = [gl_from_w2c(e) for e in extrinsics]
@@ -207,28 +181,31 @@ class Vision:
             if b.track.cameras:
                 b.track.cameras.clear()  # lost the overlap: start again from the next window
             return
-        by_ms = {k.ms: k for k in keys}
         for stamp, c2w, d in placed:
-            key = by_ms[stamp]
-            index = next(i for i, k in enumerate(keys) if k.ms == stamp)
-            pose = pose7(c2w)
-            k = lens(intrinsics[index], w, h)
-            gw, gh, mm = depth_grid(d, key.portrait)
-            await self.publish(
-                sid, "pose", Packet("pose", stamp, tuple(pose)).encode(), reliable=False
-            )
+            portrait = next(k.portrait for k in keys if k.ms == stamp)
+            gw, gh, mm = depth_grid(d, portrait)
+            pose = Packet("pose", stamp, tuple(pose7(c2w)))
             depth_packet = Packet(
                 "depth", stamp, indices=tuple(int(v) for v in mm.ravel()), width=gw, height=gh
             )
-            await self.publish(sid, "depth", depth_packet.encode())
-            body = still_message(stamp, k, pose, key.jpeg)
-            if body is not None:
-                await self.publish(sid, "still", body)
+            await self.publish(sid, pose, reliable=False)
+            await self.publish(sid, depth_packet)
 
-    async def publish(self, sid: str, kind: str, data: bytes, *, reliable: bool = True) -> None:
+    async def publish(self, sid: str, packet: Packet, *, reliable: bool = True) -> None:
+        """One estimate for the named sensor on `geometry.v1` (protocol v1.10): its own
+        video, frame notices and stills stay the sensor's; buildup pairs them."""
         await self.room.local_participant.publish_data(
-            data, topic=f"vision/{sid}/{kind}", reliable=reliable
+            envelope(sid, packet), topic=TOPIC, reliable=reliable
         )
+
+
+def envelope(sid: str, packet: Packet) -> bytes:
+    body = {
+        "sensorId": sid,
+        "estimated": True,
+        "packet": base64.b64encode(packet.encode()).decode("ascii"),
+    }
+    return json.dumps(body, separators=(",", ":")).encode()
 
 
 async def run(scene: str, remote: Remote) -> None:
@@ -262,7 +239,8 @@ async def run(scene: str, remote: Remote) -> None:
     )
     room.on("track_subscribed", subscribed)
     room.on("data_received", vision.packet)
-    grant = await post(scene + "/token", {"role": "worker"})
+    # Buildup trusts estimates from this exact identity alone.
+    grant = await post(scene + "/token", {"role": "worker", "worker": "vision"})
     await join(room, grant, "vision", rtc.RoomOptions(auto_subscribe=False))
     for person in list(room.remote_participants.values()):
         await admit(person)

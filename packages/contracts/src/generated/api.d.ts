@@ -8791,6 +8791,8 @@ export interface components {
             role: "viewer" | "sensor" | "worker";
             /** Sensorid */
             sensorId?: string | null;
+            /** Worker */
+            worker?: "vision" | null;
         };
         /**
          * GroundSample
