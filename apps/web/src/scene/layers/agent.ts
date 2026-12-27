@@ -9,6 +9,7 @@ import type { Factory } from "./layer";
 import { isBrowserSession } from "../api";
 import { matrix, moved, turned, type Offset } from "../simulator/pose";
 import { editor } from "../simulator/edits";
+import { provide, triangles as flatten, type SimObject } from "../simulator/objects";
 
 /** Simulator edits (move, turn, hide) ride on the element until the server's own row has them. */
 type Sim = Entry & { offset?: Offset | null; hidden?: boolean };
@@ -322,6 +323,16 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
     else return;
     e.preventDefault();
   }
+  // Physics reads the sandbox (saved version + unsaved edits), never writes it.
+  const shapes = new WeakMap<T.Object3D, ReturnType<typeof flatten>>();
+  const unprovide = provide(() =>
+    Array.from(items.values(), (row): SimObject => {
+      let shape = shapes.get(row.node);
+      if (!shape) shapes.set(row.node, (shape = flatten(row.node)));
+      const { offset, hidden: gone } = current(row);
+      return { id: row.element.id, offset, hidden: gone, version: row.element.version, ...shape };
+    }),
+  );
   host.addEventListener("pointerdown", pointer, { capture: true });
   canvas.addEventListener("click", pick);
   window.addEventListener("keydown", key);
@@ -426,6 +437,7 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
       );
     },
     dispose() {
+      unprovide();
       host.removeEventListener("pointerdown", pointer, { capture: true });
       canvas.removeEventListener("click", pick);
       window.removeEventListener("keydown", key);
