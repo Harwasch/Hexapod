@@ -11,7 +11,11 @@ export interface LegalLink {
 const env = import.meta.env as Record<string, string | undefined>;
 
 export function legalLinks(place?: string, source = env): LegalLink[] {
-  const pick = (key: string, path: string) => source[key]?.trim() || path;
+  // An empty override falls back to our own page, as an unset one does.
+  const pick = (key: string, path: string) => {
+    const value = source[key]?.trim();
+    return value?.length ? value : path;
+  };
   const report = new URL(pick("VITE_REPORT_URL", "/report"), location.href);
   if (place) report.searchParams.set("place", place);
   return [
