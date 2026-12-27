@@ -1,0 +1,248 @@
+import {
+  ConnectionState,
+  LocalVideoTrack,
+  Room,
+  RoomEvent,
+  Track,
+  type RemoteParticipant,
+} from "livekit-client";
+import { encode } from "@twin/live";
+import { apiBase, sceneHeaders } from "@/scene/api";
+import { encoderColor, lumaPrint, printBase64 } from "./print";
+import { Stillness } from "./still";
+
+/** One browser's camera publishing into a place's live room as a sensor.
+ *
+ * The browser draws each camera frame onto a canvas and publishes the canvas, so the
+ * pixels the encoder gets are exactly the pixels it printed for that frame's notice
+ * (`frame` with `ms`, `k` and `print`). The live builder and the vision worker pair
+ * decoded frames to notices by that print, as they do for the iPhone. Where WebXR gives
+ * a metric camera position and depth, `pose` and `depth` go out in the phone's own v1
+ * packets; elsewhere the vision worker estimates them from the video.
+ */
+
+const encoder = new TextEncoder(),
+  decoder = new TextDecoder();
+/** Longer side of the published frame. The live builder works at 640 px. */
+export const LONG_SIDE = 1280;
+/** Frames a second published while scanning. */
+export const FPS = 15;
+const PRINT_WIDTH = 320;
+/** A phone or laptop camera's horizontal field of view, before anything better is known. */
+const FOV_DEG = 66;
+
+export interface Grant {
+  url: string;
+  token: string;
+  identity: string;
+}
+export interface Joined {
+  sensorId: string;
+  grant: Grant;
+}
+
+export function deviceId(storage: Storage | undefined = globalThis.localStorage): string {
+  const key = "worldops.camera.device";
+  try {
+    const known = storage?.getItem(key);
+    if (known && /^[A-Za-z0-9_-]{16,64}$/.test(known)) return known;
+    const fresh = crypto.randomUUID();
+    storage?.setItem(key, fresh);
+    return fresh;
+  } catch {
+    return crypto.randomUUID();
+  }
+}
+
+export async function joinPlace(placeId: string, signal?: AbortSignal): Promise<Joined> {
+  const response = await fetch(
+    apiBase + "/places/" + encodeURIComponent(placeId) + "/browser-camera",
+    {
+      method: "POST",
+      signal,
+      headers: { "Content-Type": "application/json", ...sceneHeaders() },
+      body: JSON.stringify({ device: deviceId(), name: deviceName() }),
+    },
+  );
+  if (response.status === 401 || response.status === 403) throw Error("token");
+  if (response.status === 404) throw Error("missing");
+  if (!response.ok) throw Error("offline");
+  return (await response.json()) as Joined;
+}
+
+function deviceName() {
+  const ua = navigator.userAgent;
+  if (ua.includes("Android")) return "Android camera";
+  if (/iPhone|iPad/.test(ua)) return "iPhone camera";
+  return "Browser camera";
+}
+
+/** Normalized [fx/w, fy/h, cx/w, cy/h] for a frame of this size and field of view. */
+export function lens(width: number, height: number, fovDeg = FOV_DEG): number[] {
+  // The field of view belongs to the camera's longer side, whichever way it is held.
+  const long = Math.max(width, height);
+  const f = long / 2 / Math.tan((fovDeg * Math.PI) / 360);
+  return [f / width, f / height, 0.5, 0.5];
+}
+
+/** The size to publish: the camera's aspect, longer side at most LONG_SIDE, even. */
+export function frameSize(width: number, height: number): [number, number] {
+  const scale = Math.min(1, LONG_SIDE / Math.max(width, height));
+  const even = (n: number) => Math.max(2, Math.round((n * scale) / 2) * 2);
+  return [even(width), even(height)];
+}
+
+export type Level = "Watch" | "Scan";
+
+export interface Geometry {
+  /** Camera-to-place translation xyz and unit quaternion xyzw, metres (WebXR). */
+  pose?: number[];
+  /** Normalized intrinsics for this frame, when the device reports them. */
+  k?: number[];
+  /** Axial depth in mm, row major, 0 missing, aligned to the frame. */
+  depth?: { width: number; height: number; mm: Uint16Array };
+}
+
+export class Session {
+  readonly room = new Room({ adaptiveStream: false, dynacast: false });
+  readonly canvas = document.createElement("canvas");
+  private readonly small = document.createElement("canvas");
+  private track?: LocalVideoTrack;
+  private level: Level = "Watch";
+  private budgetTimer = 0;
+  private lastMotion = 0;
+  private wasFixed = false;
+  private readonly color = encoderColor();
+  readonly still = new Stillness(Date.now(), navigator.maxTouchPoints === 0);
+  sent = 0;
+
+  constructor(readonly joined: Joined) {}
+
+  async connect(): Promise<void> {
+    this.room.on(RoomEvent.DataReceived, (payload, participant, _kind, topic) =>
+      this.received(payload, participant, topic),
+    );
+    await this.room.connect(this.joined.grant.url, this.joined.grant.token, {
+      autoSubscribe: false,
+    });
+    const stream = this.canvas.captureStream(0);
+    const [media] = stream.getVideoTracks();
+    if (!media) throw Error("No canvas track");
+    this.track = new LocalVideoTrack(media, undefined, true);
+    await this.room.localParticipant.publishTrack(this.track, {
+      name: "video",
+      source: Track.Source.Camera,
+      simulcast: false,
+      videoCodec: "vp8",
+      videoEncoding: { maxBitrate: 5_000_000, maxFramerate: 30 },
+      degradationPreference: "maintain-resolution",
+    });
+    this.budget();
+    this.budgetTimer = window.setInterval(() => this.budget(), 5000);
+  }
+
+  setLevel(level: Level) {
+    this.level = level;
+    this.budget();
+  }
+
+  /** Draw one frame, announce it and hand it to the encoder. */
+  push(source: CanvasImageSource, width: number, height: number, geometry: Geometry = {}) {
+    if (!this.track) return;
+    const [w, h] = frameSize(width, height);
+    if (this.canvas.width !== w || this.canvas.height !== h) {
+      this.canvas.width = w;
+      this.canvas.height = h;
+      this.small.width = PRINT_WIDTH;
+      this.small.height = Math.max(18, Math.round((PRINT_WIDTH * h) / w));
+    }
+    const ctx = this.canvas.getContext("2d");
+    const tiny = this.small.getContext("2d", { willReadFrequently: true });
+    if (!ctx || !tiny) return;
+    ctx.drawImage(source, 0, 0, w, h);
+    tiny.drawImage(this.canvas, 0, 0, this.small.width, this.small.height);
+    const pixels = tiny.getImageData(0, 0, this.small.width, this.small.height);
+    const ms = Date.now();
+    const notice = {
+      ms,
+      k: geometry.k ?? lens(w, h),
+      print: printBase64(lumaPrint(pixels.data, pixels.width, pixels.height, this.color)),
+      color: this.color,
+      // Drawn as seen. Without this a receiver asks gravity, from a pose we may not have.
+      rotation: 0,
+    };
+    if (geometry.pose)
+      this.publish(encode({ kind: "pose", ms, values: geometry.pose }), "pose", false);
+    if (geometry.depth && this.level === "Scan")
+      this.publish(
+        encode({
+          kind: "depth",
+          ms,
+          width: geometry.depth.width,
+          height: geometry.depth.height,
+          indices: Array.from(geometry.depth.mm),
+        }),
+        "depth",
+        true,
+      );
+    this.publish(encoder.encode(JSON.stringify(notice)), "frame", false);
+    (this.track.mediaStreamTrack as CanvasCaptureMediaStreamTrack).requestFrame?.();
+    this.sent++;
+  }
+
+  /** Gravity and turn rate, for the vision worker's up direction and scale check. */
+  motion(event: DeviceMotionEvent) {
+    const now = Date.now();
+    if (now - this.lastMotion < 100) return;
+    const g = event.accelerationIncludingGravity,
+      r = event.rotationRate;
+    if (g?.x == null || g.y == null || g.z == null) return;
+    this.lastMotion = now;
+    this.still.observe(now, [g.x, g.y, g.z], r ? [r.alpha ?? 0, r.beta ?? 0, r.gamma ?? 0] : null);
+    if (this.still.fixed(now) !== this.wasFixed) this.budget();
+    const body = {
+      ms: now,
+      g: [g.x, g.y, g.z],
+      r: r ? [r.alpha ?? 0, r.beta ?? 0, r.gamma ?? 0] : null,
+      screen: screen.orientation?.angle ?? 0,
+    };
+    this.publish(encoder.encode(JSON.stringify(body)), "motion", false);
+  }
+
+  async close() {
+    window.clearInterval(this.budgetTimer);
+    await this.room.disconnect();
+    this.track?.stop();
+  }
+
+  private budget() {
+    if (this.room.state !== ConnectionState.Connected) return;
+    // A camera left still is a fixed camera to the place (placed once, then watched).
+    this.wasFixed = this.still.fixed(Date.now());
+    const body = { level: this.level, pin: null, simulated: false, fixed: this.wasFixed };
+    this.publish(encoder.encode(JSON.stringify(body)), "budget", true);
+  }
+
+  private received(payload: Uint8Array, participant?: RemoteParticipant, topic?: string) {
+    if (topic !== "ping" || !participant) return;
+    try {
+      const { sent } = JSON.parse(decoder.decode(payload)) as { sent: unknown };
+      if (typeof sent !== "number") return;
+      const body = encoder.encode(JSON.stringify({ sent, remote: Date.now() }));
+      void this.room.localParticipant.publishData(body, {
+        topic: "pong",
+        reliable: false,
+        destinationIdentities: [participant.identity],
+      });
+    } catch {
+      // Not a ping this sensor understands.
+    }
+  }
+
+  private publish(body: Uint8Array, topic: string, reliable: boolean) {
+    if (this.room.state !== ConnectionState.Connected) return;
+    void this.room.localParticipant
+      .publishData(body as Uint8Array<ArrayBuffer>, { topic, reliable })
+      .catch(() => undefined);
+  }
+}

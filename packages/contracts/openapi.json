@@ -2651,6 +2651,49 @@
         "title": "BoundingBox",
         "type": "object"
       },
+      "BrowserCamera": {
+        "additionalProperties": false,
+        "properties": {
+          "grant": {
+            "$ref": "#/components/schemas/Grant"
+          },
+          "sensorId": {
+            "format": "uuid",
+            "title": "Sensorid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sensorId",
+          "grant"
+        ],
+        "title": "BrowserCamera",
+        "type": "object"
+      },
+      "BrowserCameraJoin": {
+        "additionalProperties": false,
+        "properties": {
+          "device": {
+            "maxLength": 64,
+            "minLength": 16,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "title": "Device",
+            "type": "string"
+          },
+          "name": {
+            "default": "Browser camera",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "title": "BrowserCameraJoin",
+        "type": "object"
+      },
       "BrowserChallenge": {
         "additionalProperties": false,
         "properties": {
@@ -10158,6 +10201,18 @@
               }
             ],
             "title": "Sensorid"
+          },
+          "worker": {
+            "anyOf": [
+              {
+                "const": "vision",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worker"
           }
         },
         "required": [
@@ -49707,6 +49762,94 @@
           }
         ],
         "summary": "Update Place",
+        "tags": [
+          "places"
+        ]
+      }
+    },
+    "/api/v1/places/{scene_id}/browser-camera": {
+      "post": {
+        "operationId": "join_browser_camera_api_v1_places__scene_id__browser_camera_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BrowserCameraJoin"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserCamera"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Join Browser Camera",
         "tags": [
           "places"
         ]

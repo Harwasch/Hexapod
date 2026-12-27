@@ -100,6 +100,9 @@ class Settings(BaseSettings):
     # only tolerable outside production, so `create_app` refuses to start when
     # `is_production` and this is empty; see app/main.py.
     api_write_token: str | None = Field(default=None, repr=False)
+    # Lets any browser join a place as a camera (camera.html, POST /places/{id}/browser-camera).
+    # Off until its estimated positions are shown accurate enough on real scans.
+    browser_camera_enabled: bool = False
     # Separate credential scoped to the modeling service (app.api.deps).
     agent_write_token: str | None = Field(default=None, repr=False)
 

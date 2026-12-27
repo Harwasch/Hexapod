@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import hmac
 import logging
 import re
 from collections.abc import Iterator, Sequence
@@ -899,7 +900,7 @@ def mint(
     settings: SettingsDep,
     scene_id: UUID,
     role: str,
-    participant: UUID,
+    participant: UUID | str,
     *,
     can_subscribe: bool = True,
 ) -> s.Grant:
@@ -925,6 +926,12 @@ def mint(
     return s.Grant(url=settings.livekit_url, token=token, identity=identity, scene_id=scene_id)
 
 
+def operator_token(request: Request, settings: SettingsDep) -> bool:
+    supplied = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+    expected = settings.api_write_token or ""
+    return bool(expected) and hmac.compare_digest(supplied.encode(), expected.encode())
+
+
 @router.post("/{scene_id}/token", dependencies=viewer)
 def room_grant(
     scene_id: UUID, value: s.GrantRequest, db: DbSession, settings: SettingsDep, request: Request
@@ -935,7 +942,10 @@ def room_grant(
     scene(db, scene_id)
     if getattr(request.state, "browser_device", None) and value.role != "viewer":
         raise UnauthorizedError("Viewer only")
-    participant = uuid4()
+    if value.worker and (value.role != "worker" or not operator_token(request, settings)):
+        # The operator token the live services hold; never a phone, browser or agent.
+        raise ForbiddenError("Only the live services join as a named worker.")
+    participant: UUID | str = value.worker or uuid4()
     if value.role == "sensor":
         if not value.sensor_id:
             raise InvalidInputError("Missing sensorId")

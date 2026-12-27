@@ -10,6 +10,7 @@ from app.api.v1 import (
     artifacts,
     ask,
     assets,
+    browser_camera,
     browser_pairing,
     captures,
     imagery,
@@ -122,6 +123,7 @@ api_v1.include_router(modeling.router)
 api_v1.include_router(modeling.shared)
 api_v1.include_router(places.router)
 api_v1.include_router(browser_pairing.router)
+api_v1.include_router(browser_camera.router)
 api_v1.include_router(places.place_router)
 api_v1.include_router(place_records.router)
 api_v1.include_router(place_records.scene_router)
