@@ -3,7 +3,17 @@ from typing import Any, Literal
 from uuid import UUID
 
 from geoalchemy2 import Geography
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, String, text, true
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    String,
+    Text,
+    text,
+    true,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -188,7 +198,10 @@ class ScenePreview(Base):
         ForeignKey("scenes.id", ondelete="CASCADE"), primary_key=True
     )
     version: Mapped[int] = mapped_column(primary_key=True)
+    # Empty when `object_key` is set: the bytes are that object (app/services/blob_store.py).
     content: Mapped[bytes]
+    object_key: Mapped[str | None] = mapped_column(Text)
+    size_bytes: Mapped[int | None] = mapped_column(BigInteger)
 
 
 class PlacePairing(UUIDPrimaryKeyMixin, Base):
