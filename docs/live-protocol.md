@@ -520,7 +520,7 @@ or display refresh. Neither mode measures phone capture or production latency.
 
 ## v1.10 · Progressive mesh and browser geometry
 
-**Mesh coverage.** During recording a placed phone sends at most one reliable
+**Mesh coverage.** By default a recording phone sends at most one reliable
 mesh message per 100 ms, including removes. On `mesh.preview.v1` concatenate
 one to four complete v1 mesh adds (same framing as a mesh level, no count).
 Each covers one unseen part with at most 90 triangles. Cluster nearby vertices
@@ -594,3 +594,24 @@ detail requires every pixel, all 95 full meshes and a 640 px projection
 bound on each. A local keyframe supplies 160 and 640 px JPEGs. The CPU
 reference invokes draw callbacks after sampling each surface. It excludes
 ARKit, pairing, API latency, GPU rendering and physical display refresh.
+
+**Faster live detail** is off by default. With it on, each successful mesh
+publish under 8 ms adds 1 Hz to the target, up to one message per 30 Hz pose
+(9,000 full faces/s, at most 3.03 Mbit/s for 12,622-byte detail packets).
+Admission rounds up to the next pose tick. Send pose, video and depth first.
+Skip mesh while any reliable publish is outstanding. Overlap, failure or a send
+taking 8 ms or more resets the target to 10 Hz. Speedup also requires a viewer
+ping within 2 s and a worker `state` upsert for this sensor's mesh with
+`deviceMs` at most 1 s old. Missing feedback keeps the original rate. These
+signals confirm worker persistence and viewer activity. Draws are unacknowledged.
+
+Run `node tools/bench/instant.mjs --room --adaptive` with Swift and uv for
+the paired progressive comparison. On 2026-12-27, off → on medians over
+24 simulated walls were 117 → 117 ms to first coarse pixels, 11.98 → 6.97 s
+to full detail and 150.5 → 150.5 ms pose to CPU draw (p95 250 → 250 ms).
+Both sent 119 messages. The simulation assumes 1 ms publishes, 1 Hz viewer
+pings, 400 ms worker batches and 150 ms each way for worker feedback.
+A separate real-time replay of each trace through `MeshArchive` saved all
+95 chunks to temporary SQLite. Median batch write was 25.2 → 27.6 ms and
+receipt to save was 225 → 229 ms including batching. This excludes production
+HTTP, Postgres and room transport.

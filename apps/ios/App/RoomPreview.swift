@@ -28,6 +28,7 @@
   final class RoomPreview: ScanPreviewSink, @unchecked Sendable {
     private let lock = NSLock()
     private var admission = PreviewAdmission()
+    private var meshHz: @Sendable () -> Int = { 10 }
     private var alignment = matrix_identity_float4x4
     private let pipe = AsyncStream<RoomFrame>.makeStream(bufferingPolicy: .bufferingOldest(1))
     private var pool: CVPixelBufferPool?
@@ -59,11 +60,13 @@
       pipe.continuation.finish()
     }
 
-    func next(_ demand: PreviewAdmission.Demand, alignment: simd_float4x4 = matrix_identity_float4x4)
+    func next(_ demand: PreviewAdmission.Demand, alignment: simd_float4x4 = matrix_identity_float4x4,
+      meshHz: @escaping @Sendable () -> Int = { 10 })
       async -> RoomFrame?
     {
       lock.withLock {
         self.alignment = alignment
+        self.meshHz = meshHz
         admission.request(demand)
       }
       var iterator = pipe.stream.makeAsyncIterator()
@@ -76,7 +79,8 @@
         return frame.sceneDepth != nil
       }
       let (plan, alignment, holding) = lock.withLock {
-        let plan = admission.take(at: frame.timestamp, recording: recording, canMatch: canMatch())
+        let plan = admission.take(at: frame.timestamp, recording: recording,
+          meshHz: meshHz(), canMatch: canMatch())
         let send = tap != nil && recording && frame.timestamp >= nextTap && canMatch()
         if send { nextTap = frame.timestamp + 0.5 }
         return (plan, self.alignment, send ? tap : nil)

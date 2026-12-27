@@ -22,6 +22,38 @@
     private var requested: Level?
     private var latest: SurfacePair?
     private var schedule: SurfaceSchedule
+    let faster: Bool
+    private var rate: MeshRate
+    private var meshFailure: Error?
+    var meshHz: Int {
+      guard faster else { return 10 }
+      return lock.withLock { meshFailure == nil ? rate.admission(at: nowMS()) : 0 }
+    }
+    func checkMesh() throws {
+      if faster, let error = lock.withLock({ meshFailure }) { throw error }
+    }
+
+    func beginSend() -> ContinuousClock.Instant {
+      lock.withLock { rate.beginReliable() }
+      return .now
+    }
+    func finishSend(_ start: ContinuousClock.Instant, mesh: Bool, failure: Error? = nil) {
+      lock.withLock {
+        if mesh, let failure { meshFailure = failure }
+        rate.finishReliable(elapsed: start.duration(to: .now), mesh: mesh, succeeded: failure == nil)
+      }
+    }
+    func reliable(_ data: Data, room: Room, options: DataPublishOptions) async throws {
+      let start = faster ? beginSend() : nil
+      do {
+        try await room.localParticipant.publish(data: data, options: options)
+        if let start { finishSend(start, mesh: false) }
+      } catch {
+        if let start { finishSend(start, mesh: false, failure: error) }
+        throw error
+      }
+    }
+
     var progress: SurfaceSchedule { lock.withLock { schedule } }
 
     func connected(_ room: Room) {
@@ -39,12 +71,14 @@
       Task {
         for (topic, bytes) in pair.replay {
           let options = DataPublishOptions(destinationIdentities: [viewer], topic: topic, reliable: true)
-          try? await room.localParticipant.publish(data: bytes, options: options)
+          try? await self.reliable(bytes, room: room, options: options)
         }
       }
     }
     var pin: Level? { lock.withLock { requested } }
-    init(sensor: String, schedule: SurfaceSchedule = SurfaceSchedule()) {
+    init(sensor: String, schedule: SurfaceSchedule = SurfaceSchedule(), faster: Bool = false) {
+      self.faster = faster
+      rate = MeshRate(enabled: faster)
       self.sensor = sensor
       self.schedule = schedule
     }
@@ -53,6 +87,9 @@
       forTopic topic: String, encryptionType: EncryptionType
     ) {
       guard let identity = participant?.identity else { return }
+      if faster, topic == "state", identity.stringValue.hasPrefix("worker:") {
+        lock.withLock { rate.workerState(data, sensor: sensor) }
+      }
       if topic == "still.ack.v1", identity.stringValue.hasPrefix("worker:"),
         let ms = UInt64(String(decoding: data, as: UTF8.self)) {
         lock.withLock { schedule.acknowledge(ms) }
@@ -67,6 +104,7 @@
         let ping = try? JSONDecoder().decode(Ping.self, from: data),
         let reply = try? JSONEncoder().encode(["sent": ping.sent, "remote": nowMS()])
       {
+        if faster && viewer { lock.withLock { rate.viewerPing(at: nowMS()) } }
         Task {
           let options = DataPublishOptions(destinationIdentities: [identity], topic: "pong")
           try? await room.localParticipant.publish(data: reply, options: options)
@@ -210,9 +248,9 @@
 
     private static func sendPair(_ pair: SurfacePair, topic: String, room: Room, controls: Controls) async throws {
       if topic == "still" { controls.sending(pair.ms) }
-      try await room.localParticipant.publish(data: pair.depth,
+      try await controls.reliable(pair.depth, room: room,
         options: DataPublishOptions(topic: "depth", reliable: true))
-      try await room.localParticipant.publish(data: pair.still,
+      try await controls.reliable(pair.still, room: room,
         options: DataPublishOptions(topic: topic, reliable: true))
       controls.remember(pair)
     }
@@ -236,7 +274,8 @@
       opening: SurfacePair?, surfaces: SurfaceProgress, context: CIContext,
       healthy: (Duration) -> Void) async throws {
       try prepareRoom()
-      let controls = Controls(sensor: String(grant.identity.dropFirst(7)), schedule: surfaces.value)
+      let controls = Controls(sensor: String(grant.identity.dropFirst(7)), schedule: surfaces.value,
+        faster: ScanPreferences.enabled(ScanPreferences.fastLiveDetail))
       let room = Room(delegate: controls)
       do {
         try await room.connect(
@@ -270,10 +309,8 @@
       var streaming = false
       var connectedSince: ContinuousClock.Instant? = .now
       let local = room.localParticipant
-      func send(_ packet: Packet) async throws {
-        let options = DataPublishOptions(topic: packet.topic, reliable: packet.kind != .pose)
-        try await local.publish(data: packet.encode(), options: options)
-      }
+      var meshTask: Task<Void, Never>?
+      defer { meshTask?.cancel() }
       // A founding scan need not even wait for the next AR frame or mesh copy.
       if let opening, let topic = controls.topic() {
         try await sendPair(opening, topic: topic, room: room, controls: controls)
@@ -284,8 +321,10 @@
         let delay = demand.previewDelay(after: previousDemand)
         if delay > 0 { try await Task.sleep(for: .seconds(delay)) }
         previousDemand = demand
-        guard let frame = await preview.next(.stream(demand), alignment: alignment) else { break }
+        guard let frame = await preview.next(.stream(demand), alignment: alignment,
+          meshHz: { controls.meshHz }) else { break }
         try Task.checkCancellation()
+        try controls.checkMesh()
         if room.connectionState == .disconnected { throw URLError(.networkConnectionLost) }
         if room.connectionState != .connected {
           connectedSince = nil
@@ -315,8 +354,8 @@
           difference: difference, pin: controls.pin)
         if difference >= 12 && ms >= changed {
           let data = try JSONEncoder().encode(["difference": difference, "ms": Double(ms)])
-          try await local.publish(
-            data: data, options: DataPublishOptions(topic: "change", reliable: true))
+          try await controls.reliable(data, room: room,
+            options: DataPublishOptions(topic: "change", reliable: true))
           changed = ms + 1000
         }
         if current != level {
@@ -330,7 +369,8 @@
             let pair = surface(frame, context: context) {
             try await sendPair(pair, topic: topic, room: room, controls: controls)
           } else {
-            try await send(packet)
+            try await controls.reliable(packet.encode(), room: room,
+              options: DataPublishOptions(topic: packet.topic, reliable: true))
           }
         }
         if let image = frame.image {
@@ -368,8 +408,7 @@
             "level": level.rawValue, "pin": controls.pin?.rawValue as Any? ?? NSNull(),
             "simulated": false,
           ]
-          try await local.publish(
-            data: JSONSerialization.data(withJSONObject: state),
+          try await controls.reliable(JSONSerialization.data(withJSONObject: state), room: room,
             options: DataPublishOptions(topic: "budget", reliable: true))
           report = ms + 1000
         }
@@ -378,20 +417,36 @@
           let q = simd_quatf(transform).vector
           var pose = Packet(.pose, ms: ms)
           pose.values = [pos.x, pos.y, pos.z, q.x, q.y, q.z, q.w]
-          try await send(pose)
+          try await local.publish(data: pose.encode(), options: DataPublishOptions(topic: pose.topic))
           if let mesh = frame.mesh {
-            if mesh.coarse {
-              var bytes = Data()
-              for packet in mesh.packets {
-                let coarse = packet.coarseMesh()
-                if !coarse.indices.isEmpty { bytes.append(try coarse.encode()) }
+            let publish: @Sendable () async throws -> Void = {
+              if mesh.coarse {
+                var bytes = Data()
+                for packet in mesh.packets {
+                  let coarse = packet.coarseMesh()
+                  if !coarse.indices.isEmpty { bytes.append(try coarse.encode()) }
+                }
+                if !bytes.isEmpty && bytes.count < 15 * 1024 {
+                  try await local.publish(data: bytes,
+                    options: DataPublishOptions(topic: "mesh.preview.v1", reliable: true))
+                }
+              } else if let packet = mesh.packets.first {
+                try await local.publish(data: packet.encode(),
+                  options: DataPublishOptions(topic: packet.topic, reliable: true))
               }
-              if !bytes.isEmpty && bytes.count < 15 * 1024 {
-                try await local.publish(data: bytes,
-                  options: DataPublishOptions(topic: "mesh.preview.v1", reliable: true))
+            }
+            if controls.faster {
+              // Reserve the only mesh slot before requesting the next pose.
+              // A failure stops admission until the publisher reconnects.
+              let start = controls.beginSend()
+              meshTask = Task {
+                do {
+                  try await publish()
+                  controls.finishSend(start, mesh: true)
+                } catch { controls.finishSend(start, mesh: true, failure: error) }
               }
-            } else if let packet = mesh.packets.first {
-              try await send(packet)
+            } else {
+              try await publish()
             }
           }
         }

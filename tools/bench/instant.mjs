@@ -1,4 +1,4 @@
-// node tools/bench/instant.mjs [--cpu] [--loopback] [--room]
+// node tools/bench/instant.mjs [--cpu] [--loopback] [--room [--adaptive]]
 // Build the same receiver for Chromium and the single-pixel CPU reference.
 // Neither mode needs a server, a phone, a credential or a production room.
 import { execFileSync } from "node:child_process";
@@ -85,6 +85,7 @@ if (cpu) {
   if (room) {
     const dir = mkdtempSync(resolve(tmpdir(), "instant-"));
     try {
+      const adaptive = process.argv.includes("--adaptive");
       const src = resolve(import.meta.dirname, "../../apps/ios/Modules/LiveLink/Sources/LiveLink");
       const binary = resolve(dir, "room");
       execFileSync(
@@ -92,8 +93,8 @@ if (cpu) {
         [
           "-j",
           "2",
-          ...["LiveLink", "MeshSchedule", "CoarseMesh", "PreviewAdmission"].map((name) =>
-            resolve(src, name + ".swift"),
+          ...["LiveLink", "MeshSchedule", "MeshRate", "CoarseMesh", "PreviewAdmission"].map(
+            (name) => resolve(src, name + ".swift"),
           ),
           resolve(import.meta.dirname, "instant-room.swift"),
           "-o",
@@ -101,20 +102,47 @@ if (cpu) {
         ],
         { stdio: "inherit" },
       );
-      const traces = JSON.parse(output(dir, "trace.json", binary, []));
+      const traces = JSON.parse(output(dir, "trace.json", binary, process.argv.slice(2)));
       const projections = [160, 640].map((width) => {
         const height = (width * 3) / 4;
         return jpegjs
           .encode({ width, height, data: Buffer.alloc(width * height * 4, 190) }, 88)
           .data.toString("base64");
       });
-      const baseline = runInThisContext((await compile(dir)) + "\nInstant");
+      const baseline = adaptive ? bench : runInThisContext((await compile(dir)) + "\nInstant");
       result = {
         simulated: true,
+        adaptive,
         chunks: 95,
         before: await baseline.measure(traces.before, projections, loopback),
         after: await bench.measure(traces.after, projections, loopback),
       };
+      if (adaptive) {
+        const live = resolve(import.meta.dirname, "../live");
+        for (const pass of ["before", "after"]) {
+          const raw = execFileSync(
+            "uv",
+            [
+              "run",
+              "python",
+              resolve(import.meta.dirname, "instant-worker.py"),
+              resolve(dir, "trace.json"),
+              pass,
+            ],
+            {
+              cwd: live,
+              env: { ...process.env, PYTHONPATH: live },
+              stdio: ["ignore", "pipe", "inherit"],
+              timeout: 30000,
+            },
+          );
+          const { batchWrite, receiptToSave } = JSON.parse(raw);
+          result[pass].workerSQLite = {
+            batchWrite: bench.summary(batchWrite),
+            receiptToSave: bench.summary(receiptToSave),
+          };
+        }
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -9,11 +9,12 @@ enum ScanPreferences {
   static let improve = "hex.scan.improve"
   static let stream = "hex.scan.stream"
   static let phonePhotos = "hex.scan.phonePhotos"
+  static let fastLiveDetail = "hex.scan.fastLiveDetail"
   static let join = "hex.scan.autoJoin"
   static let voice = "hex.ask.enabled"
 
   static func enabled(_ key: String, in defaults: UserDefaults = .standard) -> Bool {
-    if defaults.object(forKey: key) == nil { return key != phonePhotos }
+    if defaults.object(forKey: key) == nil { return key != phonePhotos && key != fastLiveDetail }
     return defaults.bool(forKey: key)
   }
   static func build(in defaults: UserDefaults = .standard) -> ScanBuild {
