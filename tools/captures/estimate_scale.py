@@ -46,6 +46,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import sys
 import urllib.error
 import urllib.parse
@@ -395,6 +396,9 @@ def main(argv: list[str] | None = None) -> int:
 
 def _get_json(url: str) -> dict[str, Any]:
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    # The API's scans are closed to signed-out reads (docs/SCAN_LOCKDOWN.md).
+    if token := os.environ.get("API_WRITE_TOKEN", ""):
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(request, timeout=60) as response:
         answer = json.loads(response.read().decode("utf-8"))
     if not isinstance(answer, dict):
