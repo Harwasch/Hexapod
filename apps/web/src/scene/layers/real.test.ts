@@ -117,7 +117,7 @@ test("the live mesh shows the photo that sees it, and reads that photo's full fr
   expect(calls).toContain("1@160");
   await vi.waitFor(() => expect(stats.realFull).toBe("1"));
   expect(calls).toContain("1");
-  expect(stats.photoLevel).toBe("full");
+  expect(stats.photoLevel).toBe("coarse");
   // Never a splat: the Real layer reads no tile.
   void layer.dispose?.();
 });
@@ -158,6 +158,7 @@ test("after the build the coarse mesh replaces the live one, then finer tiles, n
   const lod = (n: number, tile: string, bounds: number[]) =>
     push({
       id: "mesh-lod:b:" + tile,
+      version: 101 + n,
       layer: "real",
       class: "mesh-lod",
       bounds,
@@ -180,6 +181,13 @@ test("after the build the coarse mesh replaces the live one, then finer tiles, n
     frame();
     expect(shown()).toEqual(["lod:0"]);
   });
+  const drawBuilt = () =>
+    built().traverseVisible((node) =>
+      node.onAfterRender(...([] as unknown as Parameters<typeof node.onAfterRender>)),
+    );
+  expect(live()).toBe(true);
+  drawBuilt();
+  frame();
   expect(live()).toBe(false);
   expect(stats.realLive).toBe("false");
   await vi.waitFor(() => {
@@ -194,9 +202,33 @@ test("after the build the coarse mesh replaces the live one, then finer tiles, n
   reads.get("/builds/b/1b.glb")?.();
   await vi.waitFor(() => {
     frame();
-    expect(shown()).toEqual(["lod:1", "lod:1"]);
+    expect(shown().sort()).toEqual(["lod:0", "lod:1", "lod:1"]);
   });
+  drawBuilt();
+  frame();
+  expect(shown()).toEqual(["lod:1", "lod:1"]);
+  expect(live()).toBe(false);
   expect(frames.every(Boolean)).toBe(true);
+  // Revisit: a prior build remains under the new scan.
+  layer.packet?.(
+    "next",
+    {
+      kind: "add",
+      anchor: 1,
+      color: 0,
+      ms: 1,
+      values: [0, 0, 0, 1, 0, 0, 0, 1, 0],
+      indices: [0, 1, 2],
+    },
+    0,
+  );
+  frame();
+  expect(live()).toBe(true);
+  expect(shown()).toEqual(["lod:1", "lod:1"]);
+  push({ id: "mesh:next:1", layer: "mesh", class: "chunk", version: 103 });
+  layer.leave?.("next");
+  frame();
+  expect(live()).toBe(true);
   void layer.dispose?.();
 });
 
@@ -238,4 +270,38 @@ test("mesh-lod rows: tolerant fields, coarse first, nearest first within a level
   expect([...coarse.visible]).toEqual([0]);
   const level1 = plan(rows, new Set([rows[2]!.key, rows[0]!.key, rows[1]!.key]), eye);
   expect([...level1.visible]).toEqual([1]);
+});
+
+test("a full projection draws before the thumbnail binding is retired", async () => {
+  const { context, stats } = fixture([{ version: 1, pose: [0, 0, 0, 0, 0, 0, 1] }]);
+  const layer = real(context);
+  await settle(layer, () => expect(stats.realTextured).toBe("1"));
+  const cell = (layer.group.userData.mesh as Group).children[0]!;
+  const surface = cell.children[0]!;
+  const draw = (node: typeof surface) =>
+    node.onAfterRender(...([] as unknown as Parameters<typeof node.onAfterRender>));
+  draw(surface);
+  await settle(layer, () => expect(stats.realFull).toBe("1"));
+  expect(cell.children).toHaveLength(2);
+  const sharper = cell.children[1]!;
+  draw(sharper);
+  layer.frame?.(Infinity);
+  expect(cell.children).toHaveLength(1);
+  expect(stats.photoLevel).toBe("full");
+  void layer.dispose?.();
+});
+
+test("a revised photo cannot clear a drawn projection while its replacement is unavailable", async () => {
+  const { context, stats, push, calls } = fixture([{ version: 1, pose: [0, 0, 0, 0, 0, 0, 1] }]);
+  const layer = real(context);
+  await settle(layer, () => expect(stats.realTextured).toBe("1"));
+  const group = layer.group.userData.mesh as Group;
+  group.traverseVisible((node) =>
+    node.onAfterRender(...([] as unknown as Parameters<typeof node.onAfterRender>)),
+  );
+  push({ id: "kf:a:1", layer: "photo", class: "keyframe", version: 2 });
+  layer.frame?.(Infinity);
+  expect(calls).toContain("2@160");
+  expect(stats.realTextured).toBe("1");
+  void layer.dispose?.();
 });

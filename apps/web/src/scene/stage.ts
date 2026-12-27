@@ -1,5 +1,6 @@
 import type { Sample } from "./sample";
 import * as T from "three";
+import type { Chunk } from "./lod";
 import type { Packet } from "@twin/live";
 import type { Context, Layer } from "./layers/layer";
 import { scaleBar } from "./scale";
@@ -375,6 +376,11 @@ export function stage(
     cancelWake(id: string) {
       wake.leave(id);
       invalidate();
+    },
+    // Transient previews never enter the replay journal.
+    previewMesh(id: string, p: Chunk) {
+      layersByName.Mesh.previewMesh?.(id, p);
+      layersByName.Photo.previewMesh?.(id, p);
     },
     packet(id: string, p: Packet, color: number, received: number, rotation?: Rotation) {
       packets.record(id, p, color);

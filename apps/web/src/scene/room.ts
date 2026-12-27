@@ -8,7 +8,7 @@ import { previewCache } from "./previews";
 import { upright, type Rotation } from "./orientation";
 import { expandRoster, receiving } from "./devices";
 import { trash } from "./trash";
-import { isManifest, LOD_FALLBACK_MS, type LodManifest } from "./lod";
+import { meshBundle, isManifest, LOD_FALLBACK_MS, type LodManifest } from "./lod";
 import { takeLod } from "./prefetch";
 
 export interface Sensor {
@@ -412,6 +412,26 @@ export function join(
         room.remoteParticipants.get(person.identity)?.sid === person.sid
       )
         void view.surfaces.receive(person.identity, person.sid, topic, bytes);
+      if (topic === "mesh.preview.v1") {
+        if (
+          s.bridge ||
+          person.attributes?.bridge ||
+          bytes.length >= 15 * 1024 ||
+          room.remoteParticipants.get(person.identity)?.sid !== person.sid
+        )
+          return;
+        const chunks = meshBundle(bytes.slice().buffer);
+        if (chunks.length > 4) return;
+        for (const chunk of chunks)
+          if (
+            chunk.kind === "add" &&
+            chunk.indices.length &&
+            chunk.indices.length <= 270 &&
+            chunk.values.every(Number.isFinite)
+          )
+            view.previewMesh(s.id, chunk);
+        return;
+      }
       if (topic === "pose" || topic === "mesh" || topic === "depth") {
         if (
           topic === "pose" &&

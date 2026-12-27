@@ -56,17 +56,22 @@ export function lodRows(elements: readonly Element[]): LodRow[] {
  * drawn, so there is never a blank frame; a level stays until the next finer level is
  * complete; fetches go coarse first, nearest the camera first within a level.
  */
-export function plan(rows: readonly LodRow[], drawn: ReadonlySet<string>, eye: T.Vector3) {
+export function plan(
+  rows: readonly LodRow[],
+  loaded: ReadonlySet<string>,
+  eye: T.Vector3,
+  drawn = loaded,
+) {
   const levels = [...new Set(rows.map((r) => r.lod))].sort((a, b) => a - b);
   const complete = (lod: number) => rows.every((r) => r.lod !== lod || drawn.has(r.key));
   const visible = new Set<number>();
   levels.forEach((lod, i) => {
     const finer = levels[i + 1];
-    const any = rows.some((r) => r.lod === lod && drawn.has(r.key));
+    const any = rows.some((r) => r.lod === lod && loaded.has(r.key));
     if (any && (finer === undefined || !complete(finer))) visible.add(lod);
   });
   const next = rows
-    .filter((r) => !drawn.has(r.key))
+    .filter((r) => !loaded.has(r.key))
     .sort((a, b) => a.lod - b.lod || a.centre.distanceTo(eye) - b.centre.distanceTo(eye));
   const first = levels[0];
   return { visible, next, liveHidden: first !== undefined && complete(first) };

@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import type { Snapshot } from "./store";
 
+const previewMesh = vi.fn();
 const receive = vi.fn();
 const reset = vi.fn();
 const listeners = new Map<string, (...args: unknown[]) => void>();
@@ -29,6 +30,7 @@ vi.mock("livekit-client", () => {
 vi.mock("./stage", () => ({
   stage: () => ({
     surfaces: { receive, reset, disconnected: vi.fn(), place: vi.fn() },
+    previewMesh,
     packet: () => undefined,
     leave: () => undefined,
     join: () => undefined,
@@ -139,6 +141,37 @@ test("room routing admits only current phone pairs, clears on reconnect and isol
     expect(receive).toHaveBeenCalledExactlyOnceWith("preview:a", "fresh", "surface.v1", packet);
     listeners.get("Reconnecting")?.();
     expect(reset).toHaveBeenCalledOnce();
+  } finally {
+    remoteParticipants.clear();
+    session.dispose();
+  }
+});
+
+test("only the connected sensor may supply bundled preview geometry", async () => {
+  const { encode } = await import("@twin/live");
+  serve(scene);
+  const session = join(document.createElement("div"), snapshot, vi.fn(), vi.fn());
+  try {
+    const person = { identity: "sensor:a", sid: "fresh" };
+    remoteParticipants.set(person.identity, person);
+    const data = listeners.get("DataReceived")!;
+    const face = encode({
+      kind: "add",
+      ms: 1,
+      anchor: 1,
+      color: 0,
+      values: [0, 0, 0, 0, 1, 0, 1, 0, 0],
+      indices: [0, 1, 2],
+    });
+    for (const source of [
+      { ...person, sid: "old" },
+      { ...person, identity: "worker:vision" },
+    ]) {
+      data(face, source, null, "mesh.preview.v1");
+    }
+    expect(previewMesh).not.toHaveBeenCalled();
+    data(new Uint8Array([...face, ...face]), person, null, "mesh.preview.v1");
+    expect(previewMesh).toHaveBeenCalledTimes(2);
   } finally {
     remoteParticipants.clear();
     session.dispose();
