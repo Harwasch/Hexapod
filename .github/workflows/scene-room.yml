@@ -92,12 +92,15 @@ jobs:
       - name: Check public signaling
         if: ${{ !inputs.cold_smoke }}
         run: curl --fail --silent --show-error --max-time 10 --retry 8 --retry-all-errors https://hex-scene-room.fly.dev/
-      - name: Deploy single supervisor
+      # The API must already be this version or newer: it hands each builder its own scans.
+      - name: Deploy the live builders
         if: inputs.cold_smoke == false && inputs.target != 'room'
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: |
           flyctl deploy . --remote-only --ha=false --config infra/scene-services/fly.toml
+          # One builder per scan. Extra machines sleep until a scan needs one.
+          flyctl scale count 6 --yes --config infra/scene-services/fly.toml
       - uses: astral-sh/setup-uv@v6
         if: ${{ !inputs.skip_smoke }}
       - name: Install smoke dependencies

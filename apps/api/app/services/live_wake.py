@@ -13,6 +13,8 @@ when a place opens, so by the time anyone presses Scan both are normally up agai
 * **The services** (hex-scene-services) have no public service, so nothing but the
   Machines API starts them: a deploy token scoped to that app (`LIVE_SERVICES_FLY_TOKEN`,
   staged by .github/scripts/scene_room.py) lists its machines and starts stopped ones.
+  They are a pool, one builder per scan (live_builders.py), so a wake starts only enough
+  for one idle builder to be up beside the busy ones.
 
 Every wake also records that the live stack is wanted. `/scenes/active` reports the age of
 that mark (`X-Live-Wanted-Age`), and the supervisor stays up for its idle window after it,
@@ -45,6 +47,7 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 
 from app.config import Settings
+from app.services import live_builders
 from app.services.worker_wake import FLY_MACHINES_API, _authorization, _machines, _why
 
 log = logging.getLogger("twin.live_wake")
@@ -96,10 +99,13 @@ class LiveWaker:
         clock: Callable[[], float] = time.monotonic,
         transport: httpx.BaseTransport | None = None,
         later: Callable[[float, Callable[[], object]], None] | None = None,
+        demand: Callable[[], tuple[frozenset[str], int]] | None = None,
     ) -> None:
         self._clock = clock
         self._transport = transport
         self._later = later or _later
+        self._demand = demand or (lambda: live_builders.BUILDERS.demand())
+        self._checked_for: tuple[frozenset[str], int] | None = None
         self._lock = threading.Lock()
         self._nudging = threading.Lock()
         self._state: LiveState | None = None
@@ -125,13 +131,18 @@ class LiveWaker:
         if not managed(settings):
             return LiveState("unmanaged", "unmanaged")
         with self._lock:
-            if self._state is not None and self._clock() - self._checked_at < self._ttl():
+            demand = self._demand()
+            if (
+                self._state is not None
+                and self._checked_for == demand
+                and self._clock() - self._checked_at < self._ttl()
+            ):
                 return self._state
             with ThreadPoolExecutor(max_workers=2) as pool:
                 room = pool.submit(self._room, settings)
-                services, stopping = self._services(settings)
+                services, stopping = self._services(settings, *demand)
                 state = LiveState(room.result(), services)
-            self._state, self._checked_at = state, self._clock()
+            self._state, self._checked_at, self._checked_for = state, self._clock(), demand
             # Fly can still report "started" after the supervisor's last poll.
             # Verify once after the exit race, and bound retries during outages.
             verify = (checks == 3 and services == "up") or stopping or services == "unavailable"
@@ -150,7 +161,11 @@ class LiveWaker:
         self._seen_invalidated.set()
         if not managed(settings):
             return
-        if self._state == LiveState("up", "up") and self._clock() - self._checked_at < FRESH_S:
+        if (
+            self._state == LiveState("up", "up")
+            and self._checked_for == self._demand()
+            and self._clock() - self._checked_at < FRESH_S
+        ):
             return
         if not self._nudging.acquire(blocking=False):
             return
@@ -227,9 +242,11 @@ class LiveWaker:
         log.warning("live wake: room answered HTTP %d", response.status_code)
         return "unavailable"
 
-    def _services(self, settings: Settings) -> tuple[State, bool]:
+    def _services(
+        self, settings: Settings, busy: frozenset[str], spares: int
+    ) -> tuple[State, bool]:
         token = settings.live_services_fly_token or ""
-        return self._bring_up(token, settings.live_services_app, "services")
+        return self._bring_up(token, settings.live_services_app, "services", busy, spares)
 
     def _client(self, token: str) -> httpx.Client:
         return httpx.Client(
@@ -255,19 +272,40 @@ class LiveWaker:
             if m.get("id") and str(m.get("state", "")) not in _GONE
         ]
 
-    def _bring_up(self, token: str, app: str, label: str) -> tuple[State, bool]:
-        """Start the app's stopped machines. Its state, and whether one was stopping."""
+    def _bring_up(
+        self,
+        token: str,
+        app: str,
+        label: str,
+        busy: frozenset[str] = frozenset(),
+        spares: int | None = None,
+    ) -> tuple[State, bool]:
+        """Start the app's stopped machines. Its state, and whether one was stopping.
+
+        With `spares`, only until that many machines outside `busy` are up or starting. The
+        state is then the spare's: what a scan starting now would get. With every machine
+        busy it is "up", because a busy builder takes the scan too (live_builders.py).
+        """
         machines = self._list(token, app, label)
         if machines is None:
             return "unavailable", False
         if not machines:
             log.warning("live wake: %s app has no machine to start", label)
             return "unavailable", False
+        working = [m for m in machines if m[0] in busy and m[1] == "started"]
+        # Running ones first, so a stopped machine is started only if they are too few.
+        machines = sorted(
+            (m for m in machines if m not in working), key=lambda m: m[1] in _STARTABLE
+        )
         states: list[State] = []
+        ready = 0
         stopping = False
         with self._client(token) as client:
             for machine_id, state in machines:
+                if spares is not None and state in _STARTABLE and ready >= spares:
+                    break
                 if state == "started":
+                    ready += 1
                     states.append("up")
                 elif state in _STARTABLE:
                     try:
@@ -277,14 +315,18 @@ class LiveWaker:
                         states.append("unavailable")
                         continue
                     log.info("live wake: started %s machine %s", label, machine_id)
+                    ready += 1
                     states.append("starting")
                 else:
+                    ready += state != "stopping"
                     stopping = stopping or state == "stopping"
                     states.append("starting")
+        if spares is not None and ready >= spares:
+            stopping = False  # another machine stands in for the one going down
         for wanted in ("up", "starting"):
             if wanted in states:
                 return wanted, stopping
-        return "unavailable", stopping
+        return ("up" if working else "unavailable"), stopping
 
 
 def _later(delay_s: float, call: Callable[[], object]) -> None:
