@@ -159,7 +159,7 @@ class Estimate:
     frames: tuple[int, int]
 
 
-def estimate(option: str, scan_seconds: float) -> Estimate:
+def estimate(option: str, scan_seconds: float, *, cached_frames: int | None = None) -> Estimate:
     """USD range and expected minutes for one run of `option` ("auto" or an option id)."""
     chosen = AUTO if option == "auto" else BY_ID[option]
     merged = _merged(chosen)
@@ -180,11 +180,28 @@ def estimate(option: str, scan_seconds: float) -> Estimate:
         scale["refine"] = FULL_RESOLUTION["refine"]
     if int(mesh["max_texture_size"]) >= 8192:
         scale["texture"] = TEXTURE_8K
+    fixed = L4_FIXED
+    if cached_frames is not None and option != "auto":
+        # L4 only. No undistortion or coarse texture. The sheet has no
+        # sphere yet, so quote the whole admissible focus view range.
+        frames = (cached_frames, cached_frames)
+        fixed = (150.0, 480.0)
+        scale["undistort"] = 0.0
+        if option == "texture":
+            scale.update(densify=0.0, refine=0.0, reconstruct=0.0)
+        elif option == "detail":
+            scale.update(reconstruct=0.0, refine=FULL_RESOLUTION["refine"])
+            # Short BA and residual-guided subdivision, unmeasured allowance.
+            fixed = (180.0, 600.0)
+        else:
+            frames = (min(10, cached_frames), min(120, cached_frames))
     (l4_low, l4_high), cpu4 = _rates()
     seconds = []
     for bound, count in enumerate(frames):
         pose = POSE_FIXED[bound] + POSE_PER_FRAME[bound] * count
-        gpu = L4_FIXED[bound] + sum(
+        if cached_frames is not None and option != "auto":
+            pose = 0.0
+        gpu = fixed[bound] + sum(
             per[bound] * scale[stage] * count for stage, per in L4_PER_FRAME.items()
         )
         seconds.append((pose, gpu))

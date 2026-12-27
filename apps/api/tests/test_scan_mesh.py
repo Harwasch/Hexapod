@@ -961,3 +961,14 @@ def test_phone_part_size_and_confirmed_reports(client: TestClient, requested: in
     assert result["totalBytes"] == size * 100
     assert sample.items() <= result.items()
     assert client.post(url, headers=PHONE, json={**sample, "confirmedBytes": -1}).status_code == 422
+
+
+def test_fine_only_retains_the_coarse_preview(db: Session, tmp_path: Path) -> None:
+    head, scan, capture = mesh_place(db)
+    mesh_publish.publish(db, capture.id, uuid.uuid4(), levels(tmp_path / "old", [0, 1]))
+    db.commit()
+    key = f"real:{scan.sensor_id}:lod0"
+    old = meshes(db, head)[key]
+    mesh_publish.publish(db, capture.id, uuid.uuid4(), levels(tmp_path / "next", [1]))
+    db.commit()
+    assert meshes(db, head)[key].version == old.version

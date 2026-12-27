@@ -327,6 +327,10 @@ class Settings(BaseSettings):
     # over it, and the job is dead-lettered saying so. A typical Lane 2 run is a dollar
     # or two (an L4 hour is ~$0.96 with its reservation); 20 is a runaway guard, not a
     # budget. 0 turns it off.
+    mesh_register_revisits: bool = False
+    # Days a build's private depth and surface are kept for Higher quality to start from.
+    # 0 is off: nothing is stored and every Higher quality run is a full build.
+    mesh_cache_ttl_days: int = Field(default=0, ge=0)
     worker_job_cost_cap_usd: float = 20.0
     # A remote call whose trainer stops printing progress is cancelled as timed out once
     # it has run this many times what its newest progress line projected (plus 30 min).

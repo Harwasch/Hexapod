@@ -101,6 +101,7 @@ class SceneScan(UUIDPrimaryKeyMixin, Base):
     upload_bytes_per_second: Mapped[float | None]
     upload_reported_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # The newest Make it better run (photo-mesh with overrides) and which option it was.
+    mesh_cache: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     improve_option: Mapped[Literal["detail", "texture", "area"] | None]
     improve_job_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("jobs.id", ondelete="SET NULL", deferrable=True, initially="DEFERRED"),

@@ -29,7 +29,13 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session, defer, sessionmaker
 
 from app.api import gate
-from app.api.deps import DbSession, RequireWriteOrPhoneKey, SettingsDep, require_scene_operator
+from app.api.deps import (
+    DbSession,
+    RequireWriteOrPhoneKey,
+    SettingsDep,
+    Storage,
+    require_scene_operator,
+)
 from app.api.scene_access import RequireBuild, Scope, Viewer, viewer
 from app.config import Settings
 from app.models import Capture
@@ -1272,9 +1278,14 @@ def upload_progress(
 
 @router.get("/{scene_id}/scans/{scan_id}/improve-options", dependencies=[RequireBuild])
 def improve_options(
-    scene_id: UUID, scan_id: UUID, request: Request, db: DbSession
+    scene_id: UUID,
+    scan_id: UUID,
+    request: Request,
+    db: DbSession,
+    storage: Storage,
+    settings: SettingsDep,
 ) -> s.ImproveOptions:
-    return scan_improve.options(owned_scan(db, request, scene_id, scan_id))
+    return scan_improve.options(owned_scan(db, request, scene_id, scan_id), db, storage, settings)
 
 
 @router.post("/{scene_id}/scans/{scan_id}/improve", dependencies=[RequireBuild], status_code=202)
@@ -1286,9 +1297,10 @@ def improve_scan(
     db: DbSession,
     settings: SettingsDep,
     background: BackgroundTasks,
+    storage: Storage,
 ) -> s.ImproveAccepted:
     found = owned_scan(db, request, scene_id, scan_id, lock=True)
-    return scan_improve.improve(db, found, value, settings, background)
+    return scan_improve.improve(db, found, value, settings, background, storage)
 
 
 @router.get("/{scene_id}/activity", dependencies=viewer)

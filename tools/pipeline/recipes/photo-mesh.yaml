@@ -8,9 +8,8 @@
 # (`mesh_lods.py`). The API worker publishes `real/real.json` into the scan's
 # place as `layer: real, class: mesh-lod` elements (apps/api/app/worker/mesh_publish.py).
 #
-# Make it better (apps/api/app/services/scan_improve.py, tools/pipeline/mesh_estimate.py)
-# queues this recipe again with stage overrides: more frames and full-resolution depth
-# (detail), a full-resolution 8K texture (texture) or a focus sphere (area).
+# Higher quality uses just refine_mesh_lods on a cache hit. A miss uses this full
+# recipe with the option overrides from mesh_estimate.py. See docs/MESH_REUSE.md.
 name: photo-mesh
 version: 1
 description: Textured photogrammetry mesh of a phone scan, published as web LODs.
@@ -52,7 +51,7 @@ stages:
       # Points 4 px apart: the surface step takes half as long and scores the same.
       point_spacing: 4
       threads: 8
-      # Depth at half the 1920x1440 frame; full resolution is the Make it better detail.
+      # Depth at half the 1920x1440 frame; full resolution is More detail.
       densify_resolution_level: 1
       refine_resolution_level: 1
       texture_resolution_level: 0

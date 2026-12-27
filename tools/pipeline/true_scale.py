@@ -204,10 +204,9 @@ def measure(poses: Path, lidar: Lidar) -> dict[str, Any]:
     return {**report, "factor": round(by_points, 5)}
 
 
-def scale_obj(obj: Path, factor: float, centre: list[float]) -> None:
-    """Grow the vertices of `obj` in place about `centre`."""
-    middle = np.asarray(centre)
-    target = obj.with_suffix(".scaled")
+def scale_obj(obj: Path, target: Path, report: dict[str, Any]) -> None:
+    """`target`, beside `obj`: its vertices grown by a report's factor about its centre."""
+    middle, factor = np.asarray(report["centre"]), report["factor"]
     with obj.open() as handle, target.open("w") as out:
         for line in handle:
             if line.startswith("v "):
@@ -215,7 +214,6 @@ def scale_obj(obj: Path, factor: float, centre: list[float]) -> None:
                 xyz = middle + factor * (np.array(parts[1:4], dtype=np.float64) - middle)
                 line = " ".join(["v", *(f"{v:.6f}" for v in xyz), *parts[4:]]) + "\n"
             out.write(line)
-    target.replace(obj)
 
 
 def summary(report: dict[str, Any]) -> str:

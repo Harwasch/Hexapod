@@ -54,6 +54,7 @@ def object_keys(db: Session, captures: Iterable[Capture]) -> tuple[set[str], set
     prefixes: set[str] = set()
     for capture in captures:
         prefixes.add(f"captures/{capture.id}/")
+        prefixes.add(f"mesh-cache/{capture.id.hex}-")
         keys.update(
             db.scalars(select(CaptureFile.storage_key).where(CaptureFile.capture_id == capture.id))
         )

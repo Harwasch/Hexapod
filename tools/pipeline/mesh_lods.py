@@ -8,8 +8,8 @@ surface, refinement and texture, then publishes levels the web can draw at once:
   when OpenMVS needs more than one), so a place opens on one small download;
 - lod 1: the full textured mesh, simplified by gltfpack to at most `fine_triangles`
   (counted after packing, packed again when gltfpack stops short, refused if it never fits);
-- a focus build (Make it better, Focus area) writes one finer level, `focus_lod`, cropped
-  to the focus sphere, instead of the two above.
+- cached refinements write the complete fine level only. An uncached focus build
+  writes a separate `focus_lod` crop over the room.
 
 Every level is held to its ceiling the same way: lod 0 to `coarse_triangles`, lod 1 and a
 focus level to `fine_triangles`.
@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import math
 import struct
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -33,12 +34,15 @@ from PIL import Image
 import arkit_ingest
 import fill_depth
 import live_payload
+import mesh_cache
+import mesh_refine
 import model_scan
 import true_scale
 from contracts import StageContext, StageOutcome
 
 SCHEMA = "mesh-lods/1"
 DOCUMENT = "real.json"
+SIZE = "size.json"
 COARSE_TRIANGLES = 50_000
 COARSE_TEXTURE = 2048
 FINE_TRIANGLES = 1_000_000
@@ -263,25 +267,62 @@ def _true_size(ctx: StageContext) -> dict[str, Any] | None:
     return report
 
 
+def _unscaled(
+    ctx: StageContext, focus: arkit_ingest.Focus | None, size: dict[str, Any] | None
+) -> StageContext:
+    """`ctx` with its focus, picked on the resized mesh, in the cameras' own scale."""
+    if focus is None or size is None:
+        return ctx
+    middle, factor = np.asarray(size["centre"]), size["factor"]
+    sphere = {
+        "center": (middle + (focus[0] - middle) / factor).tolist(),
+        "radiusM": float(focus[1] / factor),
+    }
+    return replace(ctx, params={**ctx.params, "focus": sphere})
+
+
 def build(ctx: StageContext) -> StageOutcome:
     if ctx.param("backend", "openmvs") != "openmvs":
         raise ValueError("only OpenMVS is enabled")
     ctx = live_payload.observe(ctx)
     focus = arkit_ingest.focus_of(ctx.param("focus"))
-    size = _true_size(ctx)
-    known = size is not None and size["reason"] is None
-    source = model_scan.openmvs(ctx, 1 / size["factor"] if size is not None and known else None)
-    out = ctx.output("real")
     work = ctx.work_dir
-    if size is not None and size["factor"] != 1:
-        true_scale.scale_obj(source, size["factor"], size["centre"])
+    if registration := mesh_cache.registration(ctx):
+        ctx.run(registration)
+    reused = bool(ctx.param("_reuse"))
+    if reused:
+        # The stored mesh is in the cameras' own scale; the size it was given is beside it.
+        size = json.loads((work / SIZE).read_text())
+        source = mesh_refine.improve(_unscaled(ctx, focus, size))
+    else:
+        size = _true_size(ctx)
+        known = size is not None and size["reason"] is None
+        source = model_scan.openmvs(ctx, 1 / size["factor"] if size and known else None)
+        (work / SIZE).write_text(json.dumps(size))
+    out = ctx.output("real")
+
+    def resized(obj: Path) -> Path:
+        if size is None or size["factor"] == 1:
+            return obj
+        target = obj.with_name(f"sized-{obj.name}")
+        true_scale.scale_obj(obj, target, size)
+        return target
+
+    source = resized(source)
     levels: list[dict[str, Any]] = []
     coarse_triangles = int(ctx.param("coarse_triangles", COARSE_TRIANGLES))
     coarse_texture = int(ctx.param("coarse_texture", COARSE_TEXTURE))
     fine_triangles = int(ctx.param("fine_triangles", FINE_TRIANGLES))
     fine_texture = ctx.param("fine_texture")
     fine_limit = None if fine_texture is None else int(fine_texture)
-    if focus is not None:
+    if reused:
+        # Stitched improvements replace only the complete fine level.
+        focus = None
+        model_scan._progress(ctx, "export")
+        jpeg_textures(source, work / "lod1.obj", fine_limit)
+        _pack(ctx, work / "lod1.obj", out / "lod1.glb", obj_faces(source), fine_triangles)
+        levels.append(_level(out, 1, work / "lod1.obj", fine_limit))
+    elif focus is not None:
         total = 2
         model_scan._progress(ctx, "export", 0, total)
         kept = crop_obj(source, work / "focus-crop.obj", focus)
@@ -317,9 +358,7 @@ def build(ctx: StageContext) -> StageOutcome:
                 str(int(ctx.param("threads", 4))),
             ]
         )
-        if size is not None and size["factor"] != 1:
-            true_scale.scale_obj(work / "coarse.obj", size["factor"], size["centre"])
-        single_atlas(work / "coarse.obj", work / "lod0.obj", coarse_texture)
+        single_atlas(resized(work / "coarse.obj"), work / "lod0.obj", coarse_texture)
         model_scan._progress(ctx, "export", 1, total)
         _pack(
             ctx, work / "lod0.obj", out / "lod0.glb", obj_faces(work / "lod0.obj"), coarse_triangles

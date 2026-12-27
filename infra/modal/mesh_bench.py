@@ -57,7 +57,11 @@ if modal.is_local():
             .add_local_dir(ROOT / "tools/captures", "/opt/captures", ignore=IGNORE)
         )
 
-    build_image = _code(base.pip_install("numpy==2.5.3", *PINS))
+    build_image = _code(
+        base.pip_install(
+            "numpy==2.5.3", "pycolmap==4.2.0", "scipy==1.18.1", "plyfile==1.1.5", *PINS
+        )
+    )
     score_image = _code(
         modal.Image.debian_slim("3.12")
         .apt_install("libgl1", "libgomp1", "libglib2.0-0", "libx11-6")
@@ -68,6 +72,15 @@ else:
 
 SECRET = modal.Secret.from_name("twin-object-storage")
 DATA = Path("/data")
+#: The production recipe's surface (recipes/photo-mesh.yaml).
+CURRENT = {
+    "fill_lidar": True,
+    "surface_triangles": 1_000_000,
+    "refine": False,
+    "true_scale": True,
+    "point_spacing": 4,
+}
+SOURCE = "0" * 32 + "-" + "0" * 64
 VARIANTS = {
     # Today's recipe, but with the bench container's cores.
     "old": {},
@@ -85,6 +98,11 @@ VARIANTS = {
         "true_scale": True,
         "point_spacing": 4,
     },
+    # The automatic build keeping its private state, then each Higher quality option from it.
+    "auto": {**CURRENT, "_mesh_source": SOURCE},
+    "texture": {**CURRENT, "improve": "texture"},
+    "detail": {**CURRENT, "improve": "detail"},
+    "area": {**CURRENT, "improve": "area"},
     "nofill": {"surface_triangles": 1_000_000, "refine": False},
     "refined": {"fill_lidar": True, "surface_triangles": 1_000_000},
 }
@@ -502,6 +520,20 @@ def prepare(volume_id, frames, poses, meta, upload, segments=""):
     return counts
 
 
+def _focus(work):
+    """A 0.6 m sphere on the surface nearest the middle of the scan, on the resized mesh."""
+    import mesh_refine
+    import numpy as np
+
+    vertices, _ = mesh_refine.read_ply(work / "high.ply", cloud=True)
+    size = json.loads((work / "size.json").read_text())
+    if size:
+        vertices = np.array(size["centre"]) + size["factor"] * (vertices - np.array(size["centre"]))
+    middle = np.median(vertices, axis=0)
+    nearest = vertices[np.argmin(np.linalg.norm(vertices - middle, axis=1))]
+    return {"center": nearest.tolist(), "radiusM": 0.6}
+
+
 @app.function(
     image=build_image,
     gpu="L4",
@@ -514,12 +546,16 @@ def prepare(volume_id, frames, poses, meta, upload, segments=""):
 )
 def build(volume_id, variants):
     sys.path[:0] = ["/opt/pipeline", "/opt/captures"]
+    import dataclasses
     import io
     import shutil
     import subprocess
 
     import fill_depth
+    import mesh_cache
+    import mesh_estimate
     import mesh_lods
+    from adapters import LocalTransfer
 
     volume = modal.Volume.from_id(volume_id)
     local = Path("/tmp/bench")
@@ -540,21 +576,32 @@ def build(volume_id, variants):
     saved = local / "dmaps"
     saved.mkdir()
     results = {}
+    store, kept = LocalTransfer(local / "store"), None
     for name in variants:
         work, out = local / name / "work", local / name / "out"
         work.mkdir(parents=True)
         params = {**RECIPE, **VARIANTS[name]}
         steps = []
+        improve = params.get("improve")
+        if improve:
+            if kept is None:
+                results[name] = {"error": "needs the auto variant first"}
+                continue
+            began = time.monotonic()
+            mesh_cache.restore(store, work, kept, improve)
+            steps.append(["restore", round(time.monotonic() - began, 1)])
+            params |= {**mesh_estimate.BY_ID[improve].overrides["mesh"], "_reuse": kept}
+            if improve == "area":
+                params["focus"] = _focus(work)
 
+        @dataclasses.dataclass
         class Context:
-            work_dir = work
+            params: dict
+            work_dir: Path = work
             checkpoint_dir = local / name / "checkpoint"
             log_path = local / name / "log.txt"
             attempt = 1
-            seen: list = []
-
-            def __init__(self, params):
-                self.params = params
+            seen = []
 
             def param(self, key, default=None):
                 return self.params.get(key, default)
@@ -573,11 +620,12 @@ def build(volume_id, variants):
                 print(line)
                 self.seen.append(line)
 
-            def run(self, argv, steps=steps, work=work):
-                argv = list(argv)
+            def run(self, argv, steps=steps, fresh=not improve):
+                argv, work = list(argv), self.work_dir
                 label = argv[0]
                 estimated = any(saved.glob("depth*.dmap"))
-                if label == "DensifyPointCloud" and "--geometric-iters" not in argv:
+                first = fresh and "scene.mvs" in argv and "--geometric-iters" not in argv
+                if label == "DensifyPointCloud" and first:
                     label = "estimate"
                     only = "--fusion-mode" in argv
                     if estimated:
@@ -614,6 +662,17 @@ def build(volume_id, variants):
             results[name] = {"error": repr(error), "steps": steps}
             continue
         total = time.monotonic() - began
+        if params.get("_mesh_source"):
+            began = time.monotonic()
+            mesh_cache.quality(work)
+            shutil.copytree(local / "train", work / "poses")
+            kept = mesh_cache.save(store, work, SOURCE, None, 1)
+            steps.append(["keep", round(time.monotonic() - began, 1)])
+            sizes = {
+                group: sum(p.stat().st_size for p in (store.root / kept[group]).rglob("*"))
+                for group in ("core", "surface", "atlas", "cold")
+            }
+            print("kept bytes", json.dumps(sizes), flush=True)
         fine = out / "real" / "lod1.glb"
         fine = fine if fine.exists() else out / "real" / "lod0.glb"
         plain = local / f"{name}.glb"

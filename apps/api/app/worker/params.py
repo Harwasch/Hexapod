@@ -222,6 +222,8 @@ def _requested(job: Job) -> dict[str, dict[str, Any]]:
                 f"job {job.id}: `params[{stage_id!r}]` must be an object of that stage's "
                 f"parameters, for example {{'georeference': {{'lat': 51.5, 'lon': -0.12}}}}"
             )
+        if {"_reuse", "_mesh_source", "_reference"}.intersection(overrides):
+            raise ValueError("private mesh cache parameters are reserved")
         resolved[str(stage_id)] = dict(overrides)
     return resolved
 

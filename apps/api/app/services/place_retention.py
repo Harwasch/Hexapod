@@ -32,11 +32,13 @@ def delete_place(db: Session, place: Scene, now: datetime | None = None) -> None
         select(SceneScan).where(SceneScan.scene_id == place.id, SceneScan.deleted_at.is_(None))
     ):
         scan.deleted_at = now
+        scan.mesh_cache = None
 
 
 def delete_scan(db: Session, scan: SceneScan, now: datetime | None = None) -> None:
     if not scan.stopped_at:
         raise ConflictError("Stop the scan before deleting it")
+    scan.mesh_cache = None
     scan.deleted_at = now or utcnow()
 
 

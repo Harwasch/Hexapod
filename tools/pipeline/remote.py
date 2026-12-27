@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -46,6 +47,7 @@ from pathlib import Path
 from typing import Any
 
 import host
+import mesh_cache
 import run_stage
 from cloud import StageRequest, Transfer
 from phases import flat
@@ -171,6 +173,14 @@ def _execute(
     started_at = time.time()
     began = time.monotonic()
     fetched = _fetch(request, transfer, root)
+    reference = request.params.get("_reference")
+    if request.impl == "textured_mesh_lods" and reference:
+        mesh_cache.restore(transfer, root / "work/reference", reference, "register")
+    reuse = request.params.get("_reuse")
+    if request.impl == "refine_mesh_lods":
+        if not isinstance(reuse, dict):
+            raise ValueError("missing mesh receipt")
+        mesh_cache.restore(transfer, root / "work", reuse, str(request.params["improve"]))
     fetched_at = time.monotonic()
     _say(f"remote: fetched {fetched} byte(s) of input and checkpoint in {fetched_at - began:.1f} s")
 
@@ -213,6 +223,14 @@ def _execute(
     ran_at = time.monotonic()
     final = _sync_quietly(request, transfer, root / "checkpoint")
     synced_at = time.monotonic()
+    receipt = None
+    source = request.params.get("_mesh_source")
+    if request.impl in ("textured_mesh_lods", "refine_mesh_lods") and source:
+        work = root / "work"
+        if not reuse:
+            mesh_cache.quality(work)
+            shutil.copytree(root / "inputs/poses", work / "poses")
+        receipt = mesh_cache.save(transfer, work, source, reuse, int(time.time()))
     uploaded = transfer.put(request.outputs_key, root / "out")
     done_at = time.monotonic()
     _say(
@@ -252,6 +270,8 @@ def _execute(
         "remoteReaped": killed,
         "remoteLeftoverThreads": threads,
     }
+    if receipt:
+        timing["meshReceipt"] = json.dumps(receipt, sort_keys=True)
     if watch.gpu:
         timing["remoteGpu"] = watch.gpu
     return RemoteOutcome(

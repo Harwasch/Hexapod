@@ -130,8 +130,8 @@ def test_no_correction_without_lidar(tmp_path: Path) -> None:
 def test_scaling_an_obj_moves_only_its_vertices(tmp_path: Path) -> None:
     obj = tmp_path / "a.obj"
     obj.write_text("mtllib a.mtl\nv 1 2 3\nv 0 0 0\nvt 0.5 0.5\nvn 0 0 1\nf 1/1/1 2/1/1 1/1/1\n")
-    true_scale.scale_obj(obj, 1.1, [0, 1, 3])
-    assert obj.read_text().splitlines() == [
+    true_scale.scale_obj(obj, tmp_path / "b.obj", {"factor": 1.1, "centre": [0, 1, 3]})
+    assert (tmp_path / "b.obj").read_text().splitlines() == [
         "mtllib a.mtl",
         "v 1.100000 2.100000 3.000000",
         "v 0.000000 -0.100000 -0.300000",

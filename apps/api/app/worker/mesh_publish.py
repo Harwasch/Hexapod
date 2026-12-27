@@ -27,6 +27,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.models import JobStep
 from app.models.base import utcnow
 from app.models.scene import SceneScan, Sensor
 from app.schemas import scene as s
@@ -146,8 +147,15 @@ def _publish(db: Session, capture_id: UUID, job_id: UUID, directory: Path) -> di
         written.append(key)
     removed = []
     if not focus:
+        step = db.scalar(
+            select(JobStep).where(JobStep.job_id == job_id, JobStep.stage_id == "mesh")
+        )
+        receipt = step.metrics.get("meshReceipt") if step else None
+        scan.mesh_cache = json.loads(receipt) if receipt else None
         # Whole-scan levels the newer build no longer has (a coarse-only rebuild).
         for key, e in current.items():
+            if key == f"real:{sensor}:lod0" and f"real:{sensor}:lod1" in written:
+                continue
             if key not in written and ":focus:" not in key:
                 append(
                     db, head, s.RevisionCreate(op="remove", id=key, expected_version=e.version), now

@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
+import arkit_ingest
 import live
 import mesh_lods
 import true_scale
@@ -200,6 +201,15 @@ def test_every_level_is_resized_by_the_lidar(
     assert json.loads(str(outcome.metrics["trueScale"])) == size
 
 
+def test_a_focus_on_the_resized_mesh_is_found_in_the_stored_one(tmp_path: Path) -> None:
+    ctx = context(tmp_path, focus={"center": [2.1, 1.0, 1.0], "radiusM": 0.55})
+    focus = arkit_ingest.focus_of(ctx.param("focus"))
+    size = {"factor": 1.1, "reason": None, "centre": [1.0, 1.0, 1.0]}
+    sphere = mesh_lods._unscaled(ctx, focus, size).param("focus")
+    assert sphere["center"] == pytest.approx([2.0, 1.0, 1.0])
+    assert sphere["radiusM"] == pytest.approx(0.5)
+
+
 def test_a_pack_over_its_triangle_ceiling_is_reduced_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -300,3 +310,34 @@ def test_photo_mesh_recipe_runs_frames_pose_then_mesh_on_the_l4_image() -> None:
     assert mesh.params["true_scale"] and mesh.params["point_spacing"] == 4
     assert mesh.params["surface_triangles"] == mesh.params["fine_triangles"] == 1_000_000
     assert "textured_mesh_lods" in live.MESH_IMPLS
+
+
+def test_cached_texture_uses_only_texture_and_pack(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = fake_openmvs(monkeypatch, faces=10)
+    ctx = context(tmp_path, _reuse={"frames": 2}, improve="texture", max_texture_size=8192)
+    work = ctx.work_dir
+    (work / "images").mkdir(parents=True)
+    (work / "quality.json").write_text(
+        json.dumps({"a.jpg": {"sharpness": 1}, "b.jpg": {"sharpness": 10}})
+    )
+    (work / "high.ply").write_bytes(b"cached")
+    size = {"factor": 1.1, "reason": None, "centre": [0.0, 0.0, 0.0]}
+    (work / "size.json").write_text(json.dumps(size))
+    mesh_lods.build(ctx)
+    texture, pack = [cmd for cmd, _ in calls]
+    assert texture[0] == "TextureMesh" and pack[0] == "gltfpack"
+    assert texture[texture.index("-m") + 1] == "high.ply"
+    assert (
+        "8192" in texture
+        and "--global-seam-leveling" in texture
+        and "--local-seam-leveling" in texture
+    )
+    weights = [float((work / "images" / f"{name}.jpg.weight").read_text()) for name in "ab"]
+    assert 0 < weights[0] < weights[1]
+    doc = json.loads((ctx.output("real") / "real.json").read_text())
+    assert [row["lod"] for row in doc["lods"]] == [1]
+    # Published at the size of the first build; kept unscaled for the next improvement.
+    assert doc["lods"][0]["bounds"][4] == pytest.approx(1.1)
+    assert mesh_lods.obj_bounds(work / "atlas.obj")[4] == 1
