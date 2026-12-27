@@ -1007,6 +1007,15 @@ button[role="switch"][aria-checked="true"] span {
 .device-head .segments button {
   border: none;
 }
+.test-mark {
+  padding: 0 7px;
+  border-radius: 8px;
+  background: #ffcf4a;
+  color: #1d1600;
+  font-size: 12px;
+  font-style: normal;
+  font-weight: 600;
+}
 .device-head .segments button[aria-pressed="false"] {
   color: var(--muted);
 }

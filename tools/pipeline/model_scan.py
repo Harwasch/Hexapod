@@ -8,8 +8,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 import arkit_ingest
 import capture_bundle as bundle
+import fill_depth
 import live
 import live_payload
 from contracts import StageContext, StageOutcome
@@ -68,9 +71,34 @@ def _progress(ctx: StageContext, phase: str, done: int = 0, total: int = 1) -> N
 
 
 def openmvs(ctx: StageContext) -> Path:
+    """Dense depth, surface and texture; the final surface is `high.ply` in the work dir.
+
+    The defaults are model-reconstruct's. The scan build's faster path is three params:
+
+    - `fill_lidar`: depth maps first, their holes filled from the phone (`fill_depth.py`),
+      then fused by a second DensifyPointCloud that estimates nothing;
+    - `surface_triangles`: ReconstructMesh reduces its surface to this many as it builds
+      it, and refinement may not subdivide it again. Without it a phone scan makes tens of
+      millions of triangles that every later step pays for and packing throws away;
+    - `refine: false`: skip RefineMesh, the slowest step for the least visible gain.
+    """
     # InterfaceCOLMAP resolves images/ relative to the process working directory.
     dense = ctx.work_dir
     dense.mkdir(exist_ok=True)
+    threads = str(int(ctx.param("threads", 4)))
+    ceiling = int(ctx.param("surface_triangles", 0))
+    refine = bool(ctx.param("refine", True))
+    fill = bool(ctx.param("fill_lidar", False)) and ctx.has_input(fill_depth.LIDAR)
+    densify = [
+        "DensifyPointCloud",
+        "scene.mvs",
+        "-o",
+        "dense.mvs",
+        "--resolution-level",
+        str(int(ctx.param("densify_resolution_level", 0))),
+        "--cuda-device",
+        "0",
+    ]
     mesh = [
         [
             "colmap",
@@ -85,33 +113,46 @@ def openmvs(ctx: StageContext) -> Path:
             "COLMAP",
         ],
         ["InterfaceCOLMAP", "-i", str(dense), "-o", "scene.mvs"],
-        [
-            "DensifyPointCloud",
-            "scene.mvs",
-            "-o",
-            "dense.mvs",
-            "--resolution-level",
-            str(int(ctx.param("densify_resolution_level", 0))),
-            "--cuda-device",
-            "0",
-        ],
-        ["ReconstructMesh", "dense.mvs", "-o", "surface.mvs"],
-        [
-            "RefineMesh",
-            "dense.mvs",
-            "-m",
-            "surface.ply",
-            "-o",
-            "high.mvs",
-            "--cuda-device",
-            "0",
-            "--resolution-level",
-            str(int(ctx.param("refine_resolution_level", 0))),
-        ],
+        [*densify, "--fusion-mode", "1"] if fill else densify,
     ]
+    if fill:
+        # Saved depth maps are loaded, not estimated again, and must not be filtered a
+        # second time: the filter would compare filled pixels with their own neighbours.
+        mesh.append([*densify, "--geometric-iters", "0", "--postprocess-dmaps", "0"])
+    mesh.append(
+        [
+            "ReconstructMesh",
+            "dense.mvs",
+            "-o",
+            "surface.mvs",
+            *(["--target-face-num", str(ceiling)] if ceiling else []),
+        ]
+    )
+    if refine:
+        mesh.append(
+            [
+                "RefineMesh",
+                "dense.mvs",
+                "-m",
+                "surface.ply",
+                "-o",
+                "high.mvs",
+                "--cuda-device",
+                "0",
+                "--resolution-level",
+                str(int(ctx.param("refine_resolution_level", 0))),
+                *(["--max-face-area", "0"] if ceiling else []),
+            ]
+        )
     for index, command in enumerate(mesh):
         _progress(ctx, "mesh", index, len(mesh))
-        ctx.run(command if index == 0 else [*command, "--max-threads", "4"])
+        ctx.run(command if index == 0 else [*command, "--max-threads", threads])
+        if fill and index == 2:
+            with np.load(ctx.input(fill_depth.LIDAR)) as lidar:
+                report = fill_depth.fill(dense, ctx.input("poses"), lidar)
+            ctx.log(f"lidar fill: {json.dumps(report)}")
+    if not refine:
+        (dense / "surface.ply").replace(dense / "high.ply")
     _progress(ctx, "texture")
     ctx.run(
         [
@@ -128,7 +169,7 @@ def openmvs(ctx: StageContext) -> Path:
             "--max-texture-size",
             str(int(ctx.param("max_texture_size", 8192))),
             "--max-threads",
-            "4",
+            threads,
         ]
     )
     return ctx.work_dir / "atlas.obj"

@@ -256,7 +256,7 @@ def test_ply_face_count_and_glb_triangles(tmp_path: Path) -> None:
 def test_photo_mesh_recipe_runs_frames_pose_then_mesh_on_the_l4_image() -> None:
     plan = plan_recipe(load_recipe("photo-mesh"))
     assert [(s.id, s.impl.name) for s in plan.stages] == [
-        ("normalize", "ffmpeg_frames"),
+        ("normalize", "phone_frames"),
         ("pose", "colmap"),
         ("mesh", "textured_mesh_lods"),
     ]
@@ -264,4 +264,6 @@ def test_photo_mesh_recipe_runs_frames_pose_then_mesh_on_the_l4_image() -> None:
     assert normalize.params["capture_bundle"] and normalize.params["max_frames"] == 350
     assert pose.params["capture_bundle"] and pose.params["arkit_refine"]
     assert mesh.gpu is not None and mesh.gpu.tier == "l4"
+    assert mesh.params["fill_lidar"] and mesh.params["refine"] is False
+    assert mesh.params["surface_triangles"] == mesh.params["fine_triangles"] == 1_000_000
     assert "textured_mesh_lods" in live.MESH_IMPLS

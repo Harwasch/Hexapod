@@ -130,6 +130,24 @@ private actor Transport: SSETransport {
     #expect(try JSONDecoder().decode(AskRequest.self, from: sent[0].httpBody!) == request)
 }
 
+private final class Renewed: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var token: String { lock.withLock { count += 1; return "token-\(count)" } }
+}
+
+@Test func eachQuestionCarriesTheCurrentToken() async throws {
+    let transport = Transport(statuses: [200, 200])
+    let account = Renewed()
+    let client = CloudAnswerer(
+        baseURL: URL(string: "https://example.test")!, writeToken: account.token, transport: transport)
+    for id in ["one", "two"] {
+        for try await _ in client.ask(AskRequest(id: id, question: "What?")) {}
+    }
+    let sent = await transport.recorded()
+    #expect(sent.map { $0.value(forHTTPHeaderField: "Authorization") } == ["Bearer token-1", "Bearer token-2"])
+}
+
 @Test func retriesTransientFailuresWithIdenticalBody() async throws {
     let transport = Transport(statuses: [503, 200])
     let client = CloudAnswerer(baseURL: URL(string: "https://example.test")!, writeToken: "", transport: transport, retryDelay: .zero)

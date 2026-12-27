@@ -39,6 +39,14 @@ struct HexApp: App {
           stream: ScanPreferences.enabled(ScanPreferences.stream)), initial: true) { _, live in
           CaptureUploadQueue.shared.setLivePriority(live)
         }
+        // A sign-in's token lasts 15 minutes; a long scan or upload outlives several.
+        .task(id: scenePhase) {
+          guard scenePhase != .background, !LaunchMode.current.isUITest else { return }
+          while !Task.isCancelled {
+            await PhoneAccount.shared.refresh()
+            try? await Task.sleep(for: .seconds(60))
+          }
+        }
         .onChange(of: scenePhase, initial: true) { _, phase in
           ModelQueue.shared.environment(foreground: phase == .active,
             hot: PhoneModel.tooHot)
@@ -47,7 +55,10 @@ struct HexApp: App {
             UploadRefresh.schedule()
           }
           guard phase == .active else { return }
-          Task { await CaptureUploadQueue.shared.resumeQueued(models: .shared) }
+          Task {
+            await PhoneAccount.shared.refresh()
+            await CaptureUploadQueue.shared.resumeQueued(models: .shared)
+          }
           // Start the idle-stopped room and scene services before anyone presses Scan.
           if !LaunchMode.current.isUITest {
             Task { await LiveWake.shared.foreground(configuration: ServiceConfiguration(defaults: .standard)) }
@@ -73,6 +84,7 @@ struct HexApp: App {
   ) {
     let completion = UploadCompletion(completionHandler)
     Task {
+      await PhoneAccount.shared.refresh()
       await CaptureUploadQueue.shared.reconnect(identifier: identifier) { completion.finish() }
     }
   }

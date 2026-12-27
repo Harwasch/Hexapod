@@ -13,7 +13,7 @@ from register.mesh import Mesh
 from register.scan import Scan
 from register.solve import errors, register
 from sim.lidar import LENS, reported, returns
-from sim.room import BASE, FACES, FIXED, look
+from sim.room import BASE, FACES, FIXED, Box, look
 
 SIZE = (640, 360)
 # Approximate rectified focal lengths for C210 v3's nominal horizontal and vertical FOV.
@@ -22,12 +22,12 @@ K = np.array([[FX, 0, 319.5], [0, FY, 179.5], [0, 0, 1]])
 DIST = np.array([-0.08, 0.02, 0.0, 0.0, 0.0])
 
 
-def baseline(seed: int = 347) -> Mesh:
+def baseline(seed: int = 347, *, boxes: list[Box] | None = None) -> Mesh:
     """Attach a deterministic multiscale surface pattern to each room object."""
     rng = np.random.default_rng(seed)
     tris, uv, textures = [], [], []
     corners = np.array([[0, 0], [255, 0], [255, 255], [0, 255]])
-    for i, box in enumerate(BASE):
+    for i, box in enumerate(BASE if boxes is None else boxes):
         rgb = [(box.color >> j) & 255 for j in (16, 8, 0)]
         texture = np.asarray(
             sum(
@@ -51,10 +51,10 @@ def sensor_image(mesh: Mesh, pose: np.ndarray, scale: int = 2) -> np.ndarray:
     return mesh.render(pose, k, (SIZE[0] * scale, SIZE[1] * scale))[0]
 
 
-def scan_frames(source: Mesh) -> list[Frame]:
+def scan_frames(source: Mesh, *, seed: int = 902) -> list[Frame]:
     # A phone sweep of the room, with a different lens, resolution and viewpoint.
     frames = []
-    rng = np.random.default_rng(902)
+    rng = np.random.default_rng(seed)
     k = np.array([[691.2, 0, 479.5], [0, 691.2, 269.5], [0, 0, 1]])
     for i, x in enumerate((2.74, 1.4, 0.0, -1.4, -2.74)):
         pose = look((x, 2.02, 2.27))
@@ -155,3 +155,36 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--trials", type=int, default=20)
     run(parser.parse_args().trials)
+
+
+def camera_view(
+    mesh: Mesh,
+    pose: np.ndarray,
+    focal: float,
+    radial: float,
+    night: bool,
+    *,
+    centre: tuple[float, float] = (319.5, 179.5),
+    k2: float = 0.02,
+    seed: int = 128,
+) -> np.ndarray:
+    """Independent CPU render with square pixels, radial warp and IR-like illumination."""
+    k = np.array([[focal, 0, centre[0]], [0, focal, centre[1]], [0, 0, 1.0]])
+    high = k.copy()
+    high[:2] *= 2
+    high[:2, 2] += 0.5
+    rgb = cv2.resize(mesh.render(pose, high, (1280, 720))[0], SIZE, interpolation=cv2.INTER_AREA)
+    y, x = np.indices(rgb.shape[:2], dtype=np.float32)
+    if radial:
+        dist = np.array([radial, k2, 0.0, 0.0, 0.0])
+        uv = cv2.undistortPoints(np.stack([x, y], axis=-1).reshape(-1, 1, 2), k, dist, P=k)
+        rgb = cv2.remap(rgb, uv.reshape(*x.shape, 2), None, cv2.INTER_LINEAR)
+    if night:
+        # A near-axis lamp, strong falloff, different spectral weights and shot noise.
+        intensity = rgb @ [0.62, 0.28, 0.10]
+        lamp = 1.25 - 0.6 * ((x - 320) ** 2 + (y - 180) ** 2) / 135000
+        signal = lamp * 255 * (intensity / 255) ** 0.78 + np.random.default_rng(seed).normal(
+            0, 3, x.shape
+        )
+        return np.clip(signal, 0, 255).astype(np.uint8)
+    return lighting(rgb)

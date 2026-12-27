@@ -425,6 +425,10 @@ const STAGE_TEXT: Record<string, StageText> = {
     name: "Prepare the frames",
     what: "Picks the sharpest frames from a video, or takes your photos, and reads their location and camera details.",
   },
+  phone_frames: {
+    name: "Prepare the frames",
+    what: "Picks frames from the scan's video as the phone moves, with the depth it measured for each.",
+  },
   ingest_splat: {
     name: "Read the scan",
     what: "Reads your splat file and turns it the right way up.",

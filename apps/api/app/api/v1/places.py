@@ -14,6 +14,7 @@ from PIL import Image
 from sqlalchemy import String, cast, func, select
 from sqlalchemy.orm import Session
 
+from app.api import gate
 from app.api.deps import DbSession, LimitPairing, RequireWriteOrPhoneKey, SettingsDep
 from app.api.scene_access import viewer
 from app.api.v1.scenes import (
@@ -30,6 +31,7 @@ from app.api.v1.scenes import (
 from app.api.v1.scenes import (
     lock_scan as lock_scan,
 )
+from app.models.account import FOUNDER_ACCOUNT_ID
 from app.models.base import utcnow
 from app.models.scene import Element, Revision, Scene, ScenePreview, SceneScan, Sensor
 from app.schemas import place_scenes as ps
@@ -42,6 +44,7 @@ from app.services import (
     place_graph,
     place_pairing,
     scan_build,
+    usage,
 )
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.phone_device import check_scan, device_hash
@@ -192,6 +195,7 @@ def nearby(
             Scene.id != source.id,
             Scene.deleted_at.is_(None),
             Scene.phone_owned == source.phone_owned,
+            Scene.owner_id == source.owner_id,
             func.ST_DWithin(Scene.centre, source.centre, 150),
             eligible.exists(),
         )
@@ -588,9 +592,11 @@ def start_phone(
     lock_scan(db, value.scan_id)
     phone = request.state.api_credential == "phone"
     digest = device_hash(request)
+    owner = gate.creator(request)
     if existing := db.get(SceneScan, value.scan_id):
         check_scan(request, existing)
-        if existing.deleted_at:
+        head = db.get(Scene, existing.scene_id)
+        if existing.deleted_at or head is None or head.owner_id != owner:
             raise NotFoundError("scan", value.scan_id)
         scan_build.authorize(scene(db, existing.scene_id), phone=phone)
         if value.place_id is not None and existing.scene_id != value.place_id:
@@ -603,13 +609,18 @@ def start_phone(
         # The budget limits new places. Revisiting an authorized place adds a
         # visit to existing storage and must not be refused by it.
         phone_access.creation_budget(db, settings, starting_scene=True)
+    if gate.caller_of(request).kind == "customer" and owner != FOUNDER_ACCOUNT_ID:
+        # Counted here, once per new scan: the phone retries this call after a lost reply.
+        usage.spend(db, settings, owner, "scan", new_place=value.place_id is None)
     with db.begin_nested():
         if value.place_id is not None:
             source = scene(db, value.place_id, lock=True)
+            if source.owner_id != owner:
+                raise NotFoundError("scene", value.place_id)
             scan_build.authorize(source, phone=phone)
             check_target(db, source, value.simulated)
         else:
-            source = Scene(id=uuid4(), name=value.name, phone_owned=phone)
+            source = Scene(id=uuid4(), name=value.name, phone_owned=phone, owner_id=owner)
         device = Sensor(
             id=uuid4(),
             scene_id=source.id,

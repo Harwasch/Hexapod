@@ -1,12 +1,13 @@
-import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { ArrowLeft, ScanLine, WifiOff } from "lucide-react";
 import { ProductHeader } from "@/shared/ProductHeader";
 import { useSettings } from "@/state/settings";
-import { ageNeeded, customerToken, linkOffered, restore } from "./account";
+import { ageNeeded, customerToken, linkOffered, restore, resumeBridge } from "./account";
 import { AccountMenu } from "./AccountMenu";
 import { failure, type Failure } from "./api";
 import { loadRoomView, openSnapshot, prefetchLod, warmSplats } from "./prefetch";
+import { BridgeApproval } from "./BridgeApproval";
 import { SignIn } from "./SignIn";
 import { SceneIndex } from "./SceneIndex";
 import { Busy } from "./Status";
@@ -18,6 +19,7 @@ import "./index.css";
 
 import { startErrorReporting } from "@/lib/errorReport";
 
+resumeBridge();
 startErrorReporting();
 
 const RoomView = lazy(loadRoomView);
@@ -27,7 +29,7 @@ function subscribe(change: () => void) {
   return () => window.removeEventListener("hashchange", change);
 }
 
-function Route({ id, retry }: { id: string; retry: () => void }) {
+function Route({ id, retry, requestId }: { id: string; retry: () => void; requestId: string }) {
   const [error, setError] = useState<Failure | null>(() =>
     // Back from Google with a question still open, or no credential at all.
     ageNeeded() ||
@@ -36,6 +38,7 @@ function Route({ id, retry }: { id: string; retry: () => void }) {
       ? "token"
       : null,
   );
+  const requireOperator = useCallback(() => setError("token"), []);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   useEffect(() => {
     if (!id || error) return;
@@ -82,7 +85,7 @@ function Route({ id, retry }: { id: string; retry: () => void }) {
         )}
       </ProductHeader>
       {error === "token" ? (
-        <SignIn retry={retry} />
+        <SignIn retry={retry} ownerOnly={!!requestId} />
       ) : error === "missing" ? (
         <div className="scene-prompt">
           <h1>
@@ -102,6 +105,8 @@ function Route({ id, retry }: { id: string; retry: () => void }) {
           </h1>
           <button onClick={retry}>Reconnect</button>
         </div>
+      ) : requestId ? (
+        <BridgeApproval requestId={requestId} signIn={requireOperator} />
       ) : id ? (
         <Busy label="Connecting" />
       ) : (
@@ -114,8 +119,14 @@ function Route({ id, retry }: { id: string; retry: () => void }) {
 export function App() {
   const hash = useSyncExternalStore(subscribe, () => location.hash.slice(1));
   const [attempt, setAttempt] = useState(0);
+  const requestId = /^bridge\/([A-Za-z0-9_-]{43})$/.exec(hash)?.[1] ?? "";
   return (
-    <Route key={hash + ":" + String(attempt)} id={hash} retry={() => setAttempt(attempt + 1)} />
+    <Route
+      requestId={requestId}
+      key={hash + ":" + String(attempt)}
+      id={requestId ? "" : hash}
+      retry={() => setAttempt(attempt + 1)}
+    />
   );
 }
 

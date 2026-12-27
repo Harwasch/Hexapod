@@ -369,3 +369,37 @@
 .account-sign-in {
   margin-left: auto;
 }
+
+.scene-browser .bridge-approval {
+  margin: 12vh auto 24px;
+  max-width: 420px;
+  padding: 0 16px;
+  text-align: center;
+  overflow-wrap: anywhere;
+  gap: 16px;
+}
+.bridge-approval p {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.45;
+}
+.bridge-approval small {
+  display: block;
+  color: var(--muted);
+}
+.bridge-approval [role="alert"] {
+  color: #ffcb80;
+}
+.bridge-approval label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  font-size: 17px;
+  min-height: 44px;
+}
+.bridge-approval input[type="checkbox"] {
+  width: 21px;
+  height: 21px;
+  accent-color: var(--blue);
+}

@@ -223,7 +223,13 @@ class PlacePairing(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "place_pairings"
     __table_args__ = (CheckConstraint("kind IN ('phone', 'bridge')", name="place_pairings_kind"),)
     kind: Mapped[str] = mapped_column(String(6), server_default="phone")
-    scene_id: Mapped[UUID] = mapped_column(ForeignKey("scenes.id", ondelete="CASCADE"), index=True)
+    request_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
+    requester_hash: Mapped[str | None] = mapped_column(String(64))
+    computer: Mapped[str | None] = mapped_column(String(64))
+    word: Mapped[str | None] = mapped_column(String(24))
+    scene_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("scenes.id", ondelete="CASCADE"), index=True
+    )
     code_hash: Mapped[str] = mapped_column(String(64), unique=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

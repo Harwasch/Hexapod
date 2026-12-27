@@ -10,6 +10,7 @@ from app.api.deps import _db
 from app.api.v1 import places
 from app.config import Settings
 from app.main import create_app
+from app.models.account import FOUNDER_ACCOUNT_ID
 from app.models.scene import Scene
 from app.schemas.scene import MatchScan
 from app.services import phone_access, phone_key
@@ -27,7 +28,7 @@ def test_direct_place(path: str, monkeypatch: pytest.MonkeyPatch) -> None:
         api_phone_key_hash=phone_key.hash_key(token, salt=secrets.token_bytes()),
     )
     app = create_app(settings)
-    head = Scene(id=uuid4(), phone_owned=True, version=1)
+    head = Scene(id=uuid4(), phone_owned=True, version=1, owner_id=FOUNDER_ACCOUNT_ID)
     db = Mock()
     db.scalar.return_value = None
     # The place has no other scans to link the start fit to (place_graph.start_link).
@@ -76,7 +77,7 @@ def test_shared_phone_key_cannot_recover_another_installations_grant() -> None:
         livekit_api_secret=secrets.token_hex(32),
         livekit_api_key=secrets.token_hex(8),
     )
-    head = Scene(id=uuid4(), phone_owned=True, version=1)
+    head = Scene(id=uuid4(), phone_owned=True, version=1, owner_id=FOUNDER_ACCOUNT_ID)
     device = Sensor(id=uuid4(), kind="phone", scene_id=head.id, retired=False)
     scan = SceneScan(
         id=uuid4(),
@@ -116,7 +117,7 @@ def test_first_view_or_isolated_revisit(monkeypatch: pytest.MonkeyPatch) -> None
     )
     from app.schemas.scene import PhoneScan
 
-    head = Scene(id=uuid4(), phone_owned=True, version=0)
+    head = Scene(id=uuid4(), phone_owned=True, version=0, owner_id=FOUNDER_ACCOUNT_ID)
     db = Mock()
     db.scalar.return_value = None
     db.begin_nested.return_value = nullcontext()

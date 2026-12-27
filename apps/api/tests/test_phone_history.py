@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
+from app.models.account import FOUNDER_ACCOUNT_ID
 from app.services import phone_history
 from tests.test_places import HERE, ROOT, observation
 from tests.test_places import rooms as rooms
@@ -163,7 +164,7 @@ def test_offered_ids_cannot_override_installation_or_phone_origin() -> None:
             [(scan, place, False)],
             [(foreign, "other"), (private, None)],
         ]
-        assert phone_history.rows(db, device, query, phone=True) == []
+        assert phone_history.rows(db, device, query, phone=True, owner=FOUNDER_ACCOUNT_ID) == []
 
 
 def test_legacy_offered_id_is_claimed_once_and_never_replayed(

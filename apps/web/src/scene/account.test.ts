@@ -2,12 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const session = { token: "" };
 const calls: string[] = [];
+const callbacks: string[] = [];
 const failures = new Map<string, { message: string; code: string }>();
 
 vi.mock("@neon/auth", () => ({
   createAuthClient: () => ({
     getSession: () => Promise.resolve({ data: { session: { token: session.token } } }),
-    $fetch: (path: string) => {
+    $fetch: (path: string, init: { body: { callbackURL?: string } }) => {
+      if (init.body.callbackURL) callbacks.push(init.body.callbackURL);
       calls.push(path);
       const error = failures.get(path) ?? null;
       const data = path === "/sign-in/social" ? { url: "https://accounts.google.com/o" } : {};
@@ -34,7 +36,7 @@ describe("customer sign-in", () => {
     founder = false;
     linked.length = 0;
     localStorage.clear();
-    calls.length = 0;
+    calls.length = callbacks.length = 0;
     failures.clear();
     vi.stubGlobal(
       "fetch",
@@ -155,6 +157,22 @@ describe("customer sign-in", () => {
       "/sign-in/email",
     ]);
     expect(account.customerToken()).toBe("eyJ.jwt.sig");
+  });
+
+  it("keeps the bridge fragment in this tab across Google sign-in", async () => {
+    const original = location.href;
+    const secret = "#bridge/" + "a".repeat(43);
+    const start = new URL("/scene.html" + secret, original);
+    const account = await load();
+    vi.stubGlobal("location", { href: start.href, assign: vi.fn() });
+    await account.signInGoogle();
+    vi.unstubAllGlobals();
+    expect(callbacks).toEqual([start.origin + "/scene.html?bridge-return=1"]);
+    history.replaceState(null, "", callbacks[0]);
+    account.resumeBridge();
+    expect(location.hash).toBe(secret);
+    expect(sessionStorage.getItem("bridge-return")).toBeNull();
+    history.replaceState(null, "", original);
   });
 
   it("sends Google sign-in away and back to this page", async () => {

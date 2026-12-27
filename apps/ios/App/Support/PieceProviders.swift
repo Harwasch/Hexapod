@@ -242,10 +242,13 @@ struct ServiceConfiguration: Sendable {
   private let tokenOverride: String?
   var writeToken: String { tokenOverride ?? APICredentials.token }
   let webBaseURL: URL?
-  init(baseURL: URL?, writeToken: String = "", webBaseURL: URL? = nil) {
+  /// Customer sign-in (Neon Auth). Nil hides it.
+  let authBaseURL: URL?
+  init(baseURL: URL?, writeToken: String = "", webBaseURL: URL? = nil, authBaseURL: URL? = nil) {
     self.baseURL = baseURL
     self.tokenOverride = writeToken
     self.webBaseURL = webBaseURL
+    self.authBaseURL = authBaseURL
   }
   init(defaults: UserDefaults) {
     func setting(_ name: String, _ info: String) -> String {
@@ -261,6 +264,7 @@ struct ServiceConfiguration: Sendable {
     baseURL = URL(string: setting("hex.api.baseURL", "HEX_API_BASE_URL"))
     tokenOverride = nil
     webBaseURL = URL(string: setting("hex.web.baseURL", "HEX_WEB_BASE_URL"))
+    authBaseURL = URL(string: setting("hex.auth.baseURL", "HEX_AUTH_BASE_URL"))
   }
   var cloudConfigured: Bool { cloudBase != nil && !writeToken.isEmpty }
   var cloudBase: URL? {

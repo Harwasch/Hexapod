@@ -303,6 +303,19 @@ def test_browser_reads_progress_and_asks_make_it_better_only_for_its_scans(
     assert keys.get(f"{path}/activity", headers=browser).status_code == 200
 
 
+def test_place_browser_cannot_approve_bridge(keys: TestClient) -> None:
+    owner, place = paired(keys)
+    browser = sign_in(keys, owner)
+    assert keys.get(f"{ROOT}/{place}/snapshot", headers=browser).status_code == 200
+    device = keys.post("/api/v1/tapo/device", json={"computer": "PC"}).json()
+    ticket = {"requestId": device["requestId"]}
+    assert keys.post("/api/v1/tapo/preview", json=ticket, headers=browser).status_code == 401
+    decision = dict(ticket, approve=True, wordMatches=True, confirmDifferentNetwork=True)
+    url = f"/api/v1/scenes/{place}/tapo/device"
+    assert keys.post(url, json=decision, headers=browser).status_code == 401
+    assert keys.post(url, json=decision, headers=ADMIN).status_code == 204
+
+
 def test_scan_signal_is_scoped_to_the_paired_browser(keys: TestClient, db: Session) -> None:
     owner, place = paired(keys)
     browser = sign_in(keys, owner)

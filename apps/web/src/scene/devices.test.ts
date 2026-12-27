@@ -43,3 +43,12 @@ test("a connected bridge track goes offline when frames stop", () => {
   expect(receiving({ ...camera, track: undefined }, 11000)).toBe(false);
   expect(receiving({ bridge: true, track: {} }, 100)).toBe(false);
 });
+
+test("a camera needs newly decoded video even when notices continue", () => {
+  for (const kind of ["browser", "camera", "onvif", "tapo", "rtsp"]) {
+    const s = { kind, track: {}, lastFrame: 9900, lastDecoded: 1000 };
+    expect(receiving(s, 10000)).toBe(false);
+    expect(receiving({ ...s, lastDecoded: 9500 }, 10000)).toBe(true);
+    expect(receiving({ ...s, lastDecoded: 9500, lastFrame: 1000 }, 10000)).toBe(false);
+  }
+});

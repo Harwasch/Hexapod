@@ -2674,9 +2674,14 @@
             "format": "uuid",
             "title": "Sensorid",
             "type": "string"
+          },
+          "test": {
+            "title": "Test",
+            "type": "boolean"
           }
         },
         "required": [
+          "test",
           "sensorId",
           "grant"
         ],
@@ -2705,6 +2710,50 @@
           "device"
         ],
         "title": "BrowserCameraJoin",
+        "type": "object"
+      },
+      "BrowserCameraLink": {
+        "additionalProperties": false,
+        "properties": {
+          "expiresAt": {
+            "format": "date-time",
+            "title": "Expiresat",
+            "type": "string"
+          },
+          "qrSvg": {
+            "title": "Qrsvg",
+            "type": "string"
+          },
+          "test": {
+            "title": "Test",
+            "type": "boolean"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "test",
+          "url",
+          "qrSvg",
+          "expiresAt"
+        ],
+        "title": "BrowserCameraLink",
+        "type": "object"
+      },
+      "BrowserCameraOffer": {
+        "additionalProperties": false,
+        "properties": {
+          "test": {
+            "title": "Test",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "test"
+        ],
+        "title": "BrowserCameraOffer",
         "type": "object"
       },
       "BrowserChallenge": {
@@ -2791,6 +2840,48 @@
           "issuedAt"
         ],
         "title": "BrowserRead",
+        "type": "object"
+      },
+      "BrowserRecording": {
+        "additionalProperties": false,
+        "properties": {
+          "durationS": {
+            "exclusiveMaximum": 86400.0,
+            "minimum": 0.0,
+            "title": "Durations",
+            "type": "number"
+          },
+          "startedAt": {
+            "format": "date-time",
+            "title": "Startedat",
+            "type": "string"
+          }
+        },
+        "required": [
+          "startedAt",
+          "durationS"
+        ],
+        "title": "BrowserRecording",
+        "type": "object"
+      },
+      "BrowserRecordingUpload": {
+        "additionalProperties": false,
+        "properties": {
+          "captureId": {
+            "format": "uuid",
+            "title": "Captureid",
+            "type": "string"
+          },
+          "token": {
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "captureId",
+          "token"
+        ],
+        "title": "BrowserRecordingUpload",
         "type": "object"
       },
       "BrowserToken": {
@@ -3238,6 +3329,19 @@
             "title": "Quality",
             "type": "number"
           },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
           "registration": {
             "anyOf": [
               {
@@ -3360,6 +3464,19 @@
             "minimum": 0.0,
             "title": "Quality",
             "type": "number"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
           },
           "registration": {
             "anyOf": [
@@ -6062,6 +6179,23 @@
         "title": "Comparison",
         "type": "object"
       },
+      "Computer": {
+        "additionalProperties": false,
+        "properties": {
+          "computer": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9 _-]+$",
+            "title": "Computer",
+            "type": "string"
+          }
+        },
+        "required": [
+          "computer"
+        ],
+        "title": "Computer",
+        "type": "object"
+      },
       "ConsistencyRequest": {
         "additionalProperties": false,
         "properties": {
@@ -6844,6 +6978,37 @@
           "betterAvailable"
         ],
         "title": "DatumShift",
+        "type": "object"
+      },
+      "Decision": {
+        "additionalProperties": false,
+        "properties": {
+          "approve": {
+            "title": "Approve",
+            "type": "boolean"
+          },
+          "confirmDifferentNetwork": {
+            "default": false,
+            "title": "Confirmdifferentnetwork",
+            "type": "boolean"
+          },
+          "requestId": {
+            "maxLength": 43,
+            "minLength": 43,
+            "title": "Requestid",
+            "type": "string"
+          },
+          "wordMatches": {
+            "default": false,
+            "title": "Wordmatches",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "requestId",
+          "approve"
+        ],
+        "title": "Decision",
         "type": "object"
       },
       "DedupeRequest": {
@@ -11378,6 +11543,38 @@
           "stale"
         ],
         "title": "InvestigationRead",
+        "type": "object"
+      },
+      "Invitation": {
+        "additionalProperties": false,
+        "properties": {
+          "computer": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9 _-]+$",
+            "title": "Computer",
+            "type": "string"
+          },
+          "poll": {
+            "title": "Poll",
+            "type": "string"
+          },
+          "requestId": {
+            "title": "Requestid",
+            "type": "string"
+          },
+          "word": {
+            "title": "Word",
+            "type": "string"
+          }
+        },
+        "required": [
+          "computer",
+          "word",
+          "requestId",
+          "poll"
+        ],
+        "title": "Invitation",
         "type": "object"
       },
       "InvitationCreate": {
@@ -18498,6 +18695,38 @@
           "ref"
         ],
         "title": "MaskReference",
+        "type": "object"
+      },
+      "Match": {
+        "additionalProperties": false,
+        "properties": {
+          "ageSeconds": {
+            "title": "Ageseconds",
+            "type": "integer"
+          },
+          "computer": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9 _-]+$",
+            "title": "Computer",
+            "type": "string"
+          },
+          "differentNetwork": {
+            "title": "Differentnetwork",
+            "type": "boolean"
+          },
+          "word": {
+            "title": "Word",
+            "type": "string"
+          }
+        },
+        "required": [
+          "computer",
+          "word",
+          "differentNetwork",
+          "ageSeconds"
+        ],
+        "title": "Match",
         "type": "object"
       },
       "MatchScan": {
@@ -32095,6 +32324,22 @@
         "title": "TextEmbedding",
         "type": "object"
       },
+      "Ticket": {
+        "additionalProperties": false,
+        "properties": {
+          "requestId": {
+            "maxLength": 43,
+            "minLength": 43,
+            "title": "Requestid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "requestId"
+        ],
+        "title": "Ticket",
+        "type": "object"
+      },
       "TilePart": {
         "additionalProperties": false,
         "properties": {
@@ -32659,6 +32904,37 @@
           "revision"
         ],
         "title": "VersionReference",
+        "type": "object"
+      },
+      "Waiting": {
+        "additionalProperties": false,
+        "properties": {
+          "state": {
+            "enum": [
+              "pending",
+              "denied",
+              "expired",
+              "approved"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "Waiting",
         "type": "object"
       },
       "WeakArea": {
@@ -50669,6 +50945,83 @@
       }
     },
     "/api/v1/places/{scene_id}/browser-camera": {
+      "get": {
+        "description": "Whether this place's owner may add a browser camera. 404 when not.",
+        "operationId": "browser_camera_api_v1_places__scene_id__browser_camera_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserCameraOffer"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Browser Camera",
+        "tags": [
+          "places"
+        ]
+      },
       "post": {
         "operationId": "join_browser_camera_api_v1_places__scene_id__browser_camera_post",
         "parameters": [
@@ -50751,6 +51104,184 @@
           }
         ],
         "summary": "Join Browser Camera",
+        "tags": [
+          "places"
+        ]
+      }
+    },
+    "/api/v1/places/{scene_id}/browser-camera/link": {
+      "post": {
+        "description": "A QR code that turns the phone scanning it into a camera of this place.",
+        "operationId": "link_browser_camera_api_v1_places__scene_id__browser_camera_link_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserCameraLink"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Link Browser Camera",
+        "tags": [
+          "places"
+        ]
+      }
+    },
+    "/api/v1/places/{scene_id}/browser-camera/{sensor_id}/recordings": {
+      "post": {
+        "description": "Somewhere to upload one recording. Its build starts when the files have landed.",
+        "operationId": "add_browser_recording_api_v1_places__scene_id__browser_camera__sensor_id__recordings_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sensor_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Sensor Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BrowserRecording"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserRecordingUpload"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Add Browser Recording",
         "tags": [
           "places"
         ]
@@ -59763,6 +60294,23 @@
               "title": "Sensor Id",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "expectedVersion",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expectedversion"
+            }
           }
         ],
         "requestBody": {
@@ -60247,6 +60795,87 @@
           }
         ],
         "summary": "Pair",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/tapo/device": {
+      "post": {
+        "operationId": "decide_api_v1_scenes__scene_id__tapo_device_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Decision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Decide",
         "tags": [
           "scenes"
         ]
@@ -62199,6 +62828,77 @@
         ]
       }
     },
+    "/api/v1/tapo/device": {
+      "post": {
+        "operationId": "start_device_api_v1_tapo_device_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Computer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invitation"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "summary": "Start Device",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
     "/api/v1/tapo/exchange": {
       "post": {
         "operationId": "exchange_api_v1_tapo_exchange_post",
@@ -62324,6 +63024,148 @@
         ]
       }
     },
+    "/api/v1/tapo/poll": {
+      "post": {
+        "operationId": "poll_device_api_v1_tapo_poll_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Waiting"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "tapoCode": []
+          }
+        ],
+        "summary": "Poll Device",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/tapo/preview": {
+      "post": {
+        "operationId": "preview_api_v1_tapo_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Ticket"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Match"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Preview",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
     "/api/v1/tapo/publish": {
       "post": {
         "operationId": "publish_api_v1_tapo_publish_post",
@@ -62389,6 +63231,72 @@
           }
         ],
         "summary": "Publish",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/tapo/status": {
+      "get": {
+        "operationId": "device_status_api_v1_tapo_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Paired"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "tapoBridge": []
+          }
+        ],
+        "summary": "Device Status",
         "tags": [
           "scenes"
         ]

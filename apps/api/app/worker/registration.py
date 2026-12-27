@@ -970,6 +970,7 @@ def _new_site(db: Session, capture: Capture, job_id: uuid.UUID, registration: Re
             assets=[],
         ),
         commit=False,
+        owner=capture.owner_id,
     )
     site.boundary_source = SiteBoundarySource.REGISTRATION.value
     return site
@@ -1057,7 +1058,7 @@ def _target(
                 capture.id,
                 explicit.id,
             )
-    elif _near_a_framed_site(db, registration) is not None:
+    elif _near_a_framed_site(db, registration, capture.owner_id) is not None:
         log.info(
             "register: capture %s lies within %g m of a framed site but its run was given no "
             "frame; it is a new site",
@@ -1080,11 +1081,11 @@ def _distance_from(db: Session, site: Site | None, registration: Registration) -
     return epochs.distance_to_site_m(db, site.id, origin.lat, origin.lon) or 0.0
 
 
-def _near_a_framed_site(db: Session, registration: Registration) -> Site | None:
+def _near_a_framed_site(db: Session, registration: Registration, owner: uuid.UUID) -> Site | None:
     origin = placement.registered_origin({"registration": registration.document})
     if origin is None:
         return None
-    return epochs.nearest_framed_site(db, origin.lat, origin.lon)
+    return epochs.nearest_framed_site(db, origin.lat, origin.lon, owner=owner)
 
 
 def _new_asset(

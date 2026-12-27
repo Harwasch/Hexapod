@@ -13,6 +13,7 @@ from shapely.geometry import MultiPolygon, box
 from sqlalchemy.orm import Session
 
 from app.models import Asset, Capture, Epoch, Site, SiteFrame
+from app.models.account import FOUNDER_ACCOUNT_ID
 from app.models.enums import AssetProvider, CaptureKind, Representation
 from app.services import epochs
 
@@ -491,7 +492,7 @@ def test_the_spatial_match_is_answered_from_an_index_on_the_boundary(db: Session
 
     make_site(db)
     db.commit()
-    statement = epochs.nearest_framed_site_statement(ORIGIN[0], ORIGIN[1])
+    statement = epochs.nearest_framed_site_statement(ORIGIN[0], ORIGIN[1], owner=FOUNDER_ACCOUNT_ID)
     sql = statement.compile(dialect=db.get_bind().dialect, compile_kwargs={"literal_binds": True})
 
     db.execute(text("SET LOCAL enable_seqscan = off"))

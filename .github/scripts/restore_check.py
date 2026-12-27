@@ -18,6 +18,8 @@ import tempfile
 from pathlib import Path
 
 PREFIX = "operations/backups/daily/"
+#: The app's own tables, and Neon Auth's: who the customers are.
+SCHEMAS = ("public", "neon_auth")
 TARGET = "postgresql://restore@localhost:5432/restore"
 
 
@@ -43,6 +45,24 @@ def psql(sql: str) -> str:
     return subprocess.run(
         ["psql", TARGET, "-At", "-c", sql], capture_output=True, text=True, check=True
     ).stdout.strip()
+
+
+def count(schema: str) -> tuple[int, int]:
+    """(tables, rows). The rows come from the ANALYZE just before, so they are close."""
+    tables = psql(f"SELECT count(*) FROM pg_tables WHERE schemaname = '{schema}'")
+    rows = psql(
+        "SELECT coalesce(sum(n_live_tup), 0) FROM pg_stat_user_tables "
+        f"WHERE schemaname = '{schema}'"
+    )
+    return int(tables), int(rows or 0)
+
+
+def complete(found: dict[str, tuple[int, int]], version: str) -> None:
+    if found["public"][0] < 10 or not version:
+        raise SystemExit("The restore is missing most of the schema")
+    if not found["neon_auth"][0]:
+        # Without these every customer's places come back with nobody able to open them.
+        raise SystemExit("The restore is missing the sign-in accounts (neon_auth)")
 
 
 def main() -> int:
@@ -83,17 +103,12 @@ def main() -> int:
                 print(line[:300])
             raise SystemExit(f"pg_restore failed (exit {restored.returncode})")
     psql("ANALYZE")
-    tables = int(psql("SELECT count(*) FROM pg_tables WHERE schemaname = 'public'"))
     version = psql("SELECT version_num FROM alembic_version")
-    rows = int(
-        psql(
-            "SELECT coalesce(sum(n_live_tup), 0) FROM pg_stat_user_tables WHERE schemaname='public'"
-        )
-        or 0
-    )
-    print(f"restored: {tables} tables, migration {version}, about {rows} rows")
-    if tables < 10 or not version:
-        raise SystemExit("The restore is missing most of the schema")
+    found = {schema: count(schema) for schema in SCHEMAS}
+    for schema, (tables, rows) in found.items():
+        print(f"restored {schema}: {tables} tables, about {rows} rows")
+    print(f"migration {version}")
+    complete(found, version)
     return 0
 
 

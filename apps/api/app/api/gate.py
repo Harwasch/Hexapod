@@ -87,6 +87,7 @@ PUBLIC = _compile(
         ("GET", V1 + "/health/live"),
         ("GET", V1 + "/openapi.json"),
         ("GET", V1 + "/docs"),
+        ("POST", V1 + "/tapo/device"),
         ("POST", V1 + "/places/pairing/browser"),
         ("POST", V1 + "/places/pairing/browser/poll"),
         ("POST", V1 + "/public/parcels/near"),
@@ -131,7 +132,22 @@ _PLACE = V1 + "/places/{scene_id}"
 _SCAN = _SCENE + "/scans/{scan_id}"
 #: What a signed-in customer may do. Every id in these paths is owner-checked below,
 #: and list routes filter by owner (scenes.scenes, scenes.active_scenes).
+# A support grant or the live service's broad scene scope cannot install,
+# inspect or revoke someone's bridge. Preview precedes choosing the place.
+_BRIDGE_MANAGEMENT = [
+    ("POST", V1 + "/tapo/preview"),
+    ("GET", _SCENE + "/tapo"),
+    ("POST", _SCENE + "/tapo"),
+    ("DELETE", _SCENE + "/tapo"),
+    ("POST", _SCENE + "/tapo/device"),
+]
+_CALIBRATE = ("PUT", _SCENE + "/sensors/{sensor_id}/calibration")
+_OWNER_ONLY = _compile(_BRIDGE_MANAGEMENT)
+_PLACEMENT = _compile([_CALIBRATE])
+
 CUSTOMER_ROUTES = [
+    *_BRIDGE_MANAGEMENT,
+    _CALIBRATE,
     ("GET", V1 + "/me"),
     ("DELETE", V1 + "/me"),
     ("POST", V1 + "/me/age"),
@@ -175,6 +191,11 @@ CUSTOMER_ROUTES = [
     ("GET", _PLACE + "/keys"),
     ("POST", _PLACE + "/keys"),
     ("DELETE", _PLACE + "/keys/{key_id}"),
+    # 404 unless BROWSER_CAMERA lets this account (browser_camera.camera_caller).
+    ("GET", _PLACE + "/browser-camera"),
+    ("POST", _PLACE + "/browser-camera"),
+    ("POST", _PLACE + "/browser-camera/link"),
+    ("POST", _PLACE + "/browser-camera/{sensor_id}/recordings"),
     ("GET", _PLACE + "/support"),
     ("POST", _PLACE + "/support"),
     ("DELETE", _PLACE + "/support/{grant_id}"),
@@ -190,6 +211,32 @@ CUSTOMER_ROUTES = [
     ("POST", _SCENE + "/agent/versions/{version}/restore"),
     ("POST", _SCENE + "/agent/rollback/{version}"),
     ("GET", _SCENE + "/sim/manifest"),
+    # Scanning with the phone app, signed in: the app sends the sign-in where it sent the
+    # shared phone key. New rows take the caller's account (creator below).
+    ("GET", V1 + "/sites"),
+    ("GET", V1 + "/sites/{site_id}"),
+    ("GET", V1 + "/captures/{capture_id}"),
+    ("GET", V1 + "/captures/{capture_id}/model.glb"),
+    ("GET", V1 + "/captures/{capture_id}/splat.ply"),
+    ("PUT", V1 + "/captures/{capture_id}/bundle-upload"),
+    ("POST", V1 + "/captures/{capture_id}/process-bundle"),
+    ("POST", V1 + "/captures/{capture_id}/files/{file_id}/abort"),
+    ("POST", V1 + "/captures/{capture_id}/files/{file_id}/complete"),
+    ("POST", V1 + "/captures/{capture_id}/files/{file_id}/parts"),
+    ("PUT", V1 + "/captures/bundles/{bundle_id}"),
+    ("POST", V1 + "/captures/bundles/{bundle_id}/diff"),
+    ("PUT", V1 + "/captures/bundles/{bundle_id}/segments/{segment_id}"),
+    ("POST", V1 + "/captures/bundles/{bundle_id}/segments/{segment_id}/complete"),
+    ("POST", V1 + "/places/phone"),
+    ("POST", V1 + "/places/phone/history"),
+    ("POST", V1 + "/places/phone/{scan_id}/match"),
+    ("POST", V1 + "/places/phone/{scan_id}/stop"),
+    ("GET", V1 + "/places/phone/{scan_id}/suggestion/thumbnail"),
+    ("POST", V1 + "/scenes/phone"),
+    ("POST", V1 + "/scenes/phone/{scan_id}/match"),
+    ("POST", V1 + "/scenes/phone/{scan_id}/stop"),
+    ("POST", _SCAN + "/events"),
+    ("POST", _SCAN + "/upload-progress"),
 ]
 #: Where a phone key, handoff token, Tapo code or browser session is worth presenting: the
 #: handlers of exactly these routes verify it. On any other route an unrecognised bearer is
@@ -234,6 +281,8 @@ DEVICE_ROUTES = [
     ("GET", _SCAN + "/improve-options"),
     ("GET", _SCAN + "/progress"),
     ("POST", _SCAN + "/upload-progress"),
+    ("POST", V1 + "/tapo/poll"),
+    ("GET", V1 + "/tapo/status"),
     ("POST", V1 + "/tapo/exchange"),
     ("POST", V1 + "/tapo/lease"),
     ("POST", V1 + "/tapo/publish"),
@@ -279,9 +328,15 @@ _CUSTOMER = _compile(
 )
 #: What a customer starts that costs money, counted against their daily caps (services/usage.py).
 #: Counted once the route is allowed and its ids checked, whatever the handler answers.
+#: New scans are counted where they are made (places.start_phone), so a retry is free.
 _COSTLY: dict[usage.Kind, tuple[tuple[str, re.Pattern[str]], ...]] = {
-    "build": _compile([("POST", _SCENE + "/build"), ("POST", _SCAN + "/improve")]),
-    "scan": _compile([("POST", V1 + "/scenes/phone"), ("POST", V1 + "/places/phone")]),
+    "build": _compile(
+        [
+            ("POST", _SCENE + "/build"),
+            ("POST", _SCAN + "/improve"),
+            ("POST", V1 + "/captures/{capture_id}/process-bundle"),
+        ]
+    ),
 }
 #: All a customer reaches before the sign-up age check: who am I, say my age, or leave.
 _BEFORE_AGE = _compile(
@@ -312,7 +367,7 @@ SERVICE_SCOPES = {"live": _compile(_LIVE)}
 
 #: Path slots that name a row with an owner, and how to find it.
 _UUID_SLOTS = ("scene_id", "place_id", "scan_id", "capture_id", "site_id", "job_id", "asset_id")
-_SLOTS = (*_UUID_SLOTS, "slug")
+_SLOTS = (*_UUID_SLOTS, "slug", "bundle_id")
 
 
 def _uuid(value: object) -> uuid.UUID | None:
@@ -333,6 +388,15 @@ def owners_of(db: Session, params: dict[str, object]) -> list[tuple[str, uuid.UU
         ).first()
         if site is not None:
             found.append(("site_id", site.id, site.owner_id))
+    if bundle := _uuid(params.get("bundle_id")):
+        # A bundle's id is its scan's, and its capture is named after it.
+        scanned = db.scalar(
+            select(Scene.owner_id)
+            .join(SceneScan, SceneScan.scene_id == Scene.id)
+            .where(SceneScan.id == bundle)
+        )
+        stored = db.scalar(select(Capture.owner_id).where(Capture.slug == f"hex-{bundle}"))
+        found.extend(("bundle_id", bundle, who) for who in (scanned, stored) if who is not None)
     for slot in _UUID_SLOTS:
         value = _uuid(params.get(slot)) if slot in params else None
         if value is None:
@@ -511,13 +575,22 @@ def gate(
     if caller.kind == "place-key":
         assert caller.place_key is not None
         place_keys.allow(caller.place_key, method, path, request.path_params)
+    owner_only = _matches(_OWNER_ONLY, method, path)
+    placement = _matches(_PLACEMENT, method, path)
+    if (owner_only or (placement and caller.kind != "service")) and caller.kind not in (
+        "operator",
+        "customer",
+    ):
+        raise ForbiddenError("Only the place owner can do this.")
     if caller.kind == "service":
         if not _matches(SERVICE_SCOPES[caller.service or ""], method, path):
             raise ForbiddenError("Outside this service's scope.")
         return
     params = dict(request.path_params)
     if any(slot in params for slot in _SLOTS):
-        _check_owners(lazy(), caller, params, method, path)
+        _check_owners(
+            lazy(), caller, params, method, path, allow_support=not (owner_only or placement)
+        )
     # The founder's own sign-in builds without a cap, like the founder's keys.
     if caller.kind == "customer" and caller.owner_id != FOUNDER_ACCOUNT_ID:
         kind = next((k for k, routes in _COSTLY.items() if _matches(routes, method, path)), None)
@@ -559,13 +632,19 @@ def _credential_holds(
 
 
 def _check_owners(
-    db: Session, caller: Caller, params: dict[str, object], method: str, path: str
+    db: Session,
+    caller: Caller,
+    params: dict[str, object],
+    method: str,
+    path: str,
+    *,
+    allow_support: bool = True,
 ) -> None:
     for slot, value, owner in owners_of(db, params):
         if owner == caller.owner_id:
             continue
         # The modeling worker runs on our personal plans: a support grant is not for it.
-        granted = caller.founder and caller.kind != "agent"
+        granted = allow_support and caller.founder and caller.kind != "agent"
         place = _place_of(db, slot, value) if granted else None
         grant = _grant(db, place, owner) if place is not None else None
         if grant is None:
@@ -587,6 +666,13 @@ def _check_owners(
 def caller_of(request: Request) -> Caller:
     caller = getattr(request.state, "caller", None)
     return caller if isinstance(caller, Caller) else Caller("anonymous", None)
+
+
+def creator(request: Request) -> uuid.UUID:
+    """The account a row made by this request belongs to: the signed-in customer's, else
+    the founder's (their keys, paired devices, and an open development checkout)."""
+    caller = caller_of(request)
+    return caller.owner_id if caller.kind == "customer" and caller.owner_id else FOUNDER_ACCOUNT_ID
 
 
 def _all_live_places(db: Session) -> list[uuid.UUID]:

@@ -21,6 +21,7 @@ export type { EventCode } from "./engine";
 
 export type RunMessage =
   | { frame: Frame; seek?: boolean }
+  | { path: Vec3[] }
   | { event: SimEvent }
   | { ready: { path: Vec3[]; approximate: string[]; loadSeconds: number } }
   | { result: Result }
@@ -83,6 +84,8 @@ export function start(input: StartInput, options: StartOptions = {}): Run {
     if (m.type === "frame") {
       run.frames.push(m.frame);
       send({ frame: m.frame });
+    } else if (m.type === "path") {
+      send({ path: m.path });
     } else if (m.type === "event") {
       run.events.push(m.event);
       send({ event: m.event });

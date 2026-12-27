@@ -311,6 +311,7 @@ _PHONE_OPERATION_PATTERNS = tuple(
 # Keep them out of PHONE_OPERATIONS: a phone key grants none of these rights.
 _TAPO_BEARER_LENGTHS = {
     "/api/v1/tapo/exchange": 32,
+    "/api/v1/tapo/poll": 43,
     "/api/v1/tapo/publish": 43,
     "/api/v1/tapo/lease": 43,
 }
@@ -371,6 +372,13 @@ def restrict_phone_routes(request: Request, settings: SettingsDep) -> None:
     # entire household. The bridge endpoints still verify the stored digest.
     if request.method == "POST" and len(supplied) == _TAPO_BEARER_LENGTHS.get(path):
         return
+    if settings.api_service_keys:
+        # A live worker can send many writes per scan. A verified machine
+        # credential is not a phone attempt. The gate still checks its scope.
+        from app.api.gate import service_of
+
+        if service_of(settings, supplied) is not None:
+            return
     # Bound password hashing on public endpoints, just as on /phone/check.
     bucket = limits_of(request).phone_key
     client = client_key(request, settings)

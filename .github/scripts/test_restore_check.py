@@ -28,5 +28,17 @@ class NewestTests(unittest.TestCase):
             restore_check.newest([])
 
 
+class CompleteTests(unittest.TestCase):
+    def test_a_copy_without_the_sign_in_tables_fails(self) -> None:
+        restore_check.complete({"public": (86, 25597), "neon_auth": (9, 4)}, "0062_reports")
+        for found, version in (
+            ({"public": (86, 25597), "neon_auth": (0, 0)}, "0062_reports"),
+            ({"public": (3, 5), "neon_auth": (9, 4)}, "0062_reports"),
+            ({"public": (86, 25597), "neon_auth": (9, 4)}, ""),
+        ):
+            with self.subTest(found=found, version=version), self.assertRaises(SystemExit):
+                restore_check.complete(found, version)
+
+
 if __name__ == "__main__":
     unittest.main()

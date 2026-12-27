@@ -669,7 +669,8 @@ FUNCTIONS = _register()
 run_stage_mesh_l4 = app.function(
     image=mesh_image,
     gpu="L4",
-    cpu=(GPU_CPU_CORES, 4),
+    # Reconstruction and texturing are CPU work: the recipe asks for 8 threads.
+    cpu=(GPU_CPU_CORES, 8),
     memory=GPU_MEMORY_MIB,
     timeout=TIMEOUT_S,
     retries=RETRIES,

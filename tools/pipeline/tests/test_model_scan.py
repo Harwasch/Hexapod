@@ -73,6 +73,78 @@ def test_fallback_undistorts_before_dense_mesh(tmp_path: Path) -> None:
         assert command[command.index("--resolution-level") + 1] == "0"
 
 
+def test_fast_surface_is_capped_as_built_and_fills_holes_before_fusing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import numpy as np
+
+    import fill_depth
+
+    np.savez(tmp_path / "lidar.npz", empty=np.zeros(1))
+    steps: list[Any] = []
+    params: dict[str, Any] = {
+        "fill_lidar": True,
+        "surface_triangles": 1_000_000,
+        "refine": False,
+        "threads": 8,
+    }
+
+    class Stub:
+        work_dir = tmp_path
+        attempt = 1
+
+        def log(self, message: str) -> None:
+            pass
+
+        def has_input(self, name: str) -> bool:
+            return (tmp_path / name).exists()
+
+        def input(self, name: str) -> Path:
+            return tmp_path / name
+
+        def param(self, name: str, default: Any = None) -> Any:
+            return params.get(name, default)
+
+        def run(self, argv: list[str]) -> None:
+            steps.append(argv)
+            if argv[0] == "ReconstructMesh":
+                (tmp_path / "surface.ply").write_text("surface")
+
+    def fill(*_: Any) -> dict[str, float]:
+        steps.append(["fill"])
+        return {}
+
+    monkeypatch.setattr(fill_depth, "fill", fill)
+    model_scan.openmvs(cast(StageContext, Stub()))
+    assert [step[0] for step in steps] == [
+        "colmap",
+        "InterfaceCOLMAP",
+        "DensifyPointCloud",
+        "fill",
+        "DensifyPointCloud",
+        "ReconstructMesh",
+        "TextureMesh",
+    ]
+    estimate, fuse, surface = steps[2], steps[4], steps[5]
+    assert estimate[estimate.index("--fusion-mode") + 1] == "1"
+    # The fusing run loads the filled maps: no new estimate, no second filter.
+    assert "--fusion-mode" not in fuse
+    assert fuse[fuse.index("--geometric-iters") + 1] == "0"
+    assert fuse[fuse.index("--postprocess-dmaps") + 1] == "0"
+    assert surface[surface.index("--target-face-num") + 1] == "1000000"
+    assert surface[-2:] == ["--max-threads", "8"]
+    assert (tmp_path / "high.ply").read_text() == "surface"
+
+    # A phone without LiDAR takes the plain path; refinement keeps the triangle ceiling.
+    (tmp_path / "lidar.npz").unlink()
+    params["refine"] = True
+    steps.clear()
+    model_scan.openmvs(cast(StageContext, Stub()))
+    assert [step[0] for step in steps].count("DensifyPointCloud") == 1
+    refine = steps[4]
+    assert refine[0] == "RefineMesh" and refine[refine.index("--max-face-area") + 1] == "0"
+
+
 def test_mesh_reports_real_commands_and_publishes_native_glb(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

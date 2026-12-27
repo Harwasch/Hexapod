@@ -540,12 +540,16 @@ and topics as a phone. JSON fields it adds, all optional for a receiver:
 | `frame`  | `color`    | `bt709-full` (Chromium) or `bt601-video`. Absent: full-range BT.601 |
 | `frame`  | `rotation` | Always 0, because frames are drawn upright before encoding          |
 | `budget` | `fixed`    | True for a camera that stays put, such as a laptop                  |
+| `budget` | `estimate` | True while it needs positions worked out from its video             |
 
 Topic `motion` is lossy JSON `{ms, g, r, screen}` from the device's motion
 sensors. A moving browser without WebXR has no pose of its own. `worker:vision`
 estimates pose and depth for it and names the frame by its exact `ms`, seconds
 later. Buildup therefore keeps 8 s of that sensor's frames and pairs on the
-exact `ms`. WebXR sensors send measured `pose` and `depth` like a phone. The
+exact `ms`. The GPU behind it sleeps between scans and takes about 20 s to start.
+On `estimate` the worker wakes it and sends that sensor reliable JSON
+`{"ready": bool}` on topic `vision`: once at once, and again when it is up, or with
+`null` when it will not start. The page starts its scan then. WebXR sensors send measured `pose` and `depth` like a phone. The
 vision worker skips fixed cameras.
 
 **Simulated room benchmark.** With Swift on PATH, run
