@@ -90,18 +90,76 @@ export async function confirmAge(yes: boolean): Promise<void> {
 
 // Email OTP is on in Neon Auth, but its client types don't list the plugin's methods,
 // so these call its two routes directly through the client (same cookies and headers).
-async function post(path: string, body: Record<string, string>): Promise<void> {
-  const { error } = await (await auth()).$fetch(path, { method: "POST", body });
-  if (error) throw Error(error.message ?? "Sign-in failed");
+export class AuthError extends Error {
+  constructor(
+    message: string,
+    readonly code: string,
+  ) {
+    super(message);
+  }
 }
 
-export function sendCode(email: string): Promise<void> {
-  return post("/email-otp/send-verification-otp", { email, type: "sign-in" });
+async function post(path: string, body: Record<string, string>): Promise<unknown> {
+  const { data, error } = await (await auth()).$fetch(path, { method: "POST", body });
+  if (error) {
+    const { message, code } = error as { message?: string; code?: string };
+    throw new AuthError(message ?? "Sign-in failed", code ?? "");
+  }
+  return data;
+}
+
+async function signedIn(): Promise<void> {
+  if (!(await restore()) && !ageNeeded()) throw Error("Not signed in");
+}
+
+export async function sendCode(email: string): Promise<void> {
+  await post("/email-otp/send-verification-otp", { email, type: "sign-in" });
 }
 
 export async function verifyCode(email: string, otp: string): Promise<void> {
   await post("/sign-in/email-otp", { email, otp });
-  if (!(await restore()) && !ageNeeded()) throw Error("Not signed in");
+  await signedIn();
+}
+
+/** Password sign-in. Throws AuthError code EMAIL_NOT_VERIFIED for an unverified address:
+ * the caller then sends a code (sendVerification) and verifies it (verifyEmail). */
+export async function signInPassword(email: string, password: string): Promise<void> {
+  await post("/sign-in/email", { email, password });
+  await signedIn();
+}
+
+/** A new account with a password. Neon requires the address verified by code first. */
+export async function signUpPassword(email: string, password: string): Promise<void> {
+  await post("/sign-up/email", { email, password, name: email.split("@")[0] ?? email });
+}
+
+export async function sendVerification(email: string): Promise<void> {
+  await post("/email-otp/send-verification-otp", { email, type: "email-verification" });
+}
+
+/** Verifies the address, then signs in (with the password when verifying did not). */
+export async function verifyEmail(email: string, otp: string, password: string): Promise<void> {
+  await post("/email-otp/verify-email", { email, otp });
+  if (!(await restore()) && !ageNeeded()) await signInPassword(email, password);
+}
+
+export async function requestReset(email: string): Promise<void> {
+  await post("/email-otp/request-password-reset", { email });
+}
+
+export async function resetPassword(email: string, otp: string, password: string): Promise<void> {
+  await post("/email-otp/reset-password", { email, otp, password });
+  await signInPassword(email, password);
+}
+
+/** Leaves for Google and comes back here; restore() picks the session up on return. */
+export async function signInGoogle(): Promise<void> {
+  const data = (await post("/sign-in/social", {
+    provider: "google",
+    callbackURL: location.href,
+  })) as { url?: string } | null;
+  if (!data?.url) throw Error("Google sign-in unavailable");
+  location.assign(data.url);
 }
 
 export async function signOut(): Promise<void> {

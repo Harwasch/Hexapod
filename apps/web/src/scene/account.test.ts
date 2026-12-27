@@ -2,13 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const session = { token: "" };
 const calls: string[] = [];
+const failures = new Map<string, { message: string; code: string }>();
 
 vi.mock("@neon/auth", () => ({
   createAuthClient: () => ({
     getSession: () => Promise.resolve({ data: { session: { token: session.token } } }),
     $fetch: (path: string) => {
       calls.push(path);
-      return Promise.resolve({ error: null });
+      const error = failures.get(path) ?? null;
+      const data = path === "/sign-in/social" ? { url: "https://accounts.google.com/o" } : {};
+      return Promise.resolve({ data: error ? null : data, error });
     },
     signOut: () => Promise.resolve(),
   }),
@@ -27,6 +30,7 @@ describe("customer sign-in", () => {
     session.token = "eyJ.jwt.sig";
     confirmed = false;
     calls.length = 0;
+    failures.clear();
     vi.stubGlobal(
       "fetch",
       vi.fn((url: string, init?: RequestInit) => {
@@ -68,5 +72,44 @@ describe("customer sign-in", () => {
     const account = await load();
     expect(await account.restore()).toBe(true);
     expect(account.customerToken()).toBe("eyJ.jwt.sig");
+  });
+
+  it("tells an unverified password sign-in apart, then verifies by code", async () => {
+    confirmed = true;
+    failures.set("/sign-in/email", { message: "Email not verified", code: "EMAIL_NOT_VERIFIED" });
+    const account = await load();
+    await expect(account.signInPassword("a@example.com", "hunter22")).rejects.toMatchObject({
+      code: "EMAIL_NOT_VERIFIED",
+    });
+    failures.clear();
+    await account.sendVerification("a@example.com");
+    await account.verifyEmail("a@example.com", "123456", "hunter22");
+    expect(account.customerToken()).toBe("eyJ.jwt.sig");
+    expect(calls).toEqual([
+      "/sign-in/email",
+      "/email-otp/send-verification-otp",
+      "/email-otp/verify-email",
+    ]);
+  });
+
+  it("resets a password by code and signs in with the new one", async () => {
+    confirmed = true;
+    const account = await load();
+    await account.requestReset("a@example.com");
+    await account.resetPassword("a@example.com", "123456", "newpass22");
+    expect(calls).toEqual([
+      "/email-otp/request-password-reset",
+      "/email-otp/reset-password",
+      "/sign-in/email",
+    ]);
+    expect(account.customerToken()).toBe("eyJ.jwt.sig");
+  });
+
+  it("sends Google sign-in away and back to this page", async () => {
+    const assign = vi.fn();
+    vi.stubGlobal("location", { href: "https://x.test/scene.html", assign });
+    const account = await load();
+    await account.signInGoogle();
+    expect(assign).toHaveBeenCalledWith("https://accounts.google.com/o");
   });
 });
