@@ -7,6 +7,7 @@ undeclared payloads, expanded sizes and malformed frame identities fail closed.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import re
@@ -754,6 +755,46 @@ def segment_members(data: bytes) -> dict[str, bytes]:
         members[name] = data[offset:end]
         offset = (end + 511) // 512 * 512
     raise ValueError("missing segment trailer")
+
+
+def phone_photo(path: Path, capture: Bundle) -> tuple[int, bytes]:
+    """Read one optional segment. Only the validated archive supplies camera/depth data."""
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("invalid photo segment")
+    with path.open("rb") as stream:
+        members = segment_members(stream.read(MAX_SEGMENT + 1))
+    if len(members) != 2:
+        raise ValueError("expected a photo and its metadata")
+    name = next(iter(members))
+    if not re.fullmatch(r"photo_[0-9]{8}\.jpg", name):
+        raise ValueError("invalid phone photo name")
+    index = int(name[6:14])
+    sidecar = members.get(name[:-4] + ".json")
+    if index >= len(capture.frames) or not sidecar or len(sidecar) > MAX_LINE:
+        raise ValueError("missing photo metadata or unknown index")
+    metadata = json.loads(sidecar)
+    record = capture.frames[index]
+    if (
+        not isinstance(metadata, dict)
+        or metadata.get("frame") != record
+        or record["trackingState"] != "normal"
+        or not record.get("depth")
+    ):
+        raise ValueError("photo does not match a tracked RGB-D frame")
+    jpeg = members[name]
+    if metadata.get("sha256") != hashlib.sha256(jpeg).hexdigest():
+        raise ValueError("photo digest mismatch")
+    with Image.open(io.BytesIO(jpeg), formats=["JPEG"]) as image:
+        if (
+            image.size != (record["imageWidth"], record["imageHeight"])
+            or image.width * image.height > 4096 * 3072
+            or image.mode != "RGB"
+            or image.getexif().get(274, 1) != 1
+            or not jpeg.endswith(b"\xff\xd9")
+        ):
+            raise ValueError("photo is not native sensor RGB")
+        image.load()
+    return index, jpeg
 
 
 def fill_from_segments(

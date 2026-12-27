@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
+import tempfile
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -25,6 +27,75 @@ from global_sfm import KEEP
 MIN_TRACKED_FRAMES = 10
 
 
+MIN_PHONE_PHOTOS = 120
+MAX_PHONE_PHOTOS = 350
+
+
+def _coverage(capture: bundle.Bundle, indices: list[int]) -> None:
+    """Require views throughout the scan and distinct cameras, including on revisits."""
+    end = capture.frames[-1]["timestamp"]
+    bins = {min(4, int(5 * capture.frames[i]["timestamp"] / end)) for i in indices}
+    if len(bins) != 5:
+        raise ValueError("photos do not cover every fifth of the scan")
+    poses = np.array([capture.frames[i]["transform"] for i in indices]).reshape(-1, 4, 4)
+    # PhoneTrain's relaxed gates. trace(Ra.T @ Rb) = 1 + 2 cos(angle).
+    rotations = poses[:, :3, :3].reshape(len(indices), 9)
+    trace = rotations @ rotations.T
+    centers = poses[:, :3, 3]
+    distances = np.linalg.norm(centers[:, None] - centers[None, :], axis=2)
+    close = (distances < 0.03) & (trace > 1 + 2 * np.cos(np.deg2rad(3)))
+    distinct: list[int] = []
+    for n in range(len(indices)):
+        if not close[n, distinct].any():
+            distinct.append(n)
+    if len(distinct) < MIN_PHONE_PHOTOS:
+        raise ValueError("too few distinct viewpoints")
+
+
+def _phone_photos(ctx: StageContext, capture: bundle.Bundle, frames: Path) -> list[int] | None:
+    if ctx.recipe != "photo-mesh" or capture.manifest["version"] != 1:
+        ctx.log("normalize: video (not a v1 photo-mesh scan)")
+        return None
+    if os.getenv("HEX_PHONE_PHOTOS") != "1":
+        ctx.log("normalize: video (phone photos disabled)")
+        return None
+    if ctx.param("focus") is not None:
+        ctx.log("normalize: video (focus selection requested)")
+        return None
+    try:
+        live = ctx.input("upload") / bundle.LIVE_DIR
+        paths = sorted(live.glob("*.hexphoto"))
+        if not MIN_PHONE_PHOTOS <= len(paths) <= MAX_PHONE_PHOTOS:
+            raise ValueError(f"{len(paths)} photos outside admission range")
+        # No optional bytes can leak into video fallback, even on the last bad JPEG.
+        with tempfile.TemporaryDirectory(dir=frames.parent) as tmp:
+            staging = Path(tmp)
+            seen: set[int] = set()
+            for path in paths:
+                index, jpeg = bundle.phone_photo(path, capture)
+                if index in seen:
+                    raise ValueError("duplicate phone photo index")
+                seen.add(index)
+                (staging / str(index)).write_bytes(jpeg)
+            indices = sorted(seen)
+            limit = int(ctx.param("max_frames", MAX_PHONE_PHOTOS))
+            if limit < MIN_PHONE_PHOTOS:
+                raise ValueError("frame budget below photo threshold")
+            if limit < len(indices):
+                indices = [indices[i] for i in np.linspace(0, len(indices) - 1, limit, dtype=int)]
+            _coverage(capture, indices)
+            ready = staging / "ready"
+            ready.mkdir()
+            for n, index in enumerate(indices):
+                (staging / str(index)).rename(ready / bundle.frame_name(n, ".jpg"))
+            ready.replace(frames)
+    except Exception as exc:
+        ctx.log(f"normalize: video fallback ({type(exc).__name__}: {exc})")
+        return None
+    ctx.log(f"normalize: {len(indices)} phone photos with tracked RGB-D coverage")
+    return indices
+
+
 def normalize(ctx: StageContext) -> StageOutcome:
     archive, segments = bundle.bundle_input(ctx.input("upload"))
     directory = ctx.work_dir / "capture-bundle"
@@ -34,63 +105,31 @@ def normalize(ctx: StageContext) -> StageOutcome:
     if not capture.manifest.get("video"):
         raise ValueError("this capture has no video stream")
     frames = ctx.output("frames")
-    first = capture.frames[0]
-    suffix = bundle.frame_suffix(first["imageWidth"], first["imageHeight"])
-    # No rotation, resizing, deduplication or quality-based selection. `max_frames` (the
-    # mesh recipe's bound) keeps a spread subset of video frames; without it every frame.
-    limit = ctx.param("max_frames")
-    chosen: list[int] | None = None
-    if limit is not None:
-        chosen = select_frames(
-            capture.frames,
-            int(limit),
-            min_move_m=float(ctx.param("min_move_m", 0.0)),
-            min_turn_deg=float(ctx.param("min_turn_deg", 0.0)),
-            focus=focus_of(ctx.param("focus")),
-            reach_m=float(ctx.param("focus_reach_m", FOCUS_REACH_M)),
-        )
-    ctx.run(
-        [
-            imageio_ffmpeg.get_ffmpeg_exe(),
-            "-nostdin",
-            "-y",
-            "-threads",
-            "2",
-            "-noautorotate",
-            "-i",
-            str(directory / "rgb.mov"),
-            "-map",
-            "0:v:0",
-            *(["-vf", select_filter(chosen)] if chosen is not None else []),
-            "-vsync",
-            "0",
-            *(["-q:v", str(bundle.JPEG_QUALITY)] if suffix == ".jpg" else []),
-            "-start_number",
-            "0",
-            "-threads",
-            "2",
-            str(frames / f"frame_%08d{suffix}"),
-        ]
-    )
+    chosen = _phone_photos(ctx, capture, frames)
+    photos = chosen is not None
+    if chosen is None:
+        chosen, suffix = _video(ctx, capture, frames)
+    else:
+        suffix = ".jpg"
     images = sorted(frames.glob(f"*{suffix}"))
     log = capture.frames if chosen is None else renumber(capture.frames, chosen)
     if len(images) != len(log):
         raise ValueError("decoded video count differs from the frame log")
     records = []
-    for path, record in zip(images, log, strict=True):
+    for n, (path, record) in enumerate(zip(images, log, strict=True)):
         with Image.open(path) as image:
             if image.size != (record["imageWidth"], record["imageHeight"]):
                 raise ValueError("decoded RGB dimensions differ from the frame log")
         records.append(
             frame_meta.FrameRecord(
                 name=path.name,
-                original="rgb.mov",
+                original=f"photo_{chosen[n]:08d}.jpg" if photos and chosen else "rgb.mov",
                 original_size=(record["imageWidth"], record["imageHeight"]),
                 frame_size=(record["imageWidth"], record["imageHeight"]),
             ).to_dict()
         )
     platform = {
-        "value": "phone-video",
+        "value": "phone-photo" if photos else "phone-video",
         "source": "capture-bundle",
         "evidence": "ARKit",
         "platformEvidence": "claimed",
@@ -119,6 +158,11 @@ def normalize(ctx: StageContext) -> StageOutcome:
         )
         + "\n"
     )
+    if photos:
+        return StageOutcome(
+            metrics={"frames": len(images), "select": "phone-photos"},
+            summary=f"{len(images)} live phone photos",
+        )
     if chosen is None:
         return StageOutcome(
             metrics={"frames": len(images), "select": "all"}, summary="All bundle frames"
@@ -127,6 +171,48 @@ def normalize(ctx: StageContext) -> StageOutcome:
         metrics={"frames": len(images), "of": len(capture.frames), "select": "bounded"},
         summary=f"{len(images)} of {len(capture.frames)} bundle frames",
     )
+
+
+def _video(ctx: StageContext, capture: bundle.Bundle, frames: Path) -> tuple[list[int] | None, str]:
+    first = capture.frames[0]
+    suffix = bundle.frame_suffix(first["imageWidth"], first["imageHeight"])
+    # No rotation, resizing, deduplication or quality-based selection. `max_frames` (the
+    # mesh recipe's bound) keeps a spread subset of video frames; without it every frame.
+    limit = ctx.param("max_frames")
+    chosen: list[int] | None = None
+    if limit is not None:
+        chosen = select_frames(
+            capture.frames,
+            int(limit),
+            min_move_m=float(ctx.param("min_move_m", 0.0)),
+            min_turn_deg=float(ctx.param("min_turn_deg", 0.0)),
+            focus=focus_of(ctx.param("focus")),
+            reach_m=float(ctx.param("focus_reach_m", FOCUS_REACH_M)),
+        )
+    ctx.run(
+        [
+            imageio_ffmpeg.get_ffmpeg_exe(),
+            "-nostdin",
+            "-y",
+            "-threads",
+            "2",
+            "-noautorotate",
+            "-i",
+            str(capture.directory / "rgb.mov"),
+            "-map",
+            "0:v:0",
+            *(["-vf", select_filter(chosen)] if chosen is not None else []),
+            "-vsync",
+            "0",
+            *(["-q:v", str(bundle.JPEG_QUALITY)] if suffix == ".jpg" else []),
+            "-start_number",
+            "0",
+            "-threads",
+            "2",
+            str(frames / f"frame_%08d{suffix}"),
+        ]
+    )
+    return chosen, suffix
 
 
 #: How far outside a focus sphere a camera may stand and still be kept for it. A phone
