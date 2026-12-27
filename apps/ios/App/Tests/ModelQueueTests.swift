@@ -40,7 +40,9 @@ private actor Builder: ModelRebuilding {
 }
 
 @MainActor private func waitForJob(_ predicate: () -> Bool) async throws {
-  let deadline = ContinuousClock.now + .seconds(5)
+  // A deadline, not a tolerance: a full Mac run shares the main actor with
+  // video-encoding tests, and a passing wait returns as soon as the job moves.
+  let deadline = ContinuousClock.now + .seconds(30)
   while !predicate() {
     guard ContinuousClock.now < deadline else { throw CaptureError.incomplete }
     await Task.yield()
