@@ -1426,6 +1426,12 @@ footer .quiet {
 }
 .robot-card select {
   width: 100%;
+  padding: 8px 10px;
+  font: inherit;
+  color: #e4eaf3;
+  background: #0d1118;
+  border: 1px solid #354253;
+  border-radius: 10px;
 }
 .robot-jobs,
 .robot-spots {
@@ -1435,6 +1441,7 @@ footer .quiet {
 }
 .robot-jobs button {
   display: grid;
+  justify-items: start;
   text-align: left;
 }
 .robot-jobs button[aria-checked="true"],
@@ -1481,6 +1488,23 @@ footer .quiet {
   gap: 6px;
 }
 .robot-playback input {
+  position: static;
   flex: 1;
   min-width: 0;
+  height: 4px;
+  border-radius: 2px;
+  background: #465261;
+}
+.robot-playback input::-webkit-slider-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #74abff;
+}
+.robot-playback input::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border: 0;
+  border-radius: 50%;
+  background: #74abff;
 }
