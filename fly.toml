@@ -67,6 +67,12 @@ kill_timeout = "30s"
   # bucket keys are secrets; these are not.
   ALLOW_PRIVATE_URLS = "false"
   API_PORT = "8000"
+  # Who may read scans (docs/SCAN_LOCKDOWN.md has the on, off and check steps):
+  # off = founder's scans readable by anyone, compat = closed except by exact id, as
+  # iPhone builds up to 71 need, full = every read needs a key or a sign-in.
+  SCAN_LOCKDOWN = "compat"
+  # Customer sign-in (Neon Auth). Public; deploy.yml builds the web app with the same URL.
+  CUSTOMER_AUTH_BASE_URL = "https://ep-dawn-sunset-b5g9uhqo.neonauth.c-7.us-east-2.aws.neon.tech/neondb/auth"
   # Personal-testing Worlds ledger: one API machine, on its own persistent volume.
   WORLD_DATA_DIR = "/worlds-data"
   WORLD_DATA_PERSISTENT = "true"

@@ -1,0 +1,73 @@
+# Scan lockdown: turning it on, checking it, turning it off
+
+Every scan, place, file, job and site has an owner. Rows made before customer sign-in belong to the
+founder. `apps/api/app/api/gate.py` decides who reaches what, before any route runs.
+
+## The switch
+
+`SCAN_LOCKDOWN` in `fly.toml`, applied by a deploy. A customer's rows are closed to everyone else in
+all three.
+
+| Setting  | Signed-out visitor                                                       | iPhone builds up to 71                                                     | Browser with a saved key, or signed in |
+| -------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------- | -------------------------------------- |
+| `off`    | Reads the founder's scans, as before                                     | Everything                                                                 | Everything it owns                     |
+| `compat` | Reads one founder scan only with its exact random id. Every list is shut | Scan, stop, build, history and results work. The globe's site list is shut | Everything it owns                     |
+| `full`   | Nothing                                                                  | Scan, stop, build and history work. **Cloud results don't open**           | Everything it owns                     |
+
+- Unset means `full`, so a forgotten setting is closed, not open.
+- Use `compat` until a phone build that sends its key on every read is installed
+  (`claude/fix-phone-read-auth`), then `full`.
+- In `compat`, someone who copied an id from the old public lists can still open that one scan.
+
+## Settings
+
+| Setting                                            | Where                                  | Needed | What it does                                                          |
+| -------------------------------------------------- | -------------------------------------- | ------ | --------------------------------------------------------------------- |
+| `SCAN_LOCKDOWN`                                    | `fly.toml`                             | yes    | The switch above                                                      |
+| `CUSTOMER_AUTH_BASE_URL`                           | `fly.toml`                             | yes    | Neon Auth. `deploy.yml` builds the web app with it too                |
+| `API_WRITE_TOKEN`                                  | Fly secret, already set                | yes    | The founder's web key. Production won't start without it              |
+| `API_PHONE_KEY_HASH`, `API_PHONE_APP_KEY_HASH`     | `fly.toml` and Fly secret, already set | yes    | The iPhone app's key                                                  |
+| `FOUNDER_EMAILS`                                   | Fly secret                             | no     | A verified sign-in with one of these addresses is the founder         |
+| `FOUNDER_PRINCIPAL_ID`                             | Fly secret                             | no     | The same, by account id                                               |
+| `API_SERVICE_KEYS`                                 | Fly secret                             | no     | Narrow keys for the live room, instead of `API_WRITE_TOKEN`           |
+| `RETENTION_PURGE_EVERY_S`                          | `fly.toml`                             | no     | How often deleted customer places are erased. Default 6 h, 0 stops it |
+| `RETENTION_PURGE_FOUNDER`                          | `fly.toml`                             | no     | `true` also erases the founder's deleted places. Default off          |
+| `CUSTOMER_MIN_AGE` and the other `CUSTOMER_*` caps | `fly.toml`                             | no     | Age 18, 200 new accounts, 10 builds and 20 scans a day, 25 places     |
+
+`FOUNDER_EMAILS` is optional because the founder can link a sign-in without it: in the browser that
+already has the web key, open Places, **Sign in**, then **Use for my existing places**. From then on that
+sign-in opens the same places on any device. Until then the saved key keeps working by itself.
+
+## Turn it on
+
+1. Migrations `0057` and `0058` run in the deploy's release step. Both only add; existing rows get the
+   founder as owner.
+2. Deploy the API and the web app from the same commit. The older web app doesn't send its key on
+   every read, so its globe and gallery stay empty in `compat`.
+3. Check, with nothing signed in:
+
+   ```bash
+   API=https://twin-api.fly.dev/api/v1
+   for path in captures sites jobs scenes; do curl -s -o /dev/null -w "$path %{http_code}\n" $API/$path; done
+   curl -s -o /dev/null -w "made-up key %{http_code}\n" -H "Authorization: Bearer junk" $API/captures
+   ```
+
+   All five answer 401. With the web key (read it from the environment, never type it into a command)
+   `captures` and `scenes` answer 200 and list every place.
+
+4. Open the web app in the browser with the saved key: every place is there. On the phone: open a
+   finished scan, then start and stop a short one.
+
+## Turn it off
+
+Set `SCAN_LOCKDOWN = "off"` in `fly.toml` and deploy the API. No data changes and nobody signs in
+again. To go back further, redeploy the earlier commit: it ignores the new columns, whose database
+default is the founder. Don't run the down migrations: they drop customer accounts.
+
+Once customers have places, don't go back to a commit from before the gate. It would show their
+places to anyone.
+
+## Tools
+
+`tools/captures/fetch_capture.py`, `attach_sidecars.py` and `estimate_scale.py` read the API with
+`API_WRITE_TOKEN` from the environment. Without it they answer 401 in `compat` and `full`.
