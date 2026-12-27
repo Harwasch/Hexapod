@@ -15,14 +15,22 @@ import {
   type Samples,
 } from "./projector";
 import { projected, SLOTS, type Slot } from "./projected";
-import { lodRows, plan, release, unlit, type LodRow } from "./meshLod";
+import {
+  buildCoverage,
+  lodRows,
+  plan,
+  release,
+  unlit,
+  type BuildCoverage,
+  type LodRow,
+} from "./meshLod";
 
 /**
  * Real: the best photogrammetry the place has. While scanning, the LiDAR mesh
  * textured by projecting the phone's keyframe photos onto it (projected.ts),
  * each surface cell showing the photos that put the most detail on it
  * (projector.ts). After the build, the published textured mesh (`mesh-lod`)
- * replaces it in place, coarse level first. Splat tiles are not drawn here.
+ * replaces that scan's surfaces, coarse level first. Later scans draw over it.
  */
 
 // Thumbnails are small, so many at once. Full frames run beside them, never
@@ -59,6 +67,7 @@ interface Entry {
   index: number;
 }
 interface Cell {
+  material: T.ShaderMaterial;
   bind: (slots: Slot[]) => void;
   samples: Samples;
   columns: Map<string, Float32Array>;
@@ -332,6 +341,7 @@ export const real: Factory = (context) => {
         const s = samples(part, node.matrix);
         part.computeBoundingSphere();
         const cell: Cell = {
+          material,
           bind: (slots) => skinned.bind(slots),
           samples: s,
           columns: new Map(),
@@ -398,7 +408,8 @@ export const real: Factory = (context) => {
       return response.arrayBuffer();
     }
     if (!bytes) throw Error("Mesh unavailable");
-    return bytes(url, signal);
+    // Published previews include the scene base that room.bytes already supplies.
+    return bytes(url.replace(/^\/api\/v1\/scenes\/[^/]+(?=\/previews\/)/, ""), signal);
   }
   function readTile(row: LodRow) {
     const abort = new AbortController();
@@ -428,7 +439,7 @@ export const real: Factory = (context) => {
         if (!closed) invalidate();
       });
   }
-  /** Draw the build's levels; true once the live textured mesh can go. */
+  /** Only retire live revisions once the whole coarse level can stand in for them. */
   function builds(elements: readonly Element[]) {
     const rows = lodRows(elements);
     const keys = new Set(rows.map((r) => r.key));
@@ -440,7 +451,7 @@ export const real: Factory = (context) => {
     for (const [key, abort] of reads) if (!keys.has(key)) abort.abort();
     if (!rows.length) {
       delete stats.realLod;
-      return false;
+      return undefined;
     }
     const { visible, next, liveHidden } = plan(rows, new Set(tiles.keys()), camera.position);
     for (const { row, node } of tiles.values()) node.visible = visible.has(row.lod);
@@ -450,25 +461,23 @@ export const real: Factory = (context) => {
       readTile(row);
     }
     stats.realLod = [...visible].join(" ");
-    return liveHidden;
+    return liveHidden ? rows : undefined;
   }
 
   let retry: ReturnType<typeof setTimeout> | undefined;
   let rows: readonly Element[] | undefined;
+  let build: BuildCoverage | undefined;
   return {
     group,
     frame(ms) {
       if (!group.visible) return;
       const elements = state.at(ms).elements;
-      const hidden = builds(elements);
-      shape.group.visible = !hidden;
-      stats.realLive = String(!hidden);
-      if (hidden) return;
-      shape.frame?.(ms);
-      if (elements !== rows) {
+      const levels = builds(elements);
+      if (elements !== rows || !!levels !== !!build) {
         rows = elements;
+        build = levels && buildCoverage(levels, elements);
         const photos = new Map(
-          elements
+          (build?.live ?? elements)
             .filter((e) => e.layer === "photo" && e.class === "keyframe")
             .map((e) => [e.id, e]),
         );
@@ -480,6 +489,10 @@ export const real: Factory = (context) => {
           if (!entries.has(id))
             entries.set(id, { element: e, turn: 0, retry: 0, users: new Set(), index: -1 });
       }
+      shape.group.visible = true;
+      const live = shape.frame(ms, build);
+      shape.group.visible = !build || live;
+      stats.realLive = String(shape.group.visible);
       if (ready) {
         const now = Date.now();
         const distance = (entry: Entry) =>
@@ -539,7 +552,11 @@ export const real: Factory = (context) => {
       }
       if (work()) invalidate();
       let textured = 0;
-      for (const cell of cells) if (cell.chosen.length) textured++;
+      for (const cell of cells) {
+        if (build || cell.material.polygonOffsetFactor < 0)
+          cell.material.polygonOffsetFactor = cell.material.polygonOffsetUnits = build?.offset ?? 1;
+        if (cell.chosen.length) textured++;
+      }
       stats.realPhotos = String(arrivals.filter(Boolean).length);
       stats.realFull = String([...entries.values()].filter((e) => e.full).length);
       stats.realCells = String(cells.size);
