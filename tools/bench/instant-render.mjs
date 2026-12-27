@@ -44,7 +44,7 @@ export async function simulate({ cpu, loopback, photos }) {
     following = [],
     draw = [];
   for (let i = 0; i < 24; i++) {
-    let dirty = false;
+    let dirty;
     const surface = roomSurfaces(() => {
       dirty = true;
     });

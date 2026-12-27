@@ -41,7 +41,9 @@ let result;
 if (cpu) {
   globalThis.createImageBitmap = async (blob) => ({
     ...jpegjs.decode(Buffer.from(await blob.arrayBuffer())),
-    close() {},
+    close() {
+      this.data = null;
+    },
   });
   const bench = runInThisContext(script + "\nInstant");
   result = await bench.simulate(options);
