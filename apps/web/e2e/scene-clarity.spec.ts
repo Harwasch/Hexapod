@@ -54,7 +54,7 @@ test("after Stop the step bar walks the build; failures are words", async ({ pag
   ]);
   // No quality choice and nothing to improve while it builds.
   await expect(page.getByRole("button", { name: /^(Fast|High|Max)/ })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: /Make it better/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Higher quality/ })).toHaveCount(0);
   await shot(page, "uploading");
   state.progress = progress("meshing", 0.3);
   await expect(status.locator('li[data-state="current"]')).toHaveText("Building mesh 30%");
@@ -75,7 +75,7 @@ test("after Stop the step bar walks the build; failures are words", async ({ pag
   expect(errors).toEqual([]);
 });
 
-test("Ready offers Make it better: priced options, a focus area, then the bar follows the job", async ({
+test("Ready offers Higher quality: priced options, a focus area, then the bar follows the job", async ({
   page,
 }) => {
   test.setTimeout(120000);
@@ -91,8 +91,8 @@ test("Ready offers Make it better: priced options, a focus area, then the bar fo
   await expect(status).toHaveText("Ready");
   await shot(page, "ready");
   const region = page.getByRole("region", { name: "Improve scan" });
-  await region.getByRole("button", { name: /Make it better/ }).click();
-  const panel = region.getByRole("group", { name: "Make it better" });
+  await region.getByRole("button", { name: /Higher quality/ }).click();
+  const panel = region.getByRole("group", { name: "Higher quality" });
   await expect(panel.getByRole("button")).toHaveText([
     "More detail$1–325 min",
     "Sharper texture$0.5–1.512 min",
@@ -116,7 +116,7 @@ test("Ready offers Make it better: priced options, a focus area, then the bar fo
   await expect(region).toBeHidden();
   state.progress = { ...state.progress, improve: progress("ready") };
   await expect(status).toHaveText("Ready");
-  await expect(region.getByRole("button", { name: /Make it better/ })).toBeVisible();
+  await expect(region.getByRole("button", { name: /Higher quality/ })).toBeVisible();
   expect(errors).toEqual([]);
 });
 

@@ -142,8 +142,8 @@ function Scans({
                 <b>{String(index + 1).padStart(2, "0")}</b>
                 <span>{shortDate.format(Date.parse(scan.startedAt))}</span>
                 <time>
-                  {format(Date.parse(scan.startedAt))} –{" "}
-                  {scan.stoppedAt ? format(Date.parse(scan.stoppedAt)) : "Now"}
+                  {clock(Date.parse(scan.startedAt))} –{" "}
+                  {scan.stoppedAt ? clock(Date.parse(scan.stoppedAt)) : "Now"}
                 </time>
               </button>
               {!history && !isBrowserSession() && scan.stoppedAt && scan.sensorId && (
@@ -235,7 +235,8 @@ export function Timeline({
   const [now, setNow] = useState(Date.now);
   const [until, setUntil] = useState<number | null>(null);
   const play = until !== null;
-  const [open, setOpen] = useState(true);
+  // On a phone the open list would cover the model.
+  const [open, setOpen] = useState(() => !window.matchMedia?.("(max-width: 1000px)").matches);
   const end = Math.max(now, start + 1, cursor ?? 0);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 500);
@@ -304,30 +305,32 @@ export function Timeline({
   const rows = review?.events ?? events;
   return (
     <>
-      <section className="events" aria-label="Event log">
-        <button className="log" aria-expanded={open} onClick={() => setOpen(!open)}>
-          <ListFilter /> Events <b>{rows.length}</b>
-          <ChevronDown />
-        </button>
-        {open && rows.length > 0 && (
-          <div>
-            {rows
-              .slice()
-              .reverse()
-              .map((e) => (
-                <button title={source(e)} key={e.id} onClick={() => jump(Date.parse(e.time))}>
-                  <i style={{ background: provenance[source(e)] }} />
-                  <span>
-                    {typeof e.payload.label === "string" ? e.payload.label + " " : ""}
-                    {e.kind}
-                  </span>
-                  {e.revises && <RotateCcw aria-label="Revised" />}
-                  <time>{format(Date.parse(e.time))}</time>
-                </button>
-              ))}
-          </div>
-        )}
-      </section>
+      {rows.length > 0 && (
+        <section className="events" aria-label="Event log">
+          <button className="log" aria-expanded={open} onClick={() => setOpen(!open)}>
+            <ListFilter /> Events <b>{rows.length}</b>
+            <ChevronDown />
+          </button>
+          {open && (
+            <div>
+              {rows
+                .slice()
+                .reverse()
+                .map((e) => (
+                  <button title={source(e)} key={e.id} onClick={() => jump(Date.parse(e.time))}>
+                    <i style={{ background: provenance[source(e)] }} />
+                    <span>
+                      {typeof e.payload.label === "string" ? e.payload.label + " " : ""}
+                      {e.kind}
+                    </span>
+                    {e.revises && <RotateCcw aria-label="Revised" />}
+                    <time>{format(Date.parse(e.time))}</time>
+                  </button>
+                ))}
+            </div>
+          )}
+        </section>
+      )}
       <footer>
         {scans.length > 0 && (
           <Scans
