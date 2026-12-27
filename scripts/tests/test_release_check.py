@@ -88,5 +88,68 @@ def test_a_place_is_asked_again_until_its_physics_is_ready(api, capsys):
 
 @pytest.mark.parametrize("api", [False], indirect=True)
 def test_a_missing_page_fails(api, capsys):
-    assert check.main(["--api", api, "--web", api, "--check", "web"]) == 1
+    args = ["--api", api, "--web", api, "--globe", api, "--check", "web"]
+    assert check.main(args) == 1
     assert "FAIL page /privacy: 401" in capsys.readouterr().out
+
+
+@pytest.fixture
+def sites(monkeypatch):
+    """The website, the globe site and the API in one: two hosts by path prefix."""
+    monkeypatch.setenv("API_WRITE_TOKEN", "operator-key")
+    monkeypatch.setenv("PHONE_API_TOKEN", "phone-key")
+    state = {"script": "places()", "location": "{globe}{path}"}
+
+    class Handler(BaseHTTPRequestHandler):
+        def reply(self):
+            globe = f"http://127.0.0.1:{self.server.server_port}/globe"
+            status, headers, body = 200, {"Content-Type": "text/html"}, "<title>Places</title>"
+            if self.command == "OPTIONS":
+                headers["Access-Control-Allow-Origin"] = self.headers["Origin"]
+            elif self.path.startswith("/api/v1/"):
+                status = 200 if self.path.endswith("/health") else 401
+            elif self.path == "/app/places.js" or self.path == "/places.js":
+                body = state["script"]
+            elif self.path.startswith("/app/"):
+                path = self.path.removeprefix("/app").removesuffix(".html")
+                if path in check.MOVED:
+                    status = 302
+                    headers["Location"] = state["location"].format(globe=globe, path=path)
+                elif path == "/scene":
+                    body += '<script src="/places.js"></script>'
+            self.send_response(status)
+            for name, value in headers.items():
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+        do_GET = do_OPTIONS = reply
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    args = ["--api", base, "--web", base + "/app", "--globe", base + "/globe", "--check", "web"]
+    yield state, args
+    server.shutdown()
+
+
+def test_the_website_and_the_globe_site_apart_pass(sites, capsys):
+    _, args = sites
+    assert check.main(args) == 0, capsys.readouterr().out
+
+
+def test_a_link_to_the_globe_site_fails(sites, capsys):
+    state, args = sites
+    state["script"] = 'link("/view.html")'
+    assert check.main(args) == 1
+    assert "FAIL page /scene names no globe page: view.html" in capsys.readouterr().out
+
+
+def test_an_old_link_that_goes_elsewhere_fails(sites, capsys):
+    state, args = sites
+    state["location"] = "/scene"
+    assert check.main(args) == 1
+    assert "FAIL old link /view.html: 302 to /scene" in capsys.readouterr().out

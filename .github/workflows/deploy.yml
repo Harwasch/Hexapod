@@ -28,6 +28,7 @@ on:
           - everything
           - api
           - web
+          - globe
           - preflight
           - scene-room
           - staging
@@ -348,10 +349,16 @@ jobs:
           print("Worlds private reads require authentication")
           PYSMOKE
 
+  # Two websites from apps/web (apps/web/src/sites.ts). `web` and `everything` ship the app to the
+  # project's own address. `globe` ships the earlier globe app to the Pages branch `globe`
+  # (globe.<project>.pages.dev) and never touches the app; nothing else redeploys it. Deploy
+  # an API that has GLOBE_SITE_ORIGIN (fly.toml) before the first one.
   web:
     name: Web · Cloudflare Pages
     needs: [staging-gate, api]
-    if: always() && !cancelled() && needs.staging-gate.result == 'success' && (inputs.target == 'web' || (inputs.target == 'everything' && needs.api.result == 'success'))
+    env:
+      WEB_SITE: ${{ inputs.target == 'globe' && 'globe' || 'app' }}
+    if: always() && !cancelled() && needs.staging-gate.result == 'success' && (inputs.target == 'web' || inputs.target == 'globe' || (inputs.target == 'everything' && needs.api.result == 'success'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -410,6 +417,8 @@ jobs:
           VITE_API_BASE_URL="$api" pnpm --filter @twin/web build
           # The origin is inlined into the bundle; not finding it there is the bug above.
           grep -rqF "$api" apps/web/dist/assets || { echo "::error::$api is not in the built bundle"; exit 1; }
+      - name: The build holds this site's pages and no other's
+        run: node apps/web/scripts/check-bundle.mjs
       # Pages reads _headers from the root of the deployed directory, and Vite copies
       # only apps/web/public into dist. Keeping the file in infra/ instead means a local
       # build and the e2e suite see exactly the bundle they saw before this workflow
@@ -441,6 +450,30 @@ jobs:
           grep -qxF "TILE_PROXY_HOST = \"${host}\"" wrangler.toml \
             || { echo "::error::could not write TILE_PROXY_HOST into wrangler.toml"; exit 1; }
           echo "the tile proxy serves https://${host} and nothing else."
+      - name: The buckets answer the globe site too
+        if: inputs.target == 'globe'
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          BUCKET: ${{ vars.R2_BUCKET || 'twin-assets' }}
+          PUBLIC_BUCKET: ${{ vars.R2_PUBLIC_BUCKET || format('{0}-public', vars.R2_BUCKET || 'twin-assets') }}
+        run: |
+          python3 .github/scripts/bucket_cors.py https://twin-web-f57.pages.dev \
+            https://globe.twin-web-f57.pages.dev "$BUCKET" "$PUBLIC_BUCKET"
+      # The ion token can be limited to named websites, in the ion account only. Asked as the
+      # globe site would ask, for Cesium World Terrain; a refusal means its map stays blank.
+      - name: Cesium ion answers the globe site
+        if: inputs.target == 'globe'
+        env:
+          ION_TOKEN: ${{ secrets.VITE_CESIUM_ION_ACCESS_TOKEN }}
+        run: |
+          for site in https://twin-web-f57.pages.dev https://globe.twin-web-f57.pages.dev; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $ION_TOKEN" \
+              -H "Origin: $site" -H "Referer: $site/" https://api.cesium.com/v1/assets/1/endpoint)
+            echo "$site: $code"
+          done
+          [ "$code" = 200 ] || echo "::warning::Cesium ion refuses the globe site: add it to the token's Allowed URLs."
       # wrangler from npm rather than a third-party action, for the reason flyctl is
       # installed by hand above. `--branch main` marks this a production deployment;
       # without it wrangler infers a preview from the current branch name.
@@ -448,4 +481,4 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: pnpm dlx wrangler pages deploy --branch main
+        run: pnpm dlx wrangler pages deploy --branch ${{ inputs.target == 'globe' && 'globe' || 'main' }}

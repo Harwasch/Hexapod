@@ -16,6 +16,7 @@ import { GlassButton, GlassSegmentedControl, GlassTooltipProvider } from "@twin/
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 
 import { ProductHeader } from "@/shared/ProductHeader";
+import { ProductNav } from "@/shared/ProductNav";
 import { useSettings } from "@/state/settings";
 import { useUi } from "@/state/ui";
 
@@ -86,7 +87,9 @@ function Console() {
 
   return (
     <div className="admin">
-      <ProductHeader current="console" />
+      <ProductHeader home="/">
+        <ProductNav current="console" />
+      </ProductHeader>
       <header className="admin__bar">
         <div className="admin__title">
           <Database size={16} aria-hidden="true" />
