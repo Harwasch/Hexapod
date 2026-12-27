@@ -261,6 +261,8 @@ async def run(scene: str) -> None:
                 receiver.pending.clear()
                 delay = min(delay * 2, 8.0)
     finally:
+        if people and people.loading:
+            tasks.add(people.loading)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

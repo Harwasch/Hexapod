@@ -124,3 +124,29 @@ async def test_expire_only_second_of_two_people(monkeypatch):
     watch.tracks.active = [first, second]
     remove, _ = await people.tick(FLOOR)
     assert remove["id"] == second.key and watch.tracks.active == [first]
+
+
+def test_opt_in_does_not_replace_non_bridge_furniture_votes():
+    people = People()
+    r = Receiver(people)
+    r.calibrate([{**sensor("old"), "bridge": False}, sensor("new")])
+    assert set(r.cameras) == {"old"}
+    assert set(people.watches) == {"new"}
+
+
+async def test_model_start_never_blocks_the_observer(monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr("change.people.ms", lambda: 10)
+    people = People()
+    r = Receiver(people)
+    r.calibrate([sensor("a")])
+    detector = Mock(return_value=[PERSON])
+    monkeypatch.setattr("change.people.Detector", lambda: detector)
+    r.receive("a", IMAGE, 10)
+    assert not await people.tick(FLOOR)
+    assert people.loading
+    r.receive("a", IMAGE[::-1], 11)
+    await asyncio.wait_for(people.loading, timeout=5)
+    assert await people.tick(FLOOR)
+    assert np.array_equal(detector.call_args.args[0], IMAGE[::-1])

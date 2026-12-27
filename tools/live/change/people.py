@@ -14,7 +14,6 @@ from link import ms
 from movers.detector import Detection, Detector
 from movers.single import GAP_MS, Mount, Tracks, Trigger
 from register.check import drifted
-from register.worker import FIXED_KINDS
 
 PERIOD = 500
 STALE = 3000
@@ -66,6 +65,7 @@ def lost(key: str, kind: str, stamp: int) -> list[Message]:
 class People:
     def __init__(self, detector: Detect | None = None) -> None:
         self.detector = detector
+        self.loading: asyncio.Task[None] | None = None
         self.watches: dict[str, Watch] = {}
         self.sources: set[str] = set()
         self.removed: list[Message] = []
@@ -90,7 +90,8 @@ class People:
         sources = {
             s["id"]: s
             for s in roster
-            if s.get("kind") in FIXED_KINDS | {"browser"} and not s.get("simulated")
+            if (s.get("kind") == "browser" or (s.get("kind") == "tapo" and s.get("bridge")))
+            and not s.get("simulated")
         }
         self.sources = set(sources)
         for sid in self.watches.keys() - self.sources:
@@ -114,7 +115,7 @@ class People:
         pose: tuple[float, ...] | None,
     ) -> None:
         watch = self.watches.get(sid)
-        if not watch or stamp <= watch.received:
+        if not watch or stamp <= watch.received or stamp < self.retry_at:
             return
         if watch.browser and fixed is not True:
             return
@@ -125,10 +126,19 @@ class People:
         if watch.checked < 0 or stamp - watch.checked >= PERIOD:
             watch.latest = (stamp, rgb)
 
-    def infer(self, rgb: np.ndarray) -> list[Detection]:
-        if self.detector is None:
-            self.detector = Detector()
-        return self.detector(rgb)
+    def pause(self, exc: Exception) -> None:
+        logging.getLogger(__name__).warning("Detection paused (%s)", type(exc).__name__)
+        self.retry_at = ms() + 60000
+        for key in list(self.watches):
+            self.retire(key)
+
+    async def load(self) -> None:
+        try:
+            self.detector = await asyncio.to_thread(Detector)
+        except Exception as exc:  # noqa: BLE001 - retry without leaking redirected URLs
+            self.pause(exc)
+        finally:
+            self.loading = None
 
     async def tick(self, surfaces: list[Box]) -> list[Message]:
         now = ms()
@@ -146,6 +156,12 @@ class People:
         self.refill = clock
         if now < self.retry_at or self.credit <= 0:
             return ops
+        # A cold download must not hold a frame, delay roster refresh or
+        # block the existing change engine. Take the newest frame when ready.
+        if self.detector is None:
+            if self.loading is None and any(w.latest for w in self.watches.values()):
+                self.loading = asyncio.create_task(self.load())
+            return ops
         # Oldest service time first. No FIFO behind an inference or an HTTP write.
         for sid, watch in sorted(self.watches.items(), key=lambda item: item[1].checked):
             if watch.latest is None:
@@ -159,12 +175,9 @@ class People:
                 continue
             start = time.process_time()
             try:
-                boxes = await asyncio.to_thread(self.infer, rgb)
+                boxes = await asyncio.to_thread(self.detector, rgb)
             except Exception as exc:  # noqa: BLE001 - isolate native/runtime and download failures
-                logging.getLogger(__name__).warning("Detection paused (%s)", type(exc).__name__)
-                self.retry_at = ms() + 60000
-                for key in list(self.watches):
-                    self.retire(key)
+                self.pause(exc)
                 break
             finally:
                 self.credit -= time.process_time() - start
