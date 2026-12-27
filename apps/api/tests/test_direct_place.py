@@ -103,3 +103,46 @@ def test_shared_phone_key_cannot_recover_another_installations_grant() -> None:
             places.match_scan(scan.id, body, request, db, settings)
         with pytest.raises(NotFoundError):
             scenes.stop_scan(scan.id, request, db, Mock())
+
+
+def test_first_view_or_isolated_revisit(monkeypatch: pytest.MonkeyPatch) -> None:
+    import jwt
+
+    settings = Settings(
+        livekit_url="ws://localhost",
+        livekit_api_secret=secrets.token_hex(32),
+        livekit_api_key=secrets.token_hex(8),
+        api_write_token=secrets.token_hex(),
+    )
+    from app.schemas.scene import PhoneScan
+
+    head = Scene(id=uuid4(), phone_owned=True, version=0)
+    db = Mock()
+    db.scalar.return_value = None
+    db.begin_nested.return_value = nullcontext()
+    db.get.side_effect = lambda table, key, **kwargs: head if table is Scene else None
+    request = Mock(headers={})
+    request.state.api_credential = "operator"
+    monkeypatch.setattr(places, "baseline", lambda *args: [])
+    monkeypatch.setattr(places, "nearby", Mock(side_effect=AssertionError))
+    publish = Mock()
+    monkeypatch.setattr(places, "publish_views", publish)
+
+    body = {"name": "Start", "provisional": True, "keyframes": [observation()]}
+
+    def start(**extra: str) -> dict[str, str]:
+        value = PhoneScan.model_validate({**body, "scanId": str(uuid4()), **extra})
+        return places.start_phone(value, request, db, settings).model_dump()
+
+    assert start(choice="new")["result"] == "new"
+    assert start(placeId=str(head.id))["result"] == "new"
+    assert publish.call_count == 2
+    head.version = 1
+    pending = start(placeId=str(head.id))
+    assert pending["result"] == "pending" and pending["identity"].startswith("preview:")
+    claims = jwt.decode(pending["token"], settings.livekit_api_secret, algorithms=["HS256"])
+    assert claims["sub"] == pending["identity"]
+    assert claims["video"]["room"] == f"scene-{head.id}"
+    assert claims["video"]["canPublishData"]
+    assert not claims["video"]["canPublish"] and not claims["video"]["canSubscribe"]
+    assert publish.call_count == 2
