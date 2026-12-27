@@ -115,7 +115,7 @@ def test_a_dropped_frame_may_not_stay_in_the_model() -> None:
     image = sfm.Image(
         1, "frame_00000000.png", tuple(capture_bundle.quaternion(r)), (0, 0, 0), 1, 0, 0
     )
-    kept = {f"frame_{i:08d}.png": {} for i in range(1, 20)}
+    kept: dict[str, Any] = {f"frame_{i:08d}.png": {} for i in range(1, 20)}
     report = {**evidence(), "corrections": kept, "dropped": [image.name]}
     records = [{"index": 0, "transform": np.eye(4).ravel().tolist()}]
     arkit_refine.verify(sfm.Model((), (), 0, 1), records, report)
