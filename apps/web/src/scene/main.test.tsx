@@ -851,6 +851,7 @@ test("the place menu switches to Blender navigation, and this browser remembers 
   setup("#one");
   render(<App />);
   await screen.findByRole("heading", { name: "Studio" });
+  await joined();
   const { view } = vi.mocked(join).mock.results.at(-1)?.value as {
     view: { navigation: ReturnType<typeof vi.fn> };
   };
