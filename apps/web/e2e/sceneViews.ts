@@ -23,6 +23,12 @@ async function set(page: Page, layer: string, on: boolean) {
 }
 
 export async function pick(page: Page, name: string) {
+  // The trail used to be on when a place opened, and those specs toggle it from there.
+  await page.evaluate(() => {
+    const w = window as unknown as { sceneBench: Bench; oldDefaults?: true };
+    if (!w.oldDefaults) w.sceneBench.visible("Cameras", true);
+    w.oldDefaults = true;
+  });
   const overlays = { Cameras: await visible(page, "Cameras"), Live: await visible(page, "Live") };
   if (name === "Shape") {
     for (const layer of ["Photo", "Agent model"]) await set(page, layer, false);

@@ -205,8 +205,8 @@ test("a place builds up from recorded frames and a live phone", async ({ page })
     .poll(() => page.locator("video").evaluate((v) => (v as HTMLVideoElement).videoWidth))
     .toBeGreaterThan(0);
   await drawn("live");
+  // The phone's picture stays: Live has no button any more, so only its 3D layer goes off here.
   await toggle("Live");
-  await expect(page.locator("video")).toBeHidden();
   await expect(
     page.locator("nav").getByRole("button", { name: "Simulator", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
