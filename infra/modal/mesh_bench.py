@@ -72,6 +72,19 @@ VARIANTS = {
     # Today's recipe, but with the bench container's cores.
     "old": {},
     "new": {"fill_lidar": True, "surface_triangles": 1_000_000, "refine": False},
+    "sized": {
+        "fill_lidar": True,
+        "surface_triangles": 1_000_000,
+        "refine": False,
+        "true_scale": True,
+    },
+    "sparse": {
+        "fill_lidar": True,
+        "surface_triangles": 1_000_000,
+        "refine": False,
+        "true_scale": True,
+        "point_spacing": 4,
+    },
     "nofill": {"surface_triangles": 1_000_000, "refine": False},
     "refined": {"fill_lidar": True, "surface_triangles": 1_000_000},
 }
@@ -186,6 +199,50 @@ def _agreement(model, lidar):
                 spread = round(float(quarter[2] - quarter[0]), 3)
         rows[stem] = [len(points), ratio, spread]
     return rows
+
+
+def _scale(poses, document, lidar):
+    """`true_scale.measure`, and what its factor does to the fit with the live LiDAR mesh.
+
+    `fit`: median gap (m) and median ratio between the matched points' depth and the LiDAR,
+    seen from the phone's own uncorrected poses, where the live mesh was drawn: as solved,
+    then grown by the factor of the matched points and by the factor of the path.
+    """
+    import dataclasses
+
+    import numpy as np
+
+    import capture_bundle
+    import sfm
+    import true_scale
+
+    report = true_scale.measure(poses, lidar)
+    model = sfm.read_model(poses)
+    phone = {}
+    for name, row in zip(document["frames"], document["arkit"], strict=True):
+        phone[name["name"]] = capture_bundle.world_to_camera(
+            capture_bundle.matrix(row["transform"], 4)
+        )
+
+    class Phone:
+        def __init__(self, image):
+            self.id, self.name, self.camera_id = image.id, image.name, image.camera_id
+            self.rotation, self.tvec = phone[image.name]
+
+    images = [Phone(image) for image in model.images]
+    cameras = {c.id: c for c in model.cameras}
+    points = sfm.read_points3d(poses / "points3D.bin")
+    centre = np.array(report["centre"])
+    report["fit"] = {}
+    for label in ("solved", "points", "path"):
+        factor = report.get(label, 1.0) or 1.0
+        grown = dataclasses.replace(points, xyz=centre + factor * (points.xyz - centre))
+        rows, _, _ = true_scale.observed(grown, images, cameras, lidar)
+        gap, ratio = np.abs(rows[:, 0] - rows[:, 1]), rows[:, 0] / rows[:, 1]
+        report["fit"][label] = [round(float(np.median(v)), 4) for v in (gap, ratio)]
+    centres = model.centres()
+    report["extent"] = [round(float(v), 2) for v in np.ptp(centres, axis=0)]
+    return report
 
 
 def _alignment(model, document, capture, directory):
@@ -421,6 +478,11 @@ def prepare(volume_id, frames, poses, meta, upload, segments=""):
         counts["alignment"] = _alignment(model, document, capture, work / "bundle")
     except Exception as error:  # a diagnostic must not cost the run
         counts["alignment"] = repr(error)
+    try:
+        with np.load(work / "lidar.npz") as lidar:
+            counts["scale"] = _scale(work / "poses", document, dict(lidar))
+    except Exception as error:  # a diagnostic must not cost the run
+        counts["scale"] = repr(error)
     counts["error"] = round(model.compute_mean_reprojection_error(), 3)
     held = sorted(i.name for i in model.images.values() if i.has_pose)[5::10]
     for image in list(model.images.values()):
@@ -445,13 +507,14 @@ def prepare(volume_id, frames, poses, meta, upload, segments=""):
     gpu="L4",
     cpu=8,
     memory=32768,
-    timeout=2 * 3600,
+    timeout=3 * 3600,
     retries=0,
     single_use_containers=True,
     ephemeral_disk=524288,
 )
 def build(volume_id, variants):
     sys.path[:0] = ["/opt/pipeline", "/opt/captures"]
+    import io
     import shutil
     import subprocess
 
@@ -532,6 +595,9 @@ def build(volume_id, variants):
                 if done.returncode:
                     print(self.log_path.read_text()[-4000:])
                     raise RuntimeError(f"{argv[0]} exited {done.returncode}")
+                if label in ("DensifyPointCloud", "ReconstructMesh"):
+                    # Where the time goes inside the two slow CPU steps.
+                    print("\n".join(self.log_path.read_text().splitlines()[-60:]), flush=True)
                 if label == "estimate":
                     for path in work.glob("depth*.dmap"):
                         shutil.copyfile(path, saved / path.name)
@@ -554,6 +620,8 @@ def build(volume_id, variants):
         subprocess.run(["gltfpack", "-i", str(fine), "-o", str(plain), "-noq"], check=True)
         with volume.batch_upload(force=True) as batch:
             batch.put_file(str(plain), f"/meshes/{name}.glb")
+            size = json.loads(outcome.metrics.get("trueScale", "{}"))
+            batch.put_file(io.BytesIO(json.dumps(size).encode()), f"/meshes/{name}.json")
         results[name] = {
             "seconds": round(total, 1),
             "steps": steps,
@@ -596,7 +664,7 @@ def score(volume_id, variants):
     model = pycolmap.Reconstruction(str(local / "poses"))
     by_name = {i.name: i for i in model.images.values()}
     lidar = np.load(pull("lidar.npz"))
-    meshes = {}
+    meshes, sizes = {}, {}
     for name in variants:
         scene = o3d.t.geometry.RaycastingScene()
         kept = []
@@ -604,9 +672,13 @@ def score(volume_id, variants):
             scene.add_triangles(o3d.core.Tensor(vertices), o3d.core.Tensor(faces))
             kept.append((faces, uv, texture))
         meshes[name] = (scene, kept)
+        sizes[name] = json.loads(pull(f"meshes/{name}.json").read_text())
 
     def render(name, origin, directions):
         scene, parts = meshes[name]
+        # A resized mesh is seen from cameras moved apart by the same factor.
+        middle = np.array(sizes[name].get("centre", [0, 0, 0]))
+        origin = middle + sizes[name].get("factor", 1.0) * (origin - middle)
         rays = np.concatenate([np.broadcast_to(origin, directions.shape), directions], -1)
         hit = scene.cast_rays(o3d.core.Tensor(rays.astype(np.float32)))
         depth = hit["t_hit"].numpy()
@@ -630,7 +702,10 @@ def score(volume_id, variants):
             colour[here] = drawn[here]
         return colour, depth
 
-    rows = {name: {"all": [], "both": [], "cover": [], "gap": [], "hit": []} for name in variants}
+    rows = {
+        name: {"all": [], "both": [], "cover": [], "gap": [], "hit": [], "ratio": []}
+        for name in variants
+    }
     pictures = []
     for number, name in enumerate(held):
         image = by_name[name]
@@ -676,6 +751,7 @@ def score(volume_id, variants):
                 # Shape error where there is surface; holes count against "hit" only.
                 if np.isfinite(gap).any():
                     row["gap"].append(np.median(gap[np.isfinite(gap)]))
+                    row["ratio"].append(np.median((depth[known] / truth[known])[np.isfinite(gap)]))
                 row["hit"].append((gap < 0.02).mean())
         if number in {len(held) // 4, len(held) // 2, 3 * len(held) // 4}:
             strip = np.concatenate([photo, *(c for c, _ in drawn.values())], 1)
@@ -691,6 +767,7 @@ def score(volume_id, variants):
             ],
             "covered": round(float(np.mean(r["cover"])), 4),
             "lidarMedianMm": round(1000 * float(np.mean(r["gap"])), 1) if r["gap"] else None,
+            "lidarRatio": round(float(np.median(r["ratio"])), 4) if r["ratio"] else None,
             "within2cm": round(float(np.mean(r["hit"])), 4) if r["hit"] else None,
         }
         for name, r in rows.items()
@@ -718,6 +795,10 @@ def main(frames, meta, upload, poses="", variants="new,nofill,old", out="mesh-be
         (target / "build.json").write_text(json.dumps(results, indent=1))
         built = [name for name in names if "error" not in results.get(name, {"error": 1})]
         print(json.dumps(results, indent=1))
+        for name in built:
+            with (target / f"{name}.glb").open("wb") as handle:
+                for chunk in volume.read_file(f"meshes/{name}.glb"):
+                    handle.write(chunk)
         table, pictures = score.remote(volume_id, built)
         (target / "score.json").write_text(json.dumps(table, indent=1))
         for index, picture in enumerate(pictures):

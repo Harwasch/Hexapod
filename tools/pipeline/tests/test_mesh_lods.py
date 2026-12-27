@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import struct
 from pathlib import Path
@@ -13,6 +14,7 @@ from PIL import Image
 
 import live
 import mesh_lods
+import true_scale
 from artifacts import ArtifactDecl
 from contracts import StageContext
 from plan import plan_recipe
@@ -168,6 +170,36 @@ def test_automatic_build_packs_a_coarse_level_and_a_bounded_fine_level(
     assert (tmp_path / "work" / "lod1.mtl").read_text().count("map_Kd lod1_") == 3
 
 
+def test_point_spacing_reaches_only_the_surface_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = fake_openmvs(monkeypatch, faces=100)
+    (tmp_path / "work").mkdir()
+    mesh_lods.build(context(tmp_path, point_spacing=4))
+    spaced = [argv for argv, _ in calls if "--min-point-distance" in argv]
+    assert [argv[0] for argv in spaced] == ["ReconstructMesh"]
+    assert spaced[0][spaced[0].index("--min-point-distance") + 1] == "4.0"
+
+
+def test_every_level_is_resized_by_the_lidar(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_openmvs(monkeypatch, faces=2_000_000)
+    ctx = context(tmp_path, true_scale=True)
+    lidar = tmp_path / "lidar.npz"
+    with lidar.open("wb") as handle:
+        np.savez(handle, none=np.zeros(1))
+    ctx = dataclasses.replace(ctx, _inputs={**ctx._inputs, "lidar.npz": lidar})
+    size = {"factor": 1.1, "reason": None, "centre": [0.0, 0.0, 0.0]}
+    monkeypatch.setattr(true_scale, "measure", lambda poses, lidar: size)
+    (tmp_path / "work").mkdir()
+    outcome = mesh_lods.build(ctx)
+    document = json.loads((ctx.output("real") / "real.json").read_text())
+    for level in document["lods"]:
+        assert level["bounds"][4] == pytest.approx(1.1)
+    assert json.loads(str(outcome.metrics["trueScale"])) == size
+
+
 def test_a_pack_over_its_triangle_ceiling_is_reduced_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -265,5 +297,6 @@ def test_photo_mesh_recipe_runs_frames_pose_then_mesh_on_the_l4_image() -> None:
     assert pose.params["capture_bundle"] and pose.params["arkit_refine"]
     assert mesh.gpu is not None and mesh.gpu.tier == "l4"
     assert mesh.params["fill_lidar"] and mesh.params["refine"] is False
+    assert mesh.params["true_scale"] and mesh.params["point_spacing"] == 4
     assert mesh.params["surface_triangles"] == mesh.params["fine_triangles"] == 1_000_000
     assert "textured_mesh_lods" in live.MESH_IMPLS

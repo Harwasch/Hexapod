@@ -9,8 +9,13 @@ between `DensifyPointCloud --fusion-mode 1` (depth maps only) and the fusing run
   only where the phone was sure of it (highest confidence), near enough for the sensor
   and away from depth edges, where a 256x192 raster smears foreground into background;
 - each frame's LiDAR is first scaled to its photo depth (the pose stage may have moved
-  the scale a little); a frame whose two depths disagree by more than `MAX_SCALE` is left
-  alone, as is a frame with too little overlap when no scan-wide scale is known.
+  the scale a little); a frame whose scale is more than `MAX_SCALE` off is left alone when
+  the scan's own scale was not measured (`true_scale.py`), as is a frame with too little
+  overlap when no scan-wide scale is known.
+
+When the scan's scale was measured, a frame that far from it has bad photo depth, not bad
+LiDAR: with too little movement between photos, depth comes out near and wavy. That frame
+takes the LiDAR wherever it is trusted, and the rest of its photo depth is rescaled.
 
 Filled pixels carry a low confidence, so photo depth outweighs them wherever they fuse,
 and fusion still requires several frames to agree before it keeps a point.
@@ -46,7 +51,7 @@ CONFIDENT = 2
 EDGE = 0.03
 #: Pixels with both depths before a frame's own scale is believed.
 MIN_OVERLAP = 500
-#: The most a frame's photo and LiDAR depths may differ in scale.
+#: The most a frame's scale may differ from the scan's.
 MAX_SCALE = 0.05
 #: OpenMVS confidence of a filled pixel. Its fusion weight is 1 / (1 - confidence), so
 #: photo depth at 0.9 counts nine times as much.
@@ -230,8 +235,16 @@ def _ratio(photo: F32, lidar: F32) -> float | None:
     return float(np.median(photo[both] / lidar[both]))
 
 
-def fill(directory: Path, poses: Path, lidar: Mapping[str, npt.NDArray[Any]]) -> dict[str, float]:
-    """Fill every `depth*.dmap` in `directory` in place; what was done, as metrics."""
+def fill(
+    directory: Path,
+    poses: Path,
+    lidar: Mapping[str, npt.NDArray[Any]],
+    measured: float | None = None,
+) -> dict[str, float]:
+    """Fill every `depth*.dmap` in `directory` in place; what was done, as metrics.
+
+    `measured`: the scan's own size over the LiDAR's, where `true_scale` could tell.
+    """
     cameras = {c.id: c for c in sfm._read_cameras(poses / "cameras.bin")}
     owner = {i.name: cameras[i.camera_id] for i in sfm._read_images(poses / "images.bin")}
     paths = sorted(p for p in directory.glob("depth*.dmap") if not p.name.endswith(".geo.dmap"))
@@ -251,18 +264,26 @@ def fill(directory: Path, poses: Path, lidar: Mapping[str, npt.NDArray[Any]]) ->
         if ratio is not None:
             ratios[path] = ratio
     common = float(np.median(list(ratios.values()))) if ratios else None
-    holes = filled = frames = 0
+    holes = filled = frames = replaced = 0
+    expected = 1.0 if measured is None else measured
     for path in paths:
-        scale = ratios.get(path, common)
+        scale = ratios.get(path, common if measured is None else measured)
         seen = frame(path)
         if seen is None:
             continue
         dmap, depth, normal = seen
         hole = dmap.depth <= 0
         holes += int(hole.sum())
-        if scale is None or abs(scale - 1) > MAX_SCALE:
+        if scale is None:
             continue
         take = hole & (depth > 0)
+        if abs(scale / expected - 1) > MAX_SCALE:
+            if measured is None:
+                continue
+            take = depth > 0
+            dmap.depth *= measured / scale
+            scale = measured
+            replaced += 1
         if not take.any():
             continue
         dmap.depth[take] = depth[take] * scale
@@ -271,10 +292,11 @@ def fill(directory: Path, poses: Path, lidar: Mapping[str, npt.NDArray[Any]]) ->
         if dmap.confidence is not None:
             dmap.confidence[take] = CONFIDENCE
         write_dmap(path, dmap)
-        filled += int(take.sum())
+        filled += int((take & hole).sum())
         frames += 1
     return {
         "lidarFrames": frames,
+        "lidarReplacedFrames": replaced,
         "depthFrames": len(paths),
         "lidarFilledShare": round(filled / holes, 4) if holes else 0.0,
         "lidarScale": round(common, 5) if common is not None else 0.0,
