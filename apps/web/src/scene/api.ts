@@ -54,6 +54,62 @@ export async function setAgentEnabled(id: string, enabled: boolean, signal?: Abo
   return (await response.json()) as AgentEnabled;
 }
 
+type AgentStatus = components["schemas"]["AgentStatus"];
+type Publication = components["schemas"]["Publication"];
+type VersionCompare = components["schemas"]["VersionCompare"];
+type ModelEdits = components["schemas"]["ModelEdits"];
+export type ModelEdit = ModelEdits["edits"][number];
+const agentBase = (id: string) => sceneBase(id) + "/agent";
+
+/** Thrown for a 409 the caller can act on: `stale_version`, `agent_disabled`, ... */
+export class AgentConflict extends SceneError {
+  constructor(readonly code: string | undefined) {
+    super(409);
+  }
+}
+
+async function send<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(path, {
+    method: "POST",
+    signal,
+    headers: { ...sceneHeaders(), "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (response.status === 409) {
+    const problem = (await response.json().catch(() => ({}))) as { code?: string };
+    throw new AgentConflict(problem.code);
+  }
+  if (!response.ok) throw new SceneError(response.status);
+  return (await response.json()) as T;
+}
+
+/** The agent record with its newest 50 steps; `stepsBefore` pages to older ones. Cheap to poll. */
+export function getAgentStatus(id: string, signal: AbortSignal, stepsBefore?: number) {
+  const query = stepsBefore === undefined ? "" : `?stepsBefore=${stepsBefore}`;
+  return read<AgentStatus>(agentBase(id) + query, signal);
+}
+
+/** The Simulator's Run: queue a modeling pass. */
+export function runSimulator(id: string, signal?: AbortSignal) {
+  return send<AgentStatus>(agentBase(id) + "/tasks", { source: "simulator" }, signal);
+}
+
+/** Held-out photo and render pairs for a version, from the judge's stored renders. */
+export function compareVersion(id: string, version: number, signal: AbortSignal) {
+  return read<VersionCompare>(`${agentBase(id)}/versions/${version}/compare`, signal);
+}
+
+/** Move or hide objects of the latest version; 409 `stale_version` if `version` is not it. */
+export function editVersion(id: string, version: number, edits: ModelEdit[], signal?: AbortSignal) {
+  const body: ModelEdits = { edits };
+  return send<Publication>(`${agentBase(id)}/versions/${version}/edits`, body, signal);
+}
+
+/** A new version copying `version`, edits included. */
+export function restoreVersion(id: string, version: number, signal?: AbortSignal) {
+  return send<Publication>(`${agentBase(id)}/versions/${version}/restore`, {}, signal);
+}
+
 export function failure(error: unknown): Failure {
   if (error instanceof SceneError) {
     if (error.status === 401 || error.status === 403) return "token";

@@ -1,6 +1,17 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { useSettings } from "@/state/settings";
-import { failure, getAgentEnabled, sceneBase, setAgentEnabled } from "./api";
+import {
+  AgentConflict,
+  compareVersion,
+  editVersion,
+  failure,
+  getAgentEnabled,
+  getAgentStatus,
+  restoreVersion,
+  runSimulator,
+  sceneBase,
+  setAgentEnabled,
+} from "./api";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -32,4 +43,36 @@ test("the place switch authenticates reads and sends a literal false by PUT", as
     body: '{"enabled":false}',
   });
   expect(await setAgentEnabled("my/place", true).catch(failure)).toBe("token");
+});
+
+test("the Simulator calls run, page, compare, edit and restore on the place's agent", async () => {
+  const request = vi
+    .fn()
+    .mockImplementation(() => Promise.resolve(Response.json({ ok: true })))
+    .mockResolvedValueOnce(Response.json({ code: "stale_version" }, { status: 409 }));
+  vi.stubGlobal("fetch", request);
+  const agent = sceneBase("p") + "/agent";
+  const { signal } = new AbortController();
+  const edit = { id: "lamp", pose: [1, 0, 0, 0, 0, 0, 1], hidden: true };
+  const stale = await editVersion("p", 3, [edit]).catch((e: unknown) => e);
+  expect(stale).toBeInstanceOf(AgentConflict);
+  expect((stale as AgentConflict).code).toBe("stale_version");
+  expect(failure(stale)).toBe("offline");
+  expect(request).toHaveBeenLastCalledWith(agent + "/versions/3/edits", {
+    method: "POST",
+    signal: undefined,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ edits: [edit] }),
+  });
+  await restoreVersion("p", 2);
+  expect(request.mock.lastCall?.[0]).toBe(agent + "/versions/2/restore");
+  await runSimulator("p");
+  expect(request.mock.lastCall?.[0]).toBe(agent + "/tasks");
+  expect((request.mock.lastCall?.[1] as RequestInit).body).toBe('{"source":"simulator"}');
+  await getAgentStatus("p", signal, 120);
+  expect(request.mock.lastCall?.[0]).toBe(agent + "?stepsBefore=120");
+  await getAgentStatus("p", signal);
+  expect(request.mock.lastCall?.[0]).toBe(agent);
+  await compareVersion("p", 4, signal);
+  expect(request.mock.lastCall?.[0]).toBe(agent + "/versions/4/compare");
 });
