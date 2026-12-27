@@ -135,6 +135,11 @@ class Release:
         for path, want in (("/reports", 401), ("/me", 401), ("/health", 200)):
             status, _ = self.get(path, "none")
             self.say(status == want, f"none key {path}: {status}")
+        # Customer sign-in is forwarded by the website itself (functions/neon-auth/).
+        status, text = self.page(base + "/neon-auth/get-session")
+        self.say(status == 200 and text.strip() == "null", f"signed-out session: {status}")
+        status, _ = self.page(base + "/neon-auth/ok")
+        self.say(status == 404, f"sign-in forwards nothing else: {status}")
 
     def sim(self):
         _, places = self.rows("/scenes", "operator")
