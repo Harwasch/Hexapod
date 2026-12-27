@@ -7,6 +7,8 @@ counts and statuses, never a name, id, URL or response body.
 before   counts what the operator key can open, to compare with after the release.
 access   the same, plus: signed-out and made-up keys are refused (docs/SCAN_LOCKDOWN.md),
          and the phone key and the reads that phone builds up to 71 send without one work.
+web      every public page of the website answers with its own scripts, the live bundle is
+         served, and the public report form's list is shut.
 sim      opens each place's robot physics as the Simulator does, which queues the conversion
          of a place that has none, and says how each came out.
 """
@@ -14,6 +16,7 @@ sim      opens each place's robot physics as the Simulator does, which queues th
 import argparse
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -22,6 +25,8 @@ import uuid
 from collections import Counter
 
 PLACE_READS = ("", "/snapshot", "/lod", "/sensors", "/activity", "/versions")
+WEB = "https://twin-web-f57.pages.dev"
+PAGES = ("/", "/scene", "/camera", "/report", "/privacy", "/terms", "/upload", "/signed-in")
 SIM_WAIT_S, SIM_POLL_S = 420, 15
 SHUT = ("/captures", "/sites", "/jobs", "/scenes")
 
@@ -106,6 +111,31 @@ class Release:
         self.say(status == 200, f"operator lists sites: {status}, {len(sites)} sites")
         return captures
 
+    def page(self, url):
+        """(status, text), following redirects: these are public pages, asked with no key."""
+        request = urllib.request.Request(url, headers={"User-Agent": "release-check"})
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                return response.status, response.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as error:
+            return error.code, ""
+        except (urllib.error.URLError, TimeoutError):
+            return 0, ""
+
+    def web(self, base):
+        for path in PAGES:
+            status, text = self.page(base + path)
+            title = re.search(r"<title>(.*?)</title>", text, re.S)
+            scripts = re.findall(r'<script[^>]+src="(/[^"]+)"', text)
+            served = [self.page(base + src)[0] for src in scripts]
+            self.say(
+                status == 200 and title is not None and set(served) <= {200},
+                f"page {path}: {status}, title {title and title[1].strip()!r}, scripts {served}",
+            )
+        for path, want in (("/reports", 401), ("/me", 401), ("/health", 200)):
+            status, _ = self.get(path, "none")
+            self.say(status == want, f"none key {path}: {status}")
+
     def sim(self):
         _, places = self.rows("/scenes", "operator")
         waiting, seen = [place["id"] for place in places], Counter()
@@ -157,7 +187,8 @@ class Release:
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--api", required=True)
-    parser.add_argument("--check", choices=("before", "access", "sim"), required=True)
+    parser.add_argument("--check", choices=("before", "access", "web", "sim"), required=True)
+    parser.add_argument("--web", default=WEB)
     args = parser.parse_args(argv)
     operator, phone = (
         os.environ.get("API_WRITE_TOKEN"),
@@ -167,6 +198,9 @@ def main(argv=None):
         print("FAIL API_WRITE_TOKEN and PHONE_API_TOKEN are required")
         return 1
     release = Release(args.api, operator, phone)
+    if args.check == "web":
+        release.web(args.web)
+        return int(release.failed)
     if args.check == "sim":
         release.sim()
         return int(release.failed)

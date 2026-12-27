@@ -84,3 +84,9 @@ def test_a_list_open_to_strangers_fails(api, capsys):
 def test_a_place_is_asked_again_until_its_physics_is_ready(api, capsys):
     assert check.main(["--api", api, "--check", "sim"]) == 0
     assert "robot physics of 1 places: {'200 ready': 1}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("api", [False], indirect=True)
+def test_a_missing_page_fails(api, capsys):
+    assert check.main(["--api", api, "--web", api, "--check", "web"]) == 1
+    assert "FAIL page /privacy: 401" in capsys.readouterr().out
