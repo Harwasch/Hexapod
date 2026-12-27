@@ -1,6 +1,7 @@
 import Capture
 import Foundation
 import Networking
+import Synchronization
 #if canImport(FoundationNetworking)
   import FoundationNetworking
 #endif
@@ -47,6 +48,11 @@ actor LiveSegments {
   private let policy: Policy
   private let sleep: @Sendable (Duration) async throws -> Void
   private var pending: [String] = []
+  private let photos: Bool
+  private nonisolated let permission = Mutex(false)
+  nonisolated var acceptsPhotos: Bool { permission.withLock { $0 } }
+  private var nextPhoto: (items: [Item], body: Data)?
+  private var photoFailures = 0
   private var worker: Task<Void, Never>?
   private var stopped = false
   private var failures = 0
@@ -54,8 +60,9 @@ actor LiveSegments {
 
   init(bundle: URL, bundleID: UUID, api: URL, token: @escaping @Sendable () -> String,
     transport: any APITransport = URLSessionAPITransport(), phone: PhoneInstance = .shared,
-    policy: Policy = Policy(),
+    policy: Policy = Policy(), photos: Bool = false,
     sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
+    self.photos = photos
     self.bundle = bundle
     base = api.appendingPathComponent("captures/bundles/" + bundleID.uuidString.lowercased() + "/segments")
     self.token = token
@@ -78,9 +85,39 @@ actor LiveSegments {
     if worker == nil { worker = Task { await self.run() } }
   }
 
+  /// One replaceable compressed photo. Its frame index references both lossless
+  /// planes in the committed log. It never enters the saved bundle or its diff.
+  func photo(_ frame: CaptureFrame, jpeg: Data) {
+    struct Metadata: Encodable {
+      let frame: CaptureFrame
+      let sha256: String
+    }
+    guard acceptsPhotos, !stopped, frame.trackingState == "normal", frame.depth != nil,
+      !jpeg.isEmpty, jpeg.count < 8 << 20,
+      let metadata = try? JSONEncoder().encode(Metadata(frame: frame, sha256: UploadDiff.digest(jpeg)))
+    else { return }
+    let stem = String(format: "photo_%08d", frame.index)
+    var items: [Item] = []
+    var data = Data()
+    data.reserveCapacity(jpeg.count + metadata.count + 3072)
+    for (name, bytes) in [(stem + ".jpg", jpeg), (stem + ".json", metadata)] {
+      let size = UInt64(bytes.count)
+      items.append(Item(name: name, bytes: size))
+      data += CaptureArchive.header(name: name, size: size)
+      data += bytes
+      data += Data(count: CaptureArchive.padding(size))
+    }
+    data += Data(count: 1024)
+    guard data.count <= 8 << 20 else { return }
+    nextPhoto = (items, data)
+    if worker == nil { worker = Task { await self.run() } }
+  }
+
   /// Stop. An unfinished segment is simply not held, so its members travel in the archive.
   func stop() async {
     stopped = true
+    permission.withLock { $0 = false }
+    nextPhoto = nil
     pending.removeAll()
     let running = worker
     running?.cancel()
@@ -88,9 +125,36 @@ actor LiveSegments {
   }
 
   private func run() async {
-    defer { worker = nil }
-    while !stopped, !pending.isEmpty {
-      do { try await sleep(policy.batchDelay) } catch { return }
+    defer {
+      worker = nil
+      if stopped {
+        permission.withLock { $0 = false }
+        nextPhoto = nil
+      }
+    }
+    while !stopped, !pending.isEmpty || nextPhoto != nil {
+      if nextPhoto == nil {
+        do { try await sleep(policy.batchDelay) } catch { return }
+      }
+      // Separate from archive promises. Never retry a stale view or charge
+      // its failure to depth. Give queued depth a turn before another photo.
+      if let photo = nextPhoto {
+        nextPhoto = nil
+        let began = ContinuousClock.now
+        do {
+          try await send(photo.items, body: photo.body)
+          sent += photo.items.map(\.name)
+          photoFailures = 0
+        } catch {
+          photoFailures += 1
+          if photoFailures >= policy.maxFailures {
+            permission.withLock { $0 = false }
+            nextPhoto = nil
+          }
+        }
+        let took = began.duration(to: .now)
+        do { try await sleep(took * ((1 - policy.duty) / policy.duty)) } catch { return }
+      }
       let batch = take()
       guard !batch.isEmpty, !stopped else { continue }
       let began = ContinuousClock.now
@@ -167,8 +231,8 @@ actor LiveSegments {
     return data
   }
 
-  private func send(_ batch: [Item]) async throws {
-    let payload = try Self.body(batch.map { ($0.name, $0.bytes) }, in: bundle)
+  private func send(_ batch: [Item], body: Data? = nil) async throws {
+    let payload = try body ?? Self.body(batch.map { ($0.name, $0.bytes) }, in: bundle)
     let url = base.appendingPathComponent(UUID().uuidString.lowercased())
     var begin = SceneHTTP.request(url, token: token(), method: "PUT")
     begin.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -178,6 +242,14 @@ actor LiveSegments {
     let (started, beginReply) = try await transport.data(for: begin)
     try Self.check(beginReply.statusCode)
     let reply = try JSONDecoder().decode(Started.self, from: started)
+    if photos, !stopped, photoFailures < policy.maxFailures {
+      let enabled = beginReply.value(forHTTPHeaderField: "X-Hex-Phone-Photos") == "1"
+      permission.withLock { $0 = enabled }
+      if !enabled {
+        nextPhoto = nil
+        if body != nil { throw Refused(status: 409) }
+      }
+    }
     if reply.segment.status == "complete" { return }
     guard let part = reply.upload?.parts.first, reply.upload?.parts.count == 1,
       let target = part.url.flatMap(URL.init(string:)) else { throw URLError(.badServerResponse) }

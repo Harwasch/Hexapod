@@ -9,6 +9,7 @@ enum ModelStillEncoding {
   import CoreMedia
   import CoreVideo
   import ImageIO
+  import PhoneTrain
   import Capture
   import Foundation
 
@@ -157,6 +158,39 @@ enum ModelStillEncoding {
     }
   }
 
+  /// Borrow the original, immutable camera buffer. ARFrame exposes pixels here,
+  /// so make a single JPEG directly from them, never from the HEVC stream.
+  struct CameraPhoto: @unchecked Sendable {
+    let image: CVPixelBuffer
+    let frame: CaptureFrame
+
+    func score(_ context: CIContext) throws -> Double {
+      try CaptureDatasetBuilder.liveBlurScore(CIImage(cvPixelBuffer: image), context: context)
+    }
+
+    func jpeg(_ context: CIContext) -> Data? {
+      guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+      let quality = CIImageRepresentationOption(
+        rawValue: kCGImageDestinationLossyCompressionQuality as String)
+      return context.jpegRepresentation(of: CIImage(cvPixelBuffer: image),
+        colorSpace: space, options: [quality: 0.9])
+    }
+  }
+
+  private actor CameraPhotoEncoder {
+    private let context = CIContext(options: [.cacheIntermediates: false])
+    private var picker = LivePhotoPicker<CameraPhoto>()
+
+    func offer(_ photo: CameraPhoto, to live: LiveSegments) async {
+      guard live.acceptsPhotos,
+        let score = try? photo.score(context),
+        let best = picker.offer(photo, time: photo.frame.timestamp,
+          transform: photo.frame.transform, score: score),
+        let jpeg = best.jpeg(context) else { return }
+      await live.photo(best.frame, jpeg: jpeg)
+    }
+  }
+
   /// All codec, conversion and disk work is serialized here, away from MainActor.
   /// Any partial I/O/codec failure prevents manifest publication. Backpressure drops before work.
   actor ScanRecordingWorker {
@@ -176,6 +210,7 @@ enum ModelStillEncoding {
     private var depthCadence = CaptureCadence(framesPerSecond: 5)
     private lazy var context = CIContext(options: [.cacheIntermediates: false])
     /// Finished members go up while recording, when the scan has a live room.
+    private var photos: BackgroundWriter<CameraPhoto>?
     private var segments: LiveSegments?
     func upload(_ segments: LiveSegments?) { self.segments = segments }
     init(directory: URL, device: String, model: Bool = false, recordVideo: Bool = true) throws {
@@ -340,6 +375,16 @@ enum ModelStillEncoding {
       }
       // Named only once the frame that references them is in the log.
       segments?.closed(files.map(\.name))
+      // Never wait on scoring, encoding or the network. Keep at most the
+      // current scorer and one possible peak alive alongside the recorder.
+      if !model, recordVideo, metadata.depth != nil, metadata.trackingState == "normal",
+        let live = segments, live.acceptsPhotos {
+        if photos == nil {
+          let encoder = CameraPhotoEncoder()
+          photos = BackgroundWriter(capacity: 1) { photo in await encoder.offer(photo, to: live) }
+        }
+        photos?.submit(CameraPhoto(image: frame.image, frame: metadata))
+      }
       journal.record(.frame(index: index, time: frame.timestamp))
       origin = origin ?? frame.timestamp
       index += 1

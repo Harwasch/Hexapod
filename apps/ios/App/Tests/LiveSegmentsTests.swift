@@ -9,6 +9,10 @@ import Testing
 
 /// The API's segment, bucket and diff routes in memory, with an in-flight gauge.
 private actor SegmentServer: APITransport {
+  let advertise: Bool
+  var rejectPhoto = false
+  func rejectPhotos() { rejectPhoto = true }
+  var uploads: [Data] = []
   var diffStatus = 200
   var meshChunks = 0
   var inFlight = 0
@@ -16,7 +20,8 @@ private actor SegmentServer: APITransport {
   private var begun: [String: [[String: Any]]] = [:]
   private(set) var held: [String: UInt64] = [:]
   private(set) var payloads = 0
-  init(diffStatus: Int = 200, meshChunks: Int = 0) {
+  init(diffStatus: Int = 200, meshChunks: Int = 0, advertise: Bool = false) {
+    self.advertise = advertise
     self.diffStatus = diffStatus
     self.meshChunks = meshChunks
   }
@@ -36,6 +41,7 @@ private actor SegmentServer: APITransport {
     if url.host == "bucket.example.invalid" {
       #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
       #expect(request.value(forHTTPHeaderField: PhoneHistory.header) == nil)
+      uploads.append(request.httpBody!)
       payloads += 1
       return try reply(200, headers: ["ETag": "\"e\""])
     }
@@ -56,10 +62,13 @@ private actor SegmentServer: APITransport {
     #expect(request.httpMethod == "PUT" && request.value(forHTTPHeaderField: PhoneHistory.header) != nil)
     let id = url.lastPathComponent
     begun[id] = body?["members"] as? [[String: Any]]
+    if rejectPhoto, (begun[id]?.first?["path"] as? String)?.hasPrefix("photo_") == true {
+      return try reply(503)
+    }
     return try reply(200, [
       "segment": ["status": "in-progress"],
       "upload": ["parts": [["partNumber": 1, "url": "https://bucket.example.invalid/" + id]]],
-    ])
+    ], headers: advertise ? ["X-Hex-Phone-Photos": "1"] : nil)
   }
 }
 
@@ -209,4 +218,65 @@ private func drain(_ live: LiveSegments, until count: Int) async throws {
     "shutters.bin", "../depth_1.f16", "depth_1.bin"] {
     #expect(!LiveSegments.eligible(name))
   }
+}
+
+@Test(arguments: [false, true], [false, true])
+func livePhotoRequiresBothSwitches(phone: Bool, server: Bool) async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let (folder, manifest, names) = try recording(root, frames: 1)
+  let service = SegmentServer(advertise: server)
+  let live = LiveSegments(bundle: folder, bundleID: UUID(uuidString: folder.lastPathComponent)!,
+    api: api, token: { "k" }, transport: service, phone: PhoneInstance(store: MemoryInstances()),
+    photos: phone, sleep: { _ in await Task.yield() })
+  #expect(!live.acceptsPhotos)
+  await live.enqueue(names)
+  try await drain(live, until: 2)
+  let enabled = phone && server
+  #expect(live.acceptsPhotos == enabled)
+  let jpeg = Data([255,216,12,255,217])
+  var invalid = depthFrame(0)
+  invalid.depth = nil
+  await live.photo(invalid, jpeg: jpeg)
+  await live.photo(depthFrame(0), jpeg: jpeg)
+  try await drain(live, until: enabled ? 4 : 2)
+  await live.stop()
+  #expect(!live.acceptsPhotos)
+  let uploads = await service.uploads
+  #expect(uploads.count == (enabled ? 2 : 1))
+  let expected = try LiveSegments.body(names.map { ($0, $0.hasSuffix(".u8") ? 192 : 384) }, in: folder)
+  #expect(uploads.first == expected)
+  if enabled {
+    let payload = try #require(uploads.last)
+    let segment = root.appendingPathComponent("received")
+    try payload.write(to: segment)
+    #expect(try members(segment) == ["photo_00000000.jpg", "photo_00000000.json"])
+    #expect(payload[512..<(512 + jpeg.count)] == jpeg)
+    let json = payload.dropFirst(1536).prefix(while: { $0 != 0 })
+    struct Metadata: Decodable { let frame: CaptureFrame; let sha256: String }
+    let metadata = try JSONDecoder().decode(Metadata.self, from: Data(json))
+    #expect(metadata.frame == depthFrame(0))
+    #expect(metadata.sha256.count == 64)
+  }
+  #expect(try CaptureArchive.transportManifest(bundle: folder).manifest == manifest)
+  #expect(await service.maxInFlight == 1)
+}
+
+@Test func rejectedPhotoDoesNotStopLiveDepth() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let (folder, _, names) = try recording(root, frames: 2)
+  let service = SegmentServer(advertise: true)
+  await service.rejectPhotos()
+  let live = LiveSegments(bundle: folder, bundleID: UUID(uuidString: folder.lastPathComponent)!,
+    api: api, token: { "k" }, transport: service, phone: PhoneInstance(store: MemoryInstances()),
+    policy: .init(maxFailures: 1), photos: true, sleep: { _ in await Task.yield() })
+  await live.enqueue(Array(names.prefix(2)))
+  try await drain(live, until: 2)
+  await live.photo(depthFrame(0), jpeg: Data([1]))
+  await live.enqueue(Array(names.suffix(2)))
+  try await drain(live, until: 4)
+  #expect(!live.acceptsPhotos)
+  #expect(await live.sent == names)
+  await live.stop()
 }

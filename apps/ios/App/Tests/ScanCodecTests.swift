@@ -45,6 +45,15 @@ import Testing
     let depth = try ScanDepth(
       map: buffer(kCVPixelFormatType_DepthFloat32),
       confidence: buffer(kCVPixelFormatType_OneComponent8))
+    let camera = CameraPhoto(image: image, frame: CaptureFrame(
+      index: 0, timestamp: 0, transform: [], intrinsics: [], imageWidth: 32,
+      imageHeight: 32, trackingState: "normal"))
+    let context = CIContext()
+    #expect(try camera.score(context) == 0)
+    let photo = try #require(camera.jpeg(context))
+    let photoSource = try #require(CGImageSourceCreateWithData(photo as CFData, nil))
+    let decodedPhoto = try #require(CGImageSourceCreateImageAtIndex(photoSource, 0, nil))
+    #expect(decodedPhoto.width == 32 && decodedPhoto.height == 32)
     let modelRoot = root.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: modelRoot) }
     let model = try await ScanRecordingWorker.create(
