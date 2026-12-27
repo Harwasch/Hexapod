@@ -124,6 +124,13 @@ private func signIn(_ token: String) -> [String: [Script.Answer]] {
     #expect(f.account.step == .code(email: "a@example.com"))
   }
 
+  @Test func aRefusedEmailIsNotCalledAWrongCode() async throws {
+    let f = Fixture(neon: ["POST send-verification-otp": [.init(status: 400), .init(status: 403)]])
+    await #expect(throws: AccountError.refused(400)) { try await f.account.sendCode("a@example") }
+    await #expect(throws: AccountError.refused(403)) { try await f.account.sendCode("a@example") }
+    #expect(f.account.step == .signedOut)
+  }
+
   @Test func aTokenNearItsEndIsRenewedAndTheFounderFlagKept() async {
     let fresh = jwt(900, "b")
     let f = Fixture(neon: ["GET get-session": [.init(body: user, headers: [
