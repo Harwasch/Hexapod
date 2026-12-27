@@ -727,7 +727,7 @@ def append(
             )
         )
     if content is not None:
-        blob_store.add_preview(db, scene_id, rev.version, content)
+        db.add(ScenePreview(scene_id=scene_id, version=rev.version, content=content))
     db.add(rev)
     return rev
 

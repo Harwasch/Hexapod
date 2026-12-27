@@ -1,11 +1,18 @@
-"""Where a scene preview's bytes live: in its row, or, when large, in object storage.
+"""Where a finished model's bytes live: in its preview row, or in object storage.
 
 `scene_previews.content` held every preview inline, including each finished model's GLB
 levels (40-80 MB a level). Database storage costs ~19x object storage, and every view of
-a model pulled it out of Postgres. A preview of at least `OFFLOAD_MIN_BYTES` is now
-written to the private bucket under its place's prefix and the row keeps only the key
-(`object_key`, with `content` empty); smaller previews -- photo keyframes, live mesh
-chunks -- stay inline, where the readers that scan many of them at once expect them.
+a model pulled it out of Postgres. With `PREVIEW_OFFLOAD=true` a model level of at least
+`OFFLOAD_MIN_BYTES` is written to the private bucket under its place's prefix and the row
+keeps only the key (`object_key`, with `content` empty).
+
+Only models: `mesh_publish` is the one writer that calls `add_model`. Photo keyframes and
+live mesh chunks stay inline whatever their size, because their readers (matching, the
+coarse mesh, the held-out split) read `content` straight from the row.
+
+The switch is off by default because it is one-way for older code: a release without this
+module serves an offloaded row as an empty body. Rows already offloaded stay readable
+with the switch off, so turning it back off is safe; rolling the code back is not.
 
 Every key is under `places/<scene_id>/`, so a credential scoped to one place's prefix
 covers all of its objects, and a full delete of a place is one prefix.
@@ -26,18 +33,24 @@ from collections.abc import Collection, Iterable
 from uuid import UUID
 
 from sqlalchemy import delete, event, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, SessionTransaction
 
+from app.config import get_settings
 from app.models.scene import ScenePreview
 from app.storage import ObjectStorage
 from app.storage.factory import get_storage
 
 log = logging.getLogger("twin.blob_store")
 
-#: Previews at least this large go to object storage. Mesh levels are megabytes; photo
-#: keyframes and live mesh chunks are tens of kilobytes and stay in the row.
+#: Model levels at least this large go to object storage; a tiny one is not worth a fetch.
 OFFLOAD_MIN_BYTES = 1024 * 1024
 CONTENT_TYPE = "application/octet-stream"
+#: `Session.info` key: objects to delete once the session's transaction commits.
+_DOOMED = "blob_store.doomed"
+
+
+def enabled() -> bool:
+    return get_settings().preview_offload
 
 
 def place_prefix(scene_id: UUID) -> str:
@@ -52,7 +65,7 @@ def _storage(storage: ObjectStorage | None) -> ObjectStorage:
     return storage if storage is not None else get_storage()
 
 
-def add_preview(
+def add_model(
     db: Session,
     scene_id: UUID,
     version: int,
@@ -60,9 +73,9 @@ def add_preview(
     *,
     storage: ObjectStorage | None = None,
 ) -> ScenePreview:
-    """Add the preview row for (`scene_id`, `version`), offloading large bytes."""
+    """Add a model level's preview row, its bytes in object storage where that is on."""
     store = _storage(storage)
-    if len(content) >= OFFLOAD_MIN_BYTES and store.available:
+    if enabled() and len(content) >= OFFLOAD_MIN_BYTES and store.available:
         key = preview_key(scene_id, version)
         store.put_object(key, content, CONTENT_TYPE)
         row = ScenePreview(
@@ -115,7 +128,7 @@ def copy_preview(
         )
         db.add(row)
         return row
-    return add_preview(db, scene_id, version, source.content, storage=store)
+    return add_model(db, scene_id, version, source.content, storage=store)
 
 
 def delete_previews(
@@ -135,9 +148,32 @@ def delete_previews(
     keys = [k for k in db.scalars(select(ScenePreview.object_key).where(*where)) if k]
     result = db.execute(delete(ScenePreview).where(*where))
     if keys:
-        store = _storage(storage)
-        event.listen(db, "after_commit", lambda _s: delete_objects(keys, storage=store), once=True)
+        _delete_on_commit(db, keys, _storage(storage))
     return int(result.rowcount or 0)  # type: ignore[attr-defined]
+
+
+def _delete_on_commit(db: Session, keys: list[str], store: ObjectStorage) -> None:
+    """Delete `keys` when the session's outermost transaction commits, and never if any of
+    it rolls back: a rolled-back delete leaves its rows, which must keep their objects.
+    A partial rollback (a savepoint) forgets every key, since an orphan can be swept later
+    and a deleted object cannot be brought back."""
+    if _DOOMED not in db.info:
+        db.info[_DOOMED] = []
+        event.listen(db, "after_commit", _committed)
+        event.listen(db, "after_soft_rollback", _rolled_back)
+    db.info[_DOOMED].append((store, keys))
+
+
+def _committed(db: Session) -> None:
+    if db.in_nested_transaction():
+        return  # a savepoint's release, not yet the commit
+    doomed, db.info[_DOOMED] = db.info[_DOOMED], []
+    for store, keys in doomed:
+        delete_objects(keys, storage=store)
+
+
+def _rolled_back(db: Session, _previous: SessionTransaction) -> None:
+    db.info[_DOOMED] = []
 
 
 def delete_objects(keys: Iterable[str], *, storage: ObjectStorage | None = None) -> None:

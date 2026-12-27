@@ -28,7 +28,13 @@ def _queue_check_url(settings: Settings) -> str | None:
 
 def default_worker_id() -> str:
     """Host and pid. Two workers on one machine differ; the same worker restarted does not
-    pretend to be the one that died, because the pid changed."""
+    pretend to be the one that died, because the pid changed.
+
+    On Modal every container has the same hostname and near-identical pids, and a lease is
+    owned by this name: two builds sharing it could renew or finish each other's job. The
+    container's own id is what tells them apart there."""
+    if task := os.environ.get("MODAL_TASK_ID"):
+        return f"{task}:{os.getpid()}"
     return f"{socket.gethostname()}:{os.getpid()}"
 
 

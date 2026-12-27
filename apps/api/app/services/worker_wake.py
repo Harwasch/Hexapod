@@ -134,8 +134,11 @@ def after_enqueue(
         # a running build there, so the queue check always starts: every job queued
         # should be claimed within the grace.
         ping_queue_check(resolved, transport=transport, running=lambda: False)
-        build_dispatch.spawn(resolved, reason="enqueue")
-        return None
+        if build_dispatch.spawn(resolved, reason="enqueue"):
+            return None
+        # Modal refused or could not be reached. The Fly worker claims from the same queue,
+        # so waking it beats leaving a scan queued until the next one is.
+        return wake_workers(resolved, transport=transport)
     # Only capture claims acknowledge QUEUE_CHECK_URL; research must not start its timer.
     if process_group == "worker":
         ping_queue_check(resolved, transport=transport, running=running)
@@ -168,9 +171,8 @@ def after_cancel(
     that was up all along cancels the call on its next pass (`WorkerConfig.
     reap_every_s`). Never raises."""
     resolved = settings or get_settings()
-    if resolved.build_runner == "modal":
-        # A container whose first errand is the reaper's pass, then any queued work.
-        build_dispatch.spawn(resolved, reason="reap")
+    # A container whose first errand is the reaper's pass, then any queued work.
+    if resolved.build_runner == "modal" and build_dispatch.spawn(resolved, reason="reap"):
         return None
     wake = wake_workers(resolved, transport=transport)
     if wake is not None and wake.up:

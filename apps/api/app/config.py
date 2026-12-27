@@ -349,6 +349,10 @@ class Settings(BaseSettings):
     # The Modal environment it is deployed in; None is the workspace's default. A test
     # copy uses its own (e.g. `staging`), never production's.
     build_modal_environment: str | None = None
+    # Write finished models to object storage instead of their database row
+    # (app/services/blob_store.py). Code older than migration 0059 cannot read such a
+    # model, so turn it on only once a release that has it is staying.
+    preview_offload: bool = False
     # A finished model kept in object storage (app/services/blob_store.py) is answered
     # with a 307 to a short-lived bucket link instead of being streamed through the API.
     # Off until the web viewer is checked against the bucket's CORS rule.

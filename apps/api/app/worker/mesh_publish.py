@@ -141,7 +141,7 @@ def _publish(db: Session, capture_id: UUID, job_id: UUID, directory: Path) -> di
         if rev.version != version:
             raise MeshRefusedError("the place version moved under the publish")
         # Too big for RevisionCreate's base64 preview; the same row a preview would be.
-        blob_store.add_preview(db, head.id, rev.version, blob)
+        blob_store.add_model(db, head.id, rev.version, blob)
         db.flush()
         written.append(key)
     removed = []

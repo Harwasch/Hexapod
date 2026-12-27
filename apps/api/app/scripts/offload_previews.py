@@ -1,7 +1,7 @@
-"""Move large scene previews already in the database out to object storage.
+"""Move finished models already in the database out to object storage.
 
-New previews of `blob_store.OFFLOAD_MIN_BYTES` and up are written to storage as they are
-made. This moves the ones written before that: each row's bytes go to
+With PREVIEW_OFFLOAD on, new models are written to storage as they are made. This moves
+the ones written before that (GLB rows only; photos and live mesh chunks stay): each row's bytes go to
 `places/<scene>/previews/<version>`, the object is read back and compared, and only then
 is the row's `content` emptied and its `object_key` set, one row per transaction. A run
 that stops part-way leaves every row either untouched or moved, never half.
@@ -28,11 +28,15 @@ from app.storage import ObjectStorage
 
 
 def candidates(db: Session, min_bytes: int) -> list[tuple[object, int, int]]:
-    """(scene_id, version, size) of every inline preview at least `min_bytes` long."""
+    """(scene_id, version, size) of every inline GLB at least `min_bytes` long."""
     size = func.octet_length(ScenePreview.content)
     rows = db.execute(
         select(ScenePreview.scene_id, ScenePreview.version, size)
-        .where(ScenePreview.object_key.is_(None), size >= min_bytes)
+        .where(
+            ScenePreview.object_key.is_(None),
+            size >= min_bytes,
+            func.substr(ScenePreview.content, 1, 4) == b"glTF",
+        )
         .order_by(ScenePreview.scene_id, ScenePreview.version)
     )
     return [(scene, version, int(n)) for scene, version, n in rows]
@@ -70,6 +74,8 @@ def main(argv: list[str] | None = None) -> None:
         if not args.apply:
             sys.stdout.write("dry run; nothing moved\n")
             return
+        if not blob_store.enabled():
+            raise SystemExit("PREVIEW_OFFLOAD is off; turn it on before moving old models")
         if not storage.available:
             raise SystemExit("no object storage configured")
         moved = 0
