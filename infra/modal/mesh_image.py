@@ -61,6 +61,16 @@ base = (
         # PLY writer's handling of that case in SaveOBJ.
         "sed -i 's/const auto texIdx = faceTexindices\\[idxFace\\];/const auto texIdx = faceTexindices.empty() ? 0 : faceTexindices[idxFace];/' /mvs/libs/MVS/Mesh.cpp && "
         "grep -q 'const auto texIdx = faceTexindices.empty()' /mvs/libs/MVS/Mesh.cpp && "
+        # OpenMVS 2.3.0 SceneTexture.cpp already integrates gradient magnitude over
+        # visible pixels and multiplies by squared cosine per face. Apply the cached
+        # focus prior in that same data term, before the seam optimizer.
+        "sed -i '1i#include <fstream>' /mvs/libs/MVS/SceneTexture.cpp && "
+        "sed -i '/adjust face quality with camera angle/a float viewWeight = 1.f; "
+        'std::ifstream prior(std::string(imageData.name.c_str()) + ".weight"); '
+        "if (prior) prior >> viewWeight;' /mvs/libs/MVS/SceneTexture.cpp && "
+        r"sed -i 's/quality \*= SQUARE(cosFaceCam);/quality *= viewWeight * SQUARE(cosFaceCam);/' "
+        "/mvs/libs/MVS/SceneTexture.cpp && "
+        "grep -Fq 'viewWeight * SQUARE' /mvs/libs/MVS/SceneTexture.cpp && "
         "cmake -S /mvs -B /build -DCMAKE_BUILD_TYPE=Release -DOpenMVS_BUILD_VIEWER=OFF "
         "-DOpenMVS_MAX_CUDA_COMPATIBILITY=OFF -DOpenMVS_USE_PYTHON=OFF -DOpenMVS_USE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89 "
         "-DVCG_ROOT=/vcglib -DCMAKE_LIBRARY_PATH=/usr/local/cuda/lib64/stubs && "

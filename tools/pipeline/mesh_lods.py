@@ -32,6 +32,7 @@ from PIL import Image
 
 import arkit_ingest
 import live_payload
+import mesh_refine
 import model_scan
 from contracts import StageContext, StageOutcome
 
@@ -256,7 +257,8 @@ def build(ctx: StageContext) -> StageOutcome:
         raise ValueError("only OpenMVS is enabled")
     ctx = live_payload.observe(ctx)
     focus = arkit_ingest.focus_of(ctx.param("focus"))
-    source = model_scan.openmvs(ctx)
+    reused = bool(ctx.param("_reuse"))
+    source = mesh_refine.improve(ctx) if reused else model_scan.openmvs(ctx)
     out = ctx.output("real")
     work = ctx.work_dir
     levels: list[dict[str, Any]] = []
@@ -265,7 +267,14 @@ def build(ctx: StageContext) -> StageOutcome:
     fine_triangles = int(ctx.param("fine_triangles", FINE_TRIANGLES))
     fine_texture = ctx.param("fine_texture")
     fine_limit = None if fine_texture is None else int(fine_texture)
-    if focus is not None:
+    if reused:
+        # Stitched improvements replace only the complete fine level.
+        focus = None
+        model_scan._progress(ctx, "export")
+        jpeg_textures(source, work / "lod1.obj", fine_limit)
+        _pack(ctx, work / "lod1.obj", out / "lod1.glb", obj_faces(source), fine_triangles)
+        levels.append(_level(out, 1, work / "lod1.obj", fine_limit))
+    elif focus is not None:
         total = 2
         model_scan._progress(ctx, "export", 0, total)
         kept = crop_obj(source, work / "focus-crop.obj", focus)
