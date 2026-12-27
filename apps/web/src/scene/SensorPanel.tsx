@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { Aperture, Pin, Smartphone, Video, Wifi } from "lucide-react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { Aperture, Pin, Smartphone, Video, Wifi, X } from "lucide-react";
 import { presets, type Level } from "@twin/live";
 import type { join, Sensor } from "./room";
 import { display } from "./orientation";
@@ -10,6 +10,35 @@ import { MountEditor } from "./MountEditor";
 import { Registration } from "./Observe";
 import { Busy } from "./Status";
 type Session = ReturnType<typeof join>;
+
+/** The live picture, whole and upright, at the top of the device's sheet. */
+function Picture({
+  track,
+  rotation,
+  size,
+}: {
+  track: NonNullable<Sensor["track"]>;
+  rotation: number;
+  size: { width: number; height: number };
+}) {
+  const ref = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    const video = ref.current;
+    if (!video) return;
+    track.attach(video);
+    return () => {
+      track.detach(video);
+    };
+  }, [track]);
+  const turned = rotation === 90 || rotation === 270;
+  const ratio = turned ? size.height / size.width : size.width / size.height;
+  return (
+    <div className="picture" data-rotation={rotation} style={{ "--ratio": ratio } as CSSProperties}>
+      <video ref={ref} muted playsInline autoPlay />
+    </div>
+  );
+}
+
 export function SensorPanel({
   editing,
   edit,
@@ -170,7 +199,13 @@ export function SensorPanel({
                     minute: "2-digit",
                   }) ?? "—")}
             </time>
+            <button aria-label="Close" onClick={() => setDetails(false)}>
+              <X />
+            </button>
           </div>
+          {details && s.track && size.width > 0 && (
+            <Picture track={s.track} rotation={rotation} size={size} />
+          )}
           {!phone && (
             <div className="placement-status">
               <Registration sensor={s} />

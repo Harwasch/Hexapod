@@ -4,6 +4,7 @@ import { ArrowRightLeft, History, Pause, Play, RotateCcw, Trash2, X } from "luci
 import { Confirm, Undo } from "./Confirm";
 import { Failed } from "./Status";
 import { apiBase, isBrowserSession, read, SceneError } from "./api";
+import { usePopover } from "./usePopover";
 import { provenance, type Event, type Snapshot } from "./store";
 import type { join } from "./room";
 import { readActivity, type Activity } from "./progress";
@@ -74,7 +75,7 @@ function Scans({
   place: string;
   jump: (ms: number) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const { ref, open, setOpen } = usePopover<HTMLDivElement>();
   const [selected, select] = useState<string>();
   const [choices, setChoices] = useState<Snapshot["scene"][]>([]);
   const [busy, setBusy] = useState(false);
@@ -108,7 +109,7 @@ function Scans({
     }
   }
   return (
-    <div className="scan-list">
+    <div className="scan-list" ref={ref}>
       <button
         aria-expanded={open}
         className="ic"

@@ -51,11 +51,14 @@ function Observations({ id }: { id: string }) {
 export function AddDevice({
   id,
   paired,
+  tile = true,
   open,
   setOpen,
 }: {
   id: string;
   paired: boolean;
+  /** Its own button. A place with no device yet has a larger one on its floor. */
+  tile?: boolean;
   open: boolean;
   setOpen: (open: boolean) => void;
 }) {
@@ -77,14 +80,16 @@ export function AddDevice({
   }
   return (
     <>
-      <button
-        className="add-device"
-        aria-label="Add device"
-        title="Add device"
-        onClick={() => setOpen(true)}
-      >
-        <Plus />
-      </button>
+      {tile && (
+        <button
+          className="add-device"
+          aria-label="Add device"
+          title="Add device"
+          onClick={() => setOpen(true)}
+        >
+          <Plus />
+        </button>
+      )}
       {open && (
         <dialog
           className="scene-confirm add-visit"

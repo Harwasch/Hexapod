@@ -60,12 +60,13 @@ export function useMiniature(id: string) {
 }
 
 /**
- * Draw the place's picture unless this version of it is already here. A place being scanned
- * changes every second: any picture of it will do until the scan stops.
+ * Draw the place's picture unless it is `empty` or this version of it is already here. A place
+ * being scanned changes every second: any picture of it will do until the scan stops.
  */
-export function useDrawMiniature(id: string, updated: string, live: boolean) {
+export function useDrawMiniature(id: string, updated: string, live: boolean, empty: boolean) {
   const version = live ? "live" : updated;
   useEffect(() => {
+    if (empty) return;
     const known = remembered.miniatures.get(id);
     if (known?.version === version || (live && known?.url)) return;
     const request = new AbortController();
@@ -91,5 +92,5 @@ export function useDrawMiniature(id: string, updated: string, live: boolean) {
       if (!signal.aborted && !remembered.miniatures.has(id)) remember(id, "", null);
     });
     return () => request.abort();
-  }, [id, version, live]);
+  }, [id, version, live, empty]);
 }

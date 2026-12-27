@@ -147,8 +147,10 @@ function Slide({
   fallback?: string | undefined;
   intent: ReturnType<typeof useIntent>;
 }) {
-  useDrawMiniature(scene.id, scene.updatedAt ?? scene.createdAt, live);
-  const mini = useMiniature(scene.id);
+  useDrawMiniature(scene.id, scene.updatedAt ?? scene.createdAt, live, !scene.version);
+  const drawn = useMiniature(scene.id);
+  // A place nobody has scanned has nothing to wait for.
+  const mini = scene.version ? drawn : null;
   const photo = usePhoto(scene, fallback);
   return (
     <li aria-current={current || undefined} style={{ background: colour.field, color: colour.ink }}>
@@ -200,7 +202,9 @@ function Stop({
   fallback?: string | undefined;
   onClick: () => void;
 }) {
-  const mini = useMiniature(scene.id);
+  const drawn = useMiniature(scene.id);
+  // A place nobody has scanned has nothing to wait for.
+  const mini = scene.version ? drawn : null;
   const photo = usePhoto(scene, fallback);
   const at = useRef<HTMLButtonElement>(null);
   useEffect(() => {

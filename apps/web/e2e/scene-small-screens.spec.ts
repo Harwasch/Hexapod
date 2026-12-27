@@ -30,10 +30,10 @@ for (const [name, width, height, share] of [
     const stage = await box(page.locator("main"));
     expect(stage.width * stage.height).toBeGreaterThan(share * width * height);
 
-    const events = page.getByRole("button", { name: /^Events/ });
+    const history = page.getByRole("button", { name: "History" });
     const over = [
       improve,
-      events,
+      history,
       page.locator(".scan-status"),
       page.getByRole("button", { name: "Cutaway" }),
       page.getByRole("button", { name: "Reset camera" }),
@@ -43,9 +43,7 @@ for (const [name, width, height, share] of [
       for (const b of boxes.slice(i + 1)) expect(apart(a, b)).toBe(true);
     });
     const controls = [
-      page.getByRole("button", { name: "History" }),
       page.getByRole("button", { name: "Play" }),
-      page.locator("footer > time"),
       page.locator(".track"),
       page.getByRole("button", { name: "Now", exact: true }),
     ];
@@ -64,10 +62,16 @@ for (const [name, width, height, share] of [
     );
     expect(small).toEqual([]);
 
-    // The list opens on request, closes again, and stays reachable.
-    await expect(events).toHaveAttribute("aria-expanded", "false");
-    await events.click();
-    await expect(page.locator(".events time").first()).toBeVisible();
-    await events.click();
-    await expect(events).toBeVisible();
+    // The history opens on request, inside the screen, and closes again.
+    await expect(history).toHaveAttribute("aria-expanded", "false");
+    await history.click();
+    const sheet = page.locator(".scan-list section");
+    await expect(sheet.locator("time").first()).toBeVisible();
+    const opened = await box(sheet);
+    expect(opened.x).toBeGreaterThanOrEqual(0);
+    expect(opened.x + opened.width).toBeLessThanOrEqual(width);
+    expect(opened.y + opened.height).toBeLessThanOrEqual(height);
+    await page.keyboard.press("Escape");
+    await expect(sheet).toBeHidden();
+    await expect(history).toHaveAttribute("aria-expanded", "false");
   });

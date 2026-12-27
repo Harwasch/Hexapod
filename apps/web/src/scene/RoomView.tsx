@@ -123,6 +123,7 @@ export default function RoomView({
   const simulator = on.includes("Agent model");
   const scoped = isBrowserSession();
   const empty = !model.sensors.length && !model.scene.version;
+  const first = online && empty && !history && !scoped;
   const recording = !!model.scene.scanId && !model.scene.stoppedAt;
   return (
     <>
@@ -132,6 +133,10 @@ export default function RoomView({
         </a>
         <h1>{model.name}</h1>
         <LiveDot scene={model.scene} active={arriving} online={online} history={history} />
+        {/* In Scan each device says so itself. */}
+        {simulator && model.sensors.some((s) => s.simulated) && (
+          <small className="mark">Simulated</small>
+        )}
         <span className="gap-fill" />
         <PlaceMenu onDelete={() => setDeleting(true)}>{!history && improvement.control}</PlaceMenu>
       </header>
@@ -150,7 +155,7 @@ export default function RoomView({
         ) : (
           !online && <Busy label="Connecting" />
         )}
-        {online && empty && !history && !scoped && (
+        {first && (
           <div className="blank first-scan">
             <Slab />
             <button className="primary" onClick={() => setAdding(true)}>
@@ -213,7 +218,7 @@ export default function RoomView({
       </main>
       <section className="panel" data-view={simulator ? "simulator" : "scan"}>
         <ViewSwitch session={session} on={on} setOn={setOn} />
-        <aside data-count={count}>
+        <aside data-count={count} data-first={first || undefined}>
           {simulator && !scoped && <AgentCard id={model.scene.id} />}
           {/* Still mounted in Simulator: a live camera's picture keeps reaching the model. */}
           <div className="devices" hidden={simulator}>
@@ -237,6 +242,7 @@ export default function RoomView({
               <AddDevice
                 id={model.scene.id}
                 paired={model.sensors.some((s) => s.bridge)}
+                tile={!first}
                 open={adding}
                 setOpen={setAdding}
               />

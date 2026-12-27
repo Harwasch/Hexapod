@@ -332,7 +332,7 @@ test("a place opens coarse first, with photos, despite a server clock ahead, and
   await expect(stage).toHaveAttribute("data-keyframes", "2");
   const photos = requests.filter((r) => /^[12](@|$)/.test(r));
   expect(photos.slice(0, 2).sort()).toEqual(["1@256", "2@256"]);
-  await expect(stage).toHaveAttribute("data-cutaway", "false");
+  await expect(stage).toHaveAttribute("data-cutaway", "true");
   await shot(page, "coarse-mesh-photos");
   await expect(stage).toHaveAttribute("data-mesh-lod", "2");
   await pickView(page, "Shape");
@@ -365,8 +365,10 @@ test("cutaway hides the near wall and ceiling, and orbit, pan and zoom move the 
   await pickView(page, "Shape");
   await expect(stage).toHaveAttribute("data-mesh", "2");
   const button = page.getByRole("button", { name: "Cutaway" });
-  // Off by default; one tap cuts the near walls and ceiling.
-  await expect(button).toHaveAttribute("aria-pressed", "false");
+  // On by default, like the place's miniature; one tap closes the room again.
+  await expect(button).toHaveAttribute("aria-pressed", "true");
+  await button.click();
+  await expect(stage).toHaveAttribute("data-cutaway", "false");
   await page.waitForTimeout(300);
   const whole = await canvas.screenshot();
   await shot(page, "cutaway-off");
@@ -404,7 +406,6 @@ test("one iPhone is one sensor, and its portrait video stands upright", async ({
   const { scene, send } = await place(page);
   await page.goto("/scene.html#" + scene.id);
   const aside = page.locator("aside");
-  await expect(aside.getByRole("heading", { name: /Sensors/ })).toHaveText("Sensors 1");
   await expect(aside.locator("article")).toHaveCount(1);
   await expect(aside.locator("article").getByText("Simulated")).toBeVisible();
   const preview = aside.locator(".preview");
@@ -414,7 +415,8 @@ test("one iPhone is one sensor, and its portrait video stands upright", async ({
   const s = Math.SQRT1_2;
   await send("pose", encode({ kind: "pose", ms: Date.now(), values: [0, 1.4, 1.5, 0, 0, -s, s] }));
   await expect(preview).toHaveAttribute("data-rotation", "90");
-  const size = await preview.boundingBox();
+  await aside.getByRole("button", { name: "Sensor details" }).click();
+  const size = await aside.locator(".picture").boundingBox();
   expect(size!.height).toBeGreaterThan(size!.width);
   await shot(page, "sensors-one-phone");
 });
@@ -430,7 +432,8 @@ test("a phone whose frames carry WebRTC rotation is not turned twice", async ({ 
   await send("pose", encode({ kind: "pose", ms: Date.now(), values: [0, 1.4, 1.5, 0, 0, -s, s] }));
   await expect(preview).toHaveAttribute("data-portrait", "true");
   await expect(preview).toHaveAttribute("data-rotation", "0");
-  const size = await preview.boundingBox();
+  await page.getByRole("button", { name: "Sensor details" }).click();
+  const size = await page.locator("aside .picture").boundingBox();
   expect(size!.height).toBeGreaterThan(size!.width);
 });
 
@@ -456,10 +459,12 @@ test("deleting a place asks first, goes to the index, and Undo or Restore bring 
   const undo = page.getByRole("status").filter({ hasText: "Deleted" });
   await expect(undo).toBeVisible();
   // The restore entry lists the place for seven days.
-  await page.locator(".scene-deleted summary").click();
-  await expect(page.locator(".scene-deleted")).toContainText("Studio");
-  await expect(page.locator(".scene-deleted")).toContainText("7 d");
+  await page.getByRole("button", { name: "Deleted" }).click();
+  const deleted = page.getByRole("dialog", { name: "Deleted" });
+  await expect(deleted).toContainText("Studio");
+  await expect(deleted).toContainText("7 days left");
   await shot(page, "deleted-restore");
+  await deleted.getByRole("button", { name: "Close" }).click();
   await undo.getByRole("button", { name: "Undo" }).click();
   await expect(page.getByRole("link", { name: /Studio/ })).toBeVisible();
   expect(calls).toContain("POST /api/v1/scenes/" + scene.id + "/restore");
@@ -525,12 +530,12 @@ test("Model manages a place agent and tolerates missing routes", async ({ page }
   const agent = page.getByRole("region", { name: "Model agent" });
   await agent.getByRole("button", { name: "Start" }).click();
   await expect(agent).toContainText("Done");
-  await expect(agent).toContainText("17 → 21");
   await agent.getByRole("textbox", { name: "Nudge" }).fill("Desk");
   await agent.getByLabel("Send nudge").click();
   await expect(agent.getByRole("textbox", { name: "Nudge" })).toHaveValue("");
   await agent.getByLabel("Model menu").click();
   await expect(agent.getByRole("switch")).toBeChecked();
+  await expect(agent).toContainText("17 → 21");
   await agent.getByText("Restore v1").click();
   await expect
     .poll(() => mutations)
