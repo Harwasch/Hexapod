@@ -929,6 +929,49 @@ def test_a_scan_moved_during_compare_drops_its_candidate(
     assert not db.scalars(select(PlaceLink).where(PlaceLink.kind == "vision")).all()
 
 
+def send_part(client: TestClient, base: str, file_id: str) -> None:
+    storage = client.app.dependency_overrides[get_storage]()  # type: ignore[attr-defined]
+    window = client.post(
+        f"{base}/files/{file_id}/parts", headers=PHONE, json={"firstPartNumber": 1, "count": 1}
+    ).json()
+    storage._client.upload_part(
+        Bucket=storage.bucket,
+        Key=window["storageKey"],
+        UploadId=window["uploadId"],
+        PartNumber=1,
+        Body=b"x",
+    )
+
+
+def test_a_bundle_that_sent_nothing_starts_over_with_small_parts(client: TestClient) -> None:
+    _, scan = stopped_scan(client)
+    capture = client.put(
+        f"/api/v1/captures/bundles/{scan}", headers=PHONE, json={"name": "Room", "kind": "video"}
+    ).json()
+    base = f"/api/v1/captures/{capture['id']}"
+    body = dict(
+        filename="capture.hexcap",
+        contentType="application/x-hex-capture",
+        bytes=645_087_744,
+        partSize=16 << 20,
+    )
+
+    def register() -> dict[str, Any]:
+        response = client.put(base + "/bundle-upload", headers=PHONE, json=body)
+        assert response.status_code == 200, response.text
+        return dict(response.json())
+
+    first, again = register(), register()
+    assert again["id"] == first["id"] and again["bytes"] == first["bytes"]
+    assert again["uploadId"] != first["uploadId"]
+    window = client.post(
+        f"{base}/files/{first['id']}/parts", headers=PHONE, json={"firstPartNumber": 1}
+    ).json()
+    assert (window["partSize"], window["partsTotal"]) == (5 << 20, 124)
+    # Small already: a further retry keeps the upload, with or without parts.
+    assert register()["uploadId"] == again["uploadId"]
+
+
 @pytest.mark.parametrize("requested", [None, 8, 16])
 def test_phone_part_size_and_confirmed_reports(client: TestClient, requested: int | None) -> None:
     place, scan = stopped_scan(client)
@@ -946,6 +989,8 @@ def test_phone_part_size_and_confirmed_reports(client: TestClient, requested: in
         body["partSize"] = size
     file = client.put(base + "/bundle-upload", headers=PHONE, json=body).json()
     # Upgrading the app must not shift part boundaries on an existing multipart.
+    if requested == 16:
+        send_part(client, base, file["id"])
     body["partSize"] = 16 << 20
     client.put(base + "/bundle-upload", headers=PHONE, json=body).raise_for_status()
     url = f"{ROOT}/{place}/scans/{scan}/upload-progress"
