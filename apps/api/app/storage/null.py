@@ -6,6 +6,7 @@ from pathlib import Path
 from app.storage.base import (
     DEFAULT_EXPIRES_IN,
     MultipartPart,
+    ObjectBody,
     ObjectPage,
     StoredObject,
 )
@@ -43,6 +44,9 @@ class NullStorage:
         raise StorageUnavailableError(_UNAVAILABLE)
 
     def get_object(self, key: str) -> bytes:
+        raise StorageUnavailableError(_UNAVAILABLE)
+
+    def open_object(self, key: str) -> ObjectBody:
         raise StorageUnavailableError(_UNAVAILABLE)
 
     def get_object_tail(self, key: str, max_bytes: int) -> tuple[bytes, int]:

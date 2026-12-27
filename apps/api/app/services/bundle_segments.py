@@ -15,6 +15,7 @@ discards its upload state and sends a full archive under the same bundle id.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import os
@@ -22,11 +23,14 @@ import re
 import tarfile
 import uuid
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime
 
 from botocore.exceptions import ClientError
+from fastapi import BackgroundTasks
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.models import BundleSegment, Capture, CaptureDevice
 from app.models.base import utcnow
@@ -37,6 +41,7 @@ from app.schemas.scene import SegmentCreate, SegmentMember, SegmentRead, Segment
 from app.services import captures, upload_diff
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.storage import DEFAULT_EXPIRES_IN, MultipartPart, ObjectStorage
+from app.storage.base import ObjectBody
 
 CONTENT_TYPE = "application/x-hex-capture-segment"
 #: One part each, so a segment is never larger than one multipart part.
@@ -246,6 +251,7 @@ def finish(
     device: str | None,
     *,
     phone: bool = True,
+    background: BackgroundTasks,
 ) -> SegmentRead:
     if not upload_diff.owns_segments(db, bundle_id, device, phone=phone):
         raise NotFoundError("scan", bundle_id)
@@ -269,46 +275,100 @@ def finish(
         raise InvalidInputError("segment size differs from its member list")
     segment.status = UploadStatus.COMPLETE
     db.commit()
-    # Release the scan lock before reading storage. Cache only server-computed
-    # hashes on immutable objects, never fields supplied by a registering phone.
-    # A racing diff (or a pre-upgrade row) can still verify the object itself.
-    if not is_photo(segment) and (checked := verified(storage, segment)):
-        hashes = {name: digest for name, _, digest in checked}
-        segment.members = [{**m, "sha256": hashes[m["path"]]} for m in segment.members]
-        db.commit()
+    if not is_photo(segment):
+        factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
+        background.add_task(cache_hashes, factory, storage, segment_id)
     return to_read(segment)
 
 
+# Share the limit across all requests and event loops. Queued hashes wait without
+# occupying the request thread pool. A Stop diff can still verify immediately.
+_HASH_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="segment-hash")
+_HASH_CHUNK = 256 * 1024
+
+
+async def cache_hashes(
+    factory: sessionmaker[Session], storage: ObjectStorage, segment_id: uuid.UUID
+) -> None:
+    try:
+        await asyncio.get_running_loop().run_in_executor(
+            _HASH_POOL, _cache_hashes, factory, storage, segment_id
+        )
+    except Exception as exc:
+        # This is a cache. Never prevent the next background task (live photos).
+        logging.getLogger(__name__).warning("Segment hash failed (%s)", type(exc).__name__)
+
+
+def _cache_hashes(
+    factory: sessionmaker[Session], storage: ObjectStorage, segment_id: uuid.UUID
+) -> None:
+    # Release the connection before storage I/O. Only lock for the cache write,
+    # preserving any promise made by a concurrent diff.
+    with factory() as db:
+        segment = db.get(BundleSegment, segment_id)
+        if segment is None or segment.status is not UploadStatus.COMPLETE:
+            return
+    checked = verified(storage, segment)
+    if not checked:
+        return
+    hashes = {name: digest for name, _, digest in checked}
+    with factory() as db:
+        current = db.get(BundleSegment, segment_id, with_for_update=True)
+        if (
+            current is None
+            or current.status is not UploadStatus.COMPLETE
+            or current.created_at != segment.created_at
+            or current.members != segment.members
+        ):
+            return
+        current.members = [{**m, "sha256": hashes[m["path"]]} for m in segment.members]
+        db.commit()
+
+
+def _read_exact(body: ObjectBody, size: int) -> bytes:
+    data = bytearray()
+    while len(data) < size:
+        chunk = body.read(size - len(data))
+        if not chunk:
+            raise EOFError
+        data.extend(chunk)
+    return bytes(data)
+
+
 def verified(storage: ObjectStorage, segment: BundleSegment) -> set[tuple[str, int, str]]:
-    """Check the actual bounded object at diff time. Parse fixed headers only,
-    never follow links or consume extension records from the phone.
-    """
+    """Hash only bounded USTAR members with the registered names, sizes and order."""
     if not (0 < segment.bytes <= MAX_BYTES):
         return set()
-    try:
-        data = storage.get_object_range(segment.storage_key, 0, segment.bytes + 1)
-    except Exception:
-        # Missing or unavailable storage must result in a full upload.
-        return set()
-    if len(data) != segment.bytes:
+    if ustar_size_of([m["bytes"] for m in segment.members]) != segment.bytes:
         return set()
     result = set()
-    offset = 0
-    for item in segment.members:
-        header = data[offset : offset + 512]
-        if header[257:265] != b"ustar\x0000" or header[156:157] != tarfile.REGTYPE:
-            return set()
-        try:
-            member = tarfile.TarInfo.frombuf(header, "ascii", "strict")
-        except (ValueError, tarfile.TarError):
-            return set()
-        if member.name != item["path"] or member.size != item["bytes"] or member.name in RESERVED:
-            return set()
-        offset += 512
-        end = offset + member.size
-        result.add((member.name, member.size, hashlib.sha256(data[offset:end]).hexdigest()))
-        offset = (end + 511) // 512 * 512
-    if data[offset:] != bytes(1024):
+    try:
+        with closing(storage.open_object(segment.storage_key)) as body:
+            for item in segment.members:
+                header = _read_exact(body, 512)
+                if header[257:265] != b"ustar\x0000" or header[156:157] != tarfile.REGTYPE:
+                    return set()
+                member = tarfile.TarInfo.frombuf(header, "ascii", "strict")
+                if (
+                    member.name != item["path"]
+                    or member.size != item["bytes"]
+                    or member.name in RESERVED
+                ):
+                    return set()
+                digest = hashlib.sha256()
+                remaining = member.size
+                while remaining:
+                    chunk = body.read(min(remaining, _HASH_CHUNK))
+                    if not chunk:
+                        return set()
+                    digest.update(chunk)
+                    remaining -= len(chunk)
+                _read_exact(body, -member.size % 512)
+                result.add((member.name, member.size, digest.hexdigest()))
+            if _read_exact(body, 1024) != bytes(1024) or body.read(1):
+                return set()
+    except Exception:
+        # Missing, malformed or unavailable storage leaves the bytes in the archive.
         return set()
     return result
 
