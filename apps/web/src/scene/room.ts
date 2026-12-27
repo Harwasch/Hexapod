@@ -180,6 +180,7 @@ export function join(
     name = data.scene.name;
     state.store.setState({ version: -1 });
     state.load(data);
+    view.surfaces.place(data.scans ?? []);
     updateSensors(data.sensors);
   }
   async function snapshot() {
@@ -190,6 +191,7 @@ export function join(
     scene = data.scene;
     name = data.scene.name;
     state.load(data);
+    view.surfaces.place(data.scans ?? []);
     updateSensors(data.sensors);
   }
   function updateSensors(list: Snapshot["sensors"]) {
@@ -313,6 +315,14 @@ export function join(
     }
   });
   room.on(RoomEvent.ParticipantDisconnected, (person) => {
+    if (!closed && person.identity.startsWith("preview:")) {
+      // The phone switches identities after /match commits. Only the API
+      // can move the local group. A dropped provisional session has no pose.
+      void snapshot()
+        .catch(() => undefined)
+        .finally(() => view.surfaces.disconnected(person.identity, person.sid));
+      return;
+    }
     if (closed || !person.identity.startsWith("sensor:")) return;
     const id = person.identity.slice(7);
     const current = room.remoteParticipants.get(person.identity);
@@ -379,12 +389,29 @@ export function join(
         if (!state.apply(d)) void snapshot().catch(() => undefined);
         return;
       }
+      if (person.identity.startsWith("preview:")) {
+        if (
+          (topic === "depth" || topic === "surface.v1") &&
+          !retired.has(person.identity.slice(8)) &&
+          room.remoteParticipants.get(person.identity)?.sid === person.sid
+        )
+          void view.surfaces.receive(person.identity, person.sid, topic, bytes);
+        return;
+      }
       if (!person.identity.startsWith("sensor:")) return;
       if (retired.has(person.identity.slice(7))) return;
       const s = sensor(person.identity.slice(7));
       s.dataBytes += bytes.length;
       if (!s.bridge || topic === "frame") s.lastSeen = received;
       if (topic === "frame") s.lastFrame = received;
+      if (
+        !s.bridge &&
+        !person.attributes?.bridge &&
+        (!s.kind || s.kind === "phone") &&
+        (topic === "still" || topic === "surface.v1" || topic === "depth") &&
+        room.remoteParticipants.get(person.identity)?.sid === person.sid
+      )
+        void view.surfaces.receive(person.identity, person.sid, topic, bytes);
       if (topic === "pose" || topic === "mesh" || topic === "depth") {
         if (
           topic === "pose" &&
@@ -502,11 +529,13 @@ export function join(
   room.on(RoomEvent.Disconnected, () => {
     if (closed) return;
     for (const id of joined.keys()) leave(id);
+    view.surfaces.reset();
     status = "Offline";
     pendingSeek?.abort();
     notify();
   });
   room.on(RoomEvent.Reconnecting, () => {
+    view.surfaces.reset();
     status = "Connecting";
     pendingSeek?.abort();
     notify();
@@ -564,6 +593,7 @@ export function join(
     }
   }
   void connectWithRetry().catch(() => {
+    view.surfaces.reset();
     status = "Offline";
     pendingSeek?.abort();
     notify();

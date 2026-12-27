@@ -8,6 +8,7 @@ import { mesh } from "./layers/mesh";
 import { agent } from "./layers/agent";
 import { live } from "./layers/live";
 import { photo } from "./layers/photo";
+import { roomSurfaces } from "./layers/surfaces";
 import { real } from "./layers/real";
 import type { memory, Snapshot } from "./store";
 import { journal } from "./journal";
@@ -141,7 +142,25 @@ export function stage(
 
       if (cut) bounds();
       cutaway.update(cut, camera.position, room);
+      surfaces.group.visible = at === null && active.Photo.group.visible;
       renderer.render(scene, camera);
+      // Pending scans have no world position. Show their measured triangles
+      // through the latest local camera in an isolated depth buffer region.
+      const holding = surfaces.group.visible ? surfaces.holding() : undefined;
+      const latest = holding?.children.at(-1);
+      if (holding && latest) {
+        host.dataset.aligning = "true";
+        localCamera.position.copy(latest.position);
+        localCamera.quaternion.copy(latest.quaternion);
+        const width = Math.min(300, Math.floor(host.clientWidth * 0.4));
+        const height = Math.round(width * 0.75);
+        renderer.setViewport(16, 76, width, height);
+        renderer.setScissor(16, 76, width, height);
+        renderer.setScissorTest(true);
+        renderer.render(holding, localCamera);
+        renderer.setScissorTest(false);
+        renderer.setViewport(0, 0, host.clientWidth, host.clientHeight);
+      } else delete host.dataset.aligning;
       const next = scaleBar(
         camera.position.distanceTo(controls.target),
         camera.getEffectiveFOV(),
@@ -185,16 +204,19 @@ export function stage(
       host.dataset.keyframes = String(active.Cameras.group.userData.keyframes ?? 0);
       host.dataset.trail = String(active.Live.group.userData.trail ?? 0);
       // The chunks on screen: Shape's, or with Shape off the ones under Real's photos.
-      const surfaces: T.Object3D =
+      const drawnMesh: T.Object3D =
         active.Mesh.group.visible || !active.Photo.group.visible
           ? active.Mesh.group
           : ((active.Photo.group.userData.mesh as T.Group | undefined) ?? active.Mesh.group);
-      host.dataset.mesh = String(surfaces.children.length);
-      host.dataset.meshLod = String((surfaces.userData.lod as number | undefined) ?? 0);
+      host.dataset.mesh = String(drawnMesh.children.length);
+      host.dataset.meshLod = String((drawnMesh.userData.lod as number | undefined) ?? 0);
       host.dataset.thumbnails = String(active.Photo.group.userData.thumbnails ?? 0);
     });
   }
   const cutaway = cutawayShader();
+  const surfaces = roomSurfaces(invalidate, cutaway);
+  const localCamera = new T.PerspectiveCamera(55, 4 / 3, 0.025, 150);
+  scene.add(surfaces.group);
   const context: Context = {
     renderer,
     camera,
@@ -277,6 +299,7 @@ export function stage(
   const unsubscribe = state.store.subscribe(invalidate);
   return {
     samples,
+    surfaces,
     scale: () => scale,
     watchScale: (update: () => void) => {
       watchers.add(update);
@@ -367,6 +390,7 @@ export function stage(
       wake.video(id, v);
     },
     leave(id: string) {
+      surfaces.leave(id);
       layers.forEach((l) => l.leave?.(id));
       wake.leave(id);
       invalidate();
@@ -393,6 +417,8 @@ export function stage(
     },
     dispose() {
       disposed = true;
+      surfaces.reset();
+      delete host.dataset.aligning;
       extras.forEach((l) => void l.dispose?.());
       delete host.dataset.waking;
       unsubscribe();

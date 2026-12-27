@@ -1,0 +1,88 @@
+import { afterEach, expect, test, vi } from "vitest";
+import { type Mesh, MeshBasicMaterial, Vector3 } from "three";
+import { encode } from "@twin/live";
+import { roomSurfaces } from "./surfaces";
+
+const depth = (ms: number) =>
+  encode({ kind: "depth", width: 80, height: 60, ms, indices: Array<number>(4800).fill(2000) });
+const photo = (ms: number) =>
+  new TextEncoder().encode(
+    JSON.stringify({ ms, pose: [1, 0, 0, 0, 0, 0, 1], k: [1, 1, 0.5, 0.5], jpeg: "/9j/2Q==" }),
+  );
+const image = () => ({ width: 320, height: 240, close: vi.fn() });
+afterEach(() => vi.unstubAllGlobals());
+
+test("only exact pairs from the same sensor and connection triangulate, in either order", async () => {
+  const decode = vi.fn().mockResolvedValue(image());
+  vi.stubGlobal("createImageBitmap", decode);
+  const layer = roomSurfaces(vi.fn());
+  const send = layer.receive;
+  await send("sensor:a", "one", "depth", depth(1));
+  await send("sensor:b", "two", "still", photo(1));
+  await send("sensor:a", "one", "surface.v1", photo(2));
+  await send("viewer:a", "one", "depth", depth(1));
+  await send("viewer:a", "one", "surface.v1", photo(1));
+  expect(decode).not.toHaveBeenCalled();
+  await send("sensor:b", "two", "depth", depth(1));
+  await send("sensor:a", "one", "still", photo(1));
+  await send("sensor:a", "one", "depth", depth(2));
+  await send("sensor:a", "one", "surface.v1", photo(2));
+  expect(decode).toHaveBeenCalledTimes(3);
+  const mesh = layer.group.children[0]?.children[0] as Mesh;
+  expect(mesh.material).toBeInstanceOf(MeshBasicMaterial);
+  expect(mesh.geometry.index?.count).toBe(79 * 59 * 6);
+  expect(mesh.geometry.getAttribute("position").getZ(0)).toBe(-2);
+  expect(mesh.position.x).toBe(1);
+  layer.reset();
+  expect(layer.group.children).toHaveLength(0);
+});
+
+test("a pending group stays outside the place, moves once, and expires on a correction", async () => {
+  const bitmap = image();
+  vi.stubGlobal("createImageBitmap", () => Promise.resolve(bitmap));
+  const layer = roomSurfaces(vi.fn());
+  await layer.receive("preview:a", "one", "depth", depth(2));
+  await layer.receive("preview:a", "one", "surface.v1", photo(2));
+  expect(layer.group.children).toHaveLength(0);
+  const local = layer.holding();
+  expect(local?.children).toHaveLength(1);
+  const scan = { sensorId: "a", id: "scan", result: "confirmed", pose: [3, 0, 0, 0, 0, 0, 1] };
+  layer.place([{ ...scan, result: "pending" }]);
+  expect(layer.group.children).toHaveLength(0);
+  layer.place([scan]);
+  expect(layer.group.children[0]).toBe(local);
+  expect(local?.children[0]?.getWorldPosition(new Vector3()).x).toBe(4);
+  layer.place([{ ...scan, pose: [5, 0, 0, 0, 0, 0, 1] }]);
+  expect(layer.group.children).toHaveLength(0);
+  expect(bitmap.close).toHaveBeenCalledOnce();
+});
+
+test("rejoining invalidates unmatched halves and in-flight decodes, and the history is bounded", async () => {
+  const layer = roomSurfaces(vi.fn());
+  const bitmap = image();
+  let finish!: () => void;
+  const decode = vi
+    .fn()
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve(bitmap);
+        }),
+    )
+    .mockImplementation(() => Promise.resolve(image()));
+  vi.stubGlobal("createImageBitmap", decode);
+  await layer.receive("preview:a", "old", "depth", depth(1));
+  const decoding = layer.receive("preview:a", "old", "surface.v1", photo(1));
+  await layer.receive("preview:a", "old", "depth", depth(2));
+  await layer.receive("preview:a", "new", "surface.v1", photo(2));
+  finish();
+  await decoding;
+  expect(bitmap.close).toHaveBeenCalledOnce();
+  expect(layer.holding()).toBeUndefined();
+  for (let i = 3; i < 23; i++) {
+    await layer.receive("sensor:a", "new", "depth", depth(i));
+    await layer.receive("sensor:a", "new", "surface.v1", photo(i));
+  }
+  expect(layer.group.children[0]?.children).toHaveLength(12);
+  layer.reset();
+});

@@ -129,6 +129,14 @@ test("Mesh recovers triangles from a full-size saved LiDAR grid in camera coordi
   push(1, "kf:a:1");
   layer.frame?.(1);
   await vi.waitFor(() => expect(layer.group.children[0]?.position.x).toBe(1));
+  // One distant anchor cannot replace this grid. The depth test should
+  // yield to the mesh only on pixels covered by a closer chunk.
+  layer.packet?.("a", liveChunk(1), 0);
+  layer.frame?.(Infinity);
+  expect(layer.group.children).toHaveLength(2);
+  expect(
+    (layer.group.children[0] as Mesh<BufferGeometry, Material>).material.polygonOffsetUnits,
+  ).toBeGreaterThan(1);
   void layer.dispose?.();
 });
 

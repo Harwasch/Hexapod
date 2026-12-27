@@ -116,6 +116,7 @@ export function meshWith(
   const boxes = new Map<string, T.Box3>();
   function draw(key: string, geometry: T.BufferGeometry, color: number, pose?: number[]) {
     const part = surface(geometry, color, pose);
+    if (geometry.hasAttribute("uv")) part.back();
     anchors.get(key)?.();
     group.add(part.node);
     anchors.set(key, () => {
@@ -259,13 +260,16 @@ export function meshWith(
           !raw.has(liveKey(e.id) ?? ""),
       );
       const persisted = rows.some((e) => e.layer === "mesh" && e.class === "chunk");
-      // Use measured depth surfaces for older scans with no anchor archive.
-      const wanted = new Map(
-        (raw.size || persisted || covered
-          ? chunks
-          : rows.filter((e) => e.layer === "photo" && e.class === "keyframe")
-        ).map((e) => [e.id, e]),
-      );
+      // Keep depth behind the actual triangles, so each fragment yields
+      // independently. Bound the live fallback even on a long recording.
+      // Don't fetch every historical grid alongside a saved mesh on reload.
+      const photos = rows.filter((e) => e.layer === "photo" && e.class === "keyframe");
+      const grids = raw.size
+        ? photos.slice(-12)
+        : persisted || covered
+          ? photos.filter((e) => saved.has(e.id)).slice(-12)
+          : photos;
+      const wanted = new Map([...chunks, ...grids].map((e) => [e.id, e]));
       const now = Date.now();
       const stored = held.size
         ? new Map(rows.filter((e) => e.layer === "mesh").map((e) => [e.id, e]))
