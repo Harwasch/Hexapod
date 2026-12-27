@@ -78,7 +78,7 @@ export function AgentCard({ id }: { id: string }) {
   function toggle(enabled: boolean) {
     return change(async () => {
       try {
-        const choice = await setAgentEnabled(id, enabled);
+        const choice = await setAgentEnabled(id, enabled, undefined, "web");
         setStatus((previous) => previous && { ...previous, agentEnabled: choice.enabled });
       } catch (error) {
         if (missing(error)) setHasSwitch(false);

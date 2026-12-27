@@ -11,8 +11,8 @@ from sqlalchemy import (
     Index,
     String,
     Text,
+    false,
     text,
-    true,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -25,7 +25,8 @@ class Scene(UUIDPrimaryKeyMixin, Base):
     __table_args__ = (Index("places_nearby", "centre", postgresql_using="gist"),)
     name: Mapped[str] = mapped_column(String(160))
     phone_owned: Mapped[bool] = mapped_column(default=False)
-    agent_enabled: Mapped[bool] = mapped_column(server_default=true())
+    # Off until the person says yes (legal requirement B1; agent_consents keeps the record).
+    agent_enabled: Mapped[bool] = mapped_column(server_default=false())
     keep_improving: Mapped[bool] = mapped_column(default=False)
     centre: Mapped[Any | None] = mapped_column(Geography("POINT", srid=4326, spatial_index=False))
     version: Mapped[int] = mapped_column(default=0)

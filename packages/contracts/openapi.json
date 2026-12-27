@@ -170,6 +170,34 @@
       "AgentEnabled": {
         "additionalProperties": false,
         "properties": {
+          "consentAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Consentat"
+          },
+          "consentSource": {
+            "anyOf": [
+              {
+                "enum": [
+                  "simulator",
+                  "web",
+                  "api"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Consentsource"
+          },
           "enabled": {
             "title": "Enabled",
             "type": "boolean"
@@ -185,7 +213,7 @@
         "additionalProperties": false,
         "properties": {
           "agentEnabled": {
-            "default": true,
+            "default": false,
             "title": "Agentenabled",
             "type": "boolean"
           },
@@ -230,10 +258,21 @@
           "steps": {
             "default": [],
             "items": {
-              "$ref": "#/components/schemas/Step"
+              "$ref": "#/components/schemas/StepRecord"
             },
             "title": "Steps",
             "type": "array"
+          },
+          "stepsBefore": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stepsbefore"
           },
           "tasks": {
             "default": [],
@@ -253,6 +292,30 @@
           }
         },
         "title": "AgentStatus",
+        "type": "object"
+      },
+      "AgentSwitch": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "source": {
+            "default": "api",
+            "enum": [
+              "simulator",
+              "web",
+              "api"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "AgentSwitch",
         "type": "object"
       },
       "AlignmentCapRead": {
@@ -5877,6 +5940,51 @@
         "title": "CommandResult",
         "type": "object"
       },
+      "ComparePair": {
+        "additionalProperties": false,
+        "description": "One held-out camera: its photo and the judge's render of the version, as 15-minute\nlinks, with that camera's measurements where the version kept them.",
+        "properties": {
+          "before": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Metrics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "photoUrl": {
+            "title": "Photourl",
+            "type": "string"
+          },
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          },
+          "renderUrl": {
+            "title": "Renderurl",
+            "type": "string"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Metrics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "ref",
+          "photoUrl",
+          "renderUrl"
+        ],
+        "title": "ComparePair",
+        "type": "object"
+      },
       "Comparison": {
         "additionalProperties": false,
         "properties": {
@@ -7373,6 +7481,16 @@
             "title": "Bounds",
             "type": "array"
           },
+          "box": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OrientedBox"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "class": {
             "maxLength": 160,
             "minLength": 1,
@@ -7398,6 +7516,46 @@
             "title": "Evidencerefs",
             "type": "array"
           },
+          "footprint": {
+            "anyOf": [
+              {
+                "items": {
+                  "items": {
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Footprint"
+          },
+          "hidden": {
+            "default": false,
+            "title": "Hidden",
+            "type": "boolean"
+          },
+          "hinge": {
+            "anyOf": [
+              {
+                "enum": [
+                  "left",
+                  "right",
+                  "top"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hinge"
+          },
           "id": {
             "maxLength": 160,
             "minLength": 1,
@@ -7422,6 +7580,54 @@
               }
             ],
             "title": "Lod"
+          },
+          "material": {
+            "anyOf": [
+              {
+                "enum": [
+                  "wood",
+                  "metal",
+                  "fabric",
+                  "soil",
+                  "stone",
+                  "glass",
+                  "plastic",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Material"
+          },
+          "movable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Movable"
+          },
+          "offset": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 7,
+                "minItems": 7,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offset"
           },
           "parts": {
             "anyOf": [
@@ -7452,7 +7658,8 @@
               "observed",
               "inferred",
               "predicted",
-              "unknown"
+              "unknown",
+              "edited"
             ],
             "title": "Provenance",
             "type": "string"
@@ -7533,6 +7740,16 @@
             "title": "Bounds",
             "type": "array"
           },
+          "box": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OrientedBox"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "class": {
             "maxLength": 160,
             "minLength": 1,
@@ -7563,6 +7780,46 @@
             "title": "Evidencerefs",
             "type": "array"
           },
+          "footprint": {
+            "anyOf": [
+              {
+                "items": {
+                  "items": {
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Footprint"
+          },
+          "hidden": {
+            "default": false,
+            "title": "Hidden",
+            "type": "boolean"
+          },
+          "hinge": {
+            "anyOf": [
+              {
+                "enum": [
+                  "left",
+                  "right",
+                  "top"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hinge"
+          },
           "id": {
             "maxLength": 160,
             "minLength": 1,
@@ -7587,6 +7844,54 @@
               }
             ],
             "title": "Lod"
+          },
+          "material": {
+            "anyOf": [
+              {
+                "enum": [
+                  "wood",
+                  "metal",
+                  "fabric",
+                  "soil",
+                  "stone",
+                  "glass",
+                  "plastic",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Material"
+          },
+          "movable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Movable"
+          },
+          "offset": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 7,
+                "minItems": 7,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offset"
           },
           "parts": {
             "anyOf": [
@@ -7617,7 +7922,8 @@
               "observed",
               "inferred",
               "predicted",
-              "unknown"
+              "unknown",
+              "edited"
             ],
             "title": "Provenance",
             "type": "string"
@@ -18515,6 +18821,25 @@
         "title": "ModelDraft",
         "type": "object"
       },
+      "ModelEdits": {
+        "additionalProperties": false,
+        "properties": {
+          "edits": {
+            "items": {
+              "$ref": "#/components/schemas/ObjectEdit"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Edits",
+            "type": "array"
+          }
+        },
+        "required": [
+          "edits"
+        ],
+        "title": "ModelEdits",
+        "type": "object"
+      },
       "ModelVersion": {
         "additionalProperties": false,
         "properties": {
@@ -18526,7 +18851,9 @@
           "author": {
             "enum": [
               "opus",
-              "astra"
+              "astra",
+              "customer",
+              "owner"
             ],
             "title": "Author",
             "type": "string"
@@ -18550,6 +18877,15 @@
                 "type": "null"
               }
             ]
+          },
+          "provenance": {
+            "default": "inferred",
+            "enum": [
+              "inferred",
+              "edited"
+            ],
+            "title": "Provenance",
+            "type": "string"
           },
           "region": {
             "maxLength": 160,
@@ -18576,12 +18912,20 @@
             "title": "Restored"
           },
           "reviewer": {
-            "enum": [
-              "opus",
-              "astra"
+            "anyOf": [
+              {
+                "enum": [
+                  "opus",
+                  "astra",
+                  "judge"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "Reviewer",
-            "type": "string"
+            "title": "Reviewer"
           },
           "score": {
             "$ref": "#/components/schemas/Metrics"
@@ -18715,17 +19059,31 @@
       },
       "Nudge": {
         "additionalProperties": false,
+        "description": "A request for another modeling pass. The Simulator's Run button sends only its source.",
         "properties": {
-          "text": {
-            "maxLength": 500,
-            "minLength": 1,
-            "title": "Text",
+          "source": {
+            "default": "owner",
+            "enum": [
+              "owner",
+              "simulator"
+            ],
+            "title": "Source",
             "type": "string"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
           }
         },
-        "required": [
-          "text"
-        ],
         "title": "Nudge",
         "type": "object"
       },
@@ -18815,6 +19173,72 @@
           "physics"
         ],
         "title": "ObjectClass",
+        "type": "object"
+      },
+      "ObjectEdit": {
+        "additionalProperties": false,
+        "properties": {
+          "class": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Class"
+          },
+          "hidden": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hidden"
+          },
+          "id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "movable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Movable"
+          },
+          "pose": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 7,
+                "minItems": 7,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pose"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "ObjectEdit",
         "type": "object"
       },
       "ObjectEvidence": {
@@ -19072,10 +19496,76 @@
             "title": "Bounds",
             "type": "array"
           },
+          "class": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Class"
+          },
+          "edited": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edited"
+          },
+          "hidden": {
+            "default": false,
+            "title": "Hidden",
+            "type": "boolean"
+          },
+          "hinge": {
+            "anyOf": [
+              {
+                "enum": [
+                  "left",
+                  "right",
+                  "top"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hinge"
+          },
           "key": {
             "pattern": "^[A-Za-z0-9_-]{1,64}$",
             "title": "Key",
             "type": "string"
+          },
+          "material": {
+            "anyOf": [
+              {
+                "enum": [
+                  "wood",
+                  "metal",
+                  "fabric",
+                  "soil",
+                  "stone",
+                  "glass",
+                  "plastic",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Material"
           },
           "meshBase64": {
             "anyOf": [
@@ -19098,11 +19588,38 @@
             "title": "Meshformat",
             "type": "string"
           },
+          "movable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Movable"
+          },
           "name": {
             "maxLength": 160,
             "minLength": 1,
             "title": "Name",
             "type": "string"
+          },
+          "offset": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 7,
+                "minItems": 7,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offset"
           },
           "parts": {
             "items": {
@@ -19111,6 +19628,18 @@
             "maxItems": 100,
             "minItems": 1,
             "title": "Parts",
+            "type": "array"
+          },
+          "pinned": {
+            "items": {
+              "enum": [
+                "class",
+                "movable"
+              ],
+              "type": "string"
+            },
+            "maxItems": 2,
+            "title": "Pinned",
             "type": "array"
           },
           "stage": {
@@ -19309,6 +19838,46 @@
           "sdp"
         ],
         "title": "Offer",
+        "type": "object"
+      },
+      "OrientedBox": {
+        "additionalProperties": false,
+        "description": "Gravity-aligned: rotation is about +Y only. `size` is full extents (x, y, z).",
+        "properties": {
+          "center": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Center",
+            "type": "array"
+          },
+          "rotation": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 4,
+            "minItems": 4,
+            "title": "Rotation",
+            "type": "array"
+          },
+          "size": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Size",
+            "type": "array"
+          }
+        },
+        "required": [
+          "center",
+          "size",
+          "rotation"
+        ],
+        "title": "OrientedBox",
         "type": "object"
       },
       "OrphanObject": {
@@ -22346,6 +22915,14 @@
           },
           "version": {
             "$ref": "#/components/schemas/ModelVersion"
+          },
+          "warnings": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
           }
         },
         "required": [
@@ -26028,7 +26605,7 @@
         "additionalProperties": false,
         "properties": {
           "agentEnabled": {
-            "default": true,
+            "default": false,
             "title": "Agentenabled",
             "type": "boolean"
           },
@@ -29684,6 +30261,118 @@
         "title": "StepProgress",
         "type": "object"
       },
+      "StepRecord": {
+        "additionalProperties": false,
+        "description": "A stored step: the runner's lease steps and every MCP tool call, oldest first.",
+        "properties": {
+          "action": {
+            "enum": [
+              "building",
+              "checking",
+              "reviewing",
+              "touches",
+              "blocked",
+              "rejected",
+              "done",
+              "reserve",
+              "tool",
+              "warning"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "costCents": {
+            "default": 0,
+            "title": "Costcents",
+            "type": "integer"
+          },
+          "lease": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lease"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "reserveCents": {
+            "default": 0,
+            "title": "Reservecents",
+            "type": "integer"
+          },
+          "scheduleSeconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scheduleseconds"
+          },
+          "seq": {
+            "title": "Seq",
+            "type": "integer"
+          },
+          "tool": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool"
+          }
+        },
+        "required": [
+          "seq",
+          "action"
+        ],
+        "title": "StepRecord",
+        "type": "object"
+      },
       "StorageReconciliation": {
         "additionalProperties": false,
         "description": "One pass over the prefixes this system owns, against the rows that claim them.",
@@ -29764,7 +30453,9 @@
           "author": {
             "enum": [
               "opus",
-              "astra"
+              "astra",
+              "customer",
+              "owner"
             ],
             "title": "Author",
             "type": "string"
@@ -29804,10 +30495,29 @@
             "title": "Held",
             "type": "array"
           },
+          "judgeRun": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judgerun"
+          },
           "lease": {
-            "format": "uuid",
-            "title": "Lease",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lease"
           },
           "objects": {
             "items": {
@@ -29824,12 +30534,20 @@
             "type": "integer"
           },
           "reviewer": {
-            "enum": [
-              "opus",
-              "astra"
+            "anyOf": [
+              {
+                "enum": [
+                  "opus",
+                  "astra",
+                  "judge"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "Reviewer",
-            "type": "string"
+            "title": "Reviewer"
           },
           "samples": {
             "items": {
@@ -29849,7 +30567,6 @@
           }
         },
         "required": [
-          "lease",
           "parent",
           "author",
           "reviewer",
@@ -30599,6 +31316,15 @@
             ],
             "title": "Region"
           },
+          "source": {
+            "default": "owner",
+            "enum": [
+              "owner",
+              "simulator"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
           "text": {
             "maxLength": 500,
             "minLength": 1,
@@ -31200,6 +31926,56 @@
           "meanChange"
         ],
         "title": "VegetationTimeline",
+        "type": "object"
+      },
+      "VersionCompare": {
+        "additionalProperties": false,
+        "properties": {
+          "before": {
+            "$ref": "#/components/schemas/Metrics"
+          },
+          "comparison": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Comparison"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pairs": {
+            "items": {
+              "$ref": "#/components/schemas/ComparePair"
+            },
+            "title": "Pairs",
+            "type": "array"
+          },
+          "provenance": {
+            "enum": [
+              "inferred",
+              "edited"
+            ],
+            "title": "Provenance",
+            "type": "string"
+          },
+          "score": {
+            "$ref": "#/components/schemas/Metrics"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "provenance",
+          "before",
+          "score",
+          "comparison",
+          "pairs"
+        ],
+        "title": "VersionCompare",
         "type": "object"
       },
       "VersionReference": {
@@ -54039,6 +54815,7 @@
     },
     "/api/v1/scenes/{scene_id}/agent": {
       "get": {
+        "description": "Cheap enough to poll: the record, the switch and one page of steps, three reads.",
         "operationId": "read_api_v1_scenes__scene_id__agent_get",
         "parameters": [
           {
@@ -54049,6 +54826,23 @@
               "format": "uuid",
               "title": "Scene Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "stepsBefore",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Stepsbefore"
             }
           }
         ],
@@ -54281,6 +55075,7 @@
         ]
       },
       "put": {
+        "description": "The person's yes or withdrawal. Every call is recorded in agent_consents.\n\nOnly the owner's write token reaches this (the modeling worker's token and place keys\nare refused), so the actor is the owner; \"open\" marks a development API with no token.",
         "operationId": "set_enabled_api_v1_scenes__scene_id__agent_enabled_put",
         "parameters": [
           {
@@ -54298,7 +55093,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/AgentEnabled"
+                "$ref": "#/components/schemas/AgentSwitch"
               }
             }
           },
@@ -54801,6 +55596,389 @@
           }
         ],
         "summary": "Model",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/agent/versions/{version}/compare": {
+      "get": {
+        "description": "Held-out photo and render pairs from the judge's stored renders, and the version's\nmeasurements: the Simulator's compare view. No new GPU work. The owner's view only:\nthe modeling worker's token and place keys cannot reach it.",
+        "operationId": "compare_api_v1_scenes__scene_id__agent_versions__version__compare_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionCompare"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Compare",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/agent/versions/{version}/edits": {
+      "post": {
+        "description": "The owner moves or hides objects of the latest version. Not judged: the version\nsays `provenance: edited` and keeps its parent's scores. Parts and mesh bytes stay as\nbuilt; offsets compose. Only the owner's write token reaches this (the modeling\nworker's token and place keys do not).",
+        "operationId": "edit_api_v1_scenes__scene_id__agent_versions__version__edits_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelEdits"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Publication"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Edit",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/agent/versions/{version}/elements/{key}/mesh": {
+      "get": {
+        "description": "One object's full triangle mesh, in place metres with +Y up (gravity-aligned): its\nstored geometry (or its box parts) with the owner's offset applied. `auto` answers\ntriangles-v1 up to 1 MB, else an indexed GLB.",
+        "operationId": "object_mesh_api_v1_scenes__scene_id__agent_versions__version__elements__key__mesh_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "default": "auto",
+              "enum": [
+                "auto",
+                "triangles-v1",
+                "glb"
+              ],
+              "title": "Format",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {},
+              "model/gltf-binary": {}
+            },
+            "description": "triangles-v1, or a binary GLB when that would pass 1 MB."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Object Mesh",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/agent/versions/{version}/restore": {
+      "post": {
+        "description": "The Simulator's Restore: a new version copying `version`, edits included.",
+        "operationId": "restore_api_v1_scenes__scene_id__agent_versions__version__restore_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Publication"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Restore",
         "tags": [
           "scenes"
         ]

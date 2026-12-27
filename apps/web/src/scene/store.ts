@@ -15,6 +15,7 @@ export const provenance = {
   inferred: "#0a5cff",
   predicted: "#ffb400",
   unknown: "#6b7380",
+  edited: "#b04cff",
 };
 export const modelPrefix = "agent:model:";
 

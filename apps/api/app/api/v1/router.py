@@ -28,6 +28,7 @@ from app.api.v1 import (
     land_views,
     layers,
     live,
+    mcp,
     modeling,
     phone,
     place_records,
@@ -75,6 +76,7 @@ api_v1.include_router(captures.router)
 api_v1.include_router(phone.router)
 api_v1.include_router(jobs.router)
 api_v1.include_router(live.router)
+api_v1.include_router(mcp.router)
 api_v1.include_router(artifacts.router)
 api_v1.include_router(recipes.router)
 api_v1.include_router(storage.router)
@@ -117,6 +119,7 @@ api_v1.include_router(scenes.router)
 api_v1.include_router(tapo.router)
 api_v1.include_router(scene_library.router)
 api_v1.include_router(modeling.router)
+api_v1.include_router(modeling.shared)
 api_v1.include_router(places.router)
 api_v1.include_router(browser_pairing.router)
 api_v1.include_router(places.place_router)
