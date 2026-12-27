@@ -148,8 +148,8 @@ print(json.dumps([evidence(walk(mesh,None,83)[0]),evidence(walk(mesh,-0.84,109)[
     await expect(page.getByRole("slider")).toBeVisible();
     await expect(page.locator(".scan-interval")).toHaveCount(2);
     await expect(page.locator(".stage")).toHaveAttribute("data-keyframes", /^[1-9]/);
-    await page.getByRole("button", { name: "Scans", exact: true }).click();
-    const panel = page.getByRole("region", { name: "Scans" });
+    await page.getByRole("button", { name: "History" }).click();
+    const panel = page.getByRole("region", { name: "History" });
     await expect(panel.getByRole("button", { name: /Jump to scan/ })).toHaveCount(2);
     await panel.getByRole("button", { name: "Jump to scan 1" }).click();
     await expect(page.locator(".now")).toHaveAttribute("aria-pressed", "false");

@@ -140,7 +140,7 @@ async function place(page: Page) {
   ];
   const traffic = { requests: 0, bytes: 0, chunks: [] as number[], photos: [] as string[] };
   await page.addInitScript((writeToken) => {
-    localStorage.setItem("twin.settings.v1", JSON.stringify({ state: { writeToken }, version: 3 }));
+    localStorage["twin.settings.v1"] ??= JSON.stringify({ state: { writeToken }, version: 3 });
   }, randomUUID());
   await page.route(/\/livekit-client\.js(\?|$)/, (route) =>
     route.fulfill({ contentType: "text/javascript", body: livekit }),
@@ -316,4 +316,57 @@ test("moving through time reads each surface once, and Now is there at once", as
   // Nothing was read twice, playing included.
   expect(new Set(traffic.chunks).size).toBe(traffic.chunks.length);
   expect(new Set(traffic.photos).size).toBe(traffic.photos.length);
+});
+
+test("the place menu turns on Blender navigation: buttons, keys and trackpad", async ({ page }) => {
+  const { scene } = await place(page);
+  await page.goto("/scene.html#" + scene.id);
+  const stage = page.locator(".stage");
+  const canvas = stage.locator("canvas");
+  await expect(stage).toHaveAttribute("data-mesh", String(CHUNKS), { timeout: 60_000 });
+  await page.getByRole("button", { name: "Place menu" }).click();
+  await page.getByRole("button", { name: "Blender", exact: true }).click();
+  if (process.env.TIMELINE_SHOTS) {
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: process.env.TIMELINE_SHOTS + "/menu.png" });
+  }
+  await page.keyboard.press("Escape");
+  const box = (await canvas.boundingBox())!;
+  const middle = { x: box.x + box.width / 2, y: box.y + box.height / 3 };
+  /** The picture, once it has come to rest. */
+  const rest = async () => {
+    let last = await canvas.screenshot();
+    for (;;) {
+      await page.waitForTimeout(300);
+      const next = await canvas.screenshot();
+      if (next.equals(last)) return next;
+      last = next;
+    }
+  };
+  const seen = [await rest()];
+  const changed = async () => {
+    const next = await rest();
+    expect(seen.some((before) => before.equals(next))).toBe(false);
+    seen.push(next);
+  };
+  await page.mouse.move(middle.x, middle.y);
+  await page.mouse.down({ button: "middle" });
+  await page.mouse.move(middle.x + 80, middle.y + 20, { steps: 4 });
+  await page.mouse.up({ button: "middle" });
+  await changed();
+  await page.keyboard.press("Digit7");
+  await changed();
+  if (process.env.TIMELINE_SHOTS)
+    await page.screenshot({ path: process.env.TIMELINE_SHOTS + "/top.png" });
+  await page.keyboard.press("Numpad1");
+  await changed();
+  await page.mouse.wheel(3, 7);
+  await changed();
+  // It is this browser's choice: still on after a reload.
+  await page.reload();
+  await page.getByRole("button", { name: "Place menu" }).click();
+  await expect(page.getByRole("button", { name: "Blender", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
 });

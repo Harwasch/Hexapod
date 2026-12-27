@@ -194,7 +194,7 @@ export async function place(page: Page, { track = false, stopped = false } = {})
       });
     return route.fulfill({ json: state.scene });
   });
-  return { state, sensor, scans, now, iso };
+  return { state, sensor, scans, events, now, iso };
 }
 
 export const progress = (step: Step, fraction: number | null = null, extra = {}): Progress => ({
