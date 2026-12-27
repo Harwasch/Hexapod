@@ -170,7 +170,7 @@ def list_captures(
     stmt = (
         select(Capture)
         .options(selectinload(Capture.files))
-        .where(Capture.owner_id.in_(owners))
+        .where(Capture.owner_id.in_(owners), ~Capture.metadata_.has_key("liveScan"))
         .order_by(Capture.created_at.desc(), Capture.id.desc())
         .limit(limit)
         .offset(offset)

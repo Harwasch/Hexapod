@@ -45,6 +45,7 @@ SHIPPED_RECIPE_VERSIONS: dict[str, str] = {
     "photo-fullres": "1",
     "photo-mesh": "1",
     "browser-mesh": "1",
+    "live-mesh": "1",
 }
 
 

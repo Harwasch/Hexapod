@@ -547,17 +547,7 @@ def prepare(volume_id, frames, poses, meta, upload, segments=""):
     return counts
 
 
-@app.function(
-    image=build_image,
-    gpu="L4",
-    cpu=8,
-    memory=32768,
-    timeout=3 * 3600,
-    retries=0,
-    single_use_containers=True,
-    ephemeral_disk=524288,
-)
-def build(volume_id, variants):
+def _build(volume_id, variants):
     sys.path[:0] = ["/opt/pipeline", "/opt/captures"]
     import io
     import shutil
@@ -690,6 +680,16 @@ def build(volume_id, variants):
         shutil.rmtree(work)
         print(name, json.dumps(results[name]), flush=True)
     return results
+
+
+BUILD = {"timeout": 3 * 3600, "retries": 0, "single_use_containers": True}
+build = app.function(
+    image=build_image, gpu="L4", cpu=8, memory=32768, ephemeral_disk=524288, name="build", **BUILD
+)(_build)
+#: `--cpu`: the quick variant on the machine production uses for it (`cpu8`).
+build_cpu = app.function(
+    image=build_image, cpu=8, memory=16384, ephemeral_disk=524288, name="build_cpu", **BUILD
+)(_build)
 
 
 @app.function(image=score_image, cpu=8, memory=32768, timeout=2400)
@@ -850,6 +850,7 @@ def main(
     solves: int = 0,
     scale_limit: float = 0.0,
     tracked: bool = False,
+    cpu: bool = False,
 ):
     names = variants.split(",")
     target = Path(out)
@@ -875,7 +876,7 @@ def main(
         print("prepared", ready)
         if not variants:
             return
-        results = build.remote(volume_id, names)
+        results = (build_cpu if cpu else build).remote(volume_id, names)
         (target / "build.json").write_text(json.dumps(results, indent=1))
         built = [name for name in names if "error" not in results.get(name, {"error": 1})]
         print(json.dumps(results, indent=1))

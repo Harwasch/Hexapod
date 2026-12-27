@@ -78,7 +78,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.models import Capture, Job, JobStep
 from app.models.enums import CaptureStatus, RunStatus, UploadStatus
-from app.services import bundle_segments, epochs, fill_gate
+from app.services import bundle_segments, epochs, fill_gate, live_build
 from app.storage import ObjectStorage
 from app.storage.null import StorageUnavailableError
 from app.worker import (
@@ -1487,6 +1487,11 @@ class JobSupervisor:
                 (key, f"{bundle_segments.LIVE_DIR}/{segment}.hexseg")
                 for segment, key in bundle_segments.members_for(db, capture)
             ]
+            if live_build.is_live(capture):
+                wanted += [
+                    (key, f"{bundle_segments.LIVE_DIR}/{segment}.hex{'photo' if photo else 'seg'}")
+                    for segment, key, photo in live_build.members(db, capture)
+                ]
             if job.recipe == "photo-mesh":
                 wanted += [
                     (key, f"{bundle_segments.LIVE_DIR}/{segment}.hexphoto")

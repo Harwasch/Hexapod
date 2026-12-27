@@ -1,0 +1,156 @@
+"""Models of a scan while it is still being recorded (tools/pipeline/recipes/live-mesh.yaml).
+
+Every doubling of the sharp photos received starts one more quick build of all that has
+arrived, so a longer scan costs a few rounds and never one per minute. A round shows in the
+place until the next one, and all of them give way to the build after Stop.
+
+A round runs on a capture of its own (`live-<scan>`): the scan's real capture only exists
+once its archive is registered, may hold one active job, and must never wait for a round.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import timedelta
+from uuid import UUID, uuid5
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.config import Settings
+from app.models import BundleSegment, Capture, Job
+from app.models.base import utcnow
+from app.models.enums import CaptureKind, CaptureStatus, RunStatus
+from app.models.scene import Scene, SceneScan
+from app.services import bundle_segments, jobs, recipes
+
+logger = logging.getLogger(__name__)
+
+RECIPE = "live-mesh"
+#: Capture metadata: the scan this capture's rounds belong to.
+SCAN = "liveScan"
+#: Capture metadata: by job id, the place's version its photos were read at.
+ROUNDS = "liveRounds"
+#: Photos received before each round. The phone sends about two a second at best.
+PHOTOS = (30, 60, 120, 240)
+VIDEO_PIECE = "rgb.mov.part_"
+
+
+def is_live(capture: Capture | None) -> bool:
+    return capture is not None and SCAN in (capture.metadata_ or {})
+
+
+def capture_of(db: Session, scan_id: UUID) -> Capture | None:
+    return db.scalar(select(Capture).where(Capture.slug == f"live-{scan_id}"))
+
+
+def scan_of(db: Session, capture_id: UUID) -> SceneScan | None:
+    """The scan a capture belongs to: its own archive's, or the one its rounds are of."""
+    capture = db.get(Capture, capture_id)
+    if capture is not None and is_live(capture):
+        return db.get(SceneScan, UUID(capture.metadata_[SCAN]))
+    return db.scalar(select(SceneScan).where(SceneScan.capture_id == capture_id))
+
+
+def through(db: Session, capture_id: UUID, job_id: UUID) -> int | None:
+    """What a round has seen: live data newer than this version of the place is not in it."""
+    capture = db.get(Capture, capture_id)
+    known = (capture.metadata_ or {}).get(ROUNDS, {}).get(str(job_id)) if capture else None
+    return int(known) if known is not None else None
+
+
+def members(db: Session, capture: Capture) -> list[tuple[UUID, str, bool]]:
+    """(segment, key, is a photo) of all a round reads: photos and depth, never the movie."""
+    scan = db.get(SceneScan, UUID(capture.metadata_[SCAN]))
+    if scan is None or scan.deleted_at is not None:
+        return []
+    return [
+        (segment.id, segment.storage_key, bundle_segments.is_photo(segment))
+        for segment in bundle_segments.complete(db, scan.id, scan.device_hash)
+        if not any(m["path"].startswith(VIDEO_PIECE) for m in segment.members)
+    ]
+
+
+def consider(db: Session, settings: Settings, scan_id: UUID, segment_id: UUID) -> Job | None:
+    """After a photo arrived: queue the next round when it is due. Commits."""
+    if not settings.live_mesh_daily or not bundle_segments.photos_enabled():
+        return None
+    arrived = db.get(BundleSegment, segment_id)
+    if arrived is None or not bundle_segments.is_photo(arrived):
+        return None
+    scan = db.get(SceneScan, scan_id)
+    if scan is None or scan.sensor_id is None or scan.deleted_at or scan.stopped_at:
+        return None
+    photos = sum(
+        bundle_segments.is_photo(s) for s in bundle_segments.complete(db, scan_id, scan.device_hash)
+    )
+    if photos < PHOTOS[0]:
+        return None
+    due = sum(photos >= least for least in PHOTOS)
+    job_id = uuid5(scan_id, f"{RECIPE}:{due}")
+    if db.get(Job, job_id) is not None:
+        return None
+    # Two photos may complete at once: the scan's lock makes one of them queue the round.
+    scan = db.get(SceneScan, scan_id, with_for_update=True, populate_existing=True)
+    place = db.get(Scene, scan.scene_id) if scan else None
+    capture = capture_of(db, scan_id)
+    active = capture is not None and db.scalar(
+        select(Job.id).where(Job.capture_id == capture.id, Job.status.in_(jobs.ACTIVE_STATUSES))
+    )
+    if (
+        scan is None
+        or place is None
+        or scan.stopped_at
+        or active
+        or db.get(Job, job_id) is not None
+        or _today(db) >= settings.live_mesh_daily
+    ):
+        db.rollback()
+        return None
+    if capture is None:
+        capture = Capture(
+            slug=f"live-{scan_id}",
+            name=f"{place.name} (live)",
+            kind=CaptureKind.VIDEO,
+            status=CaptureStatus.NOT_STARTED,
+            owner_id=place.owner_id,
+            metadata_={SCAN: str(scan_id)},
+        )
+        db.add(capture)
+        db.flush()
+    known = capture.metadata_.get(ROUNDS, {})
+    capture.metadata_ = {
+        **capture.metadata_,
+        ROUNDS: {**known, str(job_id): place.version},
+    }
+    job = Job(
+        id=job_id,
+        capture_id=capture.id,
+        recipe=RECIPE,
+        recipe_version=recipes.version_of(RECIPE) or "1",
+        status=RunStatus.NOT_STARTED,
+    )
+    db.add(job)
+    db.commit()
+    logger.info("Live build %s of scan %s queued at %d photos", due, scan_id, photos)
+    return job
+
+
+def _today(db: Session) -> int:
+    since = utcnow() - timedelta(hours=24)
+    query = select(func.count(Job.id)).where(Job.recipe == RECIPE, Job.created_at >= since)
+    return db.scalar(query) or 0
+
+
+def retire(db: Session, scan_id: UUID) -> None:
+    """The whole scan is being built: a round nobody has started is not worth starting."""
+    capture = capture_of(db, scan_id)
+    if capture is None:
+        return
+    for job in db.scalars(
+        select(Job)
+        .where(Job.capture_id == capture.id, Job.status == RunStatus.NOT_STARTED)
+        .with_for_update(skip_locked=True)
+    ):
+        job.status = RunStatus.CANCELLED
+        job.finished_at = utcnow()

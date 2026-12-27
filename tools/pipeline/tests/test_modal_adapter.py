@@ -694,6 +694,21 @@ def test_replanned_call_never_revisits_an_unavailable_tier() -> None:
     assert looked_up == ["l4"]
 
 
+def test_only_the_quick_build_runs_without_a_gpu() -> None:
+    asked: list[str] = []
+
+    def lookup(tier: str) -> FakeFunction:
+        asked.append(tier)
+        return FakeFunction(FakeCall())
+
+    adapter = ModalAdapter("twin")
+    adapter._function = lookup  # type: ignore[method-assign]
+    handle = adapter.submit(replace(request(), impl="quick_mesh_lods", tier="cpu8"))
+    assert asked == ["mesh_cpu8"] and handle.tier == "cpu8"
+    with pytest.raises(ValueError, match="targets L4"):
+        adapter.submit(replace(request(), impl="textured_mesh_lods", tier="cpu8"))
+
+
 def test_mesh_routes_to_its_own_image_with_l4_accounting() -> None:
     asked: list[str] = []
 

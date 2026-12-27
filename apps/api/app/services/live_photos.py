@@ -39,7 +39,7 @@ from app.models import BundleSegment
 from app.models.base import utcnow
 from app.models.scene import Revision, SceneScan
 from app.schemas import scene as s
-from app.services import bundle_segments, keyframes
+from app.services import bundle_segments, keyframes, live_build, worker_wake
 from app.services.errors import ConflictError
 from app.services.relocalize import Array, apply, matrix, pose_of
 from app.storage import ObjectStorage
@@ -294,6 +294,14 @@ def publish(
             return
     if deltas and place:
         announce(settings, place, deltas)
+    try:
+        with factory() as db:
+            queued = live_build.consider(db, settings, bundle_id, segment_id)
+    except Exception:
+        logger.exception("Live build not considered for %s", bundle_id)
+        return
+    if queued is not None:
+        worker_wake.after_enqueue(settings)
 
 
 def announce(settings: Settings, place: uuid.UUID, deltas: list[dict[str, Any]]) -> None:

@@ -24,13 +24,13 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.models import Job
 from app.models.base import utcnow
-from app.models.scene import SceneScan, Sensor
+from app.models.scene import Sensor
 from app.schemas import scene as s
-from app.services import blob_store
+from app.services import blob_store, live_build
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.place_transfer import MESH_CLASS, MESH_LAYER, preview_url
 from app.services.relocalize import matrix
@@ -76,18 +76,23 @@ def publish(db: Session, capture_id: UUID, job_id: UUID, directory: Path) -> dic
 def publish_quick(
     db: Session, capture_id: UUID, job_id: UUID, directory: Path
 ) -> dict[str, Any] | None:
-    """The quick build's levels, unless the scan already shows a model. The full build
-    writes the same ids, so it replaces them. The caller commits."""
+    """The quick build's levels, or a round's of a scan still being recorded, unless the scan
+    already shows a model better than such a round. The full build writes the same ids, so
+    it replaces them. The caller commits."""
     if not json.loads((directory / DOCUMENT).read_text()).get("lods"):
         return None
-    scan = db.scalar(select(SceneScan).where(SceneScan.capture_id == capture_id))
+    scan = live_build.scan_of(db, capture_id)
     if scan is None or scan.sensor_id is None:
         return None
+    rounds = live_build.capture_of(db, scan.id)
     now = utcnow()
     for element in visible_elements(
         db, scan.scene_id, now, now, include_unregistered=True, layer=LAYER, class_name=CLASS
     ):
-        if publisher(element.id) == str(scan.sensor_id):
+        if publisher(element.id) != str(scan.sensor_id):
+            continue
+        made_by = db.get(Job, UUID(element.evidence_refs[2]))
+        if made_by is None or rounds is None or made_by.capture_id != rounds.id:
             return None
     return publish(db, capture_id, job_id, directory)
 
@@ -97,12 +102,14 @@ def _publish(db: Session, capture_id: UUID, job_id: UUID, directory: Path) -> di
     from app.api.v1.scenes import append, scene
 
     document = load(directory)
-    scan = db.scalar(select(SceneScan).where(SceneScan.capture_id == capture_id))
+    scan = live_build.scan_of(db, capture_id)
     if scan is None or scan.sensor_id is None:
         raise MeshRefusedError("this capture is not a live scan")
     head = scene(db, scan.scene_id, lock=True)
     db.refresh(scan, with_for_update=True)
-    if scan.deleted_at is not None or scan.scene_id != head.id or scan.capture_id != capture_id:
+    round_of = live_build.through(db, capture_id, job_id)
+    moved = scan.capture_id != capture_id and round_of is None
+    if scan.deleted_at is not None or scan.scene_id != head.id or moved:
         raise MeshRefusedError("the scan was deleted or moved while publishing")
     phone = db.get(Sensor, scan.sensor_id, populate_existing=True)
     if not phone or phone.scene_id != head.id or phone.retired:
@@ -142,7 +149,11 @@ def _publish(db: Session, capture_id: UUID, job_id: UUID, directory: Path) -> di
             pose=pose,
             bounds=_bounds(transform, [float(v) for v in level["bounds"]]),
             provenance="inferred",
-            evidence_refs=[sensor, str(scan.id), str(job_id)],
+            # A round has not seen what arrived while it was made: the web keeps that.
+            evidence_refs=[
+                *(sensor, str(scan.id), str(job_id)),
+                *([] if round_of is None else [f"through:{round_of}"]),
+            ],
             source="capture",
             lod=lod,
             url=preview_url(head.id, version),

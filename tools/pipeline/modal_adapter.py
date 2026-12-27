@@ -209,7 +209,12 @@ def tier_of_gpu(name: str, chain: Sequence[str]) -> str | None:
 #: whether anything ran or not. Deployed from its own image, which carries COLMAP.
 CPU_TIERS: Mapping[str, tuple[float, int]] = {
     "cpu4": (4.0, 8192),
+    # The quick build paints a LiDAR surface with OpenMVS: eight threads and no GPU.
+    "cpu8": (8.0, 16384),
 }
+
+#: The only mesh stage that estimates no depth, and so the only one that needs no GPU.
+QUICK_MESH = ("cpu8", "quick_mesh_lods")
 
 #: What every GPU function reserves beside its GPU: (Modal physical cores, memory in MiB).
 #: `infra/modal/app.py` deploys with exactly these (`GPU_CPU_CORES`, `GPU_MEMORY_MIB`;
@@ -371,10 +376,10 @@ class ModalAdapter:
             chain = (chain[0],)
         submitted_at = time.time()
         if request.impl in MESH_IMPLS:
-            if request.tier != "l4":
-                raise ValueError("the mesh image targets L4")
-            chain = ("l4",)
-            call = self._function("mesh_l4").spawn(request.to_dict())
+            if request.tier != "l4" and (request.tier, request.impl) != QUICK_MESH:
+                raise ValueError("the mesh image targets L4, or cpu8 for the quick build")
+            chain = (request.tier,)
+            call = self._function(f"mesh_{request.tier}").spawn(request.to_dict())
         elif len(chain) > 1:
             try:
                 call = self._function(fallback_tier(request.tier)).spawn(request.to_dict())
