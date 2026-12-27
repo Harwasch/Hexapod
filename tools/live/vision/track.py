@@ -173,7 +173,7 @@ def depth_grid(depth_m: np.ndarray, portrait: bool) -> tuple[int, int, np.ndarra
 
 
 #: Default pull toward each window's metric depth (see Track.pull).
-PULL = 0.2
+PULL = 1.0
 
 
 @dataclass

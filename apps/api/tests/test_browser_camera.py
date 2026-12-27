@@ -63,13 +63,14 @@ def test_browser_camera_needs_the_owner(client: TestClient, monkeypatch: MonkeyP
     room(monkeypatch)
     place = client.post("/api/v1/scenes", json={"name": "Simulated"}).json()["id"]
     settings = get_settings()
-    monkeypatch.setattr(settings, "api_write_token", "owner-" + secrets.token_hex())
+    token = "owner-" + secrets.token_hex()
+    monkeypatch.setattr(settings, "api_write_token", token)
     path = f"/api/v1/places/{place}/browser-camera"
     device = {"device": secrets.token_urlsafe(16)}
     assert client.post(path, json=device).status_code == 401
     bad = {"Authorization": "Bearer " + secrets.token_hex()}
     assert client.post(path, json=device, headers=bad).status_code == 401
-    owner = {"Authorization": "Bearer " + settings.api_write_token}
+    owner = {"Authorization": "Bearer " + token}
     assert client.post(path, json=device, headers=owner).status_code == 201
     assert client.post(path, json={"device": "short"}, headers=owner).status_code == 422
     missing = "/api/v1/places/00000000-0000-4000-8000-000000000000/browser-camera"
