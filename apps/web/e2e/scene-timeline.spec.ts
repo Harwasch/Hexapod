@@ -66,7 +66,8 @@ const livekit = `
     async disconnect(){}
   }`;
 
-async function place(page: Page) {
+/** `refused`: a server from before /history and /chunks, whose gate answers this instead. */
+async function place(page: Page, refused?: number) {
   const start = Date.now() - 10 * 60_000;
   const iso = (ms: number) => new Date(ms).toISOString();
   const sensor = randomUUID();
@@ -159,6 +160,8 @@ async function place(page: Page) {
       return route.fulfill({ body, contentType }).catch(() => undefined);
     };
     const json = (data: unknown) => send(Buffer.from(JSON.stringify(data)), "application/json");
+    if (refused && /\/(history|chunks)$/.test(path))
+      return route.fulfill({ status: refused, json: {} });
     if (path.includes("/previews/")) {
       const version = Number(path.split("/").pop());
       if (version > CHUNKS * REVISIONS)
@@ -370,3 +373,19 @@ test("the place menu turns on Blender navigation: buttons, keys and trackpad", a
     "true",
   );
 });
+
+for (const refused of [401, 403, 404])
+  test(`an older server that answers ${String(refused)} still shows now and the past`, async ({
+    page,
+  }) => {
+    const { scene, start, at } = await place(page, refused);
+    await page.goto("/scene.html#" + scene.id);
+    const stage = page.locator(".stage");
+    await expect(stage).toHaveAttribute("data-mesh", String(CHUNKS), { timeout: 60_000 });
+    const early = start + 0.3 * SCAN_MS;
+    await seekTo(page, early);
+    const count = at(early).filter((e) => e.layer === "mesh").length;
+    await expect(stage).toHaveAttribute("data-mesh", String(count), { timeout: 30_000 });
+    await page.getByRole("button", { name: "Now", exact: true }).click();
+    await expect(stage).toHaveAttribute("data-mesh", String(CHUNKS));
+  });
