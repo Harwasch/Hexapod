@@ -6,8 +6,21 @@ import { hidden, type Cutaway } from "../cutaway";
 import { modelPrefix } from "../store";
 import { AgentPanel, type Entry, type Item } from "./AgentPanel";
 import type { Factory } from "./layer";
+import { isBrowserSession } from "../api";
+import { matrix, moved, turned, type Offset } from "../simulator/pose";
+import { editor } from "../simulator/edits";
 
+/** Simulator edits (move, turn, hide) ride on the element until the server's own row has them. */
+type Sim = Entry & { offset?: Offset | null; hidden?: boolean };
 type Drawn = Item & { node: T.Group; abort?: AbortController };
+interface Override {
+  offset?: Offset;
+  hidden?: boolean;
+  /** Element version the edit was made on; once saved, a newer row from the server replaces it. */
+  on: number;
+  saved?: boolean;
+}
+const TURN = Math.PI / 12;
 const shell = "agent/shell";
 const stages = new Set([shell, "agent/big", "agent/small", "agent/movers"]);
 
@@ -18,7 +31,7 @@ function committed(e: Entry) {
     e.id.startsWith(modelPrefix) &&
     e.id.length > modelPrefix.length &&
     stages.has(e.layer) &&
-    e.provenance === "inferred" &&
+    (e.provenance === "inferred" || (e.provenance as string) === "edited") &&
     !!e.parts?.length
   );
 }
@@ -86,11 +99,12 @@ export function triangles(data: ArrayBuffer) {
   return new T.Mesh(geometry, new T.MeshBasicMaterial({ vertexColors: true, side: T.DoubleSide }));
 }
 
-export const agent: Factory = ({ renderer, camera, state, invalidate, preview, cutaway }) => {
+export const agent: Factory = ({ renderer, camera, state, invalidate, preview, cutaway, read }) => {
   const group = new T.Group(),
     canvas = renderer.domElement;
   const host = canvas.parentElement;
   if (!host) throw Error("Missing stage");
+  const stageEl: HTMLElement = host;
   const panel = document.createElement("div");
   host.append(panel);
   const ui = createRoot(panel);
@@ -101,13 +115,181 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
   const start = new T.Vector2();
   let selected: string | undefined;
   let dirty = true;
+  let failed = false;
+  // Sandbox first (Harrison, 2026-12-27): moves and hides are local until Save, which makes
+  // them one new model version; undo walks local steps, then saved versions.
+  const overrides = new Map<string, Override>();
+  const steps: Map<string, Override>[] = [];
+  const unsaved = () => Array.from(overrides.values()).filter((o) => !o.saved).length;
+  function remember() {
+    steps.push(new Map(Array.from(overrides, ([k, v]) => [k, { ...v }])));
+    if (steps.length > 100) steps.shift();
+  }
+  const editable = () => !isBrowserSession();
+  const edits = editor(
+    read,
+    () => {
+      failed = false;
+      dirty = true;
+      invalidate();
+    },
+    () => {
+      failed = true;
+      dirty = true;
+      invalidate();
+    },
+  );
   function select(key?: string) {
     selected = key;
     dirty = true;
     invalidate();
   }
+  /** The edit in force for a row: the user's own, else the server's. */
+  function current(row: Drawn) {
+    const own = overrides.get(row.element.id);
+    const e = row.element as Sim;
+    return {
+      offset: own?.offset ?? e.offset ?? null,
+      hidden: own?.hidden ?? e.hidden ?? false,
+    };
+  }
+  function place(row: Drawn) {
+    const { offset, hidden: gone } = current(row);
+    row.node.matrixAutoUpdate = false;
+    matrix(offset, row.node.matrix);
+    row.node.matrixWorldNeedsUpdate = true;
+    row.node.visible = !gone;
+  }
+  function edit(id: string, change: Omit<Override, "on">) {
+    const row = items.get(id);
+    if (!row || !editable()) return;
+    const next = { ...overrides.get(id), ...change, on: row.element.version, saved: false };
+    overrides.set(id, next);
+    place(row);
+    dirty = true;
+    invalidate();
+    return next;
+  }
+  async function save() {
+    const batch: Promise<void>[] = [];
+    for (const [id, own] of overrides) {
+      if (own.saved) continue;
+      own.saved = true;
+      batch.push(
+        edits.push({
+          id,
+          ...(own.offset ? { offset: own.offset } : {}),
+          ...(own.hidden != null ? { hidden: own.hidden } : {}),
+        }),
+      );
+    }
+    steps.length = 0;
+    dirty = true;
+    invalidate();
+    await Promise.all(batch);
+  }
+  function discard() {
+    for (const [id, own] of overrides) if (!own.saved) overrides.delete(id);
+    steps.length = 0;
+    for (const row of items.values()) place(row);
+    dirty = true;
+    invalidate();
+  }
+  function centre(row: Drawn) {
+    return new T.Box3().setFromObject(row.node).getCenter(new T.Vector3());
+  }
+  function turn(id: string, radians: number) {
+    const row = items.get(id);
+    if (!row) return;
+    remember();
+    edit(id, { offset: turned(current(row).offset, centre(row), radians) });
+  }
+  function hide(id: string, gone: boolean) {
+    remember();
+    edit(id, { hidden: gone });
+    if (gone && selected === id) select();
+  }
+  async function undo() {
+    const last = steps.pop();
+    if (last) {
+      overrides.clear();
+      for (const [k, v] of last) overrides.set(k, v);
+      for (const row of items.values()) place(row);
+    } else {
+      for (const [id, own] of overrides) if (own.saved) overrides.delete(id);
+      try {
+        await edits.undo();
+      } catch {
+        failed = true;
+      }
+    }
+    dirty = true;
+    invalidate();
+  }
+  function ndc(e: { clientX: number; clientY: number }) {
+    const rect = canvas.getBoundingClientRect();
+    return new T.Vector2(
+      (2 * (e.clientX - rect.left)) / rect.width - 1,
+      1 - (2 * (e.clientY - rect.top)) / rect.height,
+    );
+  }
+  function hit(e: { clientX: number; clientY: number }) {
+    ray.setFromCamera(ndc(e), camera);
+    const hits = ray
+      .intersectObjects(
+        Array.from(items.values())
+          .filter((v) => v.node.visible)
+          .flatMap((v) => v.node.children.filter((c) => c instanceof T.Mesh)),
+        false,
+      )
+      .filter(
+        (h) => !cutaway?.on || !cutaway.room || !hidden(h.point, camera.position, cutaway.room),
+      );
+    return hits.find((h) => items.get(h.object.parent?.name ?? "")?.element.layer !== shell) ?? hits[0];
+  }
+  // Dragging the selected object slides it over the horizontal plane it was grabbed at. It
+  // listens in the capture phase on the stage, ahead of the orbit, and only claims the
+  // gesture when it starts on the selected object.
+  let drag: { id: string; plane: T.Plane; from: T.Vector3; base: Offset | null; pointer: number } | null =
+    null;
   function pointer(e: PointerEvent) {
     start.set(e.clientX, e.clientY);
+    if (!group.visible || !selected || !editable() || e.button !== 0) return;
+    const target = hit(e);
+    if (target?.object.parent?.name !== selected) return;
+    const row = items.get(selected);
+    if (!row || row.element.layer === shell) return;
+    e.stopPropagation();
+    e.preventDefault();
+    remember();
+    drag = {
+      id: selected,
+      plane: new T.Plane(new T.Vector3(0, 1, 0), -target.point.y),
+      from: target.point.clone(),
+      base: current(row).offset,
+      pointer: e.pointerId,
+    };
+    stageEl.dataset.dragging = "true";
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", drop);
+    window.addEventListener("pointercancel", drop);
+  }
+  function move(e: PointerEvent) {
+    if (!drag || e.pointerId !== drag.pointer) return;
+    ray.setFromCamera(ndc(e), camera);
+    const at = ray.ray.intersectPlane(drag.plane, new T.Vector3());
+    if (!at || at.distanceTo(camera.position) > 60) return;
+    edit(drag.id, { offset: moved(drag.base, at.sub(drag.from).setY(0)) });
+  }
+  function drop(e: PointerEvent) {
+    if (!drag || e.pointerId !== drag.pointer) return;
+    const changed = start.distanceTo(new T.Vector2(e.clientX, e.clientY)) > 5;
+    drag = null;
+    delete stageEl.dataset.dragging;
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", drop);
+    window.removeEventListener("pointercancel", drop);
+    if (!changed) steps.pop();
   }
   function pick(e: MouseEvent) {
     if (
@@ -116,33 +298,30 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
       start.distanceTo(new T.Vector2(e.clientX, e.clientY)) > 5
     )
       return;
-    const rect = canvas.getBoundingClientRect();
-    ray.setFromCamera(
-      new T.Vector2(
-        (2 * (e.clientX - rect.left)) / rect.width - 1,
-        1 - (2 * (e.clientY - rect.top)) / rect.height,
-      ),
-      camera,
-    );
-    const hits = ray
-      .intersectObjects(
-        Array.from(items.values()).flatMap((v) =>
-          v.node.children.filter((c) => c instanceof T.Mesh),
-        ),
-        false,
-      )
-      .filter(
-        (hit) => !cutaway?.on || !cutaway.room || !hidden(hit.point, camera.position, cutaway.room),
-      );
-    const target =
-      hits.find((h) => items.get(h.object.parent?.name ?? "")?.element.layer !== shell) ?? hits[0];
-    select(target?.object.parent?.name);
+    select(hit(e)?.object.parent?.name);
   }
-  canvas.addEventListener("pointerdown", pointer);
+  function key(e: KeyboardEvent) {
+    if (!group.visible || e.defaultPrevented) return;
+    const field = e.target instanceof HTMLElement && e.target.closest("input, textarea, select");
+    if (field) return;
+    const mod = e.metaKey || e.ctrlKey;
+    if (e.key === "Escape" && selected) select();
+    else if (!editable()) return;
+    else if (mod && e.key === "z") void undo();
+    else if (mod && e.key === "s" && unsaved()) void save();
+    else if (!selected || mod) return;
+    else if (e.key === "r" || e.key === "R") turn(selected, e.shiftKey ? -TURN : TURN);
+    else if (e.key === "h" || e.key === "Delete" || e.key === "Backspace") hide(selected, true);
+    else return;
+    e.preventDefault();
+  }
+  host.addEventListener("pointerdown", pointer, { capture: true });
   canvas.addEventListener("click", pick);
+  window.addEventListener("keydown", key);
 
   function add(element: Entry) {
     const row: Drawn = { element, node: draw(element, cutaway) };
+    place(row);
     group.add(row.node);
     items.set(element.id, row);
     const ref = element.evidenceRefs[0];
@@ -161,6 +340,7 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
           row.node = new T.Group();
           row.node.name = element.id;
           row.node.add(surface);
+          place(row);
           group.add(row.node);
           dirty = true;
           invalidate();
@@ -183,6 +363,10 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
       host.dataset.agentEmpty = String(!active.size);
       panel.hidden = !group.visible;
       if (!group.visible) return;
+      for (const [id, own] of overrides) {
+        const row = active.get(id);
+        if (!row || (own.saved && row.version > own.on)) overrides.delete(id);
+      }
       for (const [id, item] of items) {
         if (active.get(id)?.version !== item.element.version) {
           item.abort?.abort();
@@ -200,10 +384,11 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
       if (!dirty) return;
       dirty = false;
       const list = Array.from(items.values());
-      const current = selected ? items.get(selected) : undefined;
+      const chosen = selected ? items.get(selected) : undefined;
       highlight.removeFromParent();
-      if (current) {
-        highlight.box.setFromObject(current.node).expandByScalar(0.035);
+      if (chosen?.node.visible) {
+        chosen.node.updateMatrixWorld(true);
+        highlight.box.setFromObject(chosen.node).expandByScalar(0.035);
         group.add(highlight);
       }
       for (const stage of stages) {
@@ -213,16 +398,32 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
         );
       }
       host.dataset.agentCommitted = String(list.length);
+      const gone = list.filter((row) => current(row).hidden);
+      host.dataset.simHidden = String(gone.length);
       ui.render(
         createElement(AgentPanel, {
-          active: current,
+          active: chosen,
           close: () => select(),
+          editable: editable(),
+          failed,
+          hidden: gone.map((row) => row.element),
+          turn: (radians: number) => selected && turn(selected, radians),
+          hide: () => selected && hide(selected, true),
+          show: (id: string) => hide(id, false),
+          undo: () => void undo(),
+          unsaved: unsaved(),
+          save: () => void save(),
+          discard,
         }),
       );
     },
     dispose() {
-      canvas.removeEventListener("pointerdown", pointer);
+      host.removeEventListener("pointerdown", pointer, { capture: true });
       canvas.removeEventListener("click", pick);
+      window.removeEventListener("keydown", key);
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", drop);
+      window.removeEventListener("pointercancel", drop);
       items.forEach((item) => {
         item.abort?.abort();
         release(item.node);

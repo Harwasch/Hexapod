@@ -48,3 +48,86 @@
     padding: 10px;
   }
 }
+.sim-tools {
+  display: flex;
+  gap: 6px;
+  margin-top: 12px;
+}
+.sim-tools button {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  min-height: 40px;
+  border-radius: 10px;
+  border: 1px solid #36404e;
+  background: #1f2732;
+  color: inherit;
+}
+.sim-tools button:hover,
+.sim-tools button:focus-visible {
+  background: #2a3442;
+}
+.sim-failed {
+  margin: 10px 0 0;
+  color: #ff9b85;
+  font-size: 13px;
+}
+.sim-hidden {
+  position: absolute;
+  right: 22px;
+  bottom: 78px;
+  max-height: 40vh;
+  overflow: auto;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: #161c25ed;
+  border: 1px solid #36404e;
+  color: #dfe8f5;
+}
+.sim-hidden summary {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  cursor: pointer;
+  list-style: none;
+}
+.sim-hidden button {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+  margin-top: 6px;
+  text-transform: capitalize;
+}
+.stage[data-dragging="true"] canvas {
+  cursor: grabbing;
+}
+@media (max-width: 800px) {
+  .sim-hidden {
+    right: 8px;
+    bottom: 8px;
+  }
+}
+.sim-save {
+  position: absolute;
+  left: 50%;
+  top: 14px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 14px;
+  border-radius: 999px;
+  background: #161c25ed;
+  border: 1px solid #36404e;
+  color: #dfe8f5;
+  font-variant-numeric: tabular-nums;
+}
+.sim-save button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 999px;
+}
