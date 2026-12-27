@@ -117,3 +117,21 @@ def test_picture_depth_requires_a_finite_face_and_checks_floor_before_head_prior
     assert mount.place(flush, [floor, mirror]) is None
     assert mount.place(in_front, [floor, mirror]) is not None
     assert mount.place(Detection("pet", 0.48, 0.3, 0.52, 0.52), [floor, mirror]) is not None
+
+
+def test_crossing_depth_jump_does_not_spawn_a_third_track():
+    tracks = Tracks()
+
+    def observe(stamp, *xz):
+        tracks.step(stamp, "fixture", [("person", np.array([x, 0.0, z])) for x, z in xz])
+        return [t.key for t in tracks.active]
+
+    first = observe(0, (0.21, -0.94), (-0.09, -0.15))
+    # Partly hidden feet temporarily put the far person farther back.
+    assert observe(500, (-0.24, -1.82), (0.09, -0.15)) == first
+    assert observe(1000, (-0.28, -0.94), (0.29, -0.15)) == first
+    # A second box at nearly the same foot point cannot start an extra figure.
+    assert observe(1500, (-0.47, -0.94), (0.49, -0.15), (-0.52, -0.9)) == first
+    # Two existing figures may still cross closely without merging.
+    assert observe(2000, (-0.03, -0.46), (0.06, -0.44)) == first
+    assert all(not t.missed for t in tracks.active)

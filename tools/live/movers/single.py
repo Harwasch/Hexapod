@@ -225,10 +225,17 @@ class Tracks:
             dt = (stamp - t.stamp) / 1000
             if dt > GAP_MS / 1000:
                 t.velocity.fill(0)
+            limit = min(1.45, 0.45 + dt * 1.8)
             for j, (kind, point) in enumerate(measurements):
+                if t.kind != kind:
+                    continue
                 dist = np.linalg.norm(t.predict(stamp) - point)
-                if t.kind == kind and dist < min(1.45, 0.45 + dt * 1.8):
+                if dist < limit:
                     costs[i, j] = dist
+                elif (last := np.linalg.norm(t.position - point)) < limit:
+                    # Occluded feet can inject a false velocity. Prefer a
+                    # valid prediction, then try the last measured position.
+                    costs[i, j] = limit + last
             t.missed = True
         rows, cols = linear_sum_assignment(costs)
         taken = set()
@@ -245,5 +252,13 @@ class Tracks:
             taken.add(j)
         self.active = [t for t in self.active if not t.missed or stamp - t.stamp <= GAP_MS]
         for j, (kind, point) in enumerate(measurements):
-            if j not in taken and len(self.active) < 16:
-                self.active.append(Target(kind, point, stamp, evidence))
+            if j in taken or len(self.active) >= 16:
+                continue
+            # Suppress only new duplicate boxes within one footprint. Never
+            # collapse two established tracks as their paths cross.
+            if kind == "person" and any(
+                t.kind == kind and not t.missed and np.linalg.norm(t.position - point) < 0.25
+                for t in self.active
+            ):
+                continue
+            self.active.append(Target(kind, point, stamp, evidence))
