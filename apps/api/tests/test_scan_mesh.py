@@ -708,6 +708,7 @@ def test_compare_reads_only_the_most_recent_scans_within_its_budget(
     monkeypatch.setattr(place_graph, "vocabulary", lambda _v: (None, None))
     monkeypatch.setattr(place_graph, "describe", lambda *_: np.ones(1))
     monkeypatch.setattr(place_graph, "solve", lambda *_: solved.append(1))
+    monkeypatch.setattr(place_graph, "agree", lambda *_: None)
     plan = place_graph.compare(db, head.id, newest.id, max_scans=2)
     # The scan itself, then its two most recent neighbours, never the oldest two.
     assert read == [[newest.id, scans[3].id, scans[2].id]]
