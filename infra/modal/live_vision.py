@@ -71,7 +71,7 @@ class Vision:
         with self.torch.inference_mode():
             # Cameras from the camera decoder. The README calls the ray head (`ray`) more
             # accurate, but on a real 5.9 m office walk at live speed it was worse (12-14 cm
-            # of position error over four runs, against 10-12 cm over three) and slower.
+            # of position error, against 10-12 cm, three runs each) and slower.
             p = self.multi.inference(frames, use_ray_pose=ray)
             depth, k = np.asarray(p.depth), np.asarray(p.intrinsics, np.float32)
             small = depth[:, ::KEEP, ::KEEP].astype(np.float16)
