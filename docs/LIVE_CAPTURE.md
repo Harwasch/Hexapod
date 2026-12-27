@@ -54,9 +54,28 @@ from the live video remains for phones and links that send no photos.
 
 ## 4. Better 3D during the scan, and a shorter final build
 
-While photos arrive, the cloud solves their positions and makes a quick build: the surface comes from the phone's
-LiDAR (`tools/pipeline/lidar_surface.py`), painted with the sharp photos. It needs no GPU. Each quick build
-replaces the last one in the place. The final build starts from the frames and positions already worked out.
+A quick build (`quick_mesh_lods`) takes its surface from the phone's LiDAR (`tools/pipeline/lidar_surface.py`) and
+paints it with the sharp photos. It estimates no depth, so it never uses a GPU.
 
-Only the quick build's stage exists (`surface: lidar`). Running it during a scan stays unbuilt until its cost and
-look have been measured on real scans (`infra/modal/mesh_bench.py`, variant `quick`).
+- **During the scan** (`app/services/live_build.py`, recipe `live-mesh`): one round at 30, 60, 120 and 240 sharp
+  photos, never two at once, on the phone's own cameras. Each photo's sidecar carries the poses of up to 12 depth
+  frames around it (`between`), because the frame log only travels after Stop. A round's elements carry
+  `through:<version>` in `evidenceRefs`: the web keeps every live surface newer than that on screen.
+- **After Stop**: a last round of every photo runs beside the final build. A scan that sent too few photos, or whose
+  round is still running, gets its quick model from the final build's own `quick` stage first.
+- Each model gives way to a better one: round, quick model of the whole scan, final build. Never the reverse.
+- `LIVE_MESH_DAILY` is the limit of rounds in 24 hours over all scans. 0, the default, is off. Needs
+  `HEX_PHONE_PHOTOS=1`. A round's files are deleted after two days; the model shown is stored with the place.
+
+Measured on one real scan (90 photos, `infra/modal/mesh_bench.py`), 2026-12-27:
+
+|                                      | Cameras | Build | PSNR | Covered | LiDAR error | Cost  |
+| ------------------------------------ | ------- | ----- | ---- | ------- | ----------- | ----- |
+| Solved cameras                       | 61 s    | 109 s | 15.8 | 88%     | 13.9 mm     | $0.09 |
+| The phone's cameras (`--tracked`)    | 2 s     | 163 s | 15.6 | 89%     | 12.7 mm     | $0.09 |
+| Final build (photo depth), same scan | 61 s    | 782 s | 16.0 | 81%     | 56.3 mm     |       |
+
+Known flaws of a quick build: thin things break up, cabinet doors get striped holes, corners get slivers.
+
+The final build skips decoding the movie when the photos cover the scan (section 3), and never waits for the quick
+model.

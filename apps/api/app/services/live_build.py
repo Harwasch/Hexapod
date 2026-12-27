@@ -2,7 +2,8 @@
 
 Every doubling of the sharp photos received starts one more quick build of all that has
 arrived, so a longer scan costs a few rounds and never one per minute. A round shows in the
-place until the next one, and all of them give way to the build after Stop.
+place until the next one, and all of them give way to the build after Stop. A last round of
+every photo runs beside that build, so its quick model does not delay the full one.
 
 A round runs on a capture of its own (`live-<scan>`): the scan's real capture only exists
 once its archive is registered, may hold one active job, and must never wait for a round.
@@ -107,33 +108,40 @@ def consider(db: Session, settings: Settings, scan_id: UUID, segment_id: UUID) -
     ):
         db.rollback()
         return None
+    job = _queue(db, scan, place, capture, job_id)
+    db.commit()
+    logger.info("Live build %s of scan %s queued at %d photos", due, scan_id, photos)
+    return job
+
+
+def _queue(db: Session, scan: SceneScan, place: Scene, capture: Capture | None, key: UUID) -> Job:
     if capture is None:
         capture = Capture(
-            slug=f"live-{scan_id}",
+            slug=f"live-{scan.id}",
             name=f"{place.name} (live)",
             kind=CaptureKind.VIDEO,
             status=CaptureStatus.NOT_STARTED,
             owner_id=place.owner_id,
-            metadata_={SCAN: str(scan_id)},
+            metadata_={SCAN: str(scan.id)},
         )
         db.add(capture)
         db.flush()
     known = capture.metadata_.get(ROUNDS, {})
-    capture.metadata_ = {
-        **capture.metadata_,
-        ROUNDS: {**known, str(job_id): place.version},
-    }
+    capture.metadata_ = {**capture.metadata_, ROUNDS: {**known, str(key): place.version}}
     job = Job(
-        id=job_id,
+        id=key,
         capture_id=capture.id,
         recipe=RECIPE,
         recipe_version=recipes.version_of(RECIPE) or "1",
         status=RunStatus.NOT_STARTED,
     )
     db.add(job)
-    db.commit()
-    logger.info("Live build %s of scan %s queued at %d photos", due, scan_id, photos)
     return job
+
+
+def _photos(db: Session, scan: SceneScan) -> int:
+    segments = bundle_segments.complete(db, scan.id, scan.device_hash)
+    return sum(bundle_segments.is_photo(segment) for segment in segments)
 
 
 def _today(db: Session) -> int:
@@ -142,15 +150,39 @@ def _today(db: Session) -> int:
     return db.scalar(query) or 0
 
 
-def retire(db: Session, scan_id: UUID) -> None:
-    """The whole scan is being built: a round nobody has started is not worth starting."""
-    capture = capture_of(db, scan_id)
-    if capture is None:
-        return
-    for job in db.scalars(
-        select(Job)
-        .where(Job.capture_id == capture.id, Job.status == RunStatus.NOT_STARTED)
-        .with_for_update(skip_locked=True)
+def after_stop(db: Session, settings: Settings, scan: SceneScan) -> bool:
+    """The whole scan is about to be built. True when a last round, of every photo, runs
+    beside that build, which then need not make a quick model of its own first. The caller
+    holds the scan and commits.
+
+    A round nobody has started gives way to it; one already running keeps its place, and
+    the build makes the quick model itself, as it does for a scan that sent no photos.
+    """
+    capture = capture_of(db, scan.id)
+    running = False
+    if capture is not None:
+        for job in db.scalars(
+            select(Job)
+            .where(Job.capture_id == capture.id, Job.status.in_(jobs.ACTIVE_STATUSES))
+            .with_for_update()
+        ):
+            if job.status is RunStatus.NOT_STARTED:
+                job.status = RunStatus.CANCELLED
+                job.finished_at = utcnow()
+            else:
+                running = True
+        db.flush()
+    place = db.get(Scene, scan.scene_id)
+    job_id = uuid5(scan.id, f"{RECIPE}:stop")
+    if (
+        running
+        or place is None
+        or not settings.live_mesh_daily
+        or not bundle_segments.photos_enabled()
+        or db.get(Job, job_id) is not None
+        or _today(db) >= settings.live_mesh_daily
+        or _photos(db, scan) < PHOTOS[0]
     ):
-        job.status = RunStatus.CANCELLED
-        job.finished_at = utcnow()
+        return False
+    _queue(db, scan, place, capture, job_id)
+    return True

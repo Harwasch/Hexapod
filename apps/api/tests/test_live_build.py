@@ -8,15 +8,16 @@ from pathlib import Path
 from uuid import UUID
 
 import pytest
+from fastapi import BackgroundTasks
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings
-from app.models import BundleSegment, Capture, Job
+from app.models import BundleSegment, Capture, CaptureFile, Job
 from app.models.base import utcnow
 from app.models.enums import RunStatus, UploadStatus
 from app.models.scene import Scene, SceneScan
-from app.services import full_delete, live_build
+from app.services import full_delete, live_build, phone_access, scan_build
 from app.services.captures import list_captures
 from app.storage import S3Storage
 from app.worker import mesh_publish
@@ -164,13 +165,47 @@ def test_the_worker_shows_a_round_of_a_scan_without_an_archive(
     assert len(meshes(db, head)) == 2
 
 
-def test_stop_cancels_a_round_nobody_started(db: Session) -> None:
+def test_the_last_round_runs_beside_the_whole_build(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, scan, capture = mesh_place(db)
+    capture.metadata_ = {"bundleFormat": "hex-capture-v1", "origin": phone_access.ORIGIN}
+    capture.files.append(
+        CaptureFile(
+            filename="capture.hexcap",
+            content_type="application/x-hex-capture",
+            storage_key=f"captures/{capture.id}/capture.hexcap",
+            bytes=5,
+            status=UploadStatus.COMPLETE,
+        )
+    )
+    scan.stopped_at = None
+    db.commit()
+    waiting = live_build.consider(db, ON, scan.id, photos(db, scan, 0, 30))
+    assert waiting is not None
+    scan.stopped_at = utcnow()
+    db.commit()
+    monkeypatch.setattr(scan_build, "get_settings", lambda: ON)
+    scan_build.dispatch_mesh(db, scan, BackgroundTasks())
+    db.commit()
+    whole = db.get(Job, scan.build_job_id)
+    assert whole is not None and whole.params == {"quick": {"enabled": False}}
+    assert waiting.status is RunStatus.CANCELLED
+    last = db.scalars(select(Job).where(Job.recipe == "live-mesh", Job.id != waiting.id)).one()
+    assert last.status is RunStatus.NOT_STARTED and last.capture_id == waiting.capture_id
+
+
+def test_the_whole_build_makes_its_own_quick_model_otherwise(db: Session) -> None:
     _, scan = recording(db)
+    assert live_build.after_stop(db, ON, scan) is False
     job = live_build.consider(db, ON, scan.id, photos(db, scan, 0, 30))
     assert job is not None
-    live_build.retire(db, scan.id)
+    job.status = RunStatus.IN_PROGRESS
     db.commit()
-    assert job.status is RunStatus.CANCELLED
+    assert live_build.after_stop(db, ON, scan) is False
+    assert job.status is RunStatus.IN_PROGRESS
+    job.status = RunStatus.COMPLETE
+    assert live_build.after_stop(db, Settings(), scan) is False
 
 
 def test_rounds_are_hidden_from_uploads_and_deleted_with_the_scan(
