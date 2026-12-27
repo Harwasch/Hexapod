@@ -38,7 +38,7 @@ async function serve(page: Page) {
       });
     if (path.endsWith("/edits")) {
       edits.push(route.request().postDataJSON());
-      return route.fulfill({ json: { version: 3 } });
+      return route.fulfill({ json: { version: { version: 3 }, revisions: [] } });
     }
     if (path.endsWith("/token")) return route.fulfill({ status: 503, json: {} });
     if (path.endsWith(scene.id)) return route.fulfill({ json: scene });
@@ -85,12 +85,12 @@ test("two views; Simulator edits stay local until Save", async ({ page }) => {
   const changes = page.getByRole("toolbar", { name: "Changes" });
   await changes.getByRole("button", { name: "Save" }).click();
   await expect.poll(() => edits.length).toBe(1);
-  const sent = (edits[0] as { edits: { id: string; offset: number[] }[] }).edits;
+  const sent = (edits[0] as { edits: { id: string; pose: number[] }[] }).edits;
   expect(sent).toHaveLength(1);
-  expect(sent[0]!.id).toBe(chair.id);
-  expect(sent[0]!.offset[0]).toBeGreaterThan(0.1);
+  expect(sent[0]!.id).toBe("chair");
+  expect(sent[0]!.pose[0]).toBeGreaterThan(0.1);
   // Turn undone: no rotation was saved.
-  expect(sent[0]!.offset.slice(3)).toEqual([0, 0, 0, 1]);
+  expect(sent[0]!.pose.slice(3)).toEqual([0, 0, 0, 1]);
   await expect(changes).toHaveCount(0);
 
   // Hide, then show it again from the hidden list; Discard drops the pair.

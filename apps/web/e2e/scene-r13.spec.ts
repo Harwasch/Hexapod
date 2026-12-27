@@ -520,8 +520,7 @@ test("Model manages a place agent and tolerates missing routes", async ({ page }
     });
   });
   await page.goto("/scene.html#" + scene.id);
-  const pick = (name: string) =>
-    page.locator("nav").getByRole("button", { name, exact: true }).click();
+  const pick = (name: string) => pickView(page, name);
   await pick("Model");
   const agent = page.getByRole("region", { name: "Model agent" });
   await agent.getByRole("button", { name: "Start" }).click();
@@ -535,7 +534,11 @@ test("Model manages a place agent and tolerates missing routes", async ({ page }
   await agent.getByText("Restore v1").click();
   await expect
     .poll(() => mutations)
-    .toEqual(['PUT /enabled {"enabled":true}', 'POST /tasks {"text":"Desk"}', "POST /rollback/1 "]);
+    .toEqual([
+      'PUT /enabled {"enabled":true,"source":"web"}',
+      'POST /tasks {"text":"Desk"}',
+      "POST /rollback/1 ",
+    ]);
   // Finish the post-restore status read before simulating a missing route.
   await expect(agent.getByText("v3", { exact: true })).toBeVisible();
   await pick("Real");

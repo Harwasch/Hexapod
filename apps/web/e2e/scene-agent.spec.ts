@@ -54,11 +54,13 @@ test("only a reviewed simulation commit populates the model and survives reload"
     await card.getByLabel("Model menu").click();
     await card.getByRole("switch").click();
     await expect(card).toContainText("Off");
-    expect(await (await request.get(root + "/agent/enabled")).json()).toEqual({ enabled: false });
+    expect(await (await request.get(root + "/agent/enabled")).json()).toMatchObject({
+      enabled: false,
+    });
     await page.getByLabel("Nudge", { exact: true }).fill("Refine the chair");
     await page.getByRole("button", { name: "Send nudge" }).click();
     await expect(card.getByText("Queued · 1")).toBeVisible();
-    await card.getByRole("button", { name: "Start" }).click();
+    await card.getByRole("button", { name: "Build" }).click();
     await expect(card).toContainText("Idle");
     await expect(button("Simulator")).toHaveAttribute("aria-pressed", "true");
     const stage = page.locator(".stage");
@@ -304,8 +306,7 @@ test("Model follows the place switch, including a concurrent disable and a missi
     return route.fulfill({ status: 503 });
   });
   await page.goto("/scene.html#" + scene.id);
-  const view = (name: string) =>
-    page.locator("nav").getByRole("button", { name, exact: true }).click();
+  const view = (name: string) => pickView(page, name);
   await view("Model");
   const card = page.getByRole("region", { name: "Model agent" });
   const menu = card.getByLabel("Model menu");
@@ -314,9 +315,12 @@ test("Model follows the place switch, including a concurrent disable and a missi
   await expect(toggle).toBeChecked();
   await toggle.click();
   await expect(card).toContainText("Off");
-  await card.getByRole("button", { name: "Start" }).click();
+  await card.getByRole("button", { name: "Build" }).click();
   await expect(card).toContainText("Idle");
-  expect(writes).toEqual([{ enabled: false }, { enabled: true }]);
+  expect(writes).toEqual([
+    { enabled: false, source: "web" },
+    { enabled: true, source: "simulator" },
+  ]);
 
   await card.getByLabel("Nudge", { exact: true }).fill("Desk");
   await card.getByLabel("Send nudge").click();
@@ -338,5 +342,5 @@ test("Model follows the place switch, including a concurrent disable and a missi
   await response;
   await expect(card).toContainText("Off");
   await expect(menu).toHaveCount(0);
-  await expect(card.getByRole("button", { name: "Start" })).toHaveCount(0);
+  await expect(card.getByRole("button", { name: /Start|Build/ })).toHaveCount(0);
 });

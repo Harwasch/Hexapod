@@ -10,9 +10,15 @@ from uuid import UUID
 from pydantic import AwareDatetime, Field, FiniteFloat, StrictBool, model_validator
 
 from app.schemas.base import CamelModel
-from app.schemas.scene import Name, RevisionRead, TilePart
+from app.schemas.scene import Material, Name, Pose, RevisionRead, TilePart
 
+#: The runner's two models. Only they submit `POST /agent/versions`.
 Role = Literal["opus", "astra"]
+#: Who wrote a stored version: a runner model, a customer's agent over MCP, or the owner's
+#: edits. Who reviewed it: the other runner model, or the server's judge for MCP proposals
+#: (measured, never the author's own say-so); edits are not reviewed.
+Author = Literal["opus", "astra", "customer", "owner"]
+Reviewer = Literal["opus", "astra", "judge"]
 Key = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
 
 
@@ -105,13 +111,39 @@ class ObjectModel(CamelModel):
     name: Name
     parts: list[TilePart] = Field(min_length=1, max_length=100)
     bounds: list[FiniteFloat] = Field(min_length=6, max_length=6)
+    # Hints the agent fills for the live-camera and robot threads: the object's class
+    # (chair, table, door, rock; `name` stays its display name), whether it can move, what
+    # it is made of, and for a door where it hinges. Unknown is null.
+    class_name: Name | None = Field(default=None, alias="class")
+    movable: StrictBool | None = None
+    material: Material | None = None
+    hinge: Literal["left", "right", "top"] | None = None
+    # Owner edits, carried from version to version by key; a proposal cannot set them.
+    offset: Pose | None = None
+    hidden: bool = False
+    #: The version of the last owner edit to this object.
+    edited: int | None = None
+    #: Hints the owner set (`class`, `movable`): later proposals keep the owner's values.
+    pinned: list[Literal["class", "movable"]] = Field(default_factory=list, max_length=2)
 
 
 class Nudge(CamelModel):
-    text: str = Field(min_length=1, max_length=500)
+    """A request for another modeling pass. The Simulator's Run button sends only its source."""
+
+    text: str | None = Field(default=None, min_length=1, max_length=500)
+    source: Literal["owner", "simulator"] = "owner"
+
+    @model_validator(mode="after")
+    def need_text(self) -> "Nudge":
+        if self.text is None:
+            if self.source != "simulator":
+                raise ValueError("Missing text")
+            self.text = "Simulator run"
+        return self
 
 
 class Task(Nudge):
+    text: str = Field(min_length=1, max_length=500)
     region: Name | None = None
     id: UUID
     due: AwareDatetime
@@ -137,6 +169,32 @@ class Step(CamelModel):
     reason: Name | None = None
     reserve_cents: int = Field(default=0, ge=0, le=500)
     schedule_seconds: int | None = Field(default=None, ge=60, le=86400)
+
+
+class StepRecord(CamelModel):
+    """A stored step: the runner's lease steps and every MCP tool call, oldest first."""
+
+    seq: int
+    at: AwareDatetime | None = None
+    action: Literal[
+        "building",
+        "checking",
+        "reviewing",
+        "touches",
+        "blocked",
+        "rejected",
+        "done",
+        "reserve",
+        "tool",
+        "warning",
+    ]
+    tool: str | None = None
+    note: str | None = None
+    cost_cents: int = 0
+    lease: UUID | None = None
+    reason: Name | None = None
+    reserve_cents: int = 0
+    schedule_seconds: int | None = None
 
 
 class ModelDraft(CamelModel):
@@ -166,14 +224,44 @@ class StoredModel(ModelDraft):
     # require samples, and only the server can attach the computed comparison.
     samples: list[CameraSample] = Field(default_factory=list, max_length=256)
     comparison: Comparison | None = None
+    # MCP proposals hold no lease; edits have no reviewer.
+    lease: UUID | None = None  # type: ignore[assignment]
+    author: Author  # type: ignore[assignment]
+    reviewer: Reviewer | None  # type: ignore[assignment]
+    #: Where the judge's held-out renders for this version are stored, if anywhere.
+    judge_run: UUID | None = None
+
+
+class ObjectEdit(CamelModel):
+    id: Key
+    # A rigid delta [x, y, z, qx, qy, qz, qw] applied after the object's current offset.
+    pose: Pose | None = None
+    hidden: StrictBool | None = None
+    # The owner's corrections to the agent's hints; they stick across later proposals.
+    movable: StrictBool | None = None
+    class_name: Name | None = Field(default=None, alias="class")
+
+    @model_validator(mode="after")
+    def some_change(self) -> "ObjectEdit":
+        if (self.pose, self.hidden, self.movable, self.class_name) == (None, None, None, None):
+            raise ValueError("An edit moves or hides an object")
+        if self.pose is not None and math.hypot(*self.pose[3:]) < 1e-6:
+            raise ValueError("Invalid rotation")
+        return self
+
+
+class ModelEdits(CamelModel):
+    edits: list[ObjectEdit] = Field(min_length=1, max_length=64)
 
 
 class ModelVersion(CamelModel):
     version: int
     region: Name
     at: AwareDatetime
-    author: Role
-    reviewer: Role
+    author: Author
+    reviewer: Reviewer | None
+    # "edited": the owner's edits, not re-measured; score and before are the parent's.
+    provenance: Literal["inferred", "edited"] = "inferred"
     score: Metrics
     before: Metrics
     changed: list[str]
@@ -182,14 +270,25 @@ class ModelVersion(CamelModel):
     comparison: Comparison | None = None
 
 
+class AgentSwitch(CamelModel):
+    enabled: StrictBool
+    #: Where the person flipped it, for the consent record.
+    source: Literal["simulator", "web", "api"] = "api"
+
+
 class AgentEnabled(CamelModel):
     enabled: StrictBool
+    #: The latest consent record (a yes or a withdrawal); null before the first switch.
+    consent_at: AwareDatetime | None = None
+    consent_source: Literal["simulator", "web", "api"] | None = None
 
 
 class AgentStatus(CamelModel):
-    agent_enabled: bool = True
+    agent_enabled: bool = False
     tasks: list[Task] = []
-    steps: list[Step] = []
+    #: The newest 50 steps, oldest first. `stepsBefore`, when set, pages to older ones.
+    steps: list[StepRecord] = []
+    steps_before: int | None = None
     versions: list[ModelVersion] = []
     lease: Lease | None = None
     completed: dict[str, str] = {}
@@ -200,3 +299,26 @@ class AgentStatus(CamelModel):
 class Publication(CamelModel):
     version: ModelVersion
     revisions: list[RevisionRead]
+    #: Not refusals: e.g. two movable objects, or one and the shell, overlapping > 1 cm.
+    warnings: list[str] = []
+
+
+class ComparePair(CamelModel):
+    """One held-out camera: its photo and the judge's render of the version, as 15-minute
+    links, with that camera's measurements where the version kept them."""
+
+    ref: str
+    photo_url: str
+    render_url: str
+    before: Metrics | None = None
+    score: Metrics | None = None
+
+
+class VersionCompare(CamelModel):
+    version: int
+    provenance: Literal["inferred", "edited"]
+    before: Metrics
+    score: Metrics
+    comparison: Comparison | None
+    #: Empty when the judge's renders were not stored (runner versions, edits).
+    pairs: list[ComparePair]

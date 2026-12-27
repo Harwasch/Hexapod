@@ -8,7 +8,7 @@ from pathlib import Path
 import aiohttp
 
 from agent.analysis_tools import validate
-from agent.evidence import Row, Window, decode, simulated_sensors
+from agent.evidence import Row, Window, decode, simulated_sensors, stored_digest
 from agent.judge import classical, evaluate, perceptual, score
 from agent.model_ratchet import assess
 from link import scene_headers
@@ -50,6 +50,7 @@ def compare(views: Window, versions: list[list[Row]]) -> Row:
 async def replay(source: str, candidates: list[Path]) -> Row:
     remote = source.startswith(("https://", "http://127.0.0.1:", "http://localhost:"))
     async with aiohttp.ClientSession(headers=scene_headers(modeling=True)) as session:
+        digests: dict[str, bytes] = {}
 
         async def read(path: str) -> bytes:
             if not remote:
@@ -59,6 +60,8 @@ async def replay(source: str, candidates: list[Path]) -> Row:
             ) as response:
                 if response.status != 200:
                     raise ValueError(f"scene read failed ({response.status})")
+                if path.startswith("previews/"):
+                    digests[path] = stored_digest(response.headers)
                 return await response.read()
 
         snapshot = json.loads(await read("snapshot"))
@@ -69,8 +72,10 @@ async def replay(source: str, candidates: list[Path]) -> Row:
             key=lambda e: e["version"],
         )
         for row in rows[-128:]:
-            blob = await read(f"previews/{int(row['version'])}")
-            frames.append(decode(row, blob, bool(set(row["evidenceRefs"]) & simulated)))
+            path = f"previews/{int(row['version'])}"
+            blob = await read(path)
+            simulated_row = bool(set(row["evidenceRefs"]) & simulated)
+            frames.append(decode(row, blob, simulated_row, digests.get(path)))
         split = Window.split(frames)
         versions = [json.loads(p.read_text()) for p in candidates]
         if not versions and remote:

@@ -1475,3 +1475,12 @@ footer .quiet {
   font-size: 12px;
   pointer-events: none;
 }
+.robot-playback {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.robot-playback input {
+  flex: 1;
+  min-width: 0;
+}

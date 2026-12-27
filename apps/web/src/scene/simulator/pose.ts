@@ -24,7 +24,7 @@ function from(m: T.Matrix4): Offset {
     q = new T.Quaternion(),
     s = new T.Vector3();
   m.decompose(p, q, s);
-  const r = (v: number) => Math.round(v * 1e6) / 1e6;
+  const r = (v: number) => Math.round(v * 1e9) / 1e9;
   return [r(p.x), r(p.y), r(p.z), r(q.x), r(q.y), r(q.z), r(q.w)];
 }
 
@@ -44,6 +44,11 @@ export function turned(
     .multiply(new T.Matrix4().makeRotationY(radians))
     .multiply(new T.Matrix4().makeTranslation(centre.clone().negate()));
   return from(spin.multiply(matrix(offset)));
+}
+
+/** The rigid step that takes `before` to `after`: after = delta * before. */
+export function delta(before: Offset | null, after: Offset | null): Offset {
+  return from(matrix(after).multiply(matrix(before).invert()));
 }
 
 export function same(a: Offset | null | undefined, b: Offset | null | undefined) {

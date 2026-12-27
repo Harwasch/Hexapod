@@ -41,6 +41,8 @@ async def test_poll_skips_disabled_and_wakes_with_unchanged_scene(monkeypatch, e
     monkeypatch.setenv("AGENT_WRITE_TOKEN", token)
     monkeypatch.setenv("AGENT_MODAL_APP", "test")
     monkeypatch.setenv("AGENT_MODAL_CALL_CENTS", "10")
+    monkeypatch.delenv("AGENT_AUTH", raising=False)
+    monkeypatch.setenv("AGENT_PERSONAL_SCENES", sid)
     head = {
         "id": sid,
         "version": 3,

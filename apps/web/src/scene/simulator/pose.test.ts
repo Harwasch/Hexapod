@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import * as T from "three";
-import { identity, matrix, moved, same, turned, valid } from "./pose";
+import { delta, identity, matrix, moved, same, turned, valid } from "./pose";
 
 test("a missing or broken offset is the object as built", () => {
   expect(matrix(null).equals(new T.Matrix4())).toBe(true);
@@ -29,4 +29,12 @@ test("a turn spins the object in place, about its own centre", () => {
   let back = turned(null, centre, Math.PI / 2);
   for (let i = 0; i < 3; i++) back = turned(back, centre, Math.PI / 2);
   expect(same(back, identity)).toBe(true);
+});
+
+test("a delta takes the first offset to the second", () => {
+  const before = turned(null, new T.Vector3(2, 0, 1), 0.4);
+  const after = moved(turned(before, new T.Vector3(1, 0, 3), 1.1), new T.Vector3(0.5, 0, -2));
+  const step = matrix(delta(before, after));
+  const at = (m: T.Matrix4) => new T.Vector3(3, 1, -2).applyMatrix4(m);
+  expect(at(step.multiply(matrix(before))).distanceTo(at(matrix(after)))).toBeLessThan(1e-6);
 });

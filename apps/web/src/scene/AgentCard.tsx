@@ -1,6 +1,14 @@
 import { useEffect, useState } from "react";
 import { Box, Ellipsis, Play, RotateCcw, Send, Sparkles } from "lucide-react";
-import { getAgentEnabled, read, SceneError, sceneBase, sceneHeaders, setAgentEnabled } from "./api";
+import {
+  getAgentEnabled,
+  read,
+  SceneError,
+  sceneBase,
+  sceneHeaders,
+  runSimulator,
+  setAgentEnabled,
+} from "./api";
 import { usePopover } from "./usePopover";
 import { agentState, type AgentStatus } from "./agentStatus";
 import { Busy, Failed, Offline } from "./Status";
@@ -79,7 +87,7 @@ export function AgentCard({ id }: { id: string }) {
   function toggle(enabled: boolean) {
     return change(async () => {
       try {
-        const choice = await setAgentEnabled(id, enabled);
+        const choice = await setAgentEnabled(id, enabled, undefined, "web");
         setStatus((previous) => previous && { ...previous, agentEnabled: choice.enabled });
       } catch (error) {
         if (missing(error)) setHasSwitch(false);
@@ -92,12 +100,7 @@ export function AgentCard({ id }: { id: string }) {
     return change(async () => {
       const choice = await setAgentEnabled(id, true, undefined, "simulator");
       setStatus((previous) => previous && { ...previous, agentEnabled: choice.enabled });
-      const result = await fetch(base + "/tasks", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...sceneHeaders() },
-        body: JSON.stringify({ source: "simulator" }),
-      });
-      if (!result.ok) throw new SceneError(result.status);
+      await runSimulator(id);
     });
   }
 

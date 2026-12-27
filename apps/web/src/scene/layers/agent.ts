@@ -8,13 +8,11 @@ import { AgentPanel, type Entry, type Item } from "./AgentPanel";
 import type { Factory } from "./layer";
 import { isBrowserSession } from "../api";
 import { matrix, moved, turned, type Offset } from "../simulator/pose";
-import { editor } from "../simulator/edits";
+import { editor, offsetOf } from "../simulator/edits";
 import { provide, triangles as flatten, type SimObject } from "../simulator/objects";
 import { pickSpot, type Vec3 } from "../simulator/robots";
 import { robotStage } from "../simulator/robotStage";
 
-/** Simulator edits (move, turn, hide) ride on the element until the server's own row has them. */
-type Sim = Entry & { offset?: Offset | null; hidden?: boolean };
 type Drawn = Item & { node: T.Group; abort?: AbortController };
 interface Override {
   offset?: Offset;
@@ -34,7 +32,7 @@ function committed(e: Entry) {
     e.id.startsWith(modelPrefix) &&
     e.id.length > modelPrefix.length &&
     stages.has(e.layer) &&
-    (e.provenance === "inferred" || (e.provenance as string) === "edited") &&
+    (e.provenance === "inferred" || e.provenance === "edited") &&
     !!e.parts?.length
   );
 }
@@ -129,19 +127,7 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
     if (steps.length > 100) steps.shift();
   }
   const editable = () => !isBrowserSession();
-  const edits = editor(
-    read,
-    () => {
-      failed = false;
-      dirty = true;
-      invalidate();
-    },
-    () => {
-      failed = true;
-      dirty = true;
-      invalidate();
-    },
-  );
+  const edits = editor(read);
   function select(key?: string) {
     selected = key;
     dirty = true;
@@ -150,10 +136,9 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
   /** The edit in force for a row: the user's own, else the server's. */
   function current(row: Drawn) {
     const own = overrides.get(row.element.id);
-    const e = row.element as Sim;
     return {
-      offset: own?.offset ?? e.offset ?? null,
-      hidden: own?.hidden ?? e.hidden ?? false,
+      offset: own?.offset ?? offsetOf(row.element.offset),
+      hidden: own?.hidden ?? Boolean(row.element.hidden),
     };
   }
   function place(row: Drawn) {
@@ -174,25 +159,39 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
     return next;
   }
   async function save() {
-    const batch: Promise<void>[] = [];
-    for (const [id, own] of overrides) {
-      if (own.saved) continue;
-      own.saved = true;
-      batch.push(
-        edits.push({
+    // One Save is one version, however many objects it holds.
+    const batch = Array.from(overrides).flatMap(([id, own]) => {
+      const row = items.get(id);
+      if (own.saved || !row) return [];
+      const { version, offset, hidden: gone } = row.element;
+      return [
+        {
+          own,
           id,
-          ...(own.offset ? { offset: own.offset } : {}),
-          ...(own.hidden != null ? { hidden: own.hidden } : {}),
-        }),
-      );
-    }
+          ...current(row),
+          server: { version, offset: offsetOf(offset), hidden: Boolean(gone) },
+        },
+      ];
+    });
+    if (!batch.length) return;
+    for (const { own, server } of batch) Object.assign(own, { saved: true, on: server.version });
     steps.length = 0;
+    failed = false;
     dirty = true;
     invalidate();
-    await Promise.all(batch);
+    try {
+      await edits.save(batch);
+    } catch {
+      // Still the person's edits: back to unsaved, so Save can be pressed again.
+      for (const { own } of batch) own.saved = false;
+      failed = true;
+    }
+    dirty = true;
+    invalidate();
   }
   function discard() {
     for (const [id, own] of overrides) if (!own.saved) overrides.delete(id);
+    failed = false;
     steps.length = 0;
     for (const row of items.values()) place(row);
     dirty = true;
@@ -219,9 +218,10 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
       for (const [k, v] of last) overrides.set(k, v);
       for (const row of items.values()) place(row);
     } else {
-      for (const [id, own] of overrides) if (own.saved) overrides.delete(id);
       try {
-        await edits.undo();
+        if (await edits.undo())
+          for (const [id, own] of overrides) if (own.saved) overrides.delete(id);
+        for (const row of items.values()) place(row);
       } catch {
         failed = true;
       }

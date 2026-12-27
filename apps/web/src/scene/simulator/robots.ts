@@ -46,6 +46,13 @@ interface State {
   path: Vec3[];
   misses: Miss[];
   t: number;
+  /** Frames recorded so far, over every try, and the one on show. */
+  frames: Frame[];
+  at: number;
+  /** Play moves `at` along; while the run is going it also follows the newest frame. */
+  playing: boolean;
+  speed: number;
+  failed: boolean;
   run?: Run;
   last?: Summary;
   previous?: Summary;
@@ -57,6 +64,11 @@ export const robotRun = create<State>((set) => ({
   path: [],
   misses: [],
   t: 0,
+  frames: [],
+  at: 0,
+  playing: true,
+  speed: 1,
+  failed: false,
   set: (change) => set(change),
 }));
 
@@ -81,18 +93,33 @@ export async function run(tries = 3) {
     robot: state.robot,
     job: { kind: "goto", from: state.from, to: state.to, tries },
   });
-  state.set({ phase: "running", run: current, misses: [], path: [], t: 0 });
+  state.set({
+    ...{ phase: "running", run: current, misses: [], path: [], t: 0 },
+    ...{ frames: [], at: 0, playing: true, speed: 1, failed: false },
+  });
   current.subscribe((update) => {
-    if ("frame" in update) robotRun.getState().set({ t: update.frame.t });
-    else if ("ready" in update) robotRun.getState().set({ path: update.ready.path });
+    if ("frame" in update) {
+      const { playing, at, set } = robotRun.getState();
+      const frames = current.frames.slice();
+      set({
+        frames,
+        t: update.frame.t,
+        at: playing && at >= frames.length - 3 ? frames.length - 1 : at,
+      });
+    } else if ("ready" in update) robotRun.getState().set({ path: update.ready.path });
     else if ("event" in update && update.event.code !== "done")
       robotRun.getState().set({ misses: [...robotRun.getState().misses, update.event] });
   });
   const result = await current.done.catch(() => undefined);
   const now = robotRun.getState();
-  if (now.run !== current || !result) return;
+  if (now.run !== current) return;
+  if (!result) {
+    now.set({ phase: "idle", run: undefined, failed: true });
+    return;
+  }
   now.set({
     phase: "done",
+    playing: false,
     misses: result.failures,
     previous: now.last,
     last: {
@@ -107,4 +134,34 @@ export function stop() {
   const { run: current, set } = robotRun.getState();
   current?.stop();
   set({ run: undefined, phase: "idle" });
+}
+
+/** Leaving the place or the view: nothing of this run may show up in another place. */
+export function reset() {
+  stop();
+  robotRun.getState().set({
+    ...{ scene: undefined, from: undefined, to: undefined, focus: undefined },
+    ...{ last: undefined, previous: undefined, path: [], misses: [] },
+    ...{ frames: [], at: 0, t: 0, playing: true, failed: false },
+  });
+}
+
+/** Frames a second in a recording. */
+const RATE = 25;
+
+/** Advance a paused-or-finished run's playback by `ms` of wall time. */
+export function advance(ms: number) {
+  const { frames, at, speed, playing, phase, set } = robotRun.getState();
+  if (!playing || !frames.length) return;
+  const end = frames.length - 1;
+  const next = Math.min(end, at + (ms / 1000) * RATE * speed);
+  set({ at: next, playing: phase === "running" || next < end });
+}
+
+export function togglePlay() {
+  const { frames, at, playing, phase, set } = robotRun.getState();
+  if (playing) set({ playing: false });
+  // Play at the end of a finished run starts it over.
+  else if (phase !== "running" && at >= frames.length - 1) set({ playing: true, at: 0 });
+  else set({ playing: true });
 }

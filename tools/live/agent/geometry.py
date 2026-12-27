@@ -35,6 +35,9 @@ class Frame:
     depth: np.ndarray | None = None
     simulated: bool = False
     created_at: str = ""
+    #: SHA-256 of the API's stored keyframe bytes (`held_split.HEADER`), which decides
+    #: the held-out side. None only for frames that never came from the API.
+    stored_digest: bytes | None = None
 
     @property
     def rotation(self) -> np.ndarray:

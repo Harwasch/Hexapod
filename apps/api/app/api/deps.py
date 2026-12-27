@@ -291,6 +291,10 @@ _TAPO_BEARER_LENGTHS = {
 }
 
 
+#: `app.api.place_keys_stub.PREFIX`, spelled here so deps does not import its dependents.
+PLACE_KEY_PREFIX = "wo_pk_"
+PLACE_KEY_PATHS = frozenset({"/api/v1/mcp"})
+
 _BROWSER_WRITES = (
     ("POST", compile_path("/api/v1/live/wake")[0]),
     ("POST", compile_path("/api/v1/scenes/{scene_id}/token")[0]),
@@ -325,6 +329,12 @@ def restrict_phone_routes(request: Request, settings: SettingsDep) -> None:
     ):
         return
     path = request.scope.get("path", "")
+    if supplied.startswith(PLACE_KEY_PREFIX):
+        # A customer's place key reaches the MCP endpoint and nothing else. Never fall
+        # through to the phone-key check, which would spend that rate limit per call.
+        if path not in PLACE_KEY_PATHS:
+            raise UnauthorizedError("Place keys work only on the MCP endpoint")
+        return
     if supplied.startswith(browser_pairing.PREFIX):
         # These handlers independently validate the bearer and its place. Reject
         # other writes even in the open development configuration.

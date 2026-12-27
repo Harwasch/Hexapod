@@ -19,7 +19,6 @@ export function robotStage(parent: T.Group, invalidate: () => void, focus: (at: 
   const pathMaterial = new T.LineBasicMaterial({ color: 0x74abff, depthTest: false });
   let robot: T.Group | undefined;
   let path: T.Line | undefined;
-  let unsubscribe: (() => void) | undefined;
   const markers: T.Mesh[] = [];
 
   function clearMarkers() {
@@ -27,8 +26,6 @@ export function robotStage(parent: T.Group, invalidate: () => void, focus: (at: 
   }
   async function attach() {
     const { run, robot: name } = robotRun.getState();
-    unsubscribe?.();
-    unsubscribe = undefined;
     robot?.removeFromParent();
     robot = undefined;
     if (!run || !name) return sync();
@@ -36,18 +33,20 @@ export function robotStage(parent: T.Group, invalidate: () => void, focus: (at: 
     if (!engine || robotRun.getState().run !== run) return;
     robot = engine.robotModel(name);
     root.add(robot);
+    pose();
     sync();
-    unsubscribe = run.subscribe((update) => {
-      if (!("frame" in update) || !robot) return;
-      const body = update.frame.bodies.find((b) => b.id === "robot");
-      if (!body) return;
-      robot.position.fromArray(body.pos);
-      robot.quaternion.fromArray(body.quat);
-      invalidate();
-    });
+  }
+  /** Put the robot where the frame on show has it. */
+  function pose() {
+    const { frames, at } = robotRun.getState();
+    const body = frames[Math.round(at)]?.bodies.find((b) => b.id === "robot");
+    if (!body || !robot) return;
+    robot.position.fromArray(body.pos);
+    robot.quaternion.fromArray(body.quat);
   }
   const off = robotRun.subscribe((state, before) => {
     if (state.run !== before.run) void attach();
+    if (state.at !== before.at || state.frames !== before.frames) pose();
     if (state.path !== before.path) {
       path?.removeFromParent();
       path?.geometry.dispose();
@@ -82,7 +81,6 @@ export function robotStage(parent: T.Group, invalidate: () => void, focus: (at: 
     },
     dispose() {
       off();
-      unsubscribe?.();
       clearMarkers();
       path?.geometry.dispose();
       root.removeFromParent();

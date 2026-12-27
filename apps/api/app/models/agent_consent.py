@@ -1,0 +1,28 @@
+"""Every switch of a place's modeling agent, on and off: the owner's consent record.
+
+Legal requirement B1: the agent stays off until the person says yes. A row is kept for
+each yes and each withdrawal, never updated, so the record shows who said what and when.
+"""
+
+from datetime import datetime
+from uuid import UUID
+
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Identity, Index, String
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.models.base import Base, utcnow
+
+
+class AgentConsent(Base):
+    __tablename__ = "agent_consents"
+    __table_args__ = (Index("agent_consents_scene", "scene_id", "seq"),)
+    seq: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    scene_id: Mapped[UUID] = mapped_column(ForeignKey("scenes.id", ondelete="CASCADE"))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    enabled: Mapped[bool] = mapped_column()
+    # "owner_token" (the write token), "open" (a deployment without one: development
+    # only, production refuses to start so), or "place_key" with the key's owner_id.
+    actor_kind: Mapped[str] = mapped_column(String(32))
+    actor_id: Mapped[UUID | None] = mapped_column()
+    # Where the person said it: "simulator", "web" or "api".
+    source: Mapped[str] = mapped_column(String(16))

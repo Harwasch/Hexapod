@@ -1,6 +1,58 @@
 import { useEffect, useState } from "react";
-import { Bot, Check, Crosshair, Flag, Play, Square } from "lucide-react";
-import { jobs, manifest, physics, robotRun, run, stop } from "./simulator/robots";
+import { Bot, Check, Crosshair, Flag, Pause, Play, Square } from "lucide-react";
+import {
+  advance,
+  jobs,
+  manifest,
+  physics,
+  reset,
+  robotRun,
+  run,
+  stop,
+  togglePlay,
+} from "./simulator/robots";
+import { Failed } from "./Status";
+
+const speeds = [1, 2, 4];
+
+/** Pause, scrub and speed for the run on show, over all its tries. */
+function Playback() {
+  const { frames, at, playing, speed, set } = robotRun();
+  useEffect(() => {
+    if (!playing) return;
+    let last = performance.now();
+    let id = requestAnimationFrame(function tick(now) {
+      advance(now - last);
+      last = now;
+      id = requestAnimationFrame(tick);
+    });
+    return () => cancelAnimationFrame(id);
+  }, [playing]);
+  const frame = frames[Math.round(at)];
+  if (!frame) return null;
+  return (
+    <div className="robot-playback" role="group" aria-label="Playback">
+      <button aria-label={playing ? "Pause run" : "Play run"} onClick={togglePlay}>
+        {playing ? <Pause /> : <Play />}
+      </button>
+      <input
+        type="range"
+        aria-label="Run time"
+        min={0}
+        max={Math.max(1, frames.length - 1)}
+        value={Math.round(at)}
+        aria-valuetext={`Try ${String(frame.try + 1)}, ${frame.t.toFixed(1)} s`}
+        onChange={(event) => set({ at: +event.target.value, playing: false })}
+      />
+      <button
+        aria-label="Speed"
+        onClick={() => set({ speed: speeds[(speeds.indexOf(speed) + 1) % speeds.length] ?? 1 })}
+      >
+        {speed}×
+      </button>
+    </div>
+  );
+}
 
 /** Pick a robot, give it a job, see why it failed. Everything here is simulated. */
 export function RobotCard({ id }: { id: string }) {
@@ -17,8 +69,7 @@ export function RobotCard({ id }: { id: string }) {
     });
     return () => {
       controller.abort();
-      stop();
-      robotRun.getState().set({ scene: undefined });
+      reset();
     };
   }, [id]);
   if (!engine || !state.scene) return null;
@@ -104,6 +155,8 @@ export function RobotCard({ id }: { id: string }) {
           Run
         </button>
       )}
+      <Playback />
+      {state.failed && <Failed />}
       {result && (
         <div className="robot-result" aria-label="Result">
           <div>

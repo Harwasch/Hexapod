@@ -73,6 +73,14 @@ test("a robot drives to a tapped goal and reports how it went", async ({ page })
   const result = card.getByLabel("Result");
   await expect(result).toContainText(/Done|Failed/, { timeout: 60_000 });
   await expect(result).toContainText(/\d\/3/);
+  // The run stays to look at again: scrub back, and play on from there.
+  const time = card.getByLabel("Run time");
+  await time.fill("5");
+  await expect(card.getByRole("button", { name: "Play run" })).toBeVisible();
+  await card.getByRole("button", { name: "Speed" }).click();
+  await card.getByRole("button", { name: "Play run" }).click();
+  await expect.poll(async () => Number(await time.inputValue())).toBeGreaterThan(20);
+  await card.getByRole("button", { name: "Pause run" }).click();
   if (process.env.ROBOT_SHOT) await page.screenshot({ path: process.env.ROBOT_SHOT });
   expect(errors).toEqual([]);
 });
