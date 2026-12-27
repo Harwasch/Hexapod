@@ -167,15 +167,18 @@ test("Stretch 3 picks something up and puts it down where it was told to", async
   await card.getByRole("radio", { name: /Pick up/ }).click();
   await card.getByRole("button", { name: "Start" }).click();
   // The three taps, by place rather than by pixel; the other tests tap the canvas itself.
-  const tapped = await page.evaluate(async (object) => {
-    const { pickSpot } = (await import(/* @vite-ignore */ "/src/scene/simulator/robots.ts")) as {
-      pickSpot: (at: number[], yaw?: number, object?: string) => boolean;
-    };
-    pickSpot([-1.5, 0, 1.6]);
-    pickSpot([0, 0, 0], 0, "agent:model:floor-that-is-not-loose");
-    pickSpot([-0.6, 0.12, 0.9], 0, object);
-    return pickSpot([-2.2, 0, 0.8]);
-  }, loose.id);
+  const tapped = await page.evaluate(
+    async ([object, source]) => {
+      const { pickSpot } = (await import(source)) as {
+        pickSpot: (at: number[], yaw?: number, object?: string) => boolean;
+      };
+      pickSpot([-1.5, 0, 1.6]);
+      pickSpot([0, 0, 0], 0, "agent:model:floor-that-is-not-loose");
+      pickSpot([-0.6, 0.12, 0.9], 0, object);
+      return pickSpot([-2.2, 0, 0.8]);
+    },
+    [loose.id, "/src/scene/simulator/robots.ts"] as const,
+  );
   expect(tapped).toBe(true);
   await card.getByRole("button", { name: "Run" }).click();
   await expect(card.getByLabel("Result")).toContainText("Done 3/3", { timeout: 120_000 });
