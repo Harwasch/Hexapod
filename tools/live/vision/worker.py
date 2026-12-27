@@ -34,7 +34,7 @@ import numpy as np
 from livekit import rtc
 
 from buildup.budget import Budget, GpuMeter, sensor_kind
-from buildup.worker import Camera, VideoPairing
+from buildup.worker import Camera, VideoPairing, yuv_planes
 from link import join, post
 from protocol import Packet
 from vision.track import Track, camera_up, depth_grid, gl_from_w2c, metric_scale, pose7
@@ -48,6 +48,12 @@ KEY_MS = 330
 STEP, OVERLAP = 5, 3
 #: Longer side of the frames sent to the GPU (DA3's processing size is about 504).
 MODEL_SIDE = 518
+#: About 20 s of keyframes, far past any GPU wait.
+PENDING = 64
+#: A first reply slower than this waited for the GPU to start (warm ones take 2-4 s).
+COLD_S = 6.0
+#: What a browser's encoder made of its canvas (the notice's `color`): Kr, Kb, video range.
+COLORS = {"bt709-full": (0.2126, 0.0722, False), "bt601-video": (0.299, 0.114, True)}
 
 Remote = Callable[[list[bytes], bool], Awaitable[bytes]]
 
@@ -69,11 +75,28 @@ class Browser:
     own_pose: bool = False
     # Left standing still: placed once by tools/live/register, not tracked here.
     fixed: bool = False
-    keys: deque[Key] = field(default_factory=lambda: deque(maxlen=STEP + OVERLAP))
-    fresh: int = 0
+    # Keyframes no window has taken yet, and the last ones a window placed.
+    pending: deque[Key] = field(default_factory=lambda: deque(maxlen=PENDING))
+    tail: list[Key] = field(default_factory=list)
+    color: str = "bt601-video"
+    warmed: bool = False
     last_key: int = 0
     track: Track = field(default_factory=Track)
     busy: bool = False
+
+    def next_window(self) -> list[Key] | None:
+        """The placed keys that hold the overlap, then STEP new ones, or None for now.
+
+        More than STEP arrive while the GPU works on the last window. They are thinned
+        evenly, keeping the newest, so the track stays live and never loses its overlap."""
+        if len(self.pending) < STEP:
+            return None
+        pick = np.linspace(0, len(self.pending) - 1, STEP + 1)[1:].round().astype(int)
+        if len(self.pending) == STEP:
+            pick = np.arange(STEP)
+        fresh = [self.pending[i] for i in pick]
+        self.pending.clear()
+        return self.tail + fresh
 
     def estimating(self) -> bool:
         return self.camera.scanning and not self.own_pose and not self.fixed
@@ -85,6 +108,23 @@ class Browser:
             return camera_up(*self.gravity)
         except (ValueError, TypeError, ZeroDivisionError):
             return None
+
+
+def decoded_rgb(planes: tuple[np.ndarray, np.ndarray, np.ndarray], color: str) -> np.ndarray:
+    """I420 planes to RGB by the matrix and range the sender's notice names. LiveKit's own
+    conversion always assumes video-range BT.601, which is wrong for Chromium."""
+    kr, kb, video = COLORS[color]
+    y, u, v = planes
+    size = (y.shape[1], y.shape[0])
+    luma = y.astype(np.float32)
+    cb = cv2.resize(u, size, interpolation=cv2.INTER_LINEAR).astype(np.float32) - 128
+    cr = cv2.resize(v, size, interpolation=cv2.INTER_LINEAR).astype(np.float32) - 128
+    if video:
+        luma, cb, cr = (luma - 16) * (255 / 219), cb * (255 / 224), cr * (255 / 224)
+    r = luma + 2 * (1 - kr) * cr
+    b = luma + 2 * (1 - kb) * cb
+    g = (luma - kr * r - kb * b) / (1 - kr - kb)
+    return np.clip(np.dstack((r, g, b)).round(), 0, 255).astype(np.uint8)
 
 
 def jpeg(rgb: np.ndarray, side: int, quality: int = 90) -> bytes:
@@ -118,8 +158,11 @@ class Vision:
                 if len(g) == 3:
                     b.gravity = (g, int(body.get("screen") or 0))
             elif p.topic in ("frame", "budget"):
+                body = json.loads(p.data)
                 if p.topic == "budget":
-                    b.fixed = json.loads(p.data).get("fixed") is True
+                    b.fixed = body.get("fixed") is True
+                elif body.get("color") in COLORS:
+                    b.color = body["color"]
                 b.camera.update(p.topic, p.data)
                 self.subscribe(p.participant, b)
         except (KeyError, ValueError, TypeError, OverflowError):
@@ -142,14 +185,12 @@ class Vision:
                 if not stamp or stamp - b.last_key < KEY_MS:
                     continue
                 b.last_key = stamp
-                rgb = event.frame.convert(rtc.VideoBufferType.RGB24)
-                pixels = np.frombuffer(rgb.data, np.uint8).reshape(rgb.height, rgb.width, 3)
-                frame = jpeg(pixels, MODEL_SIDE)
-                b.keys.append(Key(stamp, frame, rgb.height > rgb.width, b.up()))
-                b.fresh += 1
-                if b.fresh >= STEP and not b.busy:
+                pixels = decoded_rgb(yuv_planes(event.frame), b.color)
+                h, w = pixels.shape[:2]
+                b.pending.append(Key(stamp, jpeg(pixels, MODEL_SIDE), h > w, b.up()))
+                if not b.busy and (keys := b.next_window()):
                     b.busy = True
-                    asyncio.ensure_future(self.window(sid, b, list(b.keys)))
+                    asyncio.ensure_future(self.window(sid, b, keys))
         finally:
             pairing.report()
             await stream.aclose()
@@ -158,9 +199,18 @@ class Vision:
         try:
             # Metric depth for the first window, and for every one the scale pulls toward.
             metric = b.track.pull > 0 or not b.track.cameras
+            began = time.monotonic()
             result = await self.remote([k.jpeg for k in keys], metric)
-            b.fresh = 0
+            cold = not b.warmed and time.monotonic() - began > COLD_S
+            b.warmed = True
+            if cold and not b.track.cameras:
+                # The GPU was starting (about 20 s) while the camera walked on. Start the
+                # track from here: nothing overlaps across a gap that long.
+                b.pending.clear()
+                return
             await self.place(sid, b, keys, result)
+            # Only now: after a lost window the next one still overlaps the track.
+            b.tail = keys[-OVERLAP:]
         except Exception as error:  # noqa: BLE001 - one lost window never stops the track
             logger.warning("Vision window failed (%s)", type(error).__name__)
         finally:

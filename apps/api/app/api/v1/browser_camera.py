@@ -22,6 +22,7 @@ from app.models.scene import Sensor
 from app.schemas.base import CamelModel
 from app.schemas.scene import Grant
 from app.services import live_wake
+from app.services.errors import NotFoundError
 
 router = APIRouter(tags=["places"])
 KIND = "browser"
@@ -51,6 +52,8 @@ def join_browser_camera(
     settings: SettingsDep,
     response: Response,
 ) -> BrowserCamera:
+    if not settings.browser_camera_enabled:
+        raise NotFoundError("browser camera", scene_id)
     response.headers["Cache-Control"] = "no-store"
     scene(db, scene_id, lock=True)
     digest = device_digest(scene_id, value.device)

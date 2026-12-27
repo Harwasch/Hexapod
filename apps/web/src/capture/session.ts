@@ -8,7 +8,7 @@ import {
 } from "livekit-client";
 import { encode } from "@twin/live";
 import { apiBase, sceneHeaders } from "@/scene/api";
-import { lumaPrint, printBase64 } from "./print";
+import { encoderColor, lumaPrint, printBase64 } from "./print";
 import { Stillness } from "./still";
 
 /** One browser's camera publishing into a place's live room as a sensor.
@@ -112,6 +112,7 @@ export class Session {
   private budgetTimer = 0;
   private lastMotion = 0;
   private wasFixed = false;
+  private readonly color = encoderColor();
   readonly still = new Stillness(Date.now(), navigator.maxTouchPoints === 0);
   sent = 0;
 
@@ -165,7 +166,10 @@ export class Session {
     const notice = {
       ms,
       k: geometry.k ?? lens(w, h),
-      print: printBase64(lumaPrint(pixels.data, pixels.width, pixels.height)),
+      print: printBase64(lumaPrint(pixels.data, pixels.width, pixels.height, this.color)),
+      color: this.color,
+      // Drawn as seen. Without this a receiver asks gravity, from a pose we may not have.
+      rotation: 0,
     };
     if (geometry.pose)
       this.publish(encode({ kind: "pose", ms, values: geometry.pose }), "pose", false);

@@ -14,7 +14,7 @@ import { bars, missing, type Capabilities, type Need } from "./quality";
 import { FPS, joinPlace, Session } from "./session";
 import { startXr, xrAvailable, type XrScan } from "./xr";
 import { Recorder } from "./record";
-import { matrix, type SeedRow, uploadRecording } from "./upload";
+import { matrix, type SeedRow, type Upload, uploadRecording } from "./upload";
 
 type Problem = "token" | "missing" | "offline" | "camera";
 
@@ -68,12 +68,12 @@ function Meter({ c }: { c: Capabilities }) {
 }
 
 /** The finished recording going up: a ring that fills, or a warning if it failed. */
-function Sending({ fraction }: { fraction: number }) {
+function Sending({ fraction, retry }: { fraction: number; retry: () => void }) {
   if (fraction < 0)
     return (
-      <div className="cap-sending" role="status" aria-label="Upload failed">
+      <button className="cap-sending" aria-label="Upload failed. Try again" onClick={retry}>
         <CloudOff />
-      </div>
+      </button>
     );
   const pct = Math.round(fraction * 100);
   return (
@@ -109,6 +109,7 @@ export function Capture() {
   const xrScan = useRef<XrScan | null>(null);
   const recorder = useRef<Recorder | null>(null);
   const seeds = useRef<SeedRow[]>([]);
+  const unsent = useRef<Upload | null>(null);
   const size = useRef<[number, number]>([0, 0]);
   // Share of the finished recording stored: null while none is going up.
   const [sent, setSent] = useState<number | null>(null);
@@ -275,18 +276,26 @@ export function Capture() {
     const blob = await r.stop();
     const s = session.current;
     if (!id || !s || !blob.size) return;
+    unsent.current = {
+      placeId: id,
+      sensorId: s.joined.sensorId,
+      recording: blob,
+      startedAt: r.startedAt,
+      seeds: seeds.current,
+      width: size.current[0],
+      height: size.current[1],
+      onProgress: setSent,
+    };
+    await send();
+  }
+
+  /** Upload the last recording. It stays here until storage has it, so a failure can retry. */
+  async function send() {
+    if (!unsent.current) return;
     setSent(0);
     try {
-      await uploadRecording({
-        placeId: id,
-        sensorId: s.joined.sensorId,
-        recording: blob,
-        startedAt: r.startedAt,
-        seeds: seeds.current,
-        width: size.current[0],
-        height: size.current[1],
-        onProgress: setSent,
-      });
+      await uploadRecording(unsent.current);
+      unsent.current = null;
       setSent(null);
     } catch {
       setSent(-1);
@@ -317,11 +326,11 @@ export function Capture() {
       </a>
       <Meter c={caps} />
       {recording ? <div className="cap-clock">{clock(seconds)}</div> : null}
-      {sent !== null ? <Sending fraction={sent} /> : null}
+      {sent !== null ? <Sending fraction={sent} retry={() => void send()} /> : null}
       <button
         className={"cap-record" + (recording ? " on" : "")}
         aria-label={recording ? "Stop" : "Use this camera"}
-        disabled={!live || (sent !== null && sent >= 0)}
+        disabled={!live || sent !== null}
         onClick={() => void (recording ? stop() : start())}
       >
         <span />

@@ -6,7 +6,7 @@ from pytest import MonkeyPatch
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.models.scene import Sensor
 
 
@@ -16,6 +16,7 @@ def room(monkeypatch: MonkeyPatch) -> str:
     monkeypatch.setattr(settings, "livekit_api_key", secrets.token_hex())
     monkeypatch.setattr(settings, "livekit_api_secret", secret)
     monkeypatch.setattr(settings, "livekit_url", "ws://127.0.0.1:1")
+    monkeypatch.setattr(settings, "browser_camera_enabled", True)
     return secret
 
 
@@ -75,3 +76,15 @@ def test_browser_camera_needs_the_owner(client: TestClient, monkeypatch: MonkeyP
     assert client.post(path, json={"device": "short"}, headers=owner).status_code == 422
     missing = "/api/v1/places/00000000-0000-4000-8000-000000000000/browser-camera"
     assert client.post(missing, json=device, headers=owner).status_code == 404
+
+
+def test_browser_camera_is_off_unless_switched_on(
+    client: TestClient, db: Session, monkeypatch: MonkeyPatch
+) -> None:
+    room(monkeypatch)
+    assert Settings.model_fields["browser_camera_enabled"].default is False
+    monkeypatch.setattr(get_settings(), "browser_camera_enabled", False)
+    place = client.post("/api/v1/scenes", json={"name": "Simulated"}).json()["id"]
+    path = f"/api/v1/places/{place}/browser-camera"
+    assert client.post(path, json={"device": secrets.token_urlsafe(16)}).status_code == 404
+    assert db.scalars(select(Sensor).where(Sensor.kind == "browser")).all() == []

@@ -147,6 +147,8 @@ body,
   }
 }
 .cap-sending {
+  border: 0;
+  padding: 0;
   position: absolute;
   bottom: calc(env(safe-area-inset-bottom) + 118px);
   left: 50%;
@@ -159,7 +161,7 @@ body,
   background: rgb(0 0 0 / 45%);
   font-size: 13px;
 }
-.cap-sending svg {
+div.cap-sending svg {
   position: absolute;
   inset: 4px;
   transform: rotate(-90deg);

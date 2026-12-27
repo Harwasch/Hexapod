@@ -31,7 +31,7 @@ import numpy as np
 
 from protocol import Packet
 from vision.track import Track, camera_up, gl_from_w2c, metric_scale, umeyama
-from vision.worker import KEY_MS, MODEL_SIDE, STEP, Browser, Key, Remote, Vision, jpeg
+from vision.worker import KEY_MS, MODEL_SIDE, Browser, Key, Remote, Vision, jpeg
 
 L4_DOLLARS_PER_S = 0.000222
 PULLS = (0.0, 0.05, 0.1, 0.3, 0.5, 1.0)  # Modal list price, as .github/workflows/modal.yml
@@ -104,7 +104,7 @@ def diagnosis(
 
 
 async def bench(
-    folder: Path, remote: Remote, limit: int, diagnose: bool = False
+    folder: Path, remote: Remote, limit: int, diagnose: bool = False, paced: bool = True
 ) -> dict[str, object]:
     frames = sorted(folder.glob("*.jpg"), key=lambda p: int(p.stem))
     truth_file = folder / "truth.json"
@@ -131,13 +131,14 @@ async def bench(
             result = await remote(jpegs, metric or truth_k is not None)
         finally:
             waits.append(time.monotonic() - began)
-        replies.append((list(b.keys), result))
+        replies.append((list(sent), result))
         if truth_k is not None:
-            found.append(diagnosis(result, [k.ms for k in b.keys], folder, truth_k, truth))
+            found.append(diagnosis(result, [k.ms for k in sent], folder, truth_k, truth))
         return result
 
     vision = Vision(sink, timed)  # type: ignore[arg-type]
-    last = -KEY_MS
+    last, busy_until = -KEY_MS, 0.0
+    sent: list[Key] = []
     for path in frames:
         ms = int(path.stem)
         if ms - last < KEY_MS:
@@ -148,12 +149,17 @@ async def bench(
             continue
         rgb = image[:, :, ::-1]
         up = gravity_up(truth[ms]) if ms in truth else None
-        b.keys.append(Key(ms, jpeg(rgb, MODEL_SIDE), rgb.shape[0] > rgb.shape[1], up))
-        b.fresh += 1
-        if b.fresh >= STEP:
-            await vision.window("bench", b, list(b.keys))  # in order: the live worker waits too
-            if len(waits) >= limit:
-                break
+        b.pending.append(Key(ms, jpeg(rgb, MODEL_SIDE), rgb.shape[0] > rgb.shape[1], up))
+        # The walk goes on while the GPU works, as it does live: frames up to the reply
+        # only queue. `paced` False stops the walk for each window instead.
+        if ms < busy_until or not (keys := b.next_window()):
+            continue
+        sent = keys
+        await vision.window("bench", b, keys)
+        if paced:
+            busy_until = ms + waits[-1] * 1000
+        if len(waits) >= limit:
+            break
     out: dict[str, object] = {
         "keyframes": len(sink.poses),
         "windows": len(waits),
@@ -215,6 +221,7 @@ def main() -> None:
     parser.add_argument("frames", type=Path)
     parser.add_argument("--windows", type=int, default=60, help="stop after this many")
     parser.add_argument("--diagnose", action="store_true", help="split the scale error")
+    parser.add_argument("--pause", action="store_true", help="stop the walk during GPU waits")
     parser.add_argument(
         "--decoder", action="store_true", help="cameras from the camera decoder, not rays"
     )
@@ -229,7 +236,11 @@ def main() -> None:
             result: bytes = await cls.window.remote.aio(jpegs, metric, not args.decoder)
             return result
 
-        print(json.dumps(await bench(args.frames, remote, args.windows, args.diagnose)))
+        print(
+            json.dumps(
+                await bench(args.frames, remote, args.windows, args.diagnose, not args.pause)
+            )
+        )
 
     asyncio.run(run())
 

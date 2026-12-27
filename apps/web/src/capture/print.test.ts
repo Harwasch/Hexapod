@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { COLUMNS, ROWS, lumaPrint, printBase64 } from "./print";
+import { COLUMNS, ROWS, encoderColor, lumaPrint, printBase64 } from "./print";
 import { bars, missing } from "./quality";
 
 function image(width: number, height: number, pixel: (x: number, y: number) => number[]) {
@@ -10,16 +10,38 @@ function image(width: number, height: number, pixel: (x: number, y: number) => n
 }
 
 describe("lumaPrint", () => {
-  it("uses video-range BT.601 luma, like the encoder", () => {
+  it("uses the luma Chromium makes: full-range BT.709", () => {
+    const luma = (r: number, g: number, b: number) =>
+      lumaPrint(
+        image(64, 36, () => [r, g, b]),
+        64,
+        36,
+        "bt709-full",
+      )[0];
+    expect([luma(0, 0, 0), luma(255, 255, 255)]).toEqual([0, 255]);
+    expect([luma(255, 0, 0), luma(0, 255, 0), luma(0, 0, 255)]).toEqual([54, 182, 18]);
+  });
+  it("picks the encoding by engine: Chrome on iOS is WebKit", () => {
+    expect(encoderColor("Mozilla/5.0 (Linux; Android 16) Chrome/149.0 Mobile Safari/537.36")).toBe(
+      "bt709-full",
+    );
+    expect(encoderColor("Mozilla/5.0 (iPhone) CriOS/149.0 Mobile Safari/604.1")).toBe(
+      "bt601-video",
+    );
+    expect(encoderColor("Mozilla/5.0 (iPhone) Version/27.0 Safari/604.1")).toBe("bt601-video");
+  });
+  it("uses video-range BT.601 luma elsewhere", () => {
     const black = lumaPrint(
       image(64, 36, () => [0, 0, 0]),
       64,
       36,
+      "bt601-video",
     );
     const white = lumaPrint(
       image(64, 36, () => [255, 255, 255]),
       64,
       36,
+      "bt601-video",
     );
     expect(black.length).toBe(COLUMNS * ROWS);
     expect(new Set(black)).toEqual(new Set([16]));
@@ -31,6 +53,7 @@ describe("lumaPrint", () => {
       image(320, 180, (x) => (x < 160 ? [0, 0, 0] : [255, 255, 255])),
       320,
       180,
+      "bt601-video",
     );
     for (let row = 0; row < ROWS; row++) {
       expect(p[row * COLUMNS + 15]).toBe(16);
@@ -41,7 +64,7 @@ describe("lumaPrint", () => {
     expect(printBase64(new Uint8Array(COLUMNS * ROWS)).length).toBe((COLUMNS * ROWS * 4) / 3);
   });
   it("refuses an image smaller than the grid", () => {
-    expect(() => lumaPrint(new Uint8ClampedArray(16 * 9 * 4), 16, 9)).toThrow();
+    expect(() => lumaPrint(new Uint8ClampedArray(16 * 9 * 4), 16, 9, "bt709-full")).toThrow();
   });
 });
 

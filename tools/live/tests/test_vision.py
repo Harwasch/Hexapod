@@ -4,6 +4,7 @@ import asyncio
 import base64
 import io
 import json
+from itertools import pairwise
 
 import cv2
 import numpy as np
@@ -321,3 +322,78 @@ def test_metric_scale_every_window_stops_scale_drift() -> None:
     # Each window's own metric guess is 5% off, so a 10-camera span can be ~2 sigma off.
     assert run(1.0) < 0.1
     assert run(0.2) < run(0.0)
+
+
+def test_windows_keep_their_overlap_while_the_gpu_is_busy() -> None:
+    """Three seconds of GPU is about nine keyframes, more than one window holds."""
+    from vision.worker import Browser
+
+    room, sizes = FakeRoom(), []
+    truth = walk(60)
+    fail = {3}
+
+    async def remote(jpegs: list[bytes], metric: bool) -> bytes:
+        seen = [int(j) for j in jpegs]
+        sizes.append(seen)
+        if len(sizes) in fail:
+            raise RuntimeError("lost")
+        n = len(seen)
+        data = io.BytesIO()
+        depth = np.full((n, 48, 64), 1.5, np.float32)
+        k = np.array([[50, 0, 32], [0, 50, 24], [0, 0, 1]], np.float32)
+        w2c = np.array(model_frame([truth[i] for i in seen], Sim3()), np.float32)
+        np.savez(
+            data, depth=depth, extrinsics=w2c, intrinsics=np.repeat(k[None], n, 0), metric=depth
+        )
+        return data.getvalue()
+
+    vision, b = Vision(room, remote), Browser()  # type: ignore[arg-type]
+
+    async def run() -> None:
+        for i in range(60):
+            b.pending.append(Key(330 * i, str(i).encode(), False, None))
+            if i % 9 == 0 and (keys := b.next_window()):
+                await vision.window("abc", b, keys)
+
+    asyncio.run(run())
+    assert len(sizes) == 6 and all(len(s) == STEP + OVERLAP for s in sizes[1:])
+    for before, after in pairwise(sizes):
+        lost = sizes.index(before) + 1 in fail
+        overlap = before[:OVERLAP] if lost else before[-OVERLAP:]
+        assert after[:OVERLAP] == overlap
+        assert after[-1] - after[OVERLAP - 1] >= STEP  # thinned, up to the newest frame
+    # One frame of reference throughout: the last camera is where the walk ended.
+    last = sizes[-1][-1]
+    want = truth[0][:3, :3].T @ (truth[last][:3, 3] - truth[sizes[0][0]][:3, 3])
+    got = np.array(b.track.cameras[330 * last])[:3, 3]
+    assert np.linalg.norm(got) == pytest.approx(np.linalg.norm(want), rel=0.02)
+
+
+def test_a_cold_gpu_start_begins_the_track_after_the_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    from vision import worker
+
+    async def remote(jpegs: list[bytes], metric: bool) -> bytes:
+        await asyncio.sleep(0.01)
+        return b"unused"
+
+    monkeypatch.setattr(worker, "COLD_S", 0.001)
+    vision, b = Vision(FakeRoom(), remote), worker.Browser()  # type: ignore[arg-type]
+    b.pending.extend(Key(i, b"x", False, None) for i in range(20))
+    asyncio.run(vision.window("abc", b, [Key(0, b"x", False, None)] * STEP))
+    assert b.warmed and not b.pending and not b.track.cameras and not b.tail
+
+
+@pytest.mark.parametrize("color", ["bt709-full", "bt601-video"])
+def test_decoded_colour_follows_the_senders_encoding(color: str) -> None:
+    from vision.worker import COLORS, decoded_rgb
+
+    kr, kb, video = COLORS[color]
+    for rgb in ([200, 40, 60], [30, 180, 90], [128, 128, 128], [255, 255, 255]):
+        r, g, b = rgb
+        y = kr * r + (1 - kr - kb) * g + kb * b
+        cb, cr = (b - y) / (2 * (1 - kb)), (r - y) / (2 * (1 - kr))
+        if video:
+            y, cb, cr = 16 + y * 219 / 255, cb * 224 / 255, cr * 224 / 255
+        planes = (np.full((4, 4), y), np.full((2, 2), cb + 128), np.full((2, 2), cr + 128))
+        yuv = tuple(np.clip(p.round(), 0, 255).astype(np.uint8) for p in planes)
+        assert np.abs(decoded_rgb(yuv, color)[1, 1].astype(int) - rgb).max() <= 3  # type: ignore[arg-type]
