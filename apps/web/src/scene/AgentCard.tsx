@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Box, Ellipsis, Play, RotateCcw, Send } from "lucide-react";
+import { Box, Ellipsis, Play, RotateCcw, Send, Sparkles } from "lucide-react";
 import { getAgentEnabled, read, SceneError, sceneBase, sceneHeaders, setAgentEnabled } from "./api";
 import { usePopover } from "./usePopover";
 import { agentState, type AgentStatus } from "./agentStatus";
@@ -88,6 +88,19 @@ export function AgentCard({ id }: { id: string }) {
     });
   }
 
+  function build() {
+    return change(async () => {
+      const choice = await setAgentEnabled(id, true, undefined, "simulator");
+      setStatus((previous) => previous && { ...previous, agentEnabled: choice.enabled });
+      const result = await fetch(base + "/tasks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...sceneHeaders() },
+        body: JSON.stringify({ source: "simulator" }),
+      });
+      if (!result.ok) throw new SceneError(result.status);
+    });
+  }
+
   function post(path: string, body?: object) {
     return change(async () => {
       const result = await fetch(base + path, {
@@ -111,6 +124,8 @@ export function AgentCard({ id }: { id: string }) {
   const latest = versions.at(-1);
   const enabled = status.agentEnabled ?? true;
   const start = hasSwitch && !enabled;
+  // B1: the modeling agent never runs on a place until the person says yes here.
+  const ask = start && !latest;
   return (
     <>
       <section ref={ref} className="model-agent" aria-label="Model agent">
@@ -135,6 +150,15 @@ export function AgentCard({ id }: { id: string }) {
             </button>
           )}
         </div>
+        {ask && (
+          <div className="agent-ask">
+            <p>AI builds a copy with separate objects.</p>
+            <button className="primary" disabled={busy} onClick={() => void build()}>
+              <Sparkles />
+              Build
+            </button>
+          </div>
+        )}
         {!!status.tasks?.length && <div>Queued · {status.tasks.length}</div>}
         {state.detail && <div className="agent-detail">{state.detail}</div>}
         {open && (

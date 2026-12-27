@@ -43,12 +43,18 @@ export function getAgentEnabled(id: string, signal: AbortSignal) {
   return read<AgentEnabled>(agentSwitch(id), signal);
 }
 
-export async function setAgentEnabled(id: string, enabled: boolean, signal?: AbortSignal) {
+/** The person's yes or withdrawal; the server records it as consent with where it was given. */
+export async function setAgentEnabled(
+  id: string,
+  enabled: boolean,
+  signal?: AbortSignal,
+  source?: "simulator" | "web" | "api",
+) {
   const response = await fetch(agentSwitch(id), {
     method: "PUT",
     signal,
     headers: { ...sceneHeaders(), "Content-Type": "application/json" },
-    body: JSON.stringify({ enabled } satisfies AgentEnabled),
+    body: JSON.stringify(source ? { enabled, source } : { enabled }),
   });
   if (!response.ok) throw new SceneError(response.status);
   return (await response.json()) as AgentEnabled;

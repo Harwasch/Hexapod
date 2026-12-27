@@ -1454,3 +1454,12 @@ footer .quiet {
   text-align: left;
   color: #ff8581;
 }
+.agent-ask {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0;
+}
+.agent-ask p {
+  margin: 0;
+  color: #c3ccd8;
+}
