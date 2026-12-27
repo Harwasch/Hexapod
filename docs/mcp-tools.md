@@ -1,0 +1,66 @@
+# Place tools over MCP
+
+"The customer's own agent, our tools." A customer points their own agent (Claude, ChatGPT or any MCP client) at
+one of their places. The agent reads the scan and proposes better models of it. Our judge decides which proposals
+are kept. A hosted agent machine will use the same tools later.
+
+## Endpoint and auth
+
+- `POST https://<api>/api/v1/mcp`: MCP Streamable HTTP, stateless (2025-06-18; 2025-03-26 and 2025-11-25 are
+  accepted too). Each JSON-RPC request gets one JSON response. There is no SSE stream and no `Mcp-Session-Id`, so
+  any API machine can answer any call. `GET` and `DELETE` return 405, batches are refused, and a request with an
+  `Origin` outside `API_CORS_ORIGINS` gets a 403.
+- `Authorization: Bearer wo_pk_…` is a **place key**: `wo_pk_` plus 43 URL-safe characters, for one place. Only
+  its SHA-256 is stored (`place_keys`). An unknown, expired or revoked key gets a 401
+  (`place_key_unknown|expired|revoked`). The key's place is the only place: no tool takes a place id. A place key
+  works on this endpoint only. Any other write with one is a 401, and the owner's write token is not a place key.
+- Scopes: `place:read` (every tool except `propose_model`) and `model:propose` (`propose_model`). `tools/list`
+  shows only the tools the key's scopes allow.
+- Stub: `app/api/place_keys_stub.py` has the same interface as the real `app.api.deps.require_place_key`
+  (another branch, migration 0058). There is no route that issues keys yet. Tests call `issue()`.
+
+## Tools
+
+| Tool                | What it returns                                                                                       |
+| ------------------- | ----------------------------------------------------------------------------------------------------- |
+| `place_summary`     | Scans, extent, training/held-out frame counts, current version and metrics, budget left, agentEnabled |
+| `list_frames`       | Training frames only, paged (`cursor`, `limit` ≤ 50): id, pose, time                                  |
+| `get_frame`         | 15-minute presigned links to a training frame's JPEG and uint16 depth grid, intrinsics, pose          |
+| `get_photo_mesh`    | The photo mesh levels and a 15-minute GLB link to one (`lod`, coarsest by default)                    |
+| `get_current_model` | The latest committed version: objects with ids, element ids, parts, offsets, hidden flags             |
+| `propose_model`     | Judges a whole candidate (`triangles-v1`/`photo-v1`). Metrics, verdicts, worst regions, committed?    |
+| `get_feedback`      | The last judgement's worst regions and coarse error-map image links                                   |
+| `log_step`          | Writes a short note to the place's agent log                                                          |
+
+- Every call writes a step (tool, note, cost in cents, time, key) that the owner can see in
+  `GET /scenes/{id}/agent`. Refused calls are recorded too. While the owner has the agent switched off, every tool
+  except `place_summary` answers `agent_disabled`.
+- `propose_model` reserves the judge's cost against the scan's 500-cent cap before it runs (`budget_exhausted`),
+  and refuses while the runner holds a lease (`agent_busy`). It commits only through the ratchet used by
+  `POST /agent/versions`: a gain beyond the measured noise, no metric worse beyond it, and an unchanged model head
+  and evidence partition. The author is always `customer` and the reviewer the judge. Nothing the caller sends can
+  approve its own proposal. The owner's offsets and hidden flags stay attached to each object id, and a proposal
+  that renames an unchanged object is refused (`unstable_id`).
+
+## Held-out frames
+
+A frame is held out when the first byte of the SHA-256 of its stored keyframe bytes is divisible by 4. The hash is
+computed in Postgres, so the split is the same on every machine. Held-out frames never appear in a listing or a
+link. `get_frame` on a held-out id gives the same answer as on an id that does not exist. All links are presigned
+GETs under `scenes/<place>/mcp/`. The judge's held photo and render pairs are stored under
+`scenes/<place>/agent/judge/` for the owner's compare view (`GET /agent/versions/{n}/compare`). A builder only gets
+greyscale error maps of at most 64 × 48 pixels.
+
+Open: the runner (`tools/live/agent/evidence.py`) splits on decoded pixels, so the two splits can disagree on a
+frame. A runner version and an MCP version can then refuse each other with "Evidence changed partition". The runner
+should take the API's split.
+
+## Not connected yet
+
+- **Judge**: `app/services/model_judge.get_judge` returns "unavailable". `propose_model` answers
+  `judge_unavailable` before it reserves anything. Connecting the Modal judge needs the runner's frame decoding on
+  the Modal side and a deployed function. None of that has been run or verified.
+- **Adding it to Claude or ChatGPT as a custom connector**: _on hold until Anthropic and OpenAI answer in writing._
+  The plan is to add the endpoint URL as a custom (remote MCP) connector. Whether the place key can be sent as a
+  static bearer token, or the connector requires OAuth, is one of the open questions. We do not build a customer
+  sign-in or a hosted login for this.
