@@ -133,7 +133,7 @@ export default defineConfig({
     },
   ],
   webServer: [
-    { port, env: {} },
+    { port, env: { VITE_NEON_AUTH_URL: "" } },
     { port: signInPort, env: { VITE_NEON_AUTH_URL: "/neon-auth" } },
   ].map((server) => ({
     command: `pnpm exec vite --host 127.0.0.1 --port ${server.port} --strictPort`,
