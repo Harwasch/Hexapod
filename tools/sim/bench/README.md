@@ -9,3 +9,6 @@ scan is ever committed here.
 - `rp_bench.mjs`: Rapier 0.21 trimesh on the same yard. `mjw.mjs`: the same MuJoCo models in the official WASM build.
 
 Results: https://claude.ai/artifact/DS5LqyBXvVMoqQZ7MXP4h8
+- `g1_walk.py`: the open G1 walking skill (mjswan `policies/locomotion.onnx`, Apache-2.0, trained in MuJoCo) on a
+  noisy scanned floor with a 2 cm rug edge, an 80 cm doorway and a full turn, empty and with a mass held in front.
+  Needs the mjswan G1 scene and policy from Hugging Face (`ttktjmt/mjswan`, `scenes/unitree_g1`, `policies/`).
