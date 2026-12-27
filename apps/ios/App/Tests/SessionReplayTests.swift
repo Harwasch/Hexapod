@@ -425,3 +425,24 @@ func optionalReplayFailurePreservesModel(sidecar: String) throws {
   #expect(stages.contains("smoothedDepth"))
   #expect(try !LocalCapture.list(at: folder.deletingLastPathComponent())[0].interrupted)
 }
+
+/// Harrison 2026-12-27: the session log reads as time into the scan, not device uptime.
+@Test func journalRowsCountSecondsSinceTheScanBegan() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let journal = try SessionJournal(root, device: "elapsed-test", model: false, video: true)
+  journal.record(.finish)
+  try journal.seal()
+  let rows = try Data(contentsOf: root.appendingPathComponent("session.jsonl")).split(separator: 10)
+    .map { try JSONDecoder().decode(SessionRecord.self, from: Data($0)) }
+  #expect(rows.count >= 2)
+  for row in rows {
+    #expect(row.version == 1 && row.uptime == nil)
+    #expect((0..<60).contains(try #require(row.elapsed)))
+  }
+  // Rows from older builds still read.
+  let old = try JSONDecoder().decode(SessionRecord.self,
+    from: Data(#"{"version":1,"uptime":901.3,"event":{"finish":{}}}"#.utf8))
+  #expect(old.uptime == 901.3 && old.elapsed == nil)
+}

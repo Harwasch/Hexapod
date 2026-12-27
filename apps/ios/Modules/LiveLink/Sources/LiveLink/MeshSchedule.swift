@@ -31,6 +31,8 @@ public struct MeshSchedule: Sendable {
   private var versions: [UUID: Int] = [:]
   private var interrupted = false
   private var sent = Set<UInt32>()
+  private var previewed = Set<UInt32>()
+  private var retiring: [UInt32] = []
   private var serial: UInt32 = 0
   private var cursor = 0
   /// Changed or never-sent batch ids, oldest change first.
@@ -65,10 +67,47 @@ public struct MeshSchedule: Sendable {
     -> (removed: [UInt32], batch: Batch?)
   {
     guard scanning else { return ([], nil) }
+    let (queue, lookup) = prepare(input)
+    return detail(queue, lookup)
+  }
+
+  public struct Send: Sendable {
+    public let coarse: Bool
+    public let batches: [Batch]
+    public let remove: UInt32?
+  }
+
+  /// Exactly one reliable message per admission, including delayed removes.
+  /// Previewing does not satisfy a merge hold or clear a pending full update.
+  public mutating func send(anchors: [UUID: Anchor], scanning: Bool = true) -> Send? {
+    guard scanning else { return nil }
+    if let id = retiring.popLast() {
+      return Send(coarse: false, batches: [], remove: id)
+    }
+    let (queue, lookup) = prepare(anchors)
+    guard !queue.isEmpty else { return nil }
+    var fresh: [Batch] = []
+    // Visit the first part of every anchor before extending a large anchor.
+    for first in [true, false] {
+      for batch in queue where batch.kind == .add && (batch.faces.lowerBound == 0) == first {
+        fresh.append(batch)
+        previewed.insert(batch.id)
+        if fresh.count == 4 { break }
+      }
+      if fresh.count == 4 { break }
+    }
+    if !fresh.isEmpty { return Send(coarse: true, batches: fresh, remove: nil) }
+    let (removed, batch) = detail(queue, lookup)
+    retiring.append(contentsOf: removed)
+    guard let batch else { return nil }
+    return Send(coarse: false, batches: [batch], remove: nil)
+  }
+
+  private mutating func prepare(_ input: [UUID: Anchor]) -> ([Batch], [UInt32: Int]) {
     let anchors = input.filter { $0.value.count > 0 }
     guard !anchors.isEmpty else {
       interrupted = true
-      return ([], nil)
+      return ([], [:])
     }
     for id in anchors.keys where missing[id] != nil {
       parts[id] = missing.removeValue(forKey: id)
@@ -81,6 +120,7 @@ public struct MeshSchedule: Sendable {
     interrupted = false
     if reset {
       sent.removeAll()
+      previewed.removeAll()
       missing.removeAll()
       parts.removeAll()
       versions.removeAll()
@@ -127,7 +167,7 @@ public struct MeshSchedule: Sendable {
         queue.append(
           Batch(
             anchor: id, id: key, faces: i * 300..<min(count, i * 300 + 300),
-            kind: sent.contains(key) ? .update : .add))
+            kind: sent.contains(key) || previewed.contains(key) ? .update : .add))
       }
     }
     // Drop pending ids that no longer exist (trimmed, removed or parked as missing).
@@ -137,11 +177,18 @@ public struct MeshSchedule: Sendable {
     }
     // Many allocated batches have never crossed the wire. Removing them
     // can turn one small merge into a false burst at the worker.
-    removed.removeAll { !sent.contains($0) }
+    removed.removeAll { !sent.contains($0) && !previewed.contains($0) }
     if !removed.isEmpty { held.append((removed, changedNow.intersection(pendingSet))) }
 
+    return (queue, lookup)
+  }
+
+  private mutating func detail(_ queue: [Batch], _ lookup: [UInt32: Int])
+    -> (removed: [UInt32], batch: Batch?)
+  {
+    guard !queue.isEmpty else { return ([], nil) }
     var batch: Batch?
-    let replayTurn = changedRun >= Self.replayEvery && queue.count > pending.count
+    let replayTurn = previewed.isEmpty && changedRun >= Self.replayEvery && queue.count > pending.count
     // A replacement that a remove waits for jumps the backlog of other changes.
     var urgent: UInt32?
     for hold in held where urgent == nil {
@@ -166,7 +213,10 @@ public struct MeshSchedule: Sendable {
       changedRun = 0
       if let id = batch?.id, pendingSet.remove(id) != nil { pending.removeAll { $0 == id } }
     }
-    if let batch { sent.insert(batch.id) }
+    if let batch {
+      sent.insert(batch.id)
+      previewed.remove(batch.id)
+    }
 
     // Release every hold whose replacements have now been sent (or no longer exist).
     var released: [UInt32] = []
@@ -181,7 +231,8 @@ public struct MeshSchedule: Sendable {
         index += 1
       }
     }
-    released.removeAll { !sent.contains($0) }
+    released.removeAll { !sent.contains($0) && !previewed.contains($0) }
+    previewed.subtract(released)
     sent.subtract(released)
     return (released, batch)
   }

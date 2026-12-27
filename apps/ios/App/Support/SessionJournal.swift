@@ -37,11 +37,20 @@ enum SessionEvent: Codable, Sendable {
 
 struct SessionRecord: Codable {
   let version: Int
-  let uptime: Double
+  /// Seconds since the scan began. Rows from builds before 2026-12-27 carry raw device `uptime`.
+  var elapsed: Double?
+  var uptime: Double?
   let event: SessionEvent
 
-  static func line(_ event: SessionEvent) throws -> Data {
-    let record = Self(version: 1, uptime: ProcessInfo.processInfo.systemUptime, event: event)
+  init(version: Int = 1, elapsed: Double?, uptime: Double? = nil, event: SessionEvent) {
+    self.version = version
+    self.elapsed = elapsed
+    self.uptime = uptime
+    self.event = event
+  }
+
+  static func line(_ event: SessionEvent, elapsed: Double) throws -> Data {
+    let record = Self(elapsed: max(0, (elapsed * 1000).rounded() / 1000), event: event)
     var data = try JSONEncoder().encode(record)
     data.append(10)
     return data
@@ -64,6 +73,8 @@ final class SessionJournal: @unchecked Sendable {
   private var surfaced = false
   private let budget: Int
   private let directory: URL
+  /// Device uptime when the scan began; every row is stamped relative to it.
+  private let began = ProcessInfo.processInfo.systemUptime
 
   init(_ directory: URL, device: String, model: Bool, video: Bool,
     engine: ModelEngine = .triangles, budget: Int = SessionJournal.logLimit) throws
@@ -111,7 +122,7 @@ final class SessionJournal: @unchecked Sendable {
   }
 
   private func append(_ event: SessionEvent) throws {
-    let data = try SessionRecord.line(event)
+    let data = try SessionRecord.line(event, elapsed: ProcessInfo.processInfo.systemUptime - began)
     guard total + data.count <= budget else { return }
     guard let log else { throw CaptureError.invalidFile }
     try log.write(contentsOf: data)
@@ -312,7 +323,9 @@ final class SessionJournal: @unchecked Sendable {
           try file.truncate(atOffset: end)
         }
       }
-      let line = try SessionRecord.line(event)
+      // Later lifecycle rows may come after a relaunch: time them from the scan folder's birth.
+      let born = try? directory.resourceValues(forKeys: [.creationDateKey]).creationDate
+      let line = try SessionRecord.line(event, elapsed: born.map { Date().timeIntervalSince($0) } ?? 0)
       // Don't let upload chatter displace the outcome of a running build.
       let reserve: Int
       if case .reconstruction(_, .some) = event { reserve = 0 } else { reserve = 512 }
