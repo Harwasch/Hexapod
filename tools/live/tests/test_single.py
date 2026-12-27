@@ -92,3 +92,28 @@ def test_seated_range_and_pet_support():
     assert mount.place(Detection("pet", 0.45, 0.6, 0.55, 0.8), [floor, bed]) == pytest.approx(
         [0, 0.5, -3]
     )
+
+
+def test_picture_depth_requires_a_finite_face_and_checks_floor_before_head_prior():
+    from change.view import Camera
+
+    mount = Mount(Camera((0, 1.8, 0, 0, 0, 0, 1), (0.5, 1.0, 0.5, 0.25)), (0, 0))
+    floor = Box("floor", (0, -0.05, -5), (6, 0.1, 10), 0)
+    panel = Box("wall", (0, 1.35, -4.02), (2.2, 2.7, 0.04), 0)
+    # A small standing figure would need to be behind the scan to reach adult size.
+    small = Detection("person", 0.47, 0.39, 0.53, 0.71)
+    floating = Detection("person", 0.48, 0.3, 0.52, 0.52)
+    for box in [small, floating]:
+        assert mount.place(box, [floor, panel]) is None
+        side = Box("wall", (2, 1.35, -4.02), panel.size, 0, 0.2)
+        assert mount.place(box, [floor, side]) is not None
+    in_front = Detection("person", 0.45, 0.28, 0.55, 0.85)
+    assert mount.place(in_front, [floor, panel]) == pytest.approx([0, 0, -3])
+    # A person's feet in front of a wall are also a good constraint for a seat.
+    seated = Detection("person", 0.445, 0.39, 0.555, 0.85)
+    assert mount.place(seated, [floor, panel]) == pytest.approx([0, 0, -3])
+    mirror = Box("mirror", (0, 1.2, -4.02), (0.04, 2.4, 2), 0, np.pi / 2)
+    flush = Detection("person", 0.46, 0.27, 0.54, 0.7)
+    assert mount.place(flush, [floor, mirror]) is None
+    assert mount.place(in_front, [floor, mirror]) is not None
+    assert mount.place(Detection("pet", 0.48, 0.3, 0.52, 0.52), [floor, mirror]) is not None

@@ -71,6 +71,44 @@ class Mount:
         )
         return self.camera.ray(*xy[0, 0])
 
+    def backdrop(
+        self, d: Detection, surfaces: list[Box], eye: np.ndarray, head: np.ndarray, foot: np.ndarray
+    ) -> tuple[float, float, bool] | None:
+        """Project the box onto the closest thin vertical face covering the upper body."""
+        u = (d.left + d.right) / 2
+        offset = 0.32 * (d.right - d.left)
+        chest = d.top + 0.36 * (d.bottom - d.top)
+        rays = np.array([head, self.ray(u - offset, chest), self.ray(u + offset, chest), foot])
+        nearest = float("inf")
+        result = None
+        for box in surfaces:
+            w, h, depth = box.size
+            if h < 0.2 or min(w, depth) > 0.3 or max(w, depth) < 0.2:
+                continue
+            c, s = cos(box.yaw), sin(box.yaw)
+            across, normal = np.array([c, 0, -s]), np.array([s, 0, c])
+            if w < depth:
+                across, normal, w, depth = normal, across, depth, w
+            origin = eye - box.center
+            gap = origin @ normal
+            if abs(gap) <= depth / 2:
+                continue
+            den = rays @ normal
+            if np.any(den * np.sign(gap) >= -0.01):
+                continue
+            scales = (np.copysign(depth / 2, gap) - gap) / den
+            if scales[0] >= nearest:
+                continue
+            # Extrapolate the plane to the feet. For a foreground person the
+            # foot ray will often pass below the finite wall.
+            hits = origin + rays * scales[:, None]
+            if np.any(abs(hits[:3] @ across) > w / 2) or np.any(abs(hits[:3, 1]) > h / 2):
+                continue
+            nearest = scales[0]
+            picture = box.name.lower() in {"mirror", "photo", "tv", "screen", "poster", "art"}
+            result = (hits[3, 1] + box.center[1], hits[0, 1] - hits[3, 1], picture)
+        return result
+
     def place(self, d: Detection, surfaces: list[Box]) -> np.ndarray | None:
         eye = np.array(self.camera.pose[:3])
         u = (d.left + d.right) / 2
@@ -86,6 +124,9 @@ class Mount:
             if upright
             else {"floor", "rug", "seat", "chair", "bed", "sofa", "couch"}
         )
+        face = None
+        if d.kind == "person" and d.top > 0.01 and d.bottom < 0.985:
+            face = self.backdrop(d, surfaces, eye, head, foot)
         hits = []
         for box in surfaces:
             if box.name not in allowed:
@@ -95,6 +136,12 @@ class Mount:
                 continue
             distance = (level - eye[1]) / foot[1] if foot[1] < -0.01 else -1.0
             point = eye + distance * foot
+            if face is not None:
+                bottom, _, picture = face
+                # A floating box would land behind the scan. Require stronger
+                # evidence at floor level, where a real person can stand.
+                if bottom > level + 0.15 or (picture and bottom >= level - 0.08):
+                    continue
             if upright:
                 # Test the head height implied by floor contact. For a seat or
                 # hidden feet, range from the head is better conditioned unless
@@ -105,8 +152,16 @@ class Mount:
                 )
                 h = eye[1] + head[1] * scale - level
                 prior = 1.25 if ratio < 2.35 else 1.72
+                # Even at the back plane the body barely reaches its
+                # expected size, and floor contact would shrink it further.
+                if face is not None and face[1] < prior + 0.12 and h < prior - 0.27:
+                    continue
                 hidden = d.bottom >= 0.985 or distance < 0 or h > 2.15 or h < 0.85
-                if d.top > 0.01 and abs(head[1]) > 0.06 and (hidden or (prior == 1.25 and h < 1.5)):
+                if (
+                    d.top > 0.01
+                    and abs(head[1]) > 0.06
+                    and (hidden or (prior == 1.25 and h < prior))
+                ):
                     depth = (level + prior - eye[1]) / head[1]
                     if depth > 0 and (hidden or abs(depth - distance) < 0.8):
                         point = eye + depth * head
