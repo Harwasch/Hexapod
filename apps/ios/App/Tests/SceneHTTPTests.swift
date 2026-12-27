@@ -320,3 +320,15 @@ private actor Recorder: APITransport {
   #expect(retry.next(error: RoomLocalError.invalidGrant) == nil)
   #expect(retry.next(error: CancellationError()) == nil)
 }
+
+@Test func onlyAnAuthorizedPendingRevisitMayStreamLocalPairs() throws {
+  let scene = UUID()
+  let json = #"{"url":"wss://r","token":"t","identity":"preview:s","sceneId":"\#(scene)","result":"pending"}"#
+  let pending = try JSONDecoder().decode(RoomGrant.self, from: Data(json.utf8))
+  #expect(try PlaceAdmission.afterAdmission(pending, target: scene, acceptsRoom: { _ in true }) == .preview)
+  #expect(try PlaceAdmission.afterAdmission(pending, target: nil, acceptsRoom: { _ in true }) == .match)
+  #expect(!pending.publishesGeometry)
+  #expect(throws: RoomLocalError.self) {
+    try PlaceAdmission.publishable(pending, target: scene, acceptsRoom: { _ in true })
+  }
+}

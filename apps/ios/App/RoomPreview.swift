@@ -33,7 +33,31 @@
     private var pool: CVPixelBufferPool?
     private var anchors = AnchorPreview()
 
-    func finish() { pipe.continuation.finish() }
+    // Registration owns the main pipe. A parallel, lossy tap can show the
+    // current scan while the HTTP match is in flight, without taking its frames.
+    private var tap: AsyncStream<RoomFrame>.Continuation?
+    private var nextTap = 0.0
+
+    func startHolding() -> AsyncStream<RoomFrame> {
+      let channel = AsyncStream<RoomFrame>.makeStream(bufferingPolicy: .bufferingNewest(1))
+      lock.withLock {
+        tap = channel.continuation
+        nextTap = 0
+      }
+      return channel.stream
+    }
+
+    func stopHolding() {
+      lock.withLock {
+        tap?.finish()
+        tap = nil
+      }
+    }
+
+    func finish() {
+      stopHolding()
+      pipe.continuation.finish()
+    }
 
     func next(_ demand: PreviewAdmission.Demand, alignment: simd_float4x4 = matrix_identity_float4x4)
       async -> RoomFrame?
@@ -51,22 +75,27 @@
         guard case .normal = frame.camera.trackingState else { return false }
         return frame.sceneDepth != nil
       }
-      let (plan, alignment) = lock.withLock {
-        (admission.take(at: frame.timestamp, recording: recording, canMatch: canMatch()), self.alignment)
+      let (plan, alignment, holding) = lock.withLock {
+        let plan = admission.take(at: frame.timestamp, recording: recording, canMatch: canMatch())
+        let send = tap != nil && recording && frame.timestamp >= nextTap && canMatch()
+        if send { nextTap = frame.timestamp + 0.5 }
+        return (plan, self.alignment, send ? tap : nil)
       }
-      guard let plan else { return }
+      guard plan != nil || holding != nil else { return }
       let k = frame.camera.intrinsics
       let size = frame.camera.imageResolution
       let ms = nowMS()
       let timing = PreviewTiming(
         ms: ms, fx: k.columns.0.x, fy: k.columns.1.y, cx: k.columns.2.x, cy: k.columns.2.y,
         width: Float(size.width), height: Float(size.height))
-      pipe.continuation.yield(RoomFrame(
+      let copy = RoomFrame(
         timestamp: frame.timestamp, recording: recording,
         transform: alignment * frame.camera.transform, timing: timing,
-        image: plan.video ? copyImage(frame.capturedImage) : nil,
-        depth: plan.depth ? frame.sceneDepth.flatMap { depth($0.depthMap, ms: ms) } : nil,
-        mesh: plan.mesh ? anchors.next(frame, alignment: alignment, scanning: recording) : []))
+        image: holding != nil || plan?.video == true ? copyImage(frame.capturedImage) : nil,
+        depth: holding != nil || plan?.depth == true ? frame.sceneDepth.flatMap { depth($0.depthMap, ms: ms) } : nil,
+        mesh: plan?.mesh == true ? anchors.next(frame, alignment: alignment, scanning: recording) : [])
+      if plan != nil { pipe.continuation.yield(copy) }
+      holding?.yield(copy)
     }
 
     // Scale both NV12 planes synchronously. No lazy CIImage or GPU command

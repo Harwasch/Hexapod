@@ -10,7 +10,7 @@
 
   func nowMS() -> UInt64 { UInt64(Date().timeIntervalSince1970 * 1000) }
 
-  // Delegate callbacks can arrive on any thread. Only the pin crosses into the frame loop.
+  // Delegate callbacks can arrive on any thread. Replay only a complete pair from this connection.
   private final class Controls: NSObject, RoomDelegate, @unchecked Sendable {
     struct Pin: Decodable {
       let sensorId: String
@@ -20,6 +20,18 @@
     let sensor: String
     private let lock = NSLock()
     private var requested: Level?
+    private var latest: SurfacePair?
+    func remember(_ pair: SurfacePair?) { lock.withLock { latest = pair } }
+    func room(_ room: Room, participantDidConnect participant: RemoteParticipant) {
+      guard let viewer = participant.identity, viewer.stringValue.hasPrefix("viewer:"),
+        let pair = lock.withLock({ latest }) else { return }
+      Task {
+        for (topic, bytes) in [("depth", pair.depth), (SurfacePair.topic, pair.still)] {
+          let options = DataPublishOptions(destinationIdentities: [viewer], topic: topic, reliable: true)
+          try? await room.localParticipant.publish(data: bytes, options: options)
+        }
+      }
+    }
     var pin: Level? { lock.withLock { requested } }
     init(sensor: String) { self.sensor = sensor }
     func room(
@@ -62,7 +74,7 @@
     }
 
     /// The place is picked before Scan: `target` names it, or `target == nil` is a new
-    /// place (match carries choice "new", so the server never guesses or asks).
+    /// place (admission carries choice "new", so the server never guesses or asks).
     @MainActor static func start(
       scanID: UUID, ingress: ScanIngress, directory: URL, target: UUID?,
       session: @escaping @MainActor @Sendable () -> ScanSession?,
@@ -78,7 +90,6 @@
         defer { preview.finish() }
         var request = SceneHTTP.admission(root: root, target: target, token: config.writeToken)
         let context = CIContext(options: [.cacheIntermediates: false])
-        // Matching always runs; a weak fit always asks. Auto-join only shortens a strong fit.
         var burst = PlaceRequest(location: await location())
         if target == nil { burst.choice = "new" }
         let began: Double
@@ -102,7 +113,18 @@
           var final = try JSONDecoder().decode(RoomGrant.self,
             from: try await SceneHTTP.grant(request, expected: 201))
           // A stale server must never publish a targeted scan to a different room.
-          if try PlaceAdmission.afterAdmission(final, target: target, acceptsRoom: config.acceptsRoom) == .match {
+          let nextStep = try PlaceAdmission.afterAdmission(final, target: target, acceptsRoom: config.acceptsRoom)
+          if nextStep != .publish {
+            var holding: Task<Void, Never>?
+            if stream && nextStep == .preview {
+              let grant = final
+              let frames = preview.startHolding()
+              holding = Task { await hold(grant, frames: frames) }
+            }
+            defer {
+              preview.stopHolding()
+              holding?.cancel()
+            }
             if !collected {
               var next = began + Double(burst.keyframes.count) * 1.3
               while burst.keyframes.count < 3, let frame = await preview.next(.place(after: next)) {
@@ -136,14 +158,52 @@
       }
     }
 
-    private static func join(_ grant: RoomGrant, scanID: UUID, preview: RoomPreview, context: CIContext,
-      healthy: (Duration) -> Void) async throws {
+    // Preview credentials are data-only. No video, mesh, pose, frame notices
+    // or worker stills can escape registration through this connection.
+    private static func hold(_ grant: RoomGrant, frames: AsyncStream<RoomFrame>) async {
+      guard (try? prepareRoom()) != nil else { return }
+      let controls = Controls(sensor: String(grant.identity.dropFirst("preview:".count)))
+      let room = Room(delegate: controls)
+      do {
+        try await room.connect(url: grant.url, token: grant.token,
+          connectOptions: ConnectOptions(autoSubscribe: false, enableMicrophone: false))
+        let context = CIContext(options: [.cacheIntermediates: false])
+        for await frame in frames {
+          try Task.checkCancellation()
+          guard room.connectionState == .connected else {
+            controls.remember(nil)
+            continue
+          }
+          if let pair = surface(frame, context: context) {
+            try await sendPair(pair, topic: SurfacePair.topic, room: room, controls: controls)
+          }
+        }
+      } catch {
+        // Registration proceeds independently, even when LiveKit is unavailable.
+      }
+      await room.disconnect()
+    }
+
+    private static func sendPair(_ pair: SurfacePair, topic: String, room: Room, controls: Controls) async throws {
+      controls.remember(pair)
+      try await room.localParticipant.publish(data: pair.depth,
+        options: DataPublishOptions(topic: "depth", reliable: true))
+      try await room.localParticipant.publish(data: pair.still,
+        options: DataPublishOptions(topic: topic, reliable: true))
+    }
+
+    private static func prepareRoom() throws {
       // Room.init prepares AudioManager. Fail closed on the live side before
       // constructing a room if WebRTC cannot disable both audio paths.
       AudioManager.shared.audioSession.isAutomaticConfigurationEnabled = false
       do { try AudioManager.shared.setEngineAvailability(.none) }
       catch { throw RoomLocalError.audioSetup }
       try Task.checkCancellation()
+    }
+
+    private static func join(_ grant: RoomGrant, scanID: UUID, preview: RoomPreview, context: CIContext,
+      healthy: (Duration) -> Void) async throws {
+      try prepareRoom()
       let controls = Controls(sensor: String(grant.identity.dropFirst(7)))
       let room = Room(delegate: controls)
       do {
@@ -167,8 +227,7 @@
       var lastPosition: SIMD3<Float>?
       var lastDirection: SIMD3<Float>?
       var check = ChangeCheck()
-      var stills = 0
-      var nextStill = 0.0
+      var surfaces = SurfaceSchedule()
       var report: UInt64 = 0
       var changed: UInt64 = 0
       var current: Level?
@@ -192,6 +251,8 @@
         if room.connectionState == .disconnected { throw URLError(.networkConnectionLost) }
         if room.connectionState != .connected {
           connectedSince = nil
+          controls.remember(nil)
+          surfaces = SurfaceSchedule()
           if streaming {
             streaming = false
             await RoomActivity.shared.update(scanID, streaming: false)
@@ -223,6 +284,16 @@
         if current != level {
           current = level
           report = 0
+        }
+        // One exposure, one depth send. Do this before awaiting track publication.
+        if geometry, let packet = frame.depth {
+          if level == .scan, frame.image != nil,
+            let topic = surfaces.topic(at: t, pending: false),
+            let pair = surface(frame, context: context) {
+            try await sendPair(pair, topic: topic, room: room, controls: controls)
+          } else {
+            try await send(packet)
+          }
         }
         if let image = frame.image {
           // Viewers show this rotation. LiveKit applies it to the pixels the worker
@@ -270,17 +341,6 @@
           var pose = Packet(.pose, ms: ms)
           pose.values = [pos.x, pos.y, pos.z, q.x, q.y, q.z, q.w]
           try await send(pose)
-          if let packet = frame.depth {
-            try await send(packet)
-            if level == .scan, stills < 2, t >= nextStill, let image = frame.image {
-              stills += 1
-              nextStill = t + 0.4
-              if let data = still(image.pixels, timing: frame.timing, context: context, transform: transform) {
-                try await local.publish(
-                  data: data, options: DataPublishOptions(topic: "still", reliable: true))
-              }
-            }
-          }
           for packet in frame.mesh { try await send(packet) }
         }
         if room.connectionState == .connected {
@@ -295,23 +355,19 @@
       }
     }
 
-    private static func still(
-      _ pixels: CVPixelBuffer, timing: PreviewTiming, context: CIContext, transform: simd_float4x4
-    ) -> Data? {
-      let source = CIImage(cvPixelBuffer: pixels)
-      let scale: CGFloat = 320 / source.extent.width
-      let image = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+    private static func surface(_ frame: RoomFrame, context: CIContext) -> SurfacePair? {
+      guard let image = frame.image, let depth = frame.depth,
+        let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+      let source = CIImage(cvPixelBuffer: image.pixels)
       let quality = CIImageRepresentationOption(
         rawValue: kCGImageDestinationLossyCompressionQuality as String)
-      let p = transform.columns.3
-      let q = simd_quatf(transform).vector
-      let pose: [Float] = [p.x, p.y, p.z, q.x, q.y, q.z, q.w]
-      guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-        let jpeg = context.jpegRepresentation(of: image, colorSpace: space, options: [quality: 0.55]),
-        let data = try? JSONEncoder().encode(ScanStill(timing: timing, pose: pose, jpeg: jpeg)),
-        data.count < 15 * 1024
-      else { return nil }
-      return data
+      let p = frame.transform.columns.3
+      let q = simd_quatf(frame.transform).vector
+      return SurfacePair(depth: depth, timing: frame.timing, pose: [p.x, p.y, p.z, q.x, q.y, q.z, q.w]) { width in
+        let scale = CGFloat(width) / source.extent.width
+        let small = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        return context.jpegRepresentation(of: small, colorSpace: space, options: [quality: 0.55])
+      }
     }
 
     // Sensor-space pixels exactly as handed to the encoder, so the worker can pair video with this notice.

@@ -88,17 +88,18 @@ public struct PlaceRequest: Encodable, Sendable {
       let scanId: UUID
       let name = "iPhone scan"
       let placeId: UUID?
-      let provisional: Bool
+      let choice: String?
       let location: PlaceLocation?
       let keyframes: [PlaceFrame]
       let session: ScanSession?
-      enum CodingKeys: String, CodingKey { case scanId, name, placeId, provisional, location, keyframes }
+      enum CodingKeys: String, CodingKey { case scanId, name, placeId, provisional, choice, location, keyframes }
       func encode(to encoder: any Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(scanId, forKey: .scanId)
         try values.encode(name, forKey: .name)
         try values.encodeIfPresent(placeId, forKey: .placeId)
-        try values.encode(provisional, forKey: .provisional)
+        try values.encode(choice == nil, forKey: .provisional)
+        try values.encodeIfPresent(choice, forKey: .choice)
         try values.encodeIfPresent(location, forKey: .location)
         try values.encode(keyframes, forKey: .keyframes)
         // Flattened into the start body, as the place-scenes schema lists them.
@@ -108,7 +109,7 @@ public struct PlaceRequest: Encodable, Sendable {
     let encoder = JSONEncoder()
     encoder.dateEncodingStrategy = .iso8601
     return try encoder.encode(
-      Start(scanId: id, placeId: placeID, provisional: true,
+      Start(scanId: id, placeId: placeID, choice: placeID == nil && choice == "new" ? "new" : nil,
         location: location, keyframes: Array(keyframes.prefix(1)), session: session))
   }
 }

@@ -146,3 +146,36 @@ extension PlaceTests {
     XCTAssertEqual(text(match), #"{"keyframes":[]}"#)
   }
 }
+
+extension PlaceTests {
+  func testExplicitNewStartsFinal() throws {
+    var request = PlaceRequest(location: nil)
+    request.choice = "new"
+    let body = try XCTUnwrap(JSONSerialization.jsonObject(with: request.start(UUID())) as? [String: Any])
+    XCTAssertEqual(body["choice"] as? String, "new")
+    XCTAssertEqual(body["provisional"] as? Bool, false)
+  }
+
+  func testSurfacePairCadenceAndBudget() throws {
+    var schedule = SurfaceSchedule()
+    XCTAssertEqual(schedule.topic(at: 1, pending: false), "still")
+    XCTAssertNil(schedule.topic(at: 1.499, pending: false))
+    XCTAssertEqual(schedule.topic(at: 1.5, pending: false), "still")
+    XCTAssertEqual(schedule.topic(at: 2, pending: false), "surface.v1")
+    var holding = SurfaceSchedule()
+    XCTAssertEqual(holding.topic(at: 0, pending: true), "surface.v1")
+    let timing = PreviewTiming(ms: 42, fx: 1, fy: 1, cx: 0.5, cy: 0.5, width: 1, height: 1)
+    let pose: [Float] = [0,0,0,0,0,0,1]
+    var depth = Packet(.depth, ms: 42)
+    depth.width = 80
+    depth.height = 60
+    depth.indices = Array(repeating: 1000, count: 4800)
+    let pair = try XCTUnwrap(SurfacePair(depth: depth, timing: timing, pose: pose) { width in
+      Data(repeating: 1, count: width == 320 ? 12000 : 7000)
+    })
+    XCTAssertLessThan(pair.still.count, 15 * 1024)
+    XCTAssertEqual(try Packet.decode(pair.depth).ms, 42)
+    XCTAssertEqual((try JSONSerialization.jsonObject(with: pair.still) as? [String: Any])?["ms"] as? Int, 42)
+    XCTAssertNil(SurfacePair(depth: Packet(.depth, ms: 43), timing: timing, pose: pose) { _ in Data([1]) })
+  }
+}

@@ -29,7 +29,7 @@ struct RoomGrant: Decodable, Sendable {
 }
 
 enum PlaceAdmission {
-  enum Next: Equatable { case publish, match }
+  enum Next: Equatable { case publish, match, preview }
 
   /// Strong fits join on their own after this long unless New is tapped.
   static let autoJoinSeconds = 2.0
@@ -43,12 +43,14 @@ enum PlaceAdmission {
       guard grant.sceneId == target, grant.suggestion == nil
       else { throw RoomLocalError.invalidGrant }
     }
-    return grant.result == "pending" ? .match : .publish
+    if grant.result != "pending" { return .publish }
+    // Old servers return a pending sensor credential. Never use it for local data.
+    return target != nil && grant.identity.hasPrefix("preview:") ? .preview : .match
   }
 
   /// The grant used to connect must be resolved and point at an accepted room.
   static func publishable(_ grant: RoomGrant, target: UUID? = nil, acceptsRoom: (String) -> Bool) throws -> RoomGrant {
-    guard acceptsRoom(grant.url), grant.result != "pending", target == nil || target == grant.sceneId else { throw RoomLocalError.invalidGrant }
+    guard acceptsRoom(grant.url), grant.identity.hasPrefix("sensor:"), grant.result != "pending", target == nil || target == grant.sceneId else { throw RoomLocalError.invalidGrant }
     return grant
   }
 
