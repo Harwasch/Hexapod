@@ -170,6 +170,17 @@ def test_automatic_build_packs_a_coarse_level_and_a_bounded_fine_level(
     assert (tmp_path / "work" / "lod1.mtl").read_text().count("map_Kd lod1_") == 3
 
 
+def test_point_spacing_reaches_only_the_surface_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = fake_openmvs(monkeypatch, faces=100)
+    (tmp_path / "work").mkdir()
+    mesh_lods.build(context(tmp_path, point_spacing=4))
+    spaced = [argv for argv, _ in calls if "--min-point-distance" in argv]
+    assert [argv[0] for argv in spaced] == ["ReconstructMesh"]
+    assert spaced[0][spaced[0].index("--min-point-distance") + 1] == "4.0"
+
+
 def test_every_level_is_resized_by_the_lidar(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

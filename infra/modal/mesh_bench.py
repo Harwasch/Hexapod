@@ -78,6 +78,13 @@ VARIANTS = {
         "refine": False,
         "true_scale": True,
     },
+    "sparse": {
+        "fill_lidar": True,
+        "surface_triangles": 1_000_000,
+        "refine": False,
+        "true_scale": True,
+        "point_spacing": 4,
+    },
     "nofill": {"surface_triangles": 1_000_000, "refine": False},
     "refined": {"fill_lidar": True, "surface_triangles": 1_000_000},
 }
@@ -588,6 +595,9 @@ def build(volume_id, variants):
                 if done.returncode:
                     print(self.log_path.read_text()[-4000:])
                     raise RuntimeError(f"{argv[0]} exited {done.returncode}")
+                if label in ("DensifyPointCloud", "ReconstructMesh"):
+                    # Where the time goes inside the two slow CPU steps.
+                    print("\n".join(self.log_path.read_text().splitlines()[-60:]), flush=True)
                 if label == "estimate":
                     for path in work.glob("depth*.dmap"):
                         shutil.copyfile(path, saved / path.name)

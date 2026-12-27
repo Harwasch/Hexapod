@@ -73,13 +73,16 @@ def _progress(ctx: StageContext, phase: str, done: int = 0, total: int = 1) -> N
 def openmvs(ctx: StageContext) -> Path:
     """Dense depth, surface and texture; the final surface is `high.ply` in the work dir.
 
-    The defaults are model-reconstruct's. The scan build's faster path is three params:
+    The defaults are model-reconstruct's. The scan build's faster path is these params:
 
     - `fill_lidar`: depth maps first, their holes filled from the phone (`fill_depth.py`),
       then fused by a second DensifyPointCloud that estimates nothing;
     - `surface_triangles`: ReconstructMesh reduces its surface to this many as it builds
       it, and refinement may not subdivide it again. Without it a phone scan makes tens of
       millions of triangles that every later step pays for and packing throws away;
+    - `point_spacing`: pixels between the points ReconstructMesh keeps (OpenMVS keeps 2.5).
+      Its time grows with their number, and a surface of `surface_triangles` cannot show
+      them all;
     - `refine: false`: skip RefineMesh, the slowest step for the least visible gain.
     """
     # InterfaceCOLMAP resolves images/ relative to the process working directory.
@@ -88,6 +91,7 @@ def openmvs(ctx: StageContext) -> Path:
     threads = str(int(ctx.param("threads", 4)))
     ceiling = int(ctx.param("surface_triangles", 0))
     refine = bool(ctx.param("refine", True))
+    spacing = ctx.param("point_spacing")
     fill = bool(ctx.param("fill_lidar", False)) and ctx.has_input(fill_depth.LIDAR)
     densify = [
         "DensifyPointCloud",
@@ -126,6 +130,7 @@ def openmvs(ctx: StageContext) -> Path:
             "-o",
             "surface.mvs",
             *(["--target-face-num", str(ceiling)] if ceiling else []),
+            *(["--min-point-distance", str(float(spacing))] if spacing else []),
         ]
     )
     if refine:
