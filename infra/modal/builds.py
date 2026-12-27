@@ -88,13 +88,19 @@ WORKER_ENV = {
 # The API image already holds the worker, the pipeline, COLMAP and the Modal client, and
 # is what the Fly worker ran, so a build here runs the same bytes. Modal runs it as root
 # (the image ends `USER api`, which Modal's own entrypoint does not need).
-image = (
-    modal.Image.from_dockerfile(
-        REPO_ROOT / "infra/api.Dockerfile", context_dir=REPO_ROOT, ignore=["**/node_modules"]
+# Only the deploying machine has the repository: a container imports this file as
+# /root/builds.py, where REPO_ROOT is `/` (the crash infra/modal/app.py's CI step guards
+# against), and needs no image definition of its own.
+if modal.is_local():
+    image = (
+        modal.Image.from_dockerfile(
+            REPO_ROOT / "infra/api.Dockerfile", context_dir=REPO_ROOT, ignore=["**/node_modules"]
+        )
+        .dockerfile_commands(["USER root"])
+        .env(WORKER_ENV)
     )
-    .dockerfile_commands(["USER root"])
-    .env(WORKER_ENV)
-)
+else:
+    image = modal.Image.debian_slim()
 
 app = modal.App(APP_NAME)
 
