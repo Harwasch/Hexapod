@@ -5,12 +5,12 @@ export type Offset = [number, number, number, number, number, number, number];
 export const identity: Offset = [0, 0, 0, 0, 0, 0, 1];
 
 export function valid(offset: unknown): offset is Offset {
-  return (
-    Array.isArray(offset) &&
-    offset.length === 7 &&
-    offset.every((v) => typeof v === "number" && Number.isFinite(v) && Math.abs(v) < 1e6) &&
-    Math.hypot(offset[3], offset[4], offset[5], offset[6]) > 1e-6
-  );
+  if (!Array.isArray(offset) || offset.length !== 7) return false;
+  const values = offset as unknown[];
+  if (!values.every((v) => typeof v === "number" && Number.isFinite(v) && Math.abs(v) < 1e6))
+    return false;
+  const [, , , x, y, z, w] = values as number[];
+  return Math.hypot(x ?? 0, y ?? 0, z ?? 0, w ?? 0) > 1e-6;
 }
 
 export function matrix(offset: Offset | null | undefined, target = new T.Matrix4()) {

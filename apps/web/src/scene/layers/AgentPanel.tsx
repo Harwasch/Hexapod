@@ -54,7 +54,7 @@ export function AgentPanel({
             <span>
               <i
                 style={{
-                  background: provenance[entry.provenance as keyof typeof provenance] ?? "#8a8",
+                  background: provenance[entry.provenance] ?? "#8a8",
                 }}
               />
               {entry.provenance}

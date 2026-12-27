@@ -135,6 +135,10 @@ test("bench: Office place load, orbit fps and heap", async ({ page }) => {
     orbitFps: orbit.frames / orbit.seconds,
     orbitP95FrameMs: orbit.p95FrameMs,
     orbitFrames: orbit.frames,
+    // Adaptive resolution and the GPU budget (stage.ts): the ratio the orbit ended at.
+    pixelRatio: Number(await stage.getAttribute("data-pixel-ratio")) || 1,
+    gpuMb: Number(await stage.getAttribute("data-gpu-mb")) || null,
+    gpuCapMb: Number(await stage.getAttribute("data-gpu-cap-mb")) || null,
   };
   console.info("BENCH", JSON.stringify(result));
   appendFileSync(out!, JSON.stringify(result) + "\n");

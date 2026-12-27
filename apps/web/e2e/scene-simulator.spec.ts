@@ -1,0 +1,112 @@
+import { expect, test, type Page } from "@playwright/test";
+import { randomUUID } from "node:crypto";
+
+/**
+ * Scan and Simulator, and Simulator's sandbox edits (Dec 27 2026): select an object, drag it,
+ * turn it, hide it, then Save sends one batch; Undo walks local steps first. Mocked API only,
+ * so it runs in every browser project.
+ */
+const scene = {
+  id: randomUUID(),
+  name: "Living room",
+  version: 2,
+  createdAt: new Date().toISOString(),
+};
+const chair = {
+  id: "agent:model:chair",
+  layer: "agent/big",
+  class: "chair",
+  pose: [0, 0.9, 0, 0, 0, 0, 1],
+  bounds: [-0.6, 0.3, -0.6, 0.6, 1.5, 0.6],
+  parts: [{ pose: [0, 0.9, 0, 0, 0, 0, 1], size: [1.6, 1.2, 1.6], color: 0xc07050 }],
+  provenance: "inferred",
+  evidenceRefs: ["kf:1"],
+  version: 2,
+  createdAt: new Date(0).toISOString(),
+  supersededAt: null,
+};
+
+async function serve(page: Page) {
+  const edits: unknown[] = [];
+  await page.route("**/api/v1/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/snapshot"))
+      return route.fulfill({ json: { scene, sensors: [], elements: [chair], events: [] } });
+    if (path.endsWith("/agent"))
+      return route.fulfill({
+        json: { versions: [{ version: 1 }, { version: 2 }], tasks: [], steps: [] },
+      });
+    if (path.endsWith("/edits")) {
+      edits.push(route.request().postDataJSON());
+      return route.fulfill({ json: { version: 3 } });
+    }
+    if (path.endsWith("/token")) return route.fulfill({ status: 503, json: {} });
+    if (path.endsWith(scene.id)) return route.fulfill({ json: scene });
+    return route.fulfill({ json: [] });
+  });
+  return edits;
+}
+
+test("two views; Simulator edits stay local until Save", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  const edits = await serve(page);
+  await page.goto("/scene.html#" + scene.id);
+  const nav = page.locator("nav[aria-label=View]");
+  await expect(nav.getByRole("button")).toHaveText(["Scan", "Simulator"]);
+  await expect(nav.getByRole("button", { name: "Scan" })).toHaveAttribute("aria-pressed", "true");
+  for (const gone of ["Real", "Shape", "Model", "Trail", "Live"])
+    await expect(nav.getByRole("button", { name: gone, exact: true })).toHaveCount(0);
+
+  const stage = page.locator(".stage");
+  await nav.getByRole("button", { name: "Simulator" }).click();
+  await expect(stage).toHaveAttribute("data-agent-model-visible", "true");
+  await expect(stage).toHaveAttribute("data-photo-visible", "false");
+  await expect(stage).toHaveAttribute("data-agent-committed", "1");
+
+  const box = (await stage.locator("canvas").boundingBox())!;
+  const cx = box.x + box.width / 2,
+    cy = box.y + box.height / 2;
+  await page.mouse.click(cx, cy);
+  const inspector = page.getByRole("region", { name: "Object inspector" });
+  await expect(inspector).toContainText("chair");
+
+  // Drag the selected chair: it moves, nothing is sent.
+  await page.mouse.move(cx, cy);
+  await page.mouse.down();
+  await page.mouse.move(cx + 120, cy, { steps: 8 });
+  await page.mouse.up();
+  await expect(stage).toHaveAttribute("data-sim-unsaved", "1");
+  await inspector.getByRole("button", { name: "Turn right" }).click();
+  expect(edits).toHaveLength(0);
+
+  // Undo the turn, then save the move.
+  await page.keyboard.press("Control+z");
+  const changes = page.getByRole("toolbar", { name: "Changes" });
+  await changes.getByRole("button", { name: "Save" }).click();
+  await expect.poll(() => edits.length).toBe(1);
+  const sent = (edits[0] as { edits: { id: string; offset: number[] }[] }).edits;
+  expect(sent).toHaveLength(1);
+  expect(sent[0]!.id).toBe(chair.id);
+  expect(sent[0]!.offset[0]).toBeGreaterThan(0.1);
+  // Turn undone: no rotation was saved.
+  expect(sent[0]!.offset.slice(3)).toEqual([0, 0, 0, 1]);
+  await expect(changes).toHaveCount(0);
+
+  // Hide, then show it again from the hidden list; Discard drops the pair.
+  await page.mouse.click(cx + 120 * 0.9, cy);
+  await expect(inspector).toBeVisible();
+  await page.keyboard.press("h");
+  await expect(stage).toHaveAttribute("data-sim-hidden", "1");
+  await page.locator(".sim-hidden summary").click();
+  await page.getByRole("button", { name: "Show chair" }).click();
+  await expect(stage).toHaveAttribute("data-sim-hidden", "0");
+  await changes.getByRole("button", { name: "Discard changes" }).click();
+  await expect(stage).toHaveAttribute("data-sim-unsaved", "0");
+  expect(edits).toHaveLength(1);
+
+  await nav.getByRole("button", { name: "Scan" }).click();
+  await expect(stage).toHaveAttribute("data-photo-visible", "true");
+  await expect(inspector).toBeHidden();
+  expect(errors).toEqual([]);
+});

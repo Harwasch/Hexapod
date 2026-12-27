@@ -257,7 +257,7 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
     plane: T.Plane;
     from: T.Vector3;
     base: Offset | null;
-    pointer: number;
+    pointerId: number;
   } | null = null;
   function pointer(e: PointerEvent) {
     start.set(e.clientX, e.clientY);
@@ -274,7 +274,7 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
       plane: new T.Plane(new T.Vector3(0, 1, 0), -target.point.y),
       from: target.point.clone(),
       base: current(row).offset,
-      pointer: e.pointerId,
+      pointerId: e.pointerId,
     };
     stageEl.dataset.dragging = "true";
     window.addEventListener("pointermove", move);
@@ -282,14 +282,14 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
     window.addEventListener("pointercancel", drop);
   }
   function move(e: PointerEvent) {
-    if (!drag || e.pointerId !== drag.pointer) return;
+    if (drag?.pointerId !== e.pointerId) return;
     ray.setFromCamera(ndc(e), camera);
     const at = ray.ray.intersectPlane(drag.plane, new T.Vector3());
     if (!at || at.distanceTo(camera.position) > 60) return;
     edit(drag.id, { offset: moved(drag.base, at.sub(drag.from).setY(0)) });
   }
   function drop(e: PointerEvent) {
-    if (!drag || e.pointerId !== drag.pointer) return;
+    if (drag?.pointerId !== e.pointerId) return;
     const changed = start.distanceTo(new T.Vector2(e.clientX, e.clientY)) > 5;
     drag = null;
     delete stageEl.dataset.dragging;
@@ -407,6 +407,7 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
       host.dataset.agentCommitted = String(list.length);
       const gone = list.filter((row) => current(row).hidden);
       host.dataset.simHidden = String(gone.length);
+      host.dataset.simUnsaved = String(unsaved());
       ui.render(
         createElement(AgentPanel, {
           active: chosen,

@@ -13,13 +13,11 @@ export function ViewSwitch({
   const current = viewOf(on);
   return (
     <nav aria-label="View">
-      <div className="segments" role="radiogroup" aria-label="View">
+      <div className="segments">
         {views.map(([layer, label, Icon]) => (
           <button
             key={layer}
-            role="radio"
             data-layer={layer}
-            aria-checked={current === layer}
             aria-pressed={current === layer}
             onClick={() => {
               const next = layersFor(layer);

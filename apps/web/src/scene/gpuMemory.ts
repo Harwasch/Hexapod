@@ -43,7 +43,7 @@ export function gpuBytes(root: T.Object3D) {
       for (const value of Object.values(m))
         if (value instanceof T.Texture && !seen.has(value)) {
           seen.add(value);
-          total += textureBytes(value);
+          total += textureBytes(value as T.Texture);
         }
   });
   return total;

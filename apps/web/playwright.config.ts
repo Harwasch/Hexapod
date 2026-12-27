@@ -44,6 +44,14 @@ const SCENE_SPECS =
   /(^|[\\/])(compareScene|compositorScene|confidenceViewScene|epochSlider|instances|instancesPublished|instancesScan|livingCompare|livingSurvey|livingSurveyPerf|livingSurveyScene|livingSurveyTiles|livingSurveyYard|motionRenderers|navigationPerf|poke|realSize|scanFarTiles|scanFarView|scanOverlayIdle|scanRenderers|sceneSelect|skin|skinsScan|splatLod|splatNavigation|splatStreaming|sunlightScene|telemetry|undoYard|variants|viewCones|wind)\.spec\.ts$/;
 
 /**
+ * The place view's specs that must pass in every browser a customer uses (launch list: "Works
+ * in Safari, Firefox, on iPhone and on slower laptops"). They use mocked APIs only. Run with
+ * `--project=firefox --project=webkit --project=iphone`; those browsers need
+ * `playwright install firefox webkit` on the machine.
+ */
+const CROSS_BROWSER = /(^|[\\/])(scene-simulator|scene-states|scene-index)\.spec\.ts$/;
+
+/**
  * End-to-end tests run against the Vite dev server with the catalog API
  * mocked at the network layer, so they are deterministic and need no
  * database. Cesium runs in headless Chromium with software WebGL.
@@ -100,6 +108,24 @@ export default defineConfig({
           args: [...SOFTWARE_GL, ...SOFTWARE_WEBGPU],
         },
       },
+    },
+    {
+      name: "firefox",
+      // Chromium's software-GL flags mean nothing to these engines.
+      use: { ...devices["Desktop Firefox"], launchOptions: {} },
+      testMatch: CROSS_BROWSER,
+    },
+    {
+      name: "webkit",
+      // Chromium's software-GL flags mean nothing to these engines.
+      use: { ...devices["Desktop Safari"], launchOptions: {} },
+      testMatch: CROSS_BROWSER,
+    },
+    {
+      name: "iphone",
+      // Chromium's software-GL flags mean nothing to these engines.
+      use: { ...devices["iPhone 15 Pro"], launchOptions: {} },
+      testMatch: CROSS_BROWSER,
     },
   ],
   webServer: {

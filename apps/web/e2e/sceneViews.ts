@@ -6,7 +6,9 @@ import type { Page } from "@playwright/test";
  * Trail / Live buttons go through here: views click the switch, and the rest set layers
  * through the dev-only `sceneBench` hook, keeping the old buttons' meaning.
  */
-type Bench = { visible: (name: string, on: boolean) => void };
+interface Bench {
+  visible: (name: string, on: boolean) => void;
+}
 const layerOf = { Shape: "Mesh", Trail: "Cameras", Live: "Live" } as const;
 const attr = (layer: string) => "data-" + layer.replace(" ", "-").toLowerCase() + "-visible";
 
