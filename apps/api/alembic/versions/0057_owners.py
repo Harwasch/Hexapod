@@ -32,7 +32,9 @@ def upgrade() -> None:
         ),
         sa.Column("deleted_at", sa.DateTime(timezone=True)),
     )
-    op.execute(f"INSERT INTO accounts (id) VALUES ('{FOUNDER}')")
+    op.execute(
+        sa.text("INSERT INTO accounts (id) VALUES (CAST(:id AS uuid))").bindparams(id=FOUNDER)
+    )
     for table in OWNED:
         # A constant default: Postgres stores it once, so this rewrites no rows.
         op.add_column(

@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import DateTime, ForeignKey, Index, String, Text
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, String, Text
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -79,7 +79,7 @@ class AccessLog(Base):
     __tablename__ = "access_log"
     __table_args__ = (Index("access_log_owner", "owner_id", "at"),)
 
-    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     owner_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     scene_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))

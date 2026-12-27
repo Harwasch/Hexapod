@@ -28,6 +28,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES
 
 from app.api.deps import restrict_phone_routes, scope_agent_request
+from app.api.gate import gate
 from app.api.v1.ask import router as ask_router
 from app.api.v1.places import read_view, thumbnail
 from app.api.v1.places import router as places_router
@@ -262,7 +263,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
     app = FastAPI(
         lifespan=lifespan,
-        dependencies=[Depends(restrict_phone_routes)],
+        dependencies=[Depends(restrict_phone_routes), Depends(gate)],
         title=settings.app_name,
         version="1.0.0",
         description=API_DESCRIPTION,

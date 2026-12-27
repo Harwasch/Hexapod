@@ -100,6 +100,9 @@ class Settings(BaseSettings):
     # only tolerable outside production, so `create_app` refuses to start when
     # `is_production` and this is empty; see app/main.py.
     api_write_token: str | None = Field(default=None, repr=False)
+    #: Machine keys narrower than the write token: "live=<sha256 hex of the key>,...".
+    #: Only the hash is configured here. Scopes are in app.api.gate.SERVICE_SCOPES.
+    api_service_keys: str | None = Field(default=None, repr=False)
     # Separate credential scoped to the modeling service (app.api.deps).
     agent_write_token: str | None = Field(default=None, repr=False)
 
@@ -122,6 +125,17 @@ class Settings(BaseSettings):
     land_oidc_issuer: str | None = None
     land_oidc_audience: str | None = None
     land_oidc_jwks_url: str | None = None
+
+    #: Customer sign-in: the Neon Auth (Managed Better Auth) base URL, e.g.
+    #: https://ep-x.neonauth.us-east-2.aws.neon.tech/neondb/auth. Unset: no customer can
+    #: sign in, and every request acts as today's founder credentials do.
+    customer_auth_base_url: str | None = None
+    #: Override the JWT issuer / audience. Neon Auth sets both to the base URL's origin.
+    customer_auth_issuer: str | None = None
+    customer_auth_audience: str | None = None
+    #: sha256(issuer NUL subject) of the founder's own sign-in: it becomes the founder
+    #: account, which owns everything made before sign-in (models/account.py).
+    founder_principal_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
     @model_validator(mode="after")
     def validate_land_identity(self) -> Settings:

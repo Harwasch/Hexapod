@@ -38,6 +38,9 @@ class Capture(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     """
 
     __tablename__ = "captures"
+    # owner_id's server default is read back on first use, not in the INSERT's RETURNING,
+    # so code (and tests) running against a pre-0057 schema can still insert rows.
+    __mapper_args__ = {"eager_defaults": False}
 
     slug: Mapped[str] = mapped_column(String(120), unique=True, nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False)

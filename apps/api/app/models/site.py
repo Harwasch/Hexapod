@@ -22,6 +22,9 @@ class Site(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     """A physical place with one or more reality captures."""
 
     __tablename__ = "sites"
+    # owner_id's server default is read back on first use, not in the INSERT's RETURNING,
+    # so code (and tests) running against a pre-0057 schema can still insert rows.
+    __mapper_args__ = {"eager_defaults": False}
     __table_args__ = (
         # A distance in metres on the ellipsoid (`services/epochs.nearest_framed_site`) is
         # on `geography(boundary)`, which the geometry column's gist index cannot answer.

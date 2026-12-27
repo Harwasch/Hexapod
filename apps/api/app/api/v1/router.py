@@ -6,6 +6,7 @@ from fastapi import APIRouter
 
 from app.api.property_memory import router as property_router
 from app.api.v1 import (
+    account,
     agent,
     artifacts,
     ask,
@@ -65,6 +66,7 @@ ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
 
 api_v1 = APIRouter(prefix="/api/v1", responses=ERROR_RESPONSES)
 api_v1.include_router(system.router)
+api_v1.include_router(account.router)
 api_v1.include_router(sites.router)
 api_v1.include_router(assets.router)
 api_v1.include_router(layers.router)

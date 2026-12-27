@@ -242,7 +242,8 @@ def test_a_capture_reads_back_its_verdict(client: TestClient, db: Session) -> No
     capture_id = _process(client, db)
     job = _finish(db, capture_id)
 
-    quality = client.get(f"/api/v1/captures/{capture_id}").json()["quality"]
+    owner = {"Authorization": f"Bearer {WRITE}"}
+    quality = client.get(f"/api/v1/captures/{capture_id}", headers=owner).json()["quality"]
 
     assert quality == {
         "jobId": str(job.id),
