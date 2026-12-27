@@ -368,6 +368,54 @@ async def test_estimated_pair_uses_normal_clocks_and_marks_stored_evidence() -> 
     assert "estimated:true" in tile["evidenceRefs"]
 
 
+def browser_camera(f: Frame) -> Camera:
+    notice = {"ms": f.ms, "k": f.k.tolist(), "color": "bt709-full", "rotation": 0}
+    cam = Camera(scanning=True)
+    cam.update("frame", json.dumps(notice).encode())
+    return cam
+
+
+def test_a_browser_frame_waits_for_its_late_estimate() -> None:
+    from buildup.worker import estimated_geometry, kept_jpeg
+
+    f = example()
+    cam = browser_camera(f)
+    assert cam.awaits_estimates
+    h, w = f.rgb.shape[:2]
+    # Pure red as Chromium encodes it: full-range BT.709.
+    planes = (
+        np.full((h, w), 54, np.uint8),
+        np.full((h // 2, w // 2), 99, np.uint8),
+        np.full((h // 2, w // 2), 255, np.uint8),
+    )
+    cam.keep(f.ms, f.k, kept_jpeg(planes, f.k, 0, cam.color))
+    # The camera has moved on by the time the GPU answers.
+    for later in range(33, 7000, 33):
+        cam.keep(f.ms + later, f.k, b"")
+    depth = Packet("depth", f.ms, width=80, height=60, indices=tuple(f.depth.flat))
+    for packet in (Packet("pose", f.ms, tuple(f.pose)), depth):
+        assert cam.late(f.sensor, f.ms) is None
+        routed = estimated_geometry("worker:vision", envelope(packet), {f.sensor})
+        assert routed
+        cam.geometry(routed[1])
+    frame = cam.late(f.sensor, f.ms)
+    assert frame and frame.ms == f.ms and frame.estimated
+    red = frame.rgb.reshape(-1, 3).mean(axis=0)
+    assert red[0] > 240 and red[1] < 12 and red[2] < 12
+    cam.keep(f.ms + 8001, f.k, b"")
+    assert cam.late(f.sensor, f.ms) is None  # memory stays bounded
+
+
+def test_only_a_browser_without_its_own_pose_keeps_frames() -> None:
+    f = example()
+    phone = Camera(scanning=True)
+    phone.update("frame", json.dumps({"ms": f.ms, "k": f.k.tolist()}).encode())
+    assert phone.color is None and not phone.awaits_estimates
+    webxr = browser_camera(f)
+    webxr.update("pose", Packet("pose", f.ms, tuple(f.pose)).encode())
+    assert not webxr.awaits_estimates
+
+
 def test_estimated_pose_interpolation_does_not_taint_later_measured_frames() -> None:
     from buildup.worker import estimated_geometry
 

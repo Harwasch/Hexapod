@@ -385,7 +385,7 @@ def test_a_cold_gpu_start_begins_the_track_after_the_wait(monkeypatch: pytest.Mo
 
 @pytest.mark.parametrize("color", ["bt709-full", "bt601-video"])
 def test_decoded_colour_follows_the_senders_encoding(color: str) -> None:
-    from vision.worker import COLORS, decoded_rgb
+    from buildup.geometry import COLORS, decoded_rgb
 
     kr, kb, video = COLORS[color]
     for rgb in ([200, 40, 60], [30, 180, 90], [128, 128, 128], [255, 255, 255]):
