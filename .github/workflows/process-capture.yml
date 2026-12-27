@@ -17,6 +17,7 @@ on:
           - model-reconstruct
           - splat-ingest
           - photo-fullres
+          - photo-mesh
       dry_run:
         description: Inspect the capture without queueing a job
         type: boolean
