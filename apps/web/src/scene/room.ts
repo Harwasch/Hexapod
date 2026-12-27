@@ -52,6 +52,7 @@ interface Stats {
 
 // Waits of 1, 2, 4 … 32 s: about a minute in all.
 const JOIN_RETRY_MAX_MS = 32_000;
+const BROWSER_OFFER_MS = 60_000;
 const encoder = new TextEncoder(),
   decoder = new TextDecoder();
 export function join(
@@ -81,7 +82,9 @@ export function join(
     closed = false;
   const sensors = new Map<string, Sensor>();
   let browserAllowed = false;
-  let checking = false;
+  let browserIds = new Set<string>();
+  let browserCheck: AbortController | undefined;
+  let nextBrowserCheck = 0;
   const view = stage(host, state, preview, api, {
     lod: manifest(),
     bytes,
@@ -211,6 +214,31 @@ export function join(
     view.surfaces.place(data.scans ?? []);
     updateSensors(data.sensors);
   }
+  // Share the place offer across roster polls, including denials. A new
+  // publisher set must wait for its own decision, even if a request is in flight.
+  function refreshBrowserOffer(list: Snapshot["sensors"]) {
+    const browsers = list.filter((s) => s.kind === "browser");
+    const ids = new Set(browsers.map((s) => s.id));
+    if (ids.size !== browserIds.size || browsers.some((s) => !browserIds.has(s.id))) {
+      browserCheck?.abort();
+      browserCheck = undefined;
+      browserIds = ids;
+      browserAllowed = false;
+      nextBrowserCheck = 0;
+    }
+    const now = Date.now();
+    if (now < nextBrowserCheck || !browsers.some((s) => s.calibration)) return;
+    nextBrowserCheck = now + BROWSER_OFFER_MS;
+    browserCheck?.abort();
+    const check = new AbortController();
+    browserCheck = check;
+    void browserCamera(scene.id, check.signal).then((offer) => {
+      if (check.signal.aborted) return;
+      browserCheck = undefined;
+      browserAllowed = typeof offer?.test === "boolean";
+      view.refreshProjection();
+    });
+  }
   function updateSensors(list: Snapshot["sensors"]) {
     list = expandRoster(list);
     const current = new Set(list.map((info) => info.id));
@@ -226,17 +254,7 @@ export function join(
       }
     }
     admitted = current;
-    // Reuse the authenticated, place-specific off/owner/on decision. Check
-    // only while a browser camera is present and fail closed on errors.
-    if (!list.some((s) => s.kind === "browser" && s.calibration)) browserAllowed = false;
-    else if (!checking) {
-      checking = true;
-      void browserCamera(scene.id, abort.signal).then((offer) => {
-        checking = false;
-        browserAllowed = typeof offer?.test === "boolean";
-        if (!closed) view.refreshProjection();
-      });
-    }
+    refreshBrowserOffer(list);
     for (const info of list) {
       retired.delete(info.id);
       const item = sensor(info.id);
@@ -737,6 +755,7 @@ export function join(
       clearTimeout(retry);
       clearInterval(refresh);
       closed = true;
+      browserCheck?.abort();
       pendingSeek?.abort();
       abort.abort();
       clearInterval(timer);
