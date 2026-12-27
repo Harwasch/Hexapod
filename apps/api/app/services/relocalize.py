@@ -157,14 +157,22 @@ class Fit:
 
         Its evidence is the agreement, so `fraction` plays no part: that is a share of the
         matches of every pair compared, and in a real room most pairs do not overlap.
+
+        A phone's path bends by a few centimetres over a walk, so more photos agreeing on
+        one position are each a little further off, while their middle gets surer. The error
+        allowed is that of the middle: 1.75 cm, as for a single strong match, with every
+        photo counted once. Never past 4 cm: matches are cut at 6, where chance reads 4.6.
+        LR1 on 2026-12-27: 13 photos against 9 at 3.6 cm, within 1 degree and 2 cm of where
+        the LiDAR surfaces put it. Photos of three other places found no position at all.
         """
+        photos = min(self.stats["mine"], self.stats["theirs"])
         return (
             self.stats["pairs"] >= 8
             and self.stats["mine"] >= 3
             and self.stats["theirs"] >= 3
             and self.stats["rival"] <= 1 / 3
             and self.stats["inliers"] >= 200
-            and self.stats["rmsM"] <= 0.03
+            and self.stats["rmsM"] <= min(0.0175 * photos**0.5, 0.04)
             and self.stats["spreadM"] >= 0.5
             and self.stats["tiltDeg"] <= 2
             and self.stats["surface"] >= 0.5
