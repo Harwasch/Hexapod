@@ -8,6 +8,7 @@ mark. Only `purge` removes rows, and only after RETENTION.
 
 from collections.abc import Sequence
 from datetime import datetime, timedelta
+from uuid import UUID
 
 from sqlalchemy import delete, or_, select, update
 from sqlalchemy.orm import Session
@@ -85,6 +86,7 @@ def purge(
     *,
     write: bool = False,
     stores: Sequence[ObjectStorage] = (),
+    keep_owner: UUID | None = None,
 ) -> dict[str, int]:
     """Remove places and visits deleted more than RETENTION ago.
 
@@ -97,7 +99,8 @@ def purge(
     With `stores`, a purged place also loses every file of its uploads and
     builds, and gets a DeletionReceipt (services/full_delete.py). Purging a
     place without its stores leaves its files behind, so production always
-    passes them (scripts/purge_deleted.py).
+    passes them (scripts/purge_deleted.py). `keep_owner` leaves one account's
+    deleted places and visits alone, however old.
     """
     cutoff = (now or utcnow()) - RETENTION
     # A cascade must never shorten a child's own recovery window, even
@@ -107,11 +110,16 @@ def purge(
         or_(SceneScan.deleted_at.is_(None), SceneScan.deleted_at >= cutoff),
     )
     heads = select(Scene).where(Scene.deleted_at < cutoff, ~protected.exists())
+    if keep_owner is not None:
+        heads = heads.where(Scene.owner_id != keep_owner)
     places = list(db.scalars(heads.with_for_update() if write else heads))
     visits = select(SceneScan).where(
         SceneScan.deleted_at < cutoff,
         SceneScan.scene_id.not_in([p.id for p in places]),
     )
+    if keep_owner is not None:
+        kept = select(Scene.id).where(Scene.owner_id == keep_owner)
+        visits = visits.where(SceneScan.scene_id.not_in(kept))
     scans = list(db.scalars(visits.with_for_update() if write else visits))
     counts = {"places": len(places), "scans": len(scans), "elements": 0}
     for scan in scans:

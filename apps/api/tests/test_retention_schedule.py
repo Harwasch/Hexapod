@@ -13,7 +13,9 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.models import Scene
+from app.models.account import FOUNDER_ACCOUNT_ID, Account
 from app.models.base import utcnow
+from app.models.scene import SceneScan
 from app.services import place_retention, retention_schedule
 
 
@@ -34,6 +36,26 @@ def test_a_pass_purges_a_place_past_its_window(db: Session) -> None:
     counts = retention_schedule.sweep(db, [], write=True)
     assert counts is not None and counts["places"] >= 1
     assert db.get(Scene, place.id) is None
+
+
+def test_the_founders_deleted_places_wait_for_their_say_so(db: Session) -> None:
+    old = utcnow() - place_retention.RETENTION - timedelta(hours=1)
+    customer = Account(principal_id="purge-customer")
+    db.add(customer)
+    db.flush()
+    mine = Scene(name="Founder", deleted_at=old, owner_id=FOUNDER_ACCOUNT_ID)
+    theirs = Scene(name="Customer", deleted_at=old, owner_id=customer.id)
+    alive = Scene(name="Founder, one visit deleted", owner_id=FOUNDER_ACCOUNT_ID)
+    db.add_all([mine, theirs, alive])
+    db.flush()
+    visit = SceneScan(scene_id=alive.id, started_at=old, stopped_at=old, deleted_at=old)
+    db.add(visit)
+    db.commit()
+    retention_schedule.sweep(db, [], write=True, keep_owner=FOUNDER_ACCOUNT_ID)
+    db.expire_all()
+    assert db.get(Scene, theirs.id) is None
+    assert db.get(Scene, mine.id) is not None
+    assert db.get(SceneScan, visit.id) is not None
 
 
 def test_a_second_pass_waits_while_one_holds_the_lock(db: Session) -> None:
