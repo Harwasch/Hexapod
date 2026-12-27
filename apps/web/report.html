@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>Report</title>
+    <link rel="icon" href="/favicon.svg" />
+    <link rel="stylesheet" href="/src/report/report.css" />
+  </head>
+  <body>
+    <main>
+      <h1>Report</h1>
+      <form id="report" novalidate>
+        <label for="place">Place</label>
+        <input id="place" name="place" maxlength="200" autocomplete="off" />
+        <label for="reason">Reason</label>
+        <textarea
+          id="reason"
+          name="reason"
+          rows="6"
+          maxlength="2000"
+          required
+          aria-describedby="error"
+        ></textarea>
+        <label for="email">Email (optional)</label>
+        <input
+          id="email"
+          name="email"
+          type="email"
+          maxlength="254"
+          autocomplete="email"
+          aria-describedby="error"
+        />
+        <!-- Never seen by people; a report that fills it in is dropped by the API. -->
+        <div class="trap" aria-hidden="true">
+          <label for="website">Website</label>
+          <input id="website" name="website" tabindex="-1" autocomplete="off" />
+        </div>
+        <p id="error" role="alert"></p>
+        <!-- Enabled by the script, so nothing is ever put in the page's address without it. -->
+        <button type="submit" disabled>Send</button>
+      </form>
+      <p id="sent" role="status" tabindex="-1"></p>
+    </main>
+    <script type="module" src="/src/report/main.ts"></script>
+  </body>
+</html>

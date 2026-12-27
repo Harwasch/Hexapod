@@ -19,6 +19,7 @@ import type {
   Job,
   JobCreate,
   PipelineCatalogue,
+  ReportRead,
   ScanRequestRead,
   Site,
   SiteAsset,
@@ -37,6 +38,7 @@ export const adminKeys = {
   sites: ["admin", "sites"] as const,
   assets: ["admin", "assets"] as const,
   scanRequests: ["admin", "scan-requests"] as const,
+  reports: ["admin", "reports"] as const,
 };
 
 /**
@@ -211,6 +213,18 @@ export function useScanRequests() {
     queryFn: ({ signal }) =>
       unwrap<ScanRequestRead[]>(
         api.GET("/api/v1/scan-requests", { signal, params: { query: { limit: 200 } } }),
+      ),
+    refetchInterval: POLL_MS,
+  });
+}
+
+/** Reports sent from the /report page, newest first; emails again, so the write token again. */
+export function useReports() {
+  return useQuery({
+    queryKey: adminKeys.reports,
+    queryFn: ({ signal }) =>
+      unwrap<ReportRead[]>(
+        api.GET("/api/v1/reports", { signal, params: { query: { limit: 200 } } }),
       ),
     refetchInterval: POLL_MS,
   });

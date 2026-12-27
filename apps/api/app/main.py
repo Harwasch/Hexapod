@@ -94,6 +94,8 @@ def _problem(
 PUBLIC_BODY_LIMITS: dict[str, int] = {
     "/api/v1/places/pairing/browser": 1024,
     "/api/v1/public/": 4_096,
+    # 2,000 characters of reason, each up to 12 bytes as escaped JSON, and the short fields.
+    "/api/v1/reports": 32_768,
     "/api/v1/scan-requests": 262_144,
 }
 BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
@@ -105,6 +107,7 @@ PUBLIC_RATE_LIMITS: dict[str, str] = {
     "/api/v1/places/pairing/browser": "browser_create",
     "/api/v1/places/pairing/browser/poll": "browser_poll",
     "/api/v1/public/parcels/near": "public_parcels",
+    "/api/v1/reports": "reports",
     "/api/v1/scan-requests": "scan_requests",
 }
 

@@ -117,6 +117,8 @@ class Settings(BaseSettings):
     #: later: a cap the per-process rate limits cannot give, and a bound on how fast the table
     #: can grow (app/services/scan_requests.py).
     scan_requests_daily_cap: int = Field(default=200, ge=1)
+    #: Reports stored in any 24 hours, across all clients (app/services/reports.py).
+    reports_daily_cap: int = Field(default=500, ge=1)
     #: How long dissolving a request's outline in PostGIS may take (ms) before it is refused.
     scan_request_clean_timeout_ms: int = Field(default=1_500, ge=1)
     land_oidc_issuer: str | None = None
