@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { components } from "@twin/contracts";
 import type { Element } from "../src/scene/store";
+import { pick as pickView } from "./sceneViews";
 
 // Screenshots for review: R13_SHOTS=<directory>.
 const shots = process.env.R13_SHOTS;
@@ -334,7 +335,7 @@ test("a place opens coarse first, with photos, despite a server clock ahead, and
   await expect(stage).toHaveAttribute("data-cutaway", "false");
   await shot(page, "coarse-mesh-photos");
   await expect(stage).toHaveAttribute("data-mesh-lod", "2");
-  await page.getByRole("button", { name: "Shape", exact: true }).click();
+  await pickView(page, "Shape");
   // Full frames replace the thumbnails; the later chunk loads alone.
   await expect
     .poll(() => requests.includes("1") && requests.includes("2") && requests.includes("5"))
@@ -361,7 +362,7 @@ test("cutaway hides the near wall and ceiling, and orbit, pan and zoom move the 
   const canvas = stage.locator("canvas");
   await page.goto("/scene.html#" + scene.id);
   await expect(stage).toHaveAttribute("data-mesh-lod", "2");
-  await page.getByRole("button", { name: "Shape", exact: true }).click();
+  await pickView(page, "Shape");
   await expect(stage).toHaveAttribute("data-mesh", "2");
   const button = page.getByRole("button", { name: "Cutaway" });
   // Off by default; one tap cuts the near walls and ceiling.

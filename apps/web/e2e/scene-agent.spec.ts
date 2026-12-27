@@ -7,6 +7,7 @@ import { resolve } from "node:path";
 import { hasOffice, serveOffice } from "./officeFixture";
 import type { Element, Snapshot } from "../src/scene/store";
 import * as T from "three";
+import { pick as pickView } from "./sceneViews";
 
 const shots = process.env.AGENT_SHOTS;
 const live = resolve(import.meta.dirname, "../../../tools/live");
@@ -46,8 +47,8 @@ test("only a reviewed simulation commit populates the model and survives reload"
     await page.goto("/scene.html#" + scene);
     await expect(page.getByRole("heading", { name: "Living room" })).toBeVisible();
     const button = (name: string) => page.locator("nav").getByRole("button", { name, exact: true });
-    await button("Trail").click();
-    await button("Model").click();
+    await pickView(page, "Trail");
+    await pickView(page, "Model");
     const root = api + "/scenes/" + scene;
     const card = page.getByRole("region", { name: "Model agent" });
     await card.getByLabel("Model menu").click();
@@ -59,7 +60,7 @@ test("only a reviewed simulation commit populates the model and survives reload"
     await expect(card.getByText("Queued · 1")).toBeVisible();
     await card.getByRole("button", { name: "Start" }).click();
     await expect(card).toContainText("Idle");
-    await expect(button("Shape")).toHaveAttribute("aria-pressed", "false");
+    await expect(button("Simulator")).toHaveAttribute("aria-pressed", "true");
     const stage = page.locator(".stage");
     await expect(stage).toHaveAttribute("data-agent-committed", "0");
     await expect(stage).toHaveAttribute("data-agent-empty", "true");
@@ -165,12 +166,12 @@ test("only a reviewed simulation commit populates the model and survives reload"
     await expect(panel).toContainText("chair");
     await expect(panel).toContainText("inferred");
     await expect(panel.locator("[title]").first()).toHaveAttribute("title", "agent:model:chair");
-    await button("Real").click();
+    await button("Scan").click();
     await expect(panel).toBeHidden();
-    await expect(button("Model")).toHaveAttribute("aria-pressed", "false");
+    await expect(button("Simulator")).toHaveAttribute("aria-pressed", "false");
     await page.reload();
     await expect(page.getByRole("heading", { name: "Living room" })).toBeVisible();
-    await button("Model").click();
+    await button("Simulator").click();
     await expect(stage).toHaveAttribute("data-agent-committed", "3", {
       timeout: 30000,
     });
@@ -193,7 +194,7 @@ test("the Agent model layer is empty until an agent model commits", async ({ pag
   const { scene, elements } = await serveOffice(page);
   expect(elements.filter((e) => e.layer.startsWith("agent/")).length).toBeGreaterThanOrEqual(20);
   const stage = page.locator(".stage");
-  const chip = page.locator("nav").getByRole("button", { name: "Model", exact: true });
+  const chip = page.locator("nav").getByRole("button", { name: "Simulator", exact: true });
   await page.goto("/scene.html#" + scene.id);
   await expect(stage).toHaveAttribute("data-mesh", /^[1-9]/, { timeout: 60000 });
   await expect(stage).toHaveAttribute("data-agent-empty", "true");
@@ -241,7 +242,7 @@ test("a paired browser sees a harness commit without operator controls", async (
   elements.push(desk);
   const stage = page.locator(".stage");
   await page.goto("/scene.html#" + scene.id);
-  await page.locator("nav").getByRole("button", { name: "Model", exact: true }).click();
+  await page.locator("nav").getByRole("button", { name: "Simulator", exact: true }).click();
   await expect(stage).toHaveAttribute("data-agent-empty", "false");
   await expect(stage).toHaveAttribute("data-agent-big", "1");
   await expect(stage).toHaveAttribute("data-agent-shell", "0");

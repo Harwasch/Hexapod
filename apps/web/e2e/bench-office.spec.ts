@@ -47,7 +47,7 @@ test("bench: Office place load, orbit fps and heap", async ({ page }) => {
   const { scene, elements } = await serveOffice(page);
   const chunks = elements.filter((e) => e.layer === "mesh").length;
   await page.goto("/scene.html#" + scene.id);
-  const real = page.getByRole("button", { name: "Real", exact: true });
+  const real = page.getByRole("button", { name: "Scan", exact: true });
   await expect(real).toBeVisible({ timeout: 60000 });
   const interactive = await page.evaluate(() => performance.now());
   const stage = page.locator(".stage");

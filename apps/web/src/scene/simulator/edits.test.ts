@@ -27,19 +27,19 @@ function server() {
 test("edits made during a save merge into one more request", async () => {
   const { read, calls } = server();
   const saved = vi.fn();
-  const e = editor(read, saved, vi.fn());
+  const e = editor(read as never, saved, vi.fn());
   void e.push({ id: "a", offset: [1, 0, 0, 0, 0, 0, 1] });
   void e.push({ id: "a", offset: [2, 0, 0, 0, 0, 0, 1] });
   await e.push({ id: "a", hidden: true });
   const posts = calls.filter(([p]) => p.endsWith("/edits"));
   expect(posts.map(([p]) => p)).toEqual(["/agent/versions/3/edits", "/agent/versions/4/edits"]);
-  expect(posts[1][1]).toEqual({ edits: [{ id: "a", offset: [2, 0, 0, 0, 0, 0, 1], hidden: true }] });
+  expect(posts[1]?.[1]).toEqual({ edits: [{ id: "a", offset: [2, 0, 0, 0, 0, 0, 1], hidden: true }] });
   expect(saved).toHaveBeenCalledTimes(2);
 });
 
 test("a stale base re-reads the latest version once", async () => {
   const { read, calls, bump } = server();
-  const e = editor(read, vi.fn(), vi.fn());
+  const e = editor(read as never, vi.fn(), vi.fn());
   await e.push({ id: "a", hidden: true });
   bump(); // the agent committed v5 meanwhile
   await e.push({ id: "b", hidden: true });
@@ -52,7 +52,7 @@ test("a stale base re-reads the latest version once", async () => {
 
 test("undo restores the version before the latest", async () => {
   const { read, calls } = server();
-  const e = editor(read, vi.fn(), vi.fn());
+  const e = editor(read as never, vi.fn(), vi.fn());
   await e.push({ id: "a", hidden: true });
   expect(await e.undo()).toBe(true);
   expect(calls.at(-1)?.[0]).toBe("/agent/rollback/3");
