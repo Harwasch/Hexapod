@@ -1,9 +1,18 @@
 import { useEffect, useState } from "react";
-import { Box, Ellipsis, Play, RotateCcw, Send } from "lucide-react";
-import { getAgentEnabled, read, SceneError, sceneBase, sceneHeaders, setAgentEnabled } from "./api";
+import { Box, Ellipsis, Play, RotateCcw, Send, Sparkles } from "lucide-react";
+import {
+  getAgentEnabled,
+  read,
+  SceneError,
+  sceneBase,
+  sceneHeaders,
+  runSimulator,
+  setAgentEnabled,
+} from "./api";
 import { usePopover } from "./usePopover";
 import { agentState, type AgentStatus } from "./agentStatus";
 import { Busy, Failed, Offline } from "./Status";
+import { RobotCard } from "./RobotCard";
 
 const metrics = [
   ["psnr", "PSNR"],
@@ -87,6 +96,14 @@ export function AgentCard({ id }: { id: string }) {
     });
   }
 
+  function build() {
+    return change(async () => {
+      const choice = await setAgentEnabled(id, true, undefined, "simulator");
+      setStatus((previous) => previous && { ...previous, agentEnabled: choice.enabled });
+      await runSimulator(id);
+    });
+  }
+
   function post(path: string, body?: object) {
     return change(async () => {
       const result = await fetch(base + path, {
@@ -110,102 +127,116 @@ export function AgentCard({ id }: { id: string }) {
   const latest = versions.at(-1);
   const enabled = status.agentEnabled ?? true;
   const start = hasSwitch && !enabled;
+  // B1: the modeling agent never runs on a place until the person says yes here.
+  const ask = start && !latest;
   return (
-    <section ref={ref} className="model-agent" aria-label="Model agent">
-      <div className="agent-line">
-        <Box />
-        {state.label}
-        {latest && <span>v{latest.version}</span>}
-        {start && (
-          <button className="primary" disabled={busy} onClick={() => void toggle(true)}>
-            <Play />
-            Start
-          </button>
-        )}
-        {(hasSwitch || versions.length > 1 || !!status.steps?.length) && (
-          <button
-            aria-label="Model menu"
-            title="Model menu"
-            aria-expanded={open}
-            onClick={() => setOpen(!open)}
-          >
-            <Ellipsis />
-          </button>
-        )}
-      </div>
-      {!!status.tasks?.length && <div>Queued · {status.tasks.length}</div>}
-      {state.detail && <div className="agent-detail">{state.detail}</div>}
-      {open && (
-        <div className="versions">
-          {hasSwitch && (
-            <button
-              role="switch"
-              aria-checked={enabled}
-              disabled={busy}
-              onClick={() => void toggle(!enabled)}
-            >
-              Enabled <span />
+    <>
+      <section ref={ref} className="model-agent" aria-label="Model agent">
+        <div className="agent-line">
+          <Box />
+          {state.label}
+          {latest && <span>v{latest.version}</span>}
+          {start && (
+            <button className="primary" disabled={busy} onClick={() => void toggle(true)}>
+              <Play />
+              Start
             </button>
           )}
-          {status.steps?.slice(-4).map((step, i) => (
-            <div key={i}>
-              {step.action} {step.reason}
-            </div>
-          ))}
-          {versions
-            .slice(0, -1)
-            .reverse()
-            .map(({ version, score, restored }) => (
-              <div key={version}>
-                <button disabled={busy} onClick={() => void post("/rollback/" + String(version))}>
-                  <RotateCcw />
-                  Restore v{version}
-                </button>
-                {restored && " ↶ " + String(restored)}
-                <div>
-                  {score.psnr.toFixed(1)} dB · LPIPS {score.lpips.toFixed(3)} ·{" "}
-                  {Math.round(score.depthMm)} mm
-                </div>
+          {(hasSwitch || versions.length > 1 || !!status.steps?.length) && (
+            <button
+              aria-label="Model menu"
+              title="Model menu"
+              aria-expanded={open}
+              onClick={() => setOpen(!open)}
+            >
+              <Ellipsis />
+            </button>
+          )}
+        </div>
+        {ask && (
+          <div className="agent-ask">
+            <p>AI builds a copy with separate objects.</p>
+            <button className="primary" disabled={busy} onClick={() => void build()}>
+              <Sparkles />
+              Build
+            </button>
+          </div>
+        )}
+        {!!status.tasks?.length && <div>Queued · {status.tasks.length}</div>}
+        {state.detail && <div className="agent-detail">{state.detail}</div>}
+        {open && (
+          <div className="versions">
+            {hasSwitch && (
+              <button
+                role="switch"
+                aria-checked={enabled}
+                disabled={busy}
+                onClick={() => void toggle(!enabled)}
+              >
+                Enabled <span />
+              </button>
+            )}
+            {status.steps?.slice(-4).map((step, i) => (
+              <div key={i}>
+                {step.action} {step.reason}
               </div>
             ))}
-        </div>
-      )}
-      {latest?.score && (
-        <dl>
-          {metrics.map(([key, label]) => {
-            const score = latest.score?.[key];
-            const before = latest.before?.[key];
-            return score == null ? null : (
-              <div key={key}>
-                <dt>{label}</dt>
-                <dd>
-                  {before != null && <span>{before} → </span>}
-                  {score}
-                </dd>
-              </div>
-            );
-          })}
-        </dl>
-      )}
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (text.trim()) void post("/tasks", { text: text.trim() });
-        }}
-      >
-        <input
-          aria-label="Nudge"
-          placeholder="Nudge"
-          maxLength={500}
-          value={text}
-          disabled={busy}
-          onChange={(event) => setText(event.target.value)}
-        />
-        <button aria-label="Send nudge" title="Send nudge" disabled={!text.trim() || busy}>
-          <Send />
-        </button>
-      </form>
-      {error && <Failed />}
-    </section>
+            {versions
+              .slice(0, -1)
+              .reverse()
+              .map(({ version, score, restored }) => (
+                <div key={version}>
+                  <button disabled={busy} onClick={() => void post("/rollback/" + String(version))}>
+                    <RotateCcw />
+                    Restore v{version}
+                  </button>
+                  {restored && " ↶ " + String(restored)}
+                  <div>
+                    {score.psnr.toFixed(1)} dB · LPIPS {score.lpips.toFixed(3)} ·{" "}
+                    {Math.round(score.depthMm)} mm
+                  </div>
+                </div>
+              ))}
+          </div>
+        )}
+        {latest?.score && (
+          <dl>
+            {metrics.map(([key, label]) => {
+              const score = latest.score?.[key];
+              const before = latest.before?.[key];
+              return score == null ? null : (
+                <div key={key}>
+                  <dt>{label}</dt>
+                  <dd>
+                    {before != null && <span>{before} → </span>}
+                    {score}
+                  </dd>
+                </div>
+              );
+            })}
+          </dl>
+        )}
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (text.trim()) void post("/tasks", { text: text.trim() });
+          }}
+        >
+          <input
+            aria-label="Nudge"
+            placeholder="Nudge"
+            maxLength={500}
+            value={text}
+            disabled={busy}
+            onChange={(event) => setText(event.target.value)}
+          />
+          <button aria-label="Send nudge" title="Send nudge" disabled={!text.trim() || busy}>
+            <Send />
+          </button>
+        </form>
+        {error && <Failed />}
+      </section>
+      {versions.length > 0 && <RobotCard id={id} />}
+    </>
   );
 }

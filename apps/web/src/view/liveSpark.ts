@@ -34,7 +34,7 @@ export function sparkSettled(spark: SparkRenderer): boolean {
   return (
     !spark.sorting &&
     !spark.sortDirty &&
-    spark.sortTimeoutId === -1 &&
+    spark.sortTimeoutId === undefined &&
     spark.display === spark.current
   );
 }
@@ -67,10 +67,10 @@ export function sparkLodSettled(spark: SparkRenderer): boolean {
 export async function quiesceSpark(spark: SparkRenderer, timeoutMs = 120_000): Promise<void> {
   spark.autoUpdate = false;
   spark.enableDriveLod = false;
-  if (spark.updateTimeoutId !== -1) clearTimeout(spark.updateTimeoutId);
-  if (spark.sortTimeoutId !== -1) clearTimeout(spark.sortTimeoutId);
-  spark.updateTimeoutId = -1;
-  spark.sortTimeoutId = -1;
+  if (spark.updateTimeoutId !== undefined) clearTimeout(spark.updateTimeoutId);
+  if (spark.sortTimeoutId !== undefined) clearTimeout(spark.sortTimeoutId);
+  spark.updateTimeoutId = undefined;
+  spark.sortTimeoutId = undefined;
   spark.sortDirty = false; // An in-flight sort must not chain a second one on completion.
   const deadline = performance.now() + timeoutMs;
   while (spark.sorting || !sparkWorkersIdle(spark)) {

@@ -1,7 +1,7 @@
 import { Room, RoomEvent, Track, type RemoteParticipant, type RemoteTrack } from "livekit-client";
 import type { components } from "@twin/contracts";
 import { decode, offset, presets, type Level } from "@twin/live";
-import { sceneBase, sceneHeaders, wakeLive, type Failure } from "./api";
+import { SceneError, sceneBase, sceneHeaders, wakeLive, type Failure } from "./api";
 import { memory, type Delta, type Snapshot } from "./store";
 import { stage } from "./stage";
 import { previewCache } from "./previews";
@@ -104,7 +104,7 @@ export function join(
         if (result.status === 404 && ["", "/snapshot", "/token"].includes(path))
           onFailure("missing");
       }
-      throw Error("Scene unavailable");
+      throw new SceneError(result.status);
     }
     return (await result.json()) as T;
   }

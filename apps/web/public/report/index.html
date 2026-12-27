@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>Report</title>
+    <link rel="icon" href="/favicon.svg" />
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      body {
+        margin: 0;
+        background: #11161d;
+        color: #dfe8f5;
+        font:
+          17px/1.5 system-ui,
+          -apple-system,
+          sans-serif;
+      }
+      main {
+        max-width: 680px;
+        margin: auto;
+        padding: 48px 20px 80px;
+      }
+      h1 {
+        font-size: 34px;
+        margin: 0 0 24px;
+      }
+      .draft {
+        padding: 14px 16px;
+        border: 1px dashed #ff9b85;
+        border-radius: 12px;
+        color: #ffb9a8;
+      }
+      a {
+        color: #85baff;
+      }
+      code {
+        font-size: 14px;
+        color: #b9c6d9;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Report</h1>
+      <!-- REPORT GAP: no report inbox or endpoint exists yet. When one does, put its address
+           in the link below (or a form posting to it); keep the path /report. -->
+      <p class="draft">Coming soon</p>
+      <p id="place" hidden>Place <code></code></p>
+      <script>
+        // Reports name the place they came from (?place=<id>); shown so it can be quoted.
+        const place = new URLSearchParams(location.search).get("place");
+        if (place && /^[\w-]{1,64}$/.test(place)) {
+          const row = document.getElementById("place");
+          row.querySelector("code").textContent = place;
+          row.hidden = false;
+        }
+      </script>
+    </main>
+  </body>
+</html>
