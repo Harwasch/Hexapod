@@ -221,3 +221,22 @@ async def test_change_gate_runs_in_debt_and_ignores_walk_past_and_exposure(monke
     assert op["event"]["payload"]["evidenceRefs"] == [f"a:{now}"]
     for _ in range(9):
         assert not await sample(changed)
+
+
+async def test_slow_inference_retains_a_live_source_and_uses_capture_time(monkeypatch):
+    now = 1000
+    monkeypatch.setattr("change.people.ms", lambda: now)
+    people = People(Mock())
+    people.calibrate([sensor("a")])
+    people.offer("a", now, IMAGE, None, None)
+
+    async def slow(*args):
+        nonlocal now
+        now += 3500
+        people.offer("a", now, IMAGE, None, None)
+        return [PERSON]
+
+    monkeypatch.setattr("change.people.asyncio.to_thread", slow)
+    op, _ = await people.tick(FLOOR)
+    assert op["effectiveAt"] == instant(1000)
+    assert people.watches["a"].received == now

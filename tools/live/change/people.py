@@ -17,6 +17,7 @@ from register.check import drifted
 
 PERIOD = 500
 STALE = 3000
+VISIBLE_MS = 16000  # Matches the single-camera fade in the Live layer.
 Detect = Callable[[np.ndarray], list[Detection]]
 
 
@@ -234,9 +235,12 @@ class People:
             finally:
                 self.credit -= time.process_time() - start
             if self.watches.get(sid) is watch:
-                if ms() - stamp > STALE:
+                # A throttled inference can outlast the disconnect timeout
+                # while newer video is arriving. Age the result separately.
+                finished = ms()
+                if finished - watch.received > STALE:
                     self.retire(sid)
-                else:
+                elif finished - stamp < VISIBLE_MS:
                     if stamp >= watch.changed:
                         watch.clear = not boxes
                     ops.extend(watch.observe(sid, stamp, boxes, surfaces))
