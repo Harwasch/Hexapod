@@ -28172,6 +28172,230 @@
         "title": "SignatureZonesRequest",
         "type": "object"
       },
+      "SimBox": {
+        "properties": {
+          "pos": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Pos",
+            "type": "array"
+          },
+          "quat": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Quat",
+            "type": "array"
+          },
+          "size": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Size",
+            "type": "array"
+          },
+          "type": {
+            "const": "box",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "pos",
+          "quat",
+          "size"
+        ],
+        "title": "SimBox",
+        "type": "object"
+      },
+      "SimGround": {
+        "properties": {
+          "elevation": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Elevation",
+            "type": "array"
+          },
+          "ncol": {
+            "title": "Ncol",
+            "type": "integer"
+          },
+          "nrow": {
+            "title": "Nrow",
+            "type": "integer"
+          },
+          "pos": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Pos",
+            "type": "array"
+          },
+          "size": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Size",
+            "type": "array"
+          },
+          "type": {
+            "const": "hfield",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "nrow",
+          "ncol",
+          "pos",
+          "size",
+          "elevation"
+        ],
+        "title": "SimGround",
+        "type": "object"
+      },
+      "SimManifest": {
+        "properties": {
+          "objects": {
+            "items": {
+              "$ref": "#/components/schemas/SimObject"
+            },
+            "title": "Objects",
+            "type": "array"
+          },
+          "report": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Report"
+          },
+          "shell": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "box": "#/components/schemas/SimBox",
+                  "hfield": "#/components/schemas/SimGround",
+                  "mesh": "#/components/schemas/SimMesh"
+                },
+                "propertyName": "type"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/SimBox"
+                },
+                {
+                  "$ref": "#/components/schemas/SimMesh"
+                },
+                {
+                  "$ref": "#/components/schemas/SimGround"
+                }
+              ]
+            },
+            "title": "Shell",
+            "type": "array"
+          },
+          "units": {
+            "const": "m",
+            "title": "Units",
+            "type": "string"
+          },
+          "up": {
+            "const": "z",
+            "title": "Up",
+            "type": "string"
+          },
+          "version": {
+            "const": 1,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "up",
+          "units",
+          "shell",
+          "objects"
+        ],
+        "title": "SimManifest",
+        "type": "object"
+      },
+      "SimMesh": {
+        "properties": {
+          "type": {
+            "const": "mesh",
+            "title": "Type",
+            "type": "string"
+          },
+          "vertices": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Vertices",
+            "type": "array"
+          }
+        },
+        "required": [
+          "type",
+          "vertices"
+        ],
+        "title": "SimMesh",
+        "type": "object"
+      },
+      "SimObject": {
+        "properties": {
+          "friction": {
+            "title": "Friction",
+            "type": "number"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "mass": {
+            "title": "Mass",
+            "type": "number"
+          },
+          "movable": {
+            "title": "Movable",
+            "type": "boolean"
+          },
+          "parts": {
+            "items": {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            "title": "Parts",
+            "type": "array"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "movable",
+          "mass",
+          "friction",
+          "parts",
+          "version"
+        ],
+        "title": "SimObject",
+        "type": "object"
+      },
       "SiteBoundarySource": {
         "description": "Who drew a site's boundary. ``registration``: the union of every footprint its\npublished epochs have had, which a re-run fits to their current ones and may shrink\n(`registration.fit_site_boundary`). ``manual``: anybody else -- created, seeded or\nredrawn by hand (`PATCH /sites/{id}`) -- which registration only ever grows.",
         "enum": [
@@ -58266,6 +58490,85 @@
           }
         ],
         "summary": "Calibrate",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/sim/manifest": {
+      "get": {
+        "description": "What a simulated robot can drive on and bump into here. The first read of a place, or of\none that changed, queues the conversion: 404 `sim_pending` until it is done, then ask again.\n`X-Sim-Pending: 1` marks an answer whose changed objects are still being converted.",
+        "operationId": "manifest_api_v1_scenes__scene_id__sim_manifest_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimManifest"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "sceneViewer": []
+          }
+        ],
+        "summary": "Manifest",
         "tags": [
           "scenes"
         ]

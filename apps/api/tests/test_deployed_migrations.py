@@ -158,5 +158,5 @@ def test_released_0043_data_upgrades_to_head(
         assert enabled.pop(k["after"]) is False
         assert all(enabled.values())
         assert db.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
-            "0061_agent_consent"
+            "0062_sim_scenes"
         )

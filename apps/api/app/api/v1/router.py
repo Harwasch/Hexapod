@@ -42,6 +42,7 @@ from app.api.v1 import (
     scenarios,
     scene_library,
     scenes,
+    sim,
     sites,
     storage,
     system,
@@ -121,6 +122,7 @@ api_v1.include_router(tapo.router)
 api_v1.include_router(scene_library.router)
 api_v1.include_router(modeling.router)
 api_v1.include_router(modeling.shared)
+api_v1.include_router(sim.router)
 api_v1.include_router(places.router)
 api_v1.include_router(browser_pairing.router)
 api_v1.include_router(browser_camera.router)

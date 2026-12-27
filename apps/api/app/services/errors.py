@@ -2,10 +2,13 @@ from __future__ import annotations
 
 
 class NotFoundError(Exception):
-    def __init__(self, resource: str, identifier: object) -> None:
+    """A 404. `code`, where given, says machine-readably why (`sim_pending`)."""
+
+    def __init__(self, resource: str, identifier: object, *, code: str | None = None) -> None:
         super().__init__(f"{resource} {identifier} not found")
         self.resource = resource
         self.identifier = identifier
+        self.code = code
 
 
 class ConflictError(Exception):

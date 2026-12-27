@@ -79,9 +79,9 @@ COPY --from=uv /uv /uvx /bin/
 WORKDIR /app
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON=/usr/bin/python3.12 UV_PYTHON_DOWNLOADS=never
 COPY apps/api/pyproject.toml apps/api/uv.lock ./
-RUN uv sync --frozen --no-install-project --no-dev --extra modal --extra text
+RUN uv sync --frozen --no-install-project --no-dev --extra modal --extra text --extra sim
 COPY apps/api/ ./
-RUN uv sync --frozen --no-dev --extra modal --extra text
+RUN uv sync --frozen --no-dev --extra modal --extra text --extra sim
 
 FROM ubuntu:24.04 AS runtime
 # `colmap` for georeference's model_aligner (and pose, when it runs here); ffmpeg is not
@@ -108,6 +108,7 @@ RUN userdel --remove ubuntu 2>/dev/null || true; useradd --create-home --uid 100
 COPY --from=builder --chown=api:api /app /app
 COPY --chown=api:api tools/pipeline /app/tools/pipeline
 COPY --chown=api:api tools/captures /app/tools/captures
+COPY --chown=api:api tools/sim /app/tools/sim
 COPY --from=text-encoder /opt/text-encoder /opt/text-encoder
 # PIPELINE_DIR is also what app/config.REPO_ROOT would derive here (it is `/app` in this
 # image, so the default is already `/app/tools/pipeline`). Set anyway: it is the one line

@@ -80,6 +80,10 @@ modal = ["modal>=1.5.5"]
 # instead of ~700 MB. An extra like `modal`, installed by infra/api.Dockerfile; without it
 # (or without TEXT_ENCODER_DIR) the route answers 503 and the viewer searches by tags.
 text = ["onnxruntime>=1.20", "sentencepiece>=0.2"]
+# The Simulator's physics scenes: what tools/sim/worldops_sim needs beyond numpy and scipy, for
+# the child process app/worker/sim_scene.py starts. Never imported by the API or the worker, so
+# an install without it only fails to build physics scenes. Versions follow tools/sim.
+sim = ["mujoco>=4.2,<4.3", "coacd>=1.0.5", "fast-simplification>=0.1.7"]
 
 [dependency-groups]
 dev = [
