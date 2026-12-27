@@ -195,25 +195,30 @@ import Testing
 
   /// The phone sends 4 MiB ranges of the movie while it is still being written, and after
   /// Stop sends again only those whose hash changed. So closing the file must leave them alone,
-  /// except the first, which holds the header. Same HEVC settings and one-second fragments as
-  /// the recorder, without ARKit input.
+  /// except the first, which holds the header. Same writer, container and one-second fragments
+  /// as the recorder. JPEG frames, because the simulator encodes HEVC in software, too slowly.
   @Test(.tags(.appleOnly)) func closingTheMovieKeepsThePiecesAlreadySent() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
     let url = directory.appendingPathComponent("rgb.mov")
     let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-    let settings = CaptureVideoSettings(width: 1920, height: 1080)
-    let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings.outputSettings)
+    let (width, height) = (1920, 1080)
+    let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+      AVVideoCodecKey: AVVideoCodecType.jpeg,
+      AVVideoWidthKey: width,
+      AVVideoHeightKey: height,
+      AVVideoCompressionPropertiesKey: [AVVideoQualityKey: 0.5],
+    ])
     input.expectsMediaDataInRealTime = true
     input.mediaTimeScale = 1_000_000_000
     let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input,
       sourcePixelBufferAttributes: [
-        kCVPixelBufferWidthKey as String: settings.width,
-        kCVPixelBufferHeightKey as String: settings.height,
+        kCVPixelBufferWidthKey as String: width,
+        kCVPixelBufferHeightKey as String: height,
         kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
       ])
-    try #require(writer.canAdd(input), "Simulator cannot add the HEVC input")
+    try #require(writer.canAdd(input), "Simulator cannot add the video input")
     writer.add(input)
     writer.movieFragmentInterval = CMTime(seconds: 1, preferredTimescale: 600)
     guard writer.startWriting() else { throw writer.error ?? CaptureError.recordingFailed }
@@ -224,6 +229,7 @@ import Testing
     for i in 0..<300 {
       while !input.isReadyForMoreMediaData {
         guard writer.status == .writing, ContinuousClock.now < deadline else {
+          print("MEASURED movie pieces: stuck at frame \(i) with \(copies.count) pieces, \(writer.status.rawValue)")
           throw writer.error ?? CaptureError.recordingFailed
         }
         try await Task.sleep(for: .milliseconds(5))
@@ -248,7 +254,7 @@ import Testing
           copies.append(part)
         }
       }
-      if copies.count >= 8 { break }
+      if copies.count >= 16 { break }
     }
     input.markAsFinished()
     await writer.finishWriting()
