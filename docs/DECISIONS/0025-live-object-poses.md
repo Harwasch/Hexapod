@@ -38,6 +38,11 @@ OpenAPI and TypeScript at implementation time. No SQL migration or backfill.
   to confirm people have left before solving. One camera and the floor plane can
   resolve position and yaw. Discard frames after comparison. Store no people
   images, object crops, descriptors or track IDs.
+- Nothing in an object row or `object-pose` event may say who moved it: no person
+  or pet ids, no `seen-` element ids, no references to people rows or their
+  entered/lost events, and no people counts. The waiting-for-people check is an
+  in-memory gate only. The API rejects `live-object` writes that reference any
+  people element or event, and a test checks this.
 
 ## What counts as a move
 
@@ -70,6 +75,11 @@ current owner consent (`agentEnabled`) and working `LIVE_PEOPLE`. Refresh
 the proposed `X-Live-Moved: on` grant via `GET /sensors` every three seconds.
 Fail closed on missing permission. On withdrawal, clear buffers and retire overlays.
 
+**With `LIVE_PEOPLE` off there are no moved objects either.** A move is only
+solved once the people detector says the room is clear, so without it the
+worker publishes no object observations or moves, whatever `LIVE_MOVED` says.
+The owner may choose to leave people detection off; moved objects then stay off.
+
 The change worker uses operator-only `POST /versions/batch` at most once a
 second per place, up to 128 operations. Batch each transition's conditional
 upsert with an `object-pose` event referencing the live ID in `elementRefs`.
@@ -93,12 +103,15 @@ mesh from `GET /agent/versions/{n}/elements/{key}/mesh`. For matching as-built
 `GET /sim/manifest` parts, compose that delta after the owner offset and
 convert to physics coordinates `(x,−z,y)`. Seed once at reset. Label runs Simulated.
 
-## Expiry and release
+## Lifetime and release
 
-Propose **24 hours** from observation for poses, events and linked revisions.
-Relinking cannot extend expiry. Hide expired data immediately and purge on the
-existing retention sweep even when disabled. Leave model history and the
-separate people retention decision untouched.
+Object poses are not data about people, so they do not expire. The current live
+pose stays until a newer sighting, an owner edit or a model change replaces it;
+a moved chair never snaps back on a timer. Viewers show its age from `lastSeen`,
+so an old pose reads as old. Move events stay in the place's history like other
+scene events and follow the existing place retention (deleting the place).
+The 24-hour people expiry (`LIVE_PEOPLE_RETENTION_HOURS`) does not touch
+`live-object` rows, and a test checks that.
 
 Freeze thresholds before testing unseen rooms, cameras and objects. For
 **at least 18 of 20 moves**, the viewer must receive the correct key within
@@ -106,5 +119,5 @@ Freeze thresholds before testing unseen rooms, cameras and objects. For
 single-camera turns, report wrapped yaw error and count abstentions as misses.
 Allow **at most one false move per simulated day** under traffic, occlusion,
 lighting changes and rebuilds, and **zero object claims on zero-object places**.
-Exercise consent withdrawal, racing edits, relinks, replay and expiry. Keep
+Exercise consent withdrawal, racing edits, relinks, replay, and that people expiry leaves objects intact. Keep
 the flag off until all gates pass.
