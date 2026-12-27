@@ -31,7 +31,8 @@ image = (
     .apt_install("git", "libgl1", "libglib2.0-0")
     .pip_install("torch==2.5.1", "torchvision==0.20.1", "xformers==0.0.28.post3")
     .pip_install(f"git+https://github.com/ByteDance-Seed/Depth-Anything-3@{DA3_COMMIT}")
-    .pip_install("huggingface_hub>=0.25", "pillow>=10", "numpy>=1.26")
+    # DA3 imports addict but its pyproject does not declare it.
+    .pip_install("huggingface_hub>=0.25", "pillow>=10", "numpy>=1.26", "addict")
     .run_function(download)
 )
 
@@ -69,10 +70,13 @@ class Vision:
             }
             if metric:
                 m = self.metric.inference(frames[:1])
-                k = np.asarray(m.intrinsics, np.float32)[0]
+                metric_depth = np.asarray(m.depth, np.float32)[0]
+                # DA3METRIC predicts no camera (its intrinsics are None), so take the
+                # focal from DA3-BASE's first camera, rescaled to the metric depth's width.
+                k = out["intrinsics"][0]
+                focal = (k[0, 0] + k[1, 1]) / 2 * metric_depth.shape[1] / out["depth"].shape[2]
                 # DA3 README: metric_depth = focal * net_output / 300, focal in pixels.
-                focal = (k[0, 0] + k[1, 1]) / 2
-                out["metric"] = np.asarray(m.depth, np.float32)[0] * focal / 300
+                out["metric"] = metric_depth * focal / 300
         data = io.BytesIO()
         np.savez(data, **out)
         return data.getvalue()
