@@ -1,0 +1,110 @@
+# 0025. Keep live object poses separate from the owner's model
+
+Proposed 2026-12-27 for review by the coordinator, modeling and Simulator teams.
+All scene routes below are relative to `/api/v1/scenes/{id}`.
+
+Use only visible floor objects from the latest committed [agent model](../mcp-tools.md#objects)
+with `movable: true`, `hinge: null`, a box and a footprint. Exclude the shell.
+A plain scan has zero candidates. Even if a camera sees a change, emit no
+object observations or move claims there.
+
+## One live element per place and key
+
+Reuse `scene_elements`, `scene_events` and `scene_versions` for atomic writes,
+replay and room recovery on the [place clock](0024-lasting-places.md). Add an
+optional typed `livePose` to element JSON and extend the source enum. Regenerate
+OpenAPI and TypeScript at implementation time. No SQL migration or backfill.
+
+- Reserve `id: live-object:<key>`, `layer: live-objects`, `source: live-object`.
+  Copy `class` from `agent:model:<key>`. In `livePose`, store `key` (string),
+  `agentVersion` (integer model number when linked) and `elementVersion`
+  (integer scene revision of that agent element). The live row gets its own
+  scene `version`. Unrelated model changes leave the link valid.
+- Element `pose` is the absolute oriented box centre and rotation in right-handed
+  place metres, seven finite numbers `[x,y,z,0,sin(a/2),0,cos(a/2)]`. Yaw
+  `a` ranges over `[-π,π)` radians and turns +X toward −Z about +Y. Zero aligns local
+  and place axes. `bounds` holds world min XYZ then max XYZ in metres.
+- In `livePose`, `state` is a string enum defined below. `since` and `lastSeen`
+  are UTC ISO instants of first and latest confirmation of this pose.
+  `confidence` (float 0–1) estimates the probability of the correct key and
+  centre within 5.08 cm, calibrated on separate development trials. Withhold
+  the pose if yaw is ambiguous. Confirmed poses have `provenance: inferred`. Other
+  states carry the last pose for inspection with `unknown` provenance and zero
+  confidence.
+- Keep only `evidenceRefs` strings `<sensor UUID>:<frame ms>` for empty,
+  object-occupied and settled views in that order, plus integer `calibrationVersion`
+  and string `solverVersion` in `livePose`. Compare each registered fixed
+  camera's own recent real views in memory. Wait for the [people detector](../live-people.md)
+  to confirm people have left before solving. One camera and the floor plane can
+  resolve position and yaw. Discard frames after comparison. Store no people
+  images, object crops, descriptors or track IDs.
+
+## What counts as a move
+
+First confirmation creates `observed`. A settled translation or turn beyond
+measured jitter sets `moved` and resets `since`. Only this transition emits a
+move. Agreement refreshes `lastSeen` and evidence silently. Conflicting views
+or lost calibration set an existing row to `unsure`. Fresh confirmation of
+the last pose restores `observed`. Never infer removal from occlusion.
+
+On publication or restore, keep unchanged rows. A reshaped key becomes
+`unsure` and needs a new baseline. A missing key becomes `orphaned`. Compare
+its last linked **model** geometry with unclaimed eligible keys of the same
+class. Require a unique one-to-one match. Propose intersection over union
+≥ 0.8 for both oriented box volume and XZ footprint area, subject to validation
+on development rebuilds. Leave ambiguous matches orphaned. Atomically mark
+the old key `retired` and the new one `relinked`, recording both in the event.
+A returning key must pass the same checks to become `relinked`. Require a
+fresh `observed` baseline before applying either match. Never transfer edits
+or count a rebuild as movement.
+
+An owner edit retires the affected overlay in the same transaction. Hidden,
+fixed or manually positioned objects stay excluded while that override holds.
+Only the owner controls `offset` and `POST /agent/versions/{n}/edits`. Live
+and simulated poses never enter that save path.
+
+## Delivery
+
+Require API `LIVE_MOVED` (`off` by default, founder-only `owner` or `on`),
+current owner consent (`agentEnabled`) and working `LIVE_PEOPLE`. Refresh
+the proposed `X-Live-Moved: on` grant via `GET /sensors` every three seconds.
+Fail closed on missing permission. On withdrawal, clear buffers and retire overlays.
+
+The change worker uses operator-only `POST /versions/batch` at most once a
+second per place, up to 128 operations. Batch each transition's conditional
+upsert with an `object-pose` event referencing the live ID in `elementRefs`.
+Its payload carries source, state, previous/current pose and evidence refs.
+Under the scene lock recheck flags, consent time, eligibility, model and
+calibration versions, observation order and live `expectedVersion`. Reject
+stale batches with 409 and reload. Only the API reconciles model changes.
+Coalesce unchanged confirmations to one per key per hour.
+
+Scene viewers read `GET /snapshot`, `/elements` and `/events` with `at` and
+`as_believed_at`, and `GET /versions` with the latter. Use observation or
+transition time for `effectiveAt`, commit time for knowledge. After commit,
+broadcast reliable worker [`state`](../live-protocol.md) upserts and events in
+revision order. Fetch a snapshot on join, seek, gap or model change.
+
+Web and Simulator join by key and element revision. Only `observed` and
+`moved` reposition the object. Show the owner Live, time and confidence,
+or the unresolved state alongside the unchanged model. Apply
+`livePoseTransform × inverse(modelBoxTransform)` once to the offset-adjusted
+mesh from `GET /agent/versions/{n}/elements/{key}/mesh`. For matching as-built
+`GET /sim/manifest` parts, compose that delta after the owner offset and
+convert to physics coordinates `(x,−z,y)`. Seed once at reset. Label runs Simulated.
+
+## Expiry and release
+
+Propose **24 hours** from observation for poses, events and linked revisions.
+Relinking cannot extend expiry. Hide expired data immediately and purge on the
+existing retention sweep even when disabled. Leave model history and the
+separate people retention decision untouched.
+
+Freeze thresholds before testing unseen rooms, cameras and objects. For
+**at least 18 of 20 moves**, the viewer must receive the correct key within
+**5 s** of the object settling, with centre error **≤ 5.08 cm**. Include
+single-camera turns, report wrapped yaw error and count abstentions as misses.
+Allow **at most one false move per simulated day** under traffic, occlusion,
+lighting changes and rebuilds, and **zero object claims on zero-object places**.
+Exercise consent withdrawal, racing edits, relinks, replay and expiry. Keep
+the flag off until all gates pass.
