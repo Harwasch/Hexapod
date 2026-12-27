@@ -16,8 +16,7 @@ from movers.single import GAP_MS, Mount, Tracks, Trigger, different
 from register.check import drifted
 
 PERIOD = 500
-STALE = 3000
-VISIBLE_MS = 16000  # Matches the single-camera fade in the Live layer.
+VISIBLE_MS = 60000  # Same last-observation limit as the Live layer.
 Detect = Callable[[np.ndarray], list[Detection]]
 
 
@@ -194,14 +193,14 @@ class People:
     async def tick(self, surfaces: list[Box]) -> list[Message]:
         now = ms()
         for sid, watch in list(self.watches.items()):
-            if watch.received >= 0 and now - watch.received > STALE:
+            if watch.received >= 0 and now - watch.received >= VISIBLE_MS:
                 self.retire(sid)
                 continue
             watch.sample()
             if change := watch.settled(sid):
                 self.pending.append(change)
             for track in watch.tracks.active.copy():
-                if track.missed and now - track.stamp > GAP_MS:
+                if now - track.stamp >= VISIBLE_MS or (track.missed and now - track.stamp > GAP_MS):
                     self.pending.extend(lost(track.key, track.kind, now))
                     watch.tracks.active.remove(track)
         ops, self.pending = self.pending, []
@@ -240,7 +239,7 @@ class People:
                 # A throttled inference can outlast the disconnect timeout
                 # while newer video is arriving. Age the result separately.
                 finished = ms()
-                if finished - watch.received > STALE:
+                if finished - watch.received >= VISIBLE_MS:
                     self.retire(sid)
                 elif finished - stamp < VISIBLE_MS:
                     if stamp >= watch.changed:

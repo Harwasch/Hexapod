@@ -87,7 +87,9 @@ async def test_budget_fairness_stale_cleanup_and_failure(monkeypatch):
     for i in "abc":
         op, _ = await people.tick(FLOOR)
         assert op["element"]["evidenceRefs"] == [f"{i}:1000"]
-    now += 4000
+    now += 59000
+    assert not await people.tick(FLOOR)
+    now += 1000
     assert len(await people.tick(FLOOR)) == 6
     assert not people.watches
     r.calibrate([sensor("a")])
@@ -281,3 +283,30 @@ async def test_only_an_explicit_roster_grant_starts_detection(monkeypatch, decis
             assert r.people is None
     finally:
         await writer.close()
+
+
+async def test_slow_check_keeps_the_fix_until_negative_evidence_or_timeout(monkeypatch):
+    now = 1000
+    monkeypatch.setattr("change.people.ms", lambda: now)
+    detector = Mock(return_value=[PERSON])
+    people = People(detector)
+    people.calibrate([sensor("a")])
+    people.offer("a", now, IMAGE, None, None)
+    first, _ = await people.tick(FLOOR)
+    people.credit = -5
+    now += 26000
+    people.offer("a", now, IMAGE[::-1], None, None)
+    assert not await people.tick(FLOOR)
+    people.credit = 5
+    detector.return_value = []
+    remove, _ = await people.tick(FLOOR)
+    assert remove["id"] == first["element"]["id"]
+    detector.return_value = [PERSON]
+    now += 500
+    people.offer("a", now, IMAGE, None, None)
+    again, _ = await people.tick(FLOOR)
+    people.credit = -5
+    now += 60000
+    people.offer("a", now, IMAGE, None, None)
+    remove, _ = await people.tick(FLOOR)
+    assert remove["id"] == again["element"]["id"]
