@@ -59,9 +59,14 @@ class Option:
     label: str
     overrides: dict[str, dict[str, Any]]
     needs_focus: bool = False
+    #: Shown to people. The others stay runnable, for jobs already queued and the bench.
+    offered: bool = True
 
 
 #: The automatic build is the recipe's own parameters; each option overrides them.
+#: On a real scan (2026-12-27, held-out photos, same cameras) Focus area scored 25.0 dB
+#: where the automatic build scored 23.1. More detail and Sharper texture gained nothing
+#: and More detail broke thin objects, so they are not offered.
 AUTO = Option("auto", "Automatic", {})
 OPTIONS: tuple[Option, ...] = (
     Option(
@@ -76,6 +81,7 @@ OPTIONS: tuple[Option, ...] = (
                 "fine_triangles": 1_500_000,
             },
         },
+        offered=False,
     ),
     Option(
         "texture",
@@ -84,6 +90,7 @@ OPTIONS: tuple[Option, ...] = (
             "normalize": {"max_frames": 450},
             "mesh": {"max_texture_size": 8192, "fine_texture": None},
         },
+        offered=False,
     ),
     Option(
         "area",

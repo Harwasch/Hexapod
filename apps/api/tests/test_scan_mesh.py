@@ -259,17 +259,17 @@ def finished_build(client: TestClient, db: Session) -> tuple[str, uuid.UUID, Sce
     return place, scan, row
 
 
-def test_improve_options_price_each_option_as_a_range(client: TestClient, db: Session) -> None:
+def test_only_the_option_that_improves_a_scan_is_offered(client: TestClient, db: Session) -> None:
     place, scan, _ = finished_build(client, db)
     response = client.get(f"{ROOT}/{place}/scans/{scan}/improve-options", headers=PHONE)
     assert response.status_code == 200, response.text
     options = response.json()["options"]
-    assert [o["id"] for o in options] == ["detail", "texture", "area"]
-    assert [o["label"] for o in options] == ["More detail", "Sharper texture", "Focus area"]
+    assert [o["id"] for o in options] == ["area"]
+    assert [o["label"] for o in options] == ["Focus area"]
     for option in options:
         low, high = option["usd"]
         assert 0 < low < high < 20 and option["minutes"] > 0
-    assert [o["needsFocus"] for o in options] == [False, False, True]
+    assert [o["needsFocus"] for o in options] == [True]
 
 
 def test_improve_queues_a_photo_mesh_variant(client: TestClient, db: Session) -> None:
