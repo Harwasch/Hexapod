@@ -31,6 +31,7 @@ vi.mock("./stage", () => ({
   stage: () => ({
     surfaces: { receive, reset, disconnected: vi.fn(), place: vi.fn() },
     previewMesh,
+    invalidate: vi.fn(),
     packet: () => undefined,
     leave: () => undefined,
     join: () => undefined,

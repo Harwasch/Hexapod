@@ -1,7 +1,8 @@
 import { Room, RoomEvent, Track, type RemoteParticipant, type RemoteTrack } from "livekit-client";
 import type { components } from "@twin/contracts";
 import { decode, offset, presets, type Level } from "@twin/live";
-import { SceneError, sceneBase, sceneHeaders, wakeLive, type Failure } from "./api";
+import { placed } from "./layers/liveLens";
+import { browserCamera, SceneError, sceneBase, sceneHeaders, wakeLive, type Failure } from "./api";
 import { memory, type Delta, type Snapshot } from "./store";
 import { stage } from "./stage";
 import { previewCache } from "./previews";
@@ -74,12 +75,22 @@ export function join(
   );
   // One budget for the manifest and the coarse level together.
   const lodDeadline = Date.now() + LOD_FALLBACK_MS;
-  const view = stage(host, state, preview, api, { lod: manifest(), bytes, lodDeadline });
   const room = new Room();
   let name = "Scene",
     status = "Connecting",
     closed = false;
   const sensors = new Map<string, Sensor>();
+  let browserAllowed = false;
+  let checking = false;
+  const view = stage(host, state, preview, api, {
+    lod: manifest(),
+    bytes,
+    lodDeadline,
+    cameraSource(id) {
+      const s = sensors.get(id);
+      return status === "Online" && s && placed(s, browserAllowed) ? s : undefined;
+    },
+  });
   // Discovery may precede the roster. Suppress only previously admitted
   // publishers whose identity has been retired by a place correction.
   let admitted = new Set<string>();
@@ -145,6 +156,8 @@ export function join(
     }
   }
   function notify() {
+    if (!closed && Array.from(sensors.values()).some((s) => s.track && isCamera(s.kind)))
+      view.invalidate();
     if (!closed)
       update(
         name,
@@ -214,13 +227,24 @@ export function join(
       }
     }
     admitted = current;
+    // Reuse the authenticated, place-specific off/owner/on decision. Check
+    // only while a browser camera is present and fail closed on errors.
+    if (!list.some((s) => s.kind === "browser" && s.calibration)) browserAllowed = false;
+    else if (!checking) {
+      checking = true;
+      void browserCamera(scene.id, abort.signal).then((offer) => {
+        checking = false;
+        browserAllowed = typeof offer?.test === "boolean";
+        if (!closed) view.invalidate();
+      });
+    }
     for (const info of list) {
       retired.delete(info.id);
       const item = sensor(info.id);
       item.kind = info.kind;
       item.name = info.name;
       item.bridge = info.bridge;
-      item.replayable = !info.bridge;
+      item.replayable = !info.bridge && info.kind !== "browser";
       item.simulated = info.simulated ?? false;
       item.color = info.kind === "phone" ? 0xffb400 : 0x4389ff;
       item.deviceId = (info as { deviceId?: string | null }).deviceId ?? null;

@@ -48,6 +48,7 @@ export function SensorPanel({
       t.attach(v);
       session.view.video(s.id, v);
       return () => {
+        session.view.video(s.id, undefined);
         t.detach(v);
       };
     }
@@ -139,7 +140,7 @@ export function SensorPanel({
           style={{ visibility: cursor === null ? "visible" : "hidden" }}
         />
         {cursor !== null && <canvas ref={replay} width="240" height="135" />}
-        {cursor !== null && <span>{s.bridge ? "Live only" : "Replay"}</span>}
+        {cursor !== null && <span>{s.replayable ? "Replay" : "Live only"}</span>}
       </div>
       {/* The track is here, its first frame not yet: hold the preview's place. */}
       {!offline && cursor === null && !!s.track && !size.width && (

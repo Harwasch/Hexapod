@@ -43,7 +43,7 @@ export function stage(
   state: ReturnType<typeof memory>,
   preview: Context["preview"],
   read: Context["read"],
-  options: Pick<Context, "lod" | "bytes" | "lodDeadline"> = {},
+  options: Pick<Context, "lod" | "bytes" | "lodDeadline" | "cameraSource"> = {},
 ) {
   const scene = new T.Scene();
   // Spark filters projected footprints itself. Multisampling the full transparent
@@ -176,6 +176,12 @@ export function stage(
       if (cut) bounds();
       cutaway.update(cut, camera.position, room);
       surfaces.group.visible = at === null && active.Photo.group.visible;
+      // Resolve the final scan transforms after place overlays. Current video
+      // belongs only to the live head, never to replay or the simulator.
+      const scan = active.Photo.group.visible ? active.Photo.group : active.Mesh.group;
+      layersByName.Live.project?.(
+        at === null && active.Live.group.visible && scan.visible ? scan : undefined,
+      );
       renderer.render(scene, camera);
       // Pending scans have no world position. Show their measured triangles
       // through the latest local camera in an isolated depth buffer region.
@@ -342,6 +348,7 @@ export function stage(
   const unsubscribe = state.store.subscribe(invalidate);
   return {
     samples,
+    invalidate,
     surfaces,
     scale: () => scale,
     watchScale: (update: () => void) => {
@@ -434,7 +441,7 @@ export function stage(
       }
     },
     video(id: string, v?: HTMLVideoElement) {
-      if (v) layers.forEach((l) => l.video?.(id, v));
+      layers.forEach((l) => l.video?.(id, v));
       wake.video(id, v);
     },
     leave(id: string) {
