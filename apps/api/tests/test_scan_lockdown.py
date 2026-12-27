@@ -970,3 +970,31 @@ def test_a_camera_link_lets_one_phone_scan_one_place_and_nothing_else(
     # A sensor of another place cannot be named.
     wrong = camera_path(place, f"/{uuid.uuid4()}/recordings")
     assert locked.post(wrong, headers=phone, json=recording).status_code == 404
+
+
+def test_vision_joins_with_a_service_key_when_phone_attempts_are_exhausted(
+    locked: TestClient, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+    import secrets
+
+    settings = get_settings()
+    live = secrets.token_urlsafe(32)
+    monkeypatch.setattr(settings, "livekit_url", "ws://127.0.0.1:1")
+    monkeypatch.setattr(
+        settings, "api_service_keys", "live=" + hashlib.sha256(live.encode()).hexdigest()
+    )
+    monkeypatch.setattr(
+        settings,
+        "api_phone_app_key_hash",
+        phone_key.hash_key(PHONE_KEY, salt=secrets.token_bytes(16), iterations=1000),
+    )
+    wrong = bearer(secrets.token_urlsafe(32))
+    path = f"{ROOT}/{world.place}/token"
+    worker = {"role": "worker", "worker": "vision"}
+    for _ in range(ratelimit.PHONE_KEY.burst):
+        assert locked.post("/api/v1/phone/check", headers=wrong).status_code == 401
+    assert locked.post(path, headers=wrong, json=worker).status_code == 429
+    assert locked.post(path, headers=bearer(live), json=worker).status_code == 200
+    assert locked.delete(f"{ROOT}/{world.place}", headers=bearer(live)).status_code == 403
+    assert locked.post("/api/v1/phone/check", headers=wrong).status_code == 429
