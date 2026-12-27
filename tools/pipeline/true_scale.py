@@ -175,7 +175,18 @@ def measure(poses: Path, lidar: Lidar) -> dict[str, Any]:
     cameras = {c.id: c for c in model.cameras}
     centre = np.median(model.centres(), axis=0) if images else np.zeros(3)
     report: dict[str, Any] = {"factor": 1.0, "centre": centre.tolist(), "reason": None}
+    views = [
+        _view(i, cameras[i.camera_id], lidar)
+        for i in images
+        if f"{Path(i.name).stem}.depth" in lidar
+    ]
+    path = path_factor(views)
+    if path is not None and path[1] >= MIN_PAIRS:
+        report["path"], report["pairs"] = round(path[0], 4), path[1]
     points = sfm.read_points3d(poses / "points3D.bin")
+    if len(points) == 0:
+        # Cameras straight from the phone's tracking come without points.
+        return {**report, "pointCount": 0, "reason": "too few matched points with LiDAR"}
     rows, which, whose = observed(points, images, cameras, lidar)
     wide = _widest(points, {i.id: i.centre for i in images})[which] >= MIN_ANGLE_DEG
     rows, whose = rows[wide], whose[wide]
@@ -188,15 +199,8 @@ def measure(poses: Path, lidar: Lidar) -> dict[str, Any]:
     half = whose < np.median(whose)
     if half.any() and not half.all():
         report["halves"] = [round(float(np.median(ratio[h])), 4) for h in (half, ~half)]
-    views = [
-        _view(i, cameras[i.camera_id], lidar)
-        for i in images
-        if f"{Path(i.name).stem}.depth" in lidar
-    ]
-    path = path_factor(views)
     if path is None or path[1] < MIN_PAIRS:
         return {**report, "reason": "the phone moved too little to check its path"}
-    report["path"], report["pairs"] = round(path[0], 4), path[1]
     if abs(by_points - path[0]) > AGREE:
         return {**report, "reason": "the two LiDAR comparisons disagree"}
     if abs(by_points - 1) > MAX_CORRECTION:

@@ -340,37 +340,39 @@ def seed_model(
     (output / "points3D.txt").write_text("")
 
 
-def pose(ctx: StageContext) -> StageOutcome:
-    metadata = json.loads(ctx.input("frames_meta.json").read_text())
-    if metadata.get("format") not in ("hex-capture-v1", "hex-capture-v2"):
-        raise ValueError("ARKit pose input is not a capture bundle")
-    records = metadata["arkit"]
-    previous = -1.0
-    for i, record in enumerate(records):
-        previous = bundle.validate_frame(record, i, previous)
-    tracked = [record for record in records if record["trackingState"] == "normal"]
-    excluded = dict(Counter(r["trackingState"] for r in records if r["trackingState"] != "normal"))
-    minimum = max(2, int(ctx.param("min_tracked_frames", MIN_TRACKED_FRAMES)))
-    if len(tracked) < minimum:
-        raise ValueError(
-            f"capture bundle has {len(tracked)} of {len(records)} frames with normal "
-            f"ARKit tracking; at least {minimum} are needed"
-        )
-    tracking = {
-        "total": len(records),
-        "normal": len(tracked),
-        "excluded": len(records) - len(tracked),
-        "excludedByState": excluded,
-    }
+def tracked_model(
+    ctx: StageContext, frames: list[dict[str, Any]], output: Path, suffix: str
+) -> None:
+    """The phone's own cameras as a COLMAP model without points: no features, no matching."""
+    seed = ctx.work_dir / "arkit-seed"
+    seed.mkdir(parents=True, exist_ok=True)
+    cameras, images = [], []
+    for n, frame in enumerate(frames, 1):
+        k = bundle.matrix(frame["intrinsics"], 3)
+        rotation, translation = bundle.world_to_camera(bundle.matrix(frame["transform"], 4))
+        size = f"{frame['imageWidth']} {frame['imageHeight']}"
+        params = " ".join(str(float(v)) for v in (k[0, 0], k[1, 1], k[0, 2], k[1, 2]))
+        pose = " ".join(str(float(v)) for v in (*bundle.quaternion(rotation), *translation))
+        cameras.append(f"{n} PINHOLE {size} {params}\n")
+        images.append(f"{n} {pose} {n} {bundle.frame_name(frame['index'], suffix)}\n\n")
+    (seed / "cameras.txt").write_text("".join(cameras))
+    (seed / "images.txt").write_text("".join(images))
+    (seed / "points3D.txt").write_text("")
+    output.mkdir(parents=True, exist_ok=True)
+    convert = ["colmap", "model_converter", "--input_path", str(seed)]
+    ctx.run([*convert, "--output_path", str(output), "--output_type", "BIN"])
+
+
+def _solve(
+    ctx: StageContext, tracked: list[dict[str, Any]], out: Path, suffix: str
+) -> tuple[sfm.Model, dict[str, Any]]:
+    """Points matched between the photos, then the cameras refined with them."""
     image_list = ctx.work_dir / "arkit-images.txt"
-    # Normalize chose the extension from the frame size; the names it wrote are the truth.
-    suffix = Path(metadata["frames"][0]["name"]).suffix if metadata.get("frames") else ".png"
     image_list.write_text("".join(bundle.frame_name(r["index"], suffix) + "\n" for r in tracked))
     frames = ctx.input("frames")
     database = ctx.work_dir / "arkit.db"
     database.unlink(missing_ok=True)
     seed = ctx.work_dir / "arkit-seed"
-    out = ctx.output("poses")
     argv = sfm.feature_extractor_argv(
         database,
         frames,
@@ -442,6 +444,43 @@ def pose(ctx: StageContext) -> StageOutcome:
             model = sfm.read_model(out)
         else:
             arkit_refine.verify(model, tracked, None, suffix=suffix)
+    return model, refinement
+
+
+def pose(ctx: StageContext) -> StageOutcome:
+    metadata = json.loads(ctx.input("frames_meta.json").read_text())
+    if metadata.get("format") not in ("hex-capture-v1", "hex-capture-v2"):
+        raise ValueError("ARKit pose input is not a capture bundle")
+    records = metadata["arkit"]
+    previous = -1.0
+    for i, record in enumerate(records):
+        previous = bundle.validate_frame(record, i, previous)
+    tracked = [record for record in records if record["trackingState"] == "normal"]
+    excluded = dict(Counter(r["trackingState"] for r in records if r["trackingState"] != "normal"))
+    minimum = max(2, int(ctx.param("min_tracked_frames", MIN_TRACKED_FRAMES)))
+    if len(tracked) < minimum:
+        raise ValueError(
+            f"capture bundle has {len(tracked)} of {len(records)} frames with normal "
+            f"ARKit tracking; at least {minimum} are needed"
+        )
+    tracking = {
+        "total": len(records),
+        "normal": len(tracked),
+        "excluded": len(records) - len(tracked),
+        "excludedByState": excluded,
+    }
+    # Normalize chose the extension from the frame size; the names it wrote are the truth.
+    suffix = Path(metadata["frames"][0]["name"]).suffix if metadata.get("frames") else ".png"
+    out = ctx.output("poses")
+    if bool(ctx.param("solve", True)):
+        model, refinement = _solve(ctx, tracked, out, suffix)
+    else:
+        # A build while the scan still records: the phone's tracking is good to a few
+        # centimetres at once, and solving takes longer than the texture.
+        tracked_model(ctx, tracked, out, suffix)
+        model, refinement = sfm.read_model(out), arkit_refine.empty_report("disabled")
+        if model.registered != len(tracked):
+            raise ValueError("the tracked cameras did not all reach the model")
     if refinement.get("reprojectionBeforePx") is None:
         refinement["reprojectionBeforePx"] = model.mean_reprojection_error
     (out / "poses.json").write_text(

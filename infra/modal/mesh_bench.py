@@ -5,7 +5,8 @@
         --upload captures/<...>/ [--segments captures/bundles/<bundle>/live/] \
         [--variants old,new,nofill]
 
-Leave --poses out to run this checkout's pose stage on the frames first, as the recipe does.
+Leave --poses out to run this checkout's pose stage on the frames first, as the recipe does;
+with --tracked it keeps the phone's own cameras instead of solving them.
 
 Every tenth frame is held out of the pose model the build sees, so it reaches neither
 depth nor texture. Photo depth is estimated once and shared. Each variant runs the real
@@ -414,11 +415,12 @@ def _download(prefix, target):
 @app.function(
     image=pose_image, secrets=[SECRET], cpu=4, memory=8192, timeout=7200, ephemeral_disk=524288
 )
-def repose(volume_id, frames, meta, scale_limit=0.0):
+def repose(volume_id, frames, meta, scale_limit=0.0, solve=True):
     """The recipe's pose stage from this checkout, written to the volume as `poses`.
 
     `scale_limit`: stand-in for `arkit_refine.MAX_SCALE_DELTA`, to see what a refinement
-    the real limit refuses is worth.
+    the real limit refuses is worth. `solve` off: the phone's own cameras, as the build
+    during a scan uses them.
     """
     sys.path[:0] = ["/opt/pipeline", "/opt/captures"]
     import subprocess
@@ -439,7 +441,7 @@ def repose(volume_id, frames, meta, scale_limit=0.0):
         work_dir = root / "work"
 
         def param(self, key, default=None):
-            return default
+            return solve if key == "solve" else default
 
         def input(self, key):
             return root / ("meta/frames_meta.json" if key == "frames_meta.json" else key)
@@ -847,6 +849,7 @@ def main(
     segments="",
     solves: int = 0,
     scale_limit: float = 0.0,
+    tracked: bool = False,
 ):
     names = variants.split(",")
     target = Path(out)
@@ -864,7 +867,7 @@ def main(
     with modal.Volume.ephemeral() as volume:
         volume_id = volume.object_id
         if not poses:
-            posed = repose.remote(volume_id, frames, meta, scale_limit)
+            posed = repose.remote(volume_id, frames, meta, scale_limit, not tracked)
             (target / "pose.json").write_text(json.dumps(posed, indent=1))
             print("posed", posed)
         ready = prepare.remote(volume_id, frames, poses, meta, upload, segments)
