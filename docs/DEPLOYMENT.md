@@ -606,7 +606,17 @@ Independent archived captures and their R2 objects survive scene deletion.
   the media path saves. Drain sessions and stop the old supervisor before
   relocating. The bootstrap only destroys stopped services machines outside
   `primary_region` so the deploy can recreate one there. It has no
-  public listener. Keep one machine per app.
+  public listener. Keep one machine for the room.
+- **One live builder per scan.** `hex-scene-services` is a pool of six machines
+  (`flyctl scale count` in `scene-room.yml`), stopped until needed. A wake keeps
+  one idle builder up; a scan takes it, and the next wake or waiting scan starts
+  another. The API assigns scans in memory
+  (`apps/api/app/services/live_builders.py`), so it must stay one machine. With
+  all six busy, builders share up to `MAX_SCENES` each (twelve scans), and later
+  scans wait. A silent builder's scan moves to another after 30 seconds.
+  **Deploy the API before the services, and roll the services back before the
+  API**: a builder refuses an API that does not assign scans and logs
+  `discovery_failed` with `NotAssigned`.
   The supervisor polls `GET /api/v1/scenes/active` every two seconds. Only
   connected, non-retired sensors count. Stop ends recording while observation
   may continue. Empty scenes retain a slot for 30 seconds. `MAX_SCENES` defaults

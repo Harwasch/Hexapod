@@ -3,6 +3,7 @@ import subprocess
 from unittest.mock import MagicMock
 from uuid import uuid4
 
+import pytest
 from supervisor import __main__ as service
 
 
@@ -245,6 +246,26 @@ def test_discovery_reads_the_wanted_age_header(monkeypatch):
     for bad in ("", "nan", "-1", "x", None):
         response.headers = {"X-Live-Wanted-Age": bad} if bad is not None else {}
         assert service.discover("https://api").wanted_age is None
+
+
+def test_a_builder_says_who_it_is_and_refuses_an_api_that_does_not_assign(monkeypatch):
+    monkeypatch.setenv("API_WRITE_TOKEN", "t" * 20)
+    sid = str(uuid4())
+    call = MagicMock()
+    response = call.return_value.__enter__.return_value
+    response.read.return_value = json.dumps([sid])
+    response.headers = {"X-Live-Builder": "m1"}
+    monkeypatch.setattr(service, "urlopen", call)
+    assert service.discover("https://api", "m1", 2, [sid, "x"]) == [sid]
+    sent = dict(call.call_args.args[0].header_items())
+    assert sent["X-live-builder"] == "m1" and sent["X-live-builder-slots"] == "2"
+    assert sent["X-live-builder-scenes"] == sid + ",x"
+    # An older API answers every scene to every machine.
+    response.headers = {}
+    with pytest.raises(service.NotAssigned):
+        service.discover("https://api", "m1")
+    # Outside Fly there is one supervisor and it takes them all.
+    assert service.discover("https://api") == [sid]
 
 
 def test_api_latency_is_logged_without_identifiers(tmp_path, capsys):

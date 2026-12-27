@@ -2,9 +2,11 @@
 
 import asyncio
 import base64
+import hmac
 import logging
 import re
 from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Annotated, Any
 from uuid import UUID, uuid4
@@ -27,7 +29,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session, defer, sessionmaker
 
 from app.api.deps import DbSession, RequireWriteOrPhoneKey, SettingsDep, require_scene_operator
-from app.api.scene_access import RequireBuild, Scope, viewer
+from app.api.scene_access import RequireBuild, Scope, Viewer, viewer
 from app.models import Capture
 from app.models.base import utcnow
 from app.models.scene import (
@@ -45,6 +47,7 @@ from app.services import (
     activity,
     browser_pairing,
     keyframes,
+    live_builders,
     live_wake,
     place_graph,
     place_lod,
@@ -450,20 +453,65 @@ def scan_starts(device: Scope, db: DbSession, response: Response) -> list[tuple[
     return [(place, scan) for place, scan in db.execute(stmt)]
 
 
+@dataclass(frozen=True)
+class LiveBuilder:
+    name: str
+    slots: int
+    held: frozenset[UUID]
+
+
+def live_builder(
+    request: Request, settings: SettingsDep, credentials: Viewer
+) -> LiveBuilder | None:
+    """The scene services machine polling, if it is one (tools/live/supervisor).
+
+    Read from the raw headers, not declared: this is between two of our own services, not
+    part of the public contract. Only the write token may take scans; from anyone else the
+    headers mean nothing.
+    """
+    name = request.headers.get("x-live-builder")
+    if name is None or credentials is None or not settings.api_write_token:
+        return None
+    if not hmac.compare_digest(credentials.credentials.encode(), settings.api_write_token.encode()):
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name):
+        raise InvalidInputError("Invalid builder")
+    try:
+        slots = int(request.headers.get("x-live-builder-slots", "1"))
+        held = request.headers.get("x-live-builder-scenes", "")
+        return LiveBuilder(name, slots, frozenset(UUID(i) for i in held.split(",") if i))
+    except ValueError:
+        raise InvalidInputError("Invalid builder") from None
+
+
 @router.get("/active")
 def active_scenes(
     device: Scope,
     db: DbSession,
     present: Annotated[list[tuple[UUID, UUID]], Depends(room_sensors)],
     response: Response,
+    settings: SettingsDep,
+    builder: Annotated[LiveBuilder | None, Depends(live_builder)],
 ) -> list[UUID]:
+    active = scenes_in(db, present, device) if present else []
+    keep_warm = True
+    if builder:
+        # One builder per scan: each gets only its own (live_builders). The echo tells it
+        # so; without it a pool would all build the same scans.
+        response.headers["X-Live-Builder"] = builder.name
+        mine = live_builders.BUILDERS.assign(builder.name, builder.slots, builder.held, active)
+        if mine.short:
+            live_wake.WAKER.nudge(settings)
+        active, keep_warm = mine.scenes, mine.spare
     # The supervisor stays up for its idle window after the last wake (live_wake).
     age = live_wake.WAKER.wanted_age()
-    if age is not None:
+    if age is not None and keep_warm:
         response.headers["X-Live-Wanted-Age"] = str(int(age))
+    return active
+
+
+def scenes_in(db: Session, present: list[tuple[UUID, UUID]], device: str | None) -> list[UUID]:
     # stopped_at ends recording only. A parked phone or fixed camera may still observe.
-    if not present:
-        return []
     stmt = (
         select(Sensor.scene_id)
         .join(Scene, Scene.id == Sensor.scene_id)

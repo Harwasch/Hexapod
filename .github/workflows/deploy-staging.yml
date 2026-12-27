@@ -154,7 +154,9 @@ jobs:
       - name: Deploy the live builder
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_STAGING_API_TOKEN }}
-        run: flyctl deploy . --remote-only --ha=false --config infra/scene-services/fly.staging.toml > /dev/null
+        run: |
+          flyctl deploy . --remote-only --ha=false --config infra/scene-services/fly.staging.toml > /dev/null
+          flyctl scale count 2 --yes --config infra/scene-services/fly.staging.toml > /dev/null
       # The room keys were staged on the API above; a deploy activates them.
       - name: Activate the API's room keys
         env:
