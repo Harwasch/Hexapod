@@ -512,7 +512,7 @@ def prepare(volume_id, frames, poses, meta, upload, segments=""):
     capture = capture_bundle.unpack(archive, work / "bundle", segments)
     names = [f["name"] for f in document["frames"]]
     counts["lidar"] = fill_depth.save_lidar(
-        work / "bundle", document["arkit"], names, work / "lidar.npz"
+        work / "bundle", document["arkit"], names, work / "lidar.npz", capture.frames
     )
     model = pycolmap.Reconstruction(str(work / "poses"))
     with np.load(work / "lidar.npz") as lidar:

@@ -12,7 +12,8 @@ surface passes through, one quad per grid edge it crosses.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import dataclasses
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,14 @@ _AXIS = np.arange(SIDE)
 _INSIDE = np.stack(np.meshgrid(_AXIS, _AXIS, _AXIS, indexing="ij"), -1).reshape(-1, 3)
 _CORNERS = np.array([[i >> 2 & 1, i >> 1 & 1, i & 1] for i in range(8)])
 _EDGES = [(a, a | 1 << bit) for bit in range(3) for a in range(8) if not a & 1 << bit]
+
+
+#: What a reading of ARKit's middle confidence counts against a sure one. Dark, shiny and
+#: far things only ever get the middle one; where both exist the sure one decides.
+UNSURE = 0.15
+#: A pixel that lies this far off the plane through its neighbours, as a share of its depth,
+#: is between two things. A slanted surface is a plane too and stays, however steep.
+OFF_PLANE = 0.015
 
 
 class NoSurfaceError(ValueError):
@@ -82,6 +91,57 @@ def _rays(camera: sfm.Camera, width: int, height: int) -> F64:
     return np.dstack([x, y, np.ones_like(x)])
 
 
+def trust(depth: F32, confidence: npt.NDArray[np.uint8]) -> F32:
+    """How much each LiDAR pixel counts, 0 where it is not used."""
+    weight = np.select([confidence >= 2, confidence == 1], [1.0, UNSURE], 0.0)
+    weight[(depth < fill_depth.NEAR_M) | (depth > fill_depth.FAR_M)] = 0
+    # The inverse depth of a plane is linear across the image, at any slant.
+    inverse = 1 / np.maximum(depth, 0.01)
+    bend = np.zeros_like(depth)
+    for axis in (0, 1):
+        row = np.moveaxis(inverse, axis, 0)
+        off = np.zeros_like(row)
+        off[1:-1] = np.abs(row[:-2] + row[2:] - 2 * row[1:-1]) / 2
+        bend = np.maximum(bend, np.moveaxis(off, 0, axis))
+    weight[bend * depth > OFF_PLANE] = 0
+    return weight.astype(np.float32)
+
+
+@dataclasses.dataclass(frozen=True)
+class View:
+    rotation: F64
+    tvec: F64
+    camera: sfm.Camera
+    depth: F32
+    trust: F32
+
+
+def views(model: sfm.Model, lidar: Mapping[str, npt.NDArray[Any]], scale: float) -> Iterator[View]:
+    """Every LiDAR frame whose camera is known: the solved ones, and those between them,
+    moved along by the phone's own tracking from the nearest solved one."""
+    cameras = {c.id: c for c in model.cameras}
+    solved = {Path(image.name).stem: image for image in model.images}
+    for key in lidar:
+        if not key.endswith(".depth"):
+            continue
+        stem = key.removesuffix(".depth")
+        near, move = stem, np.eye(3, 4)
+        if stem.startswith("~"):
+            near, move = str(lidar[f"{stem}.near"]), lidar[f"{stem}.move"].astype(np.float64)
+        if near not in solved:
+            continue
+        image = solved[near]
+        raw = lidar[key].astype(np.float32)
+        weight = trust(raw, lidar[f"{stem}.confidence"])
+        yield View(
+            move[:, :3] @ image.rotation,
+            move[:, :3] @ np.asarray(image.tvec) + scale * move[:, 3],
+            cameras[image.camera_id],
+            np.where(weight > 0, raw * scale, 0).astype(np.float32),
+            weight,
+        )
+
+
 class Grid:
     def __init__(self, blocks: I64, voxel: float) -> None:
         self.voxel = voxel
@@ -90,11 +150,12 @@ class Grid:
         self.value = np.zeros((len(blocks), SIDE**3), np.float32)
         self.weight = np.zeros((len(blocks), SIDE**3), np.float32)
 
-    def add(self, rows: I64, image: sfm.Image, camera: sfm.Camera, depth: F32) -> None:
-        """Average one frame into the blocks `rows`. `depth`: metres, 0 where unknown."""
+    def add(self, rows: I64, view: View) -> None:
+        """Average one frame into the blocks `rows`."""
+        camera, depth = view.camera, view.depth
         height, width = depth.shape
-        corner = (self.at[rows] * SIDE * self.voxel) @ image.rotation.T + image.tvec
-        points = (corner[:, None] + (_INSIDE * self.voxel) @ image.rotation.T).astype(np.float32)
+        corner = (self.at[rows] * SIDE * self.voxel) @ view.rotation.T + view.tvec
+        points = (corner[:, None] + (_INSIDE * self.voxel) @ view.rotation.T).astype(np.float32)
         z = points[..., 2]
         front = z > fill_depth.NEAR_M / 2
         safe = np.where(front, z, 1)
@@ -102,14 +163,15 @@ class Grid:
         col = np.floor(u * width / camera.width)
         row = np.floor(v * height / camera.height)
         front &= (col >= 0) & (row >= 0) & (col < width) & (row < height)
-        real = np.zeros_like(z)
-        real[front] = depth[row[front].astype(np.int64), col[front].astype(np.int64)]
+        real, sure = np.zeros_like(z), np.zeros_like(z)
+        pixel = row[front].astype(np.int64), col[front].astype(np.int64)
+        real[front], sure[front] = depth[pixel], view.trust[pixel]
         band = BAND * self.voxel
         gap = real - z
         # Behind the surface by more than the band: hidden, so nothing is known.
         use = (real > 0) & (gap > -band)
         # Near readings are better: LiDAR noise grows with distance.
-        gain = np.where(use, 1 / np.maximum(real, 0.5) ** 2, 0)
+        gain = np.where(use, sure / np.maximum(real, 0.5) ** 2, 0)
         weight = self.weight[rows]
         total = weight + gain
         self.value[rows] = np.where(
@@ -129,32 +191,24 @@ def fuse(
 ) -> tuple[F32, npt.NDArray[np.int32]]:
     """Vertices (metres in the solved frame) and triangles. `scale`: that frame's size over
     the LiDAR's."""
-    cameras = {c.id: c for c in model.cameras}
     rays: dict[tuple[int, int, int], F64] = {}
     frames = []
     counts: dict[int, int] = {}
     block = SIDE * voxel
-    for image in model.images:
-        stem = Path(image.name).stem
-        if f"{stem}.depth" not in lidar:
-            continue
-        raw = lidar[f"{stem}.depth"].astype(np.float32)
-        depth = np.where(fill_depth.trusted(raw, lidar[f"{stem}.confidence"]), raw * scale, 0)
-        depth = depth.astype(np.float32)
-        height, width = depth.shape
-        camera = cameras[image.camera_id]
-        look = (camera.id, width, height)
+    for view in views(model, lidar, scale):
+        height, width = view.depth.shape
+        look = (view.camera.id, width, height)
         if look not in rays:
-            rays[look] = _rays(camera, width, height)
-        some = depth > 0
+            rays[look] = _rays(view.camera, width, height)
+        some = view.depth > 0
         some[1::2] = False  # Every other row and column still lands in every block.
         some[:, 1::2] = False
         if not some.any():
             continue
-        ray, z = rays[look][some], depth[some]
+        ray, z = rays[look][some], view.depth[some]
         touched = []
         for shift in (-BAND * voxel, 0.0, BAND * voxel):
-            world = (ray * (z + shift)[:, None] - image.tvec) @ image.rotation
+            world = (ray * (z + shift)[:, None] - view.tvec) @ view.rotation
             # A point near a side of its block also needs the neighbour: surface nets reads
             # one voxel further, and the band spreads sideways on a slanted wall.
             touched.append(np.floor((world + voxel) / block))
@@ -162,17 +216,15 @@ def fuse(
         keys = np.unique(_key(np.concatenate(touched)))
         for key in keys.tolist():
             counts[key] = counts.get(key, 0) + 1
-        frames.append((image, camera, depth, keys))
+        frames.append((view, keys))
     blocks = np.array(sorted(k for k, n in counts.items() if n >= MIN_FRAMES), np.int64)
     if not len(blocks):
         raise NoSurfaceError("no LiDAR surface was seen twice")
     grid = Grid(blocks, voxel)
-    seen = np.zeros(len(blocks), np.int32)
-    for image, camera, depth, keys in frames:
+    for view, keys in frames:
         rows = _find(grid.keys, keys)
         rows = rows[rows >= 0]
-        grid.add(rows, image, camera, depth)
-        seen[rows] += 1
+        grid.add(rows, view)
     return _mesh(grid)
 
 

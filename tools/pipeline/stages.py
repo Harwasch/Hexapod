@@ -817,15 +817,20 @@ def ffmpeg_frames(ctx: StageContext) -> StageOutcome:
 )
 def phone_frames(ctx: StageContext) -> StageOutcome:
     """A capture bundle's frames plus `lidar.npz`; empty when the phone had no LiDAR."""
+    import capture_bundle
     import fill_depth
 
     outcome = arkit_ingest.normalize(ctx)
     meta = json.loads(ctx.output(FRAMES_META.name).read_text())
+    directory = ctx.work_dir / "capture-bundle"
+    # Only a LiDAR surface uses the frames in between.
+    every = bool(ctx.param("lidar_between", False))
     saved = fill_depth.save_lidar(
-        ctx.work_dir / "capture-bundle",
+        directory,
         meta["arkit"],
         [frame["name"] for frame in meta["frames"]],
         ctx.output(LIDAR.name),
+        capture_bundle.read_bundle(directory).frames if every else None,
     )
     return replace(outcome, metrics={**outcome.metrics, "lidarFrames": saved})
 

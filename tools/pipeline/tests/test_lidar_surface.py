@@ -146,15 +146,83 @@ def test_two_sheets_touching_at_a_point_or_an_edge_come_apart() -> None:
     assert np.array_equal(apart[faces], vertices[edge])
 
 
-def test_one_frame_is_not_enough_and_unsure_pixels_do_not_count() -> None:
+def test_one_frame_is_not_enough_and_a_wild_guess_does_not_count() -> None:
     model, planes = scan()
     with pytest.raises(lidar_surface.NoSurfaceError):
         lidar_surface.fuse(sfm.Model(model.cameras, model.images[:1], 0, 0.0), planes)
     for name in planes:
         if name.endswith(".confidence"):
-            planes[name][:] = 1
+            planes[name][:] = 0
     with pytest.raises(lidar_surface.NoSurfaceError):
         lidar_surface.fuse(model, planes)
+
+
+def test_unsure_readings_fill_in_but_sure_ones_decide() -> None:
+    model, planes = scan()
+    for i, name in enumerate(sorted(n for n in planes if n.endswith(".confidence"))):
+        if i % 2:  # Every other frame is unsure, and 4 cm too far.
+            planes[name][:] = 1
+            planes[name.replace("confidence", "depth")] += np.float16(0.04)
+    vertices, _ = lidar_surface.fuse(model, planes, voxel=0.03)
+    assert np.median(distance(vertices)) < 0.01
+
+
+def test_steep_surfaces_stay_and_pixels_between_two_things_go() -> None:
+    rays = lidar_surface._rays(CAMERA, WIDTH, HEIGHT)
+    sure = np.full((HEIGHT, WIDTH), 2, np.uint8)
+    # A floor seen at 80 degrees from square, which a plain depth step would refuse.
+    normal = np.array([0.0, np.sin(np.radians(80)), np.cos(np.radians(80))])
+    floor = 1.0 / np.maximum(rays @ normal, 0.2)
+    seen = (floor < 4.9) & (floor > 0.2)
+    kept = lidar_surface.trust(floor.astype(np.float32), sure) > 0
+    assert kept[seen].mean() > 0.95
+    edge = np.full((HEIGHT, WIDTH), 1.0, np.float32)
+    edge[:, 60:] = 2.0
+    edge[:, 60] = 1.5
+    assert (lidar_surface.trust(edge, sure)[1:-1, 59:62] == 0).all()
+    assert (lidar_surface.trust(edge, sure)[:, :58] == 1).all()
+
+
+def test_frames_between_the_photos_hang_on_the_nearest_solved_camera(tmp_path: Path) -> None:
+    """The phone's own frame is turned, moved and 4 % smaller than the solved one."""
+    import fill_depth
+
+    model, planes = scan(scale=1.04)
+    turn = np.array([[0.0, 0, 1], [0, 1, 0], [-1, 0, 0]])
+    log = []
+    for n, image in enumerate(model.images):
+        stem = Path(image.name).stem
+        transform = np.eye(4)
+        transform[:3, :3] = turn @ image.rotation.T @ np.diag([1.0, -1, -1])
+        transform[:3, 3] = turn @ image.centre / 1.04 + [5, 0, 2]
+        planes[f"{stem}.depth"].astype("<f2").tofile(tmp_path / f"{stem}.f16")
+        planes[f"{stem}.confidence"].tofile(tmp_path / f"{stem}.u8")
+        log.append(
+            {
+                "timestamp": n * 0.2,
+                "transform": transform.ravel().tolist(),
+                "depth": {
+                    "file": f"{stem}.f16",
+                    "confidence": f"{stem}.u8",
+                    "width": WIDTH,
+                    "height": HEIGHT,
+                },
+            }
+        )
+    kept = model.images[::4]
+    rows, names = log[::4], [i.name for i in kept]
+    assert fill_depth.save_lidar(tmp_path, rows, names, tmp_path / "l.npz", log) == len(kept)
+    few = sfm.Model(model.cameras, kept, 0, 0.0)
+    with np.load(tmp_path / "l.npz") as lidar:
+        seen = list(lidar_surface.views(few, lidar, 1.04))
+        assert len(seen) == len(model.images)
+        truth = {tuple(np.round(-i.rotation.T @ i.tvec, 3)) for i in model.images}
+        for view in seen:
+            assert tuple(np.round(-view.rotation.T @ view.tvec, 3) + 0.0) in truth
+        vertices, faces = lidar_surface.fuse(few, lidar, voxel=0.03, scale=1.04)
+    assert np.percentile(distance(vertices / 1.04), 95) < 0.03
+    alone = {k: v for k, v in planes.items() if Path(k.split(".")[0] + ".jpg").name in names}
+    assert len(faces) > 1.3 * len(lidar_surface.fuse(few, alone, voxel=0.03, scale=1.04)[1])
 
 
 def test_specks_go_and_the_file_reads_back(tmp_path: Path) -> None:
