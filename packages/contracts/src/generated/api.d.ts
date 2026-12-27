@@ -15177,6 +15177,11 @@ export interface components {
             members: components["schemas"]["SegmentMember"][];
             /** Status */
             status: string;
+            /**
+             * Videopieces
+             * @default true
+             */
+            videoPieces?: boolean;
         };
         /** SegmentUpload */
         SegmentUpload: {

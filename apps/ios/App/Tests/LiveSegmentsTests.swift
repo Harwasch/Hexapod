@@ -11,6 +11,8 @@ import Testing
 /// The API's segment, bucket and diff routes in memory, with an in-flight gauge.
 private actor SegmentServer: APITransport {
   let advertise: Bool
+  let videoPieces: Bool?
+  private(set) var registrations: [[String]] = []
   private var hold: CheckedContinuation<Void, Never>?
   private var blockPhoto = false
   func blockNextPhoto() { blockPhoto = true }
@@ -26,7 +28,8 @@ private actor SegmentServer: APITransport {
   private var begun: [String: [[String: Any]]] = [:]
   private(set) var held: [String: UInt64] = [:]
   private(set) var payloads = 0
-  init(diffStatus: Int = 200, meshChunks: Int = 0, advertise: Bool = false) {
+  init(diffStatus: Int = 200, meshChunks: Int = 0, advertise: Bool = false, videoPieces: Bool? = nil) {
+    self.videoPieces = videoPieces
     self.advertise = advertise
     self.diffStatus = diffStatus
     self.meshChunks = meshChunks
@@ -75,8 +78,11 @@ private actor SegmentServer: APITransport {
         await withCheckedContinuation { hold = $0 }
       }
     }
+    registrations.append(begun[id]?.compactMap { $0["path"] as? String } ?? [])
+    var segment: [String: Any] = ["status": "in-progress"]
+    segment["videoPieces"] = videoPieces
     return try reply(200, [
-      "segment": ["status": "in-progress"],
+      "segment": segment,
       "upload": ["parts": [["partNumber": 1, "url": "https://bucket.example.invalid/" + id]]],
     ], headers: advertise ? ["X-Hex-Phone-Photos": "1"] : nil)
   }
@@ -492,29 +498,49 @@ private actor ScanLink: APITransport {
   }
 }
 
-@Test func growingMovieSendsOnlySafeRangesEvenWithoutDepth() async throws {
+@Test(arguments: [nil, false, true] as [Bool?])
+func depthNegotiatesLiveMoviePieces(support: Bool?) async throws {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   defer { try? FileManager.default.removeItem(at: root) }
-  let (folder, _, _) = try recording(root, frames: 1)
-  let server = SegmentServer()
+  let (folder, _, names) = try recording(root, frames: 1)
+  let server = SegmentServer(videoPieces: support)
+  let live = uploader(folder, server, maxBytes: 8 << 20)
+  let file = try FileHandle(forWritingTo: folder.appendingPathComponent("rgb.mov"))
+  try file.truncate(atOffset: 12 << 20)
+  try file.close()
+  await live.enqueue([])
+  #expect(await live.idle)
+  await live.enqueue(names)
+  for _ in 0..<500 where !(await live.idle) { try await Task.sleep(for: .milliseconds(5)) }
+  await live.stop()
+  let expected = support == true ? [names, ["rgb.mov.part_00000000"]] : [names]
+  #expect(await server.registrations == expected)
+}
+
+@Test func growingMovieSendsOnlySafeRangesAfterFirstDepth() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let (folder, _, names) = try recording(root, frames: 1)
+  let server = SegmentServer(videoPieces: true)
   let live = uploader(folder, server, maxBytes: 8 << 20)
   let url = folder.appendingPathComponent("rgb.mov")
   let file = try FileHandle(forWritingTo: url)
   defer { try? file.close() }
   try file.truncate(atOffset: (12 << 20) - 1)
-  await live.enqueue([])
-  #expect(await server.uploads.isEmpty)
+  await live.enqueue(names)
+  try await drain(live, until: 2)
+  #expect(await live.sent == names)
   try file.truncate(atOffset: 12 << 20)
   await live.enqueue([])
-  try await drain(live, until: 1)
-  #expect(await live.sent == ["rgb.mov.part_00000000"])
+  try await drain(live, until: 3)
+  #expect(await live.sent == names + ["rgb.mov.part_00000000"])
   try file.seek(toOffset: 4 << 20)
   try file.write(contentsOf: Data([98, 99]))
   try file.truncate(atOffset: 16 << 20)
   for _ in 0..<10 { await live.enqueue([]) }
-  try await drain(live, until: 2)
+  try await drain(live, until: 4)
   await live.stop()
-  #expect(await live.sent == ["rgb.mov.part_00000000", "rgb.mov.part_00000001"])
+  #expect(await live.sent == names + ["rgb.mov.part_00000000", "rgb.mov.part_00000001"])
   let last = try #require(await server.uploads.last)
   #expect(last.count == (4 << 20) + 1536)
   #expect(last[512...513] == Data([98, 99]))
@@ -524,7 +550,7 @@ private actor ScanLink: APITransport {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   defer { try? FileManager.default.removeItem(at: root) }
   let (folder, _, names) = try recording(root, frames: 1)
-  let server = SegmentServer()
+  let server = SegmentServer(videoPieces: true)
   let uplink = ScanUplink()
   uplink.budget.withLock { $0.cellular = true }
   let live = LiveSegments(bundle: folder, bundleID: UUID(), api: api, token: { "k" },

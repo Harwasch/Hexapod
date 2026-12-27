@@ -451,6 +451,7 @@ class SegmentCreate(CamelModel):
 
 
 class SegmentRead(CamelModel):
+    video_pieces: bool = True
     id: UUID
     bundle_id: UUID
     bytes: int

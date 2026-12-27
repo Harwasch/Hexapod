@@ -50,6 +50,7 @@ actor LiveSegments {
   private var photoFailures = 0
   private var windowStart: ContinuousClock.Instant?
   private var windowBytes = 0
+  private var videoPieces = false
   private var nextPiece: UInt64 = 0
   private var nextStart: ContinuousClock.Instant?
   private var active: [UUID: (task: Task<Void, Never>, movie: Bool)] = [:]
@@ -202,7 +203,7 @@ actor LiveSegments {
   }
 
   private func readyMovie() -> MoviePiece? {
-    guard policy.maxBytes >= MoviePiece.size + 1536,
+    guard videoPieces, policy.maxBytes >= MoviePiece.size + 1536,
       let info = try? FileManager.default.attributesOfItem(atPath: bundle.appendingPathComponent("rgb.mov").path),
       info[.type] as? FileAttributeType == .typeRegular,
       let length = (info[.size] as? NSNumber)?.uint64Value,
@@ -357,7 +358,7 @@ actor LiveSegments {
   private struct Begin: Encodable { let members: [Member]; let bytes: UInt64 }
   private struct Part: Decodable { let partNumber: Int; let url: String? }
   private struct Window: Decodable { let parts: [Part] }
-  private struct Segment: Decodable { let status: String }
+  private struct Segment: Decodable { let status: String; let videoPieces: Bool? }
   private struct Started: Decodable { let segment: Segment; let upload: Window? }
   private struct Done: Encodable { let parts: [Finished] }
   private struct Finished: Encodable { let partNumber: Int; let etag: String }
@@ -400,6 +401,7 @@ actor LiveSegments {
     let (started, beginReply) = try await transport.data(for: begin)
     try Self.check(beginReply.statusCode)
     let reply = try JSONDecoder().decode(Started.self, from: started)
+    if reply.segment.videoPieces == true { videoPieces = true }
     if !stopped, !abandoned {
       advertised = beginReply.value(forHTTPHeaderField: "X-Hex-Phone-Photos") == "1"
       if !advertised {

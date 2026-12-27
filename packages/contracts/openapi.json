@@ -27620,6 +27620,11 @@
           "status": {
             "title": "Status",
             "type": "string"
+          },
+          "videoPieces": {
+            "default": true,
+            "title": "Videopieces",
+            "type": "boolean"
           }
         },
         "required": [

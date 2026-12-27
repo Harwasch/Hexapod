@@ -82,6 +82,7 @@ def upload(
     members = [{"path": n, "bytes": len(DATA[n])} for n in names]
     reply = api.put(url, json={"members": members, "bytes": len(body)}, headers=headers)
     assert reply.status_code == 200, reply.text
+    assert reply.json()["segment"]["videoPieces"] is True
     part = reply.json()["upload"]["parts"][0]
     put = requests.put(part["url"], data=body, timeout=30)
     assert put.status_code == 200
@@ -509,6 +510,24 @@ def test_only_the_normalizers_own_error_asks_for_a_full_archive(
     error_type: str, error: str, expected: bool
 ) -> None:
     assert bundle_segments.archive_incomplete(error_type, error) is expected
+
+
+def test_registration_advertises_movie_pieces(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.schemas.scene import SegmentCreate, SegmentMember
+    from app.services import upload_diff
+
+    monkeypatch.setattr(bundle_segments, "expire_unused", Mock())
+    monkeypatch.setattr(upload_diff, "owns_segments", Mock(return_value=True))
+    db, storage = Mock(spec=Session), Mock()
+    db.get.return_value = None
+    db.scalar.return_value = 0
+    storage.create_multipart.return_value = "open"
+    storage.presign_part.return_value = "https://example.invalid/part"
+    body = SegmentCreate(members=[SegmentMember(path=DEPTH[0], bytes=42)], bytes=2048)
+    reply = bundle_segments.register(
+        db, storage, uuid.uuid4(), uuid.uuid4(), body, "mine", phone=True
+    )
+    assert reply.model_dump(by_alias=True)["segment"]["videoPieces"] is True
 
 
 def test_diff_advertises_pieces_and_matches_only_finished_bytes(
