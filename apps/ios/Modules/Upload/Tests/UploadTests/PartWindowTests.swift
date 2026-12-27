@@ -190,11 +190,17 @@ private struct Rig {
   }
 
   /// A fresh uploader on the same folder is what a relaunch builds.
-  func uploader() async throws -> BundleUploader {
+  /// `room` is how many staged bodies fit on the phone's disk.
+  func uploader(room: Int = .max) async throws -> BundleUploader {
     let clock = clock
+    let directory = directory
     return try await BundleUploader(
       directory: directory, apiBase: base, token: { "test-key" }, transport: transport,
-      session: parts, clock: { clock.now })
+      session: parts, clock: { clock.now }, willStage: { _ in
+        let bodies = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+          .filter { $0.hasSuffix(".body") }.count
+        if bodies >= room { throw CocoaError(.fileWriteOutOfSpace) }
+      })
   }
 
   func deliver(_ uploader: BundleUploader, _ numbers: some Sequence<Int>) async {
@@ -227,6 +233,27 @@ private struct Rig {
   let names = try FileManager.default.contentsOfDirectory(atPath: rig.directory.path)
   #expect(!names.contains { $0.hasSuffix(".body") })
   #expect(try UploadState.load(from: rig.stateURL).uploadComplete)
+}
+
+@Test(arguments: [1, 3]) func aNearlyFullPhoneSendsTheBodiesThatFit(room: Int) async throws {
+  let rig = try Rig()
+  defer { rig.remove() }
+  let uploader = try await rig.uploader(room: room)
+  try await uploader.resume()
+  #expect(rig.parts.puts == Array(1...room))
+  #expect(try UploadState.load(from: rig.stateURL).paused != true)
+  for part in 1...partsTotal { await rig.deliver(uploader, [part]) }
+  #expect(rig.parts.puts == Array(1...partsTotal))
+  #expect(try UploadState.load(from: rig.stateURL).uploadComplete)
+}
+
+@Test func aFullPhonePausesAndSaysSo() async throws {
+  let rig = try Rig()
+  defer { rig.remove() }
+  let uploader = try await rig.uploader(room: 0)
+  await #expect(throws: CocoaError.self) { try await uploader.resume() }
+  #expect(rig.parts.puts.isEmpty)
+  #expect(try UploadState.load(from: rig.stateURL).pauseReason == .phoneFull)
 }
 
 @Test func aRefusedLaterWindowCanResumeWithoutReplayingConfirmedParts() async throws {
