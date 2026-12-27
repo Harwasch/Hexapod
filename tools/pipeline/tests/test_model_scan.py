@@ -47,6 +47,9 @@ def test_fallback_undistorts_before_dense_mesh(tmp_path: Path) -> None:
         def log(self, message: str) -> None:
             pass
 
+        def has_input(self, name: str) -> bool:
+            return False
+
         def input(self, name: str) -> Path:
             return tmp_path / name
 

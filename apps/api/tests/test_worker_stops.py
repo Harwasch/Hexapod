@@ -797,3 +797,19 @@ def test_with_nothing_left_to_evict_the_worker_does_not_claim_and_says_so(
     db.expire_all()
     still = db.get(Job, queued.id)
     assert still is not None and still.status is RunStatus.NOT_STARTED
+
+
+def test_the_split_mesh_switch_reaches_the_adapter_that_reads_it(tmp_path: Path) -> None:
+    from app.config import Settings
+    from app.worker.child import ChildSpec
+    from app.worker.cloud import adapter_for
+    from app.worker.pipeline_bridge import LocalTransfer
+
+    assert WorkerConfig.from_settings(Settings(worker_mesh_split=True)).mesh_split
+    assert not Settings.model_fields["worker_mesh_split"].default
+    spec = ChildSpec(recipe="photo-mesh", workdir=str(tmp_path), mesh_split=True)
+    assert ChildSpec.read(spec.write(tmp_path / "spec.json")).mesh_split
+    adapter = adapter_for(
+        "modal", LocalTransfer(tmp_path), sandbox=tmp_path, mesh_split=spec.mesh_split
+    )
+    assert vars(adapter)["_mesh_split"] is True

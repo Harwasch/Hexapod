@@ -17,6 +17,9 @@ import live
 import live_payload
 from contracts import StageContext, StageOutcome
 
+#: An optional input of the mesh stage: OpenMVS depth maps, already estimated.
+DMAPS = "dmaps"
+
 
 def partition(capture: bundle.Bundle, frames: Path, held: Path) -> dict[str, Any]:
     rows = capture.stills
@@ -70,6 +73,63 @@ def _progress(ctx: StageContext, phase: str, done: int = 0, total: int = 1) -> N
     ctx.log(live.MODEL_TAG + json.dumps(payload))
 
 
+def _densify(ctx: StageContext, device: str) -> list[str]:
+    return [
+        "DensifyPointCloud",
+        "scene.mvs",
+        "-o",
+        "dense.mvs",
+        "--resolution-level",
+        str(int(ctx.param("densify_resolution_level", 0))),
+        "--cuda-device",
+        device,
+    ]
+
+
+def _undistort(ctx: StageContext) -> list[list[str]]:
+    dense = str(ctx.work_dir)
+    return [
+        [
+            "colmap",
+            "image_undistorter",
+            "--image_path",
+            str(ctx.input("frames")),
+            "--input_path",
+            str(ctx.input("poses")),
+            "--output_path",
+            dense,
+            "--output_type",
+            "COLMAP",
+        ],
+        ["InterfaceCOLMAP", "-i", dense, "-o", "scene.mvs"],
+    ]
+
+
+def no_gpu(ctx: StageContext) -> list[str]:
+    """OpenMVS's flag for a container without a GPU: one handed its depth maps."""
+    return ["--cuda-device", "-2"] if ctx.has_input(DMAPS) else []
+
+
+def depth(ctx: StageContext) -> StageOutcome:
+    """Only the depth maps: the part of `openmvs` that needs a GPU (`mesh_split.py`)."""
+    ctx.work_dir.mkdir(exist_ok=True)
+    undistort, interface = _undistort(ctx)
+    threads = ["--max-threads", str(int(ctx.param("threads", 4)))]
+    estimate = [*_densify(ctx, "0"), "--fusion-mode", "1"]
+    commands = [undistort, [*interface, *threads], [*estimate, *threads]]
+    for index, command in enumerate(commands):
+        _progress(ctx, "mesh", index, len(commands))
+        ctx.run(command)
+    out = ctx.output(DMAPS)
+    out.mkdir(parents=True, exist_ok=True)
+    maps = sorted(ctx.work_dir.glob("depth*.dmap"))
+    if not maps:
+        raise ValueError("DensifyPointCloud wrote no depth maps")
+    for path in maps:
+        path.replace(out / path.name)
+    return StageOutcome(metrics={"depthMaps": len(maps)})
+
+
 def openmvs(ctx: StageContext) -> Path:
     """Dense depth, surface and texture; the final surface is `high.ply` in the work dir.
 
@@ -81,6 +141,10 @@ def openmvs(ctx: StageContext) -> Path:
       it, and refinement may not subdivide it again. Without it a phone scan makes tens of
       millions of triangles that every later step pays for and packing throws away;
     - `refine: false`: skip RefineMesh, the slowest step for the least visible gain.
+
+    With a `dmaps` input the depth maps are already estimated (`depth`, on a GPU) and
+    nothing here uses one. The undistorted photos are made again rather than sent: it takes
+    half a minute and gives the same files.
     """
     # InterfaceCOLMAP resolves images/ relative to the process working directory.
     dense = ctx.work_dir
@@ -89,33 +153,15 @@ def openmvs(ctx: StageContext) -> Path:
     ceiling = int(ctx.param("surface_triangles", 0))
     refine = bool(ctx.param("refine", True))
     fill = bool(ctx.param("fill_lidar", False)) and ctx.has_input(fill_depth.LIDAR)
-    densify = [
-        "DensifyPointCloud",
-        "scene.mvs",
-        "-o",
-        "dense.mvs",
-        "--resolution-level",
-        str(int(ctx.param("densify_resolution_level", 0))),
-        "--cuda-device",
-        "0",
-    ]
+    given = ctx.has_input(DMAPS)
+    if given and refine:
+        raise ValueError("RefineMesh needs a GPU: build this one in a single container")
+    densify = _densify(ctx, "-2" if given else "0")
     mesh = [
-        [
-            "colmap",
-            "image_undistorter",
-            "--image_path",
-            str(ctx.input("frames")),
-            "--input_path",
-            str(ctx.input("poses")),
-            "--output_path",
-            str(dense),
-            "--output_type",
-            "COLMAP",
-        ],
-        ["InterfaceCOLMAP", "-i", str(dense), "-o", "scene.mvs"],
-        [*densify, "--fusion-mode", "1"] if fill else densify,
+        *_undistort(ctx),
+        [*densify, "--fusion-mode", "1"] if fill or given else densify,
     ]
-    if fill:
+    if fill or given:
         # Saved depth maps are loaded, not estimated again, and must not be filtered a
         # second time: the filter would compare filled pixels with their own neighbours.
         mesh.append([*densify, "--geometric-iters", "0", "--postprocess-dmaps", "0"])
@@ -126,6 +172,7 @@ def openmvs(ctx: StageContext) -> Path:
             "-o",
             "surface.mvs",
             *(["--target-face-num", str(ceiling)] if ceiling else []),
+            *no_gpu(ctx),
         ]
     )
     if refine:
@@ -145,8 +192,16 @@ def openmvs(ctx: StageContext) -> Path:
             ]
         )
     for index, command in enumerate(mesh):
-        _progress(ctx, "mesh", index, len(mesh))
-        ctx.run(command if index == 0 else [*command, "--max-threads", threads])
+        if given and index == 2:
+            maps = sorted(ctx.input(DMAPS).glob("depth*.dmap"))
+            if not maps:
+                raise ValueError("no depth maps to build from")
+            for path in maps:
+                shutil.move(path, dense / path.name)
+        else:
+            # The depth maps came first, so the repeated undistortion is not a step back.
+            _progress(ctx, "mesh", max(index, 2) if given else index, len(mesh))
+            ctx.run(command if index == 0 else [*command, "--max-threads", threads])
         if fill and index == 2:
             with np.load(ctx.input(fill_depth.LIDAR)) as lidar:
                 report = fill_depth.fill(dense, ctx.input("poses"), lidar)
@@ -168,6 +223,7 @@ def openmvs(ctx: StageContext) -> Path:
             str(int(ctx.param("texture_resolution_level", 0))),
             "--max-texture-size",
             str(int(ctx.param("max_texture_size", 8192))),
+            *no_gpu(ctx),
             "--max-threads",
             threads,
         ]

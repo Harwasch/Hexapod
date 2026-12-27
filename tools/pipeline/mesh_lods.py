@@ -297,6 +297,7 @@ def build(ctx: StageContext) -> StageOutcome:
                 str(int(ctx.param("coarse_resolution_level", 1))),
                 "--max-texture-size",
                 str(coarse_texture),
+                *model_scan.no_gpu(ctx),
                 "--max-threads",
                 str(int(ctx.param("threads", 4))),
             ]

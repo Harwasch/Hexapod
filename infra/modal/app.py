@@ -321,8 +321,17 @@ if modal.is_local():
         .add_local_dir(LOCAL_PIPELINE, PIPELINE_DIR, ignore=_IGNORE, copy=True)
         .add_local_dir(REPO_ROOT / "tools/scan-to-scene", "/opt/scan-to-scene", ignore=_IGNORE, copy=True)
     )
+    # The same tools for a container without a GPU. OpenMVS is linked against the driver's
+    # libcuda, which Modal only mounts beside a GPU, so the toolkit's stub stands in for it;
+    # the build fails here, not in somebody's scan, if anything is still missing.
+    mesh_cpu_image = mesh_image.run_commands(
+        "mkdir -p /opt/cuda-stub && ln -s /usr/local/cuda/lib64/stubs/libcuda.so /opt/cuda-stub/libcuda.so.1"
+    ).env({"LD_LIBRARY_PATH": "/opt/cuda-stub:/usr/local/cuda/lib64"}).run_commands(
+        "for t in InterfaceCOLMAP DensifyPointCloud ReconstructMesh TextureMesh; do "
+        "ldd $(command -v $t) > /tmp/ldd && ! grep 'not found' /tmp/ldd || exit 1; done"
+    )
 else:
-    mesh_image = image
+    mesh_image = mesh_cpu_image = image
 
 #: When this module was imported (epoch seconds): in a container, when the container had
 #: its image and its Python up -- the end of its cold start. With `remoteStartedAt` and the
@@ -677,3 +686,35 @@ run_stage_mesh_l4 = app.function(
     name="run_stage_mesh_l4",
     secrets=[modal.Secret.from_name("twin-object-storage")],
 )(_run)
+
+
+def _run_split(request: dict[str, Any]) -> dict[str, Any]:
+    if PIPELINE_DIR not in sys.path:
+        sys.path.insert(0, PIPELINE_DIR)
+    import mesh_split
+
+    return mesh_split.run(request, _transfer(), run_stage_mesh_depth_l4, _run)
+
+
+# The same stage with the GPU held only for its depth maps (tools/pipeline/mesh_split.py).
+# Used when the worker has WORKER_MESH_SPLIT=true; deployed either way, costing nothing.
+run_stage_mesh_depth_l4 = app.function(
+    image=mesh_image,
+    gpu="L4",
+    cpu=(GPU_CPU_CORES, 8),
+    memory=GPU_MEMORY_MIB,
+    timeout=2 * 3600,
+    retries=RETRIES,
+    name="run_stage_mesh_depth_l4",
+    secrets=[modal.Secret.from_name("twin-object-storage")],
+)(_run)
+
+run_stage_mesh_split = app.function(
+    image=mesh_cpu_image,
+    cpu=(GPU_CPU_CORES, 8),
+    memory=GPU_MEMORY_MIB,
+    timeout=TIMEOUT_S,
+    retries=RETRIES,
+    name="run_stage_mesh_split",
+    secrets=[modal.Secret.from_name("twin-object-storage")],
+)(_run_split)
