@@ -26,18 +26,30 @@ async function load() {
 
 describe("customer sign-in", () => {
   let confirmed = false;
+  let founder = false;
+  const linked: string[] = [];
   beforeEach(() => {
     session.token = "eyJ.jwt.sig";
     confirmed = false;
+    founder = false;
+    linked.length = 0;
+    localStorage.clear();
     calls.length = 0;
     failures.clear();
     vi.stubGlobal(
       "fetch",
       vi.fn((url: string, init?: RequestInit) => {
-        if (init?.method === "POST") confirmed = true;
+        if (url.endsWith("/founder")) {
+          linked.push(init?.body as string);
+          founder = confirmed = true;
+        } else if (init?.method === "POST") confirmed = true;
         return Promise.resolve(
           new Response(
-            JSON.stringify({ ageConfirmed: confirmed || url.endsWith("/age"), minAge: 18 }),
+            JSON.stringify({
+              ageConfirmed: confirmed || url.endsWith("/age"),
+              minAge: 18,
+              founder,
+            }),
           ),
         );
       }),
@@ -72,6 +84,46 @@ describe("customer sign-in", () => {
     const account = await load();
     expect(await account.restore()).toBe(true);
     expect(account.customerToken()).toBe("eyJ.jwt.sig");
+  });
+
+  async function withSavedKey(key: string) {
+    const account = await load();
+    // The module graph was reset: this is the store account.ts reads.
+    const { useSettings } = await import("@/state/settings");
+    useSettings.getState().set({ writeToken: key });
+    return account;
+  }
+
+  it("offers a browser's saved key's places to a sign-in once, and links on yes", async () => {
+    const account = await withSavedKey("operator");
+    await account.verifyCode("a@example.com", "123456");
+    expect(account.customerToken()).toBe("");
+    expect(account.linkOffered()).toBe(true);
+    await account.answerLink(true);
+    expect(linked).toEqual([JSON.stringify({ operatorToken: "operator" })]);
+    expect(account.customerToken()).toBe("eyJ.jwt.sig");
+    expect(account.ageNeeded()).toBe(0);
+    expect(account.ownsFounder()).toBe(true);
+  });
+
+  it("keeps a sign-in separate on no, asks its age, and does not ask again", async () => {
+    const account = await withSavedKey("operator");
+    await account.verifyCode("a@example.com", "123456");
+    await account.answerLink(false);
+    expect(account.linkOffered()).toBe(false);
+    expect(account.ageNeeded()).toBe(18);
+    await account.confirmAge(true);
+    expect(account.customerToken()).toBe("eyJ.jwt.sig");
+    expect(linked).toEqual([]);
+    await account.signOut();
+    await account.restore();
+    expect(account.linkOffered()).toBe(false);
+  });
+
+  it("never offers to link a paired browser's narrow session", async () => {
+    const account = await withSavedKey("hex_browser_x");
+    await account.verifyCode("a@example.com", "123456");
+    expect(account.linkOffered()).toBe(false);
   });
 
   it("tells an unverified password sign-in apart, then verifies by code", async () => {

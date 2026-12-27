@@ -359,3 +359,13 @@
   gap: 8px;
   align-items: center;
 }
+
+.account-menu .place-options {
+  right: 0;
+  left: auto;
+}
+
+.account-menu,
+.account-sign-in {
+  margin-left: auto;
+}

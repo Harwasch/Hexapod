@@ -5,8 +5,10 @@ import { useSettings } from "@/state/settings";
 import {
   AuthError,
   ageNeeded,
+  answerLink,
   confirmAge,
   customerSignIn,
+  linkOffered,
   requestReset,
   resetPassword,
   sendCode,
@@ -312,6 +314,34 @@ function AgeCheck({ age, answered }: { age: number; answered: (yes: boolean) => 
   );
 }
 
+/** This browser already opens the founder's places with a saved key: one tap ties them to
+ * the sign-in, so they open everywhere without it. */
+function LinkPlaces({ answered }: { answered: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  function answer(yes: boolean) {
+    setBusy(true);
+    setFailed(false);
+    void answerLink(yes)
+      .then(answered, () => setFailed(true))
+      .finally(() => setBusy(false));
+  }
+  return (
+    <div className="sign-age">
+      <button
+        className={failed ? "failed" : undefined}
+        disabled={busy}
+        onClick={() => answer(true)}
+      >
+        Use for my existing places
+      </button>
+      <button className="sign-method" disabled={busy} onClick={() => answer(false)}>
+        Keep separate
+      </button>
+    </div>
+  );
+}
+
 type Method = "email" | "password" | "phone" | "token";
 
 export function SignIn({ retry }: { retry: () => void }) {
@@ -323,10 +353,13 @@ export function SignIn({ retry }: { retry: () => void }) {
         : "phone",
   );
   const [age, setAge] = useState(ageNeeded);
+  const [link, setLink] = useState(linkOffered);
   const done = () => {
     const owed = ageNeeded();
-    if (owed) setAge(owed);
-    else retry();
+    const offered = linkOffered();
+    setLink(offered);
+    setAge(owed);
+    if (!owed && !offered) retry();
   };
   const customer = (m: Method) => m === "email" || m === "password";
   const others = (["email", "password", "phone", "token"] as const).filter(
@@ -338,6 +371,12 @@ export function SignIn({ retry }: { retry: () => void }) {
     phone: "Use phone",
     token: "Use token",
   };
+  if (link)
+    return (
+      <section className="scene-prompt sign-in">
+        <LinkPlaces answered={done} />
+      </section>
+    );
   if (age)
     return (
       <section className="scene-prompt sign-in">

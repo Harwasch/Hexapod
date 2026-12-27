@@ -3,7 +3,8 @@ import { createRoot } from "react-dom/client";
 import { ArrowLeft, ScanLine, WifiOff } from "lucide-react";
 import { ProductHeader } from "@/shared/ProductHeader";
 import { useSettings } from "@/state/settings";
-import { customerToken, restore } from "./account";
+import { ageNeeded, customerToken, linkOffered, restore } from "./account";
+import { AccountMenu } from "./AccountMenu";
 import { failure, type Failure } from "./api";
 import { loadRoomView, openSnapshot, prefetchLod, warmSplats } from "./prefetch";
 import { SignIn } from "./SignIn";
@@ -22,7 +23,10 @@ function subscribe(change: () => void) {
 
 function Route({ id, retry }: { id: string; retry: () => void }) {
   const [error, setError] = useState<Failure | null>(() =>
-    import.meta.env.PROD && !useSettings.getState().writeToken.trim() && !customerToken()
+    // Back from Google with a question still open, or no credential at all.
+    ageNeeded() ||
+    linkOffered() ||
+    (import.meta.env.PROD && !useSettings.getState().writeToken.trim() && !customerToken())
       ? "token"
       : null,
   );
@@ -56,7 +60,11 @@ function Route({ id, retry }: { id: string; retry: () => void }) {
 
   return (
     <div className="scene-browser">
-      <ProductHeader />
+      <ProductHeader>
+        {!id && error !== "token" && (
+          <AccountMenu signIn={() => setError("token")} changed={retry} />
+        )}
+      </ProductHeader>
       {error === "token" ? (
         <SignIn retry={retry} />
       ) : error === "missing" ? (
