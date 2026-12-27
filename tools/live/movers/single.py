@@ -126,7 +126,7 @@ class Mount:
 GAP_MS = 1400
 
 
-@dataclass
+@dataclass(eq=False)
 class Target:
     kind: str
     position: np.ndarray

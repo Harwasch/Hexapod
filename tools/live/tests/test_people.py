@@ -110,3 +110,17 @@ async def test_late_result_cannot_revive_retired_camera(monkeypatch):
 
     monkeypatch.setattr("change.people.asyncio.to_thread", retire)
     assert not await people.tick(FLOOR)
+
+
+async def test_expire_only_second_of_two_people(monkeypatch):
+    from movers.single import Target
+
+    monkeypatch.setattr("change.people.ms", lambda: 2500)
+    people = People()
+    people.calibrate([sensor("a")])
+    first = Target("person", np.zeros(3), 2000, "a:2000")
+    second = Target("person", np.ones(3), 500, "a:500", missed=True)
+    watch = people.watches["a"]
+    watch.tracks.active = [first, second]
+    remove, _ = await people.tick(FLOOR)
+    assert remove["id"] == second.key and watch.tracks.active == [first]
