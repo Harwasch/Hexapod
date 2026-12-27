@@ -15,7 +15,7 @@ from app.models.base import utcnow
 from app.models.scene import Scene, SceneScan
 from app.models.scene_library import LibraryEntry
 from app.schemas import modeling as m
-from app.schemas.scene import ModelElement, RevisionCreate, RevisionRead
+from app.schemas.scene import ElementCreate, RevisionCreate, RevisionRead
 from app.services import model_edits, model_proposals
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.model_ratchet import assess
@@ -318,7 +318,7 @@ def publish(
                 op="upsert",
                 expected_version=expected,
                 preview_base64=obj.mesh_base64,
-                element=ModelElement(
+                element=ElementCreate(
                     id=eid,
                     class_name=obj.name,
                     layer="agent/" + obj.stage,

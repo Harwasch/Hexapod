@@ -142,19 +142,15 @@ class ElementCreate(CamelModel):
     lod: int | None = Field(default=None, ge=0, le=16)
     url: str | None = Field(default=None, max_length=512)
     triangles: int | None = Field(default=None, ge=0)
-
-
-class ModelElement(ElementCreate):
-    """An agent model object as published. Only `modeling.publish` writes these fields."""
-
-    # A rigid transform [x, y, z, qx, qy, qz, qw] on top of the built object, from the
-    # owner's edits; null is identity. Parts and mesh bytes stay as built.
+    # Agent model objects only (`modeling.publish`; `append` refuses them elsewhere). A
+    # rigid transform [x, y, z, qx, qy, qz, qw] on top of the built object from the
+    # owner's edits, null is identity; parts and mesh bytes stay as built.
     offset: Pose | None = None
     # Hidden by the owner: still in the version, not drawn and not judged.
     hidden: bool = False
 
 
-class ElementRead(ModelElement):
+class ElementRead(ElementCreate):
     created_at: AwareDatetime
     superseded_at: AwareDatetime | None
     version: int

@@ -170,3 +170,23 @@ def test_edits_need_the_owner_token(
 @pytest.mark.parametrize("pose", [[0, 0, 0, 0, 0, 0, 1], [1, 2, 3, *QUARTER]])
 def test_identity_edit_round_trips(pose: list[float]) -> None:
     assert close(compose(pose, None), pose)
+
+
+def test_only_model_objects_carry_edits(client: TestClient) -> None:
+    scene = place(client)
+    element = {
+        "id": "chair",
+        "class": "chair",
+        "layer": "tiles",
+        "pose": [0, 0, 0, 0, 0, 0, 1],
+        "bounds": [-1] * 3 + [1] * 3,
+        "provenance": "edited",
+        "evidenceRefs": [],
+    }
+    for extra in ({"hidden": True}, {"offset": [1, 0, 0, 0, 0, 0, 1]}):
+        write = dict(op="upsert", element=dict(element, **extra))
+        assert client.post(scene + "/versions", json=write).status_code == 422
+    plain = client.post(scene + "/versions", json=dict(op="upsert", element=element))
+    assert plain.is_success
+    row = next(e for e in client.get(scene + "/snapshot").json()["elements"] if e["id"] == "chair")
+    assert row["offset"] is None and row["hidden"] is False

@@ -662,6 +662,9 @@ def append(
             ):
                 raise ConflictError("Element changed since preview was built")
         if value.op == "upsert" and value.element:
+            edited = value.element.offset is not None or value.element.hidden
+            if edited and not target.startswith(MODEL_PREFIX):
+                raise InvalidInputError("Only agent model objects carry an offset or hidden flag")
             if value.element.received_ms is None:
                 # One server clock for every sensor: stamp receipt here.
                 value.element.received_ms = int(now.timestamp() * 1000)
@@ -671,7 +674,8 @@ def append(
                     id=key,
                     version=head.version,
                     created_at=effective,
-                    data=value.element.model_dump(),
+                    # Other elements' rows stay as they were before model edits existed.
+                    data=value.element.model_dump(exclude=None if edited else {"offset", "hidden"}),
                 )
             )
     elif value.op == "event":

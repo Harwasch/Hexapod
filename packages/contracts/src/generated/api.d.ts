@@ -7968,12 +7968,19 @@ export interface components {
             deviceMs?: number | null;
             /** Evidencerefs */
             evidenceRefs: string[];
+            /**
+             * Hidden
+             * @default false
+             */
+            hidden?: boolean;
             /** Id */
             id: string;
             /** Layer */
             layer: string;
             /** Lod */
             lod?: number | null;
+            /** Offset */
+            offset?: number[] | null;
             /** Parts */
             parts?: components["schemas"]["TilePart"][] | null;
             /** Pose */

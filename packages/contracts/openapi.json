@@ -7454,6 +7454,11 @@
             "title": "Evidencerefs",
             "type": "array"
           },
+          "hidden": {
+            "default": false,
+            "title": "Hidden",
+            "type": "boolean"
+          },
           "id": {
             "maxLength": 160,
             "minLength": 1,
@@ -7478,6 +7483,22 @@
               }
             ],
             "title": "Lod"
+          },
+          "offset": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 7,
+                "minItems": 7,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offset"
           },
           "parts": {
             "anyOf": [
