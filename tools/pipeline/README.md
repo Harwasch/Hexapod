@@ -1911,8 +1911,8 @@ and `ARKIT_TEST_GSPLAT_EXAMPLES` pointing at the pinned trainer's `examples` dir
 to include it. Those optional dependencies are not downloaded by the tests.
 `tests/arkit_gauge_scene.py` adds 80-frame video trajectories with millimetre pose
 noise and approximately 1.3 cm adjacent baselines. It runs the old gauge as a
-negative control and requires the new one to stay within the unchanged 0.5% scale
-bound, improve reprojection and recover positions/orientations. Separate seeds
+negative control and requires the new one to stay within 0.5% of the true
+scale, improve reprojection and recover positions/orientations. Separate seeds
 exercise fixed PINHOLE intrinsics and shared OPENCV lens refinement. It also checks
 that both prior passes target the original centres and preserve the input bytes.
 Injected scale drift after the first solve and re-triangulation must be rejected

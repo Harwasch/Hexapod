@@ -79,6 +79,7 @@ test("approve the matching bridge, then drag and save an uncertain camera", asyn
     });
     await page.getByRole("link", { name }).click();
     const card = page.locator('[data-sensor="' + first.name + '"]');
+    await card.getByRole("button", { name: "Sensor details" }).click();
     await expect(card.getByText(/Not sure/)).toBeVisible();
     await card.getByText("Adjust camera").click();
     const canvas = page.locator("canvas[data-placing]");
@@ -101,6 +102,7 @@ test("approve the matching bridge, then drag and save an uncertain camera", asyn
     await expect(card.getByText("Save pose")).toBeEnabled();
     await card.getByText("Rotate").click();
     await card.getByText("Save pose").click();
+    await card.getByRole("button", { name: "Sensor details" }).click();
     await expect(card.getByText("Manual")).toBeVisible();
     await expect(canvas).toHaveCount(0);
     const history = (await (await request.get(calibration, { headers })).json()) as {

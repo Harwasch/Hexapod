@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import type { Snapshot } from "../src/scene/store";
 import { trackRoomRetries } from "./sceneOffline";
+import { openHistory } from "./sceneHistory";
 import { pick as pickView } from "./sceneViews";
 
 const live = resolve(import.meta.dirname, "../../../tools/live");
@@ -37,7 +38,9 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
   page.on("console", (msg) => {
     if (msg.type() !== "error" || pending.test(msg.location().url)) return;
     if (msg.text().includes("404") && expectedMisses.delete(msg.location().url)) return;
-    errors.push(msg.text());
+    // This place was made by the dev script, not a phone, so it takes no phone code.
+    if (msg.text().includes("409") && msg.location().url.endsWith("/pairing")) return;
+    errors.push(msg.text() + " " + msg.location().url);
   });
   const stage = page.locator(".stage");
   const shot = async (name: string) => {
@@ -59,7 +62,7 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
     let empty = shots;
     const cameraOffer = "/api/v1/places/" + scene + "/browser-camera";
     await page.route(
-      /\/api\/v1\/(?:scenes\/|places\/[^/]+\/(?:scenes|browser-camera)$|live\/wake$)/,
+      /\/api\/v1\/(?:scenes\/|places\/[^/]+\/(?:scenes|browser-camera|pairing)$|live\/wake$)/,
       async (route) => {
         const url = new URL(route.request().url());
         const response = await route.fetch({
@@ -126,9 +129,9 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
     const detail = page.getByRole("button", { name: "Sensor details" }).first();
     await detail.click();
     await captureUX(page, "sensor-detail");
-    await detail.click();
+    await page.keyboard.press("Escape");
     const offer = page.waitForResponse((r) => new URL(r.url()).pathname === cameraOffer);
-    await page.getByRole("button", { name: "Device" }).click();
+    await page.getByRole("button", { name: "Add device" }).click();
     await offer;
     await captureUX(page, "add-device");
     await expect(page.getByRole("button", { name: /^Browser/ })).toHaveCount(0);
@@ -191,7 +194,9 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
     await expect(stage).toHaveAttribute("data-movers", /person/);
     await expect(stage).toHaveAttribute("data-movers", /pet/);
     await expect(stage).toHaveAttribute("data-moved", "1");
+    await openHistory(page);
     await expect(page.getByText("chair moved", { exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
     await shot("reality-live");
     const changed = async () =>
       (await snapshot()).elements.filter(

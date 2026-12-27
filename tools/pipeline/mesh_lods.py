@@ -9,10 +9,13 @@ surface, refinement and texture, then publishes levels the web can draw at once:
 - lod 1: the full textured mesh, simplified by gltfpack to at most `fine_triangles`
   (counted after packing, packed again when gltfpack stops short, refused if it never fits);
 - a focus build (Make it better, Focus area) writes one finer level, `focus_lod`, cropped
-  to the focus sphere, instead of the two above.
+  to the focus sphere, instead of the two above. Only the area around it is built
+  (`focus_region.py`).
 
 Every level is held to its ceiling the same way: lod 0 to `coarse_triangles`, lod 1 and a
 focus level to `fine_triangles`.
+
+Surfaces no photo saw are coloured from the surfaces around them (`paint_gaps`).
 
 GLBs are plain glTF 2.0 (gltfpack without `-c`/`-tc`: KHR_mesh_quantization only) with
 embedded JPEG textures, in the capture's ARKit frame (metres, Y-up). `real.json` lists
@@ -32,8 +35,10 @@ from PIL import Image
 
 import arkit_ingest
 import fill_depth
+import focus_region
 import live_payload
 import model_scan
+import paint_gaps
 import true_scale
 from contracts import StageContext, StageOutcome
 
@@ -244,12 +249,28 @@ def _pack(ctx: StageContext, source: Path, target: Path, faces: int, ceiling: in
         ctx.run(command)
         kept = glb_triangles(target)
         if ceiling is None or kept <= ceiling:
+            _paint(ctx, target)
             return
         ratio *= 0.95 * ceiling / kept
     target.unlink(missing_ok=True)
     raise ValueError(
         f"{target.name} is {kept} triangles, over its {ceiling} triangle ceiling "
         f"after {PACK_TRIES} packs"
+    )
+
+
+def _paint(ctx: StageContext, target: Path) -> None:
+    """Colour what no photo saw. The build is long and paid for, so a file this cannot
+    read is published as it is: `EMPTY_COLOR` grey there, not refused."""
+    try:
+        painted, done = paint_gaps.paint(target.read_bytes())
+    except Exception as error:
+        ctx.log(f"{target.name}: left the surfaces no photo saw grey: {error!r}")
+        return
+    target.write_bytes(painted)
+    ctx.log(
+        f"{target.name}: coloured {done['painted']} triangles no photo saw, "
+        f"dropped {done['dropped']} loose ones"
     )
 
 
@@ -270,7 +291,11 @@ def build(ctx: StageContext) -> StageOutcome:
     focus = arkit_ingest.focus_of(ctx.param("focus"))
     size = _true_size(ctx)
     known = size is not None and size["reason"] is None
-    source = model_scan.openmvs(ctx, 1 / size["factor"] if size is not None and known else None)
+    source = model_scan.openmvs(
+        ctx,
+        1 / size["factor"] if size is not None and known else None,
+        None if focus is None else focus_region.unscaled(focus, size),
+    )
     out = ctx.output("real")
     work = ctx.work_dir
     if size is not None and size["factor"] != 1:
@@ -313,6 +338,8 @@ def build(ctx: StageContext) -> StageOutcome:
                 str(int(ctx.param("coarse_resolution_level", 1))),
                 "--max-texture-size",
                 str(coarse_texture),
+                "--empty-color",
+                model_scan.EMPTY_COLOR,
                 "--max-threads",
                 str(int(ctx.param("threads", 4))),
             ]

@@ -6,12 +6,14 @@ import { App } from "./main";
 import { PairCode } from "./Pairing";
 import { keep } from "./pairing";
 import { forgetPrefetched } from "./prefetch";
-import { forgetPlaces } from "./remembered";
+import { forgetPlaces, remembered } from "./remembered";
 import { HOVER_INTENT_MS } from "./SceneIndex";
 import { join } from "./room";
 import { memory, type Snapshot } from "./store";
 
 vi.mock("./room", () => ({ join: vi.fn() }));
+// Drawing a place needs a GPU: miniature.test.ts covers what it draws.
+vi.mock("./miniature", () => ({ drawMiniature: vi.fn(() => Promise.resolve(null)) }));
 const gl = vi.hoisted(() => ({ ok: true }));
 vi.mock("./webgl", async (original) => ({
   ...(await original<object>()),
@@ -27,11 +29,13 @@ function setup(hash = "") {
   history.replaceState(null, "", "/scene.html" + hash);
   vi.mocked(join).mockReturnValue({
     view: {
+      navigation: vi.fn(),
       watchScale: () => () => undefined,
       scale: () => null,
       coverage: () => ({ frames: 0, splats: 0 }),
       visible: vi.fn(),
       cutaway: vi.fn(),
+      compose: vi.fn(),
       video: vi.fn(),
       attach: () => ({
         layer: { scenes: vi.fn(), select: vi.fn(), watch: () => () => undefined },
@@ -172,7 +176,7 @@ test("loading and empty states are icons, never blank", async () => {
     await Promise.resolve();
   });
   const card = within(await screen.findByRole("list")).getByRole("link");
-  // No thumbnail stored: the place icon fills the tile.
+  // No surface and no photo yet: an empty floor stands in.
   expect(card.querySelector(".scene-cover svg")).not.toBeNull();
   unmount();
 
@@ -241,7 +245,7 @@ test("the Places link goes back without reloading and releases the room", async 
 test("an empty index never starts a room", async () => {
   setup();
   render(<App />);
-  expect(await screen.findByText("No places")).toBeVisible();
+  expect(await screen.findByText("First place")).toBeVisible();
   expect(join).not.toHaveBeenCalled();
 });
 
@@ -257,7 +261,7 @@ test("production waits for the operator token before discovery", async () => {
   const value = crypto.randomUUID();
   fireEvent.change(field, { target: { value } });
   fireEvent.click(screen.getByRole("button", { name: "Connect" }));
-  expect(await screen.findByText("No places")).toBeVisible();
+  expect(await screen.findByText("First place")).toBeVisible();
   expect(useSettings.getState().writeToken === value).toBe(true);
   expect(join).not.toHaveBeenCalled();
 });
@@ -284,13 +288,13 @@ test("a late snapshot cannot reopen a room after navigating back", async () => {
     history.replaceState(null, "", "/scene.html");
     window.dispatchEvent(new HashChangeEvent("hashchange"));
   });
-  expect(await screen.findByText("No places")).toBeVisible();
+  expect(await screen.findByText("First place")).toBeVisible();
   await act(async () => {
     resolve(Response.json(snapshot));
     await result;
   });
   expect(join).not.toHaveBeenCalled();
-  expect(screen.getByText("No places")).toBeVisible();
+  expect(screen.getByText("First place")).toBeVisible();
 });
 
 test("a connection failure offers a retry without starting the timeline", async () => {
@@ -324,7 +328,7 @@ test("the timeline only mounts online and stops playback on disconnect", async (
     history.replaceState(null, "", "/scene.html");
     window.dispatchEvent(new HashChangeEvent("hashchange"));
   });
-  expect(await screen.findByText("No places")).toBeVisible();
+  expect(await screen.findByText("First place")).toBeVisible();
   await waitFor(() => expect(dispose).toHaveBeenCalledOnce());
 });
 
@@ -385,8 +389,8 @@ test("a folded visit stays accessible under the surviving place", async () => {
   render(<App />);
   const list = await screen.findByRole("list");
   expect(within(list).getAllByRole("listitem")).toHaveLength(1);
-  expect(list).toHaveTextContent("2 visits");
-  expect(list.querySelector('a[href="scene.html#old"]')).toHaveTextContent("December");
+  fireEvent.click(screen.getByRole("button", { name: "Options for Studio" }));
+  expect(screen.getByRole("link", { name: /^December/ })).toHaveAttribute("href", "scene.html#old");
 });
 
 test("the Add entry shows a pairing code for a phone place", async () => {
@@ -403,9 +407,7 @@ test("the Add entry shows a pairing code for a phone place", async () => {
     url.endsWith("/one/pairing") ? json(pairing) : json(url.endsWith("/snapshot") ? snapshot : []),
   );
   render(<App />);
-  fireEvent.click(await screen.findByText("Device"));
-  expect(screen.queryByTestId("pair-code")).toBeNull();
-  fireEvent.click(screen.getByText("Phone"));
+  fireEvent.click(await screen.findByRole("button", { name: "Add device" }));
   expect(await screen.findByTestId("pair-code")).toHaveTextContent("ABCD-EFGH");
   const image = screen.getByTestId("pair-qr");
   const svg = decodeURIComponent(image.getAttribute("src") ?? "");
@@ -445,7 +447,7 @@ test("New place names the place and opens it without showing a code", async () =
       : json(url.endsWith("/snapshot") ? { ...snapshot, scene: { ...scene, id: "new" } } : []),
   );
   render(<App />);
-  await screen.findByText("No places");
+  await screen.findByText("First place");
   fireEvent.click(screen.getByRole("button", { name: "New place" }));
   fireEvent.change(screen.getByRole("textbox", { name: "Name", hidden: true }), {
     target: { value: "Kitchen" },
@@ -528,7 +530,7 @@ test("browser approval remembers the issued bearer and never persists the poll s
   await act(() => vi.advanceTimersByTimeAsync(0));
   expect(screen.getByRole("img", { name: "Sign in with iPhone" })).toBeVisible();
   await act(() => vi.advanceTimersByTimeAsync(3000));
-  expect(screen.getByText("No places")).toBeVisible();
+  expect(screen.getByText("First place")).toBeVisible();
   expect(useSettings.getState().writeToken).toBe(token);
   const saved = localStorage.getItem("twin.settings.v1");
   expect(saved).toContain(token);
@@ -549,7 +551,7 @@ test("the first phone scan opens from an empty index, and Back stays on Places",
   });
   render(<App />);
   await act(() => vi.advanceTimersByTimeAsync(0));
-  expect(screen.getByText("No places")).toBeVisible();
+  expect(screen.getByText("First place")).toBeVisible();
   active = true;
   await act(() => vi.advanceTimersByTimeAsync(5001));
   expect(location.hash).toBe("#one");
@@ -632,7 +634,7 @@ test("a live phone holds its preview's place until the first video frame", async
 test("only the development picker includes JSON observations", async () => {
   setup("?dev=1#one");
   render(<App />);
-  fireEvent.click(await screen.findByText("Device"));
+  fireEvent.click(await screen.findByRole("button", { name: "Add device" }));
   expect(screen.getByLabelText("Observations")).toHaveAttribute("type", "file");
 });
 
@@ -664,7 +666,7 @@ test("an expired browser exchange stops polling without replacing a credential",
   expect(screen.getByLabelText("Write token")).toBeVisible();
 });
 
-test("after Stop the step bar follows the build, then Make it better starts one priced job", async () => {
+test("after Stop the step bar follows the build, then Higher quality starts one priced job", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const request = setup("#one");
   const stopped = { ...scene, scanId: "a", stoppedAt: scene.createdAt, quality: null };
@@ -704,7 +706,7 @@ test("after Stop the step bar follows the build, then Make it better starts one 
   expect(bar).toHaveTextContent("Uploading 42%Aligning photosBuilding meshTexturingReady");
   // No quality choice, and nothing to improve before the scan is built.
   expect(screen.queryByRole("button", { name: /High|Max|Fast/ })).toBeNull();
-  expect(screen.queryByRole("button", { name: /Make it better/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Higher quality/ })).toBeNull();
   progress = { ...job("meshing", 0.3), improve: null };
   await act(() => vi.advanceTimersByTimeAsync(2000));
   expect(screen.getByRole("status", { name: "Building mesh 30%" })).toBeVisible();
@@ -716,8 +718,8 @@ test("after Stop the step bar follows the build, then Make it better starts one 
   const settled = reads();
   await act(() => vi.advanceTimersByTimeAsync(10000));
   expect(reads()).toBe(settled);
-  fireEvent.click(screen.getByRole("button", { name: /Make it better/ }));
-  const panel = await screen.findByRole("group", { name: "Make it better" });
+  fireEvent.click(screen.getByRole("button", { name: /Higher quality/ }));
+  const panel = await screen.findByRole("group", { name: "Higher quality" });
   expect(await within(panel).findByRole("button", { name: /More detail/ })).toHaveTextContent(
     "More detail$1–325 min",
   );
@@ -725,13 +727,13 @@ test("after Stop the step bar follows the build, then Make it better starts one 
   fireEvent.click(within(panel).getByRole("button", { name: "4 m" }));
   await waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0]!.body).toEqual({ option: "area", focus: { center: [1, 0.5, -2], radiusM: 4 } });
-  // The bar now follows the Make it better job; its button waits for it.
+  // The bar now follows the Higher quality job; its button waits for it.
   expect(await screen.findByRole("status", { name: "Aligning photos" })).toBeVisible();
-  expect(screen.queryByRole("button", { name: /Make it better/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Higher quality/ })).toBeNull();
   progress = { ...job("ready"), improve: { ...job("failed"), failedStep: "texturing" } };
   await act(() => vi.advanceTimersByTimeAsync(2000));
   expect(screen.getByRole("status")).toHaveTextContent("Texturing failed");
-  expect(screen.getByRole("button", { name: /Make it better/ })).toBeVisible();
+  expect(screen.getByRole("button", { name: /Higher quality/ })).toBeVisible();
 });
 
 test("an API without the progress route shows no bar and stops asking", async () => {
@@ -750,7 +752,7 @@ test("an API without the progress route shows no bar and stops asking", async ()
   await act(() => vi.advanceTimersByTimeAsync(10000));
   expect(request.mock.calls.filter(([url]) => url.endsWith("/progress"))).toHaveLength(1);
   expect(screen.queryByRole("status")).toBeNull();
-  expect(screen.queryByRole("button", { name: /Make it better/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Higher quality/ })).toBeNull();
 });
 
 test("phone-authorized browsers only see the place actions they can use", async () => {
@@ -758,7 +760,7 @@ test("phone-authorized browsers only see the place actions they can use", async 
   useSettings.getState().set({ writeToken: "hex_browser_" + crypto.randomUUID() });
   render(<App />);
   await screen.findByRole("heading", { name: "Studio" });
-  expect(screen.queryByRole("button", { name: "Device" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Add device" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Place menu" }));
   expect(screen.queryByRole("button", { name: /Delete/ })).toBeNull();
   expect(screen.getByRole("switch", { name: "Keep improving" })).toBeVisible();
@@ -794,16 +796,42 @@ test("a place's thumbnail is read once per tab and shown at once on Back", async
   expect(request.mock.calls.filter(([url]) => url.endsWith("/thumbnail/4"))).toHaveLength(1);
 });
 
-test("a place opens with the cutaway off, so no wall looks lost", async () => {
-  setup("#one");
+test.each([
+  ["a finished place opens cut open and framed, like its miniature", undefined, true],
+  ["a place being scanned opens whole, so no wall looks lost", "visit", false],
+])("%s", async (_, scanId, cut) => {
+  const row = { ...scene, scanId };
+  setup("#one").mockImplementation((url) =>
+    json(url.endsWith("/snapshot") ? { ...snapshot, scene: row } : []),
+  );
   render(<App />);
   await screen.findByRole("heading", { name: scene.name });
   await joined();
   const session = vi.mocked(join).mock.results[0]?.value as {
-    view: { cutaway: ReturnType<typeof vi.fn> };
+    view: Record<"cutaway" | "compose", ReturnType<typeof vi.fn>>;
   };
-  expect(session.view.cutaway).not.toHaveBeenCalledWith(true);
-  expect(screen.getByRole("button", { name: "Cutaway" })).toHaveAttribute("aria-pressed", "false");
+  expect(session.view.cutaway).toHaveBeenLastCalledWith(cut);
+  expect(session.view.compose).toHaveBeenCalledTimes(cut ? 1 : 0);
+  expect(screen.getByRole("button", { name: "Cutaway" })).toHaveAttribute(
+    "aria-pressed",
+    String(cut),
+  );
+});
+
+test("the dock reaches every place, and Back returns to the one that was open", async () => {
+  const scrollTo = vi.fn();
+  Element.prototype.scrollTo = scrollTo;
+  setup().mockImplementation((url) =>
+    json(url.endsWith("/scenes") ? [scene, { ...scene, id: "two", name: "Hall" }] : []),
+  );
+  remembered.current = "two";
+  render(<App />);
+  const dock = within(await screen.findByRole("group", { name: "All places" }));
+  expect(dock.getByRole("button", { name: "Hall" })).toHaveAttribute("aria-current", "true");
+  expect(screen.getByRole("button", { name: "Options for Hall" })).toBeVisible();
+  scrollTo.mockClear();
+  fireEvent.click(dock.getByRole("button", { name: "Studio" }));
+  expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ behavior: "smooth" }));
 });
 
 test("a browser without WebGL2 gets one clear message, not a blank place", async () => {
@@ -817,4 +845,21 @@ test("a browser without WebGL2 gets one clear message, not a blank place", async
     gl.ok = true;
     location.hash = "";
   }
+});
+
+test("the place menu switches to Blender navigation, and this browser remembers it", async () => {
+  setup("#one");
+  render(<App />);
+  await screen.findByRole("heading", { name: "Studio" });
+  const { view } = vi.mocked(join).mock.results.at(-1)?.value as {
+    view: { navigation: ReturnType<typeof vi.fn> };
+  };
+  const { navigation } = view;
+  await waitFor(() => expect(navigation).toHaveBeenLastCalledWith("map"));
+  fireEvent.click(screen.getByRole("button", { name: "Place menu" }));
+  expect(screen.getByRole("button", { name: "Map" }).getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: "Blender" }));
+  expect(navigation).toHaveBeenLastCalledWith("blender");
+  expect(useSettings.getState().navigation).toBe("blender");
+  useSettings.getState().set({ navigation: "map" });
 });

@@ -62,6 +62,34 @@ export function panBy(position: T.Vector3, target: T.Vector3, offset: T.Vector3)
   target.add(offset);
 }
 
+/**
+ * How dragging moves the view. `map` turns about the point pressed, as 3D maps do. `blender`
+ * is Blender's viewport: everything turns about the centre of the view, with its mouse
+ * buttons, trackpad gestures and number keys, and nothing coasts.
+ */
+export type Navigation = "map" | "blender";
+/** Blender's turntable speed, degrees per pixel, and its step per orbit key press. */
+const TURNTABLE = T.MathUtils.degToRad(0.4);
+const KEY_STEP = T.MathUtils.degToRad(15);
+/** One wheel notch or zoom key in Blender. */
+const NOTCH = 1.2;
+/** Blender's Smooth View, ms. */
+const GLIDE_MS = 200;
+/** Wheel events closer together than this belong to one gesture, ms. */
+const GESTURE_MS = 200;
+
+/**
+ * Whether a wheel event comes from a trackpad. Browsers do not say: a wheel turns in whole
+ * notches of 120 on one axis, or in lines, and a trackpad does neither.
+ */
+export function fromTrackpad(event: WheelEvent) {
+  if (event.deltaMode !== 0) return false;
+  if (event.deltaX && event.deltaY) return true;
+  const turn = (event as { wheelDelta?: number }).wheelDelta;
+  if (turn !== undefined && turn % 120 === 0) return Math.abs(event.deltaX || event.deltaY) < 30;
+  return Math.abs(event.deltaX || event.deltaY) < 50;
+}
+
 interface Pointer {
   x: number;
   y: number;
@@ -87,7 +115,14 @@ export function orbit(
     damping: 0.86,
   };
   const pointers = new Map<number, Pointer>();
-  let mode: "orbit" | "pan" | null = null;
+  let mode: "orbit" | "pan" | "zoom" | "dolly" | null = null;
+  let style: Navigation = "map";
+  /** Where the pointer last was over the view, for keys that act on the point under it. */
+  const cursor = { x: 0, y: 0, known: false };
+  let glide: { from: View; to: View; began: number } | undefined;
+  let wheeled = { time: -Infinity, x: 0, y: 0, trackpad: false };
+  /** An Alt + middle press that has not moved: a click centres the view there. */
+  let centring = false;
   let pivot = new T.Vector3();
   let depth = 1;
   let pinch = 0;
@@ -122,9 +157,10 @@ export function orbit(
   }
   function rotate(dx: number, dy: number) {
     const height = Math.max(1, element.clientHeight);
-    const yaw = (-2 * Math.PI * dx) / height;
+    const blender = style === "blender";
+    const yaw = blender ? -dx * TURNTABLE : (-2 * Math.PI * dx) / height;
     // Dragging down looks further down, as on a map.
-    const pitch = (-Math.PI * dy) / height;
+    const pitch = blender ? -dy * TURNTABLE : (-Math.PI * dy) / height;
     rotateAbout(camera.position, target, pivot, yaw, pitch);
     return { yaw, pitch };
   }
@@ -150,9 +186,67 @@ export function orbit(
     const [a, b] = Array.from(pointers.values());
     return a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
   }
-  function begin(x: number, y: number, next: "orbit" | "pan") {
+  /** The point at the target's depth under the cursor: what Blender zooms toward. */
+  function level(x: number, y: number) {
+    const ray = new T.Raycaster();
+    ray.setFromCamera(ndc(x, y), camera);
+    const forward = camera.getWorldDirection(new T.Vector3());
+    const reach =
+      camera.position.distanceTo(target) / Math.max(0.1, ray.ray.direction.dot(forward));
+    return ray.ray.at(reach, new T.Vector3());
+  }
+  /** Drag down or a negative amount moves back. The target goes along, unlike in a zoom. */
+  function dolly(amount: number) {
+    const step = camera.position.distanceTo(target) * amount;
+    panBy(camera.position, target, camera.getWorldDirection(new T.Vector3()).multiplyScalar(step));
+  }
+  interface View {
+    target: T.Vector3;
+    /** From the target: about the vertical, above the horizon, and how far. */
+    yaw: number;
+    pitch: number;
+    reach: number;
+  }
+  function view(): View {
+    const from = camera.position.clone().sub(target);
+    const reach = from.length();
+    return {
+      target: target.clone(),
+      yaw: Math.atan2(from.x, from.z),
+      pitch: Math.asin(T.MathUtils.clamp(from.y / Math.max(reach, 1e-6), -1, 1)),
+      reach,
+    };
+  }
+  /** Glide to a view, the short way round, continuing from where a glide under way leads. */
+  function go(change: Partial<View>) {
+    const from = view();
+    const to = { ...(glide?.to ?? from), ...change };
+    to.pitch = T.MathUtils.clamp(to.pitch, POLE - Math.PI / 2, Math.PI / 2 - POLE);
+    to.yaw =
+      from.yaw + T.MathUtils.euclideanModulo(to.yaw - from.yaw + Math.PI, 2 * Math.PI) - Math.PI;
+    glide = { from, to, began: performance.now() };
+    wake();
+  }
+  function gliding(time: number) {
+    if (!glide) return false;
+    const { from, to, began } = glide;
+    const t = T.MathUtils.clamp((time - began) / GLIDE_MS, 0, 1);
+    const s = t * t * (3 - 2 * t);
+    const pitch = T.MathUtils.lerp(from.pitch, to.pitch, s);
+    const yaw = T.MathUtils.lerp(from.yaw, to.yaw, s);
+    const reach = T.MathUtils.lerp(from.reach, to.reach, s);
+    target.lerpVectors(from.target, to.target, s);
+    camera.position
+      .set(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch))
+      .multiplyScalar(reach)
+      .add(target);
+    if (t === 1) glide = undefined;
+    return t < 1;
+  }
+  function begin(x: number, y: number, next: NonNullable<typeof mode>) {
     mode = next;
-    pivot = under(x, y);
+    glide = undefined;
+    pivot = style === "blender" ? target.clone() : under(x, y);
     const forward = new T.Vector3();
     camera.getWorldDirection(forward);
     depth = Math.max(0.05, pivot.clone().sub(camera.position).dot(forward));
@@ -180,7 +274,7 @@ export function orbit(
     // How far the decaying speed carries in dt: exactly one frame's worth at 60 Hz, as tuned,
     // and the same total distance at any frame rate.
     const reach = ((1 - decay) * FRAME_MS) / (1 - state.damping);
-    let moving = false;
+    let moving = gliding(time);
     if (!mode && (Math.abs(coast.yaw) > STILL || Math.abs(coast.pitch) > STILL)) {
       rotateAbout(camera.position, target, pivot, coast.yaw * reach, coast.pitch * reach);
       coast.yaw *= decay;
@@ -213,7 +307,18 @@ export function orbit(
     element.focus({ preventScroll: true });
     element.setPointerCapture?.(event.pointerId);
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-    if (pointers.size === 1) {
+    centring = false;
+    if (pointers.size === 1 && style === "blender") {
+      const { shiftKey: shift } = event;
+      const ctrl = event.ctrlKey || event.metaKey;
+      const pan = shift || (event.pointerType === "mouse" && event.button === 2);
+      centring = event.altKey && event.button === 1 && !shift && !ctrl;
+      begin(
+        event.clientX,
+        event.clientY,
+        shift && ctrl ? "dolly" : ctrl ? "zoom" : pan ? "pan" : "orbit",
+      );
+    } else if (pointers.size === 1) {
       const pan =
         event.pointerType === "mouse" &&
         (event.button !== 0 || event.shiftKey || event.ctrlKey || event.metaKey);
@@ -225,6 +330,7 @@ export function orbit(
     }
   }
   function move(event: PointerEvent) {
+    Object.assign(cursor, { x: event.clientX, y: event.clientY, known: true });
     const previous = pointers.get(event.pointerId);
     if (!previous || !mode) return;
     if (pointers.size === 1) {
@@ -232,7 +338,10 @@ export function orbit(
         dy = event.clientY - previous.y;
       previous.x = event.clientX;
       previous.y = event.clientY;
-      if (mode === "orbit") {
+      if (dx || dy) centring = false;
+      if (mode === "zoom") zoom(Math.exp(dy * 0.01), target.clone());
+      else if (mode === "dolly") dolly(-dy * 0.01);
+      else if (mode === "orbit") {
         const { yaw, pitch } = rotate(dx, dy);
         track(event.timeStamp, yaw, pitch);
       } else track(event.timeStamp, 0, 0, slide(dx, dy));
@@ -264,6 +373,12 @@ export function orbit(
     }
     if (pointers.size) return;
     mode = null;
+    if (centring) go({ target: under(event.clientX, event.clientY) });
+    centring = false;
+    if (style === "blender") {
+      coast.yaw = coast.pitch = 0;
+      coast.pan.set(0, 0, 0);
+    }
     // Held still before letting go: stop where it is, no drift.
     if (!moved || event.timeStamp - moved > RELEASE_MS) {
       coast.yaw = coast.pitch = 0;
@@ -273,11 +388,83 @@ export function orbit(
   }
   function wheel(event: WheelEvent) {
     event.preventDefault();
+    glide = undefined;
+    const same =
+      event.timeStamp - wheeled.time < GESTURE_MS &&
+      Math.hypot(event.clientX - wheeled.x, event.clientY - wheeled.y) < 6;
+    wheeled = {
+      time: event.timeStamp,
+      // One gesture zooms toward one point, and asks for it once: finding it reads the surface.
+      x: same ? wheeled.x : event.clientX,
+      y: same ? wheeled.y : event.clientY,
+      trackpad: same ? wheeled.trackpad : fromTrackpad(event),
+    };
+    if (style === "blender") {
+      // A pinch arrives as a wheel with Ctrl held.
+      const pinched = event.ctrlKey || event.metaKey;
+      if (wheeled.trackpad && !pinched) {
+        const dx = -event.deltaX,
+          dy = -event.deltaY;
+        if (event.shiftKey) {
+          depth = camera.position.distanceTo(target);
+          slide(dx, dy);
+        } else {
+          pivot = target.clone();
+          rotate(dx, dy);
+        }
+        aim();
+        change();
+        return;
+      }
+      const factor = wheeled.trackpad
+        ? Math.exp(event.deltaY * 0.01)
+        : NOTCH ** Math.sign(event.deltaY);
+      zoom(factor, level(event.clientX, event.clientY));
+      aim();
+      change();
+      return;
+    }
     const lines = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 400 : 1;
     const amount = T.MathUtils.clamp(event.deltaY * lines, -400, 400);
-    zoomPoint.copy(under(event.clientX, event.clientY));
+    if (!same) zoomPoint.copy(under(event.clientX, event.clientY));
     coast.zoom += amount * 0.0022;
     wake();
+  }
+  /** A middle press starts Windows' scroll mode unless its mousedown is taken. */
+  function middle(event: MouseEvent) {
+    if (event.button === 1) event.preventDefault();
+  }
+  /** Blender's view keys, on the number pad or the number row. Whether one was handled. */
+  function key(event: KeyboardEvent) {
+    if (style !== "blender" || event.altKey) return false;
+    const name = event.code.replace(/^(Numpad|Digit)/, "");
+    const ctrl = event.ctrlKey || event.metaKey;
+    const now = glide?.to ?? view();
+    const { yaw, pitch } = now;
+    const other = ctrl ? Math.PI : 0;
+    /** Orbit a step right and up; with Ctrl, pan instead. */
+    const step = (right: number, up: number) => {
+      if (!ctrl) {
+        go({ yaw: yaw + right * KEY_STEP, pitch: pitch + up * KEY_STEP });
+        return;
+      }
+      depth = camera.position.distanceTo(target);
+      slide(-right * 40, up * 40);
+      aim();
+      change();
+    };
+    if (name === "1") go({ yaw: other, pitch: 0 });
+    else if (name === "3") go({ yaw: Math.PI / 2 + other, pitch: 0 });
+    else if (name === "7") go({ yaw: 0, pitch: ctrl ? -Math.PI / 2 : Math.PI / 2 });
+    else if (name === "9") go({ yaw: yaw + Math.PI, pitch: -pitch });
+    else if (name === "4") step(-1, 0);
+    else if (name === "6") step(1, 0);
+    else if (name === "8") step(0, 1);
+    else if (name === "2") step(0, -1);
+    else if (name === "Period" || name === "Decimal") {
+      if (cursor.known) go({ target: under(cursor.x, cursor.y) });
+    } else return false;
+    return true;
   }
   function menu(event: Event) {
     event.preventDefault();
@@ -289,10 +476,22 @@ export function orbit(
   element.addEventListener("pointercancel", up);
   element.addEventListener("wheel", wheel, { passive: false });
   element.addEventListener("contextmenu", menu);
+  element.addEventListener("mousedown", middle);
 
   return {
     target,
     state,
+    key,
+    /** Blender turns about the centre of the view, so that centre moves onto what is seen there. */
+    navigation(next: Navigation) {
+      if (next === style) return;
+      style = next;
+      coast.yaw = coast.pitch = coast.zoom = 0;
+      coast.pan.set(0, 0, 0);
+      glide = undefined;
+      const seen = next === "blender" ? pick(new T.Vector2()) : null;
+      if (seen && seen.distanceTo(camera.position) >= state.minDistance) target.copy(seen);
+    },
     /** Apply a keyboard turn about the target. */
     turn(yaw: number, pitch: number) {
       rotateAbout(camera.position, target, target.clone(), yaw, pitch);
@@ -306,6 +505,7 @@ export function orbit(
     },
     /** Re-aim after moving the camera or target directly. */
     update() {
+      glide = undefined;
       aim();
     },
     saveState() {
@@ -313,6 +513,7 @@ export function orbit(
       saved.target.copy(target);
     },
     reset() {
+      glide = undefined;
       coast.yaw = coast.pitch = coast.zoom = 0;
       coast.pan.set(0, 0, 0);
       camera.position.copy(saved.position);
@@ -328,6 +529,7 @@ export function orbit(
       element.removeEventListener("pointercancel", up);
       element.removeEventListener("wheel", wheel);
       element.removeEventListener("contextmenu", menu);
+      element.removeEventListener("mousedown", middle);
     },
   };
 }

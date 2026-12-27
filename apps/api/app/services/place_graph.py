@@ -51,7 +51,7 @@ from app.schemas import scene as s
 from app.services import blob_store, keyframes
 from app.services.errors import ConflictError, NotFoundError
 from app.services.place_transfer import append_rebased, belongs, rebase
-from app.services.relocalize import Array, Fit, View, matrix, pose_of, solve
+from app.services.relocalize import Array, Fit, View, agree, matrix, pose_of, solve
 from app.services.scene_history import publisher, visible_elements
 
 log = logging.getLogger(__name__)
@@ -1079,6 +1079,9 @@ def compare(
             )
             continue
         fit = solve([mine[j] for j in js], [others[other][i] for i in is_])
+        if not fit or not fit.automatic:
+            agreed = agree(mine, others[other], deadline)
+            fit = agreed if agreed and agreed.automatic else fit
         plan.tried.append(
             {
                 "scanId": str(other),

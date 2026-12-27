@@ -1,46 +1,35 @@
-/* Above the camera buttons, clear of the event log in the top corner. */
+/* The place's other scenes, beside Cutaway and Reset (scene.css places the row). */
 .place-scenes {
-  position: absolute;
-  bottom: 78px;
-  right: 22px;
   display: flex;
   gap: 8px;
   align-items: center;
 }
 .place-scenes button {
-  display: grid;
-  place-items: center;
-  background: #1a2029;
-  border: 1px solid #353c46;
-  border-radius: 9px;
-  padding: 9px;
-  color: #bbc4d1;
+  justify-content: center;
+  width: 44px;
+  padding: 0;
+  border-radius: 50%;
+  background: #fff;
+  color: var(--black);
 }
 .place-scenes button[data-placement="approximate"] {
-  color: #ffb400;
-  border-style: dashed;
+  color: #a66a00;
+  outline: 2px dashed currentColor;
+  outline-offset: -5px;
 }
 .place-scenes button[data-placement="hand"] {
-  color: #4389ff;
+  color: #1f5fd0;
 }
 .place-scenes button[data-placement="relocalized"] {
-  color: #6fd3a0;
+  color: var(--green);
 }
-.place-scenes button[aria-pressed="true"] {
-  background: #2a3442;
-  border-color: currentColor;
-  border-style: solid;
-}
+.place-scenes button[aria-pressed="true"],
 .place-scenes .place-done {
-  color: white;
-  background: var(--blue);
-  border-color: var(--blue);
-}
-.place-scenes button:disabled {
-  opacity: 0.6;
+  background: var(--black);
+  color: #fff;
 }
 .place-failed {
-  color: #ff6b6b;
+  color: var(--ink);
   display: grid;
 }
 .place-handles {
@@ -51,14 +40,15 @@
 }
 .place-handle {
   position: absolute;
-  left: -18px;
-  top: -18px;
-  width: 36px;
-  height: 36px;
+  left: -22px;
+  top: -22px;
+  width: 44px;
+  height: 44px;
+  padding: 0;
   display: grid;
   place-items: center;
   border-radius: 50%;
-  background: #4389ff;
+  background: #1f5fd0;
   border: 2px solid white;
   color: white;
   pointer-events: auto;
@@ -77,7 +67,7 @@
   height: 18px;
 }
 .place-yaw {
-  background: #1a2029;
-  color: #4389ff;
-  border-color: #4389ff;
+  background: white;
+  color: #1f5fd0;
+  border-color: #1f5fd0;
 }

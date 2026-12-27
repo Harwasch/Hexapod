@@ -55,6 +55,8 @@ _MIB = 1024 * 1024
 # New phones halve PUT count while limiting each retransmission to 16 MiB.
 LEGACY_PART_SIZE_BYTES = 8 * _MIB
 PART_SIZE_BYTES = 16 * _MIB
+#: The smallest part object storage takes, for a bundle that could not finish a large one.
+SMALL_PART_SIZE_BYTES = 5 * _MIB
 
 # URLs are cheap to sign ahead. Staging files on the phone has its own smaller cap.
 PRESIGN_WINDOW_PARTS = 32

@@ -29,6 +29,8 @@ function times(e: Element) {
   }
   return hit;
 }
+/** When this revision appeared, epoch ms. */
+export const appeared = (e: Element) => times(e)[0];
 const eventTimes = new WeakMap<object, number>();
 function eventTime(e: Event) {
   let hit = eventTimes.get(e);

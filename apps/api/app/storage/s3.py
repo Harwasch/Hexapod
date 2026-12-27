@@ -360,6 +360,13 @@ class S3Storage:
             raise RuntimeError(f"completed multipart upload but {key!r} is not readable")
         return stored
 
+    def has_parts(self, key: str, upload_id: str) -> bool:
+        """Whether an unfinished upload holds at least one finished part."""
+        response = self._client.list_parts(
+            Bucket=self._bucket, Key=key, UploadId=upload_id, MaxParts=1
+        )
+        return bool(response.get("Parts"))
+
     def abort_multipart(self, key: str, upload_id: str) -> None:
         self._client.abort_multipart_upload(Bucket=self._bucket, Key=key, UploadId=upload_id)
 

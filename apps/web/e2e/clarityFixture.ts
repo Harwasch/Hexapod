@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 
 /**
- * A place with one phone scan, every API route mocked: the scan's progress, the Make it better
+ * A place with one phone scan, every API route mocked: the scan's progress, the Higher quality
  * options and the timeline's activity spans are plain state the test changes as it goes.
  */
 
@@ -188,10 +188,13 @@ export async function place(page: Page, { track = false, stopped = false } = {})
     if (path.endsWith("/sensors")) return route.fulfill({ json: [sensor] });
     if (path.includes("/thumbnail") || path.endsWith("/lod"))
       return route.fulfill({ status: 404, json: {} });
-    if (path.endsWith("/history")) return route.fulfill({ json: [] });
+    if (path.endsWith("/history"))
+      return route.fulfill({
+        json: { start: null, end: iso(Date.now()), sensors: [], elements: [] },
+      });
     return route.fulfill({ json: state.scene });
   });
-  return { state, sensor, scans, now, iso };
+  return { state, sensor, scans, events, now, iso };
 }
 
 export const progress = (step: Step, fraction: number | null = null, extra = {}): Progress => ({
