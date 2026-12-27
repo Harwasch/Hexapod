@@ -44,6 +44,7 @@ from app.schemas import scene as s
 from app.services import (
     activity,
     browser_pairing,
+    held_split,
     keyframes,
     live_wake,
     place_graph,
@@ -974,14 +975,11 @@ def preview(
             content,
             lambda: place_lod.small_keyframe(content, longest),
         )
-    return Response(
-        content,
-        media_type="application/octet-stream",
-        headers={
-            "Cache-Control": "private, no-store",
-            "X-Content-Type-Options": "nosniff",
-        },
-    )
+    headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+    if max is None:
+        # The held-out split's input: the stored bytes, before any read-time correction.
+        headers[held_split.HEADER] = held_split.digest(row.content).hex()
+    return Response(content, media_type="application/octet-stream", headers=headers)
 
 
 @router.post("/phone/{scan_id}/stop", dependencies=[RequireWriteOrPhoneKey])

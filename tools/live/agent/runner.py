@@ -13,7 +13,7 @@ import aiohttp
 
 from agent import personal
 from agent.compute import Compute, modal_plan
-from agent.evidence import Row, Window, decode, simulated_sensors
+from agent.evidence import Row, Window, decode, simulated_sensors, stored_digest
 from agent.model_ratchet import assess
 from agent.models import Models
 from agent.room import AgentStopped, Room
@@ -77,7 +77,9 @@ async def observations(room: Room, snapshot: Row) -> Window:
     async def read(row: Row):
         async with limit, room.http.get(room.url + "/previews/" + str(row["version"])) as response:
             response.raise_for_status()
-            return decode(row, await response.read(), bool(set(row["evidenceRefs"]) & simulated))
+            stored = stored_digest(response.headers)
+            blob = await response.read()
+            return decode(row, blob, bool(set(row["evidenceRefs"]) & simulated), stored)
 
     return Window.split(list(await asyncio.gather(*(read(r) for r in rows))))
 

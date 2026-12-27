@@ -56,9 +56,7 @@ GETs under `scenes/<place>/mcp/`. The judge's held photo and render pairs are st
 `scenes/<place>/agent/judge/` for the owner's compare view (`GET /agent/versions/{n}/compare`). A builder only gets
 greyscale error maps of at most 64 × 48 pixels.
 
-Open: the runner (`tools/live/agent/evidence.py`) splits on decoded pixels, so the two splits can disagree on a
-frame. A runner version and an MCP version can then refuse each other with "Evidence changed partition". The runner
-should take the API's split.
+The runner splits frames by the same rule. It reads the digest from each preview's `X-Keyframe-SHA256` header (`held_split.py`, the same file in both), so the two splits never disagree.
 
 ## Not connected yet
 

@@ -2,12 +2,10 @@
 
 The judge scores a proposal on held-out cameras, so a builder must never see one: not
 in a listing, not through a link, not by guessing an id. The split is a pure function
-of the stored keyframe bytes (SHA-256, first byte % 4 == 0 is held, a quarter of the
-frames), computed in the database, so it is the same on every API machine, survives
-restarts, and puts a frame republished byte for byte under another id on the same side.
-It follows the runner's rule (`tools/live/agent/evidence.py` `Window.split`), which
-hashes decoded pixels instead; decoded pixels depend on the machine's JPEG decoder, so
-the API hashes bytes and the two can disagree on a frame (see docs/mcp-tools.md).
+of the stored keyframe bytes (`held_split`), hashed in the database, so it is the same
+on every API machine, survives restarts, and puts a frame republished byte for byte
+under another id on the same side. The runner splits on the same digest, which every
+full preview carries as a header, so the runner and the API never disagree.
 
 Links are presigned GETs on the private bucket under `scenes/<place>/mcp/`, 15 minutes.
 """
@@ -26,6 +24,7 @@ from sqlalchemy.orm import Session
 from app.models.base import utcnow
 from app.models.scene import ScenePreview
 from app.schemas import scene as s
+from app.services import held_split
 from app.services.errors import ConflictError, NotFoundError
 from app.services.scene_history import visible_elements
 from app.storage import ObjectStorage
@@ -73,7 +72,7 @@ def frames(db: Session, scene_id: UUID) -> list[Frame]:
         ).tuples()
     }
     return [
-        Frame(e.id, e.version, list(e.pose), e.created_at, digests[e.version][0] % 4 == 0)
+        Frame(e.id, e.version, list(e.pose), e.created_at, held_split.held(digests[e.version]))
         for e in rows
         if e.version in digests
     ]

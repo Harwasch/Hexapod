@@ -2,6 +2,7 @@
 
 import io
 import struct
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -10,6 +11,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
+from agent import held_split
 from agent.geometry import Frame
 from agent.rendering import photo
 from buildup.places import unpack
@@ -45,7 +47,20 @@ def bounded(blob: bytes) -> bytes:
     return blob[:start] + out.getvalue()
 
 
-def decode(row: Row, blob: bytes, simulated: bool = False) -> Frame:
+def stored_digest(headers: Mapping[str, str]) -> bytes:
+    """The API's held-out split input. Without it the runner cannot know the side: refuse."""
+    try:
+        digest = bytes.fromhex(headers[held_split.HEADER])
+    except (KeyError, ValueError):
+        raise ValueError("preview without its stored keyframe digest") from None
+    if len(digest) != 32:
+        raise ValueError("preview without its stored keyframe digest")
+    return digest
+
+
+def decode(
+    row: Row, blob: bytes, simulated: bool = False, stored_digest: bytes | None = None
+) -> Frame:
     raw = unpack(row, bounded(blob))
     w, h = raw.rgb.shape[1::-1]
     return Frame(
@@ -56,6 +71,7 @@ def decode(row: Row, blob: bytes, simulated: bool = False) -> Frame:
         raw.depth,
         simulated,
         row.get("createdAt", ""),
+        stored_digest,
     )
 
 
@@ -91,12 +107,17 @@ class Window:
         for f in frames:
             if f.depth is None or np.count_nonzero(f.depth) < 24:
                 continue
-            # Same pixels stay on the same side across restarts, aliases and scan moves.
-            digest = sha256(f.image.tobytes()).digest()
-            if digest in seen:
+            # Same pixels are used once.
+            pixels = sha256(f.image.tobytes()).digest()
+            if pixels in seen:
                 continue
-            seen.add(digest)
-            (held if digest[0] % 4 == 0 else train).append(f)
+            seen.add(pixels)
+            # The API's split (`held_split`): the digest of the stored keyframe bytes, so
+            # a frame held out here was never served to a customer's agent for training.
+            # Pixels decide only for frames that never came from the API (tests, replays
+            # of saved folders).
+            digest = f.stored_digest if f.stored_digest is not None else pixels
+            (held if held_split.held(digest) else train).append(f)
         return cls(train, held)
 
     def training_chunks(self) -> list[Packet]:

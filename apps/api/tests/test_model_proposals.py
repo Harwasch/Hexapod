@@ -154,3 +154,37 @@ def test_compare_is_the_owners_view(
         ).status_code
         == 404
     )
+
+
+def test_the_runner_splits_previews_as_the_api_does(
+    client: TestClient, db: Session, storage: S3Storage
+) -> None:
+    """The runner's rule (tools/live/agent/held_split.py) on the header each preview
+    carries gives exactly the API's held-out frames."""
+    import hashlib
+    import importlib.util
+    from pathlib import Path
+
+    from app.services import held_split
+
+    path = Path(__file__).resolve().parents[3] / "tools/live/agent/held_split.py"
+    spec = importlib.util.spec_from_file_location("runner_held_split", path)
+    assert spec and spec.loader
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+    scene, sid, sides = new_place(client, storage)
+    api_held = {f.id for f in place_frames.frames(db, sid) if f.held}
+    assert api_held == set(sides["held"])
+    rows = [
+        e for e in client.get(scene + "/snapshot").json()["elements"] if e["class"] == "keyframe"
+    ]
+    runner_held = set()
+    for row in rows:
+        preview = client.get(f"{scene}/previews/{row['version']}")
+        header = preview.headers[runner.HEADER]
+        assert header == hashlib.sha256(preview.content).hexdigest()  # stored == served here
+        if runner.held(bytes.fromhex(header)):
+            runner_held.add(row["id"])
+    assert runner_held == api_held and runner.HEADER == held_split.HEADER
+    small = client.get(f"{scene}/previews/{rows[0]['version']}", params={"max": 64})
+    assert held_split.HEADER not in small.headers  # only full previews, the runner's reads
