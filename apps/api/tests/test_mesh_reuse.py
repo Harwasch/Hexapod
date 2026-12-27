@@ -1,6 +1,7 @@
 import json
 import time
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 from uuid import uuid4
@@ -68,3 +69,35 @@ def test_options_quote_available_generation_and_miss(monkeypatch: Any) -> None:
     scan.mesh_cache = None
     miss = scan_improve.options(scan, **kwargs)
     assert hit.options[1].minutes == 15 < miss.options[1].minutes
+
+
+def test_worker_only_uses_its_own_receipt(tmp_path: Path, monkeypatch: Any) -> None:
+    import pytest
+
+    from app.models import Job
+    from app.worker import params
+    from app.worker.config import WorkerConfig
+    from app.worker.pipeline_bridge import plan_recipe
+    from app.worker.runner import JobSupervisor
+
+    db = Mock()
+    job = Job(id=uuid4(), capture_id=uuid4(), recipe="photo-mesh", params={})
+    scan = SceneScan(
+        id=uuid4(), capture_id=job.capture_id, improve_job_id=job.id, improve_option="detail"
+    )
+    db.scalar.return_value = scan
+    plan = plan_recipe(load_recipe("photo-mesh"))
+    worker = JobSupervisor(
+        Mock(),
+        Mock(),
+        WorkerConfig(workdir_root=tmp_path, runner="cloud", cloud_providers=("modal",)),
+    )
+    monkeypatch.setattr(mesh_reuse, "source", Mock(return_value="source"))
+    monkeypatch.setattr(mesh_reuse, "lookup", Mock(return_value={"source": "source"}))
+    resolved: dict[str, dict[str, Any]] = {}
+    worker._mesh_plan(db, job, plan, resolved)
+    assert resolved["mesh"]["_reuse"] == {"source": "source"}
+    for key in ("_reuse", "_reference", "_mesh_source"):
+        job.params = {"mesh": {key: "forged"}}
+        with pytest.raises(ValueError, match="reserved"):
+            params.stage_params(plan, Capture(), job)

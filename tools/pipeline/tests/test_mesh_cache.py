@@ -83,3 +83,60 @@ def test_revisit_only_registers_against_the_fixed_reference(tmp_path: Path) -> N
     assert cmd and "register" in cmd
     assert cmd[cmd.index("--reference-poses") + 1] == str(ctx.work_dir / "reference/sparse")
     assert cmd[cmd.index("--poses") + 1] == str(ctx.input("poses"))
+
+
+def test_two_remote_jobs_share_private_bytes_not_outputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    from dataclasses import replace
+
+    from test_mesh_lods import fake_openmvs
+    from test_remote import request_for
+
+    import remote
+    from artifacts import ArtifactDecl
+
+    store = LocalTransfer(tmp_path / "objects")
+    calls = fake_openmvs(monkeypatch, faces=100)
+
+    def seed(root: Path) -> None:
+        for name in (
+            "images/0.jpg",
+            "sparse/images.bin",
+            "dense.mvs",
+            "dense.ply",
+            "depth0000.dmap",
+            "neighbors.txt",
+        ):
+            p = root / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(name)
+        (root / "quality.json").write_text(json.dumps({"0.jpg": {"sharpness": 2}}))
+
+    monkeypatch.setattr(cache, "quality", seed)
+    for name in ("frames", "poses"):
+        p = store.root / name / "0"
+        p.parent.mkdir(parents=True)
+        p.write_text(name)
+    auto = request_for(
+        "textured_mesh_lods",
+        produces=(ArtifactDecl("real", kind="dir"),),
+        inputs={"frames": "frames", "poses": "poses"},
+    )
+    auto = replace(auto, params={"_mesh_source": "a" * 64})
+    result = remote.execute(auto, store, tmp_path / "auto")
+    entry = json.loads(result.metrics["meshReceipt"])
+    assert {p.name for p in (store.root / auto.outputs_key).iterdir()} == {"real"}
+    calls.clear()
+    hit = replace(
+        auto,
+        impl="refine_mesh_lods",
+        inputs={},
+        outputs_key="next/out",
+        run_id="next",
+        params={"_mesh_source": "a" * 64, "_reuse": entry, "improve": "texture"},
+    )
+    remote.execute(hit, store, tmp_path / "hit")
+    assert [c[0] for c, _ in calls] == ["TextureMesh", "gltfpack"]
+    assert not (tmp_path / "hit/work/dense.ply").exists()
