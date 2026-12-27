@@ -62,7 +62,7 @@ from app.db import get_session_factory
 from app.services import scan_build
 from app.storage import ObjectStorage, build_storage
 from app.storage.factory import build_publish_storage
-from app.worker import steps
+from app.worker import sim_scene, steps
 from app.worker.child import load_impl_modules, resolve_recipe
 from app.worker.claim import anything_claimable, claim_next
 from app.worker.cloud import check_dispatchable
@@ -384,14 +384,20 @@ class Worker:
                 budget.unreserve()
                 return
             outcome: Terminal | None = None
+            converted = False
             try:
                 outcome = self.run_one(stop=halt, config=config)
+                if outcome is None:
+                    # Only when no job is waiting: a physics scene takes seconds, a job a GPU.
+                    converted = sim_scene.convert_one(self._sessions, stop=halt)
             except Exception:
                 log.exception("worker %s: the slot failed outside a job", config.worker_id)
             finally:
-                idle.leave(ran=outcome is not None)
+                idle.leave(ran=outcome is not None or converted)
             if outcome is None:
                 budget.unreserve()
+                if converted:
+                    continue
                 if self._idle_exit(config, idle):
                     halt.set()
                     return

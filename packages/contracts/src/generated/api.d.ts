@@ -3802,6 +3802,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/scenes/{scene_id}/sim/manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Manifest
+         * @description What a simulated robot can drive on and bump into here. The first read of a place, or of
+         *     one that changed, queues the conversion: 404 `sim_pending` until it is done, then ask again.
+         *     `X-Sim-Pending: 1` marks an answer whose changed objects are still being converted.
+         */
+        get: operations["manifest_api_v1_scenes__scene_id__sim_manifest_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/scenes/{scene_id}/snapshot": {
         parameters: {
             query?: never;
@@ -14985,6 +15007,89 @@ export interface components {
              */
             threshold?: number;
         };
+        /** SimBox */
+        SimBox: {
+            /** Pos */
+            pos: number[];
+            /** Quat */
+            quat: number[];
+            /** Size */
+            size: number[];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "box";
+        };
+        /** SimGround */
+        SimGround: {
+            /** Elevation */
+            elevation: number[];
+            /** Ncol */
+            ncol: number;
+            /** Nrow */
+            nrow: number;
+            /** Pos */
+            pos: number[];
+            /** Size */
+            size: number[];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "hfield";
+        };
+        /** SimManifest */
+        SimManifest: {
+            /** Objects */
+            objects: components["schemas"]["SimObject"][];
+            /** Report */
+            report?: {
+                [key: string]: unknown;
+            } | null;
+            /** Shell */
+            shell: (components["schemas"]["SimBox"] | components["schemas"]["SimMesh"] | components["schemas"]["SimGround"])[];
+            /**
+             * Units
+             * @constant
+             */
+            units: "m";
+            /**
+             * Up
+             * @constant
+             */
+            up: "z";
+            /**
+             * Version
+             * @constant
+             */
+            version: 1;
+        };
+        /** SimMesh */
+        SimMesh: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "mesh";
+            /** Vertices */
+            vertices: number[];
+        };
+        /** SimObject */
+        SimObject: {
+            /** Friction */
+            friction: number;
+            /** Id */
+            id: string;
+            /** Mass */
+            mass: number;
+            /** Movable */
+            movable: boolean;
+            /** Parts */
+            parts: number[][];
+            /** Version */
+            version: number;
+        };
         /**
          * SiteBoundarySource
          * @description Who drew a site's boundary. ``registration``: the union of every footprint its
@@ -17218,6 +17323,11 @@ export type SchemaSignatureSimilarityRead = components['schemas']['SignatureSimi
 export type SchemaSignatureZone = components['schemas']['SignatureZone'];
 export type SchemaSignatureZonesRead = components['schemas']['SignatureZonesRead'];
 export type SchemaSignatureZonesRequest = components['schemas']['SignatureZonesRequest'];
+export type SchemaSimBox = components['schemas']['SimBox'];
+export type SchemaSimGround = components['schemas']['SimGround'];
+export type SchemaSimManifest = components['schemas']['SimManifest'];
+export type SchemaSimMesh = components['schemas']['SimMesh'];
+export type SchemaSimObject = components['schemas']['SimObject'];
 export type SchemaSiteBoundarySource = components['schemas']['SiteBoundarySource'];
 export type SchemaSiteCreate = components['schemas']['SiteCreate'];
 export type SchemaSiteFrameRead = components['schemas']['SiteFrameRead'];
@@ -32952,6 +33062,64 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CalibrationRead"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    manifest_api_v1_scenes__scene_id__sim_manifest_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimManifest"];
                 };
             };
             /** @description Missing or wrong write token */

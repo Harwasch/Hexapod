@@ -18,7 +18,7 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest>=8.4", "ruff>=0.13", "mypy>=1.18"]
+dev = ["pytest>=8.4", "ruff>=0.13", "mypy>=1.18", "shapely>=2.1", "mapbox-earcut>=1.0"]
 
 [tool.uv]
 package = false

@@ -32,10 +32,15 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy import ndimage
 from scipy.interpolate import griddata
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
+from scipy.spatial import ConvexHull, QhullError, cKDTree
 
 F = NDArray[np.float64]
 Ix = NDArray[np.int64]
 Patch = tuple[F, F, float, float, Ix]  # points, facing, offset, area, face ids
+
+coacd.set_log_level("error")
 
 CELL = 0.25  # m, tile and plane grid
 BACK = 0.05  # m, how far solids extend behind a scanned surface
@@ -50,6 +55,10 @@ UP = np.array([0.0, 0.0, 1.0])
 GRAVITY_SNAP = np.radians(4)  # below a 1:12 ramp (4.8 deg), above patch-normal noise (~1.5 deg)
 WALL_SNAP = np.radians(8)
 SLIVER_M2 = 2e-4  # m2, a face this small has a meaningless normal
+EDGE_MAX = 0.12  # m, longer triangle edges are split so every 25 cm cell a face crosses sees it
+WELD = 0.02  # m, separately sent scan chunks meet to about this
+STRAY_M2 = 0.03  # m2, a loose fragment smaller than this is a stray depth reading, not a thing
+STRAY_GAP = 0.05  # m, and it floats at least this far from everything else
 PLANE_MIN_AREA = 0.1  # m2; smaller planes dissolve back into faces (corner mixtures)
 
 # Typical masses beat volume x density for hollow furniture. kg.
@@ -86,6 +95,7 @@ MATERIAL = {
     "rubber": (1100.0, 1.0),
     None: (300.0, 0.6),
 }
+SHELL_FRICTION = 0.8  # as the `shell` class in to_mjcf
 
 
 @dataclass
@@ -96,6 +106,11 @@ class SceneObject:
     movable: bool = True
     cls: str | None = None
     material: str | None = None
+    #: Part of the building (a wall, the floor): never moves, and is solid where its surface is.
+    shell: bool = False
+    #: The boxes it was made of, each its 8 corners. Exact solids, so they are used as they are
+    #: when the object has no mesh, or its mesh is unusable.
+    boxes: list[F] = field(default_factory=list)
 
 
 @dataclass
@@ -105,6 +120,7 @@ class Report:
     tiles: int = 0
     heightfield: bool = False
     holes_filled_m2: float = 0.0
+    stray_faces: int = 0
     objects: dict[str, dict[str, Any]] = field(default_factory=dict)
     overlaps: list[dict[str, Any]] = field(default_factory=list)
     settle_moved_m: dict[str, float] = field(default_factory=dict)
@@ -137,6 +153,59 @@ def from_y_up(v: F) -> F:
     """three.js / glTF (Y up, metres) -> this module's Z up, keeping handedness."""
     v = np.asarray(v, np.float64)
     return np.stack([v[:, 0], -v[:, 2], v[:, 1]], 1)
+
+
+def refine(v: F, f: Ix, edge: float = EDGE_MAX) -> tuple[F, Ix]:
+    """Split triangles at the middle of their longest edge until none is longer than `edge`. A
+    modelled wall is two triangles, and the plane grid needs to see it in every cell it spans.
+    Halving the longest edge keeps the pieces well shaped. Edges aren't matched between
+    neighbours: only positions and facings are read from the result."""
+    v, tri = np.asarray(v, np.float64), np.asarray(f, np.int64)
+    size = np.linalg.norm(v[tri] - v[np.roll(tri, -1, axis=1)], axis=2)
+    todo = size.max(axis=1) > edge if len(tri) else np.zeros(0, bool)
+    if not todo.any():
+        return v, tri
+    done, work = [v[tri[~todo]]], v[tri[todo]]
+    while len(work):
+        size = np.linalg.norm(work - np.roll(work, -1, axis=1), axis=2)
+        k = size.argmax(axis=1)
+        long = size[np.arange(len(k)), k] > edge
+        done.append(work[~long])
+        work, k = work[long], k[long]
+        i = np.arange(len(k))
+        a, b, c = work[i, k], work[i, (k + 1) % 3], work[i, (k + 2) % 3]
+        m = (a + b) / 2
+        work = np.concatenate([np.stack([a, m, c], 1), np.stack([m, b, c], 1)])
+    points = np.concatenate(done).reshape(-1, 3)
+    return points, np.arange(len(points)).reshape(-1, 3)
+
+
+def drop_stray(v: F, f: Ix, report: Report) -> Ix:
+    """Leave out loose fragments: a depth reading seen once floats free of every surface, and as
+    a solid it blocks a gap that is open. Only a fragment both tiny and clear of everything else
+    goes; a cup on a table touches the table, and a patch of floor between holes is near floor."""
+    if not len(f):
+        return f
+    _, weld = np.unique(np.round(v / WELD).astype(np.int64), axis=0, return_inverse=True)
+    part = _pieces(weld.ravel()[f])
+    centers, _, area = _face_data(v, f)
+    small = np.flatnonzero(np.bincount(part, area) < STRAY_M2)
+    loose = np.isin(part, small)
+    if not loose.any() or loose.all():
+        return f
+    # Distance to other surfaces, not only to the big ones: a run of small patches is a surface.
+    points = np.concatenate([centers, v[f].reshape(-1, 3)])
+    owner = np.concatenate([part, np.repeat(part, 3)])
+    tree = cKDTree(points)
+    drop = np.zeros(len(f), bool)
+    for p in np.unique(part[loose]):
+        mine = np.flatnonzero(part == p)
+        near = tree.query_ball_point(np.unique(v[f[mine]].reshape(-1, 3), axis=0), STRAY_GAP)
+        others = {int(o) for hits in near for o in owner[hits]} - {int(p)}
+        if not others:
+            drop[mine] = True
+    report.stray_faces += int(drop.sum())
+    return f[~drop]
 
 
 # Shell ---------------------------------------------------------------------------------
@@ -387,11 +456,12 @@ def _heightfield(v: F, f: Ix, report: Report, res: float = 0.05) -> dict[str, An
     }
 
 
-def build_shell(v: F, f: Ix, report: Report) -> list[dict[str, Any]]:
+def build_shell(v: F, f: Ix, report: Report, ground: bool = True) -> list[dict[str, Any]]:
+    v, f = refine(v, f)
     centers, normals, area = _face_data(v, f)
-    report.shell_faces = len(f)
+    report.shell_faces += len(f)
     up_share = float(area[normals @ UP > 0.7].sum() / max(area.sum(), 1e-9))
-    if up_share > 0.85 and np.ptp(v[:, 2]) < 0.3 * max(np.ptp(v[:, 0]), np.ptp(v[:, 1])):
+    if ground and up_share > 0.85 and np.ptp(v[:, 2]) < 0.3 * max(np.ptp(v[:, 0]), np.ptp(v[:, 1])):
         report.heightfield = True
         steep = np.flatnonzero(normals @ UP <= 0.7)
         geoms: list[dict[str, Any]] = [_heightfield(v, f, report)]
@@ -505,7 +575,7 @@ def build_shell(v: F, f: Ix, report: Report) -> list[dict[str, Any]]:
             ):
                 back = max(gap / 2, 0.005)
         shell += _plane_boxes(pts, n, d, i == floor_i, report, back)
-    report.plane_boxes = len(shell)
+    report.plane_boxes += len(shell)
     # A leftover face inside a plane box is already solid (the edge strip of a thin slab).
     left = left[~_inside(centers[left], shell, margin=0.01)]
     tiles = _tiles(v, f, left, centers, normals, report)
@@ -532,38 +602,202 @@ def _tiles(v: F, f: Ix, faces: Ix, centers: F, normals: F, report: Report) -> li
 # Objects -------------------------------------------------------------------------------
 
 
+def _hulls(points: Sequence[F]) -> tuple[list[F], float]:
+    """The parts that have a volume, and the volume of them together."""
+    out, volume = [], 0.0
+    for p in points:
+        if len(p) < 4 or np.linalg.matrix_rank(p - p.mean(0), tol=1e-4) < 3:
+            continue
+        try:
+            volume += float(ConvexHull(p).volume)
+        except QhullError:
+            continue
+        out.append(p)
+    return out, volume
+
+
+def _weld(v: F, f: Ix) -> Ix:
+    """Faces by corner position (to 1 mm), so triangles stored apart share their corners."""
+    _, weld = np.unique(np.round(v, 3), axis=0, return_inverse=True)
+    out: Ix = weld.ravel()[f]
+    return out
+
+
+def _pieces(w: Ix) -> Ix:
+    """Which connected piece each face belongs to, 0, 1, ..."""
+    n = int(w.max()) + 1
+    pairs = np.concatenate([w[:, :2], w[:, 1:]])
+    graph = coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(n, n))
+    _, label = connected_components(graph, directed=False)
+    out: Ix = np.unique(label[w[:, 0]], return_inverse=True)[1].ravel()
+    return out
+
+
+def is_closed(v: F, f: Ix) -> bool:
+    """Every edge has a triangle on both sides, with corners welded at 1 mm."""
+    w = _weld(v, f)
+    w = w[(w[:, 0] != w[:, 1]) & (w[:, 1] != w[:, 2]) & (w[:, 0] != w[:, 2])]
+    if not len(w):
+        return False
+    edges = np.sort(np.concatenate([w[:, [0, 1]], w[:, [1, 2]], w[:, [2, 0]]]), axis=1)
+    return bool(np.all(np.unique(edges, axis=0, return_counts=True)[1] % 2 == 0))
+
+
+def _under(xml: str, xy: F, z: float) -> F:
+    """Height of the first surface straight up from z at each point; inf where there is none."""
+    m = mujoco.MjModel.from_xml_string(xml)
+    d = mujoco.MjData(m)
+    mujoco.mj_forward(m, d)
+    gid = np.zeros(1, np.int32)
+    up = np.array([0.0, 0.0, 1.0])
+    hit = [mujoco.mj_ray(m, d, np.array([x, y, z]), up, None, 1, -1, gid) for x, y in xy]
+    return np.array([h if h >= 0 else np.inf for h in hit])
+
+
+def blocked_under(v: F, f: Ix, hulls: list[F], grid: int = 24) -> float:
+    """How much of the open space beneath an object its solid parts fill in: 0 for a table whose
+    legs and top stay apart, near 1 when they became one block. Measured by looking straight up
+    from the floor at a grid of points, at the scanned surface and at the solid parts."""
+    lo, hi = v.min(0), v.max(0)
+    gx, gy = np.meshgrid(*(np.linspace(lo[k], hi[k], grid + 2)[1:-1] for k in (0, 1)))
+    xy = np.stack([gx.ravel(), gy.ravel()], 1)
+    z = float(lo[2]) - 0.01
+    mesh = f'<mesh name="m" inertia="shell" vertex="{_v(v.ravel())}" face="{_i(f.ravel())}"/>'
+    parts = "".join(f'<mesh name="p{k}" vertex="{_v(h.ravel())}"/>' for k, h in enumerate(hulls))
+    geoms = "".join(f'<geom type="mesh" mesh="p{k}"/>' for k in range(len(hulls)))
+    # MuJoCo re-centres a mesh on its middle; the geom that uses it puts it back.
+    doc = "<mujoco><asset>{}</asset><worldbody>{}</worldbody></mujoco>"
+    real = _under(doc.format(mesh, '<geom type="mesh" mesh="m"/>'), xy, z)
+    solid = _under(doc.format(parts, geoms), xy, z)
+    space = np.isfinite(real) & (real > 0.1)  # open beneath by more than 10 cm
+    if space.sum() < 0.05 * len(xy):
+        return 0.0
+    return float(np.mean(solid[space] < real[space] - 0.05))
+
+
+def _i(x: Ix) -> str:
+    return " ".join(str(int(a)) for a in x)
+
+
+#: CoACD settings, tried in turn until the space beneath the object stays open. The first is a
+#: light search: 16 s instead of 34 s on an open bin, 4 instead of 12 on a scanned table, with the
+#: same fit.
+SEARCH: tuple[dict[str, Any], ...] = (
+    {
+        "threshold": 0.04,
+        "max_convex_hull": 32,
+        "preprocess_resolution": 50,
+        "mcts_iterations": 60,
+        "mcts_nodes": 10,
+        "mcts_max_depth": 2,
+    },
+    {"threshold": 0.02, "max_convex_hull": 64},
+)
+UNDER_MAX = 0.05
+
+
+def _convex_pieces(v: F, f: Ix) -> tuple[list[F], Ix]:
+    """Pieces that are convex as they stand (a modelled leg, a tabletop), each its own exact
+    solid, and the faces of the rest. Most modelled objects are only such pieces, and skip a
+    search that takes seconds an object."""
+    piece = _pieces(_weld(v, f))
+    if piece.max() >= 64:  # a noisy mesh in crumbs, not an object made of parts
+        return [], f
+    hulls, rest = [], []
+    for k in range(int(piece.max()) + 1):
+        g = f[piece == k]
+        p = np.unique(v[g].reshape(-1, 3), axis=0)
+        tri = v[g] - p.mean(0)
+        volume = abs(float(np.einsum("ij,ij->i", tri[:, 0], np.cross(tri[:, 1], tri[:, 2])).sum()))
+        solid, whole = _hulls([p])
+        if solid and is_closed(v, g) and volume / 6 > 0.98 * whole:
+            hulls.append(p)
+        else:
+            rest.append(g)
+    return hulls, np.concatenate(rest) if rest else f[:0]
+
+
+def _decompose(v: F, f: Ix, info: dict[str, Any]) -> tuple[list[F], float]:
+    used = np.unique(f)
+    v, f = v[used], np.searchsorted(used, f)
+    best: tuple[float, list[F], float] | None = None
+    for settings in SEARCH:
+        parts = coacd.run_coacd(
+            coacd.Mesh(np.asarray(v, np.float64), np.asarray(f, np.int64)),
+            seed=1,
+            **settings,
+        )
+        hulls, volume = _hulls([np.asarray(p[0], np.float64) for p in parts])
+        if not hulls:
+            continue
+        blocked = blocked_under(v, f, hulls)
+        if best is None or blocked < best[0]:
+            best = (blocked, hulls, volume)
+        if blocked <= UNDER_MAX:
+            break
+    if best is None:
+        return [], 0.0
+    info["blocked_under"] = round(best[0], 3)
+    return best[1], best[2]
+
+
+def _box_corners(g: dict[str, Any]) -> F:
+    r = np.zeros(9)
+    mujoco.mju_quat2Mat(r, np.asarray(g["quat"], float))
+    signs = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], float)
+    corners: F = signs * np.asarray(g["size"], float) @ r.reshape(3, 3).T
+    return corners + np.asarray(g["pos"], float)
+
+
+def _shell_parts(o: SceneObject, v: F, f: Ix, report: Report) -> list[F]:
+    """A modelled wall or floor as solids along its surface. Ground stays convex tiles here: a
+    heightfield can't belong to an object the person may move or hide."""
+    parts = [
+        _box_corners(g) if g["type"] == "box" else np.reshape(g["vertices"], (-1, 3))
+        for g in build_shell(v, f, report, ground=False)
+    ]
+    return _hulls(parts)[0]
+
+
 def build_object(o: SceneObject, report: Report, max_faces: int = 3000) -> dict[str, Any]:
     t0 = time.time()
     v, f = np.asarray(o.vertices, np.float64), np.asarray(o.faces, np.int64)
-    if len(f) > max_faces:
-        v, f = fast_simplification.simplify(
-            v.astype(np.float32), f.astype(np.int32), target_reduction=1 - max_faces / len(f)
-        )
-    parts = coacd.run_coacd(
-        coacd.Mesh(np.asarray(v, np.float64), np.asarray(f, np.int64)),
-        threshold=0.04,
-        max_convex_hull=32,
-        seed=1,
-    )
-    hulls = [np.asarray(p[0], np.float64) for p in parts if len(p[0]) >= 4]
-    hulls = [h for h in hulls if np.linalg.matrix_rank(h - h.mean(0), tol=1e-4) == 3]
+    info: dict[str, Any] = {"faces_in": len(f)}
+    usable = len(f) > 0 and float(_face_data(v, f)[2].sum()) > 1e-4
+    hulls: list[F] = []
     volume = 0.0
-    for h in hulls:
-        from scipy.spatial import ConvexHull
-
-        volume += float(ConvexHull(h).volume)
+    if usable:
+        info["closed"] = is_closed(v, f)
+        if o.shell:
+            hulls = _shell_parts(o, v, f, report)
+        else:
+            if len(f) > max_faces:
+                small, faces = fast_simplification.simplify(
+                    v.astype(np.float32),
+                    f.astype(np.int32),
+                    target_reduction=1 - max_faces / len(f),
+                )
+                v, f = np.asarray(small, np.float64), np.asarray(faces, np.int64)
+            exact, rest = _convex_pieces(v, f)
+            parts = _decompose(v, rest, info)[0] if len(rest) else []
+            hulls, volume = _hulls(exact + parts)
+    if not hulls:
+        hulls, volume = _hulls(o.boxes)
+        info["from_boxes"] = True
     density, friction = MATERIAL.get(o.material, MATERIAL[None])
+    if o.shell:
+        friction = max(friction, SHELL_FRICTION)
     mass = CLASS_MASS.get((o.cls or "").lower(), density * volume)
     mass = float(np.clip(mass, 0.05, 200.0))
     report.objects[o.id] = {
         "parts": len(hulls),
         "mass_kg": round(mass, 2),
-        "faces_in": len(o.faces),
+        **info,
         "seconds": round(time.time() - t0, 2),
     }
     return {
         "id": o.id,
-        "movable": o.movable,
+        "movable": o.movable and not o.shell and bool(hulls),
         "mass": round(mass, 3),
         "friction": friction,
         "parts": [[round(float(x), 4) for x in h.ravel()] for h in hulls],
@@ -615,7 +849,7 @@ def to_mjcf(
                 f'<geom type="mesh" mesh="{name}_{p}" mass="{each:.4f}" '
                 f'friction="{o["friction"]} .005 .0001"/>'
             )
-        joint = "<freejoint/>" if o["movable"] else ""
+        joint = "<freejoint/>" if o["movable"] and o["parts"] else ""
         world.append(
             f'<body name="obj:{name}" pos="{_v(off[:3])}" quat="{_v(quat)}">'
             f"{joint}{''.join(geoms)}</body>"
@@ -672,13 +906,14 @@ def _rest(manifest: dict[str, Any], report: Report, most: float = 0.03) -> None:
     m = mujoco.MjModel.from_xml_string(to_mjcf(manifest))
     d = mujoco.MjData(m)
     mujoco.mj_forward(m, d)
+    fixed = {_safe(o["id"]) for o in manifest["objects"] if not o["movable"]}
     lift: dict[str, float] = {}
     for c in d.contact[: d.ncon]:
         b1, b2 = (m.body(m.geom_bodyid[g]).name for g in (c.geom1, c.geom2))
         if b1 == b2 or c.dist >= 0 or abs(c.frame[2]) < 0.7:
             continue
         for mine, other in ((b1, b2), (b2, b1)):
-            if mine.startswith("obj:") and not other.startswith("obj:"):
+            if mine.startswith("obj:") and (other[4:] in fixed or not other.startswith("obj:")):
                 lift[mine[4:]] = max(lift.get(mine[4:], 0.0), -float(c.dist))
     for o in manifest["objects"]:
         up = lift.get(_safe(o["id"]), 0.0)
@@ -691,17 +926,20 @@ def _rest(manifest: dict[str, Any], report: Report, most: float = 0.03) -> None:
 def build_scene(
     shell_vertices: F,
     shell_faces: Ix,
-    objects: Sequence[SceneObject] = (),
+    objects: Sequence[SceneObject | dict[str, Any]] = (),
     run_check: bool = True,
 ) -> Bundle:
     report = Report()
     t0 = time.time()
-    shell = build_shell(
-        np.asarray(shell_vertices, np.float64), np.asarray(shell_faces, np.int64), report
-    )
+    v, f = np.asarray(shell_vertices, np.float64), np.asarray(shell_faces, np.int64)
+    f = drop_stray(v, f, report)
+    shell = build_shell(v, f, report) if len(f) else []
     report.seconds["shell"] = round(time.time() - t0, 2)
     t1 = time.time()
-    objs = [build_object(o, report) for o in objects]
+    # Every object is listed, even one with nothing solid: the viewer makes its own parts for
+    # an object the scene doesn't know.
+    # One given as a dict is a finished object from an earlier scene, used as it is.
+    objs = [build_object(o, report) if isinstance(o, SceneObject) else dict(o) for o in objects]
     report.seconds["objects"] = round(time.time() - t1, 2)
     manifest: dict[str, Any] = {
         "version": 1,

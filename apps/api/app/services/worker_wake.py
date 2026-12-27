@@ -166,6 +166,14 @@ def after_cancel(
     return wake
 
 
+def start_soon(settings: Settings) -> None:
+    """`after_cancel` on a thread of its own, for a route whose answer is an error: FastAPI
+    runs no background task then. For work that is not a job, such as a physics scene, which
+    never pings the queue check, so its `/start` would raise a false alarm."""
+    if settings.fly_api_token and settings.fly_app_name:
+        _later(0.0, lambda: after_cancel(settings))
+
+
 def wake_workers(
     settings: Settings,
     *,
