@@ -225,3 +225,39 @@ def test_only_moving_cameras_without_their_own_pose_are_estimated() -> None:
     assert not b.estimating()
     b.fixed, b.own_pose = False, True
     assert not b.estimating()
+
+
+def test_bench_scores_a_recorded_walk(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    from vision.bench import bench
+
+    n = 30
+    truth = walk(n)
+    for i in range(n):
+        # Each frame's index is its grey level, so the fake model knows which it sees.
+        cv2.imwrite(str(tmp_path / f"{i * 340}.jpg"), np.full((360, 640, 3), i * 8, np.uint8))
+    (tmp_path / "truth.json").write_text(
+        json.dumps({str(i * 340): m.ravel().tolist() for i, m in enumerate(truth)})
+    )
+    sim = Sim3(0.4, rot("x", 25), np.array([2.0, -1.0, 0.5]))
+
+    async def remote(jpegs: list[bytes], metric: bool) -> bytes:
+        grey = [cv2.imdecode(np.frombuffer(j, np.uint8), cv2.IMREAD_GRAYSCALE) for j in jpegs]
+        seen = [round(float(g.mean()) / 8) for g in grey if g is not None]
+        depth = np.full((len(seen), 48, 64), 1.5 * sim.scale, np.float32)
+        k = np.array([[50, 0, 32], [0, 50, 24], [0, 0, 1]], np.float32)
+        data = io.BytesIO()
+        arrays = {
+            "depth": depth,
+            "conf": np.ones_like(depth),
+            "extrinsics": np.array(model_frame([truth[i] for i in seen], sim), np.float32),
+            "intrinsics": np.repeat(k[None], len(seen), axis=0),
+        }
+        if metric:
+            arrays["metric"] = np.full((96, 128), 1.5, np.float32)
+        np.savez(data, **arrays)  # type: ignore[arg-type]
+        return data.getvalue()
+
+    out = asyncio.run(bench(tmp_path, remote, 100))
+    assert out["keyframes"] == n
+    assert out["ate_rmse_cm"] < 0.5  # type: ignore[operator]
+    assert abs(out["scale_error_pct"]) < 0.5  # type: ignore[arg-type]
