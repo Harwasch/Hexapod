@@ -507,7 +507,7 @@ def prepare(volume_id, frames, poses, meta, upload, segments=""):
     gpu="L4",
     cpu=8,
     memory=32768,
-    timeout=2 * 3600,
+    timeout=3 * 3600,
     retries=0,
     single_use_containers=True,
     ephemeral_disk=524288,
@@ -795,6 +795,10 @@ def main(frames, meta, upload, poses="", variants="new,nofill,old", out="mesh-be
         (target / "build.json").write_text(json.dumps(results, indent=1))
         built = [name for name in names if "error" not in results.get(name, {"error": 1})]
         print(json.dumps(results, indent=1))
+        for name in built:
+            with (target / f"{name}.glb").open("wb") as handle:
+                for chunk in volume.read_file(f"meshes/{name}.glb"):
+                    handle.write(chunk)
         table, pictures = score.remote(volume_id, built)
         (target / "score.json").write_text(json.dumps(table, indent=1))
         for index, picture in enumerate(pictures):
