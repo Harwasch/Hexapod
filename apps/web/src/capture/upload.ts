@@ -52,6 +52,8 @@ export interface Upload {
   sensorId: string;
   recording: Blob;
   startedAt: number;
+  /** Seconds recorded: the file itself may not say (MediaRecorder's webm). */
+  duration: number;
   seeds: readonly SeedRow[];
   width: number;
   height: number;
@@ -67,14 +69,20 @@ export async function uploadRecording(u: Upload): Promise<Capture> {
         kind: "video",
         sensor: "browser",
         capturedAt: new Date(u.startedAt).toISOString(),
-        metadata: { origin: "browser-camera", sceneId: u.placeId, sensorId: u.sensorId },
+        metadata: {
+          origin: "browser-camera",
+          sceneId: u.placeId,
+          sensorId: u.sensorId,
+          durationS: u.duration,
+        },
       },
     }),
   );
+  // The recording goes last: the build starts when it lands, and needs the poses there.
   const files = [
+    ...(u.seeds.length ? [seedFile(u.seeds, u.width, u.height)] : []),
     new File([u.recording], recordingName(u.recording.type), { type: u.recording.type }),
   ];
-  if (u.seeds.length) files.push(seedFile(u.seeds, u.width, u.height));
   const total = files.reduce((sum, f) => sum + f.size, 0) || 1;
   let done = 0;
   for (const file of files) {

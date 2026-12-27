@@ -40,6 +40,7 @@ from app.schemas.scene import (
     SegmentUpload,
 )
 from app.services import (
+    browser_scan,
     bundle_segments,
     capture_bundles,
     phone_access,
@@ -152,6 +153,15 @@ def complete_file(
         except Exception as exc:
             db.rollback()
             logger.warning("Scan build dispatch failed for %s (%s)", capture_id, type(exc).__name__)
+    elif file.capture.metadata_.get("origin") == browser_scan.ORIGIN:
+        try:
+            browser_scan.recording_ready(db, settings, capture_id, background)
+        except Exception as exc:
+            # The recording is safe in storage; only its automatic build is missing.
+            db.rollback()
+            logger.warning(
+                "Browser build dispatch failed for %s (%s: %s)", capture_id, type(exc).__name__, exc
+            )
     return result
 
 

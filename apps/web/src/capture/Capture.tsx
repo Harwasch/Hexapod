@@ -273,6 +273,7 @@ export function Capture() {
     const r = recorder.current;
     recorder.current = null;
     if (!r) return;
+    const duration = (Date.now() - r.startedAt) / 1000;
     const blob = await r.stop();
     const s = session.current;
     if (!id || !s || !blob.size) return;
@@ -281,6 +282,7 @@ export function Capture() {
       sensorId: s.joined.sensorId,
       recording: blob,
       startedAt: r.startedAt,
+      duration,
       seeds: seeds.current,
       width: size.current[0],
       height: size.current[1],

@@ -1,0 +1,56 @@
+# The automatic build of a browser camera's recording (tools/live/vision, apps/web/src/capture).
+#
+# The same textured mesh as photo-mesh, from a plain video: no ARKit poses and no LiDAR, so
+# COLMAP solves the cameras from the pictures alone and the camera's live track gives the
+# model its size and its position in the place (browser_track.py). Published like photo-mesh
+# (apps/api/app/worker/mesh_publish.py).
+name: browser-mesh
+version: 1
+description: Textured photogrammetry mesh of a browser camera's recording.
+
+inputs: [upload]
+
+stages:
+  - id: normalize
+    impl: browser_frames
+    params:
+      # The sharpest frame of each step of camera motion; photo-mesh's frame budget.
+      select: viewpoint
+      fps: 15
+      max_candidates: 1200
+      keep_video: 350
+      max_side: 1920
+      hdr: auto
+
+  - id: pose
+    impl: browser_poses
+    params:
+      matcher: auto
+      min_registered_fraction: 0.8
+      # Fewer solved is a fragment of the room: fail and say how many, publish nothing.
+      fail_below_registered_fraction: 0.7
+      max_features: 4096
+      max_image_size: 1600
+      first_octave: 0
+      colmap: "4.2"
+    gpu:
+      tier: cpu4
+      preemptible: false
+
+  # photo-mesh's own mesh stage, with its values when this was written.
+  - id: mesh
+    impl: textured_mesh_lods
+    params:
+      backend: openmvs
+      densify_resolution_level: 1
+      refine_resolution_level: 1
+      texture_resolution_level: 0
+      max_texture_size: 4096
+      coarse_triangles: 50000
+      coarse_texture: 2048
+      coarse_resolution_level: 1
+      fine_triangles: 1000000
+      fine_texture: 4096
+    gpu:
+      tier: l4
+      preemptible: false

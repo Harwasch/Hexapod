@@ -44,6 +44,7 @@ SHIPPED_RECIPE_VERSIONS: dict[str, str] = {
     "model-reconstruct": "1",
     "photo-fullres": "1",
     "photo-mesh": "1",
+    "browser-mesh": "1",
 }
 
 
