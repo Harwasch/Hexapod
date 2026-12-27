@@ -90,7 +90,7 @@ def run(root: Path, *, lens: bool, seed: int) -> None:
         "final.afterSolve",
     ]
     assert abs(old["sim3"]["scale"] - 1) > 0.03, old["sim3"]
-    assert old["fallbackReason"] == "Sim3 scale differs from ARKit by >=0.5%"
+    assert old["fallbackReason"] == arkit_refine.SCALE_REASON
     assert old["reprojectionAfterPx"] < old["reprojectionBeforePx"] * 0.5
     assert not (root / "old" / "model").exists()
     assert abs(new["sim3"]["scale"] - 1) < 0.005, new["sim3"]

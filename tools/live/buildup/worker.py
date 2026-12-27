@@ -499,9 +499,22 @@ class Writer:
         self.scene = scene
         self.room = room
         self.lock = asyncio.Lock()
+        self.connector: aiohttp.TCPConnector | None = None
         self.retired: set[str] = set()
         self.roster: set[str] = set()
         self.roster_until = 0.0
+
+    def connection(self) -> aiohttp.TCPConnector:
+        """One kept connection for saves. The API is a coast away: a new one for every save
+        cost three extra crossings. Dropped after 4 s unused, before the server's own 5 s
+        limit can close it under a save."""
+        if self.connector is None or self.connector.closed:
+            self.connector = aiohttp.TCPConnector(keepalive_timeout=4)
+        return self.connector
+
+    async def close(self) -> None:
+        if self.connector:
+            await self.connector.close()
 
     async def commit(self, element: dict[str, Any], blob: bytes, expected: int = 0) -> int:
         async with self.lock:
@@ -517,7 +530,7 @@ class Writer:
                 "previewBase64": base64.b64encode(blob).decode(),
                 "expectedVersion": expected,
             }
-            result = await post(self.scene + "/versions", payload)
+            result = await post(self.scene + "/versions", payload, self.connection())
             version = result["version"]
             created = result["createdAt"]
             delta = {
@@ -534,7 +547,7 @@ class Writer:
             payload: dict[str, Any] = {"op": "remove", "id": key}
             if expected is not None:
                 payload["expectedVersion"] = expected
-            result = await post(self.scene + "/versions", payload)
+            result = await post(self.scene + "/versions", payload, self.connection())
             created = result["createdAt"]
             delta = {
                 "op": "remove",
@@ -549,7 +562,9 @@ class Writer:
         """Many upserts and removes in one atomic request (POST /versions/batch)."""
         async with self.lock:
             async with (
-                aiohttp.ClientSession(headers=scene_headers()) as http,
+                aiohttp.ClientSession(
+                    headers=scene_headers(), connector=self.connection(), connector_owner=False
+                ) as http,
                 http.post(self.scene + "/versions/batch", json=values) as response,
             ):
                 response.raise_for_status()
@@ -857,9 +872,12 @@ async def run(
         main = asyncio.current_task()
         if main is not None:
             asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, main.cancel)
-    await serve(
-        room, archive, [builder.publish(), builder.improve(), follow(builder.writer)], tasks
-    )
+    try:
+        await serve(
+            room, archive, [builder.publish(), builder.improve(), follow(builder.writer)], tasks
+        )
+    finally:
+        await builder.writer.close()
 
 
 async def serve(

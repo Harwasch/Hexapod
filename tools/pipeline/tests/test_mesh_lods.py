@@ -12,8 +12,10 @@ import numpy as np
 import pytest
 from PIL import Image
 
+import focus_region
 import live
 import mesh_lods
+import paint_gaps
 import true_scale
 from artifacts import ArtifactDecl
 from contracts import StageContext
@@ -244,6 +246,7 @@ def test_focus_build_crops_to_the_sphere_as_one_finer_level(
     calls = fake_openmvs(monkeypatch, faces=10, pages=1)
     (tmp_path / "work").mkdir()
     ctx = context(tmp_path, focus={"center": [1.0, 0.5, 0.0], "radiusM": 0.3}, focus_lod=2)
+    monkeypatch.setattr(focus_region, "photos", lambda *_: (["a.jpg"], ["b.jpg"]))
     mesh_lods.build(ctx)
     assert not any("--decimate" in argv for argv, _ in calls)
     document = json.loads((ctx.output("real") / "real.json").read_text())
@@ -300,3 +303,30 @@ def test_photo_mesh_recipe_runs_frames_pose_then_mesh_on_the_l4_image() -> None:
     assert mesh.params["true_scale"] and mesh.params["point_spacing"] == 4
     assert mesh.params["surface_triangles"] == mesh.params["fine_triangles"] == 1_000_000
     assert "textured_mesh_lods" in live.MESH_IMPLS
+
+
+def test_every_level_is_painted_and_no_texture_is_filled_with_orange(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = fake_openmvs(monkeypatch, faces=2_000_000)
+    seen: list[int] = []
+
+    def paint(data: bytes) -> tuple[bytes, dict[str, int]]:
+        seen.append(len(data))
+        if len(seen) == 2:
+            raise ValueError("a file it cannot read")
+        return data + b"    ", {"painted": 3, "dropped": 1}
+
+    monkeypatch.setattr(paint_gaps, "paint", paint)
+    ctx = context(tmp_path)
+    (tmp_path / "work").mkdir()
+    mesh_lods.build(ctx)
+    textured = [argv for argv, _ in calls if argv[0] == "TextureMesh"]
+    assert [argv[argv.index("--empty-color") + 1] for argv in textured] == ["8421504"] * 2
+    out = ctx.output("real")
+    levels = json.loads((out / "real.json").read_text())["lods"]
+    # The recorded size is the painted file's; a level that cannot be painted still ships.
+    assert [level["bytes"] for level in levels] == [seen[0] + 4, seen[1]]
+    log = ctx.log_path.read_text()
+    assert "lod0.glb: coloured 3 triangles no photo saw, dropped 1 loose ones" in log
+    assert "lod1.glb: left the surfaces no photo saw grey" in log

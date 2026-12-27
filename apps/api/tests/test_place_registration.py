@@ -16,7 +16,7 @@ from scipy.spatial.transform import Rotation  # type: ignore[import-untyped]
 from sqlalchemy.orm import Session
 
 from app.api.v1 import places
-from app.services.relocalize import Fit, matrix
+from app.services.relocalize import Fit, View, agree, matrix, place_fit, pose_of, solve
 from tests.test_places import IDENTITY, ROOT, start
 from tests.test_places import rooms as rooms
 
@@ -203,3 +203,70 @@ def test_partial_revisit_needs_confirmation_before_the_full_burst() -> None:
     assert full and full.automatic
     cm, degrees = error(pose_of(full.transform), walks()["truth"])
     assert cm < 2 and degrees < 0.5
+
+
+def views(name: str, thin: int = 1) -> list[View]:
+    out = [View.read(f["pose"], base64.b64decode(f["patch"])) for f in walks()[name]]
+    return [replace(v, xyz=v.xyz[::thin], descriptors=v.descriptors[::thin]) for v in out]
+
+
+def test_a_few_overlapping_photos_place_a_scan_among_many_that_do_not() -> None:
+    # A real room (LR1, 2026-12-27): 27 photo pairs agreed on one position to a few cm, but
+    # most pairs did not overlap and their stray matches drowned them in the pooled solve.
+    mine = views("revisit", 3) + views("lookalike")
+    refs = views("reference")
+    pooled = solve(mine, refs)
+    assert pooled is None or not pooled.automatic
+    fit = place_fit(mine, refs)
+    assert fit is not None and fit.automatic and fit.stats["pairs"] >= 8
+    cm, degrees = error(pose_of(fit.transform), walks()["truth"])
+    assert cm < 2 and degrees < 0.5
+
+
+def test_agreement_refuses_a_lookalike_and_a_second_answer() -> None:
+    refs = views("reference")
+    alike = agree(views("lookalike"), refs)
+    assert alike is None or not alike.automatic
+    # The same room twice, the second copy 3 m away: either answer is as good, so neither.
+    aside = np.array([3.0, 0, 0])
+    twin = [replace(v, xyz=v.xyz + aside, surface=v.surface + aside) for v in refs]
+    split = agree(views("revisit"), refs + twin)
+    assert split is not None and split.stats["rival"] > 0.5 and not split.automatic
+    # Out of time: no answer, no error.
+    assert agree(views("revisit"), refs, deadline=0) is None
+
+
+@pytest.mark.parametrize(
+    "weak",
+    [
+        {"pairs": 7},
+        {"mine": 2},
+        {"theirs": 2},
+        {"rival": 0.4},
+        {"surface": 0.4},
+        {"inliers": 150},
+        {"spreadM": 0.4},
+        {"tiltDeg": 2.5},
+    ],
+)
+def test_agreement_needs_every_kind_of_support(weak: dict[str, float]) -> None:
+    strong = stats(
+        inliers=300, fraction=0.2, pairs=12, mine=5, theirs=5, rival=0.1, surface=0.7, tiltDeg=0.6
+    )
+    assert Fit(np.eye(4), strong).automatic
+    assert not Fit(np.eye(4), {**strong, **weak}).automatic
+
+
+@pytest.mark.parametrize(
+    ("photos", "rms", "sure"),
+    # The second is LR1's scan against the one before it, 2026-12-27.
+    [(3, 0.03, True), (9, 0.036, True), (3, 0.036, False), (9, 0.041, False), (30, 0.045, False)],
+)
+def test_more_photos_that_agree_may_each_be_further_off(
+    photos: int, rms: float, sure: bool
+) -> None:
+    fit = stats(
+        inliers=520, fraction=0.47, pairs=20, mine=photos, theirs=photos, rival=0.09, surface=0.64,
+        tiltDeg=0.7, rmsM=rms,
+    )  # fmt: skip
+    assert Fit(np.eye(4), fit).automatic is sure

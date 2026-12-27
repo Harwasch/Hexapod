@@ -27,10 +27,14 @@ def scene_headers(*, modeling: bool = False) -> dict[str, str]:
     return {"Authorization": "Bearer " + token} if token else {}
 
 
-async def post(url: str, data: dict[str, Any]) -> dict[str, Any]:
+async def post(
+    url: str, data: dict[str, Any], connector: aiohttp.BaseConnector | None = None
+) -> dict[str, Any]:
     headers = scene_headers()
     async with (
-        aiohttp.ClientSession(headers=headers) as session,
+        aiohttp.ClientSession(
+            headers=headers, connector=connector, connector_owner=connector is None
+        ) as session,
         session.post(url, json=data) as response,
     ):
         response.raise_for_status()
