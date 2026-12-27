@@ -7463,7 +7463,8 @@
               "observed",
               "inferred",
               "predicted",
-              "unknown"
+              "unknown",
+              "edited"
             ],
             "title": "Provenance",
             "type": "string"
@@ -7574,6 +7575,11 @@
             "title": "Evidencerefs",
             "type": "array"
           },
+          "hidden": {
+            "default": false,
+            "title": "Hidden",
+            "type": "boolean"
+          },
           "id": {
             "maxLength": 160,
             "minLength": 1,
@@ -7598,6 +7604,22 @@
               }
             ],
             "title": "Lod"
+          },
+          "offset": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 7,
+                "minItems": 7,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offset"
           },
           "parts": {
             "anyOf": [
@@ -7628,7 +7650,8 @@
               "observed",
               "inferred",
               "predicted",
-              "unknown"
+              "unknown",
+              "edited"
             ],
             "title": "Provenance",
             "type": "string"
@@ -18526,6 +18549,25 @@
         "title": "ModelDraft",
         "type": "object"
       },
+      "ModelEdits": {
+        "additionalProperties": false,
+        "properties": {
+          "edits": {
+            "items": {
+              "$ref": "#/components/schemas/ObjectEdit"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Edits",
+            "type": "array"
+          }
+        },
+        "required": [
+          "edits"
+        ],
+        "title": "ModelEdits",
+        "type": "object"
+      },
       "ModelVersion": {
         "additionalProperties": false,
         "properties": {
@@ -18537,7 +18579,9 @@
           "author": {
             "enum": [
               "opus",
-              "astra"
+              "astra",
+              "customer",
+              "owner"
             ],
             "title": "Author",
             "type": "string"
@@ -18561,6 +18605,15 @@
                 "type": "null"
               }
             ]
+          },
+          "provenance": {
+            "default": "inferred",
+            "enum": [
+              "inferred",
+              "edited"
+            ],
+            "title": "Provenance",
+            "type": "string"
           },
           "region": {
             "maxLength": 160,
@@ -18587,12 +18640,20 @@
             "title": "Restored"
           },
           "reviewer": {
-            "enum": [
-              "opus",
-              "astra"
+            "anyOf": [
+              {
+                "enum": [
+                  "opus",
+                  "astra",
+                  "judge"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "Reviewer",
-            "type": "string"
+            "title": "Reviewer"
           },
           "score": {
             "$ref": "#/components/schemas/Metrics"
@@ -18840,6 +18901,48 @@
           "physics"
         ],
         "title": "ObjectClass",
+        "type": "object"
+      },
+      "ObjectEdit": {
+        "additionalProperties": false,
+        "properties": {
+          "hidden": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hidden"
+          },
+          "id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "pose": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 7,
+                "minItems": 7,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pose"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "ObjectEdit",
         "type": "object"
       },
       "ObjectEvidence": {
@@ -19097,6 +19200,22 @@
             "title": "Bounds",
             "type": "array"
           },
+          "edited": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edited"
+          },
+          "hidden": {
+            "default": false,
+            "title": "Hidden",
+            "type": "boolean"
+          },
           "key": {
             "pattern": "^[A-Za-z0-9_-]{1,64}$",
             "title": "Key",
@@ -19128,6 +19247,22 @@
             "minLength": 1,
             "title": "Name",
             "type": "string"
+          },
+          "offset": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 7,
+                "minItems": 7,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offset"
           },
           "parts": {
             "items": {
@@ -29900,7 +30035,9 @@
           "author": {
             "enum": [
               "opus",
-              "astra"
+              "astra",
+              "customer",
+              "owner"
             ],
             "title": "Author",
             "type": "string"
@@ -29940,10 +30077,29 @@
             "title": "Held",
             "type": "array"
           },
+          "judgeRun": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judgerun"
+          },
           "lease": {
-            "format": "uuid",
-            "title": "Lease",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lease"
           },
           "objects": {
             "items": {
@@ -29960,12 +30116,20 @@
             "type": "integer"
           },
           "reviewer": {
-            "enum": [
-              "opus",
-              "astra"
+            "anyOf": [
+              {
+                "enum": [
+                  "opus",
+                  "astra",
+                  "judge"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "Reviewer",
-            "type": "string"
+            "title": "Reviewer"
           },
           "samples": {
             "items": {
@@ -29985,7 +30149,6 @@
           }
         },
         "required": [
-          "lease",
           "parent",
           "author",
           "reviewer",
@@ -54881,6 +55044,192 @@
           }
         ],
         "summary": "Model",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/agent/versions/{version}/edits": {
+      "post": {
+        "description": "The owner moves or hides objects of the latest version. Not judged: the version\nsays `provenance: edited` and keeps its parent's scores. Parts and mesh bytes stay as\nbuilt; offsets compose. Only the owner's write token reaches this (the modeling\nworker's token and place keys do not).",
+        "operationId": "edit_api_v1_scenes__scene_id__agent_versions__version__edits_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelEdits"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Publication"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Edit",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/agent/versions/{version}/restore": {
+      "post": {
+        "description": "The Simulator's Restore: a new version copying `version`, edits included.",
+        "operationId": "restore_api_v1_scenes__scene_id__agent_versions__version__restore_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Publication"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Restore",
         "tags": [
           "scenes"
         ]

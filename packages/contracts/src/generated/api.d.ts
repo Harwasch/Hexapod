@@ -3365,6 +3365,49 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/scenes/{scene_id}/agent/versions/{version}/edits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Edit
+         * @description The owner moves or hides objects of the latest version. Not judged: the version
+         *     says `provenance: edited` and keeps its parent's scores. Parts and mesh bytes stay as
+         *     built; offsets compose. Only the owner's write token reaches this (the modeling
+         *     worker's token and place keys do not).
+         */
+        post: operations["edit_api_v1_scenes__scene_id__agent_versions__version__edits_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/scenes/{scene_id}/agent/versions/{version}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore
+         * @description The Simulator's Restore: a new version copying `version`, edits included.
+         */
+        post: operations["restore_api_v1_scenes__scene_id__agent_versions__version__restore_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/scenes/{scene_id}/build": {
         parameters: {
             query?: never;
@@ -7902,7 +7945,7 @@ export interface components {
              * Provenance
              * @enum {string}
              */
-            provenance: "observed" | "inferred" | "predicted" | "unknown";
+            provenance: "observed" | "inferred" | "predicted" | "unknown" | "edited";
             /** Receivedms */
             receivedMs?: number | null;
             /** Source */
@@ -7927,12 +7970,19 @@ export interface components {
             deviceMs?: number | null;
             /** Evidencerefs */
             evidenceRefs: string[];
+            /**
+             * Hidden
+             * @default false
+             */
+            hidden?: boolean;
             /** Id */
             id: string;
             /** Layer */
             layer: string;
             /** Lod */
             lod?: number | null;
+            /** Offset */
+            offset?: number[] | null;
             /** Parts */
             parts?: components["schemas"]["TilePart"][] | null;
             /** Pose */
@@ -7941,7 +7991,7 @@ export interface components {
              * Provenance
              * @enum {string}
              */
-            provenance: "observed" | "inferred" | "predicted" | "unknown";
+            provenance: "observed" | "inferred" | "predicted" | "unknown" | "edited";
             /** Receivedms */
             receivedMs?: number | null;
             /** Source */
@@ -11591,6 +11641,11 @@ export interface components {
             /** Source */
             source: string;
         };
+        /** ModelEdits */
+        ModelEdits: {
+            /** Edits */
+            edits: components["schemas"]["ObjectEdit"][];
+        };
         /** ModelVersion */
         ModelVersion: {
             /**
@@ -11602,22 +11657,25 @@ export interface components {
              * Author
              * @enum {string}
              */
-            author: "opus" | "astra";
+            author: "opus" | "astra" | "customer" | "owner";
             before: components["schemas"]["Metrics"];
             /** Changed */
             changed: string[];
             comparison?: components["schemas"]["Comparison"] | null;
+            /**
+             * Provenance
+             * @default inferred
+             * @enum {string}
+             */
+            provenance?: "inferred" | "edited";
             /** Region */
             region: string;
             /** Removed */
             removed: string[];
             /** Restored */
             restored?: number | null;
-            /**
-             * Reviewer
-             * @enum {string}
-             */
-            reviewer: "opus" | "astra";
+            /** Reviewer */
+            reviewer: ("opus" | "astra" | "judge") | null;
             score: components["schemas"]["Metrics"];
             /** Version */
             version: number;
@@ -11711,6 +11769,15 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** ObjectEdit */
+        ObjectEdit: {
+            /** Hidden */
+            hidden?: boolean | null;
+            /** Id */
+            id: string;
+            /** Pose */
+            pose?: number[] | null;
+        };
         /** ObjectEvidence */
         ObjectEvidence: {
             /** Frame */
@@ -11797,6 +11864,13 @@ export interface components {
         ObjectModel: {
             /** Bounds */
             bounds: number[];
+            /** Edited */
+            edited?: number | null;
+            /**
+             * Hidden
+             * @default false
+             */
+            hidden?: boolean;
             /** Key */
             key: string;
             /** Meshbase64 */
@@ -11809,6 +11883,8 @@ export interface components {
             meshFormat?: "triangles-v1" | "photo-v1";
             /** Name */
             name: string;
+            /** Offset */
+            offset?: number[] | null;
             /** Parts */
             parts: components["schemas"]["TilePart"][];
             /**
@@ -15554,27 +15630,23 @@ export interface components {
              * Author
              * @enum {string}
              */
-            author: "opus" | "astra";
+            author: "opus" | "astra" | "customer" | "owner";
             before: components["schemas"]["Metrics"];
             comparison?: components["schemas"]["Comparison"] | null;
             /** Evidence */
             evidence: string[];
             /** Held */
             held: string[];
-            /**
-             * Lease
-             * Format: uuid
-             */
-            lease: string;
+            /** Judgerun */
+            judgeRun?: string | null;
+            /** Lease */
+            lease?: string | null;
             /** Objects */
             objects: components["schemas"]["ObjectModel"][];
             /** Parent */
             parent: number;
-            /**
-             * Reviewer
-             * @enum {string}
-             */
-            reviewer: "opus" | "astra";
+            /** Reviewer */
+            reviewer: ("opus" | "astra" | "judge") | null;
             /** Samples */
             samples?: components["schemas"]["CameraSample"][];
             score: components["schemas"]["Metrics"];
@@ -16830,6 +16902,7 @@ export type SchemaMetricDecision = components['schemas']['MetricDecision'];
 export type SchemaMetrics = components['schemas']['Metrics'];
 export type SchemaMissingObject = components['schemas']['MissingObject'];
 export type SchemaModelDraft = components['schemas']['ModelDraft'];
+export type SchemaModelEdits = components['schemas']['ModelEdits'];
 export type SchemaModelVersion = components['schemas']['ModelVersion'];
 export type SchemaMoveScan = components['schemas']['MoveScan'];
 export type SchemaMultiPolygon = components['schemas']['MultiPolygon'];
@@ -16837,6 +16910,7 @@ export type SchemaMvtSource = components['schemas']['MvtSource'];
 export type SchemaNotCountedRead = components['schemas']['NotCountedRead'];
 export type SchemaNudge = components['schemas']['Nudge'];
 export type SchemaObjectClass = components['schemas']['ObjectClass'];
+export type SchemaObjectEdit = components['schemas']['ObjectEdit'];
 export type SchemaObjectEvidence = components['schemas']['ObjectEvidence'];
 export type SchemaObjectInstance = components['schemas']['ObjectInstance'];
 export type SchemaObjectiveAssessment = components['schemas']['ObjectiveAssessment'];
@@ -31083,6 +31157,128 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StoredModel"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    edit_api_v1_scenes__scene_id__agent_versions__version__edits_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelEdits"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Publication"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    restore_api_v1_scenes__scene_id__agent_versions__version__restore_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Publication"];
                 };
             };
             /** @description Missing or wrong write token */

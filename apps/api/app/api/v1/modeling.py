@@ -1,7 +1,7 @@
 """Serialize one modeling job per place. The room is only a fan-out channel."""
 
 from datetime import timedelta
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Query
@@ -15,7 +15,8 @@ from app.models.base import utcnow
 from app.models.scene import Scene, SceneScan
 from app.models.scene_library import LibraryEntry
 from app.schemas import modeling as m
-from app.schemas.scene import ElementCreate, RevisionCreate, RevisionRead
+from app.schemas.scene import ModelElement, RevisionCreate, RevisionRead
+from app.services import model_edits
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.model_ratchet import assess
 from app.services.scene_history import MODEL_PREFIX, visible_elements
@@ -247,6 +248,7 @@ def publish(
     draft: m.StoredModel,
     region: str,
     restored: int | None = None,
+    provenance: Literal["inferred", "edited"] = "inferred",
 ) -> m.Publication:
     parent = state.versions[-1].version if state.versions else 0
     if parent != draft.parent:
@@ -275,21 +277,25 @@ def publish(
             write = RevisionCreate(op="remove", id=eid, expected_version=expected)
         else:
             obj = proposed[key]
+            cited = [f"agent/{obj.mesh_format}"] if obj.mesh_base64 else []
+            cited += draft.evidence
+            if obj.edited:
+                cited.append(f"edit:{obj.edited}")
             write = RevisionCreate(
                 op="upsert",
                 expected_version=expected,
                 preview_base64=obj.mesh_base64,
-                element=ElementCreate(
+                element=ModelElement(
                     id=eid,
                     class_name=obj.name,
                     layer="agent/" + obj.stage,
                     pose=obj.parts[0].pose,
                     bounds=obj.bounds,
                     parts=obj.parts,
-                    provenance="inferred",
-                    evidence_refs=[f"agent/{obj.mesh_format}", *draft.evidence]
-                    if obj.mesh_base64
-                    else draft.evidence,
+                    provenance="edited" if obj.edited else "inferred",
+                    evidence_refs=cited,
+                    offset=obj.offset,
+                    hidden=obj.hidden,
                 ),
             )
         result.append(
@@ -307,6 +313,7 @@ def publish(
         removed=removed,
         restored=restored,
         comparison=draft.comparison,
+        provenance=provenance,
     )
     db.add(
         LibraryEntry(
@@ -339,13 +346,13 @@ def commit(scene_id: UUID, value: m.ModelDraft, db: DbSession) -> m.Publication:
         raise ConflictError("Scores do not match held camera measurements")
     if not result.improved:
         raise ConflictError("No improvement beyond measured noise or a metric regressed")
-    if state.versions:
-        old = model(scene_id, state.versions[-1].version, db)
-        if set(old.held) & set(value.evidence) or set(old.evidence) & set(value.held):
-            raise ConflictError("Evidence changed partition")
+    old = model(scene_id, state.versions[-1].version, db) if state.versions else None
+    if old and (set(old.held) & set(value.evidence) or set(old.evidence) & set(value.held)):
+        raise ConflictError("Evidence changed partition")
     stored = m.StoredModel(
         **value.model_dump(), comparison=m.Comparison.model_validate(result.comparison)
     )
+    stored.objects = model_edits.carry(old.objects if old else [], stored.objects)
     return publish(db, head, state, stored, lease.region)
 
 
@@ -359,3 +366,28 @@ def rollback(scene_id: UUID, version: int, db: DbSession) -> m.Publication:
     state.lease = None
     state.completed.clear()
     return publish(db, head, state, draft, "rollback", version)
+
+
+@router.post("/versions/{version}/restore")
+def restore(scene_id: UUID, version: int, db: DbSession) -> m.Publication:
+    """The Simulator's Restore: a new version copying `version`, edits included."""
+    return rollback(scene_id, version, db)
+
+
+@router.post("/versions/{version}/edits")
+def edit(scene_id: UUID, version: int, value: m.ModelEdits, db: DbSession) -> m.Publication:
+    """The owner moves or hides objects of the latest version. Not judged: the version
+    says `provenance: edited` and keeps its parent's scores. Parts and mesh bytes stay as
+    built; offsets compose. Only the owner's write token reaches this (the modeling
+    worker's token and place keys do not)."""
+    head = scene(db, scene_id, lock=True)
+    state = status(db, head)
+    latest = state.versions[-1].version if state.versions else 0
+    if not latest or version != latest:
+        raise ConflictError(f"Version {version} is not the latest", code="stale_version")
+    draft = model(scene_id, version, db)
+    draft.objects = model_edits.apply(value, draft.objects, latest + 1)
+    draft.parent = latest
+    draft.author, draft.reviewer, draft.approved = "owner", None, False
+    draft.samples, draft.comparison, draft.judge_run, draft.lease = [], None, None, None
+    return publish(db, head, state, draft, "edit", provenance="edited")

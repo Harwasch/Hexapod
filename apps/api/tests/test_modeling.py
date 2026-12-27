@@ -147,7 +147,8 @@ def test_leased_review_and_history(client: TestClient, monkeypatch: MonkeyPatch)
     assert restored_version["comparison"] == first["version"]["comparison"]
     historical = client.get(versions + "/1")
     assert historical.is_success, historical.text
-    assert historical.json()["objects"] == [box, lamp]
+    unedited = dict(offset=None, hidden=False, edited=None)
+    assert historical.json()["objects"] == [dict(box, **unedited), dict(lamp, **unedited)]
     lamp_id = "agent:model:lamp"
     assert client.post(scene + "/versions", json={"op": "remove", "id": lamp_id}).status_code == 422
     items = client.get(scene + "/snapshot").json()["elements"]

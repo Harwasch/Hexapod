@@ -124,7 +124,8 @@ class ElementCreate(CamelModel):
     layer: Name
     pose: Pose
     bounds: Annotated[list[FiniteFloat], Field(min_length=6, max_length=6)]
-    provenance: Literal["observed", "inferred", "predicted", "unknown"]
+    # "edited": an agent model object the owner moved or hid (POST .../agent/versions/{n}/edits).
+    provenance: Literal["observed", "inferred", "predicted", "unknown", "edited"]
     evidence_refs: list[str]
     # Clocks (v1.7). deviceMs is the sensor's own frame clock, as sent. receivedMs is
     # the server clock (Unix ms) when the evidence first reached a scene service or,
@@ -143,7 +144,17 @@ class ElementCreate(CamelModel):
     triangles: int | None = Field(default=None, ge=0)
 
 
-class ElementRead(ElementCreate):
+class ModelElement(ElementCreate):
+    """An agent model object as published. Only `modeling.publish` writes these fields."""
+
+    # A rigid transform [x, y, z, qx, qy, qz, qw] on top of the built object, from the
+    # owner's edits; null is identity. Parts and mesh bytes stay as built.
+    offset: Pose | None = None
+    # Hidden by the owner: still in the version, not drawn and not judged.
+    hidden: bool = False
+
+
+class ElementRead(ModelElement):
     created_at: AwareDatetime
     superseded_at: AwareDatetime | None
     version: int
