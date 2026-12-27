@@ -148,6 +148,7 @@ export default function RoomView({
         )}
         <button aria-label="Reset camera" className="reset" onClick={() => session?.view.reset()}>
           <Focus />
+          Reset
         </button>
         <button
           aria-label="Cutaway"
@@ -160,6 +161,7 @@ export default function RoomView({
           }}
         >
           <Scissors />
+          Cutaway
         </button>
         {deleting && (
           <Confirm

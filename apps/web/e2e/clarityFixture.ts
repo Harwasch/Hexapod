@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 
 /**
- * A place with one phone scan, every API route mocked: the scan's progress, the Make it better
+ * A place with one phone scan, every API route mocked: the scan's progress, the Higher quality
  * options and the timeline's activity spans are plain state the test changes as it goes.
  */
 
