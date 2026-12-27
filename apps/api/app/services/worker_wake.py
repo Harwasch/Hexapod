@@ -75,6 +75,7 @@ from app.config import Settings, get_settings
 from app.db import get_session_factory
 from app.models import Job
 from app.models.enums import RunStatus
+from app.services import build_dispatch
 
 if TYPE_CHECKING:
     from app.models import Job
@@ -128,6 +129,13 @@ def after_enqueue(
     """Ping the queue check (onto an idle worker), start the stopped worker machines, and
     look again later if one was found already up. Never raises."""
     resolved = settings or get_settings()
+    if process_group == "worker" and resolved.build_runner == "modal":
+        # One container per job (app/services/build_dispatch.py). Nothing queues behind
+        # a running build there, so the queue check always starts: every job queued
+        # should be claimed within the grace.
+        ping_queue_check(resolved, transport=transport, running=lambda: False)
+        build_dispatch.spawn(resolved, reason="enqueue")
+        return None
     # Only capture claims acknowledge QUEUE_CHECK_URL; research must not start its timer.
     if process_group == "worker":
         ping_queue_check(resolved, transport=transport, running=running)
@@ -160,6 +168,10 @@ def after_cancel(
     that was up all along cancels the call on its next pass (`WorkerConfig.
     reap_every_s`). Never raises."""
     resolved = settings or get_settings()
+    if resolved.build_runner == "modal":
+        # A container whose first errand is the reaper's pass, then any queued work.
+        build_dispatch.spawn(resolved, reason="reap")
+        return None
     wake = wake_workers(resolved, transport=transport)
     if wake is not None and wake.up:
         (later or _later)(RECHECK_AFTER_S, lambda: wake_workers(resolved, transport=transport))
