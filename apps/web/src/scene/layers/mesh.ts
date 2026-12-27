@@ -1,6 +1,7 @@
 import * as T from "three";
 import { decode } from "@twin/live";
 import type { Context, Factory, Layer } from "./layer";
+import type { BuildCoverage } from "./meshLod";
 import { depthPatch } from "./patch";
 import { LOD_FALLBACK_MS, meshBundle, type Chunk } from "../lod";
 
@@ -49,7 +50,7 @@ export interface Skin {
     geometry: T.BufferGeometry,
     color: number,
     pose?: number[],
-  ): { node: T.Object3D; back(): void; dispose(): void };
+  ): { node: T.Object3D; back(reason: "depth" | "stale"): void; dispose(): void };
   dispose?(): void;
 }
 
@@ -148,10 +149,16 @@ function stageReplacement(root: T.Object3D) {
 
 export const mesh: Factory = (context) => meshWith(context, grey(context));
 
+interface MeshLayer extends Layer {
+  /** Whether any live surfaces are drawn or waiting to load. */
+  frame: (ms: number, build?: BuildCoverage) => boolean;
+  leave: (id: string, stopped?: boolean) => void;
+}
+
 export function meshWith(
   { state, preview, invalidate, camera, lod, bytes, lodDeadline }: Context,
   skin: Skin,
-): Layer {
+): MeshLayer {
   // The coarse level shares the manifest's budget; finer levels get longer.
   const deadline = lodDeadline ?? Date.now() + LOD_FALLBACK_MS;
   const group = new T.Group();
@@ -167,6 +174,8 @@ export function meshWith(
   const anchors = new Map<string, Anchor>();
   const finished = new Set<string>();
   function drop(key: string) {
+    incoming.delete(key);
+    transient.delete(key);
     const anchor = anchors.get(key);
     anchor?.part.dispose();
     anchor?.previous?.dispose();
@@ -181,7 +190,7 @@ export function meshWith(
     replaces = key,
   ) {
     const part = surface(geometry, color, pose);
-    if (geometry.hasAttribute("uv")) part.back();
+    if (geometry.hasAttribute("uv")) part.back("depth");
     const old = anchors.get(replaces);
     // At most one displayed part and one candidate, even when culled for minutes.
     const previous = old?.previous ?? (old?.drawn ? old.part : undefined);
@@ -237,13 +246,22 @@ export function meshWith(
   const saved = new Map<string, Read>();
   let pending = 0;
   let closed = false;
-  const raw = new Set<string>();
-  const held = new Map<string, { since: number; cancel: () => void }>();
-  function hold(key: string) {
-    if (!raw.delete(key)) return;
+  // Scene head when each packet arrived. Phone clocks cannot date a packet
+  // relative to a build, and a packet can precede its durable row.
+  const raw = new Map<string, number>();
+  const held = new Map<
+    string,
+    { since: number; head: number; stopped: boolean; cancel: () => void }
+  >();
+  function hold(key: string, stopped = false) {
+    const head = raw.get(key);
+    if (head === undefined) return;
+    raw.delete(key);
     // Wake the frame that ends the grace of a copy with no stored row.
     const grace = setTimeout(invalidate, GRACE_MS);
     held.set(key, {
+      head,
+      stopped,
       since: Date.now(),
       cancel() {
         clearTimeout(grace);
@@ -255,8 +273,6 @@ export function meshWith(
     if (!hold) return;
     hold.cancel();
     held.delete(key);
-    incoming.delete(key);
-    transient.delete(key);
     drop(key);
   }
 
@@ -324,7 +340,7 @@ export function meshWith(
         },
         push() {
           node.name = "lod-stale";
-          for (const part of parts) part.back();
+          for (const part of parts) part.back("stale");
         },
       };
       coarse = current;
@@ -359,7 +375,7 @@ export function meshWith(
     if (preview && (raw.has(key) || held.has(key) || saved.has(stored))) return;
     held.get(key)?.cancel();
     held.delete(key);
-    raw.add(key);
+    raw.set(key, state.store.getState().version);
     if (preview) transient.add(key);
     else transient.delete(key);
     incoming.set(key, { packet, stored });
@@ -380,16 +396,27 @@ export function meshWith(
   const where = new T.Vector3();
   return {
     group,
-    frame(ms) {
-      if (!group.visible) return;
+    frame(ms, build) {
+      if (!group.visible) return group.children.length > 0 || incoming.size > 0;
       if (coarse?.drawn && lower) {
         lower.dispose();
         lower = undefined;
       }
       finishDraws();
+      if (build) {
+        // Discard covered packets even if they are still waiting for a frame.
+        for (const [key, head] of raw) {
+          if (head >= build.builtThrough(key)) continue;
+          raw.delete(key);
+          drop(key);
+        }
+      }
       flush();
-      if (!ready) return;
-      const rows = state.at(ms).elements;
+      if (!ready) return group.children.length > 0 || incoming.size > 0;
+      const rows = build?.live ?? state.at(ms).elements;
+      // Bundles mix sensors. Keep the stale level behind the surviving
+      // chunks until each has drawn or its read has failed.
+      if (build && covered) fallback();
       if (covered) {
         // A whole-place packet has no sensor IDs. If any covered anchor
         // disappears or is restored, redraw the surviving revisions separately.
@@ -425,13 +452,21 @@ export function meshWith(
       const stored = held.size
         ? new Map(rows.filter((e) => e.layer === "mesh").map((e) => [e.id, e]))
         : undefined;
-      for (const [key, { since }] of held) {
+      for (const [key, { since, head, stopped }] of held) {
         const id = "mesh:" + key.slice("\0live:".length);
         const row = stored?.get(id);
         const drawn =
           anchors.get(id)?.drawn === true ||
           (!!row && (coarse?.drawn === true || lower?.drawn === true) && row.version <= covered);
-        if (drawn || (!row && now - since >= GRACE_MS)) release(key);
+        // Stop can return to a drawn build when there is no surviving stored
+        // chunk. A disconnect alone still gets the full grace period.
+        const through = build?.builtThrough(key) ?? 0;
+        if (
+          drawn ||
+          head < through ||
+          (!row && ((stopped && through > 0) || now - since >= GRACE_MS))
+        )
+          release(key);
       }
       for (const [id, job] of saved)
         if (wanted.get(id)?.version !== job.version) {
@@ -507,6 +542,7 @@ export function meshWith(
             if (!closed) invalidate();
           });
       }
+      return wanted.size > 0 || group.children.length > 0;
     },
     packet(id, p) {
       if (!("anchor" in p)) return;
@@ -521,9 +557,9 @@ export function meshWith(
     previewMesh(id, p) {
       enqueue(id, p, true);
     },
-    leave(id) {
+    leave(id, stopped) {
       // No gap: each live copy goes only once its stored chunk is on screen.
-      for (const key of raw) if (key.startsWith("\0live:" + id + ":")) hold(key);
+      for (const key of raw.keys()) if (key.startsWith("\0live:" + id + ":")) hold(key, stopped);
       if (!closed) invalidate();
     },
     dispose() {

@@ -15,14 +15,22 @@ import {
   type Samples,
 } from "./projector";
 import { projected, SLOTS, type Slot } from "./projected";
-import { lodRows, plan, release, unlit, type LodRow } from "./meshLod";
+import {
+  buildCoverage,
+  lodRows,
+  plan,
+  release,
+  unlit,
+  type BuildCoverage,
+  type LodRow,
+} from "./meshLod";
 
 /**
  * Real: the best photogrammetry the place has. While scanning, the LiDAR mesh
  * textured by projecting the phone's keyframe photos onto it (projected.ts),
  * each surface cell showing the photos that put the most detail on it
  * (projector.ts). After the build, the published textured mesh (`mesh-lod`)
- * replaces it in place, coarse level first. Splat tiles are not drawn here.
+ * replaces that scan's surfaces, coarse level first. Later scans draw over it.
  */
 
 // Thumbnails are small, so many at once. Full frames run beside them, never
@@ -61,6 +69,8 @@ interface Entry {
   index: number;
 }
 interface Cell {
+  material: T.ShaderMaterial;
+  back?: "depth" | "stale";
   bind: (slots: Slot[], sharpen: boolean) => void;
   sharpen: boolean;
   reveal(): void;
@@ -366,6 +376,7 @@ export const real: Factory = (context) => {
         let staged: T.Mesh<T.BufferGeometry, T.ShaderMaterial> | undefined;
         let promote: (() => void) | undefined;
         const cell: Cell = {
+          material,
           sharpen: false,
           reveal() {
             surface.visible = true;
@@ -424,9 +435,8 @@ export const real: Factory = (context) => {
       if (!closed) invalidate();
       return {
         node,
-        back() {
-          for (const { material } of owned)
-            material.polygonOffsetFactor = material.polygonOffsetUnits = 4;
+        back(reason) {
+          for (const { cell } of owned) cell.back = reason;
         },
         dispose() {
           node.removeFromParent();
@@ -473,7 +483,8 @@ export const real: Factory = (context) => {
       return response.arrayBuffer();
     }
     if (!bytes) throw Error("Mesh unavailable");
-    return bytes(url, signal);
+    // Published previews include the scene base that room.bytes already supplies.
+    return bytes(url.replace(/^\/api\/v1\/scenes\/[^/]+(?=\/previews\/)/, ""), signal);
   }
   function readTile(row: LodRow) {
     const abort = new AbortController();
@@ -507,8 +518,8 @@ export const real: Factory = (context) => {
         if (!closed) invalidate();
       });
   }
-  /** Draw the build's levels; true once the live textured mesh can go. */
-  function builds(elements: readonly Element[], live: boolean) {
+  /** Only retire live revisions once the whole coarse level can stand in for them. */
+  function builds(elements: readonly Element[]) {
     const rows = lodRows(elements);
     const keys = new Set(rows.map((r) => r.key));
     for (const [key, tile] of tiles)
@@ -520,40 +531,30 @@ export const real: Factory = (context) => {
     for (const [key, abort] of reads) if (!keys.has(key)) abort.abort();
     if (!rows.length) {
       delete stats.realLod;
-      return false;
+      return undefined;
     }
-    const { visible, next, liveHidden } = plan(rows, new Set(tiles.keys()), camera.position, drawn);
-    for (const { row, node } of tiles.values()) node.visible = visible.has(row.lod);
+    const { visible, visibleKeys, next, liveHidden, covered } = plan(
+      rows,
+      new Set(tiles.keys()),
+      camera.position,
+      drawn,
+    );
+    for (const { row, node } of tiles.values()) node.visible = visibleKeys.has(row.key);
     for (const row of next) {
       if (reads.size >= LOD_READS) break;
       if (reads.has(row.key) || (failedTiles.get(row.key) ?? 0) > Date.now()) continue;
       readTile(row);
     }
     stats.realLod = [...visible].join(" ");
-    if (!liveHidden) return false;
-    const buildVersion = elements.reduce(
-      (v, e) => (e.layer === "real" && e.class === "mesh-lod" ? Math.max(v, e.version) : v),
-      0,
-    );
-    if (live && scanning.size) {
-      // A focus tile covers only part of a scan. Older whole-place builds
-      // lack a sensor in their ID and cover all preceding room packets.
-      for (const { row } of tiles.values()) {
-        if (row.lod !== 0 || !drawn.has(row.key) || row.id.includes(":focus:")) continue;
-        const sensor = /^real:([^:]+):lod/.exec(row.id)?.[1];
-        for (const [id, last] of scanning)
-          if ((!sensor || sensor === id) && row.version > last) scanning.delete(id);
-      }
-    }
-    return !elements.some(
-      (e) => e.layer === "mesh" && e.class === "chunk" && e.version > buildVersion,
-    );
+    return liveHidden ? rows : covered.length ? covered : undefined;
   }
 
   // A live packet can precede its stored chunk. Record the head it arrived over.
   const scanning = new Map<string, number>();
   let retry: ReturnType<typeof setTimeout> | undefined;
   let rows: readonly Element[] | undefined;
+  let coveredCount = 0;
+  let build: BuildCoverage | undefined;
   return {
     group,
     frame(ms) {
@@ -565,19 +566,13 @@ export const real: Factory = (context) => {
         if (++swaps === 32) break;
       }
       if (promotions.size) invalidate();
-      if (ms === Infinity && scanning.size) {
-        for (const scan of state.store.getState().scans)
-          if (scan.stoppedAt && scan.sensorId) scanning.delete(scan.sensorId);
-      }
-      const hidden = builds(elements, ms === Infinity) && !(ms === Infinity && scanning.size);
-      shape.group.visible = !hidden;
-      stats.realLive = String(!hidden);
-      if (hidden) return;
-      shape.frame?.(ms);
-      if (elements !== rows) {
+      const levels = builds(elements);
+      if (elements !== rows || (levels?.length ?? 0) !== coveredCount) {
         rows = elements;
+        coveredCount = levels?.length ?? 0;
+        build = levels && buildCoverage(levels, elements);
         const photos = new Map(
-          elements
+          (build?.live ?? elements)
             .filter((e) => e.layer === "photo" && e.class === "keyframe")
             .map((e) => [e.id, e]),
         );
@@ -598,6 +593,19 @@ export const real: Factory = (context) => {
               index: -1,
             });
       }
+      if (ms === Infinity && scanning.size) {
+        for (const scan of state.store.getState().scans)
+          if (scan.stoppedAt && scan.sensorId && scanning.delete(scan.sensorId))
+            shape.leave(scan.sensorId, true);
+        if (build) {
+          for (const [id, head] of scanning)
+            if (head < build.builtThrough("mesh:" + id)) scanning.delete(id);
+        }
+      }
+      shape.group.visible = true;
+      const live = shape.frame(ms, build);
+      shape.group.visible = !build || live || (ms === Infinity && scanning.size > 0);
+      stats.realLive = String(shape.group.visible);
       if (ready) {
         const now = Date.now();
         const distance = (entry: Entry) =>
@@ -658,7 +666,14 @@ export const real: Factory = (context) => {
       }
       if (work()) invalidate();
       let textured = 0;
-      for (const cell of cells) if (cell.chosen.length) textured++;
+      for (const cell of cells) {
+        // Keep stale bundles behind builds and live depth behind live triangles.
+        let offset = cell.back ? 4 : 1;
+        if (build && cell.back !== "stale")
+          offset = cell.back === "depth" ? build.offset : build.offset - 1;
+        cell.material.polygonOffsetFactor = cell.material.polygonOffsetUnits = offset;
+        if (cell.chosen.length) textured++;
+      }
       stats.realPhotos = String(arrivals.filter(Boolean).length);
       stats.realFull = String([...entries.values()].filter((e) => e.full).length);
       stats.realCells = String(cells.size);
@@ -674,7 +689,7 @@ export const real: Factory = (context) => {
     },
     leave(id) {
       scanning.delete(id);
-      shape.leave?.(id);
+      shape.leave(id);
     },
     dispose() {
       closed = true;
