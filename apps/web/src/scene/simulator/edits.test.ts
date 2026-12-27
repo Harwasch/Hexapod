@@ -4,7 +4,7 @@ import { editor } from "./edits";
 function server() {
   let version = 3;
   const calls: [string, unknown][] = [];
-  const read = vi.fn(async <T,>(path: string, body?: object): Promise<T> => {
+  const read = vi.fn(async <T>(path: string, body?: object): Promise<T> => {
     calls.push([path, body]);
     await Promise.resolve();
     if (path === "/agent")
@@ -33,7 +33,9 @@ test("edits made during a save merge into one more request", async () => {
   await e.push({ id: "a", hidden: true });
   const posts = calls.filter(([p]) => p.endsWith("/edits"));
   expect(posts.map(([p]) => p)).toEqual(["/agent/versions/3/edits", "/agent/versions/4/edits"]);
-  expect(posts[1]?.[1]).toEqual({ edits: [{ id: "a", offset: [2, 0, 0, 0, 0, 0, 1], hidden: true }] });
+  expect(posts[1]?.[1]).toEqual({
+    edits: [{ id: "a", offset: [2, 0, 0, 0, 0, 0, 1], hidden: true }],
+  });
   expect(saved).toHaveBeenCalledTimes(2);
 });
 

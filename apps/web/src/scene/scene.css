@@ -1393,3 +1393,7 @@ footer .quiet {
   font-size: 12px;
   white-space: nowrap;
 }
+.stage[data-context-lost="true"] canvas {
+  opacity: 0.35;
+  transition: opacity 0.3s;
+}

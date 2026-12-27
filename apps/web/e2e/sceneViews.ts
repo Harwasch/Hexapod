@@ -15,8 +15,7 @@ async function visible(page: Page, layer: string) {
 }
 async function set(page: Page, layer: string, on: boolean) {
   await page.evaluate(
-    ([name, value]) =>
-      (window as unknown as { sceneBench: Bench }).sceneBench.visible(name, value),
+    ([name, value]) => (window as unknown as { sceneBench: Bench }).sceneBench.visible(name, value),
     [layer, on] as [string, boolean],
   );
 }

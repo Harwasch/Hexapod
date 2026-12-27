@@ -62,7 +62,11 @@ export function AgentPanel({
           </div>
           {editable && (
             <div className="sim-tools" role="toolbar" aria-label="Object">
-              <button aria-label="Turn left" title="Turn left (Shift+R)" onClick={() => turn?.(-TURN)}>
+              <button
+                aria-label="Turn left"
+                title="Turn left (Shift+R)"
+                onClick={() => turn?.(-TURN)}
+              >
                 <RotateCcw />
               </button>
               <button aria-label="Turn right" title="Turn right (R)" onClick={() => turn?.(TURN)}>

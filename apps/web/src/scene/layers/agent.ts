@@ -245,13 +245,20 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
       .filter(
         (h) => !cutaway?.on || !cutaway.room || !hidden(h.point, camera.position, cutaway.room),
       );
-    return hits.find((h) => items.get(h.object.parent?.name ?? "")?.element.layer !== shell) ?? hits[0];
+    return (
+      hits.find((h) => items.get(h.object.parent?.name ?? "")?.element.layer !== shell) ?? hits[0]
+    );
   }
   // Dragging the selected object slides it over the horizontal plane it was grabbed at. It
   // listens in the capture phase on the stage, ahead of the orbit, and only claims the
   // gesture when it starts on the selected object.
-  let drag: { id: string; plane: T.Plane; from: T.Vector3; base: Offset | null; pointer: number } | null =
-    null;
+  let drag: {
+    id: string;
+    plane: T.Plane;
+    from: T.Vector3;
+    base: Offset | null;
+    pointer: number;
+  } | null = null;
   function pointer(e: PointerEvent) {
     start.set(e.clientX, e.clientY);
     if (!group.visible || !selected || !editable() || e.button !== 0) return;

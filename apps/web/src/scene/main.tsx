@@ -8,6 +8,7 @@ import { loadRoomView, openSnapshot, prefetchLod, warmSplats } from "./prefetch"
 import { SignIn } from "./SignIn";
 import { SceneIndex } from "./SceneIndex";
 import { Busy } from "./Status";
+import { has3D, No3D, ViewBoundary } from "./has3d";
 import type { Snapshot } from "./store";
 import "./scene.css";
 import "./index.css";
@@ -44,11 +45,21 @@ function Route({ id, retry }: { id: string; retry: () => void }) {
     return () => controller.abort();
   }, [id, error]);
 
+  const [gl] = useState(() => !id || has3D());
+  if (id && !gl)
+    return (
+      <div className="scene-browser">
+        <ProductHeader />
+        <No3D />
+      </div>
+    );
   if (snapshot && !error)
     return (
-      <Suspense fallback={<Busy label="Connecting" />}>
-        <RoomView initial={snapshot} onFailure={setError} />
-      </Suspense>
+      <ViewBoundary>
+        <Suspense fallback={<Busy label="Connecting" />}>
+          <RoomView initial={snapshot} onFailure={setError} />
+        </Suspense>
+      </ViewBoundary>
     );
 
   return (

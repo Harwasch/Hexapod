@@ -29,10 +29,9 @@ export function editor(read: Read, onSaved: () => void, onFailed: () => void) {
     base ??= await latest();
     for (let attempt = 0; ; attempt++) {
       try {
-        const next = await read<{ version: number }>(
-          "/agent/versions/" + String(base) + "/edits",
-          { edits },
-        );
+        const next = await read<{ version: number }>("/agent/versions/" + String(base) + "/edits", {
+          edits,
+        });
         base = next.version;
         return;
       } catch (error) {

@@ -16,6 +16,8 @@ import type { Rotation } from "./orientation";
 import { waking } from "./layers/waking";
 import { cutaway as cutawayShader, fit, hidden, type Room, type Surface } from "./cutaway";
 import { orbit } from "./orbit";
+import { frameBudget } from "./frameBudget";
+import { gpuBytes, gpuCap } from "./gpuMemory";
 
 // "Photo" is the Real view: the textured mesh. Splat tiles keep their code as a
 // hidden layer, in no view and never on by default.
@@ -41,8 +43,30 @@ export function stage(
   const renderer = new T.WebGLRenderer({ alpha: true, antialias: false });
   const gl = renderer.getContext() as WebGL2RenderingContext;
   let fence: WebGLSync | null = null;
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  const fullRatio = Math.min(window.devicePixelRatio, 2);
+  renderer.setPixelRatio(fullRatio);
   host.append(renderer.domElement);
+  // Lower resolution while frames run long back to back; full again once the view rests.
+  const budget = frameBudget(fullRatio);
+  let restTimer: ReturnType<typeof setTimeout> | undefined;
+  function applyRatio() {
+    renderer.setPixelRatio(budget.ratio);
+    host.dataset.pixelRatio = String(budget.ratio);
+  }
+  // GPU memory, measured at rest; layers read it through context.gpu.
+  const cap = gpuCap();
+  let used = 0;
+  host.dataset.gpuCapMb = String(Math.round(cap / 2 ** 20));
+  // A lost context (GPU reset, too much memory, a backgrounded iPhone tab) pauses drawing;
+  // three restores its resources when the browser gives the context back.
+  renderer.domElement.addEventListener("webglcontextlost", (event) => {
+    event.preventDefault();
+    host.dataset.contextLost = "true";
+  });
+  renderer.domElement.addEventListener("webglcontextrestored", () => {
+    delete host.dataset.contextLost;
+    invalidate();
+  });
   const camera = new T.PerspectiveCamera(44, 1, 0.025, 150);
   const ray = new T.Raycaster();
   let cut = false;
@@ -104,8 +128,10 @@ export function stage(
   const extras = new Set<Layer>();
   function invalidate() {
     if (disposed || request) return;
-    request = requestAnimationFrame(() => {
+    request = requestAnimationFrame((now) => {
       request = 0;
+      if (host.dataset.contextLost) return;
+      if (budget.frame(now)) applyRatio();
       // Coalesce incoming poses while the last draw is still in flight. In
       // particular, do not queue seconds of stale draws ahead of a Spark sort.
       if (fence) {
@@ -152,6 +178,16 @@ export function stage(
         watchers.forEach((update) => update());
       }
       fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      clearTimeout(restTimer);
+      restTimer = setTimeout(() => {
+        if (disposed) return;
+        used = gpuBytes(scene);
+        host.dataset.gpuMb = String(Math.round(used / 2 ** 20));
+        if (budget.rest()) {
+          applyRatio();
+          invalidate();
+        }
+      }, 250);
       const drawn = Date.now();
       for (const s of queue) {
         s.drawn = drawn;
@@ -203,6 +239,7 @@ export function stage(
     preview,
     read,
     cutaway,
+    gpu: { over: () => used > cap, used: () => used, cap },
     ...options,
   };
   const createLayers = (source = context) =>
@@ -399,6 +436,7 @@ export function stage(
       resize.disconnect();
       controls.dispose();
       cancelAnimationFrame(request);
+      clearTimeout(restTimer);
       clearReview();
       void baseline.dispose?.();
       wake.dispose();

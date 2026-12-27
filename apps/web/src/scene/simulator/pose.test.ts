@@ -22,9 +22,9 @@ test("a turn spins the object in place, about its own centre", () => {
   // The centre stays where it was; a point 1 m east of it ends 1 m west.
   const m = matrix(spun);
   expect(centre.clone().applyMatrix4(m).distanceTo(centre)).toBeLessThan(1e-5);
-  expect(new T.Vector3(3, 0.5, 0).applyMatrix4(m).distanceTo(new T.Vector3(1, 0.5, 0))).toBeLessThan(
-    1e-5,
-  );
+  expect(
+    new T.Vector3(3, 0.5, 0).applyMatrix4(m).distanceTo(new T.Vector3(1, 0.5, 0)),
+  ).toBeLessThan(1e-5);
   // Four quarter turns are back to the start.
   let back = turned(null, centre, Math.PI / 2);
   for (let i = 0; i < 3; i++) back = turned(back, centre, Math.PI / 2);
