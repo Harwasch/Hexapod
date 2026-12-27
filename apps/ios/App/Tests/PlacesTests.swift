@@ -65,6 +65,9 @@ import Testing
   defer { defaults.removePersistentDomain(forName: id) }
   #expect(ScanPreferences.build(in: defaults) == ScanBuild())
   #expect(ScanPreferences.enabled(ScanPreferences.stream, in: defaults))
+  #expect(!ScanPreferences.enabled(ScanPreferences.fastLiveDetail, in: defaults))
+  defaults.set(true, forKey: ScanPreferences.fastLiveDetail)
+  #expect(ScanPreferences.enabled(ScanPreferences.fastLiveDetail, in: defaults))
   defaults.set(false, forKey: ScanPreferences.stream)
   #expect(!ScanPreferences.enabled(ScanPreferences.stream, in: defaults))
   defaults.set("high", forKey: ScanPreferences.quality)
