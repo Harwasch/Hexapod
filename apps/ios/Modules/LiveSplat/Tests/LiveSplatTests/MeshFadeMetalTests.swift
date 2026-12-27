@@ -50,13 +50,19 @@
       await finish(command)
       reds.append(red(5, 5))
       #expect(red(16, 17) == reds[frame])
-      #expect(red(10, 11) == 255)
+      // No stripes: the whole face shows one grey-to-colour value.
+      #expect(red(10, 11) == reds[frame])
     }
     // Need falls by one quarter per useful bin, so the camera's red returns step by step.
     #expect(reds[0] < 40 && reds[4] == 255)
     #expect(zip(reds, reds.dropFirst()).allSatisfy { $0 < $1 })
 
-    // The same attachment path renders model states with just an edge at green.
+    // The same attachment path renders model states with just an edge at green, over black.
+    let black = [UInt32](repeating: 0, count: 32 * 32)
+    black.withUnsafeBytes {
+      camera.replace(region: MTLRegionMake2D(0, 0, 32, 32), mipmapLevel: 0,
+        withBytes: $0.baseAddress!, bytesPerRow: 32 * 4)
+    }
     var colours: [SIMD4<UInt16>] = []
     for fade: Float in [1, 0.5, 0] {
       let command = try #require(queue.makeCommandBuffer())
