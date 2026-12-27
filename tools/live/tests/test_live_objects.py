@@ -118,3 +118,31 @@ async def test_grants_and_rebuilds_flush_frames(monkeypatch):
             assert receiver.people.objects is None
     finally:
         await writer.close()
+
+
+def test_stationary_blurred_silhouette_does_not_move_with_one_pixel_camera_shake():
+    import cv2
+    from change.floor_pose import solve
+    from sim.moved_day import DAY_SEED, Room
+
+    room = Room(DAY_SEED, 0, "static")
+    item = room.items[0]
+
+    def shifted(d):
+        image = cv2.warpAffine(
+            room.before,
+            np.array([[1.0, 0, d], [0, 1.0, d]]),
+            (640, 360),
+            borderMode=cv2.BORDER_REPLICATE,
+        )
+        return cv2.GaussianBlur(image, (5, 5), 1)
+
+    fit = solve(
+        item.model,
+        item.start,
+        Mount.read(room.case.calibration),
+        room.case.surfaces,
+        shifted(-1),
+        shifted(1),
+    )
+    assert fit is None or fit.pose == item.start

@@ -178,9 +178,18 @@ def silhouette(before: np.ndarray, after: np.ndarray, old: np.ndarray) -> np.nda
         if mask[old > 0].mean() > 0.95:
             return old
         return None
-    if ((old > 0) & (mask == 0)).sum() < 0.03 * old.sum():
-        return None
-    return keep[labels].astype(np.uint8)
+    target = keep[labels].astype(np.uint8)
+    return target if exchanged(old, target, prior) else None
+
+
+def exchanged(old: np.ndarray, target: np.ndarray, prior: np.ndarray) -> bool:
+    # Opposite one-pixel camera shifts can change both sides of an edge.
+    # Require new area outside BOTH the projection and the observed source,
+    # plus real vacancy inside the previously occupied projection.
+    kernel = np.ones((5, 5), np.uint8)
+    arrival = target > cv2.dilate(old | prior, kernel)
+    vacancy = (old & prior) > cv2.dilate(target, kernel)
+    return bool(min(arrival.sum(), vacancy.sum()) >= 0.03 * old.sum())
 
 
 def solve(
