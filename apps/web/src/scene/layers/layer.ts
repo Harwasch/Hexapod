@@ -1,4 +1,4 @@
-import type { Group, PerspectiveCamera, WebGLRenderer } from "three";
+import type { Group, PerspectiveCamera, Vector3, WebGLRenderer } from "three";
 import type { Packet } from "@twin/live";
 import type { memory } from "../store";
 import type { Chunk, LodManifest } from "../lod";
@@ -39,6 +39,8 @@ export interface Layer {
   project?: (surface?: Group, refreshOnly?: boolean) => void;
   frame?: (ms: number) => void;
   leave?: (id: string) => void;
+  /** Whether saved data already shows this point, for what `sensor` saw at revision `head`. */
+  shows?: (point: Vector3, sensor: string, head: number) => boolean;
   dispose?: () => void | Promise<void>;
 }
 export type Factory = (context: Context) => Layer;

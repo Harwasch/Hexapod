@@ -34,7 +34,20 @@ interface Session {
 
 const decoder = new TextDecoder();
 const limit = 15 * 1024;
-const patches = 12;
+/**
+ * One surface is about 0.5 MB. They leave when saved photos show the same place, so a room
+ * reaches this only when saving falls far behind.
+ */
+const patches = 150;
+/** A newer surface from within this distance and angle shows the same view: keep only it. */
+const NEAR = 0.15;
+const TURN = Math.cos((6 * Math.PI) / 180 / 2);
+/** Points checked per surface, and the share saved photos must show before it goes. */
+const PROBES = 40;
+const SHOWN = 0.9;
+
+/** Whether saved data already shows this point of the place, for what `sensor` saw at `head`. */
+export type Shown = (point: T.Vector3, sensor: string, head: number) => boolean;
 
 function readStill(data: Uint8Array) {
   const s = JSON.parse(decoder.decode(data)) as Still;
@@ -58,12 +71,17 @@ function readStill(data: Uint8Array) {
 }
 
 /** Ephemeral Real surfaces. Nothing in this cache enters memory, replay or the API. */
-export function roomSurfaces(invalidate: () => void, cutaway?: Cutaway) {
+export function roomSurfaces(
+  invalidate: () => void,
+  cutaway?: Cutaway,
+  head: () => number = () => 0,
+) {
   const group = new T.Group();
   const sessions = new Map<string, Session>();
   const drawn = new Map<T.Mesh, () => void>();
   let scans: readonly Scan[] = [];
   let decoding = 0;
+  const point = new T.Vector3();
 
   function drop(identity: string) {
     const session = sessions.get(identity);
@@ -78,6 +96,8 @@ export function roomSurfaces(invalidate: () => void, cutaway?: Cutaway) {
     scans = next;
     for (const [identity, session] of sessions) {
       const scan = next.find((row) => row.sensorId === session.sensor);
+      // Stop ends the stream, not the picture: saved photos are still catching up with it.
+      if (scan?.stoppedAt && !session.local && session.visit === scan.id) continue;
       if (!scan || scan.stoppedAt || (session.visit && session.visit !== scan.id)) {
         // Early pairs may beat their first roster. After admission, a missing
         // visit means it was removed or transferred out of this place.
@@ -133,9 +153,20 @@ export function roomSurfaces(invalidate: () => void, cutaway?: Cutaway) {
         return;
       let session = sessions.get(identity);
       if (session?.sid !== sid) {
-        drop(identity);
-        if (sessions.size >= 8) drop(sessions.keys().next().value ?? "");
-        session = { sid, sensor, local, group: new T.Group(), pending: new Map(), latest: -1 };
+        // The same phone back after a dropped connection goes on with the same surfaces.
+        const kept = session && !session.local && !local ? session : undefined;
+        if (!kept) drop(identity);
+        if (!kept && sessions.size >= 8) drop(sessions.keys().next().value ?? "");
+        session = {
+          sid,
+          sensor,
+          local,
+          placement: kept?.placement,
+          visit: kept?.visit,
+          group: kept?.group ?? new T.Group(),
+          pending: new Map(),
+          latest: -1,
+        };
         sessions.set(identity, session);
         if (scan) place(scans);
       }
@@ -189,6 +220,15 @@ export function roomSurfaces(invalidate: () => void, cutaway?: Cutaway) {
       mesh.quaternion.fromArray(still.pose, 3).normalize();
       mesh.userData.pick = true;
       mesh.userData.ms = ms;
+      mesh.userData.sensor = sensor;
+      mesh.userData.head = head();
+      for (const [older, dispose] of drawn)
+        if (
+          older.parent === session.group &&
+          older.position.distanceTo(mesh.position) < NEAR &&
+          Math.abs(older.quaternion.dot(mesh.quaternion)) > TURN
+        )
+          dispose();
       session.group.add(mesh);
       if (!session.local && !session.group.parent) group.add(session.group);
       drawn.set(mesh, () => {
@@ -205,6 +245,33 @@ export function roomSurfaces(invalidate: () => void, cutaway?: Cutaway) {
       // Bad depth, JSON or JPEG affects only this preview.
     }
   }
+  /**
+   * Let go of surfaces that saved photos or the finished model now show. One per call, in
+   * turn, so it costs the same however many are held.
+   */
+  function settle(shown: Shown) {
+    const next = drawn.entries().next().value;
+    if (!next) return;
+    const [mesh, dispose] = next;
+    drawn.delete(mesh);
+    drawn.set(mesh, dispose);
+    if (mesh.parent?.parent !== group) return;
+    mesh.updateWorldMatrix(true, false);
+    const position = mesh.geometry.getAttribute("position");
+    const index = mesh.geometry.index;
+    if (!index) return;
+    const step = Math.max(1, Math.floor(index.count / PROBES));
+    let seen = 0,
+      count = 0;
+    for (let i = 0; i < index.count; i += step, count++) {
+      point.fromBufferAttribute(position, index.getX(i)).applyMatrix4(mesh.matrixWorld);
+      if (shown(point, mesh.userData.sensor as string, mesh.userData.head as number)) seen++;
+    }
+    if (seen >= SHOWN * count) {
+      dispose();
+      invalidate();
+    }
+  }
   function holding() {
     for (const session of sessions.values())
       if (session.local && session.group.children.length) return session.group;
@@ -214,13 +281,14 @@ export function roomSurfaces(invalidate: () => void, cutaway?: Cutaway) {
     group,
     receive,
     place,
+    settle,
     holding,
     disconnected(identity: string, sid: string) {
       const session = sessions.get(identity);
       if (session?.sid === sid && session.local) drop(identity);
     },
     leave(sensor: string) {
-      drop("sensor:" + sensor);
+      // What it showed in the place stays until saved photos take over.
       drop("preview:" + sensor);
     },
     reset() {
