@@ -1,7 +1,9 @@
 # Camera estimates for moved objects
 
 [ADR 0025](DECISIONS/0025-live-object-poses.md) defines the object and event
-formats. **Keep this feature off.** The noisy evaluation below missed both the move and false-move gates. It requires a committed agent model,
+formats. **Parked. Keep `LIVE_MOVED` off.** Round two passed the false-move
+and plain-scan gates but missed the 18/20 requirement in both CPU modes.
+The feature requires a committed agent model,
 a measured or fitted floor and the [people detector](live-people.md).
 
 Set `LIVE_MOVED` on the API. The values are `off`, `owner` (founder places)
@@ -56,11 +58,11 @@ with 24 upserts. That day samples 12 seconds per hour at 2 Hz, alternating
 people traffic, occlusion, exposure changes and model rebuilds. Quiet gaps
 advance the scene clock without inference.
 
-## Noisy held-out video
+## Round one (now development data)
 
 Evaluation frozen in `616343f1a`, with the original solver and thresholds.
 Run `uv run python -m sim.moved_stress smoke` on development inputs only.
-The two held-out commands are `uv run python -m sim.moved_stress moves` and
+The two original replay commands are `uv run python -m sim.moved_stress moves` and
 `uv run python -m sim.moved_stress day`. Use Linux with the cached Nano
 weights and web dependencies. The runner keeps one clip at a time in memory.
 Seeds start at 32000 for development, 940000 for moves and 980000 for the day.
@@ -170,13 +172,151 @@ Nano ran 11,788 times, with detections on 3,387 passes. The day included
 4,342 IR frames, 366 walks at intervals of two to six minutes, 79 pet crossings,
 56 curtain movements, 72 TV bursts, 20 light switches and five model rebuilds.
 
+## Round two
+
+The first noisy split, including its full day, became development data.
+The changes below were made before freezing `70dd305ec`. The new evaluation
+used `uv run python -m sim.moved_stress moves2` and
+`uv run python -m sim.moved_stress day2` once each. No tuning followed.
+The release gates and CPU limits stayed fixed.
+
+### Why the stationary seat moved
+
+The worker compared the new color mask against two slightly different
+outlines. It measured gains against the earlier segmented image and losses
+against the projected model. Blur, white balance and opposite camera shifts
+can change many pixels along the perimeter while leaving the interior still.
+A fit initialized from the changed bounding rectangle can then shift far
+enough in depth to cross the 3.5 cm jitter limit.
+
+With the first day's seat fixed, two opposite one-pixel camera shifts and
+a Gaussian blur gave a **3.61 cm false translation** at 0.947 silhouette
+overlap. This happened without a person, previous live pose or rebuild.
+A separate development probe held the seat and lights fixed, sampled 60
+noisy, compressed frames five seconds apart and compared each to up to five
+following frames. Two of 285 comparisons gave a 4.06 cm false move before
+the fix, zero after. In the first day, 40 of the 56 reports had no scheduled
+disturbance in the preceding four seconds. The replay kept no images, so
+the exact cause of every historical report cannot be established.
+
+The solver now requires at least 3% of the projected area on **each** side
+of the exchange beyond a two-pixel edge band. The destination must be
+outside both earlier outlines. The vacancy check uses the whole current
+mask so a second similar object appearing elsewhere cannot erase the
+original. Color frames get per-channel exposure and white-balance correction
+and the winning projection gets a joint horizontal refinement.
+
+Gray frames use a spatial change trigger for low contrast and opposite
+brightness changes at departure and arrival, with a noise-dependent
+threshold. Both clear views must fit independently at 0.90 overlap or
+better and agree within the original position and turn jitter. Switching
+between color and monochrome invalidates the comparison. One development
+turn merged into the wall and still produced no report.
+
+A detector-clear source can become the initial baseline after a quiet
+second without another inference. A clear arrival with no active track
+can skip the redundant intermediate check while the trigger stays quiet.
+An object report still requires independent clear arrival and settling
+samples in addition to the baseline. The shared credit, 2 Hz maximum,
+camera fairness and worker size are unchanged.
+
+### Frozen evaluation
+
+Seeds start at 1640000 for moves and 1780000 for the day. Room dimensions,
+cameras and furniture were resampled. The new layout adds a wall, moves and
+resizes the shelf and braces the rear legs of the furniture. People and
+pets arrive more frequently at mealtimes and less often at night. The
+stream model, two CPU modes, move kinds, per-key scoring, two below-jitter
+controls, plain-scan replay and event-driven sampling follow round one.
+The two rounds use different inputs, so their difference is not a paired
+estimate of the effect of the fixes.
+
+The new clips contained 6,720 frames at 453.6 kbit/s. Times and errors
+are median / maximum over received targets only. Abstentions count as
+misses in the first row. Reports after 20 s came from in-flight work.
+
+| Metric                                            |       R1 burst |       R2 burst |   R1 sustained |    R2 sustained |
+| ------------------------------------------------- | -------------: | -------------: | -------------: | --------------: |
+| Correct key within 5 s and 5.08 cm, minimum 18/20 |          12/20 |      **11/20** |           0/20 |        **0/20** |
+| Abstentions                                       |              7 |              8 |             15 |               8 |
+| Late reports                                      |              1 |              1 |              5 |              12 |
+| Early reports                                     |              0 |              0 |              0 |               0 |
+| Received centers beyond 5.08 cm                   |              0 |              0 |              0 |               0 |
+| Receipt after settling (s)                        | 1.473 / 11.851 | 1.707 / 10.860 | 6.834 / 21.017 | 12.557 / 21.600 |
+| Center error (cm)                                 |  1.432 / 2.767 |  1.193 / 2.902 |  0.943 / 2.465 |   1.740 / 3.197 |
+| Absolute wrapped yaw error (°)                    |  0.766 / 3.380 |  0.832 / 5.420 |  0.412 / 0.917 |   0.517 / 1.255 |
+| Below-jitter false moves                          |            0/2 |            0/2 |            0/2 |             0/2 |
+| Nano passes                                       |            184 |            143 |             85 |              70 |
+
+In round two, burst recognized one of three IR moves in 1.371 s, with
+2.70 cm center error and 5.42° wrapped yaw error. Round one recognized none.
+Burst missed the IR turn, one IR translation, the 51 mm translation, both
+clipped targets, the move during lost registration and both simultaneous
+targets. The seated case arrived late at 10.860 s. Under the cap, the
+two temporary occlusions arrived at 19.177 and 19.064 s. Neither mode
+made extra claims. The separate plain-scan replay produced zero operations
+in 1,092 samples in each round.
+
+### False moves and controls
+
+| Gate or sampling count                   | Round one | Round two |
+| ---------------------------------------- | --------: | --------: |
+| False moves per simulated day, maximum 1 |        56 |     **0** |
+| Plain-scan object claims, required 0     |         0 |     **0** |
+| Frames processed                         |    23,149 |    17,774 |
+| Quiet half-second slots omitted          |   149,651 |   155,026 |
+| Nano passes                              |    11,788 |     9,313 |
+| Passes with detections                   |     3,387 |     2,757 |
+| Object upserts                           |     1,598 |       333 |
+
+The second day covered 402 walks, 89 pet crossings, 50 curtain movements,
+70 TV bursts, 20 light switches and six model rebuilds. Of the retained
+frames, 4,534 were IR. The worker emitted 167 observed and 166 unsure
+upserts. Both days used the same 20 s maximum gap between retained samples
+during quiet periods. The new scene and the worker's different wake and
+settling behavior both affect the number of frames processed. Zero false
+moves on one sampled day cannot establish a real-camera daily rate.
+
+### CPU estimate for one busy camera
+
+The worker measured process CPU and elapsed wall time around every Nano
+call on the new clips. The two-thread model, 0.08 CPU second per second
+refill and 20 ms per 80 ms aggregate sustained cap were unchanged.
+
+| Seconds per pass      | Median CPU | p95 CPU | Median wall | p95 wall |
+| --------------------- | ---------: | ------: | ----------: | -------: |
+| Burst (143 passes)    |      0.333 |   0.344 |       0.171 |    0.177 |
+| Sustained (70 passes) |      0.716 |   0.724 |       2.375 |    2.500 |
+
+At the sustained p95 cost the detector needs about 9.05 s to earn another
+pass (0.724 / 0.08). The two clear checks alone would consume 1.448 CPU
+seconds, more than the entire machine's 1.25 CPU seconds in five seconds
+at baseline. They also take about five wall seconds before fitting or
+any wait for a person. The process stop/resume approximation adds overhead.
+These measurements should not be treated as a Fly benchmark.
+
+For a clear room, two checks every five seconds imply a detector-only
+floor of 0.14 to 0.29 cores using the two measured p95 costs. That average
+leaves no allowance for prior debt or sampling a person in motion. To keep
+up with a continuously changing 2 Hz input, the corresponding estimate
+is 0.69 to 1.45 cores (two times the p95 CPU seconds per pass).
+A sizing trial could start at **one sustained core per busy camera with
+about 0.7 CPU second per second of detector credit** if burst efficiency
+holds, or about **two cores and 1.45 credit per second** at the measured
+throttled cost. The remaining capacity must also cover fitting, decoding
+and registration. Raising machine capacity alone leaves the current
+software credit limit in place. No resource settings were changed.
+Even unlimited CPU cannot guarantee the gate when a person stays longer
+than five seconds, registration is lost or evidence is ambiguous.
+
 ### Decision
 
-Keep `LIVE_MOVED` off. The original 20/20 and the development confidence
+**Parked with `LIVE_MOVED` off.** Burst reached 11/20 and sustained reached
+0/20 against the required 18/20. More CPU alone cannot recover the burst
+misses. The original 20/20 and the development confidence
 estimate substantially overstate performance on these harder cases. The
 center errors cover only claims that reached the viewer. They say nothing
-about missed moves or false reports in a stationary room. No solver or
-threshold changes were made and the new split was run once.
+about missed moves or false reports in a stationary room. The second split was run once with the revised solver frozen.
 
 The room, furniture and people are procedural. Real cameras still need
 validation for texture, similar furniture, reflections, occlusion, IR
