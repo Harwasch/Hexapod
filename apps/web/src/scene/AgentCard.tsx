@@ -136,7 +136,7 @@ export function AgentCard({ id }: { id: string }) {
           <Box />
           {state.label}
           {latest && <span>v{latest.version}</span>}
-          {start && (
+          {start && !ask && (
             <button className="primary" disabled={busy} onClick={() => void toggle(true)}>
               <Play />
               Start
