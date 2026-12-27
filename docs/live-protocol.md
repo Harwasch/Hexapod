@@ -316,12 +316,11 @@ packets in place coordinates. Levels cover chunks up to `version`. Load
 later chunks individually. `GET /previews/{version}?max=N` (N ≤ `photoMax`, 320) returns the same T2KF keyframe with a smaller JPEG.
 
 **Upload diff.** After a scan, `POST /captures/bundles/{bundleId}/diff` with
-`{scanId, files: [{path, bytes, sha256?}]}` answers `{have, live}`. `have` lists offered
+`{scanId, files: [{path, bytes, sha256?}]}` answers `{have, live, videoPieces}`. `have` lists offered
 archive members whose name, size and lowercase SHA-256 match bytes read from
-storage. Unhashed entries always travel. The phone records each omitted digest
-in the archive inventory. The pipeline checks it again before filling a hole.
-The preview stream's own evidence is derived and lossy (80 × 60 mm depth,
-640 px video), so it never counts as a member. `live` itemizes that evidence:
+storage. Unhashed entries always travel. The phone records the digest of each
+omitted file in the archive inventory. The pipeline checks it again before filling a hole.
+Preview video and downsampled depth never count as archive members. `live` itemizes that evidence:
 `keyframes` `[{id, ms, version}]` (`ms` is the phone frame clock, null for
 start views), `meshChunks` `[{id, anchor, version}]` and `depthFrames` (the
 keyframe ms; depth is stored inside each T2KF keyframe). The archive always
@@ -329,18 +328,31 @@ keeps `mesh.ply` because preview chunks may cover only part of the final mesh.
 Another installation's scan, or a body `scanId` other than the bundle id, holds
 nothing. A failed diff uploads the whole archive.
 
+Only after a reply with `videoPieces: true` does the phone hash the finished
+movie and offer its individual ranges in a second diff. Without this flag
+the phone sends the whole movie. A range travels as `rgb.mov.part_%08d`,
+indexed from zero in 4 MiB steps. While recording, only full pieces at
+least 8 MiB behind the growing end may be sent. At Stop, the final archive
+includes changed or missing ranges and the short tail. The manifest keeps
+one `rgb.mov` entry with the finished size and whole-file SHA-256. Archive
+ranges take precedence over live copies. A missing range, wrong length
+or mismatched joined digest triggers full archive recovery.
+
 **Live segments.** While a scan with a live room records, the phone uploads
 finished, never-rewritten members (`depth_*`/`smooth_*` `.f16`/`.u8`, model
-`still_*.jpg`) as segments: a USTAR of whole members, its 512-byte headers and
-padded bytes, then two zero blocks, at most 8 MiB.
+`still_*.jpg`) and eligible movie ranges as segments. Each segment is a USTAR of
+whole members with 512-byte headers, padded data and two trailing zero
+blocks. The segment limit is 8 MiB.
 `PUT /captures/bundles/{bundleId}/segments/{segmentId}` with `{members: [{path,
 bytes}], bytes}` returns `{segment, upload}` with one presigned part (`upload` is
 null once complete). PUT the bytes, then `POST …/complete` with `{parts:
 [{partNumber, etag}]}`. Only the installation that owns the live scan may add
 segments, and a repeated PUT with the same id recovers the same upload. A stored
-object of another size is marked `error` and never held. The phone keeps one
-upload in flight and idles as long as each took, so the preview keeps priority.
-Video, `frames.jsonl` and anything still growing upload after Stop. A segment
+object of another size is marked `error` and never held. The API reads completed non-photo objects to cache
+verified hashes during recording. The diff verifies uncached rows within
+its storage deadline. The phone uses one to four concurrent uploads under
+the shared room budget. Cellular movie uploads require explicit permission.
+The frame log still travels after Stop. A segment
 that never completes holds nothing, so its members simply travel in the archive.
 Each registration sweeps up to eight unpromised uploads or objects idle for
 24 hours. A positive diff pins its segments even if the phone goes offline
@@ -382,7 +394,7 @@ bundle registration sweeps other stale uploads, so one cannot block the rest.
 ### Optional scan photos
 
 With `HEX_PHONE_PHOTOS=1`, a successful segment registration response adds
-`X-Hex-Phone-Photos: 1`. An opted-in v1 recorder waits for this header on
+`X-Hex-Phone-Photos: 1`. A v1 recorder waits for this header on
 an ordinary registration before picking photos. No extra probe is required.
 
 One separate USTAR segment per view contains `photo_00000012.jpg` then
@@ -390,14 +402,10 @@ One separate USTAR segment per view contains `photo_00000012.jpg` then
 `frames.jsonl`. The JSON object has `frame` (the committed frame row with
 pose, intrinsics and references to the same indexed depth and confidence)
 and `sha256` (lowercase hex of the JPEG). Normal installation ownership,
-one-part upload and 8 MiB limits apply. The same uploader keeps one request
-in flight, idles after each transfer and retains only the latest waiting
-photo. At most one photo goes ahead of each queued depth batch. The
-first depth upload and first locally encoded photo establish whether the
-link can deliver at least 120 views over the planned four minutes. The
-picker follows the measured upload rate, allowing for depth and idle time.
-If the remaining budget becomes insufficient, the recorder stops sending
-photos for that scan. Stop discards unfinished photos.
+one-part upload and 8 MiB limits apply. The uploader keeps only the newest waiting photo and prioritizes
+it over ordinary depth and movie ranges. The picker measures available
+throughput and encoded size, suspending picks when it cannot project
+120 delivered views in four minutes. Stop discards unfinished photos.
 
 The archive diff pins only sets of 120–350 complete photos for rebuilds
 when enabled. Other sets expire with unused segments. Photos never appear
@@ -488,7 +496,7 @@ samples use `still` for buildup. Subsequent samples and all local previews
 use `surface.v1`, reliable JSON with the same `{ms, k, pose, jpeg}` fields.
 The JPEG is unrotated sensor-space sRGB, at most 320 pixels wide. Reduce
 its size until the entire message is below 15 KiB or skip the pair. Sample
-at most twice per second during Scan. On viewer arrival, direct the latest
+two to five times per second during Scan as capacity allows. On viewer arrival, direct the latest
 complete pair to that viewer with `surface.v1`, even for a startup sample.
 Only `still` is eligible for worker storage. Buildup acknowledges decoded
 pairs directly to the sensor with reliable `still.ack.v1` (decimal exposure
@@ -595,15 +603,15 @@ bound on each. A local keyframe supplies 160 and 640 px JPEGs. The CPU
 reference invokes draw callbacks after sampling each surface. It excludes
 ARKit, pairing, API latency, GPU rendering and physical display refresh.
 
-**Faster live detail** is off by default. With it on, each successful mesh
-publish under 8 ms adds 1 Hz to the target, up to one message per 30 Hz pose
-(9,000 full faces/s, at most 3.03 Mbit/s for 12,622-byte detail packets).
-Admission rounds up to the next pose tick. Send pose, video and depth first.
-Skip mesh while any reliable publish is outstanding. Overlap, failure or a send
-taking 8 ms or more resets the target to 10 Hz. Speedup also requires a viewer
-ping within 2 s and a worker `state` upsert for this sensor's mesh with
-`deviceMs` at most 1 s old. Missing feedback keeps the original rate. These
-signals confirm worker persistence and viewer activity. Draws are unacknowledged.
+**Phone uplink budget.** The phone samples publishing ICE round trip,
+reliable queue age, delivered segment bytes, upload failures, power,
+heat and frame drops. It accepts optional `pressure` from authenticated
+workers (`{"lagMs": 3500}` for 3.5 seconds of unsaved work). Old rooms
+can omit this feedback. The phone prioritizes pose and shape (up to
+30 messages/s), instant pairs and sharp views, then video quality
+(0.5–6 Mbit/s, 640–1920 pixels wide), ordinary depth and movie pieces.
+See [live capture](LIVE_CAPTURE.md) for thresholds. The following
+benchmark compared the earlier fixed and adaptive mesh senders.
 
 Run `node tools/bench/instant.mjs --room --adaptive` with Swift and uv for
 the paired progressive comparison. On 2026-12-27, off → on medians over
