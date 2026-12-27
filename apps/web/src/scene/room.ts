@@ -156,8 +156,7 @@ export function join(
     }
   }
   function notify() {
-    if (!closed && Array.from(sensors.values()).some((s) => s.track && isCamera(s.kind)))
-      view.invalidate();
+    if (!closed) view.refreshProjection();
     if (!closed)
       update(
         name,
@@ -235,7 +234,7 @@ export function join(
       void browserCamera(scene.id, abort.signal).then((offer) => {
         checking = false;
         browserAllowed = typeof offer?.test === "boolean";
-        if (!closed) view.invalidate();
+        if (!closed) view.refreshProjection();
       });
     }
     for (const info of list) {

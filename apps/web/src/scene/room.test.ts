@@ -2,6 +2,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import type { Context } from "./layers/layer";
 import type { Snapshot } from "./store";
 
+const refreshProjection = vi.fn();
 const previewMesh = vi.fn();
 const receive = vi.fn();
 const reset = vi.fn();
@@ -33,7 +34,7 @@ vi.mock("./stage", () => ({
     cameraSource: options.cameraSource,
     surfaces: { receive, reset, disconnected: vi.fn(), place: vi.fn() },
     previewMesh,
-    invalidate: vi.fn(),
+    refreshProjection,
     packet: () => undefined,
     leave: () => undefined,
     join: () => undefined,
@@ -249,7 +250,9 @@ test.each([undefined, true, false])(
       const source = (session.view as unknown as Context).cameraSource!;
       const person = { identity: "sensor:b", sid: "first" };
       const subscribe = () => listeners.get("TrackSubscribed")?.({ kind: "video" }, null, person);
+      refreshProjection.mockClear();
       subscribe();
+      expect(refreshProjection).toHaveBeenCalledOnce();
       expect(source("b")).toBeUndefined();
       const data = new TextEncoder().encode(
         JSON.stringify({ fixed: true, level: "Watch", simulated: true }),

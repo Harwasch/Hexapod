@@ -36,7 +36,7 @@ export interface Layer {
   previewMesh?: (id: string, p: Chunk) => void;
   packet?: (id: string, p: Packet, color: number) => void;
   video?: (id: string, video?: HTMLVideoElement) => void;
-  project?: (surface?: Group) => void;
+  project?: (surface?: Group, refreshOnly?: boolean) => void;
   frame?: (ms: number) => void;
   leave?: (id: string) => void;
   dispose?: () => void | Promise<void>;
