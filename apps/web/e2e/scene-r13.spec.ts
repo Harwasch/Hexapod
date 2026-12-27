@@ -451,7 +451,7 @@ test("deleting a place asks first, goes to the index, and Undo or Restore bring 
   await page.getByRole("button", { name: "Place menu" }).click();
   await page.getByRole("button", { name: "Delete place" }).click();
   await dialog.getByRole("button", { name: "Delete" }).click();
-  await expect(page.getByRole("heading", { name: "No places" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "First place" })).toBeVisible();
   expect(calls).toContain("DELETE /api/v1/scenes/" + scene.id);
   const undo = page.getByRole("status").filter({ hasText: "Deleted" });
   await expect(undo).toBeVisible();

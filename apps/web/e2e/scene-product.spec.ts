@@ -128,7 +128,7 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
     await captureUX(page, "sensor-detail");
     await detail.click();
     const offer = page.waitForResponse((r) => new URL(r.url()).pathname === cameraOffer);
-    await page.getByRole("button", { name: "Device" }).click();
+    await page.getByRole("button", { name: "Add device" }).click();
     await offer;
     await captureUX(page, "add-device");
     await expect(page.getByRole("button", { name: /^Browser/ })).toHaveCount(0);

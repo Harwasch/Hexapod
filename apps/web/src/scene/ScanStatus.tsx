@@ -6,7 +6,7 @@ import { current, label, stepName, steps, type ScanProgress } from "./progress";
 const READY_SHOW_MS = 10 * 60000;
 
 /**
- * The place's one status line: Live or Waiting for phone while a scan records, then the step
+ * The place's one status line: Waiting for phone until a scan sends, then the step
  * bar of its build (or of a Higher quality job), failures in words. Labels only.
  */
 export function ScanStatus({
@@ -76,13 +76,8 @@ export function ScanStatus({
       </div>
     );
   }
-  if (recording && arriving)
-    return (
-      <div role="status" className="scan-status" data-step="live">
-        <i className="red pulse" aria-hidden />
-        Live
-      </div>
-    );
+  // Live: the place's name says so already.
+  if (recording && arriving) return null;
   if (recording || empty)
     return (
       <div role="status" className="scan-status" data-step="waiting">

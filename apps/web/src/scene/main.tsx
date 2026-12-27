@@ -1,7 +1,6 @@
 import { useCallback, lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
-import { ArrowLeft, ScanLine, WifiOff } from "lucide-react";
-import { ProductHeader } from "@/shared/ProductHeader";
+import { ArrowLeft } from "lucide-react";
 import { useSettings } from "@/state/settings";
 import { ageNeeded, customerToken, linkOffered, restore, resumeBridge } from "./account";
 import { AccountMenu } from "./AccountMenu";
@@ -9,6 +8,9 @@ import { failure, type Failure } from "./api";
 import { loadRoomView, openSnapshot, prefetchLod, warmSplats } from "./prefetch";
 import { BridgeApproval } from "./BridgeApproval";
 import { SignIn } from "./SignIn";
+import { TopBar } from "./TopBar";
+import { colourOf, paint } from "./colours";
+import { remembered } from "./remembered";
 import { SceneIndex } from "./SceneIndex";
 import { Busy } from "./Status";
 import { No3D, ViewBoundary } from "./has3d";
@@ -69,11 +71,18 @@ function Route({ id, retry, requestId }: { id: string; retry: () => void; reques
     return () => controller.abort();
   }, [id, error]);
 
+  // An open place keeps the colour it has on the list, and Back returns to it.
+  const listed = !id && !error && !requestId;
+  useEffect(() => {
+    if (id) remembered.current = id;
+    if (!listed) paint(id ? colourOf(id) : undefined);
+  }, [id, listed]);
+
   const [gl] = useState(() => !id || has3D());
   if (id && !gl)
     return (
       <div className="scene-browser">
-        <ProductHeader />
+        <TopBar />
         <No3D />
       </div>
     );
@@ -86,21 +95,27 @@ function Route({ id, retry, requestId }: { id: string; retry: () => void; reques
       </ViewBoundary>
     );
 
+  if (listed)
+    return (
+      <div className="scene-browser">
+        <SceneIndex
+          onFailure={setError}
+          account={<AccountMenu signIn={() => setError("token")} changed={retry} />}
+        />
+      </div>
+    );
   return (
     <div className="scene-browser">
-      <ProductHeader>
+      <TopBar>
         {!id && error !== "token" && (
           <AccountMenu signIn={() => setError("token")} changed={retry} />
         )}
-      </ProductHeader>
+      </TopBar>
       {error === "token" ? (
         <SignIn retry={retry} ownerOnly={!!requestId} />
       ) : error === "missing" ? (
         <div className="scene-prompt">
-          <h1>
-            <ScanLine />
-            Place not found
-          </h1>
+          <h1>Place not found</h1>
           <a href="scene.html">
             <ArrowLeft />
             Places
@@ -108,10 +123,7 @@ function Route({ id, retry, requestId }: { id: string; retry: () => void; reques
         </div>
       ) : error === "offline" ? (
         <div className="scene-prompt">
-          <h1>
-            <WifiOff />
-            Offline
-          </h1>
+          <h1>Offline</h1>
           <button
             onClick={() => {
               if (unreachable) void restoreSession().then(retry);
@@ -123,10 +135,8 @@ function Route({ id, retry, requestId }: { id: string; retry: () => void; reques
         </div>
       ) : requestId ? (
         <BridgeApproval requestId={requestId} signIn={requireOperator} />
-      ) : id ? (
-        <Busy label="Connecting" />
       ) : (
-        <SceneIndex onFailure={setError} />
+        <Busy label="Connecting" />
       )}
     </div>
   );

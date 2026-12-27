@@ -43,7 +43,7 @@ for (const [name, width, height, share] of [
       for (const b of boxes.slice(i + 1)) expect(apart(a, b)).toBe(true);
     });
     const controls = [
-      page.getByRole("button", { name: "Scans", exact: true }),
+      page.getByRole("button", { name: "History" }),
       page.getByRole("button", { name: "Play" }),
       page.locator("footer > time"),
       page.locator(".track"),

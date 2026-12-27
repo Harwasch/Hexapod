@@ -142,7 +142,7 @@ export function AgentCard({ id }: { id: string }) {
               Start
             </button>
           )}
-          {(hasSwitch || versions.length > 1 || !!status.steps?.length) && (
+          {(hasSwitch || !!latest?.score || versions.length > 1 || !!status.steps?.length) && (
             <button
               aria-label="Model menu"
               title="Model menu"
@@ -166,6 +166,23 @@ export function AgentCard({ id }: { id: string }) {
         {state.detail && <div className="agent-detail">{state.detail}</div>}
         {open && (
           <div className="versions">
+            {latest?.score && (
+              <dl>
+                {metrics.map(([key, label]) => {
+                  const score = latest.score?.[key];
+                  const before = latest.before?.[key];
+                  return score == null ? null : (
+                    <div key={key}>
+                      <dt>{label}</dt>
+                      <dd>
+                        {before != null && <span>{before} → </span>}
+                        {score}
+                      </dd>
+                    </div>
+                  );
+                })}
+              </dl>
+            )}
             {hasSwitch && (
               <button
                 role="switch"
@@ -199,23 +216,6 @@ export function AgentCard({ id }: { id: string }) {
               ))}
           </div>
         )}
-        {latest?.score && (
-          <dl>
-            {metrics.map(([key, label]) => {
-              const score = latest.score?.[key];
-              const before = latest.before?.[key];
-              return score == null ? null : (
-                <div key={key}>
-                  <dt>{label}</dt>
-                  <dd>
-                    {before != null && <span>{before} → </span>}
-                    {score}
-                  </dd>
-                </div>
-              );
-            })}
-          </dl>
-        )}
         <form
           onSubmit={(event) => {
             event.preventDefault();
@@ -224,7 +224,7 @@ export function AgentCard({ id }: { id: string }) {
         >
           <input
             aria-label="Nudge"
-            placeholder="Nudge"
+            placeholder="Ask for a change"
             maxLength={500}
             value={text}
             disabled={busy}

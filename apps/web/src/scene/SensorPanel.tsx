@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Aperture, Pin, SlidersHorizontal, Smartphone, Video, Wifi } from "lucide-react";
+import { Aperture, Pin, Smartphone, Video, Wifi } from "lucide-react";
 import { presets, type Level } from "@twin/live";
 import type { join, Sensor } from "./room";
 import { display } from "./orientation";
@@ -100,6 +100,8 @@ export function SensorPanel({
   );
   const last = seen ? new Date(seen) : undefined;
   const phone = s.color === 0xffb400;
+  const placed = s.calibration?.registration;
+  const unsure = placed === "lost" || placed === "drift";
   return (
     <article
       ref={panel}
@@ -109,7 +111,10 @@ export function SensorPanel({
       data-sensor={s.name}
     >
       <h3>
-        {phone ? <Smartphone color="#ffb400" /> : <Video color="#5898ff" />}
+        <i
+          aria-label={fresh ? "Online" : "Offline"}
+          className={!fresh ? "" : unsure ? "amber" : "red"}
+        />
         <span className="device-name" title={s.name}>
           {s.name}
         </span>
@@ -122,7 +127,7 @@ export function SensorPanel({
             aria-expanded={details}
             onClick={() => setDetails(!details)}
           >
-            <SlidersHorizontal />
+            {offline && (phone ? <Smartphone /> : <Video />)}
           </button>
         )}
       </h3>
@@ -146,44 +151,43 @@ export function SensorPanel({
       {!offline && cursor === null && !!s.track && !size.width && (
         <Busy label="Waiting for video" className="preview-wait" />
       )}
-      {cursor === null && (
-        <div className="last-seen">
-          <i aria-label={fresh ? "Online" : "Offline"} className={fresh ? "green" : ""} />
-          <time title={last?.toLocaleString()} aria-label="Last seen">
-            {fresh
-              ? "Now"
-              : (last?.toLocaleString(undefined, {
-                  month: "short",
-                  day: "numeric",
-                  hour: "numeric",
-                  minute: "2-digit",
-                }) ?? "—")}
-          </time>
-        </div>
-      )}
-      {!phone && cursor === null && (
-        <div className="placement-status">
-          <Registration sensor={s} />
-          {!hidden &&
-            isCamera(s.kind) &&
-            !isBrowserSession() &&
-            (s.kind !== "browser" || s.fixed === true) &&
-            (editing ? (
-              <MountEditor session={session} sensor={s} close={() => edit(false)} />
-            ) : (
-              <button
-                onClick={() => {
-                  setDetails(false);
-                  edit(true);
-                }}
-              >
-                Adjust camera
-              </button>
-            ))}
+      {editing && !hidden && cursor === null && (
+        <div className="sensor-detail">
+          <MountEditor session={session} sensor={s} close={() => edit(false)} />
         </div>
       )}
       {cursor === null && (
         <div className="sensor-detail" hidden={!details}>
+          <div className="sheet-head">
+            <h2>{s.name}</h2>
+            <time title={last?.toLocaleString()} aria-label="Last seen">
+              {fresh
+                ? "Now"
+                : (last?.toLocaleString(undefined, {
+                    month: "short",
+                    day: "numeric",
+                    hour: "numeric",
+                    minute: "2-digit",
+                  }) ?? "—")}
+            </time>
+          </div>
+          {!phone && (
+            <div className="placement-status">
+              <Registration sensor={s} />
+              {isCamera(s.kind) &&
+                !isBrowserSession() &&
+                (s.kind !== "browser" || s.fixed === true) && (
+                  <button
+                    onClick={() => {
+                      setDetails(false);
+                      edit(true);
+                    }}
+                  >
+                    Adjust camera
+                  </button>
+                )}
+            </div>
+          )}
           <div className="rate">
             <Wifi />
             {s.rate.toFixed(2)} <em>Mbit/s</em>
