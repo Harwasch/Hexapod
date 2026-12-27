@@ -30,7 +30,7 @@ import cv2
 import numpy as np
 
 from protocol import Packet
-from vision.track import camera_up, metric_scale, umeyama
+from vision.track import Track, camera_up, metric_scale, umeyama
 from vision.worker import KEY_MS, MODEL_SIDE, STEP, Browser, Key, Remote, Vision, jpeg
 
 L4_DOLLARS_PER_S = 0.000222  # Modal list price, as .github/workflows/modal.yml
@@ -99,6 +99,7 @@ async def bench(
     lens_file = folder / "lens.json"
     truth_k = json.loads(lens_file.read_text())["k"] if diagnose and lens_file.exists() else None
     found: list[list[float]] = []
+    replies: list[tuple[list[Key], bytes]] = []
 
     async def timed(jpegs: list[bytes], metric: bool) -> bytes:
         began = time.monotonic()
@@ -106,6 +107,7 @@ async def bench(
             result = await remote(jpegs, metric or truth_k is not None)
         finally:
             waits.append(time.monotonic() - began)
+        replies.append((list(b.keys), result))
         if truth_k is not None:
             found.append(diagnosis(result, [k.ms for k in b.keys], folder, truth_k))
         return result
@@ -139,22 +141,33 @@ async def bench(
     if found:
         out["focal_ratio"] = round(float(np.nanmedian([f[0] for f in found])), 3)
         out["metric_ratio"] = round(float(np.nanmedian([f[1] for f in found])), 3)
-    shared = sorted(ms for ms in sink.poses if ms in truth)
-    if len(shared) >= 3:
-        est = np.array([sink.poses[ms] for ms in shared])
-        real = np.array([truth[ms][:3, 3] for ms in shared])
-        sim = umeyama(est, real)
-        fitted = (sim.scale * (sim.rotation @ est.T)).T + sim.translation
-        errors = np.linalg.norm(fitted - real, axis=1)
-        walked = float(np.sum(np.linalg.norm(np.diff(real, axis=0), axis=1)))
-        out |= {
-            "walk_m": round(walked, 2),
-            "ate_rmse_cm": round(float(np.sqrt(np.mean(errors**2))) * 100, 1),
-            "last10_cm": round(float(np.mean(errors[-10:])) * 100, 1),
-            # The live guess is metres already. Positive: the track is too big.
-            "scale_error_pct": round((1 / sim.scale - 1) * 100, 1),
-        }
+    out |= score(sink.poses, truth)
+    # The same GPU replies placed the old way, each window's scale chained through the
+    # overlap from the first: what anchoring every window to metric depth changes.
+    chained, again = Sink(), Browser(track=Track(anchor=False))
+    for keys, result in replies:
+        await Vision(chained, timed).place("bench", again, keys, result)  # type: ignore[arg-type]
+    out["chained"] = score(chained.poses, truth)
     return out
+
+
+def score(poses: dict[int, np.ndarray], truth: dict[int, np.ndarray]) -> dict[str, object]:
+    shared = sorted(ms for ms in poses if ms in truth)
+    if len(shared) < 3:
+        return {}
+    est = np.array([poses[ms] for ms in shared])
+    real = np.array([truth[ms][:3, 3] for ms in shared])
+    sim = umeyama(est, real)
+    fitted = (sim.scale * (sim.rotation @ est.T)).T + sim.translation
+    errors = np.linalg.norm(fitted - real, axis=1)
+    walked = float(np.sum(np.linalg.norm(np.diff(real, axis=0), axis=1)))
+    return {
+        "walk_m": round(walked, 2),
+        "ate_rmse_cm": round(float(np.sqrt(np.mean(errors**2))) * 100, 1),
+        "last10_cm": round(float(np.mean(errors[-10:])) * 100, 1),
+        # The live guess is metres already. Positive: the track is too big.
+        "scale_error_pct": round((1 / sim.scale - 1) * 100, 1),
+    }
 
 
 def main() -> None:

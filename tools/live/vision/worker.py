@@ -10,9 +10,10 @@ window's cameras and depth. Each new camera goes back into the room for that sen
 frame's own `ms`, sent as `worker:vision`, the one identity buildup trusts for another
 participant's geometry. Buildup pairs them with that sensor's own video and stills.
 
-Estimated, not measured: scale comes from a metric depth model on the first window,
-and later windows are fitted to the overlap. GPU time is reserved from the same
-daily live budget as the preview refinement and settled after each call.
+Estimated, not measured: scale comes from a metric depth model on every window (the
+median of the last few), and position and turn from the overlap with the last window.
+GPU time is reserved from the same daily live budget as the preview refinement and
+settled after each call.
 """
 
 from __future__ import annotations
@@ -155,8 +156,9 @@ class Vision:
 
     async def window(self, sid: str, b: Browser, keys: list[Key]) -> None:
         try:
-            first = not b.track.cameras
-            result = await self.remote([k.jpeg for k in keys], first)
+            # Metric depth for the first window, and for every one when anchoring scale.
+            metric = b.track.anchor or not b.track.cameras
+            result = await self.remote([k.jpeg for k in keys], metric)
             b.fresh = 0
             await self.place(sid, b, keys, result)
         except Exception as error:  # noqa: BLE001 - one lost window never stops the track
