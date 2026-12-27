@@ -59,6 +59,7 @@ EDGE_MAX = 0.12  # m, longer triangle edges are split so every 25 cm cell a face
 WELD = 0.02  # m, separately sent scan chunks meet to about this
 STRAY_M2 = 0.03  # m2, a loose fragment smaller than this is a stray depth reading, not a thing
 STRAY_GAP = 0.05  # m, and it floats at least this far from everything else
+POST_MAX = 0.3  # m, a leftover piece no thicker than this may be a leg or a rail
 PLANE_MIN_AREA = 0.1  # m2; smaller planes dissolve back into faces (corner mixtures)
 
 # Typical masses beat volume x density for hollow furniture. kg.
@@ -582,10 +583,54 @@ def build_shell(v: F, f: Ix, report: Report, ground: bool = True) -> list[dict[s
     return shell + tiles
 
 
+def _posts(v: F, f: Ix, faces: Ix, normals: F) -> tuple[list[F], Ix]:
+    """Thin upright or lying things seen from around (a desk foot, a table leg, a rail): solid
+    from skin to skin, cut into pieces along their length. As tiles each side would be padded
+    behind its own noisy facing, and stick out of the far side by up to 3 cm."""
+    piece = _pieces(np.unique(np.round(v[f[faces]].reshape(-1, 3) / WELD).astype(np.int64), axis=0,
+                              return_inverse=True)[1].reshape(-1, 3))  # fmt: skip
+    solids: list[F] = []
+    rest: list[Ix] = []
+    for k in range(int(piece.max()) + 1):
+        g = faces[piece == k]
+        corners = v[f[g]]
+        points = corners.reshape(-1, 3)
+        size = np.ptp(points, axis=0)
+        long = int(size.argmax())
+        if np.sort(size)[1] > POST_MAX or size[long] < 2 * np.sort(size)[1]:
+            rest.append(g)
+            continue
+        n = max(1, round(float(size[long]) / CELL))
+        lo = points[:, long].min()
+        at = np.clip((corners.mean(1)[:, long] - lo) / size[long] * n, 0, n - 1).astype(int)
+        for i in range(n):
+            part = g[at == i]
+            if not len(part):
+                continue
+            area = np.linalg.norm(np.cross(*np.moveaxis(np.diff(v[f[part]], axis=1), 1, 0)), axis=1)
+            facing = (normals[part] * area[:, None]).sum(0)
+            facing[long] = 0.0
+            # One-sided: a strip of a wall, not a thing with an inside.
+            if (
+                np.linalg.norm(facing) > 0.35 * area.sum()
+                or not _hulls([v[f[part]].reshape(-1, 3)])[0]
+            ):
+                rest.append(part)
+                continue
+            solids.append(np.unique(v[f[part]].reshape(-1, 3), axis=0))
+    return solids, np.concatenate(rest) if rest else faces[:0]
+
+
 def _tiles(v: F, f: Ix, faces: Ix, centers: F, normals: F, report: Report) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     if not len(faces):
         return out
+    posts, faces = _posts(v, f, faces, normals)
+    # `solid` tells the viewer it is no patch with a padded back, so it is drawn whole.
+    out += [
+        {"type": "mesh", "solid": True, "vertices": [round(float(x), 4) for x in p.ravel()]}
+        for p in posts
+    ]
     for g in _groups(centers[faces], normals[faces]):
         g = faces[g]
         n = normals[g].mean(0)

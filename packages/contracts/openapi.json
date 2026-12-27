@@ -28277,6 +28277,11 @@
       },
       "SimMesh": {
         "properties": {
+          "solid": {
+            "default": false,
+            "title": "Solid",
+            "type": "boolean"
+          },
           "type": {
             "const": "mesh",
             "title": "Type",

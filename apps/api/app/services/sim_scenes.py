@@ -40,7 +40,7 @@ from app.services.scene_history import MODEL_PREFIX
 
 #: Part of every key. Raise it when the converter's output changes, and every place is rebuilt
 #: the next time it is opened.
-CONVERTER = 1
+CONVERTER = 2
 #: A scan still sending mesh is left alone until it has been quiet this long.
 QUIET = timedelta(seconds=30)
 #: A claim this old belonged to a worker that died.
