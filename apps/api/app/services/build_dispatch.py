@@ -10,9 +10,9 @@ The rules are worker_wake's, for the same reasons:
 
 * **after the commit**, as a FastAPI background task, so a container never polls for a
   row that is not there yet;
-* **never fatal**: a spawn that fails is a log line. The job stays queued; the next
-  enqueue's container, or any running container's claim-again before it exits, takes
-  it, and `QUEUE_CHECK_URL` alerts when nothing does;
+* **never fatal**: a spawn that fails is a log line, and worker_wake then starts the Fly
+  worker, which claims from the same queue. With no Fly worker either, the job stays
+  queued for the next container and `QUEUE_CHECK_URL` alerts;
 * **nothing in development**: without the Modal client or a token, nothing is spawned.
 
 `spawn` returns at once (Modal queues the call); the build's own status is the job row.

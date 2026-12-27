@@ -142,3 +142,23 @@ def test_fly_is_still_the_default(fake: FakeFunction) -> None:
     )
     assert listed == ["/v1/apps/twin-api/machines"]
     assert fake.spawns == []
+
+
+@pytest.mark.parametrize("call", [worker_wake.after_enqueue, worker_wake.after_cancel])
+def test_the_fly_worker_takes_over_when_modal_cannot_be_reached(
+    fake: FakeFunction, call: Any
+) -> None:
+    fake.fail = True
+    started: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            started.append(request.url.path)
+            return httpx.Response(200, json={})
+        worker = {"fly_process_group": "worker"}
+        return httpx.Response(
+            200, json=[{"id": "m1", "state": "stopped", "config": {"metadata": worker}}]
+        )
+
+    call(modal_settings(), transport=httpx.MockTransport(handler))
+    assert started == ["/v1/apps/twin-api/machines/m1/start"]

@@ -1110,8 +1110,8 @@ is built):
 3. On the API: `fly secrets set BUILD_RUNNER=modal` (the API already holds
    `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET` for the worker image). Queue one scan and watch
    it claim in the Modal dashboard.
-4. Once a few builds have finished there, scale the Fly `worker` group to zero. Rolling
-   back is `BUILD_RUNNER=fly` and scaling it back to one.
+4. Keep the Fly `worker` machine: stopped, it costs only its volume, and the API starts it
+   when Modal cannot be reached. Rolling back is `BUILD_RUNNER=fly`.
 
 **A test copy** deploys its own app and secret in its own Modal environment, so a test
 build never reads production's database or bucket:
