@@ -125,7 +125,7 @@ enum HexStyle {
         Text("Places").placeTitle(22)
         Spacer()
         if home {
-          Button { pair?() } label: { TextPill(title: "Pair laptop") }
+          Button { pair?() } label: { TextPill(title: "Pair device") }
             .accessibilityIdentifier("places.pair")
         } else {
           NavigationLink { GlobeScreen(registry: registry) } label: {

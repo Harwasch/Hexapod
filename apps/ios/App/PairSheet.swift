@@ -1,7 +1,7 @@
 import SwiftUI
 import VisionKit
 
-/// Type the laptop's pairing code. The Camera app opens `hex://pair` links on its own.
+/// Type the pairing code shown in the web app on any device. The Camera app opens `hex://pair` links on its own.
 @MainActor struct PairSheet: View {
   let busy: Bool
   let failed: Bool
