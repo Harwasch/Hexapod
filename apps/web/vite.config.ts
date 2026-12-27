@@ -240,6 +240,8 @@ export default defineConfig({
             // The landing page: the fleet, its use cases and the request form. Its scenes are
             // three.js, loaded on demand; no CesiumJS, which check-bundle.mjs asserts too.
             landing: resolve(import.meta.dirname, "landing.html"),
+            // The /report form, open to anyone: plain HTML and a few lines of script.
+            report: resolve(import.meta.dirname, "report.html"),
             // The site finder the landing page opens in a dialog: the app's globe and parcel
             // picker on a page of their own, so the landing page never loads CesiumJS itself.
             finder: resolve(import.meta.dirname, "finder.html"),

@@ -37,6 +37,7 @@ from app.api.v1 import (
     plans,
     public,
     recipes,
+    reports,
     research,
     scan_requests,
     scenarios,
@@ -95,6 +96,7 @@ api_v1.include_router(workspaces.router)
 api_v1.include_router(workspace_missions.router)
 api_v1.include_router(research.router)
 api_v1.include_router(public.router)
+api_v1.include_router(reports.router)
 api_v1.include_router(scan_requests.router)
 
 api_v1.include_router(scenarios.router)

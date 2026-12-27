@@ -2,14 +2,14 @@
  * The data console: everything in storage, every run that produced it, and a form that
  * launches more.
  *
- * Four views and one action: the plan's three, and the scan requests sent from the landing
- * page. The action is not a fourth tab — launching a
+ * Five views and one action: the plan's three, the scan requests sent from the landing page,
+ * and the reports sent from /report. The action is not a tab — launching a
  * run starts from a capture, so it opens over whichever view you are in and comes back to
  * the Runs table with the new row in it.
  */
 import { useEffect, useState } from "react";
 
-import { Boxes, Database, Inbox, KeyRound, Play, RefreshCw, Rows3 } from "lucide-react";
+import { Boxes, Database, Flag, Inbox, KeyRound, Play, RefreshCw, Rows3 } from "lucide-react";
 
 import { GlassButton, GlassSegmentedControl, GlassTooltipProvider } from "@twin/ui";
 
@@ -22,13 +22,14 @@ import { useUi } from "@/state/ui";
 import { CapturesView } from "./CapturesView";
 import { NewRun } from "./NewRun";
 import { OutputsView } from "./OutputsView";
+import { ReportsView } from "./ReportsView";
 import { RequestsView } from "./RequestsView";
 import { RunsView } from "./RunsView";
 import { TokenField } from "./TokenField";
 
-export type AdminView = "captures" | "runs" | "outputs" | "requests";
+export type AdminView = "captures" | "runs" | "outputs" | "requests" | "reports";
 
-const VIEWS: AdminView[] = ["captures", "runs", "outputs", "requests"];
+const VIEWS: AdminView[] = ["captures", "runs", "outputs", "requests", "reports"];
 
 function viewFromHash(hash: string): AdminView {
   const name = hash.replace(/^#\/?/, "");
@@ -79,6 +80,8 @@ function Console() {
   const closeToken = () => {
     setTokenOpen(false);
     setTokenPrompt(false);
+    // A list refused for want of the token shows as soon as it is saved, not at the next poll.
+    void client.invalidateQueries({ queryKey: ["admin"] });
   };
 
   return (
@@ -99,6 +102,7 @@ function Console() {
             { value: "runs", label: "Runs", icon: <Rows3 size={13} aria-hidden="true" /> },
             { value: "outputs", label: "Outputs", icon: <Database size={13} aria-hidden="true" /> },
             { value: "requests", label: "Requests", icon: <Inbox size={13} aria-hidden="true" /> },
+            { value: "reports", label: "Reports", icon: <Flag size={13} aria-hidden="true" /> },
           ]}
         />
 
@@ -154,6 +158,7 @@ function Console() {
         {view === "runs" && <RunsView />}
         {view === "outputs" && <OutputsView />}
         {view === "requests" && <RequestsView />}
+        {view === "reports" && <ReportsView />}
       </main>
 
       {launching !== null && (

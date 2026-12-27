@@ -56,6 +56,7 @@ from app.models.layer import Layer
 from app.models.live_gpu import LiveGpuDay
 from app.models.place_key import PlaceKey
 from app.models.plan import Plan, PlanRevision
+from app.models.report import Report
 from app.models.research import (
     Evidence,
     Finding,
@@ -140,6 +141,7 @@ __all__ = [
     "PlaceKey",
     "Plan",
     "PlanRevision",
+    "Report",
     "Representation",
     "ResearchArtifact",
     "ResearchEvent",
