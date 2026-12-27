@@ -243,6 +243,31 @@ def test_a_real_dump_restores(s3: Any) -> None:
     ).stdout.decode()
     assert "TABLE" in listing
     # And the lock: a second machine is refused while the first holds it.
-    with db_backup.advisory_lock(TEST_DATABASE_URL) as first:
-        with db_backup.advisory_lock(TEST_DATABASE_URL) as second:
-            assert first and not second
+    with (
+        db_backup.advisory_lock(TEST_DATABASE_URL) as first,
+        db_backup.advisory_lock(TEST_DATABASE_URL) as second,
+    ):
+        assert first and not second
+
+
+def test_the_worker_starts_sentry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Build errors reach Sentry too, not only the API's."""
+    import app.worker.__main__ as worker_main
+
+    started: list[Settings] = []
+    monkeypatch.setattr(worker_main, "init_sentry", started.append)
+
+    class Stub:
+        worker_id, slots = "w", 1
+
+        @classmethod
+        def from_settings(cls) -> Stub:
+            return cls()
+
+        def reap_abandoned(self) -> None: ...
+
+        def run_one(self) -> None: ...
+
+    monkeypatch.setattr(worker_main, "Worker", Stub)
+    assert worker_main.main(["--once"]) == 0
+    assert len(started) == 1
