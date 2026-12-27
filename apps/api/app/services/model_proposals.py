@@ -17,6 +17,7 @@ caller sends can approve its own proposal.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
@@ -116,6 +117,7 @@ def propose(
     scene_id: UUID,
     objects: list[m.ObjectModel],
     note: str = "",
+    on_reserve: Callable[[int], None] | None = None,
 ) -> Proposal:
     from app.api.v1.modeling import model, publish, save
 
@@ -136,6 +138,8 @@ def propose(
         raise ConflictError("Scan budget exhausted", code="budget_exhausted")
     state.reserved_cents[key] = state.reserved_cents.get(key, 0) + cents
     save(db, scene_id, state)  # commits: the reserve stands even if the judge fails
+    if on_reserve:
+        on_reserve(cents)
 
     held_refs = [f.id for f in held]
     result = judge.evaluate(
