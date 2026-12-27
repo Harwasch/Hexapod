@@ -87,8 +87,11 @@ FROM ubuntu:24.04 AS runtime
 # `colmap` for georeference's model_aligner (and pose, when it runs here); ffmpeg is not
 # here because the pipeline uses the binary in the imageio-ffmpeg wheel, never a system
 # one (tools/pipeline/video.py says why).
+# `postgresql-client` (16 on 24.04) for the API's daily database copy
+# (app/services/db_backup.py): pg_dump must be at least the server's major, and Neon's
+# project is PostgreSQL 16 (provision.yml). A move to 17 needs the PGDG client here first.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends python3.12 ca-certificates colmap \
+ && apt-get install -y --no-install-recommends python3.12 ca-certificates colmap postgresql-client \
     poppler-utils tesseract-ocr tesseract-ocr-eng tesseract-ocr-spa tesseract-ocr-fra tesseract-ocr-deu \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /app

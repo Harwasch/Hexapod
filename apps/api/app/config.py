@@ -348,6 +348,22 @@ class Settings(BaseSettings):
     # The share of requests traced for performance. 0 sends errors only.
     sentry_traces_sample_rate: float = Field(default=0.0, ge=0.0, le=1.0)
 
+    # --- Daily database copy (app/services/db_backup.py) ----------------------------
+    # A bucket of its own, with a key that opens only that bucket: a bug or a stolen
+    # app key that deletes customer files must not reach the copies too. Unset, the API
+    # takes no copies (Neon's own restore window is then the only backup). The endpoint
+    # and region default to OBJECT_STORAGE_*'s, which is the same R2 account.
+    backup_bucket: str | None = None
+    backup_access_key: str | None = None
+    backup_secret_key: str | None = None
+    backup_endpoint_url: str | None = None
+    # Hours between copies. The API checks the newest copy's age once an hour (a listing
+    # in R2, so the database stays asleep) and takes one only when it is older than this.
+    backup_every_h: float = Field(default=24.0, gt=0)
+    # A healthchecks.io-style URL: `/start` when a copy begins, `<url>` when it is saved,
+    # `/fail` when it is not. Period 1 day, grace 2 hours. A secret: logs redact it.
+    backup_check_url: str | None = None
+
     @field_validator("log_level", "log_format", mode="before")
     @classmethod
     def _case_insensitive(cls, value: object, info: ValidationInfo) -> object:
@@ -370,7 +386,24 @@ class Settings(BaseSettings):
 
     @property
     def is_production(self) -> bool:
-        return self.environment.lower() in {"production", "prod"}
+        """Production, or the test copy: `staging` keeps every production guard (a write
+        token, real storage, JSON logs), because a test copy that is laxer than what it
+        tests passes changes that production then refuses. Sentry and the check URLs
+        tell the two apart by `environment` itself."""
+        return self.environment.lower() in {"production", "prod", "staging"}
+
+    @property
+    def is_staging(self) -> bool:
+        return self.environment.lower() == "staging"
+
+    @property
+    def backup_configured(self) -> bool:
+        return bool(
+            self.backup_bucket
+            and self.backup_access_key
+            and self.backup_secret_key
+            and (self.backup_endpoint_url or self.object_storage_endpoint_url)
+        )
 
     @property
     def tiles_source_configured(self) -> bool:
