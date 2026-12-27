@@ -27,7 +27,12 @@ export function journal() {
   function replay(t: number, sensors: Snapshot["sensors"]) {
     const anchors = new Map<string, Entry>();
     const paths = new Map<string, Entry[]>();
+    const unavailable = new Set<string>();
     for (const s of sensors) {
+      if (s.calibration?.registration === "lost" || s.calibration?.registration === "drift") {
+        unavailable.add(s.id);
+        continue;
+      }
       if (s.calibration)
         paths.set(s.id, [
           {
@@ -45,6 +50,7 @@ export function journal() {
       const p = e.packet;
       if (p.ms > t) continue;
       if (p.kind === "pose") {
+        if (unavailable.has(e.id)) continue;
         const path = paths.get(e.id) ?? [];
         path.push(e);
         paths.set(e.id, path);

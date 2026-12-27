@@ -13,3 +13,18 @@ test("rewinding restores each sensor's mesh and excludes future poses", () => {
   expect(history.replay(10, []).map((e) => e.id)).toEqual(["a", "b"]);
   expect(history.replay(9, [])).toEqual([]);
 });
+
+test("a failed calibration hides both the placeholder and any earlier pose", () => {
+  const history = journal();
+  history.record("camera", { kind: "pose", ms: 100, values: [1, 2, 3, 0, 0, 0, 1] }, 0);
+  const calibration = {
+    registration: "lost",
+    pose: [0, 0, 0, 0, 0, 0, 1],
+    createdAt: new Date(110).toISOString(),
+  };
+  expect(
+    history.replay(120, [{ id: "camera", calibration }] as unknown as Parameters<
+      typeof history.replay
+    >[1]),
+  ).toEqual([]);
+});

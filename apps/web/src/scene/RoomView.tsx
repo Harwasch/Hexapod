@@ -70,6 +70,7 @@ export default function RoomView({
   // Off by default: a cut refits as the mesh grows during a scan, and walls
   // vanishing toward the camera read as lost mesh. One tap turns it on.
   const [cut, setCut] = useState(false);
+  const [placing, setPlacing] = useState<string>();
   const [deleting, setDeleting] = useState(false);
   useEffect(() => {
     if (!host.current) return;
@@ -190,7 +191,11 @@ export default function RoomView({
       <aside data-count={count}>
         {on.includes("Agent model") && !isBrowserSession() && <AgentCard id={model.scene.id} />}
         {!history && !isBrowserSession() && (
-          <AddDevice id={model.scene.id} paired={model.sensors.some((s) => s.bridge)} />
+          <AddDevice
+            id={model.scene.id}
+            paired={model.sensors.some((s) => s.bridge)}
+            browserCameraEnabled={initial.browserCameraEnabled}
+          />
         )}
         <h2>
           Sensors <b>{count}</b>
@@ -198,6 +203,8 @@ export default function RoomView({
         {session &&
           groups.map(({ primary: s, members }) => (
             <SensorPanel
+              editing={placing === s.id}
+              edit={(on) => setPlacing(on ? s.id : undefined)}
               members={members}
               hidden={
                 !on.includes("Live") ||

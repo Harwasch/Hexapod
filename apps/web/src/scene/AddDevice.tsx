@@ -47,7 +47,15 @@ function Observations({ id }: { id: string }) {
   );
 }
 
-export function AddDevice({ id, paired }: { id: string; paired: boolean }) {
+export function AddDevice({
+  id,
+  paired,
+  browserCameraEnabled,
+}: {
+  id: string;
+  paired: boolean;
+  browserCameraEnabled?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const [kind, setKind] = useState<"Phone" | "Camera">();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -88,6 +96,9 @@ export function AddDevice({ id, paired }: { id: string; paired: boolean }) {
           </div>
           {kind === "Phone" && <PairCode placeId={id} large fallback="Unavailable" />}
           {kind === "Camera" && <Tapo id={id} paired={paired} />}
+          {kind === "Camera" && browserCameraEnabled === true && (
+            <a href={"camera.html#" + encodeURIComponent(id)}>Browser camera</a>
+          )}
           {new URLSearchParams(location.search).get("dev") === "1" && <Observations id={id} />}
         </dialog>
       )}
