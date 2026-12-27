@@ -28,11 +28,13 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
   const env = { ...process.env, LIVE_STATE: state };
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  // The dev API has no progress or activity routes until the live-clarity API lands; the web
-  // reads them, gets a 404 and stops. TODO(live-clarity): drop this filter once they exist.
-  const pending = /\/(progress|activity|improve-options)(\?|$)/;
+  // A scan can have no simulator scene yet. Only accept the documented
+  // manifest responses checked below, even when Chromium logs them as errors.
+  const expectedManifestMisses = new Set<string>();
   page.on("console", (msg) => {
-    if (msg.type() === "error" && !pending.test(msg.location().url)) errors.push(msg.text());
+    if (msg.type() !== "error") return;
+    if (msg.text().includes("404") && expectedManifestMisses.delete(msg.location().url)) return;
+    errors.push(msg.text());
   });
   const stage = page.locator(".stage");
   const shot = async (name: string) => {
@@ -60,6 +62,11 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
         const response = await route.fetch({
           url: api + url.pathname.slice("/api/v1".length) + url.search,
         });
+        if (url.pathname.endsWith("/sim/manifest") && response.status() === 404) {
+          const problem = (await response.json()) as { code: string };
+          expect(["not_scanned", "sim_pending"]).toContain(problem.code);
+          expectedManifestMisses.add(url.href);
+        }
         if (empty && url.pathname.endsWith("/snapshot")) {
           const data = (await response.json()) as Snapshot;
           return route.fulfill({ response, json: { ...data, sensors: [] } });
@@ -141,6 +148,18 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
     // still asks for High, and the API keeps accepting it.
     await expect(page.getByRole("button", { name: /^(Fast|High|Max)/ })).toHaveCount(0);
     await shot("quality");
+    // Stop closes the phone scan while Builder can still be publishing its last
+    // batch. Compare the rebuild with all of the original tiles, including that batch.
+    await expect
+      .poll(async () => {
+        const { elements } = await snapshot();
+        const frames = elements.filter((e) => e.class === "keyframe");
+        const tiled = new Set(
+          elements.filter((e) => e.class === "spz").flatMap((e) => e.evidenceRefs),
+        );
+        return frames.length > 0 && frames.every((frame) => tiled.has(frame.id));
+      })
+      .toBe(true);
     const before = await snapshot();
     await pickView(page, "Shape");
     const build = await request.post(path + "/build", {
