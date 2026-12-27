@@ -67,6 +67,7 @@ class WorkerConfig:
     #: Under fly.toml's 30 s `kill_timeout` with room for a tick and the lease release.
     terminate_grace_s: float = 15.0
     #: The most one job may be billed, in dollars (`WORKER_JOB_COST_CAP_USD`); 0 is no cap.
+    mesh_register_revisits: bool = False
     mesh_cache_ttl_days: int = 30
     cost_cap_usd: float = 20.0
     #: `CloudRunner`'s `deadline_factor` (`WORKER_DEADLINE_FACTOR`); 0 turns it off.
@@ -144,6 +145,7 @@ class WorkerConfig:
             idle_backoff_after_s=resolved.worker_idle_backoff_after_s,
             idle_max_s=resolved.worker_idle_max_s,
             idle_exit_s=resolved.worker_idle_exit_s,
+            mesh_register_revisits=resolved.mesh_register_revisits,
             mesh_cache_ttl_days=resolved.mesh_cache_ttl_days,
             cost_cap_usd=resolved.worker_job_cost_cap_usd,
             deadline_factor=resolved.worker_deadline_factor,

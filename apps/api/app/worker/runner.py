@@ -1283,6 +1283,27 @@ class JobSupervisor:
             return
         if job.id == scan.build_job_id and not job.params:
             mesh["_mesh_source"] = identity
+            if self._config.mesh_register_revisits and scan.device_hash:
+                prior = db.scalar(
+                    select(SceneScan)
+                    .where(
+                        SceneScan.scene_id == scan.scene_id,
+                        SceneScan.device_hash == scan.device_hash,
+                        SceneScan.started_at < scan.started_at,
+                        SceneScan.deleted_at.is_(None),
+                        SceneScan.mesh_cache.is_not(None),
+                        SceneScan.capture_id.is_not(None),
+                    )
+                    .order_by(SceneScan.started_at.desc())
+                    .limit(1)
+                )
+                if prior and prior.capture_id and (old := db.get(Capture, prior.capture_id)):
+                    source = mesh_reuse.source(db, self._storage, old, plan.recipe)
+                    ref = mesh_reuse.lookup(
+                        self._storage, prior, source, self._config.mesh_cache_ttl_days, "register"
+                    )
+                    if ref:
+                        mesh["_reference"] = ref
         elif job.id == scan.improve_job_id and scan.improve_option:
             entry = mesh_reuse.lookup(
                 self._storage, scan, identity, self._config.mesh_cache_ttl_days, scan.improve_option

@@ -173,6 +173,9 @@ def _execute(
     started_at = time.time()
     began = time.monotonic()
     fetched = _fetch(request, transfer, root)
+    reference = request.params.get("_reference")
+    if request.impl == "textured_mesh_lods" and reference:
+        mesh_cache.restore(transfer, root / "work/reference", reference, "register")
     reuse = request.params.get("_reuse")
     if request.impl == "refine_mesh_lods":
         if not isinstance(reuse, dict):

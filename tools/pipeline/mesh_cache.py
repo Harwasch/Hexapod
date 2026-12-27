@@ -11,6 +11,7 @@ import hashlib
 import json
 import re
 import shutil
+import sys
 import tempfile
 from dataclasses import replace
 from pathlib import Path
@@ -25,6 +26,7 @@ from recipe import Recipe
 
 if TYPE_CHECKING:
     from cloud import Transfer
+    from contracts import StageContext
 
 TOOLS = ("colmap-pose-4.2", "ubuntu24.04-colmap", "openmvs-2.3.0-weighted-1", "gltfpack-1.3")
 PREFIX = "mesh-cache/"
@@ -80,6 +82,8 @@ def save(
     }
     if previous is None:
         groups.update(core=["images", "quality.json"], cold=["poses", "dense.ply", "*.dmap"])
+        if (root / "revisit.json").exists():
+            groups["cold"].append("revisit.json")
         receipt["frames"] = len(list((root / "images").glob("*")))
         if not any(root.glob("*.dmap")):
             raise ValueError("missing depth maps")
@@ -134,3 +138,23 @@ def restore(transfer: Transfer, root: Path, receipt: Receipt, option: str) -> No
                 raise ValueError("mesh cache integrity check failed")
             for p in stage.iterdir():
                 shutil.move(p, root / p.name)
+
+
+def registration(ctx: StageContext) -> list[str] | None:
+    """Opt-in registration evidence only. The parent scene remains immutable."""
+    if not ctx.param("_reference"):
+        return None
+    import colmap4
+
+    ref = ctx.work_dir / "reference"
+    return colmap4.register_argv(
+        sys.executable,
+        reference_frames=ref / "images",
+        reference_poses=ref / "sparse",
+        frames=ctx.input("frames"),
+        poses=ctx.input("poses"),
+        work=ctx.work_dir / "registration",
+        output=ctx.work_dir / "revisit.json",
+        camera_model="PINHOLE",
+        num_threads=4,
+    )

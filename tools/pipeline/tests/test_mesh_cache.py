@@ -71,3 +71,15 @@ def test_private_generation_verified_and_selective(tmp_path: Path) -> None:
         cache.restore(storage, tmp_path / "bad", receipt, "texture")
     with pytest.raises(ValueError):
         cache.restore(storage, tmp_path / "bad", {**receipt, "core": "../outside"}, "detail")
+
+
+def test_revisit_only_registers_against_the_fixed_reference(tmp_path: Path) -> None:
+    from test_mesh_lods import context
+
+    ctx = context(tmp_path)
+    assert cache.registration(ctx) is None
+    ctx = context(tmp_path, _reference={"source": "a" * 64})
+    cmd = cache.registration(ctx)
+    assert cmd and "register" in cmd
+    assert cmd[cmd.index("--reference-poses") + 1] == str(ctx.work_dir / "reference/sparse")
+    assert cmd[cmd.index("--poses") + 1] == str(ctx.input("poses"))

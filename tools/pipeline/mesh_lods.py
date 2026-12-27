@@ -32,6 +32,7 @@ from PIL import Image
 
 import arkit_ingest
 import live_payload
+import mesh_cache
 import mesh_refine
 import model_scan
 from contracts import StageContext, StageOutcome
@@ -257,6 +258,8 @@ def build(ctx: StageContext) -> StageOutcome:
         raise ValueError("only OpenMVS is enabled")
     ctx = live_payload.observe(ctx)
     focus = arkit_ingest.focus_of(ctx.param("focus"))
+    if registration := mesh_cache.registration(ctx):
+        ctx.run(registration)
     reused = bool(ctx.param("_reuse"))
     source = mesh_refine.improve(ctx) if reused else model_scan.openmvs(ctx)
     out = ctx.output("real")
