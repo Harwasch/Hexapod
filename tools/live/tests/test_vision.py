@@ -289,9 +289,9 @@ def test_metric_scale_every_window_stops_scale_drift() -> None:
         truth.append(m)
     stamps = [330 * i for i in range(n)]
 
-    def run(anchor: bool) -> float:
+    def run(pull: float) -> float:
         rng = np.random.default_rng(11)
-        track, placed = Track(anchor=anchor), {}
+        track, placed = Track(pull=pull), {}
         start = 0
         while start < n:
             idx = list(range(max(0, start - OVERLAP), min(n, start + STEP)))
@@ -318,5 +318,5 @@ def test_metric_scale_every_window_stops_scale_drift() -> None:
             for a, b in spans
         )
 
-    assert run(anchor=True) < 0.05
-    assert run(anchor=True) < run(anchor=False)
+    assert run(1.0) < 0.05
+    assert run(0.2) < run(0.0)

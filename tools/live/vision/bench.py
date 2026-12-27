@@ -33,7 +33,8 @@ from protocol import Packet
 from vision.track import Track, camera_up, gl_from_w2c, metric_scale, umeyama
 from vision.worker import KEY_MS, MODEL_SIDE, STEP, Browser, Key, Remote, Vision, jpeg
 
-L4_DOLLARS_PER_S = 0.000222  # Modal list price, as .github/workflows/modal.yml
+L4_DOLLARS_PER_S = 0.000222
+PULLS = (0.0, 0.05, 0.1, 0.3, 0.5, 1.0)  # Modal list price, as .github/workflows/modal.yml
 
 
 class Sink:
@@ -166,12 +167,13 @@ async def bench(
         out["metric_ratio"] = round(float(np.nanmedian([f[1] for f in found])), 3)
         out["depth_pose_ratio"] = round(float(np.nanmedian([f[2] for f in found])), 3)
     out |= score(sink.poses, truth)
-    # The same GPU replies placed the old way, each window's scale chained through the
-    # overlap from the first: what anchoring every window to metric depth changes.
-    chained, again = Sink(), Browser(track=Track(anchor=False))
-    for keys, result in replies:
-        await Vision(chained, timed).place("bench", again, keys, result)  # type: ignore[arg-type]
-    out["chained"] = score(chained.poses, truth)
+    # The same GPU replies placed with other pulls toward each window's metric depth
+    # (0: chained through the overlap from the first window, 1: each window's own).
+    for pull in PULLS:
+        sink_pull, again = Sink(), Browser(track=Track(pull=pull))
+        for keys, result in replies:
+            await Vision(sink_pull, timed).place("bench", again, keys, result)  # type: ignore[arg-type]
+        out[f"pull_{pull:g}"] = score(sink_pull.poses, truth)
     return out
 
 
@@ -191,7 +193,19 @@ def score(poses: dict[int, np.ndarray], truth: dict[int, np.ndarray]) -> dict[st
         "last10_cm": round(float(np.mean(errors[-10:])) * 100, 1),
         # The live guess is metres already. Positive: the track is too big.
         "scale_error_pct": round((1 / sim.scale - 1) * 100, 1),
+        # Free of the fit: the track's own walk over the true walk, over 10-camera spans
+        # (a jittery track reads long, so read it beside the error).
+        "span_ratio": round(float(np.median(spans(est, real))), 3),
     }
+
+
+def spans(est: np.ndarray, real: np.ndarray, n: int = 10) -> list[float]:
+    out = []
+    for a in range(0, len(est) - n, n // 2):
+        true = float(np.linalg.norm(real[a + n] - real[a]))
+        if true > 0.2:
+            out.append(float(np.linalg.norm(est[a + n] - est[a])) / true)
+    return out or [float("nan")]
 
 
 def main() -> None:

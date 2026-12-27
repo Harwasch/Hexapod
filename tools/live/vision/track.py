@@ -157,15 +157,21 @@ def depth_grid(depth_m: np.ndarray, portrait: bool) -> tuple[int, int, np.ndarra
     return width, height, mm
 
 
+#: Default pull toward each window's metric depth (see Track.pull).
+PULL = 0.2
+
+
 @dataclass
 class Track:
     """The running camera track of one browser sensor, in metres, +Y up."""
 
     cameras: dict[int, np.ndarray] = field(default_factory=dict)
     scale: float | None = None
-    # Scale each window by its own metric depth rather than chaining it through the
-    # overlap: three cameras 10 cm apart fix a scale poorly, and its error compounds.
-    anchor: bool = True
+    # How far each window's scale moves from the overlap's toward its own metric depth,
+    # in log scale: 0 chains it through the overlap (three cameras ~10 cm apart, whose
+    # error compounds), 1 takes the depth alone (noisy window to window). In between
+    # holds the walk's length the way a complementary filter holds a heading.
+    pull: float = PULL
 
     def add(
         self,
@@ -193,12 +199,13 @@ class Track:
             if found is None:
                 return []
             sim = found
-            if self.anchor and metres is not None:
-                # Each window has its own model unit, so only its own depth can scale it;
-                # the overlap's three close cameras fix only its turn and position.
+            if self.pull > 0 and metres is not None and metres > 0:
+                # Each window has its own model unit: compare its depth's scale with the
+                # overlap's for this window alone, never across windows.
+                scale = sim.scale * (metres / sim.scale) ** self.pull
                 window = np.array([a[:3, 3] for a, _ in shared]).mean(0)
                 track = np.array([b[:3, 3] for _, b in shared]).mean(0)
-                sim = Sim3(metres, sim.rotation, track - metres * sim.rotation @ window)
+                sim = Sim3(scale, sim.rotation, track - scale * sim.rotation @ window)
         out = []
         for stamp, camera, d in zip(stamps, c2w, depth, strict=True):
             placed = sim.apply(camera)

@@ -156,8 +156,8 @@ class Vision:
 
     async def window(self, sid: str, b: Browser, keys: list[Key]) -> None:
         try:
-            # Metric depth for the first window, and for every one when anchoring scale.
-            metric = b.track.anchor or not b.track.cameras
+            # Metric depth for the first window, and for every one the scale pulls toward.
+            metric = b.track.pull > 0 or not b.track.cameras
             result = await self.remote([k.jpeg for k in keys], metric)
             b.fresh = 0
             await self.place(sid, b, keys, result)
