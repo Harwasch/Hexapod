@@ -264,11 +264,12 @@ export function meshWith(
       // independently. Bound the live fallback even on a long recording.
       // Don't fetch every historical grid alongside a saved mesh on reload.
       const photos = rows.filter((e) => e.layer === "photo" && e.class === "keyframe");
-      const grids = raw.size
-        ? photos.slice(-12)
-        : persisted || covered
+      const grids =
+        persisted || covered
           ? photos.filter((e) => saved.has(e.id)).slice(-12)
-          : photos;
+          : raw.size
+            ? photos.slice(-12)
+            : photos;
       const wanted = new Map([...chunks, ...grids].map((e) => [e.id, e]));
       const now = Date.now();
       const stored = held.size

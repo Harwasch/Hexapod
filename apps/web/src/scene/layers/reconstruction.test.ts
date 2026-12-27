@@ -515,3 +515,14 @@ test("a removed live anchor with no stored chunk stays until an overlapping batc
     vi.useRealTimers();
   }
 });
+
+test("a new anchor on revisit does not fetch unrelated old depth grids", () => {
+  const { context, push } = fixture();
+  const layer = mesh(context);
+  push(1, "kf:older:1");
+  push(2, "mesh:older:1", "mesh");
+  layer.packet?.("new", liveChunk(1), 0);
+  layer.frame?.(Infinity);
+  expect(context.preview).toHaveBeenCalledTimes(1);
+  void layer.dispose?.();
+});

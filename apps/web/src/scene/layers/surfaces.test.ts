@@ -86,3 +86,18 @@ test("rejoining invalidates unmatched halves and in-flight decodes, and the hist
   expect(layer.group.children[0]?.children).toHaveLength(12);
   layer.reset();
 });
+
+test("a stopped or removed pending visit cannot leave a local inset behind", async () => {
+  const pose = [0, 0, 0, 0, 0, 0, 1];
+  const scan = { id: "visit", sensorId: "a", result: "pending", pose };
+  for (const after of [[], [{ ...scan, stoppedAt: "2026-12-26T23:00:00Z" }]]) {
+    const layer = roomSurfaces(vi.fn());
+    vi.stubGlobal("createImageBitmap", () => Promise.resolve(image()));
+    layer.place([scan]);
+    await layer.receive("preview:a", "one", "depth", depth(1));
+    await layer.receive("preview:a", "one", "surface.v1", photo(1));
+    expect(layer.holding()).toBeDefined();
+    layer.place(after);
+    expect(layer.holding()).toBeUndefined();
+  }
+});

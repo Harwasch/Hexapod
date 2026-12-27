@@ -26,6 +26,7 @@ interface Session {
   sensor: string;
   local: boolean;
   placement?: string;
+  visit?: string;
   group: T.Group;
   pending: Map<number, Half>;
   latest: number;
@@ -77,16 +78,19 @@ export function roomSurfaces(invalidate: () => void, cutaway?: Cutaway) {
     scans = next;
     for (const [identity, session] of sessions) {
       const scan = next.find((row) => row.sensorId === session.sensor);
-      if (!scan || scan.result === "pending") {
+      if (!scan || scan.stoppedAt || (session.visit && session.visit !== scan.id)) {
+        // Early pairs may beat their first roster. After admission, a missing
+        // visit means it was removed or transferred out of this place.
+        if (session.visit || scan?.stoppedAt) drop(identity);
+        continue;
+      }
+      session.visit = scan.id;
+      if (scan.result === "pending") {
         if (session.placement) drop(identity);
         continue;
       }
       const key = JSON.stringify([scan.id, scan.placement, scan.pose]);
-      if (
-        scan.stoppedAt ||
-        scan.result === "unregistered" ||
-        (session.placement && session.placement !== key)
-      ) {
+      if (scan.result === "unregistered" || (session.placement && session.placement !== key)) {
         drop(identity);
         continue;
       }
