@@ -129,6 +129,12 @@ class Objects:
             pair.first = pair.settled = None
             pair.busy = True
         if pair.first:
+            if not pair.before and not pair.settled and stamp - pair.first.stamp >= SETTLE:
+                # The source was detector-clear and the trigger stayed quiet.
+                # No claim can use this frame until two further clear passes.
+                pair.before, pair.first = pair.first, None
+                pair.busy = False
+                return False
             return not pair.settled and stamp - pair.first.stamp >= SETTLE
         return (
             not pair.before or stamp - pair.before.stamp >= REFRESH or pair.before.stamp < changed

@@ -49,7 +49,11 @@ class Watch:
             if self.gate.reference is not previous:
                 self.changed = stamp
                 self.clear = False
-            self.awake = True
+            # A clear first pass already sampled this unchanged view. The
+            # object wake below schedules the independent settling pass.
+            pair = objects.views.get(sid) if objects else None
+            if not (self.clear and pair and pair.first and not self.tracks.active):
+                self.awake = True
         if objects and objects.wake(sid, stamp, self.changed):
             self.awake = True
         if not self.awake:

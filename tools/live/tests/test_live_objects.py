@@ -122,6 +122,7 @@ async def test_grants_and_rebuilds_flush_frames(monkeypatch):
 
 def test_stationary_blurred_silhouette_does_not_move_with_one_pixel_camera_shake():
     import cv2
+
     from change.floor_pose import solve
     from sim.moved_day import DAY_SEED, Room
 
@@ -146,3 +147,20 @@ def test_stationary_blurred_silhouette_does_not_move_with_one_pixel_camera_shake
         shifted(1),
     )
     assert fit is None or fit.pose == item.start
+
+
+async def test_quiet_baseline_costs_one_pass_but_an_arrival_still_needs_two():
+    from sim.moved_holdout import Replay
+
+    case = trial(811, 2)
+    detector = Mock(return_value=[])
+    replay = Replay(case, detector)
+    for i in range(5):
+        assert not await replay.feed(10000 + 500 * i, case.before)
+    assert detector.call_count == 1
+    assert not await replay.feed(12500, case.after)
+    assert not await replay.feed(13000, case.after)
+    assert detector.call_count == 2
+    reports = await replay.feed(13500, case.after)
+    assert reports[0]["element"]["livePose"]["state"] == "moved"
+    assert len(set(reports[0]["element"]["evidenceRefs"])) == 3
