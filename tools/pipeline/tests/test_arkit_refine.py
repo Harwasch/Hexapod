@@ -51,8 +51,8 @@ def evidence() -> dict[str, Any]:
     "key,value,reason",
     [
         ("reprojectionAfterPx", 1.5, "did not improve"),
-        ("sim3", {"scale": 1.01}, "scale"),
-        ("gauge", {"scaleChecks": [{"scale": 1.01}]}, "scale"),
+        ("sim3", {"scale": 1.016}, "scale"),
+        ("gauge", {"scaleChecks": [{"scale": 1.016}]}, "scale"),
         ("gauge", {"scaleChecks": [{"scale": float("nan")}]}, "non-finite"),
         ("translationCm", {"max": 15.01}, "correction"),
         ("rotationDeg", {"max": 5.01}, "correction"),
@@ -63,6 +63,14 @@ def test_guards_reject_worse_or_unbounded_refinement(key: str, value: Any, reaso
     report = evidence()
     report[key] = value
     assert reason in (arkit_refine.guard(report) or "")
+
+
+def test_a_good_solve_a_little_off_arkits_scale_is_kept() -> None:
+    """1.00761: the worst of 21 solves of one real scan, refused at the old 0.5%."""
+    report = evidence()
+    report["gauge"] = {"scaleChecks": [{"scale": 1.0}, {"scale": 1.00761}]}
+    report["sim3"] = {"scale": 1.00761}
+    assert arkit_refine.guard(report) is None
 
 
 def test_fixed_pose_check_remains_strict_after_fallback() -> None:
