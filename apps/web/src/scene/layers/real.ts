@@ -498,6 +498,13 @@ export const real: Factory = (context) => {
         }
         unlit(node, row.lod, cutaway);
         node.name = "lod:" + String(row.lod);
+        // The model is in its own scan's frame; the element says where that scan
+        // sits in the place (a revisit, or a scan moved after it was aligned).
+        const pose = row.element.pose as readonly number[] | undefined;
+        if (pose?.length === 7) {
+          node.position.fromArray(pose);
+          node.quaternion.fromArray(pose, 3).normalize();
+        }
         built.add(node);
         tiles.set(row.key, { row, node });
         afterDraw(node, () => {
