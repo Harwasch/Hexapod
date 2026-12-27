@@ -52,11 +52,31 @@ actor LiveSegments {
   private var windowBytes = 0
   private var videoPieces = false
   private var nextPiece: UInt64 = 0
+  private struct Retry<Work> {
+    let work: Work
+    let due: ContinuousClock.Instant
+    let delay: Duration
+
+    init(_ work: Work, after delay: Duration, from time: ContinuousClock.Instant) {
+      self.work = work
+      due = time + delay
+      self.delay = min(delay * 2, .seconds(30))
+    }
+  }
+  private struct Delays {
+    var depth = Duration.seconds(1)
+    var movie = Duration.seconds(1)
+  }
+  private var depthRetries: [Retry<[Item]>] = []
+  private var movieRetries: [Retry<MoviePiece>] = []
+  private var retrying: Bool { !depthRetries.isEmpty || !movieRetries.isEmpty }
   private var nextStart: ContinuousClock.Instant?
   private var active: [UUID: (task: Task<Void, Never>, movie: Bool)] = [:]
   private var wake: Task<Void, Never>?
   private var watcher: Task<Void, Never>?
-  var idle: Bool { active.isEmpty && wake == nil && pending.isEmpty && nextPhoto == nil }
+  var idle: Bool {
+    active.isEmpty && wake == nil && pending.isEmpty && !retrying && nextPhoto == nil
+  }
   private var stopped = false
   private(set) var sent: [String] = []
 
@@ -186,6 +206,8 @@ actor LiveSegments {
     stopped = true
     clearPhotos()
     pending.removeAll()
+    depthRetries.removeAll()
+    movieRetries.removeAll()
     wake?.cancel()
     watcher?.cancel()
     let tasks = active.values.map(\.task)
@@ -229,12 +251,20 @@ actor LiveSegments {
       }
       var batch: [Item]
       var photo: Data?
+      var delays = Delays()
       if let waiting = nextPhoto, plan.sharp {
         nextPhoto = nil
         photo = waiting.body
         batch = waiting.items
+      } else if let index = depthRetries.firstIndex(where: { $0.due <= now() }) {
+        let retry = depthRetries.remove(at: index)
+        batch = retry.work
+        delays.depth = retry.delay
       } else {
-        let movie = plan.movie ? readyMovie() : nil
+        // Depth may arrive continuously. Give a due range first claim on any
+        // spare space after depth, even when a new range is also ready.
+        let index = plan.movie ? movieRetries.firstIndex { $0.due <= now() } : nil
+        let movie = plan.movie ? (index.map { movieRetries[$0].work } ?? readyMovie()) : nil
         guard !pending.isEmpty || movie != nil else { return }
         // Coalesce sparse frame callbacks. A backlog or a ready movie never
         // waits for another batch, even while other puts are still running.
@@ -246,7 +276,11 @@ actor LiveSegments {
         if let movie, pending.isEmpty, Self.wireSize(batch) + movie.bytes + 512 <= policy.maxBytes,
           batch.count < 512 {
           batch.append(Item(name: movie.name, bytes: movie.bytes, piece: movie))
-          nextPiece += 1
+          if let index {
+            delays.movie = movieRetries.remove(at: index).delay
+          } else {
+            nextPiece += 1
+          }
         }
         guard !batch.isEmpty else { return }
       }
@@ -255,7 +289,9 @@ actor LiveSegments {
         nextStart = now() + .seconds(Double(Self.wireSize(batch)) / rate)
       } else { nextStart = nil }
       if windowStart == nil { windowStart = now() }
-      let task = Task { [batch, photo] in await transfer(id: id, batch: batch, photo: photo) }
+      let task = Task { [batch, photo, delays] in
+        await transfer(id: id, batch: batch, photo: photo, delays: delays)
+      }
       active[id] = (task, batch.last?.piece != nil)
       watch()
     }
@@ -266,7 +302,7 @@ actor LiveSegments {
     guard watcher == nil else { return }
     watcher = Task {
       defer { watcher = nil }
-      while !stopped && !active.isEmpty {
+      while !stopped && (!active.isEmpty || retrying) {
         do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
         pump()
       }
@@ -277,7 +313,7 @@ actor LiveSegments {
     batch.reduce(1024) { $0 + 512 + $1.bytes + UInt64(CaptureArchive.padding($1.bytes)) }
   }
 
-  private func transfer(id: UUID, batch: [Item], photo: Data?) async {
+  private func transfer(id: UUID, batch: [Item], photo: Data?, delays: Delays) async {
     defer {
       active[id] = nil
       if active.isEmpty {
@@ -307,9 +343,20 @@ actor LiveSegments {
         windowStart = now()
       }
     } catch {
-      guard !Task.isCancelled, !stopped else { return }
-      // Leave failed ranges for the final diff. Retry fresh work once the
-      // controller recovers, without duplicating an ambiguous registration.
+      guard !stopped else { return }
+      if photo == nil {
+        // A mixed segment may now be on cellular. Retry its depth independently.
+        // Retain only file references and register a fresh UUID on every send.
+        let time = now()
+        if let movie = batch.last?.piece {
+          movieRetries.append(Retry(movie, after: delays.movie, from: time))
+        }
+        let depth = batch.filter { $0.piece == nil }
+        if !depth.isEmpty {
+          depthRetries.append(Retry(depth, after: delays.depth, from: time))
+        }
+      }
+      guard !Task.isCancelled else { return }
       uplink.budget.withLock { $0.failed() }
       if photo != nil {
         photoFailures += 1

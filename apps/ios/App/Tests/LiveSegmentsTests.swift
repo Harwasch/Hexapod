@@ -21,6 +21,9 @@ private actor SegmentServer: APITransport {
   var rejectPhoto = false
   func rejectPhotos() { rejectPhoto = true }
   var uploads: [Data] = []
+  private var lostReplies = 0
+  func loseCompletions(_ count: Int) { lostReplies = count }
+  var distinctIDs: Int { begun.count }
   var diffStatus = 200
   var meshChunks = 0
   var inFlight = 0
@@ -65,6 +68,10 @@ private actor SegmentServer: APITransport {
       let id = url.deletingLastPathComponent().lastPathComponent
       for member in begun[id] ?? [] {
         held[member["path"] as! String] = (member["bytes"] as! NSNumber).uint64Value
+      }
+      if lostReplies > 0 {
+        lostReplies -= 1
+        throw URLError(.networkConnectionLost)
       }
       return try reply(200, ["status": "complete"])
     }
@@ -623,4 +630,92 @@ private actor StalledSegments: APITransport {
     try payload.write(to: url)
     #expect(try members(url) == Array(names.dropFirst(index * 2).prefix(2)))
   }
+}
+
+@Test func lostCompletionRetriesDepthAndMovieIndependentlyWithoutNewFrames() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let (folder, _, names) = try recording(root, frames: 2)
+  let server = SegmentServer(videoPieces: true)
+  let clock = ScanClock()
+  let live = LiveSegments(bundle: folder, bundleID: UUID(), api: api, token: { "k" },
+    transport: server, phone: PhoneInstance(store: MemoryInstances()),
+    policy: .init(batchDelay: .zero), now: { clock.now })
+  await live.enqueue(Array(names.prefix(2)))
+  try await drain(live, until: 2)
+  let file = try FileHandle(forWritingTo: folder.appendingPathComponent("rgb.mov"))
+  try file.truncate(atOffset: 12 << 20)
+  try file.close()
+  await server.loseCompletions(1)
+  await live.enqueue(Array(names.suffix(2)))
+  for _ in 0..<200 where live.uplink.plan.depth { try await Task.sleep(for: .milliseconds(5)) }
+  #expect(!live.uplink.plan.depth)
+  live.uplink.budget.withLock { $0.cellular = true }
+  clock.advance(.seconds(2))
+  for _ in 0..<200 where await live.sent.count < 4 { try await Task.sleep(for: .milliseconds(5)) }
+  #expect(await live.sent == names)
+  live.uplink.budget.withLock { $0.cellular = false }
+  for _ in 0..<200 where await live.sent.count < 5 { try await Task.sleep(for: .milliseconds(5)) }
+  await live.stop()
+  #expect(await live.sent == names + ["rgb.mov.part_00000000"])
+  #expect(await server.distinctIDs == 4)
+}
+
+@Test func dueMovieRetryUsesSpareDepthSpaceBeforeANewerRange() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let (folder, _, names) = try recording(root, frames: 2)
+  let server = SegmentServer(videoPieces: true)
+  let clock = ScanClock()
+  let live = LiveSegments(bundle: folder, bundleID: UUID(), api: api, token: { "k" },
+    transport: server, phone: PhoneInstance(store: MemoryInstances()),
+    policy: .init(batchDelay: .zero), now: { clock.now })
+  await live.enqueue(Array(names.prefix(2)))
+  try await drain(live, until: 2)
+  let file = try FileHandle(forWritingTo: folder.appendingPathComponent("rgb.mov"))
+  try file.truncate(atOffset: 16 << 20)
+  try file.close()
+  await server.loseCompletions(1)
+  await live.enqueue([])
+  for _ in 0..<200 where live.uplink.plan.depth { try await Task.sleep(for: .milliseconds(5)) }
+  #expect(!live.uplink.plan.depth)
+  // Every lane may have fresh depth waiting as soon as it becomes available.
+  await live.enqueue(Array(names.suffix(2)))
+  clock.advance(.seconds(2))
+  await live.enqueue([])
+  try await drain(live, until: 6)
+  await live.stop()
+  let expected = Array(names.suffix(2)) + ["rgb.mov.part_00000000"]
+  #expect(await server.registrations.dropFirst(2).first == expected)
+  #expect(await live.sent == names + ["rgb.mov.part_00000000", "rgb.mov.part_00000001"])
+}
+
+@Test func liveRetryDelayGrowsToThirtySecondsAndStopClearsIt() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let (folder, _, names) = try recording(root, frames: 1)
+  let server = SegmentServer()
+  let clock = ScanClock()
+  let live = LiveSegments(bundle: folder, bundleID: UUID(), api: api, token: { "k" },
+    transport: server, phone: PhoneInstance(store: MemoryInstances()),
+    policy: .init(batchDelay: .zero), now: { clock.now })
+  await server.loseCompletions(8)
+  await live.enqueue(names)
+  // The shared controller also drains for two seconds after a failure.
+  for (index, delay) in [2, 2, 4, 8, 16, 30, 30].enumerated() {
+    for _ in 0..<200 where live.uplink.plan.depth { try await Task.sleep(for: .milliseconds(5)) }
+    try #require(!live.uplink.plan.depth)
+    clock.advance(.seconds(delay) - .milliseconds(1))
+    await live.enqueue([])
+    #expect(await live.idle == false)
+    #expect(await server.distinctIDs == index + 1)
+    clock.advance(.milliseconds(1))
+    await live.enqueue([])
+  }
+  for _ in 0..<200 where live.uplink.plan.depth { try await Task.sleep(for: .milliseconds(5)) }
+  await live.stop()
+  clock.advance(.seconds(60))
+  await live.enqueue(names)
+  #expect(await live.idle)
+  #expect(await server.distinctIDs == 8)
 }
