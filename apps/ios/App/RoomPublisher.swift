@@ -119,7 +119,7 @@
           if let view = sample(first, context: context) { burst.keyframes.append(view.frame) }
         }
         var collected = false
-        var surfaces = SurfaceSchedule()
+        let surfaces = SurfaceProgress()
         await RoomStartRetry.run(retry: SceneHTTP.roomRetry, sleep: { delay in
           opening = nil
           if stream { await RoomActivity.shared.update(scanID, streaming: false) }
@@ -173,7 +173,7 @@
           SessionJournal.note(.error(stage: "room", code: code), in: directory)
         }) { final, healthy in
           guard stream else { return }
-          try await join(final, scanID: scanID, preview: preview, opening: opening, surfaces: &surfaces,
+          try await join(final, scanID: scanID, preview: preview, opening: opening, surfaces: surfaces,
             context: context, healthy: healthy)
         }
         if stream {
@@ -217,6 +217,12 @@
       controls.remember(pair)
     }
 
+    /// The surface schedule's progress survives reconnects. A reference, not an
+    /// inout across awaits: the optimizer crashed splitting that coroutine.
+    final class SurfaceProgress: @unchecked Sendable {
+      var value = SurfaceSchedule()
+    }
+
     private static func prepareRoom() throws {
       // Room.init prepares AudioManager. Fail closed on the live side before
       // constructing a room if WebRTC cannot disable both audio paths.
@@ -227,11 +233,10 @@
     }
 
     private static func join(_ grant: RoomGrant, scanID: UUID, preview: RoomPreview,
-      opening: SurfacePair?, surfaces: inout SurfaceSchedule, context: CIContext,
+      opening: SurfacePair?, surfaces: SurfaceProgress, context: CIContext,
       healthy: (Duration) -> Void) async throws {
       try prepareRoom()
-      let controls = Controls(sensor: String(grant.identity.dropFirst(7)), schedule: surfaces)
-      defer { surfaces = controls.progress }
+      let controls = Controls(sensor: String(grant.identity.dropFirst(7)), schedule: surfaces.value)
       let room = Room(delegate: controls)
       do {
         try await room.connect(
@@ -241,9 +246,11 @@
         try await publish(preview, scanID: scanID, sceneID: grant.sceneId, room: room, controls: controls, alignment: grant.alignment,
           geometry: grant.publishesGeometry, opening: grant.canReuseOpening ? opening : nil, context: context, healthy: healthy)
       } catch {
+        surfaces.value = controls.progress
         await room.disconnect()
         throw error
       }
+      surfaces.value = controls.progress
       await room.disconnect()
     }
 
