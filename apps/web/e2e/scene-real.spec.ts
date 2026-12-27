@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { encode } from "@twin/live";
 import { randomUUID } from "node:crypto";
-import type { Element } from "../src/scene/store";
+import type { Element, Snapshot } from "../src/scene/store";
 import { glb } from "../src/scene/layers/glbFixture";
 
 // The Real view: the LiDAR mesh textured with the phone's photos while live, then the
@@ -102,6 +102,19 @@ const livekit = `
     on(key,fn){this.callbacks[key]=fn}
     async connect(){
       const worker={identity:"worker:buildup"}
+      window.addEventListener("publish",({detail:{id,stream}})=>{
+        const person={identity:"sensor:"+id,sid:id}
+        this.remoteParticipants.set(person.identity,person)
+        this.callbacks.TrackSubscribed({
+          kind:"video",
+          attach(v){ v.srcObject=stream },
+          detach(v){ if(v) v.srcObject=null },
+          async getRTCStatsReport(){return [{type:"inbound-rtp",kind:"video",framesDecoded:Date.now(),bytesReceived:0}]}
+        },{},person)
+        const send=(topic,obj)=>this.callbacks.DataReceived(new TextEncoder().encode(JSON.stringify(obj)), person,null,topic)
+        send("budget",{fixed:true,level:"Watch",simulated:true})
+        window.addEventListener("capture",()=>send("frame",{ms:Date.now()}))
+      })
       window.addEventListener("fixture",e=>{
         const {topic,data}=e.detail
         this.callbacks.DataReceived(new Uint8Array(data),worker,null,topic)
@@ -110,7 +123,7 @@ const livekit = `
     async disconnect(){}
   }`;
 
-async function place(page: Page) {
+async function place(page: Page, sensors: Snapshot["sensors"] = []) {
   const scene = {
     id: randomUUID(),
     name: "Studio",
@@ -140,6 +153,17 @@ async function place(page: Page) {
     // A splat tile from the buildup worker: Real never draws or reads it.
     element(4, "spz:" + sensor + ":1", "photo", "spz", { evidenceRefs: ["kf:" + sensor + ":1"] }),
   ];
+  if (sensors.length) elements.push(element(5, "mesh:" + sensor + ":3", "mesh", "chunk"));
+  const blocker = quad(
+    [
+      [0.72, 1.36, 0],
+      [0.88, 1.36, 0],
+      [0.88, 1.56, 0],
+      [0.72, 1.56, 0],
+    ],
+    1,
+    3,
+  );
   const full = t2kf(await jpeg(page, 640, 480));
   const thumb = t2kf(await jpeg(page, 160, 120));
   const wall = quad(far, 6, 1);
@@ -198,15 +222,17 @@ async function place(page: Page) {
             ? wall.packet
             : version === 3
               ? ground.packet
-              : Buffer.alloc(8);
+              : version === 5
+                ? blocker.packet
+                : Buffer.alloc(8);
       return route.fulfill({ body, contentType: "application/octet-stream" });
     }
     if (path.endsWith("/lod"))
       return route.fulfill({ json: { version: 0, mesh: [], photoMax: 160 } });
     if (path.endsWith("/token")) return route.fulfill({ json: {} });
     if (path.endsWith("/snapshot"))
-      return route.fulfill({ json: { scene, sensors: [], elements, events: [], scans: [] } });
-    if (path.endsWith("/sensors")) return route.fulfill({ json: [] });
+      return route.fulfill({ json: { scene, sensors, elements, events: [], scans: [] } });
+    if (path.endsWith("/sensors")) return route.fulfill({ json: sensors });
     if (path.endsWith("/thumbnail/0")) return route.fulfill({ status: 404 });
     return route.fulfill({ json: scene });
   });
@@ -335,5 +361,96 @@ test("the built textured mesh replaces the live one in place: coarse first, then
   // The live mesh went only once the coarse level drew: never a frame with neither.
   const seen = await page.evaluate(() => (window as unknown as { seen: string[] }).seen);
   expect(seen.filter((s) => s.startsWith("false|") && !/\d/.test(s.slice(6)))).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+/** Sample the far wall in the straight-on "inside" view, in metres. */
+async function wallPattern(page: Page) {
+  const png = (await page.locator(".stage canvas").screenshot()).toString("base64");
+  return page.evaluate(async (data) => {
+    const bitmap = await createImageBitmap(
+      await (await fetch("data:image/png;base64," + data)).blob(),
+    );
+    const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d")!;
+    ctx.drawImage(bitmap, 0, 0);
+    const scale = bitmap.height / (2 * 3.9 * Math.tan((22 * Math.PI) / 180));
+    function pixel(x: number, y: number) {
+      const [r, g, b] = ctx.getImageData(
+        bitmap.width / 2 + x * scale,
+        bitmap.height / 2 + (1.25 - y) * scale,
+        1,
+        1,
+      ).data;
+      if (g! > 200 && r! < 50 && b! < 50) return "green";
+      if (r! > 200 && b! > 200 && g! < 50) return "magenta";
+      if (b! > 135 && b! > r! + 70 && b! > g! + 40) return "scan";
+      return "other";
+    }
+    return [pixel(-0.5, 1.75), pixel(1.6, 0.75), pixel(0.4, 1.75), pixel(-1.5, 1.75)];
+  }, png);
+}
+
+test("a Simulated placed camera colours only the wall it sees and fades when video stalls", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (msg) => {
+    if (msg.text().includes("Shader Error")) errors.push(msg.text());
+  });
+  const id = randomUUID();
+  const { scene } = await place(page, [
+    {
+      id,
+      kind: "tapo",
+      bridge: true,
+      simulated: true,
+      name: "Test camera",
+      calibration: {
+        version: 1,
+        createdAt: new Date().toISOString(),
+        method: "manual",
+        quality: 1,
+        registration: "registered",
+        pose: [1.1, 1.25, 1.5, 0, 0, 0, 1],
+        resolution: [640, 360],
+        intrinsics: [640, 640, 319.5, 179.5],
+        distortion: [-0.5, 0.18],
+      },
+    },
+  ]);
+  await page.goto("/scene.html#" + scene.id);
+  await expect(page.locator(".stage")).toHaveAttribute("data-mesh", "3");
+  await inside(page);
+  await expect(page.locator('[data-sensor="Test camera"]')).toContainText("Simulated");
+  await page.evaluate((id) => {
+    const source = document.createElement("canvas");
+    source.width = 640;
+    source.height = 360;
+    const ctx = source.getContext("2d")!;
+    const stream = source.captureStream(0);
+    window.dispatchEvent(new CustomEvent("publish", { detail: { id, stream } }));
+    const timer = setInterval(() => {
+      ctx.fillStyle = "#000";
+      ctx.fillRect(0, 0, 640, 360);
+      // Left boundary at u=.07. The top-left sample is outside the patch
+      // with a pinhole lens and inside with this barrel distortion.
+      ctx.fillStyle = "#00ff00";
+      ctx.fillRect(45, 0, 275, 180);
+      ctx.fillStyle = "#ff00ff";
+      ctx.fillRect(320, 180, 320, 180);
+      (stream.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack).requestFrame();
+    }, 80);
+    // Sender heartbeats alone must never keep a frozen video alive.
+    setInterval(() => window.dispatchEvent(new Event("capture")), 80);
+    window.addEventListener("stall", () => clearInterval(timer), { once: true });
+  }, id);
+  // The small blocker casts a shadow on (0.4,1.75) from the camera, but
+  // leaves that point visible to the viewer. The last point is outside the lens.
+  await expect.poll(() => wallPattern(page)).toEqual(["green", "magenta", "scan", "scan"]);
+  await page.evaluate(() => window.dispatchEvent(new Event("stall")));
+  await expect
+    .poll(() => wallPattern(page), { timeout: 5000 })
+    .toEqual(["scan", "scan", "scan", "scan"]);
   expect(errors).toEqual([]);
 });
