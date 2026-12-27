@@ -255,6 +255,60 @@ def drop_specks(
     return vertices[used], compact.reshape(-1, 3).astype(np.int32)
 
 
+def _merge(size: int, one: I64, two: I64) -> I64:
+    """Component of each of `size` things, given the pairs that belong together."""
+    label = np.arange(size)
+    while True:
+        low = np.minimum(label[one], label[two])
+        before = label.copy()
+        np.minimum.at(label, label[one], low)
+        np.minimum.at(label, label[two], low)
+        label = label[label]
+        if np.array_equal(label, before):
+            return label
+
+
+def _crowded(faces: npt.NDArray[np.int32]) -> tuple[I64, npt.NDArray[np.bool_], I64]:
+    """The half edges in order of their edge, which of them are not one clean pair or a lone
+    border, and the first half edge of every clean pair (its partner is the next one)."""
+    start, end = faces.ravel().astype(np.int64), np.roll(faces, -1, 1).ravel().astype(np.int64)
+    size = int(faces.max()) + 1
+    edge = np.minimum(start, end) * size + np.maximum(start, end)
+    order = np.argsort(edge, kind="stable")
+    _, first, count = np.unique(edge[order], return_index=True, return_counts=True)
+    pair = first[count == 2]
+    facing = start[order[pair]] == end[order[pair + 1]]
+    bad = np.repeat(count > 2, count)
+    bad[pair[~facing]] = bad[pair[~facing] + 1] = True
+    return order, bad, pair[facing]
+
+
+def separate(vertices: F32, faces: npt.NDArray[np.int32]) -> tuple[F32, npt.NDArray[np.int32]]:
+    """The same surface with every corner belonging to one sheet.
+
+    Surface nets joins sheets that pass through one cell: at an edge with four triangles, or
+    at a single point. `TextureMesh` finds colour seams from triangle to triangle and aborts
+    ("unordered_map::at") at a point it cannot walk around. Such points become two, in place.
+    """
+    for _ in range(4):
+        order, _, pair = _crowded(faces)
+        one, two = order[pair], order[pair + 1]
+        # Half edge h starts at corner h of the flat face list and ends at the next corner.
+        after = np.arange(faces.size).reshape(-1, 3)[:, [1, 2, 0]].ravel()
+        label = _merge(
+            faces.size, np.concatenate([one, after[one]]), np.concatenate([after[two], two])
+        )
+        used, compact = np.unique(label, return_inverse=True)
+        vertices = vertices[faces.ravel()[used]]
+        faces = compact.reshape(-1, 3).astype(np.int32)
+        order, bad, _ = _crowded(faces)
+        if not bad.any():
+            return vertices, faces
+        # A sheet that still meets itself along an edge: open it there.
+        faces = np.delete(faces, np.unique(order[bad] // 3), axis=0)
+    raise NoSurfaceError("the LiDAR surface folds onto itself")
+
+
 def write_ply(path: Path, vertices: F32, faces: npt.NDArray[np.int32]) -> None:
     head = (
         "ply\nformat binary_little_endian 1.0\n"
@@ -274,6 +328,6 @@ def write_ply(path: Path, vertices: F32, faces: npt.NDArray[np.int32]) -> None:
 def build(poses: Path, lidar: Path, target: Path, *, voxel: float, scale: float) -> dict[str, int]:
     with np.load(lidar) as planes:
         vertices, faces = fuse(sfm.read_model(poses), planes, voxel=voxel, scale=scale)
-    vertices, faces = drop_specks(vertices, faces)
+    vertices, faces = separate(*drop_specks(vertices, faces))
     write_ply(target, vertices, faces)
     return {"vertices": len(vertices), "faces": len(faces)}
