@@ -297,3 +297,143 @@ def test_first_tile_colours_match_held_out_frames_better_than_single_pixels() ->
     ]
     # 26.7 vs 25.6 dB when measured; the single-pixel colours are the old sampler.
     assert psnr(samples) >= psnr(single) + 0.5
+
+
+def envelope(packet: Packet, sensor: str = "phone", estimated: object = True) -> bytes:
+    import base64
+
+    return json.dumps(
+        {
+            "sensorId": sensor,
+            "estimated": estimated,
+            "packet": base64.b64encode(packet.encode()).decode(),
+        }
+    ).encode()
+
+
+def test_only_vision_or_the_named_sensor_can_supply_estimates() -> None:
+    from buildup.worker import estimated_geometry
+
+    p = Packet("pose", 1000, path(0))
+    body = envelope(p)
+    for identity in (
+        "sensor:other",
+        "viewer:phone",
+        "preview:phone",
+        "worker:abc",
+        "worker:vision:bad",
+    ):
+        assert estimated_geometry(identity, body, {"phone"}) is None
+    for identity in ("sensor:phone", "worker:vision"):
+        assert estimated_geometry(identity, body, set()) is None
+        for bad in (False, 1, "true", None):
+            assert estimated_geometry(identity, envelope(p, estimated=bad), {"phone"}) is None
+        assert estimated_geometry(identity, envelope(Packet("remove", 1000)), {"phone"}) is None
+        assert estimated_geometry(identity, body.ljust(15 * 1024), {"phone"}) is None
+        result = estimated_geometry(identity, body, {"phone"})
+        assert result and result[0] == "phone" and result[1].estimated
+
+
+async def test_estimated_pair_uses_normal_clocks_and_marks_stored_evidence() -> None:
+    from unittest.mock import AsyncMock
+
+    from buildup.worker import Builder, estimated_geometry
+
+    f = example()
+    cam = Camera(scanning=True)
+    cam.update("frame", json.dumps({"ms": f.ms, "k": f.k.tolist()}).encode())
+    depth = Packet("depth", f.ms, width=80, height=60, indices=tuple(f.depth.flat))
+    for sender, p in (("worker:vision", depth), ("sensor:phone", Packet("pose", f.ms, path(0)))):
+        body = envelope(p)
+        assert len(body) < 15 * 1024
+        routed = estimated_geometry(sender, body, {f.sensor})
+        assert routed
+        cam.geometry(routed[1])
+    assert cam.match(f.ms + 21) is None
+    match = await cam.match_video(f.ms)
+    assert match and match[3] and match[0] == f.ms
+    still = cam.still(
+        f.sensor,
+        json.dumps(
+            {"ms": f.ms, "k": f.k.tolist(), "pose": f.pose.tolist(), "jpeg": scan_still(f.rgb)}
+        ).encode(),
+    )
+    assert still and still.estimated
+    writer = AsyncMock()
+    await Builder(writer, None).add(still)
+    row = writer.commit.await_args.args[0]
+    assert row["provenance"] == "inferred"
+    assert row["evidenceRefs"] == [f.sensor, "estimated:true"]
+    tile = Tile([f, still], fit([f.samples()])).element()
+    assert "estimated:true" in tile["evidenceRefs"]
+
+
+def test_estimated_pose_interpolation_does_not_taint_later_measured_frames() -> None:
+    from buildup.worker import estimated_geometry
+
+    cam = Camera(scanning=True)
+    cam.update("frame", b'{"ms":1000,"k":[1,1,0.5,0.5]}')
+    cam.update("pose", Packet("pose", 990, path(0)).encode())
+    routed = estimated_geometry("worker:vision", envelope(Packet("pose", 1030, path(1))), {"phone"})
+    assert routed
+    cam.geometry(routed[1])
+    for stamp in (990, 1000):
+        cam.update("depth", Packet("depth", stamp, width=1, height=1, indices=(900,)).encode())
+    interpolated = cam.match(1000)
+    assert interpolated and interpolated[3]
+    measured = cam.match(990)
+    assert measured and not measured[3]
+
+
+async def test_room_uses_roster_and_only_full_mesh_reaches_archive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from buildup import worker
+
+    room = Mock()
+    monkeypatch.setattr(worker.rtc, "Room", lambda: room)
+    monkeypatch.setattr(worker, "join", AsyncMock())
+    monkeypatch.setattr(worker, "post", AsyncMock())
+    monkeypatch.setattr(asyncio.get_running_loop(), "add_signal_handler", Mock())
+    camera = Camera()
+    monkeypatch.setattr(worker, "Camera", lambda: camera)
+
+    async def inspect(room, archive, jobs, tasks):
+        for job in jobs:
+            job.close()
+        receive = dict(call.args for call in room.on.call_args_list)["data_received"]
+
+        def send(sender, topic, data):
+            receive(
+                SimpleNamespace(
+                    participant=SimpleNamespace(identity=sender, attributes={}),
+                    topic=topic,
+                    data=data,
+                )
+            )
+
+        body = envelope(Packet("pose", 1000, path(0)))
+        writer = archive.writer
+        writer.roster = {"phone"}
+        send("worker:vision", "geometry.v1", body)
+        assert not camera.poses
+        writer.roster_until = asyncio.get_running_loop().time() + 3
+        send("worker:vision", "geometry.v1", body)
+        send("worker:other", "geometry.v1", body)
+        assert len(camera.poses) == 1 and camera.poses[0].estimated
+        face = Packet("add", 1, values=(0, 0, 0, 1, 0, 0, 0, 1, 0), anchor=7, indices=(0, 1, 2))
+        send("sensor:phone", "mesh.preview.v1", face.encode())
+        send("worker:vision", "mesh", face.encode())
+        assert not archive.pending
+        face.kind = "update"
+        send("sensor:phone", "mesh", face.encode())
+        assert archive.pending["mesh:phone:7"].data == face.encode()
+        writer.retired.add("phone")
+        send("worker:vision", "geometry.v1", body)
+        assert len(camera.poses) == 1
+
+    monkeypatch.setattr(worker, "serve", inspect)
+    await worker.run("scene")

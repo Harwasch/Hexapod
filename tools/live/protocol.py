@@ -54,6 +54,8 @@ class Packet:
     indices: tuple[int, ...] = ()
     width: int = 0
     height: int = 0
+    # Receiver metadata from the authenticated geometry.v1 envelope only.
+    estimated: bool = False
 
     @property
     def topic(self) -> str:
