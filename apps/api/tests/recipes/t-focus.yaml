@@ -1,0 +1,14 @@
+# photo-mesh with a stand-in for the OpenMVS stage: the first two stages are the real ones,
+# which cannot run in a test, so a run finishes only if it takes them from a finished build.
+name: t-focus
+version: 1
+description: A Focus area run started from the scan's finished build.
+inputs: [upload]
+stages:
+  - id: normalize
+    impl: phone_frames
+    params: { capture_bundle: true, max_frames: 50 }
+  - id: pose
+    impl: colmap
+    params: { capture_bundle: true, arkit_refine: true }
+  - { id: mesh, impl: t_mesh_lods }
