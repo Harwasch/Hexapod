@@ -1,11 +1,33 @@
 import json
+import socket
+from ipaddress import ip_address
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from hub.config import generate
 from protocol import Packet
+from scripts.stack import port
 from sim.room import BASE, FIXED, export, path, render, world
+
+
+@pytest.mark.parametrize("kind", [socket.SOCK_STREAM, socket.SOCK_DGRAM])
+def test_room_port_probe_covers_livekit_media_interfaces(monkeypatch, kind):
+    dual = socket.has_dualstack_ipv6()
+
+    class Probe(socket.socket):
+        def bind(self, address):
+            super().bind(address)
+            # A loopback-only bind can succeed while another interface owns
+            # the same port. Check the actual reservation before it closes.
+            assert ip_address(self.getsockname()[0]).is_unspecified
+            if dual:
+                assert self.family == socket.AF_INET6
+                assert not self.getsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY)
+
+    monkeypatch.setattr(socket, "socket", Probe)
+    assert port(kind) > 0
 
 
 def test_room(tmp_path: Path) -> None:
