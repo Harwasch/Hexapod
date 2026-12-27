@@ -1,6 +1,6 @@
 import * as T from "three";
 import type { Context } from "./layer";
-import { calibrated, FADE_MS, freshness, lens, select, STALE_MS } from "./liveLens";
+import { calibrated, FADE_MS, freshness, lens, LIVE_SLOTS, select, STALE_MS } from "./liveLens";
 import { projected, type Slot } from "./projected";
 
 /** One depth map per selected camera. No readback or copies of the video. */
@@ -73,7 +73,12 @@ export function liveProjection({ renderer, cutaway, invalidate, cameraSource }: 
     feeds.set(id, feed);
     function present() {
       feed.presented = Date.now();
-      if (enabled && (active.has(id) || calibrated(cameraSource?.(id)?.calibration))) invalidate();
+      if (
+        enabled &&
+        (active.has(id) ||
+          (active.size < LIVE_SLOTS && calibrated(cameraSource?.(id)?.calibration)))
+      )
+        invalidate();
       feed.callback = feed.video.requestVideoFrameCallback(present);
     }
     if (typeof v.requestVideoFrameCallback === "function")
@@ -176,9 +181,7 @@ export function liveProjection({ renderer, cutaway, invalidate, cameraSource }: 
       }
     }
     // A withdrawing feed holds its slot through the short fade.
-    for (const id of select(new Set(active.keys()), [
-      ...new Set([...active.keys(), ...ready.keys()]),
-    ])) {
+    for (const id of select(active.keys(), ready.keys())) {
       const input = ready.get(id);
       let p = active.get(id);
       if (!p && input) {

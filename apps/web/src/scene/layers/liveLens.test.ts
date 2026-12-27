@@ -40,7 +40,7 @@ test("a repeated capture or a frozen decoder fades to zero by two seconds", () =
   expect(freshness(2000, 2000)).toBe(0);
   expect(freshness(2000, 2001, 2000)).toBe(0);
   expect(select(new Set([2, 3, 4]), [1, 2, 3, 4])).toEqual([2, 3, 4]);
-  expect(select(new Set([2, 3, 4]), [1, 3, 4, 5])).toEqual([3, 4, 1]);
+  expect(select(new Set([3, 4]), [1, 3, 4, 5])).toEqual([3, 4, 1]);
 });
 
 test("the depth camera shares the off-centre lens, with undistorted rays and nearest depth first", () => {

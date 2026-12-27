@@ -31,9 +31,10 @@ test("camera depth follows the scan and calibration, never video ticks, and rele
     getRenderTarget: () => null,
     setRenderTarget: vi.fn(),
   };
+  const invalidate = vi.fn();
   const layer = liveProjection({
     renderer,
-    invalidate: vi.fn(),
+    invalidate,
     cameraSource: () => source,
   } as unknown as Context);
   const surface = new T.Group();
@@ -41,6 +42,7 @@ test("camera depth follows the scan and calibration, never video ticks, and rele
   wall.userData.pick = true;
   surface.add(wall, new T.Mesh());
   const disposed = vi.spyOn(wall.geometry, "dispose");
+  const callbacks = new Map<string, VideoFrameRequestCallback>();
   try {
     for (const id of ["a", "b", "c", "d"]) {
       const video = document.createElement("video");
@@ -49,12 +51,24 @@ test("camera depth follows the scan and calibration, never video ticks, and rele
         videoHeight: { value: 360 },
         readyState: { value: 3 },
       });
+      if (id === "d") {
+        video.requestVideoFrameCallback = (fn) => {
+          callbacks.set(id, fn);
+          return 1;
+        };
+        video.cancelVideoFrameCallback = () => {
+          callbacks.delete(id);
+        };
+      }
       layer.video(id, video);
     }
     layer.project(surface);
     vi.advanceTimersByTime(500);
     layer.project(surface);
     expect(render).toHaveBeenCalledTimes(3);
+    invalidate.mockClear();
+    callbacks.get("d")?.(0, {} as VideoFrameCallbackMetadata);
+    expect(invalidate).not.toHaveBeenCalled();
     surface.position.x++;
     layer.project(surface);
     expect(render).toHaveBeenCalledTimes(6);
@@ -81,5 +95,6 @@ test("camera depth follows the scan and calibration, never video ticks, and rele
     layer.dispose();
     vi.useRealTimers();
   }
+  expect(callbacks.size).toBe(0);
   expect(disposed).not.toHaveBeenCalled();
 });

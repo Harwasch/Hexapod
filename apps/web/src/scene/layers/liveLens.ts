@@ -24,12 +24,9 @@ export function freshness(now: number, capture?: number, presented?: number) {
   return T.MathUtils.clamp((STALE_MS - (now - Math.min(capture, presented))) / FADE_MS, 0, 1);
 }
 
-/** Keep incumbents while fresh so a fourth publisher cannot cause cycling. */
-export function select<T>(active: Set<T>, ready: T[]) {
-  return [...ready.filter((x) => active.has(x)), ...ready.filter((x) => !active.has(x))].slice(
-    0,
-    LIVE_SLOTS,
-  );
+/** Even a fading camera occupies a slot. Keep the others in arrival order. */
+export function select<T>(active: Iterable<T>, ready: Iterable<T>) {
+  return [...new Set([...active, ...ready])].slice(0, LIVE_SLOTS);
 }
 
 export function calibrated(cal?: Calibration | null): cal is Calibration {
