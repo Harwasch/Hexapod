@@ -33,7 +33,12 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 class Release:
     def __init__(self, origin, operator, phone):
         self.base = origin.rstrip("/") + "/api/v1"
-        self.keys = {"operator": operator, "phone": phone, "none": "", "made-up": "junk"}
+        self.keys = {
+            "operator": operator,
+            "phone": phone,
+            "none": "",
+            "made-up": "junk",
+        }
         self.failed = False
         self.opener = urllib.request.build_opener(NoRedirect())
 
@@ -104,9 +109,15 @@ class Release:
                     self.get(f"/captures/{c['id']}{tail}", who)[0] for c in captures[:40]
                 )
                 # An upload with no finished build of that kind answers 404 or 409.
-                fine = set(seen) <= ({200} if not tail else {200, 302, 303, 307, 404, 409})
+                allowed = {200} if not tail else {200, 302, 303, 307, 404, 409}
+                if who == "phone" and not tail:
+                    # This check is a new phone: another phone's upload answers 404 and one
+                    # no phone made answers 401 (services/phone_access.py).
+                    allowed = {200, 401, 404}
+                fine = 200 in seen and set(seen) <= allowed if not tail else set(seen) <= allowed
                 self.say(
-                    fine, f"{who} key reads uploads {tail or '/'}: {dict(sorted(seen.items()))}"
+                    fine,
+                    f"{who} key reads uploads {tail or '/'}: {dict(sorted(seen.items()))}",
                 )
 
 
@@ -115,7 +126,10 @@ def main(argv=None):
     parser.add_argument("--api", required=True)
     parser.add_argument("--check", choices=("before", "access"), required=True)
     args = parser.parse_args(argv)
-    operator, phone = os.environ.get("API_WRITE_TOKEN"), os.environ.get("PHONE_API_TOKEN")
+    operator, phone = (
+        os.environ.get("API_WRITE_TOKEN"),
+        os.environ.get("PHONE_API_TOKEN"),
+    )
     if not operator or not phone:
         print("FAIL API_WRITE_TOKEN and PHONE_API_TOKEN are required")
         return 1
