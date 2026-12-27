@@ -65,7 +65,7 @@ async def test_only_registered_fixed_latest_reaches_v14(monkeypatch, kind):
         now += 500
         r.receive("a", IMAGE[::-1], now)
         await people.tick(FLOOR)
-    assert detector.call_count == 3
+    assert detector.call_count == 1
     r.calibrate([sensor("a", kind, "lost")])
     remove, lost = await people.tick(FLOOR)
     assert remove["id"] == element["id"] and lost["event"]["kind"] == "lost"
@@ -176,3 +176,48 @@ def test_miss_does_not_refresh_last_seen():
     assert first["element"]["id"] == again["element"]["id"]
     assert again["element"]["id"].startswith("seen-")
     assert again["effectiveAt"] == instant(2000)
+
+
+async def test_change_gate_runs_in_debt_and_ignores_walk_past_and_exposure(monkeypatch):
+    now = 1000
+    monkeypatch.setattr("change.people.ms", lambda: now)
+    detector = Mock(return_value=[])
+    people = People(detector)
+    people.calibrate([sensor("a"), sensor("b")])
+    room = np.tile(np.arange(96, dtype=np.uint8), (54, 1))[:, :, None].repeat(3, axis=2)
+    changed = room.copy()
+    changed[20:32, 40:55] += 80
+
+    async def sample(image):
+        nonlocal now
+        now += 500
+        people.offer("a", now, image, None, None)
+        return await people.tick(FLOOR)
+
+    for _ in range(10):
+        assert not await sample(room)
+    assert detector.call_count == 1
+    people.credit = -5
+    assert not await sample(room * 2 + 10)
+    assert people.watches["a"].latest is None
+    assert not await sample(changed)
+    assert people.watches["a"].latest is not None
+    people.credit = 5
+    detector.return_value = [PERSON]
+    for _ in range(9):
+        await sample(changed)
+    detector.return_value = []
+    for _ in range(10):
+        assert not any(op.get("event", {}).get("kind") == "changed" for op in await sample(room))
+    # No detector hit for a passing object, but it disappears before settling.
+    for image in [changed, changed, *([room] * 10)]:
+        assert not await sample(image)
+    for _ in range(6):
+        assert not await sample(changed)
+    (op,) = await sample(changed)
+    assert op["event"]["kind"] == "changed"
+    assert op["event"]["elementRefs"] == []
+    assert op["event"]["time"] == instant(now)
+    assert op["event"]["payload"]["evidenceRefs"] == [f"a:{now}"]
+    for _ in range(9):
+        assert not await sample(changed)

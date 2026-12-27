@@ -13,6 +13,17 @@ from change.view import Camera
 from movers.detector import Detection
 
 
+def different(reference: np.ndarray, gray: np.ndarray) -> bool:
+    # Fit a global exposure gain and offset. Ignore isolated IR speckle.
+    x, y = reference.astype(np.float32), gray.astype(np.float32)
+    x -= x.mean()
+    y -= y.mean()
+    variance = (x * x).mean()
+    gain = np.clip((x * y).mean() / variance, 0.25, 4.0) if variance > 16 else 1.0
+    mask = (np.abs(y - gain * x) > 16).astype(np.uint8)
+    return bool(cv2.boxFilter(mask, cv2.CV_16U, (4, 4), normalize=False).max() >= 9)
+
+
 class Trigger:
     """Compare to the last wake so slow movement accumulates. Bound the settling tail."""
 
@@ -23,17 +34,9 @@ class Trigger:
     def wake(self, rgb: np.ndarray) -> bool:
         small = cv2.resize(rgb, (96, 54), interpolation=cv2.INTER_AREA)
         gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY)
-        changed = self.reference is None
-        if self.reference is not None:
-            diff = gray.astype(np.int16) - self.reference
-            # An auto-exposure step shifts the entire field. Require a coherent
-            # local residual after removing that offset, not scattered IR speckle.
-            residual = np.abs(diff - int(np.median(diff)))
-            mask = (residual > 16).astype(np.uint8)
-            changed = bool(cv2.boxFilter(mask, cv2.CV_16U, (4, 4), normalize=False).max() >= 9)
-        if changed:
+        if self.reference is None or different(self.reference, gray):
+            self.tail = 0 if self.reference is None else 2
             self.reference = gray
-            self.tail = 2
             return True
         if self.tail:
             self.tail -= 1

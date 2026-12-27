@@ -10,8 +10,8 @@ def test_exposure_noise_and_slow_motion():
     gate = Trigger()
     rng = np.random.default_rng(91)
     room = rng.integers(30, 150, (180, 320, 3), dtype=np.uint8)
-    for _ in range(3):
-        assert gate.wake(room)
+    assert gate.wake(room)
+    assert not gate.wake(room)
     for exposure in [0, 20, 45, 60] * 5:
         assert not gate.wake(room + exposure + rng.integers(0, 10, room.shape, dtype=np.uint8))
     wakes = []

@@ -12,7 +12,7 @@ from change.geometry import Box
 from change.worker import Message, event, instant, upsert
 from link import ms
 from movers.detector import Detection, Detector
-from movers.single import GAP_MS, Mount, Tracks, Trigger
+from movers.single import GAP_MS, Mount, Tracks, Trigger, different
 from register.check import drifted
 
 PERIOD = 500
@@ -29,6 +29,52 @@ class Watch:
     latest: tuple[int, np.ndarray] | None = None
     received: int = -1
     checked: int = -1
+    served: int = -1
+    changed: int = -1
+    background: np.ndarray | None = None
+    clear: bool = False
+    awake: bool = False
+
+    def sample(self) -> None:
+        # Keep sampling during CPU debt. Coalesce multiple wakes into one turn.
+        if self.latest is None:
+            return
+        stamp, rgb = self.latest
+        if self.checked >= 0 and stamp - self.checked < PERIOD:
+            return
+        self.checked = stamp
+        previous = self.gate.reference
+        if self.gate.wake(rgb):
+            if self.gate.reference is not previous:
+                self.changed = stamp
+                self.clear = False
+            self.awake = True
+        if not self.awake:
+            self.latest = None
+
+    def settled(self, sid: str) -> Message | None:
+        # Only compare clear views confirmed by detection. A passer-by may
+        # wake the model without leaving any lasting scene change.
+        view = self.gate.reference
+        if not self.clear or view is None or self.checked - self.changed < 3000:
+            return None
+        self.clear = False
+        previous, self.background = self.background, view
+        if previous is None or not different(previous, view):
+            return None
+        return {
+            "op": "event",
+            "event": {
+                "kind": "changed",
+                "elementRefs": [],
+                "time": instant(self.checked),
+                "payload": {
+                    "label": "Camera view",
+                    "provenance": "inferred",
+                    "evidenceRefs": [f"{sid}:{self.checked}"],
+                },
+            },
+        }
 
     def observe(
         self, sid: str, stamp: int, boxes: list[Detection], surfaces: list[Box]
@@ -71,7 +117,7 @@ class People:
         self.loading: asyncio.Task[None] | None = None
         self.watches: dict[str, Watch] = {}
         self.sources: set[str] = set()
-        self.removed: list[Message] = []
+        self.pending: list[Message] = []
         self.retry_at = 0
         # Four shared vCPUs give 0.25 sustained cores across all workers.
         # Reserve most of that for registration, decoding and the second scene.
@@ -81,13 +127,13 @@ class People:
     def reset(self) -> None:
         # Writer.load recovers any previously committed tracks from the snapshot.
         self.watches.clear()
-        self.removed.clear()
+        self.pending.clear()
 
     def retire(self, sid: str) -> None:
         old = self.watches.pop(sid, None)
         if old:
             for track in old.tracks.active:
-                self.removed.extend(lost(track.key, track.kind, max(ms(), old.received)))
+                self.pending.extend(lost(track.key, track.kind, max(ms(), old.received)))
 
     def calibrate(self, roster: list[dict]) -> None:
         sources = {
@@ -126,8 +172,7 @@ class People:
             self.retire(sid)
             return
         watch.received = stamp
-        if watch.checked < 0 or stamp - watch.checked >= PERIOD:
-            watch.latest = (stamp, rgb)
+        watch.latest = (stamp, rgb)
 
     def pause(self, exc: Exception) -> None:
         logging.getLogger(__name__).warning("Detection paused (%s)", type(exc).__name__)
@@ -149,11 +194,14 @@ class People:
             if watch.received >= 0 and now - watch.received > STALE:
                 self.retire(sid)
                 continue
+            watch.sample()
+            if change := watch.settled(sid):
+                self.pending.append(change)
             for track in watch.tracks.active.copy():
                 if track.missed and now - track.stamp > GAP_MS:
-                    self.removed.extend(lost(track.key, track.kind, now))
+                    self.pending.extend(lost(track.key, track.kind, now))
                     watch.tracks.active.remove(track)
-        ops, self.removed = self.removed, []
+        ops, self.pending = self.pending, []
         clock = time.monotonic()
         self.credit = min(5.0, self.credit + 0.08 * (clock - self.refill))
         self.refill = clock
@@ -162,20 +210,21 @@ class People:
         # A cold download must not hold a frame, delay roster refresh or
         # block the existing change engine. Take the newest frame when ready.
         if self.detector is None:
-            if self.loading is None and any(w.latest for w in self.watches.values()):
+            if self.loading is None and any(w.awake for w in self.watches.values()):
                 self.loading = asyncio.create_task(self.load())
             return ops
         # Oldest service time first. No FIFO behind an inference or an HTTP write.
-        for sid, watch in sorted(self.watches.items(), key=lambda item: item[1].checked):
-            if watch.latest is None:
+        for sid, watch in sorted(self.watches.items(), key=lambda item: item[1].served):
+            if watch.latest is None or not watch.awake:
                 continue
             stamp, rgb = watch.latest
-            watch.latest = None
+            if watch.served >= 0 and stamp - watch.served < PERIOD:
+                continue
             if now - stamp > 500:
                 continue
-            watch.checked = stamp
-            if not watch.gate.wake(rgb):
-                continue
+            watch.latest = None
+            watch.awake = False
+            watch.served = stamp
             start = time.process_time()
             try:
                 boxes = await asyncio.to_thread(self.detector, rgb)
@@ -188,6 +237,8 @@ class People:
                 if ms() - stamp > STALE:
                     self.retire(sid)
                 else:
+                    if stamp >= watch.changed:
+                        watch.clear = not boxes
                     ops.extend(watch.observe(sid, stamp, boxes, surfaces))
             break
         return ops
