@@ -19,7 +19,7 @@ import time
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from app.config import Settings, get_settings
 from app.schemas.agent import (
@@ -1427,6 +1427,7 @@ class ClaudePlanner:
             response = self._client.messages.parse(
                 model=self._settings.anthropic_model,
                 max_tokens=16000,
+                output_config={"effort": "medium"},
                 system=SYSTEM_PROMPT,
                 messages=[{"role": "user", "content": "\n\n".join(parts)}],
                 output_format=ModelPlanDraft,
@@ -1443,9 +1444,12 @@ class ClaudePlanner:
             ) from exc
         except anthropic.APIConnectionError as exc:
             raise PlannerError(502, "The planning model could not be reached.") from exc
+        except ValidationError as exc:
+            # Cut off or schema_enforcement_failed: a 200 whose text is not the schema's JSON.
+            raise PlannerError(502, "The planning model returned no usable plan.") from exc
         if response.stop_reason == "refusal":
             raise PlannerError(422, "The planning model declined this goal.")
-        parsed = response.parsed_output
+        parsed = response.parsed_output if response.stop_reason == "end_turn" else None
         if parsed is None:
             raise PlannerError(502, "The planning model returned no plan.")
         return self._to_draft(parsed, request, budget)

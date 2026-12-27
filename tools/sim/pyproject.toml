@@ -1,0 +1,44 @@
+[project]
+name = "worldops-sim"
+version = "0.1.0"
+description = "Turn a scanned place into a physics-ready MuJoCo scene that robots can run in."
+requires-python = ">=3.12"
+dependencies = [
+  # The engine. Same major version as the browser build (@mujoco/mujoco 4.2.0), so a model
+  # built here loads there.
+  "mujoco>=4.2,<4.3",
+  "numpy>=1.26",
+  "scipy>=1.13",
+  # Mesh reading, normals, decimation and ray tests.
+  "trimesh>=4.4",
+  "fast-simplification>=0.1.7",
+  # Convex decomposition for movable and fixed objects (MIT). MuJoCo wraps any mesh in its
+  # convex hull, so a chair or table must arrive as convex parts or its gaps fill in.
+  "coacd>=1.0.5",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.4", "ruff>=0.13", "mypy>=1.18", "shapely>=2.1", "mapbox-earcut>=1.0"]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["bench"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "N", "SIM", "RUF", "T20"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["worldops_sim"]
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+exclude = ["bench/"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

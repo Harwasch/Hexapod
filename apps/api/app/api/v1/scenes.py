@@ -6,6 +6,7 @@ import hmac
 import logging
 import re
 from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Annotated, Any
 from uuid import UUID, uuid4
@@ -23,12 +24,14 @@ from fastapi import (
 )
 from livekit import api
 from pydantic import AwareDatetime
-from sqlalchemy import String, cast, func, select, text, tuple_
+from sqlalchemy import Select, String, cast, func, select, text, tuple_
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session, defer, sessionmaker
 
+from app.api import gate
 from app.api.deps import DbSession, RequireWriteOrPhoneKey, SettingsDep, require_scene_operator
-from app.api.scene_access import RequireBuild, Scope, viewer
+from app.api.scene_access import RequireBuild, Scope, Viewer, viewer
+from app.config import Settings
 from app.models import Capture
 from app.models.base import utcnow
 from app.models.scene import (
@@ -44,8 +47,11 @@ from app.models.scene import (
 from app.schemas import scene as s
 from app.services import (
     activity,
+    blob_store,
     browser_pairing,
+    held_split,
     keyframes,
+    live_builders,
     live_wake,
     place_graph,
     place_lod,
@@ -266,8 +272,15 @@ def create_scene(value: s.SceneCreate, db: DbSession) -> s.SceneRead:
     return describe(db, row)
 
 
+def owned(stmt: Select[Any], request: Request, db: Session) -> Select[Any]:
+    """Only the caller's own places, plus any a customer let us into (gate.SupportGrant)."""
+    owners, granted = gate.visible_owners(request, db)
+    return stmt.where(Scene.owner_id.in_(owners) | Scene.id.in_(granted))
+
+
 @router.get("")
 def scenes(
+    request: Request,
     db: DbSession,
     device: Scope,
     capture_id: Annotated[UUID | None, Query(alias="captureId")] = None,
@@ -277,7 +290,7 @@ def scenes(
         return []
     if deleted:
         # The restore list: soft-deleted places not yet purged, newest first.
-        trash = select(Scene).where(Scene.deleted_at.is_not(None))
+        trash = owned(select(Scene).where(Scene.deleted_at.is_not(None)), request, db)
         rows = []
         for row in db.scalars(trash.order_by(Scene.deleted_at.desc())):
             item = s.SceneRead.model_validate(row)
@@ -285,7 +298,11 @@ def scenes(
                 item.restore_until = row.deleted_at + place_retention.RETENTION
             rows.append(item)
         return rows
-    stmt = select(Scene).where(Scene.deleted_at.is_(None)).order_by(Scene.created_at.desc())
+    stmt = owned(
+        select(Scene).where(Scene.deleted_at.is_(None)).order_by(Scene.created_at.desc()),
+        request,
+        db,
+    )
     if device:
         stmt = stmt.where(Scene.id.in_(browser_pairing.places(device)))
     if capture_id:
@@ -426,7 +443,9 @@ async def room_sensors(settings: SettingsDep) -> list[tuple[UUID, UUID]]:
 
 
 @router.get("/starts")
-def scan_starts(device: Scope, db: DbSession, response: Response) -> list[tuple[UUID, UUID]]:
+def scan_starts(
+    request: Request, device: Scope, db: DbSession, response: Response
+) -> list[tuple[UUID, UUID]]:
     """Short overlapping window for visible lists. No room RPC or snapshot reads."""
     response.headers["Cache-Control"] = "no-store"
     stmt = (
@@ -446,25 +465,61 @@ def scan_starts(device: Scope, db: DbSession, response: Response) -> list[tuple[
         .order_by(SceneScan.started_at.desc(), SceneScan.id.desc())
         .limit(16)
     )
+    stmt = owned(stmt, request, db)
     if device:
         stmt = stmt.where(Scene.id.in_(browser_pairing.places(device)))
     return [(place, scan) for place, scan in db.execute(stmt)]
 
 
+@dataclass(frozen=True)
+class LiveBuilder:
+    name: str
+    slots: int
+    held: frozenset[UUID]
+
+
+def live_builder(
+    request: Request, settings: SettingsDep, credentials: Viewer
+) -> LiveBuilder | None:
+    """The scene services machine polling, if it is one (tools/live/supervisor).
+
+    Read from the raw headers, not declared: this is between two of our own services, not
+    part of the public contract. Only the write token, or the live services' own key once
+    the sign-in gate has checked it (`caller.service`), may take scans. From anyone else
+    the headers mean nothing.
+    """
+    name = request.headers.get("x-live-builder")
+    if name is None or credentials is None or not settings.api_write_token:
+        return None
+    if getattr(
+        getattr(request.state, "caller", None), "service", None
+    ) != "live" and not hmac.compare_digest(
+        credentials.credentials.encode(), settings.api_write_token.encode()
+    ):
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name):
+        raise InvalidInputError("Invalid builder")
+    try:
+        slots = int(request.headers.get("x-live-builder-slots", "1"))
+        held = request.headers.get("x-live-builder-scenes", "")
+        return LiveBuilder(name, slots, frozenset(UUID(i) for i in held.split(",") if i))
+    except ValueError:
+        raise InvalidInputError("Invalid builder") from None
+
+
 @router.get("/active")
 def active_scenes(
+    request: Request,
     device: Scope,
     db: DbSession,
     present: Annotated[list[tuple[UUID, UUID]], Depends(room_sensors)],
     response: Response,
+    settings: SettingsDep,
+    builder: Annotated[LiveBuilder | None, Depends(live_builder)],
 ) -> list[UUID]:
-    # The supervisor stays up for its idle window after the last wake (live_wake).
-    age = live_wake.WAKER.wanted_age()
-    if age is not None:
-        response.headers["X-Live-Wanted-Age"] = str(int(age))
-    # stopped_at ends recording only. A parked phone or fixed camera may still observe.
     if not present:
-        return []
+        return assigned(builder, [], response, settings)
+    # stopped_at ends recording only. A parked phone or fixed camera may still observe.
     stmt = (
         select(Sensor.scene_id)
         .join(Scene, Scene.id == Sensor.scene_id)
@@ -478,9 +533,30 @@ def active_scenes(
         .group_by(Sensor.scene_id)
         .order_by(func.min(Sensor.registered_at), Sensor.scene_id)
     )
+    stmt = owned(stmt, request, db)
     if device:
         stmt = stmt.where(Scene.id.in_(browser_pairing.places(device)))
-    return list(db.scalars(stmt))
+    return assigned(builder, list(db.scalars(stmt)), response, settings)
+
+
+def assigned(
+    builder: LiveBuilder | None, active: list[UUID], response: Response, settings: Settings
+) -> list[UUID]:
+    """What this caller is told: a builder only its own scans, anyone else all of them."""
+    keep_warm = True
+    if builder:
+        # One builder per scan (live_builders). The echo tells it so; without it a pool
+        # would all build the same scans.
+        response.headers["X-Live-Builder"] = builder.name
+        mine = live_builders.BUILDERS.assign(builder.name, builder.slots, builder.held, active)
+        if mine.short:
+            live_wake.WAKER.nudge(settings)
+        active, keep_warm = mine.scenes, mine.spare
+    # The supervisor stays up for its idle window after the last wake (live_wake).
+    age = live_wake.WAKER.wanted_age()
+    if age is not None and keep_warm:
+        response.headers["X-Live-Wanted-Age"] = str(int(age))
+    return active
 
 
 @router.delete("/{scene_id}", dependencies=operator, status_code=204)
@@ -689,6 +765,9 @@ def append(
             ):
                 raise ConflictError("Element changed since preview was built")
         if value.op == "upsert" and value.element:
+            edited = any(getattr(value.element, name) not in (None, False) for name in s.MODEL_ONLY)
+            if edited and not target.startswith(MODEL_PREFIX):
+                raise InvalidInputError("Only agent model objects carry edits and object hints")
             if value.element.received_ms is None:
                 # One server clock for every sensor: stamp receipt here.
                 value.element.received_ms = int(now.timestamp() * 1000)
@@ -698,7 +777,8 @@ def append(
                     id=key,
                     version=head.version,
                     created_at=effective,
-                    data=value.element.model_dump(),
+                    # Other elements' rows stay as they were before model edits existed.
+                    data=value.element.model_dump(exclude=None if edited else set(s.MODEL_ONLY)),
                 )
             )
     elif value.op == "event":
@@ -936,6 +1016,12 @@ def room_grant(
     scene(db, scene_id)
     if getattr(request.state, "browser_device", None) and value.role != "viewer":
         raise UnauthorizedError("Viewer only")
+    caller = gate.caller_of(request)
+    if caller.kind == "customer" and value.role != "viewer":
+        # Phone scanning as a customer comes with the phone's sign-in.
+        raise ForbiddenError("Viewer only")
+    if caller.place_key is not None and value.role != "sensor":
+        raise ForbiddenError("This key can only join as a camera.")
     if value.worker and (value.role != "worker" or not operator_token(request, settings)):
         # The operator token the live services hold; never a phone, browser or agent.
         raise ForbiddenError("Only the live services join as a named worker.")
@@ -971,7 +1057,7 @@ def visible_preview(
 
 def preview_pixels(db: Session, row: ScenePreview) -> bytes:
     scene_id, version = row.scene_id, row.version
-    content = row.content
+    content = blob_store.read(row)
     if content[:4] == b"T2KF":
         # Old video keyframes are turned and clipped; every reader gets sensor pixels.
         element = db.scalar(
@@ -994,9 +1080,17 @@ def preview(
     scene_id: UUID,
     version: int,
     db: DbSession,
+    settings: SettingsDep,
     max: Annotated[int | None, Query(ge=32, le=place_lod.PHOTO_MAX)] = None,
 ) -> Response:
-    row = visible_preview(db, scene_id, version, lazy=max is not None)
+    redirect = settings.preview_redirect
+    row = visible_preview(db, scene_id, version, lazy=max is not None or redirect)
+    if redirect and (url := blob_store.presigned_url(row)):
+        # A finished model in object storage: the browser fetches it from the bucket,
+        # not through this machine. The link lasts minutes; nothing caches it.
+        return Response(
+            status_code=307, headers={"Location": url, "Cache-Control": "private, no-store"}
+        )
     built = keyframes.peek((str(scene_id), version, max)) if max else None
     content = built if built is not None else preview_pixels(db, row)
     if built is None and max and content.startswith(b"T2KF"):
@@ -1006,14 +1100,11 @@ def preview(
             content,
             lambda: place_lod.small_keyframe(content, longest),
         )
-    return Response(
-        content,
-        media_type="application/octet-stream",
-        headers={
-            "Cache-Control": "private, no-store",
-            "X-Content-Type-Options": "nosniff",
-        },
-    )
+    headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+    if max is None:
+        # The held-out split's input: the stored bytes, before any read-time correction.
+        headers[held_split.HEADER] = held_split.digest(row.content).hex()
+    return Response(content, media_type="application/octet-stream", headers=headers)
 
 
 @router.post("/phone/{scan_id}/stop", dependencies=[RequireWriteOrPhoneKey])

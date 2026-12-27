@@ -7,6 +7,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, BackgroundTasks, Query, Request, status
 from fastapi.responses import RedirectResponse
 
+from app.api import gate
 from app.api.deps import (
     DbSession,
     PhoneCaptureScope,
@@ -66,10 +67,14 @@ Offset = Annotated[int, Query(ge=0)]
 
 
 @router.get("", response_model=list[CaptureRead], summary="List captures, newest first")
-def list_captures(db: DbSession, limit: Limit = 50, offset: Offset = 0) -> list[CaptureRead]:
+def list_captures(
+    request: Request, db: DbSession, limit: Limit = 50, offset: Offset = 0
+) -> list[CaptureRead]:
     return [
         capture_service.capture_to_read(c)
-        for c in capture_service.list_captures(db, limit=limit, offset=offset)
+        for c in capture_service.list_captures(
+            db, limit=limit, offset=offset, owners=gate.list_owners(request, db)
+        )
     ]
 
 

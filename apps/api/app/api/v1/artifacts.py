@@ -3,8 +3,9 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
 
+from app.api import gate
 from app.api.deps import DbSession
 from app.models.enums import ArtifactKind
 from app.schemas.job import ArtifactRow
@@ -24,6 +25,7 @@ router = APIRouter(prefix="/artifacts", tags=["artifacts"])
     ),
 )
 def list_artifacts(
+    request: Request,
     db: DbSession,
     kind: Annotated[ArtifactKind | None, Query()] = None,
     job_id: Annotated[uuid.UUID | None, Query(alias="jobId")] = None,
@@ -40,4 +42,5 @@ def list_artifacts(
         unreferenced=unreferenced,
         limit=limit,
         offset=offset,
+        owners=gate.list_owners(request, db),
     )

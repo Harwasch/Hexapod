@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import type { Element } from "../src/scene/store";
 import type { components } from "@twin/contracts";
+import { pick as pickView } from "./sceneViews";
 
 type PlaceScenes = components["schemas"]["PlaceScenes"];
 type Placement = components["schemas"]["PlaceSceneRead"]["placement"];
@@ -160,7 +161,7 @@ test("an approximate scene draws faint in its ring, slides when placed, and is n
   await page.goto("/scene.html#" + scene.id);
   const stage = page.locator(".stage");
   // The surfaces show in Shape; Real has no photos in this fixture.
-  await page.locator("nav").getByRole("button", { name: "Shape", exact: true }).click();
+  await pickView(page, "Shape");
   await expect(stage).toHaveAttribute("data-mesh-visible", "true");
   // Both scans' surfaces are drawn; only the approximate one is faint, in one ring.
   await expect(stage).toHaveAttribute("data-mesh", "2");

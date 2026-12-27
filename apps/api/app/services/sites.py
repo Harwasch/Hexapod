@@ -86,7 +86,7 @@ def _area_m2() -> Any:
     return func.ST_Area(func.geography(Site.boundary))
 
 
-def list_sites_with_area(db: Session) -> list[tuple[Site, float]]:
+def list_sites_with_area(db: Session, *, owners: Sequence[uuid.UUID]) -> list[tuple[Site, float]]:
     """Every site with its area, in one query plus the two eager loads.
 
     `GET /sites` used to ask PostGIS for each site's area separately -- one query per
@@ -95,6 +95,7 @@ def list_sites_with_area(db: Session) -> list[tuple[Site, float]]:
     """
     stmt = (
         select(Site, _area_m2())
+        .where(Site.owner_id.in_(owners))
         .options(selectinload(Site.assets), selectinload(Site.bookmarks))
         .order_by(Site.created_at.asc())
     )

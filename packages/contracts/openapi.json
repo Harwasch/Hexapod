@@ -167,9 +167,50 @@
         "title": "ActivitySpan",
         "type": "object"
       },
+      "AgeConfirmation": {
+        "properties": {
+          "confirmed": {
+            "title": "Confirmed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "confirmed"
+        ],
+        "title": "AgeConfirmation",
+        "type": "object"
+      },
       "AgentEnabled": {
         "additionalProperties": false,
         "properties": {
+          "consentAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Consentat"
+          },
+          "consentSource": {
+            "anyOf": [
+              {
+                "enum": [
+                  "simulator",
+                  "web",
+                  "api"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Consentsource"
+          },
           "enabled": {
             "title": "Enabled",
             "type": "boolean"
@@ -185,7 +226,7 @@
         "additionalProperties": false,
         "properties": {
           "agentEnabled": {
-            "default": true,
+            "default": false,
             "title": "Agentenabled",
             "type": "boolean"
           },
@@ -230,10 +271,21 @@
           "steps": {
             "default": [],
             "items": {
-              "$ref": "#/components/schemas/Step"
+              "$ref": "#/components/schemas/StepRecord"
             },
             "title": "Steps",
             "type": "array"
+          },
+          "stepsBefore": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stepsbefore"
           },
           "tasks": {
             "default": [],
@@ -253,6 +305,30 @@
           }
         },
         "title": "AgentStatus",
+        "type": "object"
+      },
+      "AgentSwitch": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "source": {
+            "default": "api",
+            "enum": [
+              "simulator",
+              "web",
+              "api"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "AgentSwitch",
         "type": "object"
       },
       "AlignmentCapRead": {
@@ -5920,6 +5996,51 @@
         "title": "CommandResult",
         "type": "object"
       },
+      "ComparePair": {
+        "additionalProperties": false,
+        "description": "One held-out camera: its photo and the judge's render of the version, as 15-minute\nlinks, with that camera's measurements where the version kept them.",
+        "properties": {
+          "before": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Metrics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "photoUrl": {
+            "title": "Photourl",
+            "type": "string"
+          },
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          },
+          "renderUrl": {
+            "title": "Renderurl",
+            "type": "string"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Metrics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "ref",
+          "photoUrl",
+          "renderUrl"
+        ],
+        "title": "ComparePair",
+        "type": "object"
+      },
       "Comparison": {
         "additionalProperties": false,
         "properties": {
@@ -7416,6 +7537,16 @@
             "title": "Bounds",
             "type": "array"
           },
+          "box": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OrientedBox"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "class": {
             "maxLength": 160,
             "minLength": 1,
@@ -7441,6 +7572,46 @@
             "title": "Evidencerefs",
             "type": "array"
           },
+          "footprint": {
+            "anyOf": [
+              {
+                "items": {
+                  "items": {
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Footprint"
+          },
+          "hidden": {
+            "default": false,
+            "title": "Hidden",
+            "type": "boolean"
+          },
+          "hinge": {
+            "anyOf": [
+              {
+                "enum": [
+                  "left",
+                  "right",
+                  "top"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hinge"
+          },
           "id": {
             "maxLength": 160,
             "minLength": 1,
@@ -7465,6 +7636,54 @@
               }
             ],
             "title": "Lod"
+          },
+          "material": {
+            "anyOf": [
+              {
+                "enum": [
+                  "wood",
+                  "metal",
+                  "fabric",
+                  "soil",
+                  "stone",
+                  "glass",
+                  "plastic",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Material"
+          },
+          "movable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Movable"
+          },
+          "offset": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 7,
+                "minItems": 7,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offset"
           },
           "parts": {
             "anyOf": [
@@ -7495,7 +7714,8 @@
               "observed",
               "inferred",
               "predicted",
-              "unknown"
+              "unknown",
+              "edited"
             ],
             "title": "Provenance",
             "type": "string"
@@ -7576,6 +7796,16 @@
             "title": "Bounds",
             "type": "array"
           },
+          "box": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OrientedBox"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "class": {
             "maxLength": 160,
             "minLength": 1,
@@ -7606,6 +7836,46 @@
             "title": "Evidencerefs",
             "type": "array"
           },
+          "footprint": {
+            "anyOf": [
+              {
+                "items": {
+                  "items": {
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Footprint"
+          },
+          "hidden": {
+            "default": false,
+            "title": "Hidden",
+            "type": "boolean"
+          },
+          "hinge": {
+            "anyOf": [
+              {
+                "enum": [
+                  "left",
+                  "right",
+                  "top"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hinge"
+          },
           "id": {
             "maxLength": 160,
             "minLength": 1,
@@ -7630,6 +7900,54 @@
               }
             ],
             "title": "Lod"
+          },
+          "material": {
+            "anyOf": [
+              {
+                "enum": [
+                  "wood",
+                  "metal",
+                  "fabric",
+                  "soil",
+                  "stone",
+                  "glass",
+                  "plastic",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Material"
+          },
+          "movable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Movable"
+          },
+          "offset": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 7,
+                "minItems": 7,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offset"
           },
           "parts": {
             "anyOf": [
@@ -7660,7 +7978,8 @@
               "observed",
               "inferred",
               "predicted",
-              "unknown"
+              "unknown",
+              "edited"
             ],
             "title": "Provenance",
             "type": "string"
@@ -9558,6 +9877,21 @@
         "title": "Focus",
         "type": "object"
       },
+      "FounderLink": {
+        "properties": {
+          "operatorToken": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Operatortoken",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operatorToken"
+        ],
+        "title": "FounderLink",
+        "type": "object"
+      },
       "GalleryOutput": {
         "additionalProperties": false,
         "properties": {
@@ -11408,6 +11742,66 @@
         "title": "IonStatus",
         "type": "object"
       },
+      "IssuedKey": {
+        "properties": {
+          "createdAt": {
+            "title": "Createdat"
+          },
+          "expiresAt": {
+            "title": "Expiresat"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "lastUsedAt": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lastusedat"
+          },
+          "revokedAt": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revokedat"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Scopes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "scopes",
+          "createdAt",
+          "expiresAt",
+          "revokedAt",
+          "lastUsedAt",
+          "key"
+        ],
+        "title": "IssuedKey",
+        "type": "object"
+      },
       "Job": {
         "properties": {
           "activationCompatible": {
@@ -11953,6 +12347,93 @@
         "type": "string"
       },
       "JsonValue": {},
+      "KeyRead": {
+        "properties": {
+          "createdAt": {
+            "title": "Createdat"
+          },
+          "expiresAt": {
+            "title": "Expiresat"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "lastUsedAt": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lastusedat"
+          },
+          "revokedAt": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revokedat"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Scopes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "scopes",
+          "createdAt",
+          "expiresAt",
+          "revokedAt",
+          "lastUsedAt"
+        ],
+        "title": "KeyRead",
+        "type": "object"
+      },
+      "KeyRequest": {
+        "properties": {
+          "label": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Scopes",
+            "type": "array"
+          },
+          "ttlS": {
+            "default": 86400,
+            "maximum": 2592000.0,
+            "minimum": 60.0,
+            "title": "Ttls",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "label",
+          "scopes"
+        ],
+        "title": "KeyRequest",
+        "type": "object"
+      },
       "Keyframe": {
         "additionalProperties": false,
         "properties": {
@@ -18134,6 +18615,52 @@
         "title": "MatchScan",
         "type": "object"
       },
+      "Me": {
+        "properties": {
+          "accountId": {
+            "format": "uuid",
+            "title": "Accountid",
+            "type": "string"
+          },
+          "ageConfirmed": {
+            "title": "Ageconfirmed",
+            "type": "boolean"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
+          "founder": {
+            "title": "Founder",
+            "type": "boolean"
+          },
+          "minAge": {
+            "title": "Minage",
+            "type": "integer"
+          },
+          "places": {
+            "title": "Places",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "accountId",
+          "email",
+          "places",
+          "ageConfirmed",
+          "minAge",
+          "founder"
+        ],
+        "title": "Me",
+        "type": "object"
+      },
       "MemberRead": {
         "additionalProperties": false,
         "properties": {
@@ -18570,6 +19097,25 @@
         "title": "ModelDraft",
         "type": "object"
       },
+      "ModelEdits": {
+        "additionalProperties": false,
+        "properties": {
+          "edits": {
+            "items": {
+              "$ref": "#/components/schemas/ObjectEdit"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Edits",
+            "type": "array"
+          }
+        },
+        "required": [
+          "edits"
+        ],
+        "title": "ModelEdits",
+        "type": "object"
+      },
       "ModelVersion": {
         "additionalProperties": false,
         "properties": {
@@ -18581,7 +19127,9 @@
           "author": {
             "enum": [
               "opus",
-              "astra"
+              "astra",
+              "customer",
+              "owner"
             ],
             "title": "Author",
             "type": "string"
@@ -18605,6 +19153,15 @@
                 "type": "null"
               }
             ]
+          },
+          "provenance": {
+            "default": "inferred",
+            "enum": [
+              "inferred",
+              "edited"
+            ],
+            "title": "Provenance",
+            "type": "string"
           },
           "region": {
             "maxLength": 160,
@@ -18631,12 +19188,20 @@
             "title": "Restored"
           },
           "reviewer": {
-            "enum": [
-              "opus",
-              "astra"
+            "anyOf": [
+              {
+                "enum": [
+                  "opus",
+                  "astra",
+                  "judge"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "Reviewer",
-            "type": "string"
+            "title": "Reviewer"
           },
           "score": {
             "$ref": "#/components/schemas/Metrics"
@@ -18770,17 +19335,31 @@
       },
       "Nudge": {
         "additionalProperties": false,
+        "description": "A request for another modeling pass. The Simulator's Run button sends only its source.",
         "properties": {
-          "text": {
-            "maxLength": 500,
-            "minLength": 1,
-            "title": "Text",
+          "source": {
+            "default": "owner",
+            "enum": [
+              "owner",
+              "simulator"
+            ],
+            "title": "Source",
             "type": "string"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
           }
         },
-        "required": [
-          "text"
-        ],
         "title": "Nudge",
         "type": "object"
       },
@@ -18870,6 +19449,72 @@
           "physics"
         ],
         "title": "ObjectClass",
+        "type": "object"
+      },
+      "ObjectEdit": {
+        "additionalProperties": false,
+        "properties": {
+          "class": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Class"
+          },
+          "hidden": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hidden"
+          },
+          "id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "movable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Movable"
+          },
+          "pose": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 7,
+                "minItems": 7,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pose"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "ObjectEdit",
         "type": "object"
       },
       "ObjectEvidence": {
@@ -19127,10 +19772,76 @@
             "title": "Bounds",
             "type": "array"
           },
+          "class": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Class"
+          },
+          "edited": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edited"
+          },
+          "hidden": {
+            "default": false,
+            "title": "Hidden",
+            "type": "boolean"
+          },
+          "hinge": {
+            "anyOf": [
+              {
+                "enum": [
+                  "left",
+                  "right",
+                  "top"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hinge"
+          },
           "key": {
             "pattern": "^[A-Za-z0-9_-]{1,64}$",
             "title": "Key",
             "type": "string"
+          },
+          "material": {
+            "anyOf": [
+              {
+                "enum": [
+                  "wood",
+                  "metal",
+                  "fabric",
+                  "soil",
+                  "stone",
+                  "glass",
+                  "plastic",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Material"
           },
           "meshBase64": {
             "anyOf": [
@@ -19153,11 +19864,38 @@
             "title": "Meshformat",
             "type": "string"
           },
+          "movable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Movable"
+          },
           "name": {
             "maxLength": 160,
             "minLength": 1,
             "title": "Name",
             "type": "string"
+          },
+          "offset": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 7,
+                "minItems": 7,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offset"
           },
           "parts": {
             "items": {
@@ -19166,6 +19904,18 @@
             "maxItems": 100,
             "minItems": 1,
             "title": "Parts",
+            "type": "array"
+          },
+          "pinned": {
+            "items": {
+              "enum": [
+                "class",
+                "movable"
+              ],
+              "type": "string"
+            },
+            "maxItems": 2,
+            "title": "Pinned",
             "type": "array"
           },
           "stage": {
@@ -19364,6 +20114,46 @@
           "sdp"
         ],
         "title": "Offer",
+        "type": "object"
+      },
+      "OrientedBox": {
+        "additionalProperties": false,
+        "description": "Gravity-aligned: rotation is about +Y only. `size` is full extents (x, y, z).",
+        "properties": {
+          "center": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Center",
+            "type": "array"
+          },
+          "rotation": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 4,
+            "minItems": 4,
+            "title": "Rotation",
+            "type": "array"
+          },
+          "size": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Size",
+            "type": "array"
+          }
+        },
+        "required": [
+          "center",
+          "size",
+          "rotation"
+        ],
+        "title": "OrientedBox",
         "type": "object"
       },
       "OrphanObject": {
@@ -22401,6 +23191,14 @@
           },
           "version": {
             "$ref": "#/components/schemas/ModelVersion"
+          },
+          "warnings": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
           }
         },
         "required": [
@@ -23544,6 +24342,104 @@
           }
         },
         "title": "RenderMetadata",
+        "type": "object"
+      },
+      "ReportCreate": {
+        "additionalProperties": false,
+        "description": "What the /report page sends (apps/web/src/report/form.ts).",
+        "properties": {
+          "email": {
+            "anyOf": [
+              {
+                "maxLength": 254,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
+          "place": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Place",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "website": {
+            "default": "",
+            "maxLength": 500,
+            "title": "Website",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "ReportCreate",
+        "type": "object"
+      },
+      "ReportRead": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "title": "Createdat",
+            "type": "string"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "place": {
+            "title": "Place",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "createdAt",
+          "place",
+          "reason",
+          "email"
+        ],
+        "title": "ReportRead",
+        "type": "object"
+      },
+      "ReportReceived": {
+        "additionalProperties": false,
+        "description": "The one answer to every accepted report, stored or not: nothing to probe.",
+        "properties": {
+          "status": {
+            "const": "received",
+            "default": "received",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "title": "ReportReceived",
         "type": "object"
       },
       "Representation": {
@@ -26083,7 +26979,7 @@
         "additionalProperties": false,
         "properties": {
           "agentEnabled": {
-            "default": true,
+            "default": false,
             "title": "Agentenabled",
             "type": "boolean"
           },
@@ -27593,6 +28489,235 @@
           "latitude"
         ],
         "title": "SignatureZonesRequest",
+        "type": "object"
+      },
+      "SimBox": {
+        "properties": {
+          "pos": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Pos",
+            "type": "array"
+          },
+          "quat": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Quat",
+            "type": "array"
+          },
+          "size": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Size",
+            "type": "array"
+          },
+          "type": {
+            "const": "box",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "pos",
+          "quat",
+          "size"
+        ],
+        "title": "SimBox",
+        "type": "object"
+      },
+      "SimGround": {
+        "properties": {
+          "elevation": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Elevation",
+            "type": "array"
+          },
+          "ncol": {
+            "title": "Ncol",
+            "type": "integer"
+          },
+          "nrow": {
+            "title": "Nrow",
+            "type": "integer"
+          },
+          "pos": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Pos",
+            "type": "array"
+          },
+          "size": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Size",
+            "type": "array"
+          },
+          "type": {
+            "const": "hfield",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "nrow",
+          "ncol",
+          "pos",
+          "size",
+          "elevation"
+        ],
+        "title": "SimGround",
+        "type": "object"
+      },
+      "SimManifest": {
+        "properties": {
+          "objects": {
+            "items": {
+              "$ref": "#/components/schemas/SimObject"
+            },
+            "title": "Objects",
+            "type": "array"
+          },
+          "report": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Report"
+          },
+          "shell": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "box": "#/components/schemas/SimBox",
+                  "hfield": "#/components/schemas/SimGround",
+                  "mesh": "#/components/schemas/SimMesh"
+                },
+                "propertyName": "type"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/SimBox"
+                },
+                {
+                  "$ref": "#/components/schemas/SimMesh"
+                },
+                {
+                  "$ref": "#/components/schemas/SimGround"
+                }
+              ]
+            },
+            "title": "Shell",
+            "type": "array"
+          },
+          "units": {
+            "const": "m",
+            "title": "Units",
+            "type": "string"
+          },
+          "up": {
+            "const": "z",
+            "title": "Up",
+            "type": "string"
+          },
+          "version": {
+            "const": 1,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "up",
+          "units",
+          "shell",
+          "objects"
+        ],
+        "title": "SimManifest",
+        "type": "object"
+      },
+      "SimMesh": {
+        "properties": {
+          "solid": {
+            "default": false,
+            "title": "Solid",
+            "type": "boolean"
+          },
+          "type": {
+            "const": "mesh",
+            "title": "Type",
+            "type": "string"
+          },
+          "vertices": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Vertices",
+            "type": "array"
+          }
+        },
+        "required": [
+          "type",
+          "vertices"
+        ],
+        "title": "SimMesh",
+        "type": "object"
+      },
+      "SimObject": {
+        "properties": {
+          "friction": {
+            "title": "Friction",
+            "type": "number"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "mass": {
+            "title": "Mass",
+            "type": "number"
+          },
+          "movable": {
+            "title": "Movable",
+            "type": "boolean"
+          },
+          "parts": {
+            "items": {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            "title": "Parts",
+            "type": "array"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "movable",
+          "mass",
+          "friction",
+          "parts",
+          "version"
+        ],
+        "title": "SimObject",
         "type": "object"
       },
       "SiteBoundarySource": {
@@ -29739,6 +30864,118 @@
         "title": "StepProgress",
         "type": "object"
       },
+      "StepRecord": {
+        "additionalProperties": false,
+        "description": "A stored step: the runner's lease steps and every MCP tool call, oldest first.",
+        "properties": {
+          "action": {
+            "enum": [
+              "building",
+              "checking",
+              "reviewing",
+              "touches",
+              "blocked",
+              "rejected",
+              "done",
+              "reserve",
+              "tool",
+              "warning"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "costCents": {
+            "default": 0,
+            "title": "Costcents",
+            "type": "integer"
+          },
+          "lease": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lease"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "reserveCents": {
+            "default": 0,
+            "title": "Reservecents",
+            "type": "integer"
+          },
+          "scheduleSeconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scheduleseconds"
+          },
+          "seq": {
+            "title": "Seq",
+            "type": "integer"
+          },
+          "tool": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool"
+          }
+        },
+        "required": [
+          "seq",
+          "action"
+        ],
+        "title": "StepRecord",
+        "type": "object"
+      },
       "StorageReconciliation": {
         "additionalProperties": false,
         "description": "One pass over the prefixes this system owns, against the rows that claim them.",
@@ -29819,7 +31056,9 @@
           "author": {
             "enum": [
               "opus",
-              "astra"
+              "astra",
+              "customer",
+              "owner"
             ],
             "title": "Author",
             "type": "string"
@@ -29859,10 +31098,29 @@
             "title": "Held",
             "type": "array"
           },
+          "judgeRun": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judgerun"
+          },
           "lease": {
-            "format": "uuid",
-            "title": "Lease",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lease"
           },
           "objects": {
             "items": {
@@ -29879,12 +31137,20 @@
             "type": "integer"
           },
           "reviewer": {
-            "enum": [
-              "opus",
-              "astra"
+            "anyOf": [
+              {
+                "enum": [
+                  "opus",
+                  "astra",
+                  "judge"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "Reviewer",
-            "type": "string"
+            "title": "Reviewer"
           },
           "samples": {
             "items": {
@@ -29904,7 +31170,6 @@
           }
         },
         "required": [
-          "lease",
           "parent",
           "author",
           "reviewer",
@@ -30009,6 +31274,65 @@
           "thumbnail"
         ],
         "title": "Suggestion",
+        "type": "object"
+      },
+      "SupportRead": {
+        "properties": {
+          "createdAt": {
+            "title": "Createdat"
+          },
+          "expiresAt": {
+            "title": "Expiresat"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "revokedAt": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revokedat"
+          }
+        },
+        "required": [
+          "id",
+          "reason",
+          "createdAt",
+          "expiresAt",
+          "revokedAt"
+        ],
+        "title": "SupportRead",
+        "type": "object"
+      },
+      "SupportRequest": {
+        "properties": {
+          "hours": {
+            "default": 72,
+            "maximum": 336.0,
+            "minimum": 1.0,
+            "title": "Hours",
+            "type": "integer"
+          },
+          "reason": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "SupportRequest",
         "type": "object"
       },
       "SurveyCreate": {
@@ -30654,6 +31978,15 @@
             ],
             "title": "Region"
           },
+          "source": {
+            "default": "owner",
+            "enum": [
+              "owner",
+              "simulator"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
           "text": {
             "maxLength": 500,
             "minLength": 1,
@@ -31255,6 +32588,56 @@
           "meanChange"
         ],
         "title": "VegetationTimeline",
+        "type": "object"
+      },
+      "VersionCompare": {
+        "additionalProperties": false,
+        "properties": {
+          "before": {
+            "$ref": "#/components/schemas/Metrics"
+          },
+          "comparison": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Comparison"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pairs": {
+            "items": {
+              "$ref": "#/components/schemas/ComparePair"
+            },
+            "title": "Pairs",
+            "type": "array"
+          },
+          "provenance": {
+            "enum": [
+              "inferred",
+              "edited"
+            ],
+            "title": "Provenance",
+            "type": "string"
+          },
+          "score": {
+            "$ref": "#/components/schemas/Metrics"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "provenance",
+          "before",
+          "score",
+          "comparison",
+          "pairs"
+        ],
+        "title": "VersionCompare",
         "type": "object"
       },
       "VersionReference": {
@@ -32394,6 +33777,11 @@
       }
     },
     "securitySchemes": {
+      "customerSession": {
+        "description": "A Neon Auth session JWT (customers) or the operator write token.",
+        "scheme": "bearer",
+        "type": "http"
+      },
       "phoneKey": {
         "description": "The phone key, as `Authorization: Bearer <key>`, for legacy phone operations.",
         "scheme": "bearer",
@@ -47007,6 +48395,295 @@
         ]
       }
     },
+    "/api/v1/me": {
+      "delete": {
+        "description": "Delete the account: every place goes at once, files and rows are purged after the\nrestore window, and a receipt records it (services/account_deletion.py).",
+        "operationId": "delete_me_api_v1_me_delete",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Delete Me Api V1 Me Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "customerSession": []
+          }
+        ],
+        "summary": "Delete Me",
+        "tags": [
+          "account"
+        ]
+      },
+      "get": {
+        "operationId": "me_api_v1_me_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "customerSession": []
+          }
+        ],
+        "summary": "Me",
+        "tags": [
+          "account"
+        ]
+      }
+    },
+    "/api/v1/me/age": {
+      "post": {
+        "description": "The sign-up age check. A customer who says no reaches nothing; the app signs them\nout. Only a yes is stored, with the minimum it was asked against.",
+        "operationId": "confirm_age_api_v1_me_age_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgeConfirmation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "customerSession": []
+          }
+        ],
+        "summary": "Confirm Age",
+        "tags": [
+          "account"
+        ]
+      }
+    },
+    "/api/v1/me/founder": {
+      "post": {
+        "description": "Tie this sign-in to the founder account, for someone who also holds the operator\ntoken: the places made before sign-in then open on any device they sign in on.",
+        "operationId": "link_founder_api_v1_me_founder_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FounderLink"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "customerSession": []
+          }
+        ],
+        "summary": "Link Founder",
+        "tags": [
+          "account"
+        ]
+      }
+    },
     "/api/v1/phone/captures": {
       "post": {
         "operationId": "create_phone_capture_api_v1_phone_captures_post",
@@ -49079,6 +50756,255 @@
         ]
       }
     },
+    "/api/v1/places/{scene_id}/keys": {
+      "get": {
+        "operationId": "keys_api_v1_places__scene_id__keys_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/KeyRead"
+                  },
+                  "title": "Response Keys Api V1 Places  Scene Id  Keys Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "customerSession": []
+          }
+        ],
+        "summary": "Keys",
+        "tags": [
+          "account"
+        ]
+      },
+      "post": {
+        "operationId": "issue_key_api_v1_places__scene_id__keys_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssuedKey"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "customerSession": []
+          }
+        ],
+        "summary": "Issue Key",
+        "tags": [
+          "account"
+        ]
+      }
+    },
+    "/api/v1/places/{scene_id}/keys/{key_id}": {
+      "delete": {
+        "operationId": "revoke_key_api_v1_places__scene_id__keys__key_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "key_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Key Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "customerSession": []
+          }
+        ],
+        "summary": "Revoke Key",
+        "tags": [
+          "account"
+        ]
+      }
+    },
     "/api/v1/places/{scene_id}/lod": {
       "get": {
         "description": "Whole-place mesh levels, coarse first, and the photo thumbnail size.",
@@ -49511,6 +51437,256 @@
         "summary": "Place Scene",
         "tags": [
           "places"
+        ]
+      }
+    },
+    "/api/v1/places/{scene_id}/support": {
+      "get": {
+        "operationId": "support_api_v1_places__scene_id__support_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SupportRead"
+                  },
+                  "title": "Response Support Api V1 Places  Scene Id  Support Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "customerSession": []
+          }
+        ],
+        "summary": "Support",
+        "tags": [
+          "account"
+        ]
+      },
+      "post": {
+        "description": "The owner's yes for us to open this place, for a few hours or days.",
+        "operationId": "allow_support_api_v1_places__scene_id__support_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SupportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SupportRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "customerSession": []
+          }
+        ],
+        "summary": "Allow Support",
+        "tags": [
+          "account"
+        ]
+      }
+    },
+    "/api/v1/places/{scene_id}/support/{grant_id}": {
+      "delete": {
+        "operationId": "withdraw_support_api_v1_places__scene_id__support__grant_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "grant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Grant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "customerSession": []
+          }
+        ],
+        "summary": "Withdraw Support",
+        "tags": [
+          "account"
         ]
       }
     },
@@ -50559,6 +52735,173 @@
         "summary": "The recipes a run can use, and the providers it can be sent to",
         "tags": [
           "recipes"
+        ]
+      }
+    },
+    "/api/v1/reports": {
+      "get": {
+        "description": "The most recent reports first. Write token required: they hold contact details.",
+        "operationId": "list_reports_api_v1_reports_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 200,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ReportRead"
+                  },
+                  "title": "Response List Reports Api V1 Reports Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "403": {
+            "description": "No write token is configured on this server"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "List Reports",
+        "tags": [
+          "reports"
+        ]
+      },
+      "post": {
+        "description": "Report a problem with a place. No token. Answered `received` whether stored or not.",
+        "operationId": "create_api_v1_reports_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportReceived"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "The request body is larger than this route accepts"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          },
+          "429": {
+            "description": "Too many reports from this client; see Retry-After"
+          },
+          "503": {
+            "description": "The day's reports are all in; see Retry-After"
+          }
+        },
+        "summary": "Create",
+        "tags": [
+          "reports"
         ]
       }
     },
@@ -54182,6 +56525,7 @@
     },
     "/api/v1/scenes/{scene_id}/agent": {
       "get": {
+        "description": "Cheap enough to poll: the record, the switch and one page of steps, three reads.",
         "operationId": "read_api_v1_scenes__scene_id__agent_get",
         "parameters": [
           {
@@ -54192,6 +56536,23 @@
               "format": "uuid",
               "title": "Scene Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "stepsBefore",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Stepsbefore"
             }
           }
         ],
@@ -54424,6 +56785,7 @@
         ]
       },
       "put": {
+        "description": "The person's yes or withdrawal. Every call is recorded in agent_consents.\n\nOnly the place's owner reaches this (the modeling worker's token and place keys are\nrefused): the signed-in customer, or us with the write token on our own places.\n\"open\" marks a development API with no token.",
         "operationId": "set_enabled_api_v1_scenes__scene_id__agent_enabled_put",
         "parameters": [
           {
@@ -54441,7 +56803,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/AgentEnabled"
+                "$ref": "#/components/schemas/AgentSwitch"
               }
             }
           },
@@ -54944,6 +57306,389 @@
           }
         ],
         "summary": "Model",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/agent/versions/{version}/compare": {
+      "get": {
+        "description": "Held-out photo and render pairs from the judge's stored renders, and the version's\nmeasurements: the Simulator's compare view. No new GPU work. The owner's view only:\nthe modeling worker's token and place keys cannot reach it.",
+        "operationId": "compare_api_v1_scenes__scene_id__agent_versions__version__compare_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionCompare"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Compare",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/agent/versions/{version}/edits": {
+      "post": {
+        "description": "The owner moves or hides objects of the latest version. Not judged: the version\nsays `provenance: edited` and keeps its parent's scores. Parts and mesh bytes stay as\nbuilt; offsets compose. Only the owner's write token reaches this (the modeling\nworker's token and place keys do not).",
+        "operationId": "edit_api_v1_scenes__scene_id__agent_versions__version__edits_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelEdits"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Publication"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Edit",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/agent/versions/{version}/elements/{key}/mesh": {
+      "get": {
+        "description": "One object's full triangle mesh, in place metres with +Y up (gravity-aligned): its\nstored geometry (or its box parts) with the owner's offset applied. `auto` answers\ntriangles-v1 up to 1 MB, else an indexed GLB.",
+        "operationId": "object_mesh_api_v1_scenes__scene_id__agent_versions__version__elements__key__mesh_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "default": "auto",
+              "enum": [
+                "auto",
+                "triangles-v1",
+                "glb"
+              ],
+              "title": "Format",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {},
+              "model/gltf-binary": {}
+            },
+            "description": "triangles-v1, or a binary GLB when that would pass 1 MB."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Object Mesh",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/agent/versions/{version}/restore": {
+      "post": {
+        "description": "The Simulator's Restore: a new version copying `version`, edits included.",
+        "operationId": "restore_api_v1_scenes__scene_id__agent_versions__version__restore_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Publication"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Restore",
         "tags": [
           "scenes"
         ]
@@ -57088,6 +59833,85 @@
           }
         ],
         "summary": "Calibrate",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/sim/manifest": {
+      "get": {
+        "description": "What a simulated robot can drive on and bump into here. The first read of a place, or of\none that changed, queues the conversion: 404 `sim_pending` until it is done, then ask again.\n`X-Sim-Pending: 1` marks an answer whose changed objects are still being converted.",
+        "operationId": "manifest_api_v1_scenes__scene_id__sim_manifest_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimManifest"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "sceneViewer": []
+          }
+        ],
+        "summary": "Manifest",
         "tags": [
           "scenes"
         ]

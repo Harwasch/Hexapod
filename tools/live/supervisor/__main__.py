@@ -1,4 +1,4 @@
-"""One supervisor machine. The API retains the room admin credentials.
+"""One live builder machine. The API retains the room admin credentials.
 
 Idle exit (cost cap): with no active scene, no worker group and no recent wake for
 SERVICES_IDLE_EXIT_S, the supervisor exits 0. fly.toml restarts it only on a failure, so
@@ -6,6 +6,10 @@ the machine stays stopped until the API starts it again (POST /live/wake, or a p
 grant: apps/api/app/services/live_wake.py). The API reports how long ago something
 asked for the live services in the `X-Live-Wanted-Age` header of /scenes/active, so an
 app left open keeps the machine up for the same window after its last wake.
+
+One builder per scan: on Fly several of these machines run, and each tells the API who it
+is (`X-Live-Builder`) and what it holds. The API answers with that machine's scenes only
+(apps/api/app/services/live_builders.py). Run anywhere else, it takes every active scene.
 """
 
 import fcntl
@@ -18,7 +22,7 @@ import sys
 import tempfile
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event, Thread
@@ -50,12 +54,25 @@ def wanted_age(value: object) -> float | None:
     return age if 0 <= age < 1e9 else None
 
 
-def discover(base: str) -> Active:
+class NotAssigned(ValueError):
+    """The API answered every scene instead of this machine's. Building them would
+    duplicate the other machines' work, so the API must be deployed first."""
+
+
+def discover(
+    base: str, builder: str | None = None, slots: int = 1, held: Collection[str] = ()
+) -> Active:
     request = Request(base + "/scenes/active")
+    if builder:
+        request.add_header("X-Live-Builder", builder)
+        request.add_header("X-Live-Builder-Slots", str(slots))
+        request.add_header("X-Live-Builder-Scenes", ",".join(held))
     request.add_unredirected_header("Authorization", "Bearer " + os.environ["API_WRITE_TOKEN"])
     with urlopen(request, timeout=9) as response:
         ids = json.load(response)
         age = wanted_age(response.headers.get("X-Live-Wanted-Age"))
+        if builder and response.headers.get("X-Live-Builder") != builder:
+            raise NotAssigned
     if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
         raise ValueError("Invalid scene list")
     active = Active(str(UUID(i)) for i in ids)
@@ -330,11 +347,14 @@ def main() -> None:
     stopped = Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stopped.set())
+    limit = int(os.getenv("MAX_SCENES", "2"))
+    builder = os.getenv("FLY_MACHINE_ID")
     with tempfile.TemporaryDirectory() as state:
         supervisor = Supervisor(
             os.environ["API_BASE_URL"].rstrip("/"),
             Path(state),
-            int(os.getenv("MAX_SCENES", "2")),
+            limit,
+            poll=lambda base: discover(base, builder, limit, list(supervisor.groups)),
             idle_exit=float(os.getenv("SERVICES_IDLE_EXIT_S", "0")),
             now=time.monotonic(),
         )

@@ -6,6 +6,7 @@ from fastapi import APIRouter
 
 from app.api.property_memory import router as property_router
 from app.api.v1 import (
+    account,
     agent,
     artifacts,
     ask,
@@ -29,6 +30,7 @@ from app.api.v1 import (
     land_views,
     layers,
     live,
+    mcp,
     modeling,
     phone,
     place_records,
@@ -36,11 +38,13 @@ from app.api.v1 import (
     plans,
     public,
     recipes,
+    reports,
     research,
     scan_requests,
     scenarios,
     scene_library,
     scenes,
+    sim,
     sites,
     storage,
     system,
@@ -66,6 +70,7 @@ ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
 
 api_v1 = APIRouter(prefix="/api/v1", responses=ERROR_RESPONSES)
 api_v1.include_router(system.router)
+api_v1.include_router(account.router)
 api_v1.include_router(sites.router)
 api_v1.include_router(assets.router)
 api_v1.include_router(layers.router)
@@ -76,6 +81,7 @@ api_v1.include_router(captures.router)
 api_v1.include_router(phone.router)
 api_v1.include_router(jobs.router)
 api_v1.include_router(live.router)
+api_v1.include_router(mcp.router)
 api_v1.include_router(artifacts.router)
 api_v1.include_router(recipes.router)
 api_v1.include_router(storage.router)
@@ -92,6 +98,7 @@ api_v1.include_router(workspaces.router)
 api_v1.include_router(workspace_missions.router)
 api_v1.include_router(research.router)
 api_v1.include_router(public.router)
+api_v1.include_router(reports.router)
 api_v1.include_router(scan_requests.router)
 
 api_v1.include_router(scenarios.router)
@@ -118,6 +125,8 @@ api_v1.include_router(scenes.router)
 api_v1.include_router(tapo.router)
 api_v1.include_router(scene_library.router)
 api_v1.include_router(modeling.router)
+api_v1.include_router(modeling.shared)
+api_v1.include_router(sim.router)
 api_v1.include_router(places.router)
 api_v1.include_router(browser_pairing.router)
 api_v1.include_router(browser_camera.router)

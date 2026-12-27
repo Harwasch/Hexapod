@@ -1,7 +1,14 @@
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import AfterValidator, AwareDatetime, BeforeValidator, Field, FiniteFloat
+from pydantic import (
+    AfterValidator,
+    AwareDatetime,
+    BeforeValidator,
+    Field,
+    FiniteFloat,
+    StrictBool,
+)
 
 from app.schemas.base import CamelModel
 from app.schemas.capture import UploadWindow
@@ -68,7 +75,7 @@ class SceneRead(SceneCreate):
     thumbnail_version: int | None = None
     stopped_at: AwareDatetime | None = None
     quality: Quality | None = None
-    agent_enabled: bool = True
+    agent_enabled: bool = False
     keep_improving: bool = False
     build_job_id: UUID | None = None
     id: UUID
@@ -117,6 +124,17 @@ class TilePart(CamelModel):
     color: int = Field(ge=0, le=0xFFFFFF)
 
 
+Material = Literal["wood", "metal", "fabric", "soil", "stone", "glass", "plastic", "other"]
+
+
+class OrientedBox(CamelModel):
+    """Gravity-aligned: rotation is about +Y only. `size` is full extents (x, y, z)."""
+
+    center: Annotated[list[FiniteFloat], Field(min_length=3, max_length=3)]
+    size: Annotated[list[FiniteFloat], Field(min_length=3, max_length=3)]
+    rotation: Annotated[list[FiniteFloat], Field(min_length=4, max_length=4)]
+
+
 class ElementCreate(CamelModel):
     parts: list[TilePart] | None = Field(default=None, max_length=100)
     id: Name
@@ -124,7 +142,8 @@ class ElementCreate(CamelModel):
     layer: Name
     pose: Pose
     bounds: Annotated[list[FiniteFloat], Field(min_length=6, max_length=6)]
-    provenance: Literal["observed", "inferred", "predicted", "unknown"]
+    # "edited": an agent model object the owner moved or hid (POST .../agent/versions/{n}/edits).
+    provenance: Literal["observed", "inferred", "predicted", "unknown", "edited"]
     evidence_refs: list[str]
     # Clocks (v1.7). deviceMs is the sensor's own frame clock, as sent. receivedMs is
     # the server clock (Unix ms) when the evidence first reached a scene service or,
@@ -141,6 +160,25 @@ class ElementCreate(CamelModel):
     lod: int | None = Field(default=None, ge=0, le=16)
     url: str | None = Field(default=None, max_length=512)
     triangles: int | None = Field(default=None, ge=0)
+    # Agent model objects only (`modeling.publish`; `append` refuses them elsewhere). A
+    # rigid transform [x, y, z, qx, qy, qz, qw] on top of the built object from the
+    # owner's edits, null is identity; parts and mesh bytes stay as built.
+    offset: Pose | None = None
+    # Hidden by the owner: still in the version, not drawn and not judged.
+    hidden: bool = False
+    # Hints for the live-camera and robot threads, set by the modeling agent (the class
+    # itself is `class`). Unknown is null.
+    movable: StrictBool | None = None
+    material: Material | None = None
+    hinge: Literal["left", "right", "top"] | None = None
+    # Computed by the server from the object's geometry with its offset applied, in place
+    # metres with +Y up: a gravity-aligned oriented box and the floor footprint.
+    box: OrientedBox | None = None
+    footprint: list[Annotated[list[FiniteFloat], Field(min_length=2, max_length=2)]] | None = None
+
+
+#: The element fields only agent model objects carry; other rows store none of them.
+MODEL_ONLY = frozenset({"offset", "hidden", "movable", "material", "hinge", "box", "footprint"})
 
 
 class ElementRead(ElementCreate):

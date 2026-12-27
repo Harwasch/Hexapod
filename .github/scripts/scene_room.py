@@ -8,11 +8,17 @@ import tomllib
 from ipaddress import IPv4Address
 from pathlib import Path
 
-ROOM = "hex-scene-room"
-SERVICES = "hex-scene-services"
-API = "twin-api"
-BASE = "https://twin-api.fly.dev/api/v1"
-SERVICES_CONFIG = Path(__file__).resolve().parents[2] / "infra/scene-services/fly.toml"
+# DEPLOY_STAGE=staging (deploy-staging.yml) bootstraps the test copy's apps instead, from
+# the configs .github/scripts/staging.py renders. Anything else is production.
+STAGE = "-staging" if os.environ.get("DEPLOY_STAGE") == "staging" else ""
+ROOM = "hex-scene-room" + STAGE
+SERVICES = "hex-scene-services" + STAGE
+API = "twin-api" + STAGE
+BASE = f"https://{API}.fly.dev/api/v1"
+SERVICES_CONFIG = (
+    Path(__file__).resolve().parents[2]
+    / f"infra/scene-services/fly{'.staging' if STAGE else ''}.toml"
+)
 # The API starts the idle-stopped machines with these (apps/api/app/services/live_wake.py):
 # one deploy token per app, each scoped to that app only, never to twin-api.
 WAKE_SECRETS = {SERVICES: "LIVE_SERVICES_FLY_TOKEN", ROOM: "LIVE_ROOM_FLY_TOKEN"}
@@ -109,7 +115,10 @@ def provision(target):
         )
     for name in (ROOM, SERVICES):
         if name not in apps:
-            fly("apps", "create", name, "--org", os.getenv("FLY_ORG") or "personal")
+            org = os.getenv("FLY_ORG") or "personal"
+            if STAGE and org == "personal":
+                raise SystemExit("The test copy's apps belong in the staging organization")
+            fly("apps", "create", name, "--org", org)
     bootstrap = False
     if target != "services":
         address = dedicated()

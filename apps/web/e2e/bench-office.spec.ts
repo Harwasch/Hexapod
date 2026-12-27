@@ -47,7 +47,7 @@ test("bench: Office place load, orbit fps and heap", async ({ page }) => {
   const { scene, elements } = await serveOffice(page);
   const chunks = elements.filter((e) => e.layer === "mesh").length;
   await page.goto("/scene.html#" + scene.id);
-  const real = page.getByRole("button", { name: "Real", exact: true });
+  const real = page.getByRole("button", { name: "Scan", exact: true });
   await expect(real).toBeVisible({ timeout: 60000 });
   const interactive = await page.evaluate(() => performance.now());
   const stage = page.locator(".stage");
@@ -135,6 +135,10 @@ test("bench: Office place load, orbit fps and heap", async ({ page }) => {
     orbitFps: orbit.frames / orbit.seconds,
     orbitP95FrameMs: orbit.p95FrameMs,
     orbitFrames: orbit.frames,
+    // Adaptive resolution and the GPU budget (stage.ts): the ratio the orbit ended at.
+    pixelRatio: Number(await stage.getAttribute("data-pixel-ratio")) || 1,
+    gpuMb: Number(await stage.getAttribute("data-gpu-mb")) || null,
+    gpuCapMb: Number(await stage.getAttribute("data-gpu-cap-mb")) || null,
   };
   console.info("BENCH", JSON.stringify(result));
   appendFileSync(out!, JSON.stringify(result) + "\n");

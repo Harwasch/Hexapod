@@ -81,3 +81,35 @@ test("a place without an agent shows no card at all", async () => {
   const { container } = render(<AgentCard id="desk" />);
   await waitFor(() => expect(container.innerHTML).toBe(""));
 });
+
+test("an off agent with no model asks first; Build records a Simulator yes, then queues a task", async () => {
+  const base = sceneBase("desk") + "/agent";
+  const status = { agentEnabled: false, tasks: [], steps: [], versions: [] };
+  let enabled = false;
+  const request = vi.fn((url: string, init?: RequestInit) => {
+    if (url === base + "/enabled") {
+      if (init?.method === "PUT") enabled = true;
+      return Promise.resolve(Response.json({ enabled }));
+    }
+    if (url === base + "/tasks") return Promise.resolve(Response.json({}));
+    return Promise.resolve(Response.json(status));
+  });
+  vi.stubGlobal("fetch", request);
+  render(<AgentCard id="desk" />);
+  const build = await screen.findByRole("button", { name: "Build" });
+  // One way to say yes, and it is the one that says what the AI does.
+  expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+  fireEvent.click(build);
+  await waitFor(() =>
+    expect(request).toHaveBeenCalledWith(
+      base + "/tasks",
+      expect.objectContaining({ method: "POST" }),
+    ),
+  );
+  const calls = request.mock.calls.filter(([, init]) => init?.method);
+  expect(calls.map(([url, init]) => [url, init?.body])).toEqual([
+    [base + "/enabled", JSON.stringify({ enabled: true, source: "simulator" })],
+    [base + "/tasks", JSON.stringify({ source: "simulator" })],
+  ]);
+  expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+});

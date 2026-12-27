@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { pick as pickView } from "./sceneViews";
 
 const live = resolve(import.meta.dirname, "../../../tools/live");
 /** A folder for timed screenshots of the first seconds, or unset for none. */
@@ -157,10 +158,9 @@ asyncio.run(watch())
       await page.waitForTimeout(750);
       await page.screenshot({ path: resolve(shots, "preview.png"), scale: "css" });
     }
-    const toggle = page.locator("nav").getByRole("button", { name: "Live", exact: true });
-    await toggle.click();
+    await pickView(page, "Live");
     await expect(stage).not.toHaveAttribute("data-waking");
-    await toggle.click();
+    await pickView(page, "Live");
     await expect(stage).toHaveAttribute("data-waking", "coarse");
     await page.getByRole("slider", { name: "Time" }).press("Home");
     await expect(stage).toHaveAttribute("data-at", /^\d+$/);

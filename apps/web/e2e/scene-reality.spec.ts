@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import type { Snapshot } from "../src/scene/store";
+import { pick as pickView } from "./sceneViews";
 
 const live = resolve(import.meta.dirname, "../../../tools/live");
 const photos = process.env.REALITY_SHOTS === "1";
@@ -68,12 +69,12 @@ test("three cameras track a person and pet, rebuild only the chair and rewind", 
     await expect(stage).toHaveAttribute("data-moved", "1");
     await expect(page.getByText("chair moved", { exact: true })).toBeVisible();
     if (photos) {
-      await page.getByRole("button", { name: "Trail", exact: true }).click();
+      await pickView(page, "Trail");
       await page.screenshot({
         path: resolve(live, "../../docs/images/live-reality/reality-live.jpg"),
         quality: 78,
       });
-      await page.getByRole("button", { name: "Trail", exact: true }).click();
+      await pickView(page, "Trail");
     }
     const after = await snapshot();
     const moved = after.events.find((e) => e.kind === "moved");

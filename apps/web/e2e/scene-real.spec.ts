@@ -281,7 +281,7 @@ test("Real textures the live LiDAR mesh with the phone's photo, sharpened, never
   await page.goto("/scene.html#" + scene.id);
   const stage = page.locator(".stage");
   const canvas = stage.locator("canvas");
-  await expect(page.getByRole("button", { name: "Real", exact: true })).toHaveAttribute(
+  await expect(page.getByRole("button", { name: "Scan", exact: true })).toHaveAttribute(
     "aria-pressed",
     "true",
   );

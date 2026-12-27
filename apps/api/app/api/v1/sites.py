@@ -3,8 +3,9 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile, status
 
+from app.api import gate
 from app.api.deps import DbSession, LimitCellMap, PublicStorage, RequireWriteToken
 from app.schemas.asset import AssetRead
 from app.schemas.bookmark import CameraBookmarkCreate, CameraBookmarkRead
@@ -29,10 +30,12 @@ THUMBNAIL_MAX_BYTES = 2 * 1024 * 1024
 
 
 @router.get("", response_model=list[SiteSummary], summary="List sites")
-def list_sites(db: DbSession) -> list[SiteSummary]:
+def list_sites(request: Request, db: DbSession) -> list[SiteSummary]:
     return [
         site_service.site_to_summary(db, site, area)
-        for site, area in site_service.list_sites_with_area(db)
+        for site, area in site_service.list_sites_with_area(
+            db, owners=gate.list_owners(request, db)
+        )
     ]
 
 
@@ -81,7 +84,10 @@ def delete_site(site_id: uuid.UUID, db: DbSession) -> None:
 @router.get("/{site_id}/assets", response_model=list[AssetRead], summary="List a site's assets")
 def list_site_assets(site_id: uuid.UUID, db: DbSession) -> list[AssetRead]:
     site_service.get_site(db, site_id)
-    return [asset_service.asset_to_read(a) for a in asset_service.list_assets(db, site_id=site_id)]
+    return [
+        asset_service.asset_to_read(a)
+        for a in asset_service.list_assets(db, site_id=site_id, owners=None)
+    ]
 
 
 @router.get("/{site_id}/epochs", response_model=list[EpochRead], summary="List a site's epochs")

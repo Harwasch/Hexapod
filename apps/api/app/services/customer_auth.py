@@ -1,0 +1,158 @@
+"""Customer sign-in: verify Neon Auth (Managed Better Auth) JWTs and map them to accounts.
+
+Neon Auth's JWT plugin signs with EdDSA (Ed25519), sets both `iss` and `aud` to the
+origin of the auth URL, and expires tokens after 15 minutes. Its public keys are at
+`<auth base URL>/.well-known/jwks.json`.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from functools import lru_cache
+from urllib.parse import urlsplit
+
+import jwt
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from app.config import Settings
+from app.models.account import FOUNDER_ACCOUNT_ID, Account
+from app.models.capture import Capture
+from app.models.scene import Scene
+from app.models.site import Site
+from app.services.errors import ConflictError, UnauthorizedError
+from app.services.identity import principal_id
+
+ALGORITHMS = ["EdDSA", "ES256", "RS256"]
+
+
+@dataclass(frozen=True)
+class Customer:
+    account_id: uuid.UUID
+    principal: str
+    email: str | None
+    expires_at: float
+    #: Whether the account has passed the sign-up age check (always true for the founder).
+    age_confirmed: bool = True
+
+
+def enabled(settings: Settings) -> bool:
+    return bool(settings.customer_auth_base_url)
+
+
+def origin(settings: Settings) -> str:
+    parts = urlsplit(settings.customer_auth_base_url or "")
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def jwks_url(settings: Settings) -> str:
+    return (settings.customer_auth_base_url or "").rstrip("/") + "/.well-known/jwks.json"
+
+
+@lru_cache(maxsize=4)
+def _jwks(url: str) -> jwt.PyJWKClient:
+    return jwt.PyJWKClient(url, lifespan=300, timeout=5)
+
+
+def looks_like_jwt(token: str) -> bool:
+    return token.count(".") == 2 and token.startswith("eyJ")
+
+
+def claims_of(token: str, settings: Settings) -> dict[str, object]:
+    if not enabled(settings) or not token or len(token) > 16_384:
+        raise UnauthorizedError("Sign in to continue.")
+    issuer = settings.customer_auth_issuer or origin(settings)
+    try:
+        key = _jwks(jwks_url(settings)).get_signing_key_from_jwt(token)
+        claims: dict[str, object] = jwt.decode(
+            token,
+            key.key,
+            algorithms=ALGORITHMS,
+            audience=settings.customer_auth_audience or issuer,
+            issuer=issuer,
+            options={"require": ["exp", "iat", "sub", "iss", "aud"]},
+            leeway=10,
+        )
+    except jwt.PyJWTError as error:
+        raise UnauthorizedError("Your sign-in has expired. Sign in again.") from error
+    subject = claims.get("sub")
+    if not isinstance(subject, str) or not subject or len(subject) > 512:
+        raise UnauthorizedError("Your sign-in has expired. Sign in again.")
+    if claims.get("banned") is True:
+        raise UnauthorizedError("This account is suspended.")
+    return claims
+
+
+def is_founder(settings: Settings, principal: str, verified_email: str | None) -> bool:
+    """`verified_email` is None unless the provider verified it: an unverified sign-up with
+    the founder's address is an ordinary new account."""
+    if settings.founder_principal_id and principal == settings.founder_principal_id:
+        return True
+    allowed = {e.strip().lower() for e in (settings.founder_emails or "").split(",") if e.strip()}
+    return verified_email is not None and verified_email.strip().lower() in allowed
+
+
+def account_for(
+    db: Session,
+    settings: Settings,
+    claims: dict[str, object],
+    admit: Callable[[], None] | None = None,
+) -> Customer:
+    """The account for these verified claims, made on first sight.
+
+    The founder's own sign-in (FOUNDER_EMAILS, FOUNDER_PRINCIPAL_ID, or one linked with
+    the operator token) is the founder account, so the places made before sign-in are
+    theirs. Nobody else ever reaches it.
+    """
+    principal = principal_id(str(claims["iss"]), str(claims["sub"]))
+    raw_email = claims.get("email")
+    email = raw_email[:320] if isinstance(raw_email, str) and claims.get("emailVerified") else None
+    if is_founder(settings, principal, email):
+        account_id, age_confirmed = FOUNDER_ACCOUNT_ID, True
+    else:
+        known = db.scalar(select(Account.id).where(Account.principal_id == principal))
+        if known is None and admit is not None:
+            admit()  # sign-up is open: the brakes in services/usage.py
+        db.execute(
+            insert(Account)
+            .values(id=uuid.uuid4(), principal_id=principal, email=email)
+            .on_conflict_do_nothing(index_elements=[Account.principal_id])
+        )
+        row = db.execute(
+            select(Account.id, Account.deleted_at, Account.age_confirmed_at).where(
+                Account.principal_id == principal
+            )
+        ).one()
+        if row.deleted_at is not None:
+            raise UnauthorizedError("This account was deleted.")
+        # The founder's row has a principal once they linked this sign-in (link_founder).
+        account_id = row.id
+        age_confirmed = account_id == FOUNDER_ACCOUNT_ID or row.age_confirmed_at is not None
+    return Customer(
+        account_id,
+        principal,
+        email,
+        float(claims["exp"]),  # type: ignore[arg-type]
+        age_confirmed,
+    )
+
+
+def link_founder(db: Session, account_id: uuid.UUID) -> None:
+    """Make this customer's sign-in the founder account's. The caller has checked that they
+    also hold the operator token, which already opens everything the founder owns.
+
+    A later link replaces an earlier one, so a mistyped address is not permanent."""
+    if account_id == FOUNDER_ACCOUNT_ID:
+        return
+    for owned in (Scene, Capture, Site):
+        if db.scalar(select(owned.id).where(owned.owner_id == account_id).limit(1)):
+            raise ConflictError("This sign-in already has places of its own.")
+    account = db.get_one(Account, account_id, with_for_update=True)
+    principal, email = account.principal_id, account.email
+    db.delete(account)
+    db.flush()  # principal_id is unique: let go of it before the founder takes it
+    founder = db.get_one(Account, FOUNDER_ACCOUNT_ID, with_for_update=True)
+    founder.principal_id, founder.email = principal, email

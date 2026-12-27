@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import urllib.parse
@@ -46,9 +47,18 @@ METRIC_SCALE_SOURCES = ("arkit", "exif-gps", "manual")
 USER_AGENT = "hexapod-fetch-capture/1"
 
 
+def _signed(request: urllib.request.Request) -> urllib.request.Request:
+    """The API's scans are closed to signed-out reads (docs/SCAN_LOCKDOWN.md): send
+    ``API_WRITE_TOKEN`` to it when set. Unredirected, so a file's bucket never sees it."""
+    token = os.environ.get("API_WRITE_TOKEN", "")
+    if token and "/api/v1/" in urllib.parse.urlsplit(request.full_url).path:
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
+    return request
+
+
 def _open(url: str, timeout: float) -> Any:
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    return urllib.request.urlopen(request, timeout=timeout)
+    return urllib.request.urlopen(_signed(request), timeout=timeout)
 
 
 def _get_json(url: str) -> object:

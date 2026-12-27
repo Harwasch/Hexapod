@@ -452,10 +452,12 @@ class ClaudeResearchModel:
         response = self.client.messages.parse(
             model=self.model,
             max_tokens=max_tokens,
+            # The run's allocation (at most 4,096) has to hold the thinking and the decision.
+            output_config={"effort": "low"},
             system=SYSTEM,
             messages=[{"role": "user", "content": content}],
             output_format=ResearchDecision,
         )
-        if response.parsed_output is None:
+        if response.stop_reason != "end_turn" or response.parsed_output is None:
             raise ValueError("The model returned no valid research decision.")
         return DecisionResult(response.parsed_output, response.usage.output_tokens)

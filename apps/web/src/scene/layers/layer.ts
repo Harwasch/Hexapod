@@ -21,6 +21,11 @@ export interface Context {
    */
   lodDeadline?: number;
   cutaway?: Cutaway;
+  /**
+   * GPU memory budget for the whole view. Layers that stream detail should stop adding (and
+   * may drop their finest level) while `over()` is true. Measured when the view rests.
+   */
+  gpu?: { over: () => boolean; used: () => number; cap: number };
 
   read: <T>(path: string, body?: object) => Promise<T>;
 }

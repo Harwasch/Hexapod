@@ -810,7 +810,7 @@ private typealias CameraStyle = HexStyle
   private func source() throws -> any GlobeDataSource {
     if LaunchMode.current.isUITest { return FakeGlobeDataSource() }
     guard let root = ServiceConfiguration(defaults: .standard).apiRoot else { throw URLError(.badURL) }
-    return APIGlobeDataSource(baseURL: root)
+    return APIGlobeDataSource(baseURL: root, transport: PhoneReads.Transport())
   }
 }
 

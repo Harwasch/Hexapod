@@ -3,14 +3,22 @@ import { createRoot } from "react-dom/client";
 import { ArrowLeft, ScanLine, WifiOff } from "lucide-react";
 import { ProductHeader } from "@/shared/ProductHeader";
 import { useSettings } from "@/state/settings";
+import { ageNeeded, customerToken, linkOffered, restore } from "./account";
+import { AccountMenu } from "./AccountMenu";
 import { failure, type Failure } from "./api";
 import { loadRoomView, openSnapshot, prefetchLod, warmSplats } from "./prefetch";
 import { SignIn } from "./SignIn";
 import { SceneIndex } from "./SceneIndex";
 import { Busy } from "./Status";
+import { No3D, ViewBoundary } from "./has3d";
+import { has3D } from "./webgl";
 import type { Snapshot } from "./store";
 import "./scene.css";
 import "./index.css";
+
+import { startErrorReporting } from "@/lib/errorReport";
+
+startErrorReporting();
 
 const RoomView = lazy(loadRoomView);
 
@@ -21,7 +29,12 @@ function subscribe(change: () => void) {
 
 function Route({ id, retry }: { id: string; retry: () => void }) {
   const [error, setError] = useState<Failure | null>(() =>
-    import.meta.env.PROD && !useSettings.getState().writeToken.trim() ? "token" : null,
+    // Back from Google with a question still open, or no credential at all.
+    ageNeeded() ||
+    linkOffered() ||
+    (import.meta.env.PROD && !useSettings.getState().writeToken.trim() && !customerToken())
+      ? "token"
+      : null,
   );
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   useEffect(() => {
@@ -44,16 +57,30 @@ function Route({ id, retry }: { id: string; retry: () => void }) {
     return () => controller.abort();
   }, [id, error]);
 
+  const [gl] = useState(() => !id || has3D());
+  if (id && !gl)
+    return (
+      <div className="scene-browser">
+        <ProductHeader />
+        <No3D />
+      </div>
+    );
   if (snapshot && !error)
     return (
-      <Suspense fallback={<Busy label="Connecting" />}>
-        <RoomView initial={snapshot} onFailure={setError} />
-      </Suspense>
+      <ViewBoundary>
+        <Suspense fallback={<Busy label="Connecting" />}>
+          <RoomView initial={snapshot} onFailure={setError} />
+        </Suspense>
+      </ViewBoundary>
     );
 
   return (
     <div className="scene-browser">
-      <ProductHeader />
+      <ProductHeader>
+        {!id && error !== "token" && (
+          <AccountMenu signIn={() => setError("token")} changed={retry} />
+        )}
+      </ProductHeader>
       {error === "token" ? (
         <SignIn retry={retry} />
       ) : error === "missing" ? (
@@ -93,4 +120,8 @@ export function App() {
 }
 
 const root = document.getElementById("root");
-if (root) createRoot(root).render(<App />);
+// A session from an earlier visit first, so a signed-in customer never sees Sign in.
+if (root)
+  void restore()
+    .catch(() => false)
+    .then(() => createRoot(root).render(<App />));
