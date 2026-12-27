@@ -105,6 +105,21 @@ def fit(shared: Sequence[tuple[np.ndarray, np.ndarray]]) -> Sim3 | None:
     return Sim3(1.0, rotation, track.mean(0) - rotation @ window.mean(0))
 
 
+def fit_turns(shared: Sequence[tuple[np.ndarray, np.ndarray]]) -> Sim3 | None:
+    """As `fit`, but the turn always from the shared cameras' orientations, which a
+    multi-view model fixes well, and only scale and position from their centres: three
+    centres a few centimetres apart, nearly on a line, leave the turn badly fixed."""
+    if not shared:
+        return None
+    rotation = mean_rotation([b[:3, :3] @ a[:3, :3].T for a, b in shared])
+    window = np.array([a[:3, 3] for a, _ in shared])
+    track = np.array([b[:3, 3] for _, b in shared])
+    w, t = window - window.mean(0), track - track.mean(0)
+    spread = float(np.linalg.norm(w, axis=1).sum())
+    scale = float(np.linalg.norm(t, axis=1).sum()) / spread if spread > 1e-9 else 1.0
+    return Sim3(scale, rotation, track.mean(0) - scale * rotation @ window.mean(0))
+
+
 def mean_rotation(rotations: Sequence[np.ndarray]) -> np.ndarray:
     u, _, vt = np.linalg.svd(np.sum(rotations, axis=0))
     r = u @ vt
@@ -172,6 +187,8 @@ class Track:
     # error compounds), 1 takes the depth alone (noisy window to window). In between
     # holds the walk's length the way a complementary filter holds a heading.
     pull: float = PULL
+    # Turn from the shared cameras' orientations (fit_turns) instead of their centres.
+    turns: bool = True
 
     def add(
         self,
@@ -195,7 +212,7 @@ class Track:
             self.scale = metres
         else:
             shared = [(c2w[i], self.cameras[s]) for i, s in enumerate(stamps) if s in self.cameras]
-            found = fit(shared)
+            found = (fit_turns if self.turns else fit)(shared)
             if found is None:
                 return []
             sim = found

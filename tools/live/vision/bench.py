@@ -169,11 +169,13 @@ async def bench(
     out |= score(sink.poses, truth)
     # The same GPU replies placed with other pulls toward each window's metric depth
     # (0: chained through the overlap from the first window, 1: each window's own).
-    for pull in PULLS:
-        sink_pull, again = Sink(), Browser(track=Track(pull=pull))
-        for keys, result in replies:
-            await Vision(sink_pull, timed).place("bench", again, keys, result)  # type: ignore[arg-type]
-        out[f"pull_{pull:g}"] = score(sink_pull.poses, truth)
+    # Each with the turn from the cameras' orientations (the default) and from centres.
+    for turns in (True, False):
+        for pull in PULLS:
+            sink_pull, again = Sink(), Browser(track=Track(pull=pull, turns=turns))
+            for keys, result in replies:
+                await Vision(sink_pull, timed).place("bench", again, keys, result)  # type: ignore[arg-type]
+            out[f"{'turns' if turns else 'centres'}_pull_{pull:g}"] = score(sink_pull.poses, truth)
     return out
 
 
