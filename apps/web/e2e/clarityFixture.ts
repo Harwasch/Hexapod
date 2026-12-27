@@ -188,7 +188,10 @@ export async function place(page: Page, { track = false, stopped = false } = {})
     if (path.endsWith("/sensors")) return route.fulfill({ json: [sensor] });
     if (path.includes("/thumbnail") || path.endsWith("/lod"))
       return route.fulfill({ status: 404, json: {} });
-    if (path.endsWith("/history")) return route.fulfill({ json: [] });
+    if (path.endsWith("/history"))
+      return route.fulfill({
+        json: { start: null, end: iso(Date.now()), sensors: [], elements: [] },
+      });
     return route.fulfill({ json: state.scene });
   });
   return { state, sensor, scans, now, iso };

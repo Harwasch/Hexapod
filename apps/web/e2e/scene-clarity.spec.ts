@@ -165,17 +165,9 @@ test("the timeline collapses a quiet gap, plays across it and seeks real times",
   await expect
     .poll(async () => Number(await stage.getAttribute("data-at")))
     .toBeLessThan(now - 50 * MIN);
-  state.reads.length = 0;
   await page.getByRole("button", { name: "Play" }).click();
   await expect
-    .poll(
-      () =>
-        state.reads
-          .filter((p) => p.includes("/snapshot?at="))
-          .map((p) => Date.parse(decodeURIComponent(p.split("at=")[1]!.split("&")[0]!)))
-          .some((t) => t >= now - 10 * MIN),
-      { timeout: 10000 },
-    )
-    .toBe(true);
+    .poll(async () => Number(await stage.getAttribute("data-at")), { timeout: 10000 })
+    .toBeGreaterThanOrEqual(now - 10 * MIN);
   expect(errors).toEqual([]);
 });
