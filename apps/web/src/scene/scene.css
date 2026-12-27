@@ -504,6 +504,11 @@ input::-webkit-slider-thumb {
   border-radius: 12px;
   background: #151b23ed;
   color: #d6dee8;
+  /* Over the middle of the stage: taps go through to the place. */
+  pointer-events: none;
+}
+.scene-status :is(button, a) {
+  pointer-events: auto;
 }
 .scene-status button {
   color: #aaceff;
@@ -596,7 +601,6 @@ article,
     display: none;
   }
   .reset {
-    bottom: 48px;
     right: 10px;
   }
   nav {
@@ -832,7 +836,6 @@ article,
 }
 @media (max-width: 800px) {
   .cutaway {
-    bottom: 48px;
     right: 62px;
   }
 }
