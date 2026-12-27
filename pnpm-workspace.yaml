@@ -12,7 +12,7 @@ overrides:
   # cross-spawn <7.1.1 (critical/high, Windows only), through eslint only.
   "eslint>cross-spawn": ^7.1.1
   # vite <8.3.7 (critical, network-exposed dev server); development and tests only.
-  vite: ^8.3.7
+  vite: ~8.3.7
   # parse5 <8.1.1 (high), through jsdom in the web unit tests only.
   "jsdom>parse5": ^8.1.1
   # zod <4.6.6 (high, memory exhaustion), through eslint-plugin-react-hooks only.
