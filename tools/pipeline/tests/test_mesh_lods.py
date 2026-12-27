@@ -297,5 +297,6 @@ def test_photo_mesh_recipe_runs_frames_pose_then_mesh_on_the_l4_image() -> None:
     assert pose.params["capture_bundle"] and pose.params["arkit_refine"]
     assert mesh.gpu is not None and mesh.gpu.tier == "l4"
     assert mesh.params["fill_lidar"] and mesh.params["refine"] is False
+    assert mesh.params["true_scale"] and mesh.params["point_spacing"] == 4
     assert mesh.params["surface_triangles"] == mesh.params["fine_triangles"] == 1_000_000
     assert "textured_mesh_lods" in live.MESH_IMPLS

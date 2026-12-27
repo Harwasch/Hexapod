@@ -2,8 +2,7 @@
 
 Price = the providers table (`providers.py`, Modal list prices) x stage seconds. The L4
 seconds were timed on two real scans on 2026-12-27 (`infra/modal/mesh_bench.py`, 8 threads):
-80 photos took 665 s and 315 photos 4,259 s, so a frame costs more in a larger scan and every
-estimate stays a range [lo, hi].
+80 photos took 650 s and 315 photos 2,437 s. Every estimate stays a range [lo, hi].
 
 Assumptions (OpenMVS 2.3 on Modal's L4 function, which reserves
 2 cores + 16 GiB and may burst to 8 cores, `infra/modal/app.py` `run_stage_mesh_l4`):
@@ -13,7 +12,8 @@ Assumptions (OpenMVS 2.3 on Modal's L4 function, which reserves
 - pose (Modal cpu4): SIFT at 1600 px + sequential matching (overlap 10) + triangulation
   and the ARKit-refine bundle adjustment: 1.4-2.9 s a frame, plus 60-180 s fixed;
 - on the L4, per frame at depth resolution level 1: undistort 0.05-0.15 s,
-  DensifyPointCloud with the LiDAR fill 1.2-2.3 s, ReconstructMesh 2.6-8.2 s, TextureMesh
+  DensifyPointCloud with the LiDAR fill 1.2-2.3 s, ReconstructMesh 2.6-8.2 s (0.55 of
+  that with points 4 px apart, as the automatic build has them), TextureMesh
   (4096 pages) 0.8-2.4 s, and RefineMesh, which only a focus build runs, 1.6-2.9 s.
   Not timed: level 0 has 4x the pixels: densify x3.5, reconstruct x2.5, refine x3.0;
   8192 pages: texture x1.4;
@@ -47,6 +47,7 @@ L4_PER_FRAME: dict[str, Range] = {
 }
 FULL_RESOLUTION = {"densify": 3.5, "reconstruct": 2.5, "refine": 3.0}
 TEXTURE_8K = 1.4
+SPACED = 0.55
 L4_FIXED: Range = (190.0, 600.0)
 #: The mesh function may use 8 cores while reserving 2; Modal bills the larger.
 BURST_CORES = 6.0
@@ -71,6 +72,7 @@ OPTIONS: tuple[Option, ...] = (
             "mesh": {
                 "densify_resolution_level": 0,
                 "surface_triangles": 1_500_000,
+                "point_spacing": None,
                 "fine_triangles": 1_500_000,
             },
         },
@@ -92,6 +94,7 @@ OPTIONS: tuple[Option, ...] = (
             "mesh": {
                 "densify_resolution_level": 0,
                 "surface_triangles": 0,
+                "point_spacing": None,
                 "refine": True,
                 "refine_resolution_level": 0,
                 "max_texture_size": 8192,
@@ -110,6 +113,7 @@ RECIPE_DEFAULTS: dict[str, dict[str, Any]] = {
     "normalize": {"max_frames": 350},
     "mesh": {
         "densify_resolution_level": 1,
+        "point_spacing": 4,
         "refine": False,
         "refine_resolution_level": 1,
         "max_texture_size": 4096,
@@ -168,6 +172,8 @@ def estimate(option: str, scan_seconds: float) -> Estimate:
     if mesh["densify_resolution_level"] == 0:
         scale["densify"] = FULL_RESOLUTION["densify"]
         scale["reconstruct"] = FULL_RESOLUTION["reconstruct"]
+    if mesh["point_spacing"]:
+        scale["reconstruct"] *= SPACED
     if not mesh["refine"]:
         scale["refine"] = 0.0
     elif mesh["refine_resolution_level"] == 0:
