@@ -6,7 +6,8 @@ import XCTest
 final class DetailTests: XCTestCase {
   func testUnseenPartsShareOneTurnBeforeAnyDetail() throws {
     var schedule = MeshSchedule()
-    let a = UUID(), b = UUID()
+    let a = UUID()
+    let b = UUID()
     var state = [a: MeshSchedule.Anchor(count: 1500, version: 1)]
     let first = try XCTUnwrap(schedule.send(anchors: state))
     XCTAssertTrue(first.coarse)
@@ -32,6 +33,36 @@ final class DetailTests: XCTestCase {
     XCTAssertFalse(try XCTUnwrap(schedule.send(anchors: state)).coarse)
   }
 
+  func testMergeWaitsForFullReplacementAndUsesOneTurnPerRemoval() throws {
+    var schedule = MeshSchedule()
+    let a = UUID()
+    let b = UUID()
+    let initial = [
+      a: MeshSchedule.Anchor(count: 300, version: 1), b: .init(count: 300, version: 1),
+    ]
+    let first = try XCTUnwrap(schedule.send(anchors: initial))
+    let gone = try XCTUnwrap(first.batches.first { $0.anchor == a }?.id)
+    for _ in initial { _ = schedule.send(anchors: initial) }
+    let merged = [b: MeshSchedule.Anchor(count: 600, version: 2)]
+    XCTAssertTrue(try XCTUnwrap(schedule.send(anchors: merged)).coarse)
+    for _ in 0..<2 {
+      let full = try XCTUnwrap(schedule.send(anchors: merged))
+      XCTAssertFalse(full.coarse)
+      XCTAssertEqual(full.batches.first?.anchor, b)
+      XCTAssertNil(full.remove)
+    }
+    let removal = try XCTUnwrap(schedule.send(anchors: merged))
+    XCTAssertTrue(removal.batches.isEmpty)
+    XCTAssertEqual(removal.remove, gone)
+  }
+
+  func testInvalidGeometrySkipsThePreview() {
+    var p = Packet(.add, ms: 0)
+    p.values = [0, 0, 0, 1, 1, 1]
+    p.indices = [0, 1, 9]
+    XCTAssertTrue(p.coarseMesh().indices.isEmpty)
+  }
+
   func testClusterPreservesWallExtentAndWorstCaseBundleFits() throws {
     var wall = Packet(.add, ms: 1)
     wall.anchor = 32
@@ -40,7 +71,7 @@ final class DetailTests: XCTestCase {
         wall.values += [Float(x), Float(y), -1]
         if y < 10 && x < 15 {
           let i = UInt16(16 * y + x)
-          wall.indices += [i, i+1, i+16, i+1, i+17, i+16]
+          wall.indices += [i, i + 1, i + 16, i + 1, i + 17, i + 16]
         }
       }
     }
@@ -53,7 +84,8 @@ final class DetailTests: XCTestCase {
         let j = 3 * Int(coarse.indices[i + n])
         return SIMD2(coarse.values[j], coarse.values[j + 1])
       }
-      let u = p(1) - p(0), v = p(2) - p(0)
+      let u = p(1) - p(0)
+      let v = p(2) - p(0)
       area += abs(u.x * v.y - u.y * v.x) / 2
     }
     XCTAssertEqual(area, 150)

@@ -5,13 +5,17 @@ extension Packet {
   /// Four packets of at most 90 unshared faces fit in 4 × (22 + 90 × 42) bytes.
   public func coarseMesh() -> Packet {
     let limit = 90
-    let points = stride(from: 0, to: values.count, by: 3).map {
-      SIMD3<Float>(values[$0], values[$0 + 1], values[$0 + 2])
-    }
     var result = Packet(.add, ms: ms)
     result.anchor = anchor
     result.color = color
-    guard let first = points.first, points.allSatisfy({ $0.x.isFinite && $0.y.isFinite && $0.z.isFinite })
+    guard values.count.isMultiple(of: 3), indices.count.isMultiple(of: 3),
+      indices.allSatisfy({ Int($0) < values.count / 3 })
+    else { return result }
+    let points = stride(from: 0, to: values.count, by: 3).map {
+      SIMD3<Float>(values[$0], values[$0 + 1], values[$0 + 2])
+    }
+    guard let first = points.first,
+      points.allSatisfy({ $0.x.isFinite && $0.y.isFinite && $0.z.isFinite })
     else { return result }
     let low = points.reduce(first, pointwiseMin)
     let high = points.reduce(first, pointwiseMax)
@@ -39,11 +43,16 @@ extension Packet {
         remap.append(i)
       }
       for i in stride(from: 0, to: indices.count, by: 3) {
-        let a = remap[Int(indices[i])], b = remap[Int(indices[i+1])], c = remap[Int(indices[i+2])]
+        let a = remap[Int(indices[i])]
+        let b = remap[Int(indices[i + 1])]
+        let c = remap[Int(indices[i + 2])]
         if a != b && b != c && c != a { result.indices += [a, b, c] }
       }
       if !result.indices.isEmpty && result.indices.count <= 3 * limit
-        && result.values.count <= 9 * limit { return result }
+        && result.values.count <= 9 * limit
+      {
+        return result
+      }
     }
     // Disconnected, dense or thin geometry: sample whole original triangles.
     result.values.removeAll()
