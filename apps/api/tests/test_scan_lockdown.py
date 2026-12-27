@@ -436,3 +436,25 @@ def test_a_new_customer_confirms_their_age_before_anything_else(
         )
     )
     assert row is not None and row.age_minimum == 18
+
+
+def test_require_place_key_names_the_scopes_a_handler_needs() -> None:
+    from starlette.requests import Request as StarletteRequest
+
+    from app.api.gate import Caller, require_place_key
+    from app.services.errors import ForbiddenError, UnauthorizedError
+    from app.services.place_keys import PlaceGrant
+
+    def request(caller: Caller | None) -> StarletteRequest:
+        made = StarletteRequest({"type": "http", "state": {}})
+        if caller is not None:
+            made.state.caller = caller
+        return made
+
+    grant = PlaceGrant(uuid.uuid4(), uuid.uuid4(), uuid.uuid4(), ("place:read",))
+    keyed = request(Caller("place-key", grant.owner_id, place_key=grant))
+    assert require_place_key("place:read")(keyed) is grant
+    with pytest.raises(ForbiddenError):
+        require_place_key("model:propose")(keyed)
+    with pytest.raises(UnauthorizedError):
+        require_place_key("place:read")(request(None))

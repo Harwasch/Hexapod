@@ -396,3 +396,21 @@ def visible_owners(request: Request, db: Session) -> tuple[list[uuid.UUID], list
         )
     )
     return [caller.owner_id], granted
+
+
+def require_place_key(*scopes: str) -> Callable[[Request], place_keys.PlaceGrant]:
+    """A route dependency for place-key clients (MCP tools, browser cameras): the caller's
+    PlaceGrant, with every scope named. The gate has already checked the key's place and
+    route; this names what the handler needs, so a key without it gets 403."""
+
+    def dependency(request: Request) -> place_keys.PlaceGrant:
+        caller = caller_of(request)
+        grant = caller.place_key
+        if grant is None:
+            raise UnauthorizedError("A place key is required.")
+        missing = [scope for scope in scopes if scope not in grant.scopes]
+        if missing:
+            raise ForbiddenError("This key lacks " + ", ".join(missing) + ".")
+        return grant
+
+    return dependency
