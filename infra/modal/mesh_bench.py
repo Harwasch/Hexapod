@@ -68,6 +68,25 @@ else:
 
 SECRET = modal.Secret.from_name("twin-object-storage")
 DATA = Path("/data")
+#: The production recipe's surface (recipes/photo-mesh.yaml), then Focus area's settings.
+CURRENT = {
+    "fill_lidar": True,
+    "surface_triangles": 1_000_000,
+    "refine": False,
+    "true_scale": True,
+    "point_spacing": 4,
+}
+AREA = {
+    **CURRENT,
+    "densify_resolution_level": 0,
+    "surface_triangles": 0,
+    "point_spacing": None,
+    "refine": True,
+    "refine_resolution_level": 0,
+    "max_texture_size": 8192,
+    "fine_texture": None,
+    "focus_lod": 2,
+}
 VARIANTS = {
     # Today's recipe, but with the bench container's cores.
     "old": {},
@@ -87,6 +106,10 @@ VARIANTS = {
     },
     # No photo depth: the phone's LiDAR surface, painted with the photos. CPU only.
     "quick": {"fill_lidar": True, "refine": False, "true_scale": True, "surface": "lidar"},
+    # Focus area on the same photos and cameras: the whole room then cropped, or only the
+    # area (focus_region.py). Both get one sphere in the middle of the scan.
+    "focus-whole": {**AREA, "whole": True},
+    "focus": AREA,
     "nofill": {"surface_triangles": 1_000_000, "refine": False},
     "refined": {"fill_lidar": True, "surface_triangles": 1_000_000},
 }
@@ -391,13 +414,23 @@ def _download(prefix, target):
 @app.function(
     image=pose_image, secrets=[SECRET], cpu=4, memory=8192, timeout=7200, ephemeral_disk=524288
 )
-def repose(volume_id, frames, meta):
-    """The recipe's pose stage from this checkout, written to the volume as `poses`."""
+def repose(volume_id, frames, meta, scale_limit=0.0):
+    """The recipe's pose stage from this checkout, written to the volume as `poses`.
+
+    `scale_limit`: stand-in for `arkit_refine.MAX_SCALE_DELTA`, to see what a refinement
+    the real limit refuses is worth.
+    """
     sys.path[:0] = ["/opt/pipeline", "/opt/captures"]
     import subprocess
 
     import arkit_ingest
 
+    if scale_limit:
+        source = Path("/opt/pipeline/arkit_refine.py")
+        text = source.read_text()
+        line = next(x for x in text.splitlines() if x.startswith("MAX_SCALE_DELTA = "))
+        source.write_text(text.replace(line, f"MAX_SCALE_DELTA = {scale_limit}"))
+        arkit_ingest.arkit_refine.MAX_SCALE_DELTA = scale_limit
     root = Path("/tmp/pose")
     _download(frames, root / "frames")
     _download(meta, root / "meta")
@@ -427,7 +460,7 @@ def repose(volume_id, frames, meta):
     Context.work_dir.mkdir(parents=True)
     began = time.monotonic()
     outcome = arkit_ingest.pose(Context())
-    with modal.Volume.from_id(volume_id).batch_upload() as batch:
+    with modal.Volume.from_id(volume_id).batch_upload(force=True) as batch:
         batch.put_directory(str(root / "out/poses"), "/poses")
     report = json.loads((root / "out/poses/poses.json").read_text())["refinement"]
     return {
@@ -529,7 +562,10 @@ def build(volume_id, variants):
     import subprocess
 
     import fill_depth
+    import focus_region
     import mesh_lods
+    import numpy as np
+    import sfm
 
     volume = modal.Volume.from_id(volume_id)
     local = Path("/tmp/bench")
@@ -547,14 +583,21 @@ def build(volume_id, variants):
     entries = [e.path for e in volume.listdir("/", recursive=True) if e.type.name == "FILE"]
     with ThreadPoolExecutor(16) as pool:
         list(pool.map(pull, entries))
-    saved = local / "dmaps"
-    saved.mkdir()
+    photos = focus_region.photos
     results = {}
     for name in variants:
         work, out = local / name / "work", local / name / "out"
         work.mkdir(parents=True)
         params = {**RECIPE, **VARIANTS[name]}
         steps = []
+        # Depth maps are shared by variants with the same photos and resolution.
+        near = name.startswith("focus") and not params.get("whole")
+        saved = local / f"dmaps{params['densify_resolution_level']}{'near' if near else ''}"
+        saved.mkdir(exist_ok=True)
+        if name.startswith("focus"):
+            points = sfm.read_points3d(local / "train/points3D.bin").xyz
+            params["focus"] = {"center": np.median(points, axis=0).tolist(), "radiusM": 0.8}
+            focus_region.photos = photos if near else lambda *_: ([], [])
 
         class Context:
             work_dir = work
@@ -583,11 +626,13 @@ def build(volume_id, variants):
                 print(line)
                 self.seen.append(line)
 
-            def run(self, argv, steps=steps, work=work):
+            def run(self, argv, steps=steps, work=work, saved=saved):
                 argv = list(argv)
                 label = argv[0]
                 estimated = any(saved.glob("depth*.dmap"))
-                if label == "DensifyPointCloud" and "--geometric-iters" not in argv:
+                if "--import-roi-file" in argv:
+                    label = "region"
+                elif label == "DensifyPointCloud" and "--geometric-iters" not in argv:
                     label = "estimate"
                     only = "--fusion-mode" in argv
                     if estimated:
@@ -625,7 +670,8 @@ def build(volume_id, variants):
             continue
         total = time.monotonic() - began
         fine = out / "real" / "lod1.glb"
-        fine = fine if fine.exists() else out / "real" / "lod0.glb"
+        levels = (out / "real" / "lod2.glb", fine, out / "real" / "lod0.glb")
+        fine = next(path for path in levels if path.exists())
         plain = local / f"{name}.glb"
         subprocess.run(["gltfpack", "-i", str(fine), "-o", str(plain), "-noq"], check=True)
         with volume.batch_upload(force=True) as batch:
@@ -637,7 +683,7 @@ def build(volume_id, variants):
             "steps": steps,
             "surface": mesh_lods.ply_faces(work / "high.ply"),
             "metrics": dict(outcome.metrics),
-            "log": [line for line in ctx.seen if line.startswith("lidar fill")][-1:],
+            "log": [line for line in ctx.seen if line.startswith(("lidar fill", "focus:"))],
         }
         shutil.rmtree(work)
         print(name, json.dumps(results[name]), flush=True)
@@ -791,14 +837,34 @@ def score(volume_id, variants):
 
 
 @app.local_entrypoint()
-def main(frames, meta, upload, poses="", variants="new,nofill,old", out="mesh-bench", segments=""):
+def main(
+    frames,
+    meta,
+    upload,
+    poses="",
+    variants="new,nofill,old",
+    out="mesh-bench",
+    segments="",
+    solves: int = 0,
+    scale_limit: float = 0.0,
+):
     names = variants.split(",")
     target = Path(out)
     target.mkdir(parents=True, exist_ok=True)
+    if solves:
+        # Only the cameras, that many times side by side: how much does the solve vary?
+        with modal.Volume.ephemeral() as volume:
+            calls = [
+                repose.spawn(volume.object_id, frames, meta, scale_limit) for _ in range(solves)
+            ]
+            found = [call.get() for call in calls]
+        (target / "solves.json").write_text(json.dumps(found, indent=1))
+        print(json.dumps(found, indent=1))
+        return
     with modal.Volume.ephemeral() as volume:
         volume_id = volume.object_id
         if not poses:
-            posed = repose.remote(volume_id, frames, meta)
+            posed = repose.remote(volume_id, frames, meta, scale_limit)
             (target / "pose.json").write_text(json.dumps(posed, indent=1))
             print("posed", posed)
         ready = prepare.remote(volume_id, frames, poses, meta, upload, segments)

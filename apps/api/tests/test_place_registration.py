@@ -255,3 +255,18 @@ def test_agreement_needs_every_kind_of_support(weak: dict[str, float]) -> None:
     )
     assert Fit(np.eye(4), strong).automatic
     assert not Fit(np.eye(4), {**strong, **weak}).automatic
+
+
+@pytest.mark.parametrize(
+    ("photos", "rms", "sure"),
+    # The second is LR1's scan against the one before it, 2026-12-27.
+    [(3, 0.03, True), (9, 0.036, True), (3, 0.036, False), (9, 0.041, False), (30, 0.045, False)],
+)
+def test_more_photos_that_agree_may_each_be_further_off(
+    photos: int, rms: float, sure: bool
+) -> None:
+    fit = stats(
+        inliers=520, fraction=0.47, pairs=20, mine=photos, theirs=photos, rival=0.09, surface=0.64,
+        tiltDeg=0.7, rmsM=rms,
+    )  # fmt: skip
+    assert Fit(np.eye(4), fit).automatic is sure

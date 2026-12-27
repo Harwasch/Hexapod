@@ -306,7 +306,7 @@ def _prune(storage: ObjectStorage, key: str, members: set[str]) -> None:
     one. After the upload the prefix holds exactly the directory, as the row (`bytes`,
     `checksum`: the pipeline's figures for the directory) says it does.
     """
-    stale = sorted(set(_sizes_under(storage, f"{key}/")) - members)
+    stale = sorted(set(sizes_under(storage, f"{key}/")) - members)
     if stale:
         log.info("worker: %s: removing %d objects an earlier attempt left", key, len(stale))
         each(lambda rel: storage.delete_object(f"{key}/{rel}"), stale)
@@ -357,7 +357,7 @@ def _copy_from_transfer(
                 member.relative_to(source).as_posix(): member.stat().st_size
                 for member in _members(source)
             }
-            if _sizes_under(storage, f"{remote}/") != local or any(
+            if sizes_under(storage, f"{remote}/") != local or any(
                 size > MAX_COPY_BYTES for size in local.values()
             ):
                 return False
@@ -430,7 +430,7 @@ def _dispatched_outputs(workdir_root: Path, job_id: uuid.UUID, stage_id: str) ->
     return recorded
 
 
-def _sizes_under(storage: ObjectStorage, prefix: str) -> dict[str, int]:
+def sizes_under(storage: ObjectStorage, prefix: str) -> dict[str, int]:
     """Every object under `prefix`, by its key relative to it, with its size. Paged to
     the end: a tileset or a frames directory can be more than one page."""
     sizes: dict[str, int] = {}

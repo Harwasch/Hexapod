@@ -65,6 +65,7 @@ from alignment import (  # noqa: E402
     SITE_CONTEXT_FILE,
     empty_site_context,
 )
+from arkit_ingest import focus_of  # noqa: E402
 from artifacts import ArtifactRef, checksum_of  # noqa: E402
 from capture_bundle import usable_photo_count  # noqa: E402
 from cloud import (  # noqa: E402
@@ -93,6 +94,7 @@ from errors import (  # noqa: E402
     parse_quality_gate,
 )
 from executor import RunResult, execute  # noqa: E402
+from focus_region import photos as focus_photos  # noqa: E402
 from harmonics import check_degree as check_sh_degree  # noqa: E402
 from live import MESH_IMPLS, MODEL_PHASES  # noqa: E402
 from live import latest as latest_live  # noqa: E402
@@ -158,6 +160,8 @@ __all__ = [
     "empty_site_context",
     "ensure_importable",
     "execute",
+    "focus_of",
+    "focus_photos",
     "image_names",
     "latest_live",
     "latest_progress",

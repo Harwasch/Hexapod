@@ -1,7 +1,7 @@
 """Guarded bundle-only BA, isolated in the production pycolmap 4.2 interpreter.
 
 The fixed model is never edited. A candidate is published only after alignment and
-validation. Bounds are policy, not accuracy claims: 15 cm, 5 degrees, 0.5% scale. A few
+validation. Bounds are policy, not accuracy claims: 15 cm, 5 degrees, 1.5% scale. A few
 frames beyond the pose bounds are left out of the candidate rather than failing it: one
 frame at 5.8 degrees used to throw away the refined poses of all 90, and the mesh of that
 scan then came from 16 photos.
@@ -24,10 +24,15 @@ import sfm
 F64 = npt.NDArray[np.float64]
 MAX_CM = 15.0
 MAX_DEG = 5.0
-MAX_SCALE_DELTA = 0.005
+#: Measured 2026-12-27: 21 solves of one 90-photo scan ended 0.00-0.39% from ARKit's scale,
+#: and one at 0.76%. At the old 0.5% that one lost all its refined cameras, and its mesh
+#: covered 28% of the held-out photos instead of 79-84%. The scale is divided out of the
+#: result (`sim3`), so this only has to catch a gauge that slipped: twice the widest seen.
+MAX_SCALE_DELTA = 0.015
 #: The largest share of frames that may break the pose bounds and be left out. The bounds
 #: hold for every frame that stays; more bad frames than this and the solve is not trusted.
 MAX_DROPPED = 0.1
+SCALE_REASON = f"Sim3 scale differs from ARKit by >={MAX_SCALE_DELTA:.1%}"
 POSITION_PRIOR_SIGMA_M = 0.03
 # pycolmap 4.2's 95% chi-square threshold for a 3D whitened position residual.
 POSITION_PRIOR_LOSS_SCALE = float(np.sqrt(7.815))
@@ -88,7 +93,7 @@ def guard(report: dict[str, Any]) -> str | None:
         if not np.isfinite([before, after, *scales, cm, deg]).all():
             return "non-finite refinement"
         if any(abs(scale - 1) >= MAX_SCALE_DELTA for scale in scales):
-            return "Sim3 scale differs from ARKit by >=0.5%"
+            return SCALE_REASON
         if after >= before:
             return "mean reprojection error did not improve"
         if cm > MAX_CM or deg > MAX_DEG:
@@ -243,7 +248,7 @@ def bundle_adjust(
         if not np.isfinite(scale):
             raise ValueError("non-finite refinement")
         if abs(scale - 1) >= MAX_SCALE_DELTA:
-            raise ValueError("Sim3 scale differs from ARKit by >=0.5%")
+            raise ValueError(SCALE_REASON)
 
     # The factory aligns to priors before solving. Check its input too, so neither
     # that alignment nor retriangulation can conceal an out-of-bounds raw scale.

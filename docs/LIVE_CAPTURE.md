@@ -54,5 +54,9 @@ from the live video remains for phones and links that send no photos.
 
 ## 4. Better 3D during the scan, and a shorter final build
 
-While photos arrive, the cloud solves their positions and rebuilds finished areas. The final build starts from
-those positions. This uses paid GPU time, so it stays off until its cost per scan has been measured.
+While photos arrive, the cloud solves their positions and makes a quick build: the surface comes from the phone's
+LiDAR (`tools/pipeline/lidar_surface.py`), painted with the sharp photos. It needs no GPU. Each quick build
+replaces the last one in the place. The final build starts from the frames and positions already worked out.
+
+Only the quick build's stage exists (`surface: lidar`). Running it during a scan stays unbuilt until its cost and
+look have been measured on real scans (`infra/modal/mesh_bench.py`, variant `quick`).
