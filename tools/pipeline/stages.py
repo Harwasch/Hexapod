@@ -30,6 +30,7 @@ import subprocess
 import time
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import IO, Any, NoReturn
@@ -103,6 +104,10 @@ FRAMES_META = ArtifactDecl(
     "frames_meta.json",
     content_type="application/json",
     summary="one record per kept frame, read from the original upload before shrinking",
+)
+LIDAR = ArtifactDecl(
+    "lidar.npz",
+    summary="the phone's LiDAR depth and confidence for each kept frame (fill_depth.py)",
 )
 FRAMES = ArtifactDecl(
     "frames",
@@ -802,6 +807,27 @@ def ffmpeg_frames(ctx: StageContext) -> StageOutcome:
         metrics["motionScale"] = round(segmentation.scale, 4)
         metrics["unmeasuredPairs"] = segmentation.unmeasured_pairs
     return StageOutcome(metrics=metrics, summary=f"{len(written)} frames by {applied}")
+
+
+@stage_impl(
+    "phone_frames",
+    consumes=("upload",),
+    produces=(FRAMES, SOURCE_META, FRAMES_META, LIDAR),
+    summary="ffmpeg_frames for a phone scan, with each kept frame's LiDAR beside it",
+)
+def phone_frames(ctx: StageContext) -> StageOutcome:
+    """A capture bundle's frames plus `lidar.npz`; empty when the phone had no LiDAR."""
+    import fill_depth
+
+    outcome = arkit_ingest.normalize(ctx)
+    meta = json.loads(ctx.output(FRAMES_META.name).read_text())
+    saved = fill_depth.save_lidar(
+        ctx.work_dir / "capture-bundle",
+        meta["arkit"],
+        [frame["name"] for frame in meta["frames"]],
+        ctx.output(LIDAR.name),
+    )
+    return replace(outcome, metrics={**outcome.metrics, "lidarFrames": saved})
 
 
 #: `hdr`: `auto` tonemaps an HLG or PQ clip to 8-bit BT.709 before frames are taken;
@@ -4927,6 +4953,7 @@ def textured_mesh(ctx: StageContext) -> StageOutcome:
 @stage_impl(
     "textured_mesh_lods",
     consumes=("frames", "poses"),
+    optional_consumes=("lidar.npz",),
     produces=(
         ArtifactDecl(
             "real",
