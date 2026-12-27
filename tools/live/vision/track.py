@@ -11,7 +11,6 @@ use OpenCV's (+Z forward, +Y down), so poses change axes on the way in.
 
 from __future__ import annotations
 
-from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
@@ -158,21 +157,15 @@ def depth_grid(depth_m: np.ndarray, portrait: bool) -> tuple[int, int, np.ndarra
     return width, height, mm
 
 
-#: Windows whose metric scales are pooled for the next one.
-ANCHOR_WINDOWS = 5
-
-
 @dataclass
 class Track:
     """The running camera track of one browser sensor, in metres, +Y up."""
 
     cameras: dict[int, np.ndarray] = field(default_factory=dict)
     scale: float | None = None
-    # Scale every window from its own metric depth (median of the last few) rather than
-    # chaining it through the overlap: three cameras 10 cm apart fix a scale poorly, and
-    # its error compounds window after window.
+    # Scale each window by its own metric depth rather than chaining it through the
+    # overlap: three cameras 10 cm apart fix a scale poorly, and its error compounds.
     anchor: bool = True
-    recent: deque[float] = field(default_factory=lambda: deque(maxlen=ANCHOR_WINDOWS))
 
     def add(
         self,
@@ -194,7 +187,6 @@ class Track:
             rotation = level(c2w[0][:3, :3] @ up) if up is not None else np.eye(3)
             sim = Sim3(metres, rotation, -metres * rotation @ c2w[0][:3, 3])
             self.scale = metres
-            self.recent.append(metres)
         else:
             shared = [(c2w[i], self.cameras[s]) for i, s in enumerate(stamps) if s in self.cameras]
             found = fit(shared)
@@ -202,11 +194,11 @@ class Track:
                 return []
             sim = found
             if self.anchor and metres is not None:
-                self.recent.append(metres)
-                scale = float(np.median(self.recent))
+                # Each window has its own model unit, so only its own depth can scale it;
+                # the overlap's three close cameras fix only its turn and position.
                 window = np.array([a[:3, 3] for a, _ in shared]).mean(0)
                 track = np.array([b[:3, 3] for _, b in shared]).mean(0)
-                sim = Sim3(scale, sim.rotation, track - scale * sim.rotation @ window)
+                sim = Sim3(metres, sim.rotation, track - metres * sim.rotation @ window)
         out = []
         for stamp, camera, d in zip(stamps, c2w, depth, strict=True):
             placed = sim.apply(camera)

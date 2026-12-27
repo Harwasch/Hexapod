@@ -275,3 +275,48 @@ def test_diagnosis_splits_lens_network_and_unit_error(tmp_path) -> None:  # type
     assert focal == pytest.approx(1.25)  # guessed 50 px for a 40 px lens
     assert metric == pytest.approx(2.0 / 1.6)  # the network says 2 m where LiDAR says 1.6
     assert units == pytest.approx(2.0)  # depth would make the track twice too big
+
+
+def test_metric_scale_every_window_stops_scale_drift() -> None:
+    """A long walk whose windows' cameras are a little noisy: chained through 10 cm
+    overlaps the scale wanders; scaled by each window's metric depth it holds."""
+    n = 80
+    truth = []
+    for i in range(n):
+        m = np.eye(4)
+        m[:3, :3] = rot("y", 2 * i)
+        m[:3, 3] = [0.1 * i, 1.5, 0.02 * np.sin(i)]
+        truth.append(m)
+    stamps = [330 * i for i in range(n)]
+
+    def run(anchor: bool) -> float:
+        rng = np.random.default_rng(11)
+        track, placed = Track(anchor=anchor), {}
+        start = 0
+        while start < n:
+            idx = list(range(max(0, start - OVERLAP), min(n, start + STEP)))
+            sim = Sim3(rng.uniform(0.5, 2), rot("y", rng.uniform(-180, 180)), rng.normal(size=3))
+            cams = [gl_from_w2c(w) for w in model_frame([truth[i] for i in idx], sim)]
+            for c in cams:
+                c[:3, 3] += rng.normal(0, 0.01 * sim.scale, 3)  # 1 cm of camera noise
+            metres = rng.normal(1, 0.05) / sim.scale  # a 5% metric guess
+            out = track.add(
+                [stamps[i] for i in idx],
+                cams,
+                [np.ones((4, 4))] * len(idx),
+                up=up_in_camera(truth[idx[0]]),
+                metres=metres,
+            )
+            placed.update({s: c for s, c, _ in out})
+            start += STEP
+        # Every stretch of the walk at its true length, not only the ends.
+        got = np.array([placed[s][:3, 3] for s in stamps])
+        want = np.array([t[:3, 3] for t in truth])
+        spans = [(i, i + 10) for i in range(0, n - 10, 5)]
+        return max(
+            abs(np.linalg.norm(got[b] - got[a]) / np.linalg.norm(want[b] - want[a]) - 1)
+            for a, b in spans
+        )
+
+    assert run(anchor=True) < 0.05
+    assert run(anchor=True) < run(anchor=False)

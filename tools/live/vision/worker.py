@@ -10,8 +10,8 @@ window's cameras and depth. Each new camera goes back into the room for that sen
 frame's own `ms`, sent as `worker:vision`, the one identity buildup trusts for another
 participant's geometry. Buildup pairs them with that sensor's own video and stills.
 
-Estimated, not measured: scale comes from a metric depth model on every window (the
-median of the last few), and position and turn from the overlap with the last window.
+Estimated, not measured: scale comes from a metric depth model on every window,
+and position and turn from the overlap with the last window.
 GPU time is reserved from the same daily live budget as the preview refinement and
 settled after each call.
 """
