@@ -25,18 +25,18 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
 }) => {
   test.setTimeout(150000);
   const state = resolve(tmpdir(), "product-" + randomUUID());
-  const env = { ...process.env, LIVE_STATE: state };
+  const env = { ...process.env, LIVE_STATE: state, BROWSER_CAMERA: "off" };
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  // A scan can have no simulator scene yet. Only accept the documented
-  // manifest responses checked below, even when Chromium logs them as errors.
-  const expectedManifestMisses = new Set<string>();
+  // Chromium logs a missing simulator scene and a disabled camera offer as
+  // errors. Check the API replies below before accepting those exact URLs.
+  const expectedMisses = new Set<string>();
   // The dev API has no progress or activity routes until the live-clarity API lands; the web
   // reads them, gets a 404 and stops. TODO(live-clarity): drop this filter once they exist.
   const pending = /\/(progress|activity|improve-options)(\?|$)/;
   page.on("console", (msg) => {
     if (msg.type() !== "error" || pending.test(msg.location().url)) return;
-    if (msg.text().includes("404") && expectedManifestMisses.delete(msg.location().url)) return;
+    if (msg.text().includes("404") && expectedMisses.delete(msg.location().url)) return;
     errors.push(msg.text());
   });
   const stage = page.locator(".stage");
@@ -57,18 +57,25 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
     const path = api + "/scenes/" + scene;
     const snapshot = async () => (await (await request.get(path + "/snapshot")).json()) as Snapshot;
     let empty = shots;
-    // The place's scene listing (GET /places/{id}/scenes) is read from the same stack too.
+    const cameraOffer = "/api/v1/places/" + scene + "/browser-camera";
     await page.route(
-      /\/api\/v1\/(?:scenes\/|places\/[^/]+\/scenes$|live\/wake$)/,
+      /\/api\/v1\/(?:scenes\/|places\/[^/]+\/(?:scenes|browser-camera)$|live\/wake$)/,
       async (route) => {
         const url = new URL(route.request().url());
         const response = await route.fetch({
           url: api + url.pathname.slice("/api/v1".length) + url.search,
         });
+        if (url.pathname === cameraOffer) {
+          expect(response.status()).toBe(404);
+          expect(await response.json()).toMatchObject({
+            detail: "browser camera " + scene + " not found",
+          });
+          expectedMisses.add(url.href);
+        }
         if (url.pathname.endsWith("/sim/manifest") && response.status() === 404) {
           const problem = (await response.json()) as { code: string };
           expect(["not_scanned", "sim_pending"]).toContain(problem.code);
-          expectedManifestMisses.add(url.href);
+          expectedMisses.add(url.href);
         }
         if (empty && url.pathname.endsWith("/snapshot")) {
           const data = (await response.json()) as Snapshot;
@@ -120,8 +127,13 @@ test("scan, build High from an older phone, observe a local rebuild and replay t
     await detail.click();
     await captureUX(page, "sensor-detail");
     await detail.click();
+    const offer = page.waitForResponse((r) => new URL(r.url()).pathname === cameraOffer);
     await page.getByRole("button", { name: "Device" }).click();
+    await offer;
     await captureUX(page, "add-device");
+    await expect(page.getByRole("button", { name: /^Browser/ })).toHaveCount(0);
+    await page.getByRole("button", { name: "Camera", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Pair Tapo" })).toBeVisible();
     await page.getByRole("button", { name: "Close" }).click();
     const scanTime = Date.now();
     if (movie) {
