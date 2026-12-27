@@ -5,6 +5,7 @@ import base64
 import hmac
 import logging
 import re
+import struct
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -71,6 +72,7 @@ from app.services.phone_device import check_scan, device_id
 from app.services.scene_history import (
     MODEL_PREFIX,
     agent_layer,
+    element_history,
     hidden_publishers,
     publisher,
     visible_elements,
@@ -1043,6 +1045,50 @@ def snapshot(
     )
 
 
+@router.get("/{scene_id}/history", dependencies=viewer)
+def history(scene_id: UUID, db: SnapshotReader, at: AwareDatetime) -> s.History:
+    """The elements and sensors of a whole stretch of time around `at`, as known now.
+
+    The timeline moves inside the stretch without asking again. `/snapshot?at=` answers one
+    instant, so scrubbing with it read the whole place at every step."""
+    scene(db, scene_id)
+    start, end, rows = element_history(db, scene_id, at, utcnow())
+    sensors = list(
+        db.scalars(
+            select(Sensor)
+            .where(Sensor.scene_id == scene_id, Sensor.id.not_in(deleted_sensors(scene_id)))
+            .order_by(Sensor.registered_at.desc(), Sensor.id)
+        )
+    )
+    placed: dict[UUID, list[s.CalibrationRead]] = {}
+    for cal in db.scalars(
+        select(Calibration)
+        .where(Calibration.sensor_id.in_([row.id for row in sensors]))
+        .order_by(Calibration.version)
+    ):
+        placed.setdefault(cal.sensor_id, []).append(calibration_read(cal))
+    return s.History(
+        start=start,
+        end=end,
+        elements=rows,
+        sensors=[
+            s.HistorySensor(
+                id=row.id,
+                name=row.name,
+                kind=row.kind,
+                simulated=row.simulated,
+                bridge=row.bridge_slot is not None,
+                calibration=next(reversed(placed.get(row.id, [])), None),
+                calibrations=placed.get(row.id, []),
+                device_id=device_id(scene_id, row.device_hash) if row.device_hash else None,
+                registered_at=row.registered_at,
+                retired_at=row.retired_at,
+            )
+            for row in sensors
+        ],
+    )
+
+
 def mint(
     settings: SettingsDep,
     scene_id: UUID,
@@ -1181,6 +1227,58 @@ def preview(
         # The held-out split's input: the stored bytes, before any read-time correction.
         headers[held_split.HEADER] = held_split.digest(row.content).hex()
     return Response(content, media_type="application/octet-stream", headers=headers)
+
+
+#: Surface pieces per request, and the bytes after which the rest are left to ask for again.
+CHUNKS_MAX = 128
+CHUNKS_BYTES = 8 * 1024 * 1024
+
+
+@router.get(
+    "/{scene_id}/chunks",
+    dependencies=viewer,
+    response_class=Response,
+    responses={200: {"content": {"application/octet-stream": {}}}},
+)
+def chunks(
+    scene_id: UUID,
+    db: DbSession,
+    versions: Annotated[list[int], Query(min_length=1, max_length=CHUNKS_MAX)],
+) -> Response:
+    """Many mesh chunks in one answer: for each, u32 version, u32 length (little endian)
+    and its `/previews/{version}` bytes. A chunk that is gone, hidden or past the size
+    limit is absent."""
+    scene(db, scene_id)
+    hidden = hidden_publishers(db, scene_id)
+    rows = db.execute(
+        select(ScenePreview, Revision.element_id)
+        .join(
+            Revision,
+            (Revision.scene_id == ScenePreview.scene_id)
+            & (Revision.version == ScenePreview.version),
+        )
+        .where(
+            ScenePreview.scene_id == scene_id,
+            ScenePreview.version.in_(versions),
+            Revision.element_id.like("mesh:%"),
+        )
+        .order_by(ScenePreview.version)
+    )
+    parts: list[bytes] = []
+    total = 0
+    for row, element_id in rows.tuples():
+        if publisher(element_id or "") in hidden:
+            continue
+        content = blob_store.read(row)
+        if parts and total + len(content) > CHUNKS_BYTES:
+            break
+        total += len(content)
+        parts += [struct.pack("<II", row.version, len(content)), content]
+    return Response(
+        b"".join(parts),
+        media_type="application/octet-stream",
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @router.post("/phone/{scan_id}/stop", dependencies=[RequireWriteOrPhoneKey])

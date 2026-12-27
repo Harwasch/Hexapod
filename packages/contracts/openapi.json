@@ -10622,6 +10622,51 @@
         "title": "HighlightsResult",
         "type": "object"
       },
+      "History": {
+        "additionalProperties": false,
+        "description": "A stretch of the timeline in one answer: every instant from `start` to `end`.\n\nNo `start` when it reaches back to the place's first revision.",
+        "properties": {
+          "elements": {
+            "items": {
+              "$ref": "#/components/schemas/ElementRead"
+            },
+            "title": "Elements",
+            "type": "array"
+          },
+          "end": {
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "sensors": {
+            "items": {
+              "$ref": "#/components/schemas/HistorySensor"
+            },
+            "title": "Sensors",
+            "type": "array"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "sensors",
+          "elements"
+        ],
+        "title": "History",
+        "type": "object"
+      },
       "HistoryPage": {
         "additionalProperties": false,
         "properties": {
@@ -10761,6 +10806,103 @@
           "startedAt"
         ],
         "title": "HistoryRow",
+        "type": "object"
+      },
+      "HistorySensor": {
+        "additionalProperties": false,
+        "description": "A sensor with everything needed to place it at a past instant.",
+        "properties": {
+          "aliases": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Aliases",
+            "type": "array"
+          },
+          "bridge": {
+            "default": false,
+            "title": "Bridge",
+            "type": "boolean"
+          },
+          "calibration": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CalibrationRead"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "calibrations": {
+            "items": {
+              "$ref": "#/components/schemas/CalibrationRead"
+            },
+            "title": "Calibrations",
+            "type": "array"
+          },
+          "deviceId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deviceid"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "registeredAt": {
+            "format": "date-time",
+            "title": "Registeredat",
+            "type": "string"
+          },
+          "retiredAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retiredat"
+          },
+          "simulated": {
+            "default": false,
+            "title": "Simulated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "id",
+          "calibration",
+          "registeredAt",
+          "retiredAt",
+          "calibrations"
+        ],
+        "title": "HistorySensor",
         "type": "object"
       },
       "HydrographyFeature": {
@@ -58323,6 +58465,95 @@
         ]
       }
     },
+    "/api/v1/scenes/{scene_id}/chunks": {
+      "get": {
+        "description": "Many mesh chunks in one answer: for each, u32 version, u32 length (little endian)\nand its `/previews/{version}` bytes. A chunk that is gone, hidden or past the size\nlimit is absent.",
+        "operationId": "chunks_api_v1_scenes__scene_id__chunks_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "versions",
+            "required": true,
+            "schema": {
+              "items": {
+                "type": "integer"
+              },
+              "maxItems": 128,
+              "minItems": 1,
+              "title": "Versions",
+              "type": "array"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {}
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "sceneViewer": []
+          }
+        ],
+        "summary": "Chunks",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
     "/api/v1/scenes/{scene_id}/elements": {
       "get": {
         "operationId": "elements_api_v1_scenes__scene_id__elements_get",
@@ -58550,6 +58781,95 @@
           }
         ],
         "summary": "Events",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/history": {
+      "get": {
+        "description": "The elements and sensors of a whole stretch of time around `at`, as known now.\n\nThe timeline moves inside the stretch without asking again. `/snapshot?at=` answers one\ninstant, so scrubbing with it read the whole place at every step.",
+        "operationId": "history_api_v1_scenes__scene_id__history_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "at",
+            "required": true,
+            "schema": {
+              "format": "date-time",
+              "title": "At",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/History"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "sceneViewer": []
+          }
+        ],
+        "summary": "History",
         "tags": [
           "scenes"
         ]

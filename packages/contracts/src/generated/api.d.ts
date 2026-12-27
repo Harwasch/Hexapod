@@ -3698,6 +3698,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/scenes/{scene_id}/chunks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Chunks
+         * @description Many mesh chunks in one answer: for each, u32 version, u32 length (little endian)
+         *     and its `/previews/{version}` bytes. A chunk that is gone, hidden or past the size
+         *     limit is absent.
+         */
+        get: operations["chunks_api_v1_scenes__scene_id__chunks_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/scenes/{scene_id}/elements": {
         parameters: {
             query?: never;
@@ -3724,6 +3746,29 @@ export interface paths {
         };
         /** Events */
         get: operations["events_api_v1_scenes__scene_id__events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/scenes/{scene_id}/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * History
+         * @description The elements and sensors of a whole stretch of time around `at`, as known now.
+         *
+         *     The timeline moves inside the stretch without asking again. `/snapshot?at=` answers one
+         *     instant, so scrubbing with it read the whole place at every step.
+         */
+        get: operations["history_api_v1_scenes__scene_id__history_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -9464,6 +9509,25 @@ export interface components {
              */
             source?: "vision-llm";
         };
+        /**
+         * History
+         * @description A stretch of the timeline in one answer: every instant from `start` to `end`.
+         *
+         *     No `start` when it reaches back to the place's first revision.
+         */
+        History: {
+            /** Elements */
+            elements: components["schemas"]["ElementRead"][];
+            /**
+             * End
+             * Format: date-time
+             */
+            end: string;
+            /** Sensors */
+            sensors: components["schemas"]["HistorySensor"][];
+            /** Start */
+            start: string | null;
+        };
         /** HistoryPage */
         HistoryPage: {
             /** Nextcursor */
@@ -9503,6 +9567,45 @@ export interface components {
              * Format: date-time
              */
             startedAt: string;
+        };
+        /**
+         * HistorySensor
+         * @description A sensor with everything needed to place it at a past instant.
+         */
+        HistorySensor: {
+            /** Aliases */
+            aliases?: string[];
+            /**
+             * Bridge
+             * @default false
+             */
+            bridge?: boolean;
+            calibration: components["schemas"]["CalibrationRead"] | null;
+            /** Calibrations */
+            calibrations: components["schemas"]["CalibrationRead"][];
+            /** Deviceid */
+            deviceId?: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Kind */
+            kind: string;
+            /** Name */
+            name: string;
+            /**
+             * Registeredat
+             * Format: date-time
+             */
+            registeredAt: string;
+            /** Retiredat */
+            retiredAt: string | null;
+            /**
+             * Simulated
+             * @default false
+             */
+            simulated?: boolean;
         };
         /** HydrographyFeature */
         HydrographyFeature: {
@@ -17666,9 +17769,11 @@ export type SchemaHighlight = components['schemas']['Highlight'];
 export type SchemaHighlightSample = components['schemas']['HighlightSample'];
 export type SchemaHighlightsRequest = components['schemas']['HighlightsRequest'];
 export type SchemaHighlightsResult = components['schemas']['HighlightsResult'];
+export type SchemaHistory = components['schemas']['History'];
 export type SchemaHistoryPage = components['schemas']['HistoryPage'];
 export type SchemaHistoryQuery = components['schemas']['HistoryQuery'];
 export type SchemaHistoryRow = components['schemas']['HistoryRow'];
+export type SchemaHistorySensor = components['schemas']['HistorySensor'];
 export type SchemaHydrographyFeature = components['schemas']['HydrographyFeature'];
 export type SchemaIdentityRead = components['schemas']['IdentityRead'];
 export type SchemaImageControlPoint = components['schemas']['ImageControlPoint'];
@@ -33393,6 +33498,66 @@ export interface operations {
             };
         };
     };
+    chunks_api_v1_scenes__scene_id__chunks_get: {
+        parameters: {
+            query: {
+                versions: number[];
+            };
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": unknown;
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     elements_api_v1_scenes__scene_id__elements_get: {
         parameters: {
             query?: {
@@ -33475,6 +33640,66 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SceneEventRead"][];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    history_api_v1_scenes__scene_id__history_get: {
+        parameters: {
+            query: {
+                at: string;
+            };
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["History"];
                 };
             };
             /** @description Missing or wrong write token */

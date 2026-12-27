@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Check, Plus, QrCode, RotateCw, Smartphone, X } from "lucide-react";
+import { Plus, QrCode, RotateCw, Smartphone } from "lucide-react";
+import { Failed, Spinner } from "./Status";
 import { clock, qrImage, kept, left, PAIRED, pairing, PairingError, type Pairing } from "./pairing";
 
 /** The QR code a phone scans to stream into this place. `fallback` for operator places. */
@@ -101,7 +102,8 @@ export function NewPlace() {
         title="New place"
         onClick={() => setOpen(true)}
       >
-        <Plus /> New place
+        <Plus />
+        <span>New place</span>
       </button>
       {open && (
         <dialog
@@ -129,24 +131,24 @@ export function NewPlace() {
                 });
             }}
           >
-            <h2>
-              <Plus />
-              New place
-            </h2>
+            <h2>New place</h2>
             <input
               aria-label="Name"
               name="name"
               defaultValue="New place"
               maxLength={160}
               autoComplete="off"
+              onFocus={(event) => event.currentTarget.select()}
               required
             />
+            {failed && <Failed>Not created</Failed>}
             <footer>
-              <button type="button" aria-label="Cancel" onClick={() => setOpen(false)}>
-                <X />
+              <button type="button" onClick={() => setOpen(false)}>
+                Cancel
               </button>
-              <button type="submit" aria-label="Create" disabled={busy}>
-                {failed ? <RotateCw /> : <Check />}
+              <button type="submit" className="primary" disabled={busy}>
+                {busy && <Spinner />}
+                {failed ? "Retry" : "Create"}
               </button>
             </footer>
           </form>

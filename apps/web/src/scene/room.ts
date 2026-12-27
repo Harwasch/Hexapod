@@ -12,6 +12,8 @@ import { expandRoster, isCamera, receiving } from "./devices";
 import { trash } from "./trash";
 import { meshBundle, isManifest, LOD_FALLBACK_MS, type LodManifest } from "./lod";
 import { takeLod } from "./prefetch";
+import { bundled } from "./chunks";
+import { past, snapshotAt, type History } from "./past";
 
 export interface Sensor {
   kind?: string;
@@ -75,6 +77,23 @@ export function join(
   const preview = previewCache((version, signal, max) =>
     bytes("/previews/" + String(version) + (max ? "?max=" + String(max) : ""), signal),
   );
+  const chunk = previewCache(
+    bundled(
+      async (versions) => {
+        const query = new URLSearchParams(versions.map((v) => ["versions", String(v)]));
+        const response = await fetch(base + "/chunks?" + query.toString(), {
+          signal: abort.signal,
+          headers: sceneHeaders(),
+        });
+        // A server from before bundles: read the chunks one by one. Its gate refuses a route it
+        // does not know (401, 403) before anything can answer 404.
+        if ([401, 403, 404, 405].includes(response.status)) return null;
+        if (!response.ok) throw new SceneError(response.status);
+        return response.arrayBuffer();
+      },
+      (version, signal) => bytes("/previews/" + String(version), signal),
+    ),
+  );
   // One budget for the manifest and the coarse level together.
   const lodDeadline = Date.now() + LOD_FALLBACK_MS;
   const room = new Room();
@@ -89,6 +108,7 @@ export function join(
   const view = stage(host, state, preview, api, {
     lod: manifest(),
     bytes,
+    chunk,
     lodDeadline,
     cameraSource(id) {
       const s = sensors.get(id);
@@ -197,6 +217,7 @@ export function join(
     const data = await api<Snapshot>("/snapshot");
     if (closed) return;
     generation++;
+    history.clear();
     scene = data.scene;
     name = data.scene.name;
     state.store.setState({ version: -1 });
@@ -218,7 +239,11 @@ export function join(
   const deltas = inOrder<Delta>(
     (d) => state.apply(d),
     () => state.store.getState().version,
-    () => void snapshot().catch(() => undefined),
+    () => {
+      // Perhaps a correction to an instant already read.
+      history.clear();
+      void snapshot().catch(() => undefined);
+    },
   );
   // Share the place offer across roster polls, including denials. A new
   // publisher set must wait for its own decision, even if a request is in flight.
@@ -297,30 +322,53 @@ export function join(
     for (const person of room.remoteParticipants.values()) admit(person);
     notify();
   }
+  const history = past(async (t) => {
+    const query = new URLSearchParams({ at: new Date(t).toISOString() });
+    // Not through `api`: an older server's gate refuses this route (403) to a viewer it knows.
+    // `seek` then asks for a snapshot, which does report a sign-in that has really ended.
+    const response = await fetch(base + "/history?" + query.toString(), {
+      signal: abort.signal,
+      headers: sceneHeaders(),
+    });
+    if (!response.ok) throw new SceneError(response.status);
+    return (await response.json()) as History;
+  });
+  function showPast(t: number, data: History) {
+    const review = snapshotAt(data, t, scene, state.store.getState());
+    state.store.setState({ review });
+    view.seek(t, review.sensors);
+  }
   let pendingSeek: AbortController | undefined;
-  async function seek(t: number | null, then = false) {
+  /** Show the place at `t`, or as it is now. Inside history already read, at once. */
+  async function seek(t: number | null) {
     pendingSeek?.abort();
     if (t === null) {
       state.store.setState({ review: null });
       view.seek(null);
       return;
     }
+    const known = history.find(t);
+    if (known) {
+      showPast(t, known);
+      history.ahead(t);
+      return;
+    }
     const request = new AbortController();
     pendingSeek = request;
-    const at = new Date(t).toISOString();
-    const query = new URLSearchParams({ at });
-    if (then) query.set("as_believed_at", at);
     try {
-      const data = await api<Snapshot>("/snapshot?" + query.toString(), undefined, request.signal);
-      if (!request.signal.aborted && !closed) {
-        state.store.setState({ review: data });
-        view.seek(t, data.sensors);
-      }
+      const data = await history.load(t);
+      if (!request.signal.aborted && !closed) showPast(t, data);
     } catch {
-      if (!request.signal.aborted && !closed) {
-        state.store.setState({ review: null });
-        view.seek(t);
-      }
+      // A server from before `/history`, or a failed read: this one instant by itself.
+      const query = new URLSearchParams({ at: new Date(t).toISOString() });
+      const review = request.signal.aborted
+        ? null
+        : await api<Snapshot>("/snapshot?" + query.toString(), undefined, request.signal).catch(
+            () => null,
+          );
+      if (request.signal.aborted || closed) return;
+      state.store.setState({ review });
+      view.seek(t, review?.sensors);
     }
   }
   function signal(topic: string, payload: object, destination?: string) {
@@ -711,6 +759,10 @@ export function join(
   return {
     view,
     seek,
+    /** Read the history around `t` before it is asked for: a hand is on its way to the track. */
+    prepare(t: number) {
+      if (!history.find(t)) void history.load(t).catch(() => undefined);
+    },
     state,
     stats,
     pin,
@@ -740,6 +792,7 @@ export function join(
     async move(scanId: string, sceneId: string) {
       await api("/scans/" + encodeURIComponent(scanId) + "/move", { sceneId });
       generation++;
+      history.clear();
       await snapshot();
       notify();
     },

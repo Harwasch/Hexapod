@@ -1,19 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
-import {
-  ScanLine,
-  ArrowRightLeft,
-  ChevronDown,
-  History,
-  ListFilter,
-  Pause,
-  Play,
-  RotateCcw,
-  Trash2,
-} from "lucide-react";
+import { ArrowRightLeft, History, Pause, Play, RotateCcw, Trash2, X } from "lucide-react";
 import { Confirm, Undo } from "./Confirm";
 import { Failed } from "./Status";
 import { apiBase, isBrowserSession, read, SceneError } from "./api";
+import { usePopover } from "./usePopover";
 import { provenance, type Event, type Snapshot } from "./store";
 import type { join } from "./room";
 import { readActivity, type Activity } from "./progress";
@@ -25,6 +16,8 @@ const clock = (ms: number) =>
   new Date(ms).toLocaleTimeString("en-GB", { hour12: false, hour: "2-digit", minute: "2-digit" });
 /** Slider steps across the whole track: positions, not times. */
 const STEPS = 1_000_000;
+/** Playback moves time this often. */
+const STEP_MS = 100;
 /** A revision this recent counts as data arriving. */
 const ARRIVING_MS = 15000;
 /** Activity re-read while data arrives, and while it does not. */
@@ -73,16 +66,18 @@ function Scans({
   session,
   scans,
   place,
+  events,
   jump,
   history,
 }: {
   session: Session;
+  events: Event[];
   history: boolean;
   scans: Scan[];
   place: string;
   jump: (ms: number) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const { ref, open, setOpen } = usePopover<HTMLDivElement>();
   const [selected, select] = useState<string>();
   const [choices, setChoices] = useState<Snapshot["scene"][]>([]);
   const [busy, setBusy] = useState(false);
@@ -116,30 +111,35 @@ function Scans({
     }
   }
   return (
-    <div className="scan-list">
+    <div className="scan-list" ref={ref}>
       <button
         aria-expanded={open}
-        aria-label="Scans"
+        className="ic"
+        aria-label="History"
+        title="History"
         onClick={() => {
           setOpen(!open);
           select(undefined);
           fail("");
         }}
       >
-        <ScanLine />
-        {scans.length}
-        <ChevronDown />
+        <History />
       </button>
       {open && (
-        <section aria-label="Scans">
-          <h2>Scans</h2>
+        <section aria-label="History">
+          <div className="sheet-head">
+            <h2>{scans.length ? "Scans" : "Events"}</h2>
+            <button aria-label="Close" onClick={() => setOpen(false)}>
+              <X />
+            </button>
+          </div>
           {scans.map((scan, index) => (
             <div key={scan.id} className="scan-row">
               <button
                 aria-label={"Jump to scan " + String(index + 1)}
                 onClick={() => jump(Date.parse(scan.stoppedAt ?? scan.startedAt))}
               >
-                <b>{String(index + 1).padStart(2, "0")}</b>
+                <b>{index + 1}</b>
                 <span>{shortDate.format(Date.parse(scan.startedAt))}</span>
                 <time>
                   {clock(Date.parse(scan.startedAt))} –{" "}
@@ -195,6 +195,25 @@ function Scans({
             </div>
           ))}
           {error && <Failed>{error}</Failed>}
+          {events.length > 0 && (
+            <div className="events">
+              {scans.length > 0 && <h2>Events</h2>}
+              {events
+                .slice()
+                .reverse()
+                .map((e) => (
+                  <button title={source(e)} key={e.id} onClick={() => jump(Date.parse(e.time))}>
+                    <i style={{ background: provenance[source(e)] }} />
+                    <span>
+                      {typeof e.payload.label === "string" ? e.payload.label + " " : ""}
+                      {e.kind}
+                    </span>
+                    {e.revises && <RotateCcw aria-label="Revised" />}
+                    <time>{format(Date.parse(e.time))}</time>
+                  </button>
+                ))}
+            </div>
+          )}
         </section>
       )}
       {deleting && (
@@ -225,18 +244,14 @@ export function Timeline({
   onCursor: (t: number | null) => void;
 }) {
   const store = session.state.store;
-  const currentScans = useStore(store, (s) => s.scans);
+  const scans = useStore(store, (s) => s.scans);
   const start = useStore(store, (s) => s.start);
   const events = useStore(store, (s) => s.events);
   const review = useStore(store, (s) => s.review);
-  const [then, setThen] = useState(false);
-  const scans = then ? (review?.scans ?? currentScans) : currentScans;
   const [cursor, setCursor] = useState<number | null>(null);
   const [now, setNow] = useState(Date.now);
   const [until, setUntil] = useState<number | null>(null);
   const play = until !== null;
-  // On a phone the open list would cover the model.
-  const [open, setOpen] = useState(() => !window.matchMedia?.("(max-width: 1000px)").matches);
   const end = Math.max(now, start + 1, cursor ?? 0);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 500);
@@ -275,7 +290,7 @@ export function Timeline({
     const began = performance.now();
     // One history read in flight. Preserve playback speed under a slow API
     // without continually aborting a request before it can display a frame.
-    void session.seek(cursor, then).then(() => {
+    void session.seek(cursor).then(() => {
       if (stopped) return;
       onCursor(cursor);
       if (cursor === null || until === null) return;
@@ -286,146 +301,112 @@ export function Timeline({
           if (t >= until) {
             setUntil(null);
             setCursor(null);
-            setThen(false);
           } else setCursor(t);
         },
-        Math.max(0, 150 - (performance.now() - began)),
+        Math.max(0, STEP_MS - (performance.now() - began)),
       );
     });
     return () => {
       stopped = true;
       clearTimeout(timer);
     };
-  }, [session, cursor, then, onCursor, until]);
+  }, [session, cursor, onCursor, until]);
   function jump(t: number | null) {
     setUntil(null);
-    if (t === null) setThen(false);
     setCursor(t);
   }
   const rows = review?.events ?? events;
   return (
-    <>
-      {rows.length > 0 && (
-        <section className="events" aria-label="Event log">
-          <button className="log" aria-expanded={open} onClick={() => setOpen(!open)}>
-            <ListFilter /> Events <b>{rows.length}</b>
-            <ChevronDown />
-          </button>
-          {open && (
-            <div>
-              {rows
-                .slice()
-                .reverse()
-                .map((e) => (
-                  <button title={source(e)} key={e.id} onClick={() => jump(Date.parse(e.time))}>
-                    <i style={{ background: provenance[source(e)] }} />
-                    <span>
-                      {typeof e.payload.label === "string" ? e.payload.label + " " : ""}
-                      {e.kind}
-                    </span>
-                    {e.revises && <RotateCcw aria-label="Revised" />}
-                    <time>{format(Date.parse(e.time))}</time>
-                  </button>
-                ))}
-            </div>
-          )}
-        </section>
+    <footer data-now={cursor === null}>
+      {(scans.length > 0 || rows.length > 0) && (
+        <Scans
+          session={session}
+          history={cursor !== null}
+          place={place}
+          scans={scans}
+          events={rows}
+          jump={jump}
+        />
       )}
-      <footer>
-        {scans.length > 0 && (
-          <Scans
-            session={session}
-            history={cursor !== null}
-            place={place}
-            scans={scans}
-            jump={jump}
-          />
-        )}
-        <button
-          className="play"
-          aria-label={play ? "Pause" : "Play"}
-          onClick={() => {
-            if (cursor === null) setCursor(start);
-            setUntil(play ? null : Date.now());
+      <button
+        className="play"
+        aria-label={play ? "Pause" : "Play"}
+        onClick={() => {
+          if (cursor === null) setCursor(start);
+          setUntil(play ? null : Date.now());
+        }}
+      >
+        {play ? <Pause /> : <Play />}
+      </button>
+      <time>{format(cursor ?? end)}</time>
+      <div
+        className="track"
+        onPointerEnter={() => session.prepare(cursor ?? end)}
+        // The axis, for tests that seek to an instant: [t0, t1, x0, x1] per segment.
+        data-axis={JSON.stringify(axis.segments.map((g) => [g.t0, g.t1, g.x0, g.x1]))}
+      >
+        <input
+          aria-label="Time"
+          type="range"
+          min={0}
+          max={STEPS}
+          value={cursor === null ? STEPS : Math.round(axis.toX(cursor) * STEPS)}
+          aria-valuetext={format(cursor ?? end)}
+          onChange={(e) => {
+            const x = +e.target.value;
+            // Seeks send the real instant under the warped position.
+            jump(x >= STEPS ? null : Math.round(axis.toT(x / STEPS)));
           }}
-        >
-          {play ? <Pause /> : <Play />}
-        </button>
-        <time>{format(cursor ?? end)}</time>
-        <div
-          className="track"
-          // The axis, for tests that seek to an instant: [t0, t1, x0, x1] per segment.
-          data-axis={JSON.stringify(axis.segments.map((g) => [g.t0, g.t1, g.x0, g.x1]))}
-        >
-          <input
-            aria-label="Time"
-            type="range"
-            min={0}
-            max={STEPS}
-            value={cursor === null ? STEPS : Math.round(axis.toX(cursor) * STEPS)}
-            aria-valuetext={format(cursor ?? end)}
-            onChange={(e) => {
-              const x = +e.target.value;
-              // Seeks send the real instant under the warped position.
-              jump(x >= STEPS ? null : Math.round(axis.toT(x / STEPS)));
+        />
+        {axis.gaps.map((gap) => (
+          <span
+            key={gap.t0}
+            className="gap"
+            data-gap-ms={gap.t1 - gap.t0}
+            title={format(gap.t0) + " – " + format(gap.t1)}
+            style={{
+              left: String(100 * gap.x0) + "%",
+              width: String(100 * (gap.x1 - gap.x0)) + "%",
             }}
-          />
-          {axis.gaps.map((gap) => (
-            <span
-              key={gap.t0}
-              className="gap"
-              data-gap-ms={gap.t1 - gap.t0}
-              title={format(gap.t0) + " – " + format(gap.t1)}
-              style={{
-                left: String(100 * gap.x0) + "%",
-                width: String(100 * (gap.x1 - gap.x0)) + "%",
-              }}
-            >
-              <b>{duration(gap.t1 - gap.t0)}</b>
-            </span>
-          ))}
-          {scans.map((scan, i) => {
-            const left = 100 * axis.toX(Date.parse(scan.startedAt));
-            const right = scan.stoppedAt ? 100 * axis.toX(Date.parse(scan.stoppedAt)) : 100;
-            return (
-              <button
-                key={scan.id}
-                className="scan-interval"
-                title={"Scan " + String(i + 1) + " · " + format(Date.parse(scan.startedAt))}
-                aria-label={"Scan " + String(i + 1) + " start"}
-                onClick={() => jump(Date.parse(scan.startedAt))}
-                style={{ left: String(left) + "%", width: String(Math.max(0, right - left)) + "%" }}
-              />
-            );
-          })}
-          {events.map((e) => (
+          >
+            <b>{duration(gap.t1 - gap.t0)}</b>
+          </span>
+        ))}
+        {scans.map((scan, i) => {
+          const left = 100 * axis.toX(Date.parse(scan.startedAt));
+          const right = scan.stoppedAt ? 100 * axis.toX(Date.parse(scan.stoppedAt)) : 100;
+          return (
             <button
-              key={e.id}
-              title={source(e) + " · " + e.kind + " · " + format(Date.parse(e.time))}
-              aria-label={"Jump to " + e.kind}
-              onClick={() => jump(Date.parse(e.time))}
-              style={{ left: at(Date.parse(e.time)), background: provenance[source(e)] }}
+              key={scan.id}
+              className="scan-interval"
+              title={"Scan " + String(i + 1) + " · " + format(Date.parse(scan.startedAt))}
+              aria-label={"Scan " + String(i + 1) + " start"}
+              onClick={() => jump(Date.parse(scan.startedAt))}
+              style={{ left: String(left) + "%", width: String(Math.max(0, right - left)) + "%" }}
             />
-          ))}
-        </div>
-        {cursor !== null && (
-          <button className="belief" aria-pressed={then} onClick={() => setThen(!then)}>
-            <History />
-            {then ? "As believed" : "Latest"}
-          </button>
-        )}
-        {!arriving && lastChange !== null && (
-          <span className="quiet">No new data since {clock(lastChange)}</span>
-        )}
-        <button
-          className="now"
-          aria-pressed={cursor === null}
-          data-arriving={arriving}
-          onClick={() => jump(null)}
-        >
-          <i className={arriving ? "red pulse" : undefined} /> Now
-        </button>
-      </footer>
-    </>
+          );
+        })}
+        {events.map((e) => (
+          <button
+            key={e.id}
+            title={source(e) + " · " + e.kind + " · " + format(Date.parse(e.time))}
+            aria-label={"Jump to " + e.kind}
+            onClick={() => jump(Date.parse(e.time))}
+            style={{ left: at(Date.parse(e.time)), background: provenance[source(e)] }}
+          />
+        ))}
+      </div>
+      {!arriving && lastChange !== null && (
+        <span className="quiet">No new data since {clock(lastChange)}</span>
+      )}
+      <button
+        className="now"
+        aria-pressed={cursor === null}
+        data-arriving={arriving}
+        onClick={() => jump(null)}
+      >
+        <i className={arriving ? "red pulse" : undefined} /> Now
+      </button>
+    </footer>
   );
 }

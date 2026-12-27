@@ -229,6 +229,27 @@ class Snapshot(CamelModel):
     events: list[SceneEventRead]
 
 
+class HistorySensor(SensorRead):
+    """A sensor with everything needed to place it at a past instant."""
+
+    registered_at: AwareDatetime
+    retired_at: AwareDatetime | None
+    # Oldest first. `calibration` is the newest.
+    calibrations: list[CalibrationRead]
+
+
+class History(CamelModel):
+    """A stretch of the timeline in one answer: every instant from `start` to `end`.
+
+    No `start` when it reaches back to the place's first revision.
+    """
+
+    start: AwareDatetime | None
+    end: AwareDatetime
+    sensors: list[HistorySensor]
+    elements: list[ElementRead]
+
+
 class GrantRequest(CamelModel):
     role: Literal["viewer", "sensor", "worker"]
     sensor_id: UUID | None = None

@@ -14,10 +14,10 @@ test("a recording scan says Live only while its phone sends, else Waiting for ph
   const { state } = await place(page, { track: true });
   state.lastChangeAt = new Date().toISOString();
   await page.goto("/scene.html#" + state.scene.id);
-  const status = page.locator(".scan-status");
-  await expect(status).toHaveAttribute("data-step", "live");
-  await expect(status).toHaveText("Live");
-  await expect(status.locator("i.pulse")).toHaveCount(1);
+  const live = page.locator("header .scene-live");
+  await expect(live).toHaveText("Live");
+  await expect(live.locator("i.pulse")).toHaveCount(1);
+  await expect(page.locator(".scan-status")).toHaveCount(0);
   // The timeline's Now pulses with it, and says nothing about quiet.
   const now = page.getByRole("button", { name: "Now", exact: true });
   await expect(now).toHaveAttribute("data-arriving", "true");
@@ -165,17 +165,9 @@ test("the timeline collapses a quiet gap, plays across it and seeks real times",
   await expect
     .poll(async () => Number(await stage.getAttribute("data-at")))
     .toBeLessThan(now - 50 * MIN);
-  state.reads.length = 0;
   await page.getByRole("button", { name: "Play" }).click();
   await expect
-    .poll(
-      () =>
-        state.reads
-          .filter((p) => p.includes("/snapshot?at="))
-          .map((p) => Date.parse(decodeURIComponent(p.split("at=")[1]!.split("&")[0]!)))
-          .some((t) => t >= now - 10 * MIN),
-      { timeout: 10000 },
-    )
-    .toBe(true);
+    .poll(async () => Number(await stage.getAttribute("data-at")), { timeout: 10000 })
+    .toBeGreaterThanOrEqual(now - 10 * MIN);
   expect(errors).toEqual([]);
 });

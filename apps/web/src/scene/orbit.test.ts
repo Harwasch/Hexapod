@@ -142,3 +142,136 @@ test("a last move that goes nowhere ends the drag without coasting", () => {
   const stopped = fling(60, { steps: 7, dx: 12, last: 0 });
   expect(stopped.rest.distanceTo(stopped.released)).toBeLessThan(1e-9);
 });
+
+/** Controls in Blender's style over a point at the origin, seen from (0, 0, 10). */
+function blender(hit: Vector3 | null = null) {
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => frames.push(run));
+  vi.stubGlobal("cancelAnimationFrame", () => undefined);
+  const camera = new PerspectiveCamera(44, 1, 0.01, 100);
+  camera.position.set(0, 0, 10);
+  const element = document.createElement("div");
+  Object.defineProperty(element, "clientHeight", { value: 600 });
+  element.getBoundingClientRect = () => new DOMRect(0, 0, 600, 600);
+  const pick = vi.fn(() => hit?.clone() ?? null);
+  const controls = orbit(camera, element, pick, () => undefined);
+  controls.update();
+  controls.navigation("blender");
+  const settle = () => {
+    for (let t = performance.now(); frames.length;) frames.shift()!((t += 50));
+  };
+  const drag = (dx: number, dy: number, init: MouseEventInit = {}) => {
+    const send = (type: string, x: number, y: number) =>
+      element.dispatchEvent(
+        Object.assign(
+          new MouseEvent(type, { button: 1, clientX: x, clientY: y, bubbles: true, ...init }),
+          { pointerId: 1, pointerType: "mouse" },
+        ),
+      );
+    send("pointerdown", 100, 100);
+    send("pointermove", 100 + dx, 100 + dy);
+    send("pointerup", 100 + dx, 100 + dy);
+    settle();
+  };
+  const wheel = (init: WheelEventInit & { notch?: number }) => {
+    const event = new WheelEvent("wheel", {
+      cancelable: true,
+      clientX: 300,
+      clientY: 300,
+      ...init,
+    });
+    if (init.notch) Object.defineProperty(event, "wheelDelta", { value: init.notch });
+    element.dispatchEvent(event);
+    settle();
+  };
+  const key = (code: string, init: KeyboardEventInit = {}) => {
+    const done = controls.key(new KeyboardEvent("keydown", { code, ...init }));
+    settle();
+    return done;
+  };
+  return { camera, controls, drag, wheel, key, pick };
+}
+
+test("Blender: the middle button turns about the centre of the view, not the point pressed", () => {
+  const { camera, controls, drag } = blender();
+  drag(90, 0);
+  // 0.4 degrees a pixel, and no coasting after release.
+  expect(camera.position.x).toBeCloseTo(-10 * Math.sin((36 * Math.PI) / 180), 5);
+  expect(controls.target.length()).toBeCloseTo(0, 6);
+  vi.unstubAllGlobals();
+});
+
+test("Blender: Shift pans, Ctrl zooms toward the centre, both together move through it", () => {
+  const { camera, controls, drag } = blender();
+  drag(0, 30, { shiftKey: true });
+  expect(controls.target.y).toBeGreaterThan(0.1);
+  expect(camera.position.distanceTo(controls.target)).toBeCloseTo(10, 5);
+  const centre = controls.target.clone();
+  drag(0, -50, { ctrlKey: true });
+  expect(camera.position.distanceTo(controls.target)).toBeCloseTo(10 * Math.exp(-0.5), 5);
+  expect(controls.target.distanceTo(centre)).toBeCloseTo(0, 6);
+  const reach = camera.position.distanceTo(controls.target);
+  drag(0, -50, { ctrlKey: true, shiftKey: true });
+  expect(controls.target.z).toBeLessThan(centre.z - 1);
+  expect(camera.position.distanceTo(controls.target)).toBeCloseTo(reach, 5);
+  vi.unstubAllGlobals();
+});
+
+test("Blender: a trackpad swipe orbits, with Shift pans, and a pinch or a wheel zooms", () => {
+  const swipe = blender();
+  swipe.wheel({ deltaX: -7, deltaY: 3 });
+  expect(swipe.camera.position.distanceTo(swipe.controls.target)).toBeCloseTo(10, 5);
+  expect(swipe.camera.position.x).toBeLessThan(-0.3);
+  swipe.controls.dispose();
+
+  const pan = blender();
+  pan.wheel({ deltaX: -7, deltaY: 3, shiftKey: true });
+  expect(pan.controls.target.x).toBeLessThan(0);
+  expect(pan.camera.position.z).toBeCloseTo(10, 5);
+
+  const pinch = blender();
+  pinch.wheel({ deltaX: 0, deltaY: -4.5, ctrlKey: true });
+  expect(pinch.camera.position.distanceTo(pinch.controls.target)).toBeLessThan(9.7);
+  expect(pinch.camera.position.x).toBeCloseTo(0, 5);
+
+  const notch = blender();
+  notch.wheel({ deltaY: 100, notch: -120 });
+  expect(notch.camera.position.distanceTo(notch.controls.target)).toBeCloseTo(12, 4);
+  vi.unstubAllGlobals();
+});
+
+test("Blender: the number keys give the standard views and centre the point under the cursor", () => {
+  const point = new Vector3(1, 0.5, -1);
+  const { camera, controls, key, drag } = blender(point);
+  // Switching styles puts the centre on what the view is looking at.
+  expect(controls.target.distanceTo(point)).toBeCloseTo(0, 6);
+  const offset = () => camera.position.clone().sub(controls.target).normalize();
+  expect(key("Numpad3")).toBe(true);
+  expect(offset().x).toBeCloseTo(1, 5);
+  key("Digit1", { ctrlKey: true });
+  expect(offset().z).toBeCloseTo(-1, 5);
+  key("Numpad7");
+  expect(offset().y).toBeGreaterThan(0.99);
+  key("Numpad1");
+  key("Numpad6");
+  expect(offset().x).toBeCloseTo(Math.sin(Math.PI / 12), 5);
+  controls.target.set(0, 0, 0);
+  drag(1, 0);
+  key("Period");
+  expect(controls.target.distanceTo(point)).toBeCloseTo(0, 6);
+  expect(key("KeyR")).toBe(false);
+  controls.navigation("map");
+  expect(key("Numpad1")).toBe(false);
+  vi.unstubAllGlobals();
+});
+
+test("Map: one wheel gesture looks up the point under the cursor once", () => {
+  const { controls, wheel, pick } = blender(new Vector3());
+  controls.navigation("map");
+  pick.mockClear();
+  for (let i = 0; i < 10; i++) wheel({ deltaY: 20, clientX: 50 + (i % 2) });
+  expect(pick).toHaveBeenCalledTimes(1);
+  wheel({ deltaY: 20, clientX: 200 });
+  expect(pick).toHaveBeenCalledTimes(2);
+  vi.unstubAllGlobals();
+});
