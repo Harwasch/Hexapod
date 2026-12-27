@@ -17,6 +17,7 @@ public struct UplinkBudget: Sendable {
   private var tick: ContinuousClock.Instant
   private var probeAfter: ContinuousClock.Instant
   private var lanes = 1
+  private var drops: [ContinuousClock.Instant] = []
   private var previous: Double?
   private var sample: Double?
   private var rate: Double?
@@ -83,7 +84,18 @@ public struct UplinkBudget: Sendable {
   }
 
   public mutating func failed() { backOff(for: .seconds(2)) }
-  public mutating func droppedFrame() { backOff(for: .seconds(2)) }
+
+  public mutating func droppedFrame() {
+    let time = now()
+    drops.removeAll { time - $0 >= .seconds(2) }
+    drops.append(time)
+    // Retain the two most recent drops so a continuing burst extends the pause.
+    if drops.count == 3 {
+      drops.removeFirst()
+      backOff(for: .seconds(2))
+    }
+    previous = nil
+  }
 
   public mutating func pressure(seconds: Double) {
     guard seconds.isFinite, seconds >= 0 else { return }
@@ -100,7 +112,7 @@ public struct UplinkBudget: Sendable {
     guard let sample else { return }
     self.sample = nil
     rate = sample
-    guard time >= probeAfter, time >= drainingUntil, behind < 1,
+    guard drops.isEmpty, time >= probeAfter, time >= drainingUntil, behind < 1,
       !lowPower, heat != .serious, heat != .critical
     else { return }
     if let retryAt, time >= retryAt {
@@ -123,6 +135,7 @@ public struct UplinkBudget: Sendable {
 
   public mutating func plan() -> Plan {
     let time = now()
+    drops.removeAll { time - $0 >= .seconds(2) }
     advance(time)
     if heat == .critical {
       return Plan(
@@ -152,8 +165,9 @@ public struct UplinkBudget: Sendable {
     // Don't start a non-preemptible 4 MiB payload if it would occupy the
     // link through the next sharp view. Depth gets first claim on spare slots.
     let movieFits = sharpBytesPerSecond == 0 || afterPhotos * 125_000 >= Double(4 << 20)
+    let available = limited ? lanes / 2 : lanes
     return Plan(
-      uploads: limited ? max(1, lanes / 2) : lanes,
+      uploads: max(1, available - (drops.isEmpty ? 0 : 1)),
       maxBytes: Int(bytes), pacing: spare, shapeHz: shapeHz,
       pairsHz: pairsHz, sharp: !draining,
       videoBitrate: bitrate, width: width, depth: !draining,

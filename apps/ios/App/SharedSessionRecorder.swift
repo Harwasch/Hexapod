@@ -98,7 +98,7 @@
           self.directory = directory
           let uplink = ScanUplink()
           uplink.monitorPath()
-          ingress.start(writer, video: video, journal: worker.journal, uplink: uplink)
+          ingress.start(writer, video: video, journal: worker.journal)
           finishing = false
           isRecording = true
           location.delegate = self

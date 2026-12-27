@@ -97,7 +97,6 @@ enum ModelStillEncoding {
   final class ScanIngress: @unchecked Sendable {
     let camera = CaptureCamera()
     private let lock = NSLock()
-    private var uplink: ScanUplink?
     private var writer: BackgroundWriter<ScanPacket>?
     private var preview: (any ScanPreviewSink)?
     func attachPreview(_ sink: any ScanPreviewSink) {
@@ -123,9 +122,8 @@ enum ModelStillEncoding {
     var readyForStill: Bool { lock.withLock { writer != nil && timelineStarted } }
     func beganTimeline() { lock.withLock { timelineStarted = true } }
     func start(_ writer: BackgroundWriter<ScanPacket>, video: Bool = true,
-      journal: SessionJournal? = nil, uplink: ScanUplink? = nil) {
+      journal: SessionJournal? = nil) {
       lock.withLock {
-        self.uplink = uplink
         self.writer = writer
         self.journal = journal
         interruptedDuringScan = false
@@ -140,7 +138,6 @@ enum ModelStillEncoding {
         let result = (journal, missingDepth, backpressure)
         if !keepPreview { preview?.finish(); preview = nil }
         writer = nil
-        uplink = nil
         journal = nil
         return result
       }
@@ -153,12 +150,10 @@ enum ModelStillEncoding {
           guard frame.sceneDepth?.confidenceMap != nil
           else {
             missingDepth += 1
-            uplink?.budget.withLock { $0.droppedFrame() }
             return (preview, true)
           }
           let exposure = camera.exposure(frame)
           if !writer.submit(makeJob: { .frame(ScanFrame(frame, exposure: exposure)) }) {
-            uplink?.budget.withLock { $0.droppedFrame() }
             backpressure += 1
             return (nil, true)
           }
@@ -350,7 +345,6 @@ enum ModelStillEncoding {
       }
       // A frame of another size is dropped, never fatal: capture must not fail on start.
       guard sizeGate.admit(width: frameWidth, height: frameHeight) == .write else {
-        segments?.uplink.budget.withLock { $0.droppedFrame() }
         journal.record(.skipped(time: frame.timestamp, reason: "size \(frameWidth)x\(frameHeight)"))
         return
       }
@@ -376,6 +370,7 @@ enum ModelStillEncoding {
             withPresentationTime: CMTime(
               value: Int64((timestamp * 1e9).rounded()), timescale: 1_000_000_000)) == true
       else {
+        segments?.uplink.budget.withLock { $0.droppedFrame() }
         throw video?.error ?? ModelDiagnostics.VideoFailure.appendPixel
       }
       do {

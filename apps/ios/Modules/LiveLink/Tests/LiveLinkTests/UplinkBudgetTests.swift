@@ -83,10 +83,8 @@ func simulatedStableAndCollapsedLinks(mbps: Int) {
   budget.pressure(seconds: 3.1)
   #expect(!budget.plan().movie && !budget.plan().depth)
   budget.pressure(seconds: 0.5)
-  budget.droppedFrame()
-  #expect(!budget.plan().movie)
   clock.advance()
-  #expect(!budget.plan().movie)
+  #expect(budget.plan().movie)
   clock.advance()
   budget.reliableWait(.milliseconds(201))
   #expect(!budget.plan().depth && budget.plan().shapeHz > 0)
@@ -135,4 +133,37 @@ func simulatedStableAndCollapsedLinks(mbps: Int) {
   #expect(plan.shapeHz == 30 && plan.pairsHz == 5)
   #expect(plan.sharp && plan.videoBitrate == 500_000)
   #expect(!plan.movie)
+}
+
+@Test func recorderDropsTrimOneLaneAndOnlyBurstsPauseUploads() {
+  let clock = Seconds()
+  var budget = UplinkBudget(now: { clock.now })
+  for lane in 1...3 {
+    budget.goodput(bytesPerSecond: Double(lane) * 10_000_000)
+    clock.advance()
+    _ = budget.plan()
+  }
+  #expect(budget.plan().uploads == 4)
+  budget.droppedFrame()
+  #expect(budget.plan().uploads == 3 && budget.plan().depth && budget.plan().movie)
+  clock.advance()
+  budget.goodput(bytesPerSecond: 31_000_000)
+  #expect(budget.plan().uploads == 3)
+  clock.advance()
+  #expect(budget.plan().uploads == 4)
+
+  budget.droppedFrame()
+  clock.advance()
+  budget.droppedFrame()
+  #expect(budget.plan().depth && budget.plan().uploads == 3)
+  clock.advance()  // first drop has left the two-second window
+  budget.droppedFrame()
+  #expect(budget.plan().depth)
+  budget.droppedFrame()
+  #expect(!budget.plan().depth && !budget.plan().movie)
+  clock.advance()
+  #expect(!budget.plan().depth)
+  clock.advance()
+  budget.droppedFrame()
+  #expect(budget.plan().uploads == 1 && budget.plan().depth)
 }
