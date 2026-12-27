@@ -7,7 +7,8 @@ import {
   type RemoteParticipant,
 } from "livekit-client";
 import { encode } from "@twin/live";
-import { apiBase, sceneHeaders } from "@/scene/api";
+import { apiBase } from "@/scene/api";
+import { type Access, accessHeaders } from "./access";
 import { encoderColor, lumaPrint, printBase64 } from "./print";
 import { Readiness } from "./ready";
 import { Stillness } from "./still";
@@ -40,6 +41,8 @@ export interface Grant {
 export interface Joined {
   sensorId: string;
   grant: Grant;
+  /** On for the owner only, not for customers yet. */
+  test: boolean;
 }
 
 export function deviceId(storage: Storage | undefined = globalThis.localStorage): string {
@@ -55,13 +58,13 @@ export function deviceId(storage: Storage | undefined = globalThis.localStorage)
   }
 }
 
-export async function joinPlace(placeId: string, signal?: AbortSignal): Promise<Joined> {
+export async function joinPlace(access: Access, signal?: AbortSignal): Promise<Joined> {
   const response = await fetch(
-    apiBase + "/places/" + encodeURIComponent(placeId) + "/browser-camera",
+    apiBase + "/places/" + encodeURIComponent(access.placeId) + "/browser-camera",
     {
       method: "POST",
       signal,
-      headers: { "Content-Type": "application/json", ...sceneHeaders() },
+      headers: { "Content-Type": "application/json", ...accessHeaders(access) },
       body: JSON.stringify({ device: deviceId(), name: deviceName() }),
     },
   );

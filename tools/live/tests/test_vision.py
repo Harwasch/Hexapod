@@ -412,6 +412,8 @@ def test_a_gpu_that_will_not_start_is_tried_again() -> None:
 def test_a_page_hears_when_the_gpu_is_up() -> None:
     """It is told no at once and yes after the start, and the GPU gets one call for both
     of the page's questions."""
+    from vision.worker import Browser
+
     calls, said = [], []
 
     async def remote(jpegs: list[bytes], metric: bool) -> bytes:
@@ -430,17 +432,54 @@ def test_a_page_hears_when_the_gpu_is_up() -> None:
             said.append((json.loads(data)["ready"], to["topic"], to["destination_identities"]))
 
     async def run() -> None:
-        vision = Vision(Room(), remote)  # type: ignore[arg-type]
-        await asyncio.gather(vision.ready("a"), vision.ready("a"))
+        vision, page = Vision(Room(), remote), Browser()  # type: ignore[arg-type]
+        await asyncio.gather(vision.ready("a", page), vision.ready("a", page))
         assert calls == [0]
         assert [s[0] for s in said] == [False, False, True, True]
         assert said[0][1:] == ("vision", ["sensor:a"])
         said.clear()
         vision.replied = None  # asleep again, and the budget is spent
-        await vision.ready("a")
+        await vision.ready("a", page)
         assert [s[0] for s in said] == [False, None]
 
     asyncio.run(run())
+
+
+def test_a_forgotten_page_or_scan_stops_using_the_gpu(monkeypatch: pytest.MonkeyPatch) -> None:
+    from vision import worker
+
+    now, calls = [1000.0], []
+    monkeypatch.setattr(worker.time, "monotonic", lambda: now[0])
+
+    async def remote(jpegs: list[bytes], metric: bool) -> bytes:
+        calls.append(now[0])
+        return b""
+
+    class Room:
+        async def publish_data(self, data: bytes, **to: object) -> None:
+            pass
+
+    room = Room()
+    room.local_participant = room  # type: ignore[attr-defined]
+    vision, page = Vision(room, remote), worker.Browser()  # type: ignore[arg-type]
+
+    async def left_open() -> None:
+        for _ in range(3600 // 5):
+            await vision.ready("a", page)
+            now[0] += 5
+
+    asyncio.run(left_open())
+    assert calls and calls[-1] - calls[0] < worker.IDLE_S
+
+    page.camera.scanning = True
+    began = now[0]
+    assert page.may_scan()
+    now[0] = began + worker.SCAN_S + 1
+    assert not page.may_scan()
+    page.camera.scanning = False
+    assert not page.may_scan()
+    page.camera.scanning = True
+    assert page.may_scan()  # a new scan starts its own count
 
 
 def test_the_lens_settles_over_the_scan() -> None:

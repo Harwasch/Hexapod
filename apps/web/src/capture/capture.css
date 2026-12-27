@@ -42,6 +42,17 @@ body,
 .cap-close {
   left: 14px;
 }
+.cap-test {
+  position: absolute;
+  top: calc(env(safe-area-inset-top) + 24px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 1px 12px;
+  border-radius: 12px;
+  background: #ffcf4a;
+  color: #1d1600;
+  font-weight: 600;
+}
 .cap-meter > button {
   right: 14px;
   width: 56px;

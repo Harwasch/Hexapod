@@ -2327,10 +2327,54 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Browser Camera
+         * @description Whether this place's owner may add a browser camera. 404 when not.
+         */
+        get: operations["browser_camera_api_v1_places__scene_id__browser_camera_get"];
         put?: never;
         /** Join Browser Camera */
         post: operations["join_browser_camera_api_v1_places__scene_id__browser_camera_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/places/{scene_id}/browser-camera/{sensor_id}/recordings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add Browser Recording
+         * @description Somewhere to upload one recording. Its build starts when the files have landed.
+         */
+        post: operations["add_browser_recording_api_v1_places__scene_id__browser_camera__sensor_id__recordings_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/places/{scene_id}/browser-camera/link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Link Browser Camera
+         * @description A QR code that turns the phone scanning it into a camera of this place.
+         */
+        post: operations["link_browser_camera_api_v1_places__scene_id__browser_camera_link_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6352,6 +6396,8 @@ export interface components {
              * Format: uuid
              */
             sensorId: string;
+            /** Test */
+            test: boolean;
         };
         /** BrowserCameraJoin */
         BrowserCameraJoin: {
@@ -6362,6 +6408,25 @@ export interface components {
              * @default Browser camera
              */
             name?: string;
+        };
+        /** BrowserCameraLink */
+        BrowserCameraLink: {
+            /**
+             * Expiresat
+             * Format: date-time
+             */
+            expiresAt: string;
+            /** Qrsvg */
+            qrSvg: string;
+            /** Test */
+            test: boolean;
+            /** Url */
+            url: string;
+        };
+        /** BrowserCameraOffer */
+        BrowserCameraOffer: {
+            /** Test */
+            test: boolean;
         };
         /** BrowserChallenge */
         BrowserChallenge: {
@@ -6401,6 +6466,26 @@ export interface components {
             issuedAt: string;
             /** Label */
             label: string;
+        };
+        /** BrowserRecording */
+        BrowserRecording: {
+            /** Durations */
+            durationS: number;
+            /**
+             * Startedat
+             * Format: date-time
+             */
+            startedAt: string;
+        };
+        /** BrowserRecordingUpload */
+        BrowserRecordingUpload: {
+            /**
+             * Captureid
+             * Format: uuid
+             */
+            captureId: string;
+            /** Token */
+            token: string;
         };
         /** BrowserToken */
         BrowserToken: {
@@ -17270,10 +17355,14 @@ export type SchemaBoundarySplitResult = components['schemas']['BoundarySplitResu
 export type SchemaBoundingBox = components['schemas']['BoundingBox'];
 export type SchemaBrowserCamera = components['schemas']['BrowserCamera'];
 export type SchemaBrowserCameraJoin = components['schemas']['BrowserCameraJoin'];
+export type SchemaBrowserCameraLink = components['schemas']['BrowserCameraLink'];
+export type SchemaBrowserCameraOffer = components['schemas']['BrowserCameraOffer'];
 export type SchemaBrowserChallenge = components['schemas']['BrowserChallenge'];
 export type SchemaBrowserDetails = components['schemas']['BrowserDetails'];
 export type SchemaBrowserPoll = components['schemas']['BrowserPoll'];
 export type SchemaBrowserRead = components['schemas']['BrowserRead'];
+export type SchemaBrowserRecording = components['schemas']['BrowserRecording'];
+export type SchemaBrowserRecordingUpload = components['schemas']['BrowserRecordingUpload'];
 export type SchemaBrowserToken = components['schemas']['BrowserToken'];
 export type SchemaBundleDiff = components['schemas']['BundleDiff'];
 export type SchemaBundleDiffQuery = components['schemas']['BundleDiffQuery'];
@@ -27748,6 +27837,64 @@ export interface operations {
             };
         };
     };
+    browser_camera_api_v1_places__scene_id__browser_camera_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrowserCameraOffer"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     join_browser_camera_api_v1_places__scene_id__browser_camera_post: {
         parameters: {
             query?: never;
@@ -27770,6 +27917,127 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BrowserCamera"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    add_browser_recording_api_v1_places__scene_id__browser_camera__sensor_id__recordings_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+                sensor_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BrowserRecording"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrowserRecordingUpload"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    link_browser_camera_api_v1_places__scene_id__browser_camera_link_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrowserCameraLink"];
                 };
             };
             /** @description Missing or wrong write token */

@@ -16,7 +16,7 @@ def room(monkeypatch: MonkeyPatch) -> str:
     monkeypatch.setattr(settings, "livekit_api_key", secrets.token_hex())
     monkeypatch.setattr(settings, "livekit_api_secret", secret)
     monkeypatch.setattr(settings, "livekit_url", "ws://127.0.0.1:1")
-    monkeypatch.setattr(settings, "browser_camera_enabled", True)
+    monkeypatch.setattr(settings, "browser_camera", "on")
     return secret
 
 
@@ -82,8 +82,8 @@ def test_browser_camera_is_off_unless_switched_on(
     client: TestClient, db: Session, monkeypatch: MonkeyPatch
 ) -> None:
     room(monkeypatch)
-    assert Settings.model_fields["browser_camera_enabled"].default is False
-    monkeypatch.setattr(get_settings(), "browser_camera_enabled", False)
+    assert Settings.model_fields["browser_camera"].default == "off"
+    monkeypatch.setattr(get_settings(), "browser_camera", "off")
     place = client.post("/api/v1/scenes", json={"name": "Simulated"}).json()["id"]
     path = f"/api/v1/places/{place}/browser-camera"
     assert client.post(path, json={"device": secrets.token_urlsafe(16)}).status_code == 404

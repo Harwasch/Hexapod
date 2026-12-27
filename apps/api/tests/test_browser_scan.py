@@ -33,7 +33,7 @@ STARTED = datetime(2026, 12, 27, 6, 0, tzinfo=UTC)
 def on(monkeypatch: pytest.MonkeyPatch) -> Mock:
     wake = Mock()
     monkeypatch.setattr(worker_wake, "schedule", wake)
-    monkeypatch.setattr(get_settings(), "browser_camera_enabled", True)
+    monkeypatch.setattr(get_settings(), "browser_camera", "on")
     return wake
 
 
@@ -150,7 +150,7 @@ def test_nothing_starts_before_every_file_is_stored_or_while_switched_off(
     assert ready(db, capture) is None
     file.filename = "recording.mp4"
     db.commit()
-    monkeypatch.setattr(get_settings(), "browser_camera_enabled", False)
+    monkeypatch.setattr(get_settings(), "browser_camera", "off")
     assert ready(db, capture) is None
     assert db.scalars(select(Job)).all() == [] and db.scalars(select(SceneScan)).all() == []
 

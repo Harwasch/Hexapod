@@ -1,16 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { matrix, recordingName, SEED_FORMAT, seedFile, uploadRecording } from "./upload";
 
-const { post, sent } = vi.hoisted(() => ({ post: vi.fn(), sent: [] as string[] }));
-vi.mock("@/api/client", () => ({
-  api: { POST: post },
-  unwrap: async (p: Promise<{ data: unknown }>) => (await p).data,
-}));
-vi.mock("@/api/uploads", () => ({
-  uploadCaptureFile: ({ file }: { file: File }) => {
-    sent.push(file.name);
-    return Promise.resolve();
+const { sent } = vi.hoisted(() => ({ sent: [] as Blob[] }));
+vi.mock("@/api/putPart", () => ({
+  putPart: (_url: string, blob: Blob) => {
+    sent.push(blob);
+    return Promise.resolve("etag" + String(sent.length));
   },
 }));
 
@@ -38,15 +34,36 @@ describe("seed poses", () => {
   });
 });
 
-describe("upload order", () => {
+describe("a recording's upload", () => {
+  const calls: { path: string; auth: string | null; body: Record<string, unknown> }[] = [];
   beforeEach(() => {
     sent.length = 0;
-    post.mockResolvedValue({ data: { id: "capture" } });
+    calls.length = 0;
+    vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+      const path = url.slice(url.indexOf("/api/v1") + 7);
+      const body = JSON.parse(init.body as string) as Record<string, unknown>;
+      calls.push({ path, auth: new Headers(init.headers).get("authorization"), body });
+      const part = (n: number, next: number | null) => ({
+        partSize: 4,
+        parts: [{ partNumber: n, url: "https://storage/" + String(n) }],
+        nextPartNumber: next,
+      });
+      const more = path.endsWith("/files") && body.filename === "recording.webm";
+      const answer = path.endsWith("/recordings")
+        ? { captureId: "capture", token: "first" }
+        : path.endsWith("/files")
+          ? { file: { id: "file" }, upload: part(1, more ? 2 : null) }
+          : part(2, null);
+      const headers = { "x-handoff-token": "token" + String(calls.length) };
+      return Promise.resolve(new Response(JSON.stringify(answer), { headers }));
+    });
   });
+  afterEach(() => vi.unstubAllGlobals());
 
-  it("sends the recording last, because its arrival starts the build", async () => {
+  it("sends the recording last, in parts, with the key only where it is taken", async () => {
+    const progress: number[] = [];
     await uploadRecording({
-      placeId: "place",
+      access: { placeId: "place", key: "wo_pk_x" },
       sensorId: "sensor",
       recording: new Blob(["video"], { type: "video/webm" }),
       startedAt: 0,
@@ -54,10 +71,26 @@ describe("upload order", () => {
       seeds: [{ t: 0, c2w: matrix([0, 0, 0, 0, 0, 0, 1]), k: [1, 1, 0.5, 0.5] }],
       width: 1280,
       height: 720,
-      onProgress: () => undefined,
+      onProgress: (f) => progress.push(f),
     });
-    expect(sent).toEqual(["seed-poses.json", "recording.webm"]);
-    const [, options] = post.mock.calls[0] as [string, { body: { metadata: unknown } }];
-    expect(options.body.metadata).toMatchObject({ sceneId: "place", durationS: 12.5 });
+    expect(calls[0]).toMatchObject({
+      path: "/places/place/browser-camera/sensor/recordings",
+      auth: "Bearer wo_pk_x",
+      body: { durationS: 12.5, startedAt: "1970-01-01T00:00:00.000Z" },
+    });
+    // The recording's arrival starts the build, which needs the poses there.
+    const names = calls.filter((c) => c.path.endsWith("/files")).map((c) => c.body.filename);
+    expect(names).toEqual(["seed-poses.json", "recording.webm"]);
+    // Every answer's token is the next call's.
+    expect(calls.slice(1).map((c) => c.auth)).toEqual(
+      ["first", ...calls.slice(1, -1).map((_, i) => "token" + String(i + 2))].map(
+        (t) => "Bearer " + t,
+      ),
+    );
+    expect(sent.slice(1).map((b) => b.size)).toEqual([4, 1]);
+    const last = calls.at(-1);
+    expect(last?.path).toBe("/captures/capture/files/file/complete");
+    expect(last?.body.parts).toHaveLength(2);
+    expect(progress.at(-1)).toBe(1);
   });
 });

@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.models import Capture
+from app.models.account import FOUNDER_ACCOUNT_ID
 from app.models.base import utcnow
 from app.models.enums import UploadStatus
 from app.models.scene import SceneScan, Sensor
@@ -89,10 +90,12 @@ def recording_ready(
     """Start the build once every file of a browser recording is stored. At most once."""
     from app.api.v1.scenes import scene
 
-    if not settings.browser_camera_enabled:
+    if settings.browser_camera == "off":
         return None
     capture = db.get(Capture, capture_id)
     if capture is None:
+        return None
+    if settings.browser_camera == "owner" and capture.owner_id != FOUNDER_ACCOUNT_ID:
         return None
     metadata = capture.metadata_ or {}
     place = scene(db, _id(metadata, "sceneId"), lock=True)

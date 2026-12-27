@@ -58,6 +58,13 @@ MAX_STRIDE = 3
 AWAKE_S = 25.0
 #: A page that asked for estimates keeps the GPU up by a call this often.
 KEEP_S = 15.0
+#: And only this long in all while it isn't scanning, however long it is left open.
+IDLE_S = 600.0
+#: The longest one scan may use the GPU. The page stops itself sooner (Capture.tsx); this
+#: holds if it doesn't. The API's daily live GPU budget is the outer limit.
+SCAN_S = 12 * 60.0
+#: How often a page sends its `budget` (session.ts).
+BUDGET_S = 5.0
 #: Tells such a page whether the GPU is up, so nobody walks before it is.
 READY_TOPIC = "vision"
 #: What a start waits for the GPU with: the walk's last 8 s, as long as buildup can still
@@ -92,6 +99,18 @@ class Browser:
     track: Track = field(default_factory=Track)
     focals: list[float] = field(default_factory=list)
     busy: bool = False
+    # Seconds this page has had the GPU kept up without scanning, and when its scan began.
+    idled: float = 0.0
+    scan_began: float | None = None
+
+    def may_scan(self) -> bool:
+        """Whether this scan still has GPU time. Stopping it starts the count again."""
+        if not self.camera.scanning:
+            self.scan_began = None
+            return False
+        now = time.monotonic()
+        self.scan_began = now if self.scan_began is None else self.scan_began
+        return now - self.scan_began < SCAN_S
 
     def next_window(self) -> list[Key] | None:
         """The placed keys that hold the overlap, then STEP new ones, or None for now.
@@ -161,10 +180,15 @@ class Vision:
         await asyncio.shield(self.waking)
         self.replied = time.monotonic()
 
-    async def ready(self, sid: str) -> None:
+    async def ready(self, sid: str, b: Browser) -> None:
         """Answer a page that wants estimates: is the GPU up? If not, again once it is."""
         try:
             up = self.awake()
+            if not b.camera.scanning:
+                if b.idled >= IDLE_S:
+                    await self.tell(sid, None)
+                    return
+                b.idled += BUDGET_S
             await self.tell(sid, up)
             await self.wake(KEEP_S)
             if not up:
@@ -212,10 +236,12 @@ class Vision:
                 if p.topic == "budget":
                     b.fixed = body.get("fixed") is True
                     if body.get("estimate") is True and not b.fixed and not b.own_pose:
-                        asyncio.ensure_future(self.ready(sid))
+                        asyncio.ensure_future(self.ready(sid, b))
                 elif body.get("color") in COLORS:
                     b.color = body["color"]
                 b.camera.update(p.topic, p.data)
+                if p.topic == "budget":
+                    b.may_scan()
                 self.subscribe(p.participant, b)
         except (KeyError, ValueError, TypeError, OverflowError):
             return
@@ -240,7 +266,7 @@ class Vision:
                 pixels = decoded_rgb(yuv_planes(event.frame), b.color)
                 h, w = pixels.shape[:2]
                 b.pending.append(Key(stamp, jpeg(pixels, MODEL_SIDE), h > w, b.up()))
-                if b.busy:
+                if b.busy or not b.may_scan():
                     continue
                 if not self.awake():
                     b.busy = True

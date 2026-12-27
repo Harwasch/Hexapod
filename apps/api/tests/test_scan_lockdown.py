@@ -32,7 +32,7 @@ from app.models.enums import CaptureKind, UploadStatus
 from app.models.scene import Scene, SceneScan
 from app.services import customer_auth, phone_key, place_retention, ratelimit
 from app.services.ratelimit import RateLimits
-from app.storage import S3Storage
+from app.storage import S3Storage, get_storage
 from tests.test_places import HERE, ROOT, observation
 from tests.test_places import rooms as rooms
 
@@ -749,3 +749,92 @@ def test_an_unverified_founder_email_is_a_stranger(
     profile = locked.get("/api/v1/me", headers=imposter).json()
     assert profile["accountId"] != str(FOUNDER_ACCOUNT_ID)
     assert profile["places"] == 0
+
+
+def camera_path(place: str, tail: str = "") -> str:
+    return f"/api/v1/places/{place}/browser-camera{tail}"
+
+
+def test_owner_mode_opens_browser_cameras_on_the_founders_places_only(
+    locked: TestClient, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = get_settings()
+    device = {"device": "a" * 32}
+    monkeypatch.setattr(settings, "browser_camera", "off")
+    assert locked.get(camera_path(world.founder_place), headers=OPERATOR).status_code == 404
+    monkeypatch.setattr(settings, "browser_camera", "owner")
+    offer = locked.get(camera_path(world.founder_place), headers=OPERATOR)
+    assert offer.status_code == 200 and offer.json() == {"test": True}
+    joined = locked.post(camera_path(world.founder_place), headers=OPERATOR, json=device)
+    assert joined.status_code == 201 and joined.json()["test"] is True
+
+    # A customer sees nothing on their own place, nor do we there with their leave.
+    for tail in ("", "/link"):
+        refused = locked.post(camera_path(world.place, tail), headers=world.alice, json=device)
+        assert refused.status_code == 404
+    assert locked.get(camera_path(world.place), headers=world.alice).status_code == 404
+    leave = {"reason": "help", "hours": 1}
+    support = f"/api/v1/places/{world.place}/support"
+    assert locked.post(support, headers=world.alice, json=leave).status_code == 201
+    assert locked.post(camera_path(world.place), headers=OPERATOR, json=device).status_code == 404
+    # Nor does a key they mint for themselves open it.
+    minted = locked.post(
+        f"/api/v1/places/{world.place}/keys",
+        headers=world.alice,
+        json={"label": "x", "scopes": ["sensor:publish"]},
+    )
+    own_key = bearer(minted.json()["key"])
+    assert locked.post(camera_path(world.place), headers=own_key, json=device).status_code == 404
+
+    monkeypatch.setattr(settings, "browser_camera", "on")
+    offer = locked.get(camera_path(world.place), headers=world.alice)
+    assert offer.status_code == 200 and offer.json() == {"test": False}
+
+
+def test_a_camera_link_lets_one_phone_scan_one_place_and_nothing_else(
+    locked: TestClient,
+    db: Session,
+    world: World,
+    buckets: list[S3Storage],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(get_settings(), "browser_camera", "owner")
+    locked.app.dependency_overrides[get_storage] = lambda: buckets[0]  # type: ignore[attr-defined]
+    place = world.founder_place
+    link = locked.post(camera_path(place, "/link"), headers=OPERATOR)
+    assert link.status_code == 201, link.text
+    assert link.headers["cache-control"] == "no-store" and "<svg" in link.json()["qrSvg"]
+    page, _, fragment = link.json()["url"].partition("#")
+    assert page.endswith("/camera.html")
+    named, _, key = fragment.partition("/")
+    assert named == place
+    phone = bearer(key)
+    device = {"device": "b" * 32}
+    # Not signed in anywhere: the key alone joins, and records.
+    joined = locked.post(camera_path(place), headers=phone, json=device)
+    assert joined.status_code == 201, joined.text
+    recordings = camera_path(place, f"/{joined.json()['sensorId']}/recordings")
+    recording = {"startedAt": "2026-12-27T08:00:00Z", "durationS": 12}
+    made = locked.post(recordings, headers=phone, json=recording)
+    assert made.status_code == 201, made.text
+    capture = db.get_one(Capture, uuid.UUID(made.json()["captureId"]))
+    assert capture.owner_id == FOUNDER_ACCOUNT_ID
+    assert capture.metadata_["sceneId"] == place
+    assert capture.metadata_["origin"] == "browser-camera"
+    # The upload token is for that capture alone.
+    token_ = bearer(made.json()["token"])
+    file = {"filename": "recording.webm", "contentType": "video/webm", "bytes": 10}
+    other = f"/api/v1/captures/{world.capture}/files"
+    assert locked.post(other, headers=token_, json=file).status_code in (401, 404)
+    mine = locked.post(f"/api/v1/captures/{capture.id}/files", headers=token_, json=file)
+    assert mine.status_code == 201, mine.text
+    # And the key opens nothing more: no reading, no other place, no further link.
+    assert locked.get(f"{ROOT}/{place}/snapshot", headers=phone).status_code == 403
+    assert locked.post(camera_path(place, "/link"), headers=phone).status_code == 403
+    assert locked.post(camera_path(world.place), headers=phone, json=device).status_code in (
+        403,
+        404,
+    )
+    # A sensor of another place cannot be named.
+    wrong = camera_path(place, f"/{uuid.uuid4()}/recordings")
+    assert locked.post(wrong, headers=phone, json=recording).status_code == 404

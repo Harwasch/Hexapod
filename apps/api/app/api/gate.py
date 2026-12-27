@@ -175,6 +175,11 @@ CUSTOMER_ROUTES = [
     ("GET", _PLACE + "/keys"),
     ("POST", _PLACE + "/keys"),
     ("DELETE", _PLACE + "/keys/{key_id}"),
+    # 404 unless BROWSER_CAMERA lets this account (browser_camera.camera_caller).
+    ("GET", _PLACE + "/browser-camera"),
+    ("POST", _PLACE + "/browser-camera"),
+    ("POST", _PLACE + "/browser-camera/link"),
+    ("POST", _PLACE + "/browser-camera/{sensor_id}/recordings"),
     ("GET", _PLACE + "/support"),
     ("POST", _PLACE + "/support"),
     ("DELETE", _PLACE + "/support/{grant_id}"),
