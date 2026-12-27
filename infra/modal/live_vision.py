@@ -55,7 +55,8 @@ class Vision:
     @modal.method()
     def window(self, jpegs: list[bytes], metric: bool) -> bytes:
         """npz: depth [N,h,w] f32, extrinsics [N,3,4] OpenCV w2c, intrinsics [N,3,3] at
-        depth resolution, conf [N,h,w], and with `metric` the first frame's metres."""
+        depth resolution, conf [N,h,w], and with `metric` every frame's metres [N,h',w']
+        and the metric model's unscaled output (`metric_raw`, metres x 300 / focal)."""
         import numpy as np
         from PIL import Image
 
@@ -69,14 +70,15 @@ class Vision:
                 "intrinsics": np.asarray(p.intrinsics, np.float32),
             }
             if metric:
-                m = self.metric.inference(frames[:1])
-                metric_depth = np.asarray(m.depth, np.float32)[0]
-                # DA3METRIC predicts no camera (its intrinsics are None), so take the
-                # focal from DA3-BASE's first camera, rescaled to the metric depth's width.
-                k = out["intrinsics"][0]
-                focal = (k[0, 0] + k[1, 1]) / 2 * metric_depth.shape[1] / out["depth"].shape[2]
-                # DA3 README: metric_depth = focal * net_output / 300, focal in pixels.
-                out["metric"] = metric_depth * focal / 300
+                m = self.metric.inference(frames)
+                raw = np.asarray(m.depth, np.float32)
+                # DA3METRIC predicts no camera, so each frame's focal comes from DA3-BASE,
+                # rescaled to the metric depth's width. README: metres = focal * raw / 300.
+                k = out["intrinsics"]
+                focal = (k[:, 0, 0] + k[:, 1, 1]) / 2 * raw.shape[2] / out["depth"].shape[2]
+                out["metric"] = raw * focal[:, None, None] / 300
+                # Unscaled, so a caller that knows the lens better can apply its own focal.
+                out["metric_raw"] = raw
         data = io.BytesIO()
         np.savez(data, **out)
         return data.getvalue()

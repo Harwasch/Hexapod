@@ -172,8 +172,13 @@ class Vision:
         cameras = [gl_from_w2c(e) for e in extrinsics]
         metres = None
         if metric is not None:
-            resized = cv2.resize(metric, (w, h), interpolation=cv2.INTER_LINEAR)
-            metres = metric_scale(depth[0], resized)
+            # Every frame of the window (older apps sent the first alone): one frame's
+            # monocular metres are too noisy to set the whole track's scale.
+            frames = metric if metric.ndim == 3 else metric[None]
+            resized = np.stack(
+                [cv2.resize(m, (w, h), interpolation=cv2.INTER_LINEAR) for m in frames]
+            )
+            metres = metric_scale(depth[: len(resized)], resized)
         placed = b.track.add(
             [k.ms for k in keys], cameras, list(depth), up=keys[0].up, metres=metres
         )

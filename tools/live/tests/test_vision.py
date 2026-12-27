@@ -242,7 +242,7 @@ def test_bench_scores_a_recorded_walk(tmp_path) -> None:  # type: ignore[no-unty
             "intrinsics": np.repeat(k[None], len(seen), axis=0),
         }
         if metric:
-            arrays["metric"] = np.full((96, 128), 1.5, np.float32)
+            arrays["metric"] = np.full((len(seen), 96, 128), 1.5, np.float32)
         np.savez(data, **arrays)  # type: ignore[arg-type]
         return data.getvalue()
 
@@ -250,3 +250,19 @@ def test_bench_scores_a_recorded_walk(tmp_path) -> None:  # type: ignore[no-unty
     assert out["keyframes"] == n
     assert out["ate_rmse_cm"] < 0.5  # type: ignore[operator]
     assert abs(out["scale_error_pct"]) < 0.5  # type: ignore[arg-type]
+
+
+def test_diagnosis_splits_lens_and_network_error(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    from vision.bench import diagnosis
+
+    k = np.array([[50, 0, 32], [0, 50, 24], [0, 0, 1]], np.float32)
+    raw = np.full((2, 48, 64), 300 * 2.0 / 40, np.float32)  # 2 m at a true focal of 40 px
+    data = io.BytesIO()
+    np.savez(
+        data, depth=np.ones((2, 48, 64), np.float32), intrinsics=np.stack([k, k]), metric_raw=raw
+    )
+    cv2.imwrite(str(tmp_path / "0.depth.png"), np.full((30, 40), 1600, np.uint16))
+    truth_k = [40 / 64, 40 / 48, 0.5, 0.5]
+    focal, metric = diagnosis(data.getvalue(), [0, 1], tmp_path, truth_k)
+    assert focal == pytest.approx(1.25)  # guessed 50 px for a 40 px lens
+    assert metric == pytest.approx(2.0 / 1.6)  # the network says 2 m where LiDAR says 1.6

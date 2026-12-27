@@ -8,6 +8,12 @@ Modal class and placement as a live browser camera, with gravity taken from the 
 cost, the window wait (p50/p95), cameras placed, and against the truth the trajectory
 error after a similarity fit, the scale error of the live metric guess, and the error of
 the last 10 cameras (drift). Spends GPU: the deployed `worldops-live-vision` app.
+
+With `lens.json` ({"k": [fx/w, fy/h, cx/w, cy/h]}, the true lens) and `<ms>.depth.png`
+(u16 LiDAR millimetres, any size) beside the frames, `--diagnose` asks every window for
+metric depth and splits the scale error into its two causes: the lens the multi-view
+model guessed (`focal_ratio`, guessed / true) and the metric network itself
+(`metric_ratio`, its metres with the true focal / LiDAR), medians over windows.
 """
 
 from __future__ import annotations
@@ -15,6 +21,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import io
 import json
 import time
 from pathlib import Path
@@ -23,7 +30,7 @@ import cv2
 import numpy as np
 
 from protocol import Packet
-from vision.track import camera_up, umeyama
+from vision.track import camera_up, metric_scale, umeyama
 from vision.worker import KEY_MS, MODEL_SIDE, STEP, Browser, Key, Remote, Vision, jpeg
 
 L4_DOLLARS_PER_S = 0.000222  # Modal list price, as .github/workflows/modal.yml
@@ -48,7 +55,33 @@ def gravity_up(c2w: np.ndarray) -> np.ndarray:
     return camera_up(up, 0)
 
 
-async def bench(folder: Path, remote: Remote, limit: int) -> dict[str, object]:
+def diagnosis(result: bytes, stamps: list[int], folder: Path, truth_k: list[float]) -> list[float]:
+    """[focal ratio, metric ratio] for one window's frames that have LiDAR."""
+    with np.load(io.BytesIO(result), allow_pickle=False) as out:
+        intrinsics, raw = out["intrinsics"], out.get("metric_raw", None)
+        h, w = out["depth"].shape[1:]
+    focal = [float((k[0, 0] / w / truth_k[0] + k[1, 1] / h / truth_k[1]) / 2) for k in intrinsics]
+    ratios = []
+    if raw is not None:
+        for stamp, r in zip(stamps, raw, strict=False):
+            lidar = cv2.imread(str(folder / f"{stamp}.depth.png"), cv2.IMREAD_UNCHANGED)
+            if lidar is None:
+                continue
+            true_focal = (truth_k[0] * r.shape[1] + truth_k[1] * r.shape[0]) / 2
+            metres = cv2.resize(
+                r * true_focal / 300,
+                (lidar.shape[1], lidar.shape[0]),
+                interpolation=cv2.INTER_LINEAR,
+            )
+            scale = metric_scale(lidar.astype(np.float32) / 1000, metres)
+            if scale is not None:
+                ratios.append(scale)
+    return [float(np.median(focal)), float(np.median(ratios)) if ratios else float("nan")]
+
+
+async def bench(
+    folder: Path, remote: Remote, limit: int, diagnose: bool = False
+) -> dict[str, object]:
     frames = sorted(folder.glob("*.jpg"), key=lambda p: int(p.stem))
     truth_file = folder / "truth.json"
     truth = (
@@ -62,15 +95,22 @@ async def bench(folder: Path, remote: Remote, limit: int) -> dict[str, object]:
     sink = Sink()
     waits: list[float] = []
 
+    b = Browser()
+    lens_file = folder / "lens.json"
+    truth_k = json.loads(lens_file.read_text())["k"] if diagnose and lens_file.exists() else None
+    found: list[list[float]] = []
+
     async def timed(jpegs: list[bytes], metric: bool) -> bytes:
         began = time.monotonic()
         try:
-            return await remote(jpegs, metric)
+            result = await remote(jpegs, metric or truth_k is not None)
         finally:
             waits.append(time.monotonic() - began)
+        if truth_k is not None:
+            found.append(diagnosis(result, [k.ms for k in b.keys], folder, truth_k))
+        return result
 
     vision = Vision(sink, timed)  # type: ignore[arg-type]
-    b = Browser()
     last = -KEY_MS
     for path in frames:
         ms = int(path.stem)
@@ -96,6 +136,9 @@ async def bench(folder: Path, remote: Remote, limit: int) -> dict[str, object]:
         "wait_p50_s": round(float(np.percentile(waits, 50)), 2) if waits else None,
         "wait_p95_s": round(float(np.percentile(waits, 95)), 2) if waits else None,
     }
+    if found:
+        out["focal_ratio"] = round(float(np.nanmedian([f[0] for f in found])), 3)
+        out["metric_ratio"] = round(float(np.nanmedian([f[1] for f in found])), 3)
     shared = sorted(ms for ms in sink.poses if ms in truth)
     if len(shared) >= 3:
         est = np.array([sink.poses[ms] for ms in shared])
@@ -108,8 +151,8 @@ async def bench(folder: Path, remote: Remote, limit: int) -> dict[str, object]:
             "walk_m": round(walked, 2),
             "ate_rmse_cm": round(float(np.sqrt(np.mean(errors**2))) * 100, 1),
             "last10_cm": round(float(np.mean(errors[-10:])) * 100, 1),
-            # The live guess is metres already: a perfect guess needs no scale.
-            "scale_error_pct": round((sim.scale - 1) * 100, 1),
+            # The live guess is metres already. Positive: the track is too big.
+            "scale_error_pct": round((1 / sim.scale - 1) * 100, 1),
         }
     return out
 
@@ -118,6 +161,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("frames", type=Path)
     parser.add_argument("--windows", type=int, default=60, help="stop after this many")
+    parser.add_argument("--diagnose", action="store_true", help="split the scale error")
     args = parser.parse_args()
 
     async def run() -> None:
@@ -129,7 +173,7 @@ def main() -> None:
             result: bytes = await cls.window.remote.aio(jpegs, metric)
             return result
 
-        print(json.dumps(await bench(args.frames, remote, args.windows)))
+        print(json.dumps(await bench(args.frames, remote, args.windows, args.diagnose)))
 
     asyncio.run(run())
 
