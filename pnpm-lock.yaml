@@ -52,6 +52,9 @@ importers:
 
   apps/web:
     dependencies:
+      '@mujoco/mujoco':
+        specifier: 4.2.0
+        version: 4.2.0
       '@sparkjsdev/spark':
         specifier: 2.4.0
         version: 2.4.0(three@0.186.1)
@@ -557,6 +560,9 @@ packages:
 
   '@livekit/protocol@1.56.0':
     resolution: {integrity: sha512-HpC/MAyqfKLXZvQFjrtnQAOl809RUfAARxyThyrgACOvo4hh3oONOidHcwSqCT1MlyHtfWGqK7OnxnFVm93QAg==}
+
+  '@mujoco/mujoco@4.2.0':
+    resolution: {integrity: sha512-qNtsCHBSppTgkiOwdowduAUfDvF5witRrKwTle3HAT2NI1+tpjFdRc/VuWaZzplfSUDvZ1mmiPfj28xZk/Jy3A==}
 
   '@oxc-project/types@0.154.0':
     resolution: {integrity: sha512-KYOUGQFlLWR+s4QMV2Q9ko38TZm7EdO87Qm7rvZLqk/webse/cDjtyxKhg/47l0byCbs/k46LT8qc4PKjAikzA==}
@@ -3103,6 +3109,8 @@ snapshots:
   '@livekit/protocol@1.56.0':
     dependencies:
       '@bufbuild/protobuf': 1.10.1
+
+  '@mujoco/mujoco@4.2.0': {}
 
   '@oxc-project/types@0.154.0': {}
 
