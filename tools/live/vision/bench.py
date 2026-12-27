@@ -30,7 +30,7 @@ import cv2
 import numpy as np
 
 from protocol import Packet
-from vision.track import Track, camera_up, metric_scale, umeyama
+from vision.track import Track, camera_up, gl_from_w2c, metric_scale, umeyama
 from vision.worker import KEY_MS, MODEL_SIDE, STEP, Browser, Key, Remote, Vision, jpeg
 
 L4_DOLLARS_PER_S = 0.000222  # Modal list price, as .github/workflows/modal.yml
@@ -55,11 +55,30 @@ def gravity_up(c2w: np.ndarray) -> np.ndarray:
     return camera_up(up, 0)
 
 
-def diagnosis(result: bytes, stamps: list[int], folder: Path, truth_k: list[float]) -> list[float]:
-    """[focal ratio, metric ratio] for one window's frames that have LiDAR."""
+def diagnosis(
+    result: bytes,
+    stamps: list[int],
+    folder: Path,
+    truth_k: list[float],
+    truth: dict[int, np.ndarray] | None = None,
+) -> list[float]:
+    """[focal ratio, metric ratio, depth-vs-pose ratio] for one window: the guessed lens
+    over the true one, the network's metres (true lens) over LiDAR, and the metres per
+    model unit that depth gives over what the cameras' spacing gives against the truth
+    (above 1: scaling the cameras by depth makes the track too big)."""
     with np.load(io.BytesIO(result), allow_pickle=False) as out:
         intrinsics, raw = out["intrinsics"], out.get("metric_raw", None)
-        h, w = out["depth"].shape[1:]
+        depth, extrinsics, metric = out["depth"], out["extrinsics"], out.get("metric", None)
+        h, w = depth.shape[1:]
+    units = float("nan")
+    known = [i for i, stamp in enumerate(stamps) if truth and stamp in truth]
+    if truth and metric is not None and len(known) >= 3:
+        model = np.array([gl_from_w2c(extrinsics[i])[:3, 3] for i in known])
+        real = np.array([truth[stamps[i]][:3, 3] for i in known])
+        resized = np.stack([cv2.resize(m, (w, h), interpolation=cv2.INTER_LINEAR) for m in metric])
+        by_depth = metric_scale(depth[: len(resized)], resized)
+        if by_depth is not None:
+            units = by_depth / umeyama(model, real).scale
     focal = [float((k[0, 0] / w / truth_k[0] + k[1, 1] / h / truth_k[1]) / 2) for k in intrinsics]
     ratios = []
     if raw is not None:
@@ -76,7 +95,11 @@ def diagnosis(result: bytes, stamps: list[int], folder: Path, truth_k: list[floa
             scale = metric_scale(lidar.astype(np.float32) / 1000, metres)
             if scale is not None:
                 ratios.append(scale)
-    return [float(np.median(focal)), float(np.median(ratios)) if ratios else float("nan")]
+    return [
+        float(np.median(focal)),
+        float(np.median(ratios)) if ratios else float("nan"),
+        units,
+    ]
 
 
 async def bench(
@@ -109,7 +132,7 @@ async def bench(
             waits.append(time.monotonic() - began)
         replies.append((list(b.keys), result))
         if truth_k is not None:
-            found.append(diagnosis(result, [k.ms for k in b.keys], folder, truth_k))
+            found.append(diagnosis(result, [k.ms for k in b.keys], folder, truth_k, truth))
         return result
 
     vision = Vision(sink, timed)  # type: ignore[arg-type]
@@ -141,6 +164,7 @@ async def bench(
     if found:
         out["focal_ratio"] = round(float(np.nanmedian([f[0] for f in found])), 3)
         out["metric_ratio"] = round(float(np.nanmedian([f[1] for f in found])), 3)
+        out["depth_pose_ratio"] = round(float(np.nanmedian([f[2] for f in found])), 3)
     out |= score(sink.poses, truth)
     # The same GPU replies placed the old way, each window's scale chained through the
     # overlap from the first: what anchoring every window to metric depth changes.
@@ -175,6 +199,9 @@ def main() -> None:
     parser.add_argument("frames", type=Path)
     parser.add_argument("--windows", type=int, default=60, help="stop after this many")
     parser.add_argument("--diagnose", action="store_true", help="split the scale error")
+    parser.add_argument(
+        "--decoder", action="store_true", help="cameras from the camera decoder, not rays"
+    )
     args = parser.parse_args()
 
     async def run() -> None:
@@ -183,7 +210,7 @@ def main() -> None:
         cls = modal.Cls.from_name("worldops-live-vision", "Vision")()
 
         async def remote(jpegs: list[bytes], metric: bool) -> bytes:
-            result: bytes = await cls.window.remote.aio(jpegs, metric)
+            result: bytes = await cls.window.remote.aio(jpegs, metric, not args.decoder)
             return result
 
         print(json.dumps(await bench(args.frames, remote, args.windows, args.diagnose)))

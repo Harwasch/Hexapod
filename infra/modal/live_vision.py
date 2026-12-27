@@ -53,7 +53,7 @@ class Vision:
         self.metric = DepthAnything3.from_pretrained(METRIC).to("cuda").eval()
 
     @modal.method()
-    def window(self, jpegs: list[bytes], metric: bool) -> bytes:
+    def window(self, jpegs: list[bytes], metric: bool, ray: bool = True) -> bytes:
         """npz: depth [N,h,w] f32, extrinsics [N,3,4] OpenCV w2c, intrinsics [N,3,3] at
         depth resolution, conf [N,h,w], and with `metric` every frame's metres [N,h',w']
         and the metric model's unscaled output (`metric_raw`, metres x 300 / focal)."""
@@ -62,7 +62,10 @@ class Vision:
 
         frames = [np.asarray(Image.open(io.BytesIO(b)).convert("RGB")) for b in jpegs]
         with self.torch.inference_mode():
-            p = self.multi.inference(frames)
+            # Cameras from the ray head, not the camera decoder: the README calls it more
+            # accurate, and the rays come from the same head as the depth, so translation
+            # and depth should share one unit (vision.bench --diagnose checks it).
+            p = self.multi.inference(frames, use_ray_pose=ray)
             out = {
                 "depth": np.asarray(p.depth, np.float32),
                 "conf": np.asarray(p.conf, np.float32),

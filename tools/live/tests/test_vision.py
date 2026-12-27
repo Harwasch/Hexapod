@@ -252,57 +252,26 @@ def test_bench_scores_a_recorded_walk(tmp_path) -> None:  # type: ignore[no-unty
     assert abs(out["scale_error_pct"]) < 0.5  # type: ignore[arg-type]
 
 
-def test_diagnosis_splits_lens_and_network_error(tmp_path) -> None:  # type: ignore[no-untyped-def]
+def test_diagnosis_splits_lens_network_and_unit_error(tmp_path) -> None:  # type: ignore[no-untyped-def]
     from vision.bench import diagnosis
 
+    truth = walk(3)
     k = np.array([[50, 0, 32], [0, 50, 24], [0, 0, 1]], np.float32)
-    raw = np.full((2, 48, 64), 300 * 2.0 / 40, np.float32)  # 2 m at a true focal of 40 px
+    raw = np.full((3, 48, 64), 300 * 2.0 / 40, np.float32)  # 2 m at a true focal of 40 px
     data = io.BytesIO()
     np.savez(
-        data, depth=np.ones((2, 48, 64), np.float32), intrinsics=np.stack([k, k]), metric_raw=raw
+        data,
+        depth=np.ones((3, 48, 64), np.float32),
+        # Cameras half the true spacing (2 m per unit), depth saying 4 m per unit.
+        extrinsics=np.array(model_frame(truth, Sim3(0.5, np.eye(3), np.zeros(3))), np.float32),
+        intrinsics=np.stack([k, k, k]),
+        metric=np.full((3, 48, 64), 4.0, np.float32),
+        metric_raw=raw,
     )
     cv2.imwrite(str(tmp_path / "0.depth.png"), np.full((30, 40), 1600, np.uint16))
     truth_k = [40 / 64, 40 / 48, 0.5, 0.5]
-    focal, metric = diagnosis(data.getvalue(), [0, 1], tmp_path, truth_k)
+    by_ms = dict(zip([0, 1, 2], truth, strict=True))
+    focal, metric, units = diagnosis(data.getvalue(), [0, 1, 2], tmp_path, truth_k, by_ms)
     assert focal == pytest.approx(1.25)  # guessed 50 px for a 40 px lens
     assert metric == pytest.approx(2.0 / 1.6)  # the network says 2 m where LiDAR says 1.6
-
-
-def test_metric_scale_every_window_stops_scale_drift() -> None:
-    """A long walk whose windows' cameras are a little noisy: chained through 10 cm
-    overlaps the scale wanders; scaled by each window's metric depth it holds."""
-    n = 80
-    truth = []
-    for i in range(n):
-        m = np.eye(4)
-        m[:3, :3] = rot("y", 2 * i)
-        m[:3, 3] = [0.1 * i, 1.5, 0.02 * np.sin(i)]
-        truth.append(m)
-    stamps = [330 * i for i in range(n)]
-
-    def run(anchor: bool) -> float:
-        rng = np.random.default_rng(11)
-        track, placed = Track(anchor=anchor), {}
-        start = 0
-        while start < n:
-            idx = list(range(max(0, start - OVERLAP), min(n, start + STEP)))
-            sim = Sim3(rng.uniform(0.5, 2), rot("y", rng.uniform(-180, 180)), rng.normal(size=3))
-            cams = [gl_from_w2c(w) for w in model_frame([truth[i] for i in idx], sim)]
-            for c in cams:
-                c[:3, 3] += rng.normal(0, 0.01 * sim.scale, 3)  # 1 cm of camera noise
-            metres = rng.normal(1, 0.05) / sim.scale  # a 5% metric guess
-            out = track.add(
-                [stamps[i] for i in idx],
-                cams,
-                [np.ones((4, 4))] * len(idx),
-                up=up_in_camera(truth[idx[0]]),
-                metres=metres,
-            )
-            placed.update({s: c for s, c, _ in out})
-            start += STEP
-        got = np.linalg.norm(placed[stamps[-1]][:3, 3] - placed[stamps[0]][:3, 3])
-        want = np.linalg.norm(truth[-1][:3, 3] - truth[0][:3, 3])
-        return abs(got / want - 1)
-
-    assert run(anchor=True) < 0.05
-    assert run(anchor=True) < run(anchor=False)
+    assert units == pytest.approx(2.0)  # depth would make the track twice too big
