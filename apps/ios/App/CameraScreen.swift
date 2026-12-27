@@ -59,6 +59,10 @@ private typealias CameraStyle = HexStyle
     }
     if needsCameraEntry { openCamera(); model.scanRequested = openedCamera; return }
     if model.failed && !model.cameraReady && !usesArea { cameraAttempt += 1; return }
+    if !ScanConsent.accepted() {
+      showConsent = true
+      return
+    }
     model.scanRequested = false
     if usesArea {
       guard ModelCapabilities.available(.area) else { return }
@@ -77,6 +81,7 @@ private typealias CameraStyle = HexStyle
   }
   @State private var isPressing = false
   @State private var showPicker = false
+  @State private var showConsent = false
   /// The place chip opens the picker only to change the place, never to start a scan.
   @State private var choosingOnly = false
   // Voice and the Splat/Mesh switch live in Settings, off by default.
@@ -199,6 +204,14 @@ private typealias CameraStyle = HexStyle
     }
     .onChange(of: model.cameraReady) { _, ready in
       if ready && visible && model.scanRequested && !model.capturePhase.isBusy { record() }
+    }
+    .sheet(isPresented: $showConsent, onDismiss: {
+      if ScanConsent.accepted() { record() } else { model.scanRequested = false }
+    }) {
+      ScanConsentSheet(agree: {
+        ScanConsent.accept()
+        showConsent = false
+      }, decline: { showConsent = false })
     }
     .sheet(isPresented: $showSites) { CameraSitePicker(siteID: model.siteID) { model.chooseSite(id: $0, name: $1) } }
     .sheet(isPresented: $showPicker, onDismiss: {

@@ -1229,6 +1229,24 @@ private struct ReconstructionStatus: View {
     }
   }
 
+  /// Legal pack B6: policy pages and reporting, served by the web app.
+  @ViewBuilder private var legal: some View {
+    let web = registry.configuration.webBaseURL
+    if let privacy = LegalLinks.privacy(web), let terms = LegalLinks.terms(web),
+      let report = LegalLinks.report(web) {
+      group {
+        Link(destination: privacy) { row("Privacy", "hand.raised", HexStyle.muted) }
+          .accessibilityIdentifier("settings.privacy")
+        divider
+        Link(destination: terms) { row("Terms", "doc.text", HexStyle.muted) }
+          .accessibilityIdentifier("settings.terms")
+        divider
+        Link(destination: report) { row("Report a problem", "flag", HexStyle.muted) }
+          .accessibilityIdentifier("settings.report")
+      }
+    }
+  }
+
   private var extra: some View {
     group {
       toggle("Live splat", "circle.hexagongrid.fill", HexStyle.teal, $splat.previewEnabled)
@@ -1309,6 +1327,7 @@ private struct ReconstructionStatus: View {
         VStack(spacing: 18) {
           if diagnostics && testingAvailable { debugControls }
           personal
+          legal
           if advanced {
             preferences
             location
