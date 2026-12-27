@@ -17,6 +17,9 @@ import live
 import live_payload
 from contracts import StageContext, StageOutcome
 
+#: What TextureMesh paints where no photo looked, instead of its bright orange: 0x808080.
+EMPTY_COLOR = "8421504"
+
 
 def partition(capture: bundle.Bundle, frames: Path, held: Path) -> dict[str, Any]:
     rows = capture.stills
@@ -175,6 +178,8 @@ def openmvs(ctx: StageContext, measured: float | None = None) -> Path:
             str(int(ctx.param("texture_resolution_level", 0))),
             "--max-texture-size",
             str(int(ctx.param("max_texture_size", 8192))),
+            "--empty-color",
+            EMPTY_COLOR,
             "--max-threads",
             threads,
         ]

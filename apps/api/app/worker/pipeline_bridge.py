@@ -99,6 +99,7 @@ from live_payload import LOCAL_NAME as LIVE_PAYLOAD_NAME  # noqa: E402
 from live_payload import checkpoint_keys as live_checkpoint_keys  # noqa: E402
 from live_payload import read as read_live_payload  # noqa: E402
 from modal_adapter import ModalAdapter  # noqa: E402
+from paint_gaps import paint as paint_gaps  # noqa: E402
 from plan import Plan, PlannedStage, plan_recipe  # noqa: E402
 from progress import latest as latest_progress  # noqa: E402
 from progress import tail as tail_of  # noqa: E402
@@ -162,6 +163,7 @@ __all__ = [
     "live_records",
     "load_recipe",
     "mesh_estimate",
+    "paint_gaps",
     "parse_quality_gate",
     "plan_recipe",
     "rates_from_env",
