@@ -12,6 +12,7 @@ import {
 import type { Line2 } from "three/examples/jsm/lines/Line2.js";
 import { encode, type Packet } from "@twin/live";
 import { memory, type Element } from "../store";
+import { reportMesh } from "../stage";
 import { cameras, trail } from "./cameras";
 import { mesh } from "./mesh";
 import { live } from "./live";
@@ -115,7 +116,7 @@ test("Live follows the publishing camera even with Cameras off", () => {
   void layer.dispose?.();
 });
 
-test("Mesh recovers triangles from a full-size saved LiDAR grid in camera coordinates", async () => {
+test("stage data-mesh counts both saved depth grids and the first live anchor", async () => {
   const { context, push } = fixture();
   const data = new ArrayBuffer(24 + 2 * 160 * 120 + 1);
   const view = new DataView(data);
@@ -126,14 +127,20 @@ test("Mesh recovers triangles from a full-size saved LiDAR grid in camera coordi
   [0, 1, 160].forEach((i) => view.setUint16(24 + 2 * i, 2000, true));
   context.preview.mockResolvedValue(data);
   const layer = mesh(context);
+  const host = document.createElement("div");
   push(1, "kf:a:1");
-  layer.frame?.(1);
-  await vi.waitFor(() => expect(layer.group.children[0]?.position.x).toBe(1));
+  push(2, "kf:a:2");
+  layer.frame?.(Infinity);
+  await vi.waitFor(() => expect(layer.group.children).toHaveLength(2));
+  reportMesh(host, layer.group);
+  expect(host.dataset.mesh).toBe("2");
+  expect(layer.group.children[0]?.position.x).toBe(1);
   // One distant anchor cannot replace this grid. The depth test should
   // yield to the mesh only on pixels covered by a closer chunk.
   layer.packet?.("a", liveChunk(1), 0);
   layer.frame?.(Infinity);
-  expect(layer.group.children).toHaveLength(2);
+  reportMesh(host, layer.group);
+  expect(host.dataset.mesh).toBe("3");
   expect(
     (layer.group.children[0] as Mesh<BufferGeometry, Material>).material.polygonOffsetUnits,
   ).toBeGreaterThan(1);

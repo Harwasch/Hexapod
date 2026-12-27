@@ -30,6 +30,12 @@ const factories = {
   Splat: photo,
 };
 export type LayerName = keyof typeof factories;
+/** Include saved depth grids while they still fill gaps behind live anchors. */
+export function reportMesh(host: HTMLElement, drawnMesh: T.Object3D) {
+  host.dataset.mesh = String(drawnMesh.children.length);
+  host.dataset.meshLod = String((drawnMesh.userData.lod as number | undefined) ?? 0);
+}
+
 export function stage(
   host: HTMLDivElement,
   state: ReturnType<typeof memory>,
@@ -209,8 +215,7 @@ export function stage(
         active.Mesh.group.visible || !active.Photo.group.visible
           ? active.Mesh.group
           : ((active.Photo.group.userData.mesh as T.Group | undefined) ?? active.Mesh.group);
-      host.dataset.mesh = String(drawnMesh.children.length);
-      host.dataset.meshLod = String((drawnMesh.userData.lod as number | undefined) ?? 0);
+      reportMesh(host, drawnMesh);
       host.dataset.thumbnails = String(active.Photo.group.userData.thumbnails ?? 0);
     });
   }
