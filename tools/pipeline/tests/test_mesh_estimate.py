@@ -51,3 +51,18 @@ def test_options_cost_more_than_the_automatic_build_and_rank_sensibly() -> None:
     # A short scan keeps fewer frames than the cap and costs less.
     short = mesh_estimate.estimate("auto", 30)
     assert short.frames == (45, 90) and short.usd[1] < auto.usd[1]
+
+
+def test_cache_pricing_uses_selected_views_and_skips_pose_and_coarse() -> None:
+    texture = mesh_estimate.estimate("texture", 240, cached_frames=350)
+    assert texture.frames == (350, 350) and texture.minutes == 15
+    assert texture.usd == (0.14, 0.41)
+    detail = mesh_estimate.estimate("detail", 240, cached_frames=350)
+    area = mesh_estimate.estimate("area", 240, cached_frames=350)
+    assert area.frames == (10, 120)
+    assert texture.minutes < area.minutes < detail.minutes
+    for option in mesh_estimate.BY_ID:
+        assert (
+            mesh_estimate.estimate(option, 240, cached_frames=350).usd[1]
+            < mesh_estimate.estimate(option, 240).usd[1]
+        )

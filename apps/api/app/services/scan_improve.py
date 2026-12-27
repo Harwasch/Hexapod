@@ -23,7 +23,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.models import Job
+from app.models import Capture, Job
 from app.models.scene import Scene, SceneScan
 from app.schemas import scene as s
 from app.schemas.job import JobCreate
@@ -31,6 +31,7 @@ from app.services import capture_bundles, jobs, phone_access, worker_wake
 from app.services.errors import ConflictError, InvalidInputError
 from app.services.relocalize import apply, matrix
 from app.services.scan_build import MESH_RECIPE
+from app.storage import ObjectStorage
 
 if TYPE_CHECKING:  # pragma: no cover
     from types import ModuleType
@@ -50,12 +51,32 @@ def scan_seconds(scan: SceneScan) -> float:
     return max(0.0, (scan.stopped_at - scan.started_at).total_seconds())
 
 
-def options(scan: SceneScan) -> s.ImproveOptions:
+def _frames(
+    db: Session, storage: ObjectStorage, scan: SceneScan, settings: Settings, option: str
+) -> int | None:
+    if not scan.mesh_cache or not scan.capture_id:
+        return None
+    from app.services import mesh_reuse
+    from app.worker.pipeline_bridge import load_recipe
+
+    capture = db.get(Capture, scan.capture_id)
+    if not capture:
+        return None
+    source = mesh_reuse.source(db, storage, capture, load_recipe(MESH_RECIPE))
+    entry = mesh_reuse.lookup(storage, scan, source, settings.mesh_cache_ttl_days, option)
+    return int(entry["frames"]) if entry else None
+
+
+def options(
+    scan: SceneScan, db: Session, storage: ObjectStorage, settings: Settings
+) -> s.ImproveOptions:
     estimator = _estimator()
     seconds = scan_seconds(scan)
     found = []
     for option in estimator.OPTIONS:
-        guess = estimator.estimate(option.id, seconds)
+        guess = estimator.estimate(
+            option.id, seconds, cached_frames=_frames(db, storage, scan, settings, option.id)
+        )
         found.append(
             s.ImproveOption(
                 id=option.id,
@@ -86,6 +107,7 @@ def improve(
     value: s.ImproveRequest,
     settings: Settings,
     background: BackgroundTasks,
+    storage: ObjectStorage,
 ) -> s.ImproveAccepted:
     """The caller holds the scan lock."""
     estimator = _estimator()
@@ -99,7 +121,9 @@ def improve(
     cid = scan.capture_id
     if not cid or not scan.sensor_id:
         raise ConflictError("Archive unavailable")
-    guess = estimator.estimate(option.id, scan_seconds(scan))
+    guess = estimator.estimate(
+        option.id, scan_seconds(scan), cached_frames=_frames(db, storage, scan, settings, option.id)
+    )
     cap = settings.worker_job_cost_cap_usd
     if cap and guess.usd[1] > cap:
         raise ConflictError(f"Over the ${cap:g} per-job cost cap")

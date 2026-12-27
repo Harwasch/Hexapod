@@ -1,6 +1,7 @@
 import json
 import time
 from datetime import UTC, datetime
+from typing import Any
 from unittest.mock import Mock
 from uuid import uuid4
 
@@ -46,3 +47,24 @@ def test_complete_only_and_delete(storage: S3Storage) -> None:
     assert scan.mesh_cache is None
     mesh_reuse.sweep(storage, 30, now + 31 * 86400)
     assert not storage.list_objects("mesh-cache/").objects
+
+
+def test_options_quote_available_generation_and_miss(monkeypatch: Any) -> None:
+    from datetime import timedelta
+
+    from app.services import scan_improve
+
+    now = datetime.now(UTC)
+    scan = SceneScan(
+        started_at=now - timedelta(minutes=4),
+        stopped_at=now,
+        capture_id=uuid4(),
+        mesh_cache={"frames": 350},
+    )
+    monkeypatch.setattr(mesh_reuse, "source", Mock(return_value="source"))
+    monkeypatch.setattr(mesh_reuse, "lookup", Mock(return_value=scan.mesh_cache))
+    kwargs = dict(db=Mock(), settings=Mock(), storage=Mock())
+    hit = scan_improve.options(scan, **kwargs)
+    scan.mesh_cache = None
+    miss = scan_improve.options(scan, **kwargs)
+    assert hit.options[1].minutes == 15 < miss.options[1].minutes
