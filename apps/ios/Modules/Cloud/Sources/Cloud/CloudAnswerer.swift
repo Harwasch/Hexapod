@@ -66,18 +66,19 @@ public struct URLSessionSSETransport: SSETransport {
 
 public struct CloudAnswerer: DeepAnswering {
     private let endpoint: URL
-    private let writeToken: String
+    private let token: @Sendable () -> String
     private let transport: any SSETransport
     private let maximumRetries: Int
     private let retryDelay: Duration
 
     /// baseURL is the origin, or an API root ending in /api. Both serve /v1/ask.
+    /// The token is read for each question: a signed-in phone's lasts 15 minutes.
     public init(
-        baseURL: URL, writeToken: String, transport: any SSETransport = URLSessionSSETransport(),
+        baseURL: URL, writeToken: @autoclosure @escaping @Sendable () -> String, transport: any SSETransport = URLSessionSSETransport(),
         maximumRetries: Int = 2, retryDelay: Duration = .seconds(1)
     ) {
         self.endpoint = baseURL.appendingPathComponent("v1/ask")
-        self.writeToken = writeToken
+        self.token = writeToken
         self.transport = transport
         self.maximumRetries = min(RetryPolicy.maximumRetries, max(0, maximumRetries))
         self.retryDelay = retryDelay
@@ -92,6 +93,7 @@ public struct CloudAnswerer: DeepAnswering {
                     urlRequest.timeoutInterval = 90
                     urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
                     urlRequest.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                    let writeToken = token()
                     if !writeToken.isEmpty {
                         urlRequest.setValue("Bearer \(writeToken)", forHTTPHeaderField: "Authorization")
                     }
