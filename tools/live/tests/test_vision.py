@@ -326,7 +326,7 @@ def test_metric_scale_every_window_stops_scale_drift() -> None:
 
 def test_windows_keep_their_overlap_while_the_gpu_is_busy() -> None:
     """Three seconds of GPU is about nine keyframes, more than one window holds."""
-    from vision.worker import Browser
+    from vision.worker import MAX_STRIDE, Browser
 
     room, sizes = FakeRoom(), []
     truth = walk(60)
@@ -361,7 +361,7 @@ def test_windows_keep_their_overlap_while_the_gpu_is_busy() -> None:
         lost = sizes.index(before) + 1 in fail
         overlap = before[:OVERLAP] if lost else before[-OVERLAP:]
         assert after[:OVERLAP] == overlap
-        assert after[-1] - after[OVERLAP - 1] >= STEP  # thinned, up to the newest frame
+        assert max(b - a for a, b in pairwise(after[OVERLAP:])) <= MAX_STRIDE
     # One frame of reference throughout: the last camera is where the walk ended.
     last = sizes[-1][-1]
     want = truth[0][:3, :3].T @ (truth[last][:3, 3] - truth[sizes[0][0]][:3, 3])
@@ -369,18 +369,55 @@ def test_windows_keep_their_overlap_while_the_gpu_is_busy() -> None:
     assert np.linalg.norm(got) == pytest.approx(np.linalg.norm(want), rel=0.02)
 
 
-def test_a_cold_gpu_start_begins_the_track_after_the_wait(monkeypatch: pytest.MonkeyPatch) -> None:
-    from vision import worker
+def test_a_cold_gpu_start_holds_the_walk_then_works_it_off_in_close_steps() -> None:
+    """22 s of keyframes wait for the GPU. Its first windows must not spread over them."""
+    from vision.worker import HOLD_MS, MAX_STRIDE, Browser
+
+    calls: list[int] = []
 
     async def remote(jpegs: list[bytes], metric: bool) -> bytes:
-        await asyncio.sleep(0.01)
-        return b"unused"
+        calls.append(len(jpegs))
+        b.pending.extend(Key(330 * i, b"x", False, None) for i in range(1, 67))
+        return b""
 
-    monkeypatch.setattr(worker, "COLD_S", 0.001)
-    vision, b = Vision(FakeRoom(), remote), worker.Browser()  # type: ignore[arg-type]
-    b.pending.extend(Key(i, b"x", False, None) for i in range(20))
-    asyncio.run(vision.window("abc", b, [Key(0, b"x", False, None)] * STEP))
-    assert b.warmed and not b.pending and not b.track.cameras and not b.tail
+    vision, b = Vision(FakeRoom(), remote), Browser()  # type: ignore[arg-type]
+    b.pending.append(Key(0, b"x", False, None))
+    b.busy = True
+    assert not vision.awake()
+    asyncio.run(vision.start(b))
+    assert calls == [0] and vision.awake() and not b.busy
+    newest = 330 * 66
+    assert newest - b.pending[0].ms <= HOLD_MS
+    seen: list[int] = []
+    while keys := b.next_window():
+        seen += [k.ms for k in keys]
+        b.tail = keys[-OVERLAP:]
+    placed = sorted(set(seen))
+    assert max(np.diff(placed)) <= MAX_STRIDE * 330
+    assert newest - placed[-1] < STEP * 330  # caught up
+
+
+def test_a_gpu_that_will_not_start_is_tried_again() -> None:
+    from vision.worker import Browser
+
+    async def remote(jpegs: list[bytes], metric: bool) -> bytes:
+        raise RuntimeError("closed")
+
+    vision, b = Vision(FakeRoom(), remote), Browser()  # type: ignore[arg-type]
+    b.busy = True
+    asyncio.run(vision.start(b))
+    assert not vision.awake() and not b.busy
+
+
+def test_the_lens_settles_over_the_scan() -> None:
+    """One camera has one focal length, so one window's bad guess does not resize it."""
+    from vision.worker import Browser
+
+    b, sizes = Browser(), []
+    for guess in (50.0, 52.0, 90.0, 48.0):
+        k = np.array([[guess, 0, 32], [0, guess, 24], [0, 0, 1]], np.float32)
+        sizes.append(b.lens(np.stack([k] * STEP), 64, 48))
+    assert sizes[2] == pytest.approx(52 / 64) and sizes[3] == pytest.approx(51 / 64)
 
 
 @pytest.mark.parametrize("color", ["bt709-full", "bt601-video"])

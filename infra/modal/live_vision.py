@@ -46,12 +46,18 @@ image = (
 class Vision:
     @modal.enter()
     def load(self) -> None:
+        import numpy as np
         import torch
         from depth_anything_3.api import DepthAnything3
 
         self.torch = torch
         self.multi = DepthAnything3.from_pretrained(MULTI).to("cuda").eval()
         self.metric = DepthAnything3.from_pretrained(METRIC).to("cuda").eval()
+        # A first inference is slow (kernels, memory): done here, not on a walk's first window.
+        blank = [np.zeros((294, 518, 3), np.uint8)] * 8
+        with torch.inference_mode():
+            self.multi.inference(blank)
+            self.metric.inference(blank)
 
     @modal.method()
     def window(self, jpegs: list[bytes], metric: bool, ray: bool = False) -> bytes:
@@ -59,7 +65,10 @@ class Vision:
         resolution, and with `metric` every frame's metres [N,h',w'] and the metric
         model's unscaled output (`metric_raw`, metres x 300 / focal). Depth is every
         KEEP-th pixel in f16: the worker's grid is 80 x 60, and full maps made each reply
-        about 24 MB. `seconds` is [decode, cameras and depth, metric]."""
+        about 24 MB. `seconds` is [decode, cameras and depth, metric]. No frames only starts
+        the GPU, and gets nothing back."""
+        if not jpegs:
+            return b""
         import time
 
         import numpy as np

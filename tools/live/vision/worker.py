@@ -51,8 +51,14 @@ STEP, OVERLAP = 5, 3
 MODEL_SIDE = 518
 #: About 20 s of keyframes, far past any GPU wait.
 PENDING = 64
-#: A first reply slower than this waited for the GPU to start (warm ones take about 1 s).
-COLD_S = 6.0
+#: While a backlog is worked off, every third keyframe at most: about 1 s apart, so a
+#: window's cameras still see the same things.
+MAX_STRIDE = 3
+#: Longer without a reply and the GPU has gone back to sleep (it stays up 30 s).
+AWAKE_S = 25.0
+#: What a start waits for the GPU with: the walk's last 8 s, as long as buildup can still
+#: pair an estimate with its frame (tools/live/buildup).
+HOLD_MS = 8000
 
 Remote = Callable[[list[bytes], bool], Awaitable[bytes]]
 
@@ -78,24 +84,37 @@ class Browser:
     pending: deque[Key] = field(default_factory=lambda: deque(maxlen=PENDING))
     tail: list[Key] = field(default_factory=list)
     color: str = "bt601-video"
-    warmed: bool = False
     last_key: int = 0
     track: Track = field(default_factory=Track)
+    focals: list[float] = field(default_factory=list)
     busy: bool = False
 
     def next_window(self) -> list[Key] | None:
         """The placed keys that hold the overlap, then STEP new ones, or None for now.
 
-        More than STEP arrive while the GPU works on the last window. They are thinned
-        evenly, keeping the newest, so the track stays live and never loses its overlap."""
+        More than STEP arrive while the GPU works on the last window. A backlog is worked
+        off from its oldest end, thinned to at most MAX_STRIDE, over several windows. One
+        window spread over all of a long wait gets cameras many metres apart, whose size
+        and overlap are both bad: after a 22 s GPU start it made the walk 46% too long."""
         if len(self.pending) < STEP:
             return None
-        pick = np.linspace(0, len(self.pending) - 1, STEP + 1)[1:].round().astype(int)
-        if len(self.pending) == STEP:
-            pick = np.arange(STEP)
-        fresh = [self.pending[i] for i in pick]
-        self.pending.clear()
-        return self.tail + fresh
+        stride = min(MAX_STRIDE, len(self.pending) // STEP)
+        taken = [self.pending.popleft() for _ in range(stride * STEP)]
+        return self.tail + taken[stride - 1 :: stride]
+
+    def hold(self) -> None:
+        """Keep the newest HOLD_MS of what waited for the GPU to start."""
+        while self.pending and self.pending[-1].ms - self.pending[0].ms > HOLD_MS:
+            self.pending.popleft()
+
+    def lens(self, intrinsics: np.ndarray, width: int, height: int) -> float:
+        """The camera's focal length over its longer side, from every window so far.
+
+        Metres are proportional to it, and it is one number for one camera, so the size
+        settles as the scan goes on instead of following each window's own guess."""
+        found = (intrinsics[:, 0, 0] + intrinsics[:, 1, 1]) / 2 / max(width, height)
+        self.focals.extend(float(f) for f in found[-STEP:] if np.isfinite(f) and f > 0)
+        return float(np.median(self.focals))
 
     def estimating(self) -> bool:
         return self.camera.scanning and not self.own_pose and not self.fixed
@@ -123,6 +142,31 @@ class Vision:
     def __init__(self, room: rtc.Room, remote: Remote) -> None:
         self.room, self.remote = room, remote
         self.browsers: dict[str, Browser] = {}
+        self.replied: float | None = None
+        self.waking: asyncio.Future[bytes] | None = None
+
+    def awake(self) -> bool:
+        return self.replied is not None and time.monotonic() - self.replied < AWAKE_S
+
+    async def wake(self) -> None:
+        """Start the GPU without a window: a start takes about 20 s. One call for all."""
+        if self.awake():
+            return
+        if self.waking is None or self.waking.done():
+            self.waking = asyncio.ensure_future(self.remote([], False))
+        await asyncio.shield(self.waking)
+        self.replied = time.monotonic()
+
+    async def start(self, b: Browser) -> None:
+        """Wake the GPU, then let the track go on from what the camera saw last."""
+        try:
+            await self.wake()
+            b.hold()
+        except Exception as error:  # noqa: BLE001 - tried again with the next keyframes
+            logger.warning("Vision GPU did not start (%s)", type(error).__name__)
+            b.pending.clear()
+        finally:
+            b.busy = False
 
     def packet(self, p: rtc.DataPacket) -> None:
         if not p.participant or not p.participant.identity.startswith("sensor:") or not p.topic:
@@ -170,7 +214,12 @@ class Vision:
                 pixels = decoded_rgb(yuv_planes(event.frame), b.color)
                 h, w = pixels.shape[:2]
                 b.pending.append(Key(stamp, jpeg(pixels, MODEL_SIDE), h > w, b.up()))
-                if not b.busy and (keys := b.next_window()):
+                if b.busy:
+                    continue
+                if not self.awake():
+                    b.busy = True
+                    asyncio.ensure_future(self.start(b))
+                elif keys := b.next_window():
                     b.busy = True
                     asyncio.ensure_future(self.window(sid, b, keys))
         finally:
@@ -181,15 +230,8 @@ class Vision:
         try:
             # Metric depth for the first window, and for every one the scale pulls toward.
             metric = b.track.pull > 0 or not b.track.cameras
-            began = time.monotonic()
             result = await self.remote([k.jpeg for k in keys], metric)
-            cold = not b.warmed and time.monotonic() - began > COLD_S
-            b.warmed = True
-            if cold and not b.track.cameras:
-                # The GPU was starting (about 20 s) while the camera walked on. Start the
-                # track from here: nothing overlaps across a gap that long.
-                b.pending.clear()
-                return
+            self.replied = time.monotonic()
             await self.place(sid, b, keys, result)
             # Only now: after a lost window the next one still overlaps the track.
             b.tail = keys[-OVERLAP:]
@@ -202,6 +244,8 @@ class Vision:
         with np.load(io.BytesIO(result), allow_pickle=False) as out:
             depth, extrinsics = out["depth"].astype(np.float32), out["extrinsics"]
             metric = out.get("metric", None)
+            raw, size = out.get("metric_raw", None), out.get("metric_size", None)
+            lens = out["intrinsics"]
         h, w = depth.shape[1:]
         cameras = [gl_from_w2c(e) for e in extrinsics]
         metres = None
@@ -209,6 +253,8 @@ class Vision:
             # Every frame of the window (older apps sent the first alone): one frame's
             # monocular metres are too noisy to set the whole track's scale.
             frames = metric if metric.ndim == 3 else metric[None]
+            if raw is not None and size is not None:
+                frames = raw * (b.lens(lens, w, h) * max(size) / 300)
             resized = np.stack([cv2.resize(m.astype(np.float32), (w, h)) for m in frames])
             metres = metric_scale(depth[: len(resized)], resized)
         placed = b.track.add(

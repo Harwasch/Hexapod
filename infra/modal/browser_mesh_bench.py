@@ -135,6 +135,7 @@ def cameras(name: str, recording: bytes, track: list, truth: list) -> dict:
         if not error:
             step = json.loads(work.step_path("pose").read_text())
             out |= {"step": step, "score": score(work, truth)}
+            out["meta"] = work.artifact_path("normalize", "frames_meta.json").read_text()
             for stage, artifact in (("normalize", "frames"), ("pose", "poses")):
                 out[artifact] = packed(work.artifact_path(stage, artifact))
         return out
@@ -188,11 +189,15 @@ def main(
         timed(truth, start_ms),
     )
     frames, poses = solved.pop("frames", None), solved.pop("poses", None)
+    if meta := solved.pop("meta", None):
+        (folder / "frames_meta.json").write_text(meta)
     print(json.dumps(solved, indent=1))
     (folder / "cameras.json").write_text(json.dumps(solved, indent=1))
-    if not mesh or frames is None or poses is None:
+    if frames is None or poses is None:
         return
     unpack(poses, folder / "poses")
+    if not mesh:
+        return
     built = surface.remote(frames, poses)
     if real := built.pop("real", None):
         unpack(real, folder / "real")
