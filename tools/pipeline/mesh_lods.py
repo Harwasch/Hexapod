@@ -36,6 +36,7 @@ from PIL import Image
 import arkit_ingest
 import fill_depth
 import focus_region
+import lidar_surface
 import live_payload
 import model_scan
 import paint_gaps
@@ -322,18 +323,31 @@ def build(ctx: StageContext) -> StageOutcome:
         # TextureMesh decimates before it textures, so the coarse atlas is spent on the
         # coarse faces only: far sharper than shrinking the fine atlas.
         ratio = min(1.0, coarse_triangles / max(faces, 1))
+        surface, reduce = "high.ply", ["--decimate", f"{ratio:.6f}"]
+        if ctx.param("surface", "photos") == "lidar" and ratio < 1:
+            # OpenMVS's own reduction leaves sheets touching at a point here, and it then
+            # aborts on them. The grid makes a coarse surface as cleanly as a fine one.
+            voxel = float(ctx.param("surface_voxel_m", lidar_surface.VOXEL_M)) / ratio**0.5
+            known_scale = 1 / size["factor"] if size is not None and known else 1.0
+            lidar_surface.build(
+                ctx.input("poses"),
+                ctx.input(fill_depth.LIDAR),
+                work / "coarse.ply",
+                voxel=voxel,
+                scale=known_scale,
+            )
+            surface, reduce = "coarse.ply", []
         ctx.run(
             [
                 "TextureMesh",
                 "dense.mvs",
                 "-m",
-                "high.ply",
+                surface,
                 "-o",
                 "coarse.obj",
                 "--export-type",
                 "obj",
-                "--decimate",
-                f"{ratio:.6f}",
+                *reduce,
                 "--resolution-level",
                 str(int(ctx.param("coarse_resolution_level", 1))),
                 "--max-texture-size",
