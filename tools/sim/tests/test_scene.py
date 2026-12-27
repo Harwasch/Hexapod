@@ -179,3 +179,27 @@ def test_doorway_and_floor_hold_for_any_noise(seed: int) -> None:
         for y in (-2.2, -1.0, -0.3, 0.3, 1.0, 2.2):
             # no hole, no step a floor cleaner would notice (worst seen: 1.02 cm, a noisy patch)
             assert abs(ray(m, d, [x, y, 0.3], [0, 0, -1]) - 0.3) < 0.02, (x, y)
+
+
+@pytest.mark.parametrize("foot", [(0.06, 0.06, 0.72), (0.05, 0.6, 0.72), (0.4, 0.5, 0.6)])
+@pytest.mark.parametrize("off", [0.0, 0.13])
+def test_gap_between_a_desk_foot_and_the_wall(foot: tuple[float, float, float], off: float) -> None:
+    global RNG
+    RNG = np.random.default_rng(0)
+    gap = 0.3
+    shell = scanify(
+        concat(
+            [
+                box((4, 4, 0.02), (0, 0, -0.01)),
+                box((0.1, 4, 2.4), (2, 0, 1.2)),
+                box(foot, (1.95 - gap - foot[0] / 2, off, foot[2] / 2), 0.03),
+            ]
+        ),
+        0.004,
+        0,
+    )
+    m, d = model(build_scene(shell.vertices, shell.faces, [], run_check=False))
+    for z in (0.1, 0.3, 0.5):
+        middle = [1.95 - gap / 2, off, z]
+        found = ray(m, d, middle, [1, 0, 0]) + ray(m, d, middle, [-1, 0, 0])
+        assert abs(found - gap) < 0.02, (z, found)

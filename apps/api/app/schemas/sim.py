@@ -19,6 +19,8 @@ class SimBox(BaseModel):
 class SimMesh(BaseModel):
     type: Literal["mesh"]
     vertices: list[float]
+    #: Seen from all around (a desk foot), not one surface with padding behind it.
+    solid: bool = False
 
 
 class SimGround(BaseModel):

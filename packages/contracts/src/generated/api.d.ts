@@ -15126,6 +15126,11 @@ export interface components {
         /** SimMesh */
         SimMesh: {
             /**
+             * Solid
+             * @default false
+             */
+            solid?: boolean;
+            /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
              */
