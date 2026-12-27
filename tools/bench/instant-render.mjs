@@ -9,7 +9,7 @@ export function summary(values) {
   const n = values.length;
   return {
     n,
-    medianMs: (values[n / 2 - 1] + values[n / 2]) / 2,
+    medianMs: (values[Math.floor((n - 1) / 2)] + values[Math.floor(n / 2)]) / 2,
     p95Ms: values[Math.ceil(n * 0.95) - 1],
   };
 }

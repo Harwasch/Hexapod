@@ -1,9 +1,11 @@
 // CPU reference for a simulated room. Rasterize the indexed geometry Real
 // actually submitted, not an estimate based on received anchor counts.
 import * as T from "three";
+import { movingCameras } from "../../apps/web/src/scene/layers/cameras.ts";
 import { real } from "../../apps/web/src/scene/layers/real.ts";
 import { meshBundle } from "../../apps/web/src/scene/lod.ts";
 import { summary } from "./instant-render.mjs";
+export { summary };
 
 const width = 380,
   height = 100;
@@ -47,12 +49,14 @@ function frameData(photo) {
   return data.buffer;
 }
 
-export async function measure(messages, photos, loopback) {
+export async function measure({ messages, poses }, photos, loopback) {
   const wire = messages.map((m) => ({
     ...m,
     bytes: Uint8Array.from(Buffer.from(m.body, "base64")).buffer,
   }));
-  const half = [],
+  const first = [],
+    delays = [],
+    half = [],
     most = [],
     detail = [];
   const elements = [
@@ -62,11 +66,16 @@ export async function measure(messages, photos, loopback) {
   for (let run = 0; run < 24; run++) {
     let seed = run + 37,
       delivery = 0;
-    const arrival = wire.map((_, i) => {
+    const arrival = wire.map(({ sent }) => {
       seed = (1664525 * seed + 1013904223) >>> 0;
-      delivery = Math.max(delivery, i * 100 + (loopback ? 0 : 50 + (200 * seed) / 2 ** 32));
+      delivery = Math.max(delivery, sent + (loopback ? 0 : 50 + (200 * seed) / 2 ** 32));
       return delivery;
     });
+    // The lossy pose path is independent of reliable mesh ordering. Pair
+    // the same one-way delay across both passes, spanning 50–250 ms.
+    const poseDelay = loopback ? 0 : 50 + (200 * (run + 0.5)) / 24;
+    const cameras = movingCameras();
+    let pose = 0;
     let dirty = true;
     const layer = real({
       state: { at: () => ({ elements }), store: { getState: () => ({ version: 1, scans: [] }) } },
@@ -83,9 +92,20 @@ export async function measure(messages, photos, loopback) {
       time = 0;
     const covered = new Uint8Array(width * height);
     for (let frame = 0; frame < 1000; frame++) {
-      if (!dirty && index < wire.length) time = Math.max(time, arrival[index]);
+      if (!dirty && index < wire.length)
+        time = Math.max(time, Math.min(arrival[index], (poses[pose] ?? Infinity) + poseDelay));
       time = (Math.ceil((time * 60) / 1000) * 1000) / 60;
       const start = performance.now();
+      let latest;
+      while (pose < poses.length && poses[pose] + poseDelay <= time) {
+        latest = poses[pose++];
+        cameras.packet(
+          "room",
+          { kind: "pose", ms: latest, values: [latest / 2000, 0, 0, 0, 0, 0, 1] },
+          0,
+        );
+      }
+      cameras.frame();
       while (index < wire.length && arrival[index] <= time) {
         const { bytes, preview } = wire[index++];
         for (const chunk of meshBundle(bytes)) {
@@ -113,6 +133,8 @@ export async function measure(messages, photos, loopback) {
       });
       const share = covered.reduce((a, b) => a + b, 0) / covered.length;
       time += performance.now() - start;
+      if (latest !== undefined) delays.push(time - latest);
+      if (share > 0 && first.length === run) first.push(time);
       if (share >= 0.5 && half.length === run) half.push(time);
       if (share >= 0.9 && most.length === run) most.push(time);
       if (full === 95 && share === 1) {
@@ -122,11 +144,14 @@ export async function measure(messages, photos, loopback) {
       // The next iteration rounds completion up to the next display tick.
       // Do not charge another refresh on top of the CPU work.
     }
+    cameras.dispose();
     layer.dispose();
     if (detail.length !== run + 1) throw Error("Incomplete full mesh or full projection");
   }
   return {
     sends: wire.length,
+    firstSurface: summary(first),
+    poseDelay: summary(delays),
     visible50: summary(half),
     visible90: summary(most),
     fullDetail: summary(detail),
