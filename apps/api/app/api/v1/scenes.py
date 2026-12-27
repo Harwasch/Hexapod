@@ -466,13 +466,18 @@ def live_builder(
     """The scene services machine polling, if it is one (tools/live/supervisor).
 
     Read from the raw headers, not declared: this is between two of our own services, not
-    part of the public contract. Only the write token may take scans; from anyone else the
-    headers mean nothing.
+    part of the public contract. Only the write token, or the live services' own key once
+    the sign-in gate has checked it (`caller.service`), may take scans. From anyone else
+    the headers mean nothing.
     """
     name = request.headers.get("x-live-builder")
     if name is None or credentials is None or not settings.api_write_token:
         return None
-    if not hmac.compare_digest(credentials.credentials.encode(), settings.api_write_token.encode()):
+    if getattr(
+        getattr(request.state, "caller", None), "service", None
+    ) != "live" and not hmac.compare_digest(
+        credentials.credentials.encode(), settings.api_write_token.encode()
+    ):
         return None
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name):
         raise InvalidInputError("Invalid builder")
