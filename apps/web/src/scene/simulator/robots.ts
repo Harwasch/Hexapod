@@ -3,7 +3,7 @@ import { simulatorObjects } from "./objects";
 
 import type { Manifest } from "./physics/manifest";
 import type * as Engine from "./physics";
-import type { Frame, Result, Run, RunMessage, SimEvent } from "./physics";
+import type { Frame, Job, Result, Run, RunMessage, SimEvent } from "./physics";
 import type { RobotName } from "./physics/robots";
 import { sceneBase, sceneHeaders } from "../api";
 
@@ -71,7 +71,8 @@ export async function followManifest(
   }
 }
 
-export type Phase = "idle" | "from" | "to" | "running" | "done";
+export type Phase = "idle" | "from" | "object" | "to" | "running" | "done";
+export type JobKind = Job["kind"];
 interface Summary {
   robot: RobotName;
   result: Result;
@@ -81,7 +82,10 @@ interface State {
   phase: Phase;
   robot?: RobotName;
   scene?: Manifest;
+  job: JobKind;
   from?: { at: Vec3; yaw: number };
+  /** The thing to pick up. */
+  object?: string;
   to?: Vec3;
   path: Vec3[];
   misses: Miss[];
@@ -101,6 +105,7 @@ interface State {
 }
 export const robotRun = create<State>((set) => ({
   phase: "idle",
+  job: "goto",
   path: [],
   misses: [],
   t: 0,
@@ -113,10 +118,13 @@ export const robotRun = create<State>((set) => ({
 }));
 
 /** Stage clicks while picking go here instead of selecting an object. */
-export function pickSpot(at: Vec3, yaw = 0) {
-  const { phase, set } = robotRun.getState();
-  if (phase === "from") set({ from: { at, yaw }, phase: "to" });
-  else if (phase === "to") set({ to: at, phase: "idle" });
+export function pickSpot(at: Vec3, yaw = 0, object?: string) {
+  const { phase, job, scene, set } = robotRun.getState();
+  if (phase === "from") set({ from: { at, yaw }, phase: job === "pick" ? "object" : "to" });
+  else if (phase === "object") {
+    // Bare floor or a scanned wall is nothing to pick up: keep asking.
+    if (scene?.objects.some((o) => o.id === object)) set({ object, phase: "to" });
+  } else if (phase === "to") set({ to: at, phase: "idle" });
   else return false;
   return true;
 }
@@ -125,17 +133,29 @@ export async function run(tries = 3) {
   const state = robotRun.getState();
   const engine = await physics();
   if (!engine || !state.scene || !state.robot || !state.from || !state.to) return;
+  if (state.job === "pick" && !state.object) return;
   state.run?.stop();
   const started = performance.now();
-  const current = engine.start({
-    scene: state.scene,
-    objects: simulatorObjects(),
-    robot: state.robot,
-    job: { kind: "goto", from: state.from, to: state.to, tries },
-  });
+  // A minute or more of driving and reaching: shown at the 4x the speed button then says.
+  const speed = state.job === "pick" ? 4 : 1;
+  const current = engine.start(
+    {
+      scene: state.scene,
+      objects: simulatorObjects(),
+      robot: state.robot,
+      job: {
+        kind: state.job,
+        from: state.from,
+        to: state.to,
+        tries,
+        ...(state.job === "pick" ? { object: state.object } : {}),
+      },
+    },
+    { speed },
+  );
   state.set({
     ...{ phase: "running", run: current, misses: [], path: [], t: 0 },
-    ...{ frames: [], at: 0, playing: true, speed: 1, failed: false },
+    ...{ frames: [], at: 0, playing: true, speed, failed: false },
   });
   current.subscribe((update) => {
     if ("frame" in update) {
@@ -147,6 +167,7 @@ export async function run(tries = 3) {
         at: playing && at >= frames.length - 3 ? frames.length - 1 : at,
       });
     } else if ("ready" in update) robotRun.getState().set({ path: update.ready.path });
+    else if ("path" in update) robotRun.getState().set({ path: update.path });
     else if ("event" in update && update.event.code !== "done")
       robotRun.getState().set({ misses: [...robotRun.getState().misses, update.event] });
   });
@@ -180,7 +201,7 @@ export function stop() {
 export function reset() {
   stop();
   robotRun.getState().set({
-    ...{ scene: undefined, from: undefined, to: undefined, focus: undefined },
+    ...{ scene: undefined, from: undefined, object: undefined, to: undefined, focus: undefined },
     ...{ last: undefined, previous: undefined, path: [], misses: [] },
     ...{ frames: [], at: 0, t: 0, playing: true, failed: false },
   });

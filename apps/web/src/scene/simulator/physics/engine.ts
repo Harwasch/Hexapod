@@ -6,14 +6,18 @@
 import type { SimObject } from "../objects";
 import { at, quatToScene, toPhysics, toScene, type QuatXYZW, type Vec3 } from "./frame";
 import { safe, toMjcf, withSandbox, type Manifest } from "./manifest";
+import { Arm, setArm, setMotors, STOWED, type Problem } from "./arm";
 import { block, buildGrid, cellOf, free, plan, type Grid } from "./planner";
 import { ROBOT_GROUP, robotMjcf, spec, type RobotName, type RobotSpec } from "./robots";
 
 export interface Job {
-  kind: "goto";
+  kind: "goto" | "pick";
   /** Start, scene frame (Y up). Yaw turns about +Y; 0 faces +X. */
   from: { at: Vec3; yaw?: number };
+  /** Where to drive to; for a pick, where to put the thing down (floor, tabletop, shelf). */
   to: Vec3;
+  /** The thing to pick up, by id. */
+  object?: string;
   /** Simulated seconds before a try counts as stuck. */
   timeout?: number;
   /** Runs with the start nudged a little each time (seeded, so repeatable). */
@@ -49,7 +53,18 @@ export type EventCode =
   | "tipped"
   | "no-progress"
   | "timeout"
-  | "gave-up";
+  | "gave-up"
+  // picking up and putting down
+  | "fixed"
+  | "too-heavy"
+  | "too-wide"
+  | "too-flat"
+  | "out-of-reach"
+  | "arm-blocked"
+  | "spot-taken"
+  | "slipped"
+  | "dropped"
+  | "misplaced";
 export interface SimEvent {
   kind: EventKind;
   code: EventCode;
@@ -74,6 +89,9 @@ export interface Result {
 export interface MjModel {
   opt: { timestep: number };
   jnt_qposadr: Int32Array;
+  geom_bodyid: Int32Array;
+  body_jntadr: Int32Array;
+  site(name: string): { id: number };
   body(name: string): { id: number };
   jnt(name: string): { id: number };
   delete(): void;
@@ -85,6 +103,13 @@ export interface MjData {
   xpos: Float64Array;
   xquat: Float64Array;
   sensordata: Float64Array;
+  site_xpos: Float64Array;
+  site_xmat: Float64Array;
+  ncon: number;
+  contact: {
+    get(i: number): { geom1: number; geom2: number; dist: number; delete(): void } | undefined;
+    delete(): void;
+  };
   delete(): void;
 }
 export interface Mujoco {
@@ -134,15 +159,23 @@ export class Engine {
   private rand: () => number;
   private goal: [number, number];
   private floorZ: number;
+  /** Closest it must get to the goal, m. */
+  private near = 0.1;
+  /** The robot as the planner sees it: as wide as what it carries. */
+  private girth: RobotSpec;
+  private links: { id: string; body: number }[] = [];
+  private arm?: Arm;
+  private makeGrid: (hidden: Set<string>, from?: MjData) => Grid;
   private qpos0: Float64Array;
   private disposed = false;
 
   constructor(
     private mj: Mujoco,
     private input: StartInput,
-    private emit: (e: { frame?: Frame; event?: SimEvent }) => void = () => undefined,
+    private emit: (e: { frame?: Frame; event?: SimEvent; path?: Vec3[] }) => void = () => undefined,
   ) {
     this.robot = spec(input.robot);
+    this.girth = this.robot;
     const { manifest, poses, hidden } = withSandbox(input.scene, input.objects ?? []);
     const start = toPhysics(input.job.from.at);
     this.floorZ = start[2];
@@ -154,10 +187,15 @@ export class Engine {
       extraBodies: parts.body,
       extraActuators: parts.actuators,
       extraSensors: parts.sensors,
+      extraAssets: parts.assets,
+      extraRest: parts.rest,
+      option: parts.option,
     });
     this.model = mj.MjModel.from_xml_string(xml);
     this.data = new mj.MjData(this.model);
+    if (parts.links.length) setArm(this.model, this.data, STOWED, 0);
     mj.mj_forward(this.model, this.data);
+    this.links = parts.links.map((id) => ({ id: `robot/${id}`, body: this.model.body(id).id }));
     this.qpos0 = Float64Array.from(this.data.qpos);
     this.robotBody = this.model.body("robot").id;
     for (const o of manifest.objects)
@@ -167,10 +205,10 @@ export class Engine {
     this.goal = [goal[0], goal[1]];
     const z0 = this.floorZ + this.robot.height + 0.005;
     const geomid = new Int32Array(1);
-    this.grid = buildGrid(manifest, poses, hidden, this.robot, (x, y) => {
+    const floorAt = (data: MjData) => (x: number, y: number) => {
       const d = mj.mj_ray(
         this.model,
-        this.data,
+        data,
         [x, y, z0],
         [0, 0, -1],
         SCENE_ONLY,
@@ -180,9 +218,13 @@ export class Engine {
         null,
       );
       return d < 0 || d > this.robot.height + 0.5 ? NaN : z0 - d;
-    });
+    };
+    this.makeGrid = (gone, data = this.data) =>
+      buildGrid(manifest, poses, new Set([...hidden, ...gone]), this.robot, floorAt(data));
+    this.grid = this.makeGrid(new Set());
     this.rand = mulberry32(input.job.seed ?? 1);
-    const first = plan(this.grid, this.robot, [start[0], start[1]], this.goal);
+    if (input.job.kind === "pick") this.arm = this.makeArm(manifest, hidden, goal);
+    const first = this.arm ? null : plan(this.grid, this.robot, [start[0], start[1]], this.goal);
     this.result = {
       ok: false,
       tries: input.job.tries ?? 1,
@@ -208,15 +250,30 @@ export class Engine {
   /** Advance one control tick; false once every try is over. */
   step(): boolean {
     if (this.finished) return false;
-    const { mj, model, data, robot } = this;
+    const { data } = this;
     const [x, y, yaw, up] = this.pose();
     const t = this.time;
-    const timeout = this.input.job.timeout ?? 120;
+    const timeout = this.input.job.timeout ?? (this.arm ? 400 : 120);
     if (up < Math.cos((35 * Math.PI) / 180)) return this.end("tipped", "tipped", "Tipped over");
-    const left = Math.hypot(this.goal[0] - x, this.goal[1] - y);
-    if (left < 0.1) return this.end("done", "done", "Reached the spot");
     if (t > timeout)
       return this.end("stuck", "timeout", `Out of time after ${Math.round(timeout)} s`);
+    if (this.arm?.busy) {
+      const next = this.arm.tick(t, CONTROL_DT);
+      if (next === true) return this.end("done", "done", "Put it away");
+      if ("code" in next) return this.end("stuck", next.code, next.why);
+      this.best = Infinity;
+      this.bestAt = t;
+      return this.turnWheels(next[0], next[1]);
+    }
+    const lost = this.arm?.lost();
+    if (lost) return this.end("stuck", lost.code, lost.why);
+    this.arm?.hold();
+    const left = Math.hypot(this.goal[0] - x, this.goal[1] - y);
+    if (left < this.near && this.mode.kind === "drive") {
+      if (!this.arm) return this.end("done", "done", "Reached the spot");
+      this.arm.arrived();
+      return this.turnWheels(0, 0);
+    }
     // Along the route, not as the crow flies: the way round to a door leads away from the goal.
     const togo = this.remaining(x, y);
     if (togo < this.best - 0.05) {
@@ -239,8 +296,8 @@ export class Engine {
     } else if ((touch > BUMP_N && !this.bumping) || cliff) {
       this.bumps++;
       const ahead: Vec3 = [
-        x + Math.cos(yaw) * (robot.radius + 0.05),
-        y + Math.sin(yaw) * (robot.radius + 0.05),
+        x + Math.cos(yaw) * (this.girth.radius + 0.05),
+        y + Math.sin(yaw) * (this.girth.radius + 0.05),
         this.floorZ,
       ];
       this.emit({
@@ -262,6 +319,11 @@ export class Engine {
       [v, w] = this.follow(x, y, yaw);
     }
     this.bumping = touch > BUMP_N;
+    return this.turnWheels(v, w);
+  }
+
+  private turnWheels(v: number, w: number) {
+    const { mj, model, data, robot } = this;
     const r = robot.wheelRadius,
       half = robot.wheelBase / 2;
     data.ctrl[0] = (v - w * half) / r;
@@ -294,13 +356,18 @@ export class Engine {
     return {
       t: this.time,
       try: this.try,
-      bodies: [body("robot", this.robotBody), ...this.bodyIds.map((o) => body(o.id, o.body))],
+      bodies: [
+        body("robot", this.robotBody),
+        ...this.links.map((l) => body(l.id, l.body)),
+        ...this.bodyIds.map((o) => body(o.id, o.body)),
+      ],
     };
   }
 
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    this.arm?.dispose();
     this.data.delete();
     this.model.delete();
   }
@@ -336,7 +403,9 @@ export class Engine {
     let e = Math.atan2(target[1] - y, target[0] - x) - yaw;
     e = Math.atan2(Math.sin(e), Math.cos(e));
     const r = this.robot;
-    const w = Math.max(-r.maxTurn, Math.min(r.maxTurn, 3 * e));
+    // Gentler with something in the gripper: it slides out in a fast turn.
+    const turn = this.arm?.loaded ? r.maxTurn / 2 : r.maxTurn;
+    const w = Math.max(-turn, Math.min(turn, 3 * e));
     if (Math.abs(e) > 0.5) return [0, w];
     const toGoal = Math.hypot(this.goal[0] - x, this.goal[1] - y);
     const v = r.maxSpeed * (1 - Math.abs(e) / 1.0) * Math.min(1, 0.3 + toGoal);
@@ -355,7 +424,7 @@ export class Engine {
   }
 
   private replan(x: number, y: number) {
-    const p = plan(this.grid, this.robot, [x, y], this.goal);
+    const p = plan(this.grid, this.girth, [x, y], this.goal);
     if (!p) return false;
     this.path = p;
     this.best = Infinity;
@@ -381,6 +450,7 @@ export class Engine {
       q[adr + 3] = w * c - z * s;
       q[adr + 6] = w * s + z * c;
     }
+    if (this.links.length) setMotors(data, STOWED, 0);
     mj.mj_forward(model, data);
     // Each try starts from the scan as built; bumper blocks from earlier tries are kept, as a
     // real robot would remember them... but its route is planned fresh.
@@ -389,11 +459,26 @@ export class Engine {
     this.bumping = false;
     this.best = Infinity;
     this.bestAt = 0;
+    if (this.arm) {
+      if (this.girth !== this.robot) this.grid = this.makeGrid(new Set());
+      this.girth = this.robot;
+      const problem = this.arm.begin();
+      if (problem) this.end("stuck", problem.code, problem.why);
+      return;
+    }
     const [x, y] = this.pose();
     if (!this.replan(x, y)) {
       const { radius } = this.robot;
       const size = `${Math.round(radius * 200)} cm`;
-      if (!this.goalFree())
+      const [i, j] = cellOf(this.grid, this.goal[0], this.goal[1]);
+      const up = (this.grid.floor[j * this.grid.nx + i] ?? NaN) - this.floorZ;
+      if (up > 0.3)
+        this.end(
+          "stuck",
+          "goal-blocked",
+          `That spot is ${Math.round(up * 100)} cm up: it can't drive there`,
+        );
+      else if (!this.goalFree())
         this.end("stuck", "goal-blocked", `That spot is too tight for a ${size} robot`);
       else
         this.end(
@@ -404,9 +489,72 @@ export class Engine {
     }
   }
 
+  private makeArm(manifest: Manifest, hidden: Set<string>, to: Vec3) {
+    const id = this.input.job.object ?? "";
+    const thing = manifest.objects.find((o) => o.id === id && !hidden.has(id));
+    if (!this.links.length || !thing) throw new Error("Nothing to pick up");
+    const body = this.model.body(`obj:${safe(id)}`).id;
+    return new Arm(
+      {
+        mj: this.mj,
+        model: this.model,
+        data: this.data,
+        robot: () => this.girth,
+        pose: () => this.pose(),
+        grid: () => this.grid,
+        carry: (radius) => {
+          // Read the floor without the load hanging over it.
+          const { mj, model } = this;
+          const bare = new mj.MjData(model);
+          bare.qpos.set(this.data.qpos);
+          const joint = model.jnt_qposadr[model.body_jntadr[body] ?? 0] ?? 0;
+          bare.qpos[joint + 2] = -100;
+          mj.mj_forward(model, bare);
+          this.grid = this.makeGrid(new Set([id]), bare);
+          bare.delete();
+          this.girth = { ...this.robot, radius };
+        },
+        drive: (spot) => this.drive(spot),
+      },
+      {
+        body,
+        movable: thing.movable,
+        mass: thing.mass,
+        parts: thing.parts,
+      },
+      to,
+    );
+  }
+
+  /** Set off for a place to stand, for the arm. */
+  private drive(spot: [number, number]): Problem | undefined {
+    this.goal = spot;
+    this.near = 0.03;
+    this.mode = { kind: "drive" };
+    this.best = Infinity;
+    this.bestAt = this.time;
+    const [x, y] = this.pose();
+    if (!this.replan(x, y))
+      return {
+        code: "no-route",
+        why: `No way there for a ${Math.round(this.girth.radius * 200)} cm wide robot`,
+      };
+    if (this.try === 0) this.addPath();
+    return;
+  }
+
+  /** The drawn route of the first try grows leg by leg. */
+  private addPath() {
+    this.result.path = [
+      ...this.result.path,
+      ...this.path.map(([x, y]) => toScene([x, y, this.floorZ])),
+    ];
+    this.emit({ path: this.result.path });
+  }
+
   private goalFree() {
     const [i, j] = cellOf(this.grid, this.goal[0], this.goal[1]);
-    return free(this.grid, this.robot, i, j);
+    return free(this.grid, this.girth, i, j);
   }
 
   private end(kind: EventKind, code: EventCode, why: string): boolean {
