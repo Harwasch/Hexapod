@@ -1124,12 +1124,14 @@ A container that dies loses its lease; Modal retries the call (3 times), and the
 container reclaims the job from its recorded stages. A job queued and never claimed still
 trips `QUEUE_CHECK_URL`.
 
-**Finished models in R2.** A scene preview of 1 MB or more (a model's GLB level) is
+**Finished models in R2.** With `PREVIEW_OFFLOAD=true` (off by default; set it on the API,
+the Fly worker and in `twin-builds-env`), a finished model's GLB level of 1 MB or more is
 written to the private bucket at `places/<scene>/previews/<version>` and its row keeps
 only `object_key` (`app/services/blob_store.py`, migration 0059). The preview route
 streams it, or, with `PREVIEW_REDIRECT=true`, answers 307 to a 15-minute presigned link
 so the browser loads it from R2 directly (the private bucket's CORS rule already allows
-GET). Previews written before this stay inline until
+GET). Rows already moved stay readable with the switch off, but a rollback to code from before
+0059 serves them empty, so turn it on only once that release is staying. Models written before this stay inline until
 `python -m app.scripts.offload_previews --apply` moves them (dry run without `--apply`).
 
 ## Database — Neon

@@ -98,7 +98,10 @@ WORKER_ENV = {
 if modal.is_local():
     image = (
         modal.Image.from_dockerfile(
-            REPO_ROOT / "infra/api.Dockerfile", context_dir=REPO_ROOT, ignore=["**/node_modules"]
+            REPO_ROOT / "infra/api.Dockerfile",
+            context_dir=REPO_ROOT,
+            # The file `docker build` and Fly use, so no .env, .git or local venv ships.
+            ignore=modal.FilePatternMatcher.from_file(REPO_ROOT / ".dockerignore"),
         )
         .dockerfile_commands(["USER root"])
         .env(WORKER_ENV)

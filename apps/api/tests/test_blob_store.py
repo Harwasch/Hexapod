@@ -1,4 +1,4 @@
-"""Large previews live in object storage under their place's prefix; small ones in the row."""
+"""Finished models live in object storage under their place's prefix when that is on."""
 
 from __future__ import annotations
 
@@ -10,19 +10,26 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.config import Settings
 from app.models.scene import Scene, ScenePreview
 from app.services import blob_store
 from app.storage.null import NullStorage
 from app.storage.s3 import S3Storage
 from app.worker import mesh_publish
+from app.worker.config import default_worker_id
 from tests.test_phone_app_access import ADMIN
 from tests.test_scan_mesh import client, levels, mesh_place
 from tests.worker_stages import tiny_glb
 
 __all__ = ["client"]
 
-BIG = b"G" * blob_store.OFFLOAD_MIN_BYTES
+BIG = b"glTF" + b"G" * blob_store.OFFLOAD_MIN_BYTES
 SMALL = b"tiny"
+
+
+@pytest.fixture(autouse=True)
+def offload_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(blob_store, "enabled", lambda: True)
 
 
 def place(db: Session) -> Scene:
@@ -34,7 +41,7 @@ def place(db: Session) -> Scene:
 
 def test_large_preview_goes_to_its_place_prefix(db: Session, storage: S3Storage) -> None:
     scene = place(db)
-    row = blob_store.add_preview(db, scene.id, 7, BIG, storage=storage)
+    row = blob_store.add_model(db, scene.id, 7, BIG, storage=storage)
     db.commit()
     assert row.object_key == f"places/{scene.id}/previews/7"
     assert row.content == b""
@@ -47,7 +54,7 @@ def test_large_preview_goes_to_its_place_prefix(db: Session, storage: S3Storage)
 
 def test_small_preview_stays_inline(db: Session, storage: S3Storage) -> None:
     scene = place(db)
-    row = blob_store.add_preview(db, scene.id, 1, SMALL, storage=storage)
+    row = blob_store.add_model(db, scene.id, 1, SMALL, storage=storage)
     db.commit()
     assert row.object_key is None
     assert blob_store.read(row, storage=storage) == SMALL
@@ -57,13 +64,13 @@ def test_small_preview_stays_inline(db: Session, storage: S3Storage) -> None:
 
 def test_without_storage_everything_stays_inline(db: Session) -> None:
     scene = place(db)
-    row = blob_store.add_preview(db, scene.id, 1, BIG, storage=NullStorage())
+    row = blob_store.add_model(db, scene.id, 1, BIG, storage=NullStorage())
     assert row.object_key is None and row.content == BIG
 
 
 def test_copy_is_a_new_object_under_the_other_place(db: Session, storage: S3Storage) -> None:
     source, dest = place(db), place(db)
-    original = blob_store.add_preview(db, source.id, 3, BIG, storage=storage)
+    original = blob_store.add_model(db, source.id, 3, BIG, storage=storage)
     copy = blob_store.copy_preview(db, original, dest.id, 9, storage=storage)
     db.commit()
     assert copy.object_key == f"places/{dest.id}/previews/9"
@@ -76,8 +83,8 @@ def test_copy_is_a_new_object_under_the_other_place(db: Session, storage: S3Stor
 
 def test_delete_removes_objects_only_after_commit(db: Session, storage: S3Storage) -> None:
     scene = place(db)
-    blob_store.add_preview(db, scene.id, 1, BIG, storage=storage)
-    blob_store.add_preview(db, scene.id, 2, SMALL, storage=storage)
+    blob_store.add_model(db, scene.id, 1, BIG, storage=storage)
+    blob_store.add_model(db, scene.id, 2, SMALL, storage=storage)
     db.commit()
     key = blob_store.preview_key(scene.id, 1)
 
@@ -95,8 +102,8 @@ def test_delete_removes_objects_only_after_commit(db: Session, storage: S3Storag
 def test_delete_place_objects_clears_the_prefix(db: Session, storage: S3Storage) -> None:
     scene, other = place(db), place(db)
     for version in (1, 2, 3):
-        blob_store.add_preview(db, scene.id, version, BIG, storage=storage)
-    blob_store.add_preview(db, other.id, 1, BIG, storage=storage)
+        blob_store.add_model(db, scene.id, version, BIG, storage=storage)
+    blob_store.add_model(db, other.id, 1, BIG, storage=storage)
     db.commit()
     assert blob_store.delete_place_objects(scene.id, storage=storage) == 3
     assert storage.list_objects(blob_store.place_prefix(scene.id)).objects == ()
@@ -135,6 +142,8 @@ def test_offload_script_moves_old_inline_rows(db: Session, storage: S3Storage) -
     scene = place(db)
     db.add(ScenePreview(scene_id=scene.id, version=1, content=BIG))
     db.add(ScenePreview(scene_id=scene.id, version=2, content=SMALL))
+    # A large photo keyframe is not a model: its readers want it in the row.
+    db.add(ScenePreview(scene_id=scene.id, version=3, content=b"T2KF" + BIG))
     db.commit()
     found = offload_previews.candidates(db, blob_store.OFFLOAD_MIN_BYTES)
     assert [(v, n) for _, v, n in found] == [(1, len(BIG))]
@@ -145,3 +154,62 @@ def test_offload_script_moves_old_inline_rows(db: Session, storage: S3Storage) -
     assert blob_store.read(row, storage=storage) == BIG
     assert offload_previews.move(db, storage, scene.id, 1) == 0
     assert offload_previews.candidates(db, blob_store.OFFLOAD_MIN_BYTES) == []
+
+
+def test_off_by_default_writes_nothing_to_storage(
+    db: Session, storage: S3Storage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.undo()
+    assert Settings(_env_file=None).preview_offload is False
+    monkeypatch.setattr(blob_store, "enabled", lambda: False)
+    scene = place(db)
+    row = blob_store.add_model(db, scene.id, 1, BIG, storage=storage)
+    db.commit()
+    assert row.object_key is None and row.content == BIG
+    assert storage.list_objects(blob_store.place_prefix(scene.id)).objects == ()
+
+
+def test_a_rolled_back_delete_never_deletes_on_a_later_commit(
+    db: Session, storage: S3Storage
+) -> None:
+    scene = place(db)
+    row = blob_store.add_model(db, scene.id, 1, BIG, storage=storage)
+    db.commit()
+    blob_store.delete_previews(db, scene.id, storage=storage)
+    db.rollback()
+    place(db)
+    db.commit()
+    assert blob_store.read(row, storage=storage) == BIG
+
+
+def test_a_savepoint_neither_deletes_early_nor_after_its_rollback(
+    db: Session, storage: S3Storage
+) -> None:
+    scene = place(db)
+    row = blob_store.add_model(db, scene.id, 1, BIG, storage=storage)
+    db.commit()
+    key = blob_store.preview_key(scene.id, 1)
+    with db.begin_nested():
+        blob_store.delete_previews(db, scene.id, storage=storage)
+    assert storage.head_object(key) is not None  # released, not committed
+    db.rollback()
+    db.commit()
+    assert storage.head_object(key) is not None
+    nested = db.begin_nested()
+    blob_store.delete_previews(db, scene.id, storage=storage)
+    nested.rollback()
+    db.commit()
+    assert blob_store.read(row, storage=storage) == BIG
+    with db.begin_nested():
+        blob_store.delete_previews(db, scene.id, storage=storage)
+    db.commit()
+    assert storage.head_object(key) is None
+
+
+def test_builds_in_modal_containers_never_share_a_lease_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MODAL_TASK_ID", "ta-one")
+    one = default_worker_id()
+    monkeypatch.setenv("MODAL_TASK_ID", "ta-two")
+    assert one.startswith("ta-one:") and default_worker_id() != one
