@@ -44,3 +44,11 @@ def test_sparse_coco_and_screen_containment():
     people = detector.decode(boxes, logits)
     assert [d.kind for d in people] == ["person", "pet", "pet"]
     assert people[0].bottom == 0.75
+
+
+def test_accept_low_scoring_pet_only_when_it_wins_the_query():
+    boxes = np.tile([0.5, 0.5, 0.2, 0.2], (3, 1))
+    logits = np.full((3, 91), -8.0)
+    logits[:, 17] = [-1.0, -2.0, -1.0]
+    logits[2, 16] = 2.0
+    assert [d.kind for d in detector.decode(boxes, logits)] == ["pet"]

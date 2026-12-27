@@ -92,7 +92,7 @@ def decode(boxes: np.ndarray, logits: np.ndarray) -> list[Detection]:
     found = []
     for i in np.argsort(-scores):
         kind = labels.get(int(logits[i].argmax()))
-        if not kind or scores[i] < 0.35:
+        if not kind or scores[i] < 0.20:
             continue
         x, y, w, h = boxes[i].tolist()
         l, t, r, b = (

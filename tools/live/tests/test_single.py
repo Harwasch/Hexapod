@@ -78,3 +78,17 @@ def test_radial_contact_on_shifted_finite_floor_and_height_prior():
     assert pinhole.place(clipped, [Box("floor", (0, -1.05, -2), (4, 0.1, 2), 0)]) == pytest.approx(
         [0.005333333, -1, -2], abs=0.001
     )
+
+
+def test_seated_range_and_pet_support():
+    from change.view import Camera
+
+    mount = Mount(Camera((0, 2, 0, 0, 0, 0, 1), (0.5, 1.0, 0.5, 0.3)), (0.0, 0.0))
+    floor = Box("floor", (0, -0.1, -4), (6, 0.2, 6), 0)
+    bed = Box("bed", (0, 0.25, -3), (2, 0.5, 2), 0)
+    # Head at 1.25 m and 4 m range. Seat occludes the last 15 cm.
+    seat = Detection("person", 0.46, 0.4875, 0.54, 0.7625)
+    assert mount.place(seat, [floor]) == pytest.approx([0, 0, -4])
+    assert mount.place(Detection("pet", 0.45, 0.6, 0.55, 0.8), [floor, bed]) == pytest.approx(
+        [0, 0.5, -3]
+    )

@@ -99,7 +99,11 @@ class Mount:
                 # Test the head height implied by floor contact. For a seat or
                 # hidden feet, range from the head is better conditioned unless
                 # it lies close to the horizon.
-                h = max(0.0, eye[1] + head[1] * distance - level)
+                horizontal = head[[0, 2]]
+                scale = np.dot((point - eye)[[0, 2]], horizontal) / max(
+                    1e-8, horizontal @ horizontal
+                )
+                h = eye[1] + head[1] * scale - level
                 prior = 1.25 if ratio < 2.35 else 1.72
                 hidden = d.bottom >= 0.985 or distance < 0 or h > 2.15 or h < 0.85
                 if d.top > 0.01 and abs(head[1]) > 0.06 and (hidden or (prior == 1.25 and h < 1.5)):
