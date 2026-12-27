@@ -11,7 +11,7 @@ import SwiftUI
       Text("Before you scan").placeTitle(24)
       item("camera.viewfinder", "Video, depth and photos of what you scan")
       item("location", "Where you scanned")
-      item("icloud.and.arrow.up", "Uploaded to WorldOps to build your 3D model")
+      item("icloud.and.arrow.up", "Uploaded to build your 3D model")
       item("person.2", "Only scan people and private places with permission")
       HStack(spacing: 18) {
         if let url = LegalLinks.privacy(web) { Link("Privacy", destination: url) }
