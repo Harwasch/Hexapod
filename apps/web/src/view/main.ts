@@ -36,6 +36,10 @@ import { fetchSplatTileset, loadSplatTile, openScanStream, splatAntialiasing } f
 import { countTiles, type TileNode, type TileTree } from "./tiles";
 import "./view.css";
 
+import { startErrorReporting } from "@/lib/errorReport";
+
+startErrorReporting();
+
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "";
 
 function el(id: string): HTMLElement {

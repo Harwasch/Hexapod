@@ -25,6 +25,10 @@ declare global {
     readonly VITE_ENABLE_DEV_TOOLS?: string;
     readonly VITE_SPLAT_GPU_MOTION?: string;
     readonly VITE_ENABLE_DRONE_EXPORT?: string;
+    /** Public by design (a DSN only lets a page send events): src/lib/errorReport.ts. */
+    readonly VITE_SENTRY_DSN?: string;
+    readonly VITE_SENTRY_ENVIRONMENT?: string;
+    readonly VITE_RELEASE?: string;
   }
 }
 
