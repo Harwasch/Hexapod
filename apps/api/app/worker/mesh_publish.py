@@ -38,6 +38,7 @@ from app.services.scene_history import publisher, visible_elements
 from app.worker.photo import _bounds
 
 ARTIFACT = "real"
+QUICK = "quick"
 DOCUMENT = "real.json"
 SCHEMA = "mesh-lods/1"
 LAYER = MESH_LAYER
@@ -70,6 +71,25 @@ def publish(db: Session, capture_id: UUID, job_id: UUID, directory: Path) -> dic
             return _publish(db, capture_id, job_id, directory)
     except (ConflictError, NotFoundError, InvalidInputError) as error:
         raise MeshRefusedError(str(error)) from error
+
+
+def publish_quick(
+    db: Session, capture_id: UUID, job_id: UUID, directory: Path
+) -> dict[str, Any] | None:
+    """The quick build's levels, unless the scan already shows a model. The full build
+    writes the same ids, so it replaces them. The caller commits."""
+    if not json.loads((directory / DOCUMENT).read_text()).get("lods"):
+        return None
+    scan = db.scalar(select(SceneScan).where(SceneScan.capture_id == capture_id))
+    if scan is None or scan.sensor_id is None:
+        return None
+    now = utcnow()
+    for element in visible_elements(
+        db, scan.scene_id, now, now, include_unregistered=True, layer=LAYER, class_name=CLASS
+    ):
+        if publisher(element.id) == str(scan.sensor_id):
+            return None
+    return publish(db, capture_id, job_id, directory)
 
 
 def _publish(db: Session, capture_id: UUID, job_id: UUID, directory: Path) -> dict[str, Any]:

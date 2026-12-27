@@ -376,7 +376,19 @@ def tiny_glb(triangles: int) -> bytes:
 
 @stage_impl("t_mesh_lods", produces=(REAL,), summary="test stage: mesh levels")
 def t_mesh_lods(ctx: StageContext) -> StageOutcome:
-    out = ctx.output("real")
+    return _mesh_lods(ctx.output("real"))
+
+
+@stage_impl(
+    "t_quick_lods",
+    produces=(ArtifactDecl("quick", kind="dir", required_members=("real.json",)),),
+    summary="test stage: the quick build's levels",
+)
+def t_quick_lods(ctx: StageContext) -> StageOutcome:
+    return _mesh_lods(ctx.output("quick"))
+
+
+def _mesh_lods(out: Path) -> StageOutcome:
     levels = []
     for lod, triangles in ((0, 12), (1, 48)):
         (out / f"lod{lod}.glb").write_bytes(tiny_glb(triangles))

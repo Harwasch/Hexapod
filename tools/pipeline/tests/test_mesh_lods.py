@@ -293,9 +293,11 @@ def test_photo_mesh_recipe_runs_frames_pose_then_mesh_on_the_l4_image() -> None:
     assert [(s.id, s.impl.name) for s in plan.stages] == [
         ("normalize", "phone_frames"),
         ("pose", "colmap"),
+        ("quick", "quick_mesh_lods"),
         ("mesh", "textured_mesh_lods"),
     ]
-    normalize, pose, mesh = plan.stages
+    normalize, pose, quick, mesh = plan.stages
+    assert quick.params["surface"] == "lidar" and normalize.params["lidar_between"]
     assert normalize.params["capture_bundle"] and normalize.params["max_frames"] == 350
     assert pose.params["capture_bundle"] and pose.params["arkit_refine"]
     assert mesh.gpu is not None and mesh.gpu.tier == "l4"
@@ -367,3 +369,46 @@ def test_a_quick_build_makes_its_coarse_surface_itself(
     # OpenMVS's own reduction aborts on this kind of surface.
     assert not any("--decimate" in t for t in textures)
     assert outcome.metrics["lods"] == 2
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        ({"enabled": False}, "off"),
+        ({"no lidar": True}, "no LiDAR"),
+        ({}, "ValueError: no surface was seen"),
+    ],
+)
+def test_a_quick_build_that_cannot_be_made_leaves_no_levels_and_no_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: dict[str, Any], said: str
+) -> None:
+    ctx = context(tmp_path, surface="lidar", **change)
+    ctx = dataclasses.replace(ctx, _produces={"quick": ArtifactDecl("quick", kind="dir")})
+    if "no lidar" not in change:
+        ctx = dataclasses.replace(ctx, _inputs={**ctx._inputs, "lidar.npz": tmp_path / "l.npz"})
+        (tmp_path / "l.npz").write_bytes(b"")
+    (tmp_path / "poses").mkdir()
+    (tmp_path / "poses/images.bin").write_bytes(struct.pack("<Q", 0))
+
+    def fails(ctx: StageContext, target: str) -> None:
+        (ctx.output(target) / "lod0.glb").write_bytes(b"half")
+        raise ValueError("no surface was seen")
+
+    monkeypatch.setattr(mesh_lods, "build", fails)
+    outcome = mesh_lods.quick(ctx)
+    assert outcome.metrics == {"lods": 0, "skipped": said}
+    out = ctx.output("quick")
+    assert [p.name for p in out.iterdir()] == ["real.json"]
+    assert json.loads((out / "real.json").read_text())["lods"] == []
+
+
+def test_a_switched_off_stage_needs_no_machine() -> None:
+    from runners import RunnerSet, StubRunner
+
+    remote = StubRunner()
+    recipe = load_recipe("photo-mesh")
+    runners = RunnerSet.cloud(remote)
+    on = {s.id: s for s in plan_recipe(recipe).stages}["quick"]
+    off = {s.id: s for s in plan_recipe(recipe.with_params({"quick": {"enabled": False}})).stages}
+    assert runners.for_stage(on) is remote
+    assert runners.for_stage(off["quick"]) is runners.cpu

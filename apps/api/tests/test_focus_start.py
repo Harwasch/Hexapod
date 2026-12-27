@@ -58,7 +58,7 @@ def built(
 ) -> Built:
     """A scan with a finished build in the bucket and a queued Focus area run."""
     head, scan, capture = mesh_place(db)
-    params = {"mesh": {"focus": FOCUS}}
+    params = {"mesh": {"focus": FOCUS}, "quick": {"enabled": False}}
     done, job = (
         Job(id=uuid.uuid4(), capture_id=capture.id, recipe="t-focus", recipe_version="1", params=p)
         for p in ({}, params)
@@ -75,6 +75,8 @@ def built(
         (files / "frames" / f"{n:05d}.jpg").write_bytes(b"photo %d" % n)
     load_impl_modules(("tests.worker_stages",))
     for stage in plan_recipe(resolve_recipe("t-focus", str(RECIPES))).stages[:-1]:
+        if stage.id == "quick":  # A build from before there was one.
+            continue
         row = JobStep(
             job_id=done.id,
             stage_id=stage.id,
@@ -122,6 +124,8 @@ def test_the_run_starts_at_the_mesh(
         assert (rows[stage].metrics or {})["startedFrom"] == str(done.id)
         # The build still owns its files.
         assert rows[stage].artifacts == []
+    # The place already has its model: the quick build is passed over, on no machine.
+    assert (rows["quick"].metrics or {})["skipped"] == "off"
     stages = config(tmp_path).workdir_for(job.id) / "stages"
     assert len(list((stages / "normalize/out/frames").iterdir())) == 20
 

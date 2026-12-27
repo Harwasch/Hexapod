@@ -101,7 +101,7 @@ PLAN_TAG = "live-plan: "
 MODEL_TAG = "live-model: "
 MODEL_PHASES = ("mesh", "texture", "materials", "export")
 #: Stage impls that run on the OpenMVS mesh image and report `MODEL_TAG` phases.
-MESH_IMPLS = ("textured_mesh", "textured_mesh_lods")
+MESH_IMPLS = ("textured_mesh", "textured_mesh_lods", "quick_mesh_lods")
 SEEDS_TAG = "live-seeds: "
 #: The directory under a stage's `checkpoint/` that live snapshots are written into.
 LIVE_DIR = "live"

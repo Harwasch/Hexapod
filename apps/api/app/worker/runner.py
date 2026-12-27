@@ -775,6 +775,28 @@ class JobSupervisor:
             checkpoint_key=_optional_str(result.get("checkpointKey")),
             artifacts=uploaded,
         )
+        quick = next((ref for ref in refs if ref.name == mesh_publish.QUICK), None)
+        if quick is not None:
+            self._show_quick(db, job, workdir_root / quick.path)
+
+    def _show_quick(self, db: Session, job: Job, directory: Path) -> None:
+        """Put the quick build in its place now. It is only a first look: the run goes on
+        to the full build whatever happens here."""
+        job_id, capture_id = job.id, job.capture_id
+        try:
+            _end_transaction(db)
+            summary = (
+                mesh_publish.publish_quick(db, capture_id, job_id, directory)
+                if self._still_ours(db, job)
+                else None
+            )
+            db.commit()
+        except Exception:
+            db.rollback()
+            log.exception("worker: job %s could not show its quick build", job_id)
+            return
+        if summary is not None:
+            log.info("worker: job %s shows its quick build: %s", job_id, summary)
 
     def _settle_finished(
         self,
@@ -1388,7 +1410,9 @@ class JobSupervisor:
         _end_transaction(db)
         if not focus_start.fetch(self._storage, build, workdir_root):
             return False
-        for stage in plan.stages[:-1]:
+        for stage in plan.stages:
+            if stage.id not in build.stages:
+                continue
             row = steps.start_step(
                 db,
                 job.id,

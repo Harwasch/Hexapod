@@ -4976,6 +4976,26 @@ def textured_mesh_lods(ctx: StageContext) -> StageOutcome:
 
 
 @stage_impl(
+    "quick_mesh_lods",
+    consumes=("frames", "poses"),
+    optional_consumes=("lidar.npz",),
+    produces=(
+        ArtifactDecl(
+            "quick",
+            kind="dir",
+            required_members=("real.json",),
+            stub_members=("real.json",),
+        ),
+    ),
+    summary="The LiDAR surface painted with the photos, shown while the full build runs",
+)
+def quick_mesh_lods(ctx: StageContext) -> StageOutcome:
+    import mesh_lods
+
+    return mesh_lods.quick(ctx)
+
+
+@stage_impl(
     "browser_frames",
     consumes=("upload",),
     produces=(FRAMES, SOURCE_META, FRAMES_META),
