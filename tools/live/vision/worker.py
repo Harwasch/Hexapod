@@ -200,7 +200,7 @@ class Vision:
 
     async def place(self, sid: str, b: Browser, keys: list[Key], result: bytes) -> None:
         with np.load(io.BytesIO(result), allow_pickle=False) as out:
-            depth, extrinsics = out["depth"], out["extrinsics"]
+            depth, extrinsics = out["depth"].astype(np.float32), out["extrinsics"]
             metric = out.get("metric", None)
         h, w = depth.shape[1:]
         cameras = [gl_from_w2c(e) for e in extrinsics]
@@ -209,9 +209,7 @@ class Vision:
             # Every frame of the window (older apps sent the first alone): one frame's
             # monocular metres are too noisy to set the whole track's scale.
             frames = metric if metric.ndim == 3 else metric[None]
-            resized = np.stack(
-                [cv2.resize(m, (w, h), interpolation=cv2.INTER_LINEAR) for m in frames]
-            )
+            resized = np.stack([cv2.resize(m.astype(np.float32), (w, h)) for m in frames])
             metres = metric_scale(depth[: len(resized)], resized)
         placed = b.track.add(
             [k.ms for k in keys], cameras, list(depth), up=keys[0].up, metres=metres

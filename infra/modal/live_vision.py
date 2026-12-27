@@ -15,6 +15,7 @@ import modal
 DA3_COMMIT = "3d835ec1a5802d64a8b8b15f817a1ab54809bfe4"
 MULTI = "depth-anything/DA3-BASE"
 METRIC = "depth-anything/DA3METRIC-LARGE"
+KEEP = 4
 
 app = modal.App("worldops-live-vision")
 
@@ -54,34 +55,49 @@ class Vision:
 
     @modal.method()
     def window(self, jpegs: list[bytes], metric: bool, ray: bool = True) -> bytes:
-        """npz: depth [N,h,w] f32, extrinsics [N,3,4] OpenCV w2c, intrinsics [N,3,3] at
-        depth resolution, conf [N,h,w], and with `metric` every frame's metres [N,h',w']
-        and the metric model's unscaled output (`metric_raw`, metres x 300 / focal)."""
+        """npz: depth [N,h,w], extrinsics [N,3,4] OpenCV w2c, intrinsics [N,3,3] at that
+        resolution, and with `metric` every frame's metres [N,h',w'] and the metric
+        model's unscaled output (`metric_raw`, metres x 300 / focal). Depth is every
+        KEEP-th pixel in f16: the worker's grid is 80 x 60, and full maps made each reply
+        about 24 MB. `seconds` is [decode, cameras and depth, metric]."""
+        import time
+
         import numpy as np
         from PIL import Image
 
+        clock = [time.monotonic()]
         frames = [np.asarray(Image.open(io.BytesIO(b)).convert("RGB")) for b in jpegs]
+        clock.append(time.monotonic())
         with self.torch.inference_mode():
             # Cameras from the ray head, not the camera decoder: the README calls it more
             # accurate, and the rays come from the same head as the depth, so translation
             # and depth should share one unit (vision.bench --diagnose checks it).
             p = self.multi.inference(frames, use_ray_pose=ray)
+            depth, k = np.asarray(p.depth), np.asarray(p.intrinsics, np.float32)
+            small = depth[:, ::KEEP, ::KEEP].astype(np.float16)
+            resized = np.array(
+                [small.shape[2] / depth.shape[2], small.shape[1] / depth.shape[1], 1]
+            )
             out = {
-                "depth": np.asarray(p.depth, np.float32),
-                "conf": np.asarray(p.conf, np.float32),
+                "depth": small,
                 "extrinsics": np.asarray(p.extrinsics, np.float32),
-                "intrinsics": np.asarray(p.intrinsics, np.float32),
+                "intrinsics": (k * resized[None, :, None]).astype(np.float32),
             }
+            clock.append(time.monotonic())
             if metric:
                 m = self.metric.inference(frames)
                 raw = np.asarray(m.depth, np.float32)
                 # DA3METRIC predicts no camera, so each frame's focal comes from DA3-BASE,
                 # rescaled to the metric depth's width. README: metres = focal * raw / 300.
-                k = out["intrinsics"]
-                focal = (k[:, 0, 0] + k[:, 1, 1]) / 2 * raw.shape[2] / out["depth"].shape[2]
-                out["metric"] = raw * focal[:, None, None] / 300
+                focal = (k[:, 0, 0] + k[:, 1, 1]) / 2 * raw.shape[2] / depth.shape[2]
+                raw_small = raw[:, ::KEEP, ::KEEP]
+                out["metric"] = (raw_small * focal[:, None, None] / 300).astype(np.float16)
                 # Unscaled, so a caller that knows the lens better can apply its own focal.
-                out["metric_raw"] = raw
+                # The focal is in full-size pixels; `metric_size` is that size.
+                out["metric_raw"] = raw_small.astype(np.float16)
+                out["metric_size"] = np.array(raw.shape[1:])
+        clock.append(time.monotonic())
+        out["seconds"] = np.diff(clock)
         data = io.BytesIO()
         np.savez(data, **out)
         return data.getvalue()

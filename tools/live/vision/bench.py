@@ -70,13 +70,14 @@ def diagnosis(
     with np.load(io.BytesIO(result), allow_pickle=False) as out:
         intrinsics, raw = out["intrinsics"], out.get("metric_raw", None)
         depth, extrinsics, metric = out["depth"], out["extrinsics"], out.get("metric", None)
+        size = out.get("metric_size", None)
         h, w = depth.shape[1:]
     units = float("nan")
     known = [i for i, stamp in enumerate(stamps) if truth and stamp in truth]
     if truth and metric is not None and len(known) >= 3:
         model = np.array([gl_from_w2c(extrinsics[i])[:3, 3] for i in known])
         real = np.array([truth[stamps[i]][:3, 3] for i in known])
-        resized = np.stack([cv2.resize(m, (w, h), interpolation=cv2.INTER_LINEAR) for m in metric])
+        resized = np.stack([cv2.resize(m.astype(np.float32), (w, h)) for m in metric])
         by_depth = metric_scale(depth[: len(resized)], resized)
         if by_depth is not None:
             units = by_depth / umeyama(model, real).scale
@@ -87,9 +88,10 @@ def diagnosis(
             lidar = cv2.imread(str(folder / f"{stamp}.depth.png"), cv2.IMREAD_UNCHANGED)
             if lidar is None:
                 continue
-            true_focal = (truth_k[0] * r.shape[1] + truth_k[1] * r.shape[0]) / 2
+            full_h, full_w = r.shape if size is None else size
+            true_focal = (truth_k[0] * full_w + truth_k[1] * full_h) / 2
             metres = cv2.resize(
-                r * true_focal / 300,
+                r.astype(np.float32) * true_focal / 300,
                 (lidar.shape[1], lidar.shape[0]),
                 interpolation=cv2.INTER_LINEAR,
             )
@@ -168,6 +170,12 @@ async def bench(
         "wait_p50_s": round(float(np.percentile(waits, 50)), 2) if waits else None,
         "wait_p95_s": round(float(np.percentile(waits, 95)), 2) if waits else None,
     }
+    stages = [np.load(io.BytesIO(r), allow_pickle=False).get("seconds", None) for _, r in replies]
+    if stages and all(s is not None for s in stages):
+        # Inside the GPU function: decode, cameras and depth, metric depth. The rest of
+        # the wait is the trip there and back.
+        out["stage_p50_s"] = [round(float(v), 2) for v in np.median(np.array(stages), axis=0)]
+        out["reply_mb"] = round(float(np.median([len(r) for _, r in replies])) / 1e6, 2)
     if found:
         out["focal_ratio"] = round(float(np.nanmedian([f[0] for f in found])), 3)
         out["metric_ratio"] = round(float(np.nanmedian([f[1] for f in found])), 3)
