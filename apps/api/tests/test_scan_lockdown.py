@@ -698,7 +698,7 @@ def test_the_founders_own_sign_in_opens_every_existing_place(
 
 
 def test_the_operator_key_links_a_sign_in_to_the_founders_places(
-    locked: TestClient, world: World
+    locked: TestClient, world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     me = bearer(token("founder-to-be"))
     assert locked.get("/api/v1/me", headers=me).json()["founder"] is False
@@ -715,6 +715,10 @@ def test_the_operator_key_links_a_sign_in_to_the_founders_places(
     assert locked.get(f"{ROOT}/{world.founder_place}", headers=me).status_code == 200
     assert locked.get(f"{ROOT}/{world.place}", headers=me).status_code == 404
     assert locked.delete("/api/v1/me", headers=me).status_code == 403
+    # Nor is it held to a customer's daily number of builds.
+    monkeypatch.setattr(locked.app.state.settings, "customer_daily_builds", 0)  # type: ignore[attr-defined]
+    build = locked.post(f"{ROOT}/{world.founder_place}/build", headers=me, json={})
+    assert build.status_code != 429, build.text
     # Linking again with another sign-in moves it; one with its own places is refused.
     locked.app.state.rate_limits = RateLimits()  # type: ignore[attr-defined]
     other = bearer(token("founder-second"))

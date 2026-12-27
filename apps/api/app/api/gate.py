@@ -518,7 +518,8 @@ def gate(
     params = dict(request.path_params)
     if any(slot in params for slot in _SLOTS):
         _check_owners(lazy(), caller, params, method, path)
-    if caller.kind == "customer":
+    # The founder's own sign-in builds without a cap, like the founder's keys.
+    if caller.kind == "customer" and caller.owner_id != FOUNDER_ACCOUNT_ID:
         kind = next((k for k, routes in _COSTLY.items() if _matches(routes, method, path)), None)
         if kind is not None:
             assert caller.owner_id is not None
