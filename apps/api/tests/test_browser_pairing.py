@@ -301,3 +301,16 @@ def test_browser_reads_progress_and_asks_make_it_better_only_for_its_scans(
         )
     assert codes == {"own": (200, 200, 409), "other": (404, 404, 404)}
     assert keys.get(f"{path}/activity", headers=browser).status_code == 200
+
+
+def test_scan_signal_is_scoped_to_the_paired_browser(keys: TestClient) -> None:
+    owner, place = paired(keys)
+    browser = sign_in(keys, owner)
+    other = sign_in(keys, phone())
+    scan = str(uuid4())
+    body = {"name": "Visit", "scanId": scan, "placeId": place, "provisional": True}
+    assert keys.post(ROOT + "/phone", headers=owner, json=body).status_code == 201
+    path = ROOT + "/starts"
+    assert keys.get(path).status_code == 401
+    assert keys.get(path, headers=other).json() == []
+    assert keys.get(path, headers=browser).json() == [[place, scan]]

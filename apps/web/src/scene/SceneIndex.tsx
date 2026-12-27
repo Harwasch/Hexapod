@@ -3,7 +3,7 @@ import { RotateCcw, ScanLine, Trash2 } from "lucide-react";
 import { daysLeft, trash, UNDO_KEY } from "./trash";
 import { Confirm, Undo } from "./Confirm";
 import { PlaceMenu } from "./PlaceMenu";
-import { markVisit } from "./follow";
+import { markVisit, watchStarts } from "./follow";
 import { NewPlace } from "./Pairing";
 import { loadRoomView, prefetchPlace } from "./prefetch";
 import { remembered, rememberCover } from "./remembered";
@@ -168,6 +168,7 @@ function useActive(
   useEffect(() => {
     if (!enabled) return;
     let request: AbortController | undefined;
+    let starts: AbortController | undefined;
     let timer: number | undefined;
     async function poll() {
       const { signal } = (request = new AbortController());
@@ -195,12 +196,19 @@ function useActive(
       if (!signal.aborted) timer = window.setTimeout(poll, 5000);
     }
     function stop() {
+      starts?.abort();
       request?.abort();
       window.clearTimeout(timer);
     }
     function visibility() {
       stop();
-      if (!document.hidden) void poll();
+      if (document.hidden) return;
+      const { signal } = (starts = new AbortController());
+      watchStarts(signal, () => read(apiBase + "/scenes/starts", signal), (id) => {
+        prefetchPlace(id);
+        location.hash = encodeURIComponent(id);
+      });
+      void poll();
     }
     visibility();
     document.addEventListener("visibilitychange", visibility);
