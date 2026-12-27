@@ -22,6 +22,7 @@ from app.api.deps import _db
 from app.config import get_settings
 from app.db import make_engine
 from app.main import create_app
+from app.models.account import FOUNDER_ACCOUNT_ID
 from app.storage import S3Storage
 
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL") or get_settings().test_database_url
@@ -30,6 +31,10 @@ TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL") or get_settings().test_d
 # other client's on the same database (`tests/idle_transactions.py`).
 os.environ["PGAPPNAME"] = f"twin-tests-{os.getpid()}"
 TABLES = (
+    "access_log",
+    "deletion_receipts",
+    "place_keys",
+    "support_grants",
     "browser_sessions",
     "scenes",
     "live_gpu_days",
@@ -119,6 +124,8 @@ def db(engine: Engine) -> Iterator[Session]:
         session.close()
         with engine.begin() as connection:
             connection.execute(text(f"TRUNCATE {', '.join(TABLES)} CASCADE"))
+            # The founder row is migration data (0057); customer accounts are not.
+            connection.execute(text(f"DELETE FROM accounts WHERE id <> '{FOUNDER_ACCOUNT_ID}'"))
 
 
 #: The bucket the worker's tests write to, inside moto.

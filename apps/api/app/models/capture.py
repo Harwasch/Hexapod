@@ -20,6 +20,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.models.account import FOUNDER_ACCOUNT_ID
 from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 from app.models.enums import CaptureKind, CaptureStatus, GeorefMethod, ScaleSource, UploadStatus
 
@@ -40,6 +41,14 @@ class Capture(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     slug: Mapped[str] = mapped_column(String(120), unique=True, nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
+    #: The account this belongs to (models/account.py). Every customer request is checked
+    #: against it. Rows from before sign-in belong to the founder.
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("accounts.id", ondelete="RESTRICT"),
+        index=True,
+        server_default=text(f"'{FOUNDER_ACCOUNT_ID}'::uuid"),
+    )
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[CaptureStatus] = mapped_column(
         Enum(CaptureStatus, name="capture_status", values_callable=lambda e: [m.value for m in e]),

@@ -1,0 +1,108 @@
+"""Customer accounts and what hangs off them: owners, place keys, support access, receipts.
+
+Every place (`scenes`), upload (`captures`) and site has an `owner_id`. Rows made before
+customer sign-in belong to the founder account (FOUNDER_ACCOUNT_ID), which today's
+operator token, phone key and paired browsers all act as.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import DateTime, ForeignKey, Index, String, Text
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.models.base import Base, UUIDPrimaryKeyMixin, utcnow
+
+#: Owner of every row that existed before customer sign-in (migration 0057).
+FOUNDER_ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-00000000f001")
+
+
+class Account(UUIDPrimaryKeyMixin, Base):
+    __tablename__ = "accounts"
+
+    #: sha256(issuer NUL subject), as app.services.identity.principal_id. Null for the
+    #: founder until a principal is linked to it (FOUNDER_PRINCIPAL_ID).
+    principal_id: Mapped[str | None] = mapped_column(String(64), unique=True)
+    email: Mapped[str | None] = mapped_column(String(320))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PlaceKey(UUIDPrimaryKeyMixin, Base):
+    """A bearer key for one place and a few scopes (Simulator tools, a build machine).
+
+    Only a SHA-256 of the key is stored; the key itself is shown once when issued.
+    """
+
+    __tablename__ = "place_keys"
+
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("accounts.id", ondelete="CASCADE"), index=True
+    )
+    scene_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("scenes.id", ondelete="CASCADE"), index=True
+    )
+    key_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    label: Mapped[str] = mapped_column(String(80))
+    scopes: Mapped[list[str]] = mapped_column(ARRAY(String(32)))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class SupportGrant(UUIDPrimaryKeyMixin, Base):
+    """An owner's yes for us to open one of their places, until it expires or is withdrawn."""
+
+    __tablename__ = "support_grants"
+    __table_args__ = (Index("support_grants_live", "scene_id", "expires_at"),)
+
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("accounts.id", ondelete="CASCADE")
+    )
+    scene_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("scenes.id", ondelete="CASCADE")
+    )
+    reason: Mapped[str] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AccessLog(Base):
+    """Each time we (not the owner) opened a customer's place, under a support grant."""
+
+    __tablename__ = "access_log"
+    __table_args__ = (Index("access_log_owner", "owner_id", "at"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    owner_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    scene_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    grant_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    credential: Mapped[str] = mapped_column(String(16))
+    method: Mapped[str] = mapped_column(String(8))
+    path: Mapped[str] = mapped_column(Text)
+
+
+class DeletionReceipt(UUIDPrimaryKeyMixin, Base):
+    """Proof that a place's or account's data is gone: what was removed, and when backups age out.
+
+    Kept after the place itself is purged, so it names ids only, never content.
+    """
+
+    __tablename__ = "deletion_receipts"
+
+    owner_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    subject: Mapped[str] = mapped_column(String(16))  # "place" | "account"
+    subject_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    purged_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    #: Rows and objects removed, by kind, plus objects still found afterwards (must be 0).
+    counts: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    #: When the last database backup holding this data expires.
+    backups_clear_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
