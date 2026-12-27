@@ -1,8 +1,7 @@
 # People and pets from a placed camera
 
 The change worker has an opt-in CPU path for a registered Tapo bridge sensor or
-a registered browser sending `fixed: true`. Set `LIVE_PEOPLE=1` on scene services
-to enable it. The default is off. It needs the scan floor that the change worker
+a registered browser sending `fixed: true`. The default is off. It needs the scan floor that the change worker
 already loads. A stopped phone scan supplies fitted surfaces, sometimes an
 inferred floor at the lowest mesh point. Unregistered, lost, drifting, moving
 and simulated sources are excluded from this detector. The existing simulated
@@ -23,10 +22,26 @@ gains 108,074,865 bytes (about 103 MiB before compression) for Nano. The existin
 `--group vision` already includes CPU ONNX Runtime and FlatBuffers. No extra
 service, GPU or VM resize is needed.
 
-Set `LIVE_PEOPLE=1` at runtime to enable detection. The build argument defaults
+Configure `LIVE_PEOPLE` on the **API**, which can read the actual place owner.
+
+| Value           | Eligible places                                                   |
+| --------------- | ----------------------------------------------------------------- |
+| `off` (default) | None                                                              |
+| `owner`         | Only places owned by the founder account, as for `BROWSER_CAMERA` |
+| `on`            | All places with a known owner                                     |
+
+Other values, including the old `1`, mean off. Support access does not grant
+ownership. The API returns `X-Live-People: on` or `off` on the uncached
+sensor roster. The change worker requires a positive decision at each refresh
+(normally every three seconds). A missing header or failed lookup disables
+the detector. The API rechecks permission under the scene lock at write time.
+
+Remove the old scene-service switch, upgrade both services with detection
+disabled, then enable the intended API scope. Older workers with the previous
+switch still set to `1` cannot enforce these rules. To disable the new path,
+set `LIVE_PEOPLE=off` on the API and restart it. The build argument defaults
 to `0` and never enables detection by itself. Without bundled weights, an enabled
 worker needs outbound HTTPS on the first eligible video after a cache miss.
-Unset `LIVE_PEOPLE` and restart to disable detection.
 
 Build and runtime both use `~/.cache/worldops/models/nano.onnx` under the
 image's non-root user. To change the directory, pass
@@ -93,18 +108,38 @@ minimum-cost matching. There is no cross-camera identity or fusion, so overlappi
 views can draw duplicates. The [v1.4 writer](live-protocol.md) persists anonymous
 positions, sensor/time references and entered/lost events as scene history.
 A quiet frame or miss never refreshes the last seen time. Only matching uses
-prediction across a short gap (1.4 s). Single-camera IDs start with `seen-`.
-The Live layer holds the measured pose without a walking animation, starts
-fading after 4 s and hides it at 16 s, including on replay. A motionless
-person can fade too. A disconnect expires tracks after 3 s. A calibration
-change or leave retires them. A slow result from a connected camera keeps
-its capture time and is discarded if already invisible. Figures are generic
+prediction across a short gap (1.4 s). A bad range estimate can corrupt
+velocity, so the tracker falls back to the last measured position. Within a
+camera a new person box within 25 cm of a matched foot point cannot start a
+duplicate. Two established tracks can still cross.
+
+Single-camera IDs start with `seen-`. The Live layer holds the measured pose
+without a walking animation, dims it at 4 s and hides it at 60 s. Replay uses
+the selected time, including while paused. A late negative check can remove
+the figure immediately. A short miss can still be bridged, and a motionless
+person may eventually time out. A calibration change or explicit leave
+retires tracks. A slow result keeps its capture time. Figures are generic
 and upright even for seated and lying people.
 
-Fading only affects display. The scene viewer routes return the same
-positions as other live elements. Scene history can reconstruct them after
-a track ends. No people-specific expiry applies. Check the place's access
-and retention settings before enabling the worker.
+## Access and retention
+
+The existing scene viewer permissions cover these positions and events.
+Dimming and hiding are display choices. The API separately expires marked
+positions and their entered/lost events by observation time, along with
+their revisions and linked removals. Set `LIVE_PEOPLE_RETENTION_HOURS` on the
+API (positive hours, default 24). The existing production retention sweep
+runs every six hours by default. Rows remain until the first successful
+sweep after expiry. If `RETENTION_PURGE_EVERY_S` is zero the automatic sweep
+is disabled. A manual `python -m app.scripts.purge_deleted --apply` also
+runs it as part of the normal purge.
+
+This expiry includes active and founder places, even after detection is
+disabled. It uses the explicit `live-people` source on elements and event
+payloads. Untagged older rows cannot be safely attributed and stay under
+the existing place retention rules. General camera-view change events and
+other scene history stay intact. A retained loss outliving the position
+keeps its time and label without a dangling element reference. Backups may
+still hold older copies for up to about **36 days after purge**.
 
 ## CPU measurements
 
@@ -172,7 +207,7 @@ effects and cannot reproduce Fly's exact throttling.
 | 720p  | Sustained | 6.349, 15.127, 23.736                             | 6.406, 15.139, 23.754 |
 
 Under sustained load each camera waited about 23–26 s between passes.
-A figure can disappear between observations. Across three idle cameras
+These intervals fit within the one-minute display window. Across three idle cameras
 the worker used about 0.05 core at 360p and 0.08 at 720p over five seconds
 including the placement input, with zero model calls. In a separate
 tight-loop replay the incremental cost of enabling this path over placement
