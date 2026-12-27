@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { PerspectiveCamera, type Group, type WebGLRenderer } from "three";
-import { encode } from "@twin/live";
-import { memory, type Element } from "../store";
+import { decode, encode } from "@twin/live";
+import { memory, type Element, type Snapshot } from "../store";
 import type { Layer } from "./layer";
 import { real } from "./real";
 import { glb } from "./glbFixture";
@@ -77,6 +77,11 @@ function fixture(photos: { version: number; pose: number[]; k?: number[]; hang?:
   };
   let version = 0;
   const push = (element: Partial<Element> & Pick<Element, "id" | "layer" | "class">) => {
+    // Include intervening scene revisions so the head agrees with the build version.
+    while (element.version && version + 1 < element.version) {
+      version++;
+      state.apply({ version, op: "version", ms: version });
+    }
     version++;
     state.apply({
       version,
@@ -164,6 +169,8 @@ test("after the build the coarse mesh replaces the live one, then finer tiles, n
       bounds,
       ...({ lod: n, url: "/builds/b/" + tile + ".glb" } as object),
     });
+  // The first phone stays connected throughout the build.
+  layer.packet?.("a", decode(new Uint8Array(wall())), 0);
   lod(0, "0", [-1, -1, -3, 1, 1, -1]);
   lod(1, "1a", [-1, -1, -3, 0, 1, -1]);
   lod(1, "1b", [0, -1, -3, 1, 1, -1]);
@@ -225,6 +232,14 @@ test("after the build the coarse mesh replaces the live one, then finer tiles, n
   frame();
   expect(live()).toBe(true);
   expect(shown()).toEqual(["lod:1", "lod:1"]);
+  // A parked phone can remain in the room after Stop.
+  context.state.store.setState({
+    scans: [{ sensorId: "next", stoppedAt: new Date().toISOString() }] as NonNullable<
+      Snapshot["scans"]
+    >,
+  });
+  frame();
+  expect(live()).toBe(false);
   push({ id: "mesh:next:1", layer: "mesh", class: "chunk", version: 103 });
   layer.leave?.("next");
   frame();
@@ -303,5 +318,31 @@ test("a revised photo cannot clear a drawn projection while its replacement is u
   layer.frame?.(Infinity);
   expect(calls).toContain("2@160");
   expect(stats.realTextured).toBe("1");
+  void layer.dispose?.();
+});
+
+test("a different phone's build cannot retire the current scan", async () => {
+  const { context, push, stats } = fixture([]);
+  const tri = glb([-0.5, -0.5, -2, 0.5, -0.5, -2, 0.5, 0.5, -2], [0, 1, 2]);
+  const layer = real({ ...context, bytes: () => Promise.resolve(tri) });
+  layer.packet?.("a", decode(new Uint8Array(wall())), 0);
+  const built = layer.group.getObjectByName("mesh-lod")!;
+  for (const [index, sensor] of ["b", "a"].entries()) {
+    push({
+      id: "real:" + sensor + ":lod0",
+      version: 101 + index,
+      layer: "real",
+      class: "mesh-lod",
+      lod: 0,
+      url: "/builds/" + sensor + ".glb",
+    });
+    await settle(layer, () => expect(built.children).toHaveLength(index + 1));
+    expect(stats.realLive).toBe("true");
+    built.traverseVisible((node) =>
+      node.onAfterRender(...([] as unknown as Parameters<typeof node.onAfterRender>)),
+    );
+    layer.frame?.(Infinity);
+    expect(stats.realLive).toBe(sensor === "a" ? "false" : "true");
+  }
   void layer.dispose?.();
 });

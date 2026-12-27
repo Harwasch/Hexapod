@@ -508,7 +508,7 @@ export const real: Factory = (context) => {
       });
   }
   /** Draw the build's levels; true once the live textured mesh can go. */
-  function builds(elements: readonly Element[]) {
+  function builds(elements: readonly Element[], live: boolean) {
     const rows = lodRows(elements);
     const keys = new Set(rows.map((r) => r.key));
     for (const [key, tile] of tiles)
@@ -530,17 +530,28 @@ export const real: Factory = (context) => {
       readTile(row);
     }
     stats.realLod = [...visible].join(" ");
+    if (!liveHidden) return false;
     const buildVersion = elements.reduce(
       (v, e) => (e.layer === "real" && e.class === "mesh-lod" ? Math.max(v, e.version) : v),
       0,
     );
-    return (
-      liveHidden &&
-      !elements.some((e) => e.layer === "mesh" && e.class === "chunk" && e.version > buildVersion)
+    if (live && scanning.size) {
+      // A focus tile covers only part of a scan. Older whole-place builds
+      // lack a sensor in their ID and cover all preceding room packets.
+      for (const { row } of tiles.values()) {
+        if (row.lod !== 0 || !drawn.has(row.key) || row.id.includes(":focus:")) continue;
+        const sensor = /^real:([^:]+):lod/.exec(row.id)?.[1];
+        for (const [id, last] of scanning)
+          if ((!sensor || sensor === id) && row.version > last) scanning.delete(id);
+      }
+    }
+    return !elements.some(
+      (e) => e.layer === "mesh" && e.class === "chunk" && e.version > buildVersion,
     );
   }
 
-  const scanning = new Set<string>();
+  // A live packet can precede its stored chunk. Record the head it arrived over.
+  const scanning = new Map<string, number>();
   let retry: ReturnType<typeof setTimeout> | undefined;
   let rows: readonly Element[] | undefined;
   return {
@@ -554,7 +565,11 @@ export const real: Factory = (context) => {
         if (++swaps === 32) break;
       }
       if (promotions.size) invalidate();
-      const hidden = builds(elements) && !(ms === Infinity && scanning.size);
+      if (ms === Infinity && scanning.size) {
+        for (const scan of state.store.getState().scans)
+          if (scan.stoppedAt && scan.sensorId) scanning.delete(scan.sensorId);
+      }
+      const hidden = builds(elements, ms === Infinity) && !(ms === Infinity && scanning.size);
       shape.group.visible = !hidden;
       stats.realLive = String(!hidden);
       if (hidden) return;
@@ -650,11 +665,11 @@ export const real: Factory = (context) => {
       stats.realTextured = String(textured);
     },
     previewMesh(id, p) {
-      scanning.add(id);
+      scanning.set(id, state.store.getState().version);
       shape.previewMesh?.(id, p);
     },
     packet(id, p, color) {
-      if (p.kind === "add" || p.kind === "update") scanning.add(id);
+      if (p.kind === "add" || p.kind === "update") scanning.set(id, state.store.getState().version);
       shape.packet?.(id, p, color);
     },
     leave(id) {

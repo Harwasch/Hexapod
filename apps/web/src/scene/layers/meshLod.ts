@@ -11,6 +11,8 @@ import type { Cutaway } from "../cutaway";
  * Also read from `attrs` or `asset`, and the url from a GLB path in `evidenceRefs`.
  */
 export interface LodRow {
+  id: string;
+  version: number;
   key: string;
   lod: number;
   url: string;
@@ -46,7 +48,14 @@ export function lodRows(elements: readonly Element[]): LodRow[] {
             ((b[2] ?? 0) + (b[5] ?? 0)) / 2,
           )
         : new T.Vector3();
-    rows.push({ key: e.id + "@" + String(e.version), lod, url, centre });
+    rows.push({
+      id: e.id,
+      version: e.version,
+      key: e.id + "@" + String(e.version),
+      lod,
+      url,
+      centre,
+    });
   }
   return rows;
 }
