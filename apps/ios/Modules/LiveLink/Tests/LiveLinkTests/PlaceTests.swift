@@ -156,11 +156,47 @@ extension PlaceTests {
     XCTAssertEqual(body["provisional"] as? Bool, false)
   }
 
+  func testInterruptedPairsDoNotSpendStartupStills() {
+    var schedule = SurfaceSchedule()
+    // Two depth-only sends fail before their matching JPEG can be published.
+    XCTAssertEqual(schedule.topic(at: 0, pending: false), "still")
+    XCTAssertEqual(schedule.topic(at: 0.5, pending: false), "still")
+    XCTAssertEqual(schedule.topic(at: 1, pending: false), "still")
+  }
+
+  func testReconnectKeepsOnlyAcknowledgedPairsInTheSameRoom() {
+    var schedule = SurfaceSchedule()
+    schedule.connected(room: "one", sensor: "a")
+    schedule.sending(1)
+    schedule.sending(2)
+    schedule.acknowledge(1)
+    schedule.acknowledge(1)
+    schedule.connected(room: "one", sensor: "a")
+    schedule.acknowledge(2) // stale receipt
+    XCTAssertEqual(schedule.topic(at: 2, pending: false), "still")
+    schedule.sending(3)
+    XCTAssertEqual(schedule.topic(at: 2.5, pending: false), "surface.v1")
+    schedule.acknowledge(3)
+    schedule.connected(room: "one", sensor: "a")
+    XCTAssertNil(schedule.topic(at: 2.6, pending: false))
+    XCTAssertEqual(schedule.topic(at: 3, pending: false), "surface.v1")
+    schedule.connected(room: "two", sensor: "a")
+    XCTAssertEqual(schedule.topic(at: 3.5, pending: false), "still")
+    schedule.sending(4)
+    schedule.sending(5)
+    // Older buildup never acknowledges. Retry both on the next connection.
+    schedule.connected(room: "two", sensor: "a")
+    schedule.sending(6)
+    XCTAssertEqual(schedule.topic(at: 4, pending: false), "still")
+  }
+
   func testSurfacePairCadenceAndBudget() throws {
     var schedule = SurfaceSchedule()
     XCTAssertEqual(schedule.topic(at: 1, pending: false), "still")
+    schedule.sending(1000)
     XCTAssertNil(schedule.topic(at: 1.499, pending: false))
     XCTAssertEqual(schedule.topic(at: 1.5, pending: false), "still")
+    schedule.sending(1500)
     XCTAssertEqual(schedule.topic(at: 2, pending: false), "surface.v1")
     var holding = SurfaceSchedule()
     XCTAssertEqual(holding.topic(at: 0, pending: true), "surface.v1")

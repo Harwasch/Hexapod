@@ -21,6 +21,17 @@
     private let lock = NSLock()
     private var requested: Level?
     private var latest: SurfacePair?
+    private var schedule: SurfaceSchedule
+    var progress: SurfaceSchedule { lock.withLock { schedule } }
+
+    func connected(_ room: Room) {
+      lock.withLock { schedule.connected(room: room.sid?.stringValue, sensor: sensor) }
+    }
+    func topic() -> String? {
+      lock.withLock { schedule.topic(at: ProcessInfo.processInfo.systemUptime, pending: false) }
+    }
+    func sending(_ ms: UInt64) { lock.withLock { schedule.sending(ms) } }
+
     func remember(_ pair: SurfacePair?) { lock.withLock { latest = pair } }
     func room(_ room: Room, participantDidConnect participant: RemoteParticipant) {
       guard let viewer = participant.identity, viewer.stringValue.hasPrefix("viewer:"),
@@ -33,12 +44,19 @@
       }
     }
     var pin: Level? { lock.withLock { requested } }
-    init(sensor: String) { self.sensor = sensor }
+    init(sensor: String, schedule: SurfaceSchedule = SurfaceSchedule()) {
+      self.sensor = sensor
+      self.schedule = schedule
+    }
     func room(
       _ room: Room, participant: RemoteParticipant?, didReceiveData data: Data,
       forTopic topic: String, encryptionType: EncryptionType
     ) {
       guard let identity = participant?.identity else { return }
+      if topic == "still.ack.v1", identity.stringValue.hasPrefix("worker:"),
+        let ms = UInt64(String(decoding: data, as: UTF8.self)) {
+        lock.withLock { schedule.acknowledge(ms) }
+      }
       let viewer = identity.stringValue.hasPrefix("viewer:")
       if viewer, topic == "pin", let value = try? JSONDecoder().decode(Pin.self, from: data),
         value.sensorId == sensor
@@ -101,6 +119,7 @@
           if let view = sample(first, context: context) { burst.keyframes.append(view.frame) }
         }
         var collected = false
+        var surfaces = SurfaceSchedule()
         await RoomStartRetry.run(retry: SceneHTTP.roomRetry, sleep: { delay in
           opening = nil
           if stream { await RoomActivity.shared.update(scanID, streaming: false) }
@@ -154,7 +173,7 @@
           SessionJournal.note(.error(stage: "room", code: code), in: directory)
         }) { final, healthy in
           guard stream else { return }
-          try await join(final, scanID: scanID, preview: preview, opening: opening,
+          try await join(final, scanID: scanID, preview: preview, opening: opening, surfaces: &surfaces,
             context: context, healthy: healthy)
         }
         if stream {
@@ -190,11 +209,12 @@
     }
 
     private static func sendPair(_ pair: SurfacePair, topic: String, room: Room, controls: Controls) async throws {
-      controls.remember(pair)
+      if topic == "still" { controls.sending(pair.ms) }
       try await room.localParticipant.publish(data: pair.depth,
         options: DataPublishOptions(topic: "depth", reliable: true))
       try await room.localParticipant.publish(data: pair.still,
         options: DataPublishOptions(topic: topic, reliable: true))
+      controls.remember(pair)
     }
 
     private static func prepareRoom() throws {
@@ -207,15 +227,17 @@
     }
 
     private static func join(_ grant: RoomGrant, scanID: UUID, preview: RoomPreview,
-      opening: SurfacePair?, context: CIContext,
+      opening: SurfacePair?, surfaces: inout SurfaceSchedule, context: CIContext,
       healthy: (Duration) -> Void) async throws {
       try prepareRoom()
-      let controls = Controls(sensor: String(grant.identity.dropFirst(7)))
+      let controls = Controls(sensor: String(grant.identity.dropFirst(7)), schedule: surfaces)
+      defer { surfaces = controls.progress }
       let room = Room(delegate: controls)
       do {
         try await room.connect(
           url: grant.url, token: grant.token,
           connectOptions: ConnectOptions(autoSubscribe: false, enableMicrophone: false))
+        controls.connected(room)
         try await publish(preview, scanID: scanID, sceneID: grant.sceneId, room: room, controls: controls, alignment: grant.alignment,
           geometry: grant.publishesGeometry, opening: grant.canReuseOpening ? opening : nil, context: context, healthy: healthy)
       } catch {
@@ -233,7 +255,6 @@
       var lastPosition: SIMD3<Float>?
       var lastDirection: SIMD3<Float>?
       var check = ChangeCheck()
-      var surfaces = SurfaceSchedule()
       var report: UInt64 = 0
       var changed: UInt64 = 0
       var current: Level?
@@ -247,12 +268,12 @@
         try await local.publish(data: packet.encode(), options: options)
       }
       // A founding scan need not even wait for the next AR frame or mesh copy.
-      if let opening, let topic = surfaces.topic(at: ProcessInfo.processInfo.systemUptime, pending: false) {
+      if let opening, let topic = controls.topic() {
         try await sendPair(opening, topic: topic, room: room, controls: controls)
       }
       var previousDemand: Level?
       while true {
-        let demand = controls.pin ?? current ?? .scan
+        let demand: Level = room.connectionState == .connected ? (controls.pin ?? current ?? .scan) : .idle
         let delay = demand.previewDelay(after: previousDemand)
         if delay > 0 { try await Task.sleep(for: .seconds(delay)) }
         previousDemand = demand
@@ -262,12 +283,13 @@
         if room.connectionState != .connected {
           connectedSince = nil
           controls.remember(nil)
-          surfaces = SurfaceSchedule()
           if streaming {
             streaming = false
             await RoomActivity.shared.update(scanID, streaming: false)
           }
+          continue
         }
+        if connectedSince == nil { controls.connected(room) }
         let ms = frame.timing.ms
         let difference = frame.image.map { check.difference(luma($0.pixels)) } ?? 0
         let transform = frame.transform
@@ -297,7 +319,7 @@
         // One exposure, one depth send. Do this before awaiting track publication.
         if geometry, let packet = frame.depth {
           if level == .scan, frame.image != nil,
-            let topic = surfaces.topic(at: ProcessInfo.processInfo.systemUptime, pending: false),
+            let topic = controls.topic(),
             let pair = surface(frame, context: context) {
             try await sendPair(pair, topic: topic, room: room, controls: controls)
           } else {

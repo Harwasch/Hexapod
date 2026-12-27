@@ -461,7 +461,11 @@ The JPEG is unrotated sensor-space sRGB, at most 320 pixels wide. Reduce
 its size until the entire message is below 15 KiB or skip the pair. Sample
 at most twice per second during Scan. On viewer arrival, direct the latest
 complete pair to that viewer with `surface.v1`, even for a startup sample.
-Only `still` is eligible for worker storage.
+Only `still` is eligible for worker storage. Buildup acknowledges decoded
+pairs directly to the sensor with reliable `still.ack.v1` (decimal exposure
+`ms` in UTF-8). This confirms receipt, not storage. On reconnect the phone
+uses fresh exposures for unacknowledged startup slots. A new room SID,
+a different sensor or an older worker without receipts needs both slots.
 
 Match by authenticated participant, connection and exact integer `ms`, in
 either order. Keep up to 48 unmatched times per connection and 12 textured

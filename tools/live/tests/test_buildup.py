@@ -431,6 +431,27 @@ async def test_room_uses_roster_and_only_full_mesh_reaches_archive(
         face.kind = "update"
         send("sensor:phone", "mesh", face.encode())
         assert archive.pending["mesh:phone:7"].data == face.encode()
+        room.local_participant.publish_data = AsyncMock()
+        sample = example()
+        message = json.dumps(
+            {
+                "ms": 1000,
+                "pose": sample.pose.tolist(),
+                "k": sample.k.tolist(),
+                "jpeg": scan_still(sample.rgb),
+            }
+        ).encode()
+        send("sensor:phone", "still", message)
+        await asyncio.sleep(0)
+        room.local_participant.publish_data.assert_not_called()
+        depth = Packet("depth", 1000, width=80, height=60, indices=tuple(sample.depth.flat))
+        send("sensor:phone", "depth", depth.encode())
+        monkeypatch.setattr(worker.Builder, "add", AsyncMock())
+        send("sensor:phone", "still", message)
+        await asyncio.gather(*tasks)
+        room.local_participant.publish_data.assert_awaited_once_with(
+            "1000", topic="still.ack.v1", reliable=True, destination_identities=["sensor:phone"]
+        )
         writer.retired.add("phone")
         send("worker:vision", "geometry.v1", body)
         assert len(camera.poses) == 1

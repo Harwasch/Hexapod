@@ -657,6 +657,12 @@ async def run(
         except (aiohttp.ClientError, PublishDataError, TimeoutError):
             logger.warning("Keyframe unavailable")
 
+    async def acknowledge(identity: str, stamp: int) -> None:
+        with contextlib.suppress(PublishDataError, TimeoutError):
+            await room.local_participant.publish_data(
+                str(stamp), topic="still.ack.v1", reliable=True, destination_identities=[identity]
+            )
+
     def schedule(job: Awaitable[None]) -> None:
         task = asyncio.ensure_future(job)
         tasks.add(task)
@@ -694,8 +700,10 @@ async def run(
                 return
             if p.topic == "still":
                 still = camera.still(sid, p.data)
-                if still and camera.selector.accept(still):
-                    schedule(add(still))
+                if still:
+                    schedule(acknowledge(identity, still.ms))
+                    if camera.selector.accept(still):
+                        schedule(add(still))
             else:
                 camera.update(p.topic, p.data)
                 # Fixed RGB-only feeds cannot contribute to RGB-D fusion.
