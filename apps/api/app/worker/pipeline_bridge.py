@@ -53,6 +53,7 @@ def ensure_importable(directory: Path = PIPELINE_DIR) -> None:
 
 ensure_importable()
 
+import mesh_cache  # noqa: E402
 import mesh_estimate  # noqa: E402
 from adapters import FakeAdapter, LocalTransfer, SubprocessAdapter  # noqa: E402
 from alignment import (  # noqa: E402
@@ -161,6 +162,7 @@ __all__ = [
     "live_checkpoint_keys",
     "live_records",
     "load_recipe",
+    "mesh_cache",
     "mesh_estimate",
     "parse_quality_gate",
     "plan_recipe",

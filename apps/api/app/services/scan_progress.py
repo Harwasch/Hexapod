@@ -40,7 +40,7 @@ FAILED_WORDS: dict[str, str] = {
     "texturing": "Texturing failed",
 }
 ALIGNING_STAGES = {"normalize", "pose", "georeference", "align", "mask"}
-MESH_IMPLS = {"textured_mesh", "textured_mesh_lods"}
+MESH_IMPLS = {"textured_mesh", "textured_mesh_lods", "refine_mesh_lods"}
 TEXTURE_PHASES = {"texture", "materials", "export"}
 
 

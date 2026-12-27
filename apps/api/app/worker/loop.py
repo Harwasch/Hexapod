@@ -59,7 +59,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings, get_settings
 from app.db import get_session_factory
-from app.services import scan_build
+from app.services import mesh_reuse, scan_build
 from app.storage import ObjectStorage, build_storage
 from app.storage.factory import build_publish_storage
 from app.worker import steps
@@ -365,7 +365,16 @@ class Worker:
 
     def _reap_every(self, halt: threading.Event, finished: threading.Event) -> None:
         """The reaper's tick, on a thread of its own: a slot may be two hours into a job."""
-        while not finished.wait(self._config.reap_every_s):
+        next_sweep = 0.0
+        while not finished.is_set():
+            if "modal" in self._config.cloud_providers and time.monotonic() >= next_sweep:
+                next_sweep = time.monotonic() + 86400
+                try:
+                    mesh_reuse.sweep(self._storage, self._config.mesh_cache_ttl_days, time.time())
+                except Exception:
+                    log.warning("Private mesh cache sweep interrupted")
+            if finished.wait(self._config.reap_every_s):
+                return
             if halt.is_set():
                 return
             self.reap_abandoned()

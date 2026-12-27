@@ -1,0 +1,48 @@
+import json
+import time
+from datetime import UTC, datetime
+from unittest.mock import Mock
+from uuid import uuid4
+
+from app.models import Capture, CaptureFile
+from app.models.enums import UploadStatus
+from app.models.scene import SceneScan
+from app.services import mesh_reuse, place_retention
+from app.storage import S3Storage
+from app.worker.pipeline_bridge import load_recipe
+
+
+def test_sources_follow_replaced_objects_and_segments() -> None:
+    db, storage = Mock(), Mock()
+    capture = Capture(id=uuid4(), slug="test")
+    capture.files = [CaptureFile(storage_key="archive", status=UploadStatus.COMPLETE)]
+    storage.head_object.return_value.etag = "v1"
+    storage.head_object.return_value.size = 12
+    recipe = load_recipe("photo-mesh")
+    first = mesh_reuse.source(db, storage, capture, recipe)
+    storage.head_object.return_value.etag = "v2"
+    assert first != mesh_reuse.source(db, storage, capture, recipe)
+    assert first != mesh_reuse.source(
+        db, storage, capture, recipe.with_params({"pose": {"colmap": "5"}})
+    )
+
+
+def test_complete_only_and_delete(storage: S3Storage) -> None:
+    now = int(time.time())
+    source = "a" * 64
+    scan = SceneScan(stopped_at=datetime.now(UTC), capture_id=uuid4())
+    receipt = {"created": now, "source": source, "frames": 120}
+    for group in ("core", "surface"):
+        key = f"mesh-cache/{now}/{source}/{group}/" + ("b" * 64)
+        receipt[group] = key
+        storage.put_object(key + "/index.json", json.dumps({"a": 1}).encode(), "application/json")
+        storage.put_object(key + "/files/a", b"A", "application/octet-stream")
+    scan.mesh_cache = receipt
+    assert mesh_reuse.lookup(storage, scan, source, 30, "texture") == receipt
+    assert not mesh_reuse.lookup(storage, scan, source, 0, "texture")
+    storage.delete_object(key + "/files/a")
+    assert not mesh_reuse.lookup(storage, scan, source, 30, "texture")
+    place_retention.delete_scan(Mock(), scan)
+    assert scan.mesh_cache is None
+    mesh_reuse.sweep(storage, 30, now + 31 * 86400)
+    assert not storage.list_objects("mesh-cache/").objects

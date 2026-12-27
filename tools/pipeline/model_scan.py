@@ -109,6 +109,19 @@ def openmvs(ctx: StageContext) -> Path:
             str(int(ctx.param("refine_resolution_level", 0))),
         ],
     ]
+    if ctx.param("_mesh_source"):
+        # Exporting neighbours exits immediately. Read them from the fused scene.
+        mesh.insert(
+            3,
+            [
+                "DensifyPointCloud",
+                "dense.mvs",
+                "--output-view-neighbors-file",
+                "neighbors.txt",
+                "--tower-mode",
+                "0",
+            ],
+        )
     for index, command in enumerate(mesh):
         _progress(ctx, "mesh", index, len(mesh))
         ctx.run(command if index == 0 else [*command, "--max-threads", "4"])

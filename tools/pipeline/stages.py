@@ -4925,6 +4925,18 @@ def textured_mesh(ctx: StageContext) -> StageOutcome:
 
 
 @stage_impl(
+    "refine_mesh_lods",
+    produces=(
+        ArtifactDecl(
+            "real",
+            kind="dir",
+            required_members=("real.json",),
+            stub_members=("real.json",),
+        ),
+    ),
+    summary="Refine a scan mesh, then pack web GLB levels of detail",
+)
+@stage_impl(
     "textured_mesh_lods",
     consumes=("frames", "poses"),
     produces=(

@@ -73,6 +73,7 @@ from app.worker.pipeline_bridge import (
     Workdir,
     execute,
     load_recipe,
+    mesh_cache,
     plan_recipe,
 )
 
@@ -397,6 +398,7 @@ def run(spec: ChildSpec) -> int:
     reporter = _Reporter(workdir)
     try:
         recipe = resolve_recipe(spec.recipe, spec.recipe_dir).with_params(spec.params or {})
+        recipe = mesh_cache.plan(recipe, spec.params or {})
         runners = build_runner_set(spec)
         reap_calls(runners, recipe, workdir, spec.skip)
         execute(
