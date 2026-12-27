@@ -7,7 +7,7 @@
 
   /// Magnify one voxel over the target. Keep the original geometry through all four bins.
   @Test(.tags(.appleOnly), .enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
-  func coverageReachesStripePixels() async throws {
+  func coverageReturnsTheCameraColour() async throws {
     let device = try #require(MTLCreateSystemDefaultDevice())
     let queue = try #require(device.makeCommandQueue())
     let renderer = try ScanMeshRenderer(device: device)
@@ -17,8 +17,9 @@
     descriptor.usage = [.renderTarget, .shaderRead]
     let target = try #require(device.makeTexture(descriptor: descriptor))
     let camera = try #require(device.makeTexture(descriptor: descriptor))
-    let black = [UInt32](repeating: 0, count: 32 * 32)
-    black.withUnsafeBytes {
+    // A pure red camera: uncovered shows its grey (luma x dim), covered its red again.
+    let redCamera = [UInt32](repeating: 0xffff0000, count: 32 * 32)
+    redCamera.withUnsafeBytes {
       camera.replace(region: MTLRegionMake2D(0, 0, 32, 32), mipmapLevel: 0,
         withBytes: $0.baseAddress!, bytesPerRow: 32 * 4)
     }
@@ -49,10 +50,11 @@
       await finish(command)
       reds.append(red(5, 5))
       #expect(red(16, 17) == reds[frame])
-      #expect(red(10, 11) == 0)
+      #expect(red(10, 11) == 255)
     }
-    // The core fades by one quarter per useful bin.
-    #expect(reds == [232, 174, 116, 58, 0])
+    // Need falls by one quarter per useful bin, so the camera's red returns step by step.
+    #expect(reds[0] < 40 && reds[4] == 255)
+    #expect(zip(reds, reds.dropFirst()).allSatisfy { $0 < $1 })
 
     // The same attachment path renders model states with just an edge at green.
     var colours: [SIMD4<UInt16>] = []
@@ -219,60 +221,40 @@
     return pixels(target)
   }
 
-  private let redCore = SIMD4<UInt16>(232, 37, 26, 255)
-  private let whiteEdge = SIMD4<UInt16>(219, 219, 219, 255)
   private let dimmed = SIMD4<UInt16>(110, 110, 110, 255)
+  private func isGrey(_ p: SIMD4<UInt16>) -> Bool { p.x == p.y && p.y == p.z }
 
   @Test(.tags(.appleOnly), .enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
-  func unobservedStripesDimGapsAndHaveWhiteEdgesWithoutMotion() async throws {
+  func unobservedSurfacesTurnGreyAndStayStill() async throws {
     let image = try await overlay(.diagonal)
-    #expect(image[5 * 32 + 5] == redCore)
-    #expect(image[7 * 32 + 7] == whiteEdge)
-    #expect(image[11 * 32 + 10] == dimmed)
+    #expect(image.allSatisfy { $0 == dimmed })
     let later = try await overlay(.diagonal, time: 0.25)
     #expect(image == later)
+    let moving = try await overlay(.move(SIMD3(1, 0, 0)), time: 0.25)
+    #expect(moving == image)
   }
 
   @Test(.tags(.appleOnly), .enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
-  func coverageBoundaryIsTwoSolidRedPixels() async throws {
+  func coverageBoundaryIsATwoPixelWhiteLine() async throws {
     // The oversized triangle interpolates need = x / 64. The 1/8 threshold is x = 8.
     let image = try await overlay(.diagonal, gradient: true)
     for y in 0..<32 {
       let row = y * 32
-      #expect(image[row + 7] == redCore && image[row + 8] == redCore)
-      #expect(image[row + 6] != redCore && image[row + 9] != redCore)
+      #expect(isGrey(image[row + 7]) && isGrey(image[row + 8]))
+      #expect(image[row + 7].x > image[row + 6].x + 20 && image[row + 8].x > image[row + 9].x + 20)
     }
   }
 
   @Test(.tags(.appleOnly), .enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
-  func farSurfaceDrawsOutlinedDots() async throws {
+  func farSurfaceDrawsWhiteDots() async throws {
     let image = try await overlay(.closer)
-    #expect(image[7 * 32 + 7] == redCore)
-    #expect(image[7 * 32 + 11] == whiteEdge && image[11 * 32 + 7] == whiteEdge)
+    #expect(isGrey(image[7 * 32 + 7]) && image[7 * 32 + 7].x > 200)
     #expect(image[7 * 32 + 14] == dimmed && image[14 * 32 + 7] == dimmed)
-    #expect(image[23 * 32 + 23] == redCore)
+    #expect(image[23 * 32 + 23].x > 200)
   }
 
   @Test(.tags(.appleOnly), .enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
-  func stripeCrawlFollowsTheCurrentProjectionAndStopsForReduceMotion() async throws {
-    let right = MeshHint.move(SIMD3(1, 0, 0))
-    let start = try await overlay(right)
-    let later = try await overlay(right, time: 0.25)
-    // White notches travel four drawable pixels to the right in a quarter second.
-    let row = 7 * 32
-    #expect(start[row] == whiteEdge && later[row] == redCore)
-    #expect(start[row + 4] == redCore && later[row + 4] == whiteEdge)
-    #expect(later[row + 28] == redCore)
-    let rotated = simd_float4x4(columns: (SIMD4(0, 1, 0, 0), SIMD4(-1, 0, 0, 0),
-      SIMD4(0, 0, 1, 0), SIMD4(0, 0, 0, 1)))
-    let up = try await overlay(right, time: 0.25, matrix: rotated)
-    #expect(up[28 * 32 + 7] == whiteEdge && up[4 * 32 + 7] == redCore)
-    let still = try await overlay(right, time: 0.25, reduceMotion: true)
-    #expect(still == start)
-  }
-
-  @Test(.tags(.appleOnly), .enabled(if: MTLCreateSystemDefaultDevice() != nil, "Requires Metal"))
-  func coveredFacesPreserveCameraAndHideRearStripes() async throws {
+  func coveredFacesPreserveCameraAndHideRearGrey() async throws {
     let device = try #require(MTLCreateSystemDefaultDevice())
     let queue = try #require(device.makeCommandQueue())
     let renderer = try ScanMeshRenderer(device: device)
@@ -309,7 +291,7 @@
           #expect(gap.y < original[0].y && gap.z < original[0].z)
           #expect(result.allSatisfy { $0.w == original[0].w })
         } else {
-          #expect(result == original, "Covered foreground must hide rear stripes for \(format)")
+          #expect(result == original, "Covered foreground must hide rear grey for \(format)")
         }
       }
     }
