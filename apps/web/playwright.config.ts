@@ -3,6 +3,9 @@ import { defineConfig, devices } from "@playwright/test";
 const chromiumPath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE;
 /** Overridable so two checkouts can run their suites side by side. */
 const port = process.env.E2E_PORT ?? "5173";
+/** The same app built as production builds it, with customer sign-in (scene-sign-in.spec.ts). */
+const signInPort = String(Number(port) + 1000);
+process.env.E2E_SIGN_IN_URL ??= `http://127.0.0.1:${signInPort}`;
 
 /**
  * Software WebGL2: ANGLE on SwiftShader, as every test has always run. `E2E_ANGLE=vulkan`
@@ -49,7 +52,8 @@ const SCENE_SPECS =
  * `--project=firefox --project=webkit --project=iphone`; those browsers need
  * `playwright install firefox webkit` on the machine.
  */
-const CROSS_BROWSER = /(^|[\\/])(scene-simulator|scene-robot|scene-states|scene-index)\.spec\.ts$/;
+const CROSS_BROWSER =
+  /(^|[\\/])(scene-simulator|scene-robot|scene-states|scene-index|scene-sign-in)\.spec\.ts$/;
 
 /**
  * End-to-end tests run against the Vite dev server with the catalog API
@@ -128,10 +132,14 @@ export default defineConfig({
       testMatch: CROSS_BROWSER,
     },
   ],
-  webServer: {
-    command: `pnpm exec vite --host 127.0.0.1 --port ${port} --strictPort`,
-    url: `http://127.0.0.1:${port}`,
+  webServer: [
+    { port, env: {} },
+    { port: signInPort, env: { VITE_NEON_AUTH_URL: "/neon-auth" } },
+  ].map((server) => ({
+    command: `pnpm exec vite --host 127.0.0.1 --port ${server.port} --strictPort`,
+    url: `http://127.0.0.1:${server.port}`,
+    env: server.env,
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,
-  },
+  })),
 });

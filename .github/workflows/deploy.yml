@@ -404,9 +404,9 @@ jobs:
           if [ -z "${VITE_OFFLINE_CATALOG_URL}" ]; then
             echo "::warning::no offline catalog URL: the console has no fallback catalogue when the API is down."
           fi
-          # Customer sign-in: the web app and the API must name the same Neon Auth.
-          VITE_NEON_AUTH_URL=$(sed -n 's/^ *CUSTOMER_AUTH_BASE_URL *= *"\(.*\)"/\1/p' fly.toml | head -1)
-          export VITE_NEON_AUTH_URL
+          # Customer sign-in goes through functions/neon-auth/ on this site, which forwards to
+          # the Neon Auth the API trusts (pinned below).
+          grep -q '^ *CUSTOMER_AUTH_BASE_URL *= *"https://' fly.toml && export VITE_NEON_AUTH_URL=/neon-auth
           VITE_API_BASE_URL="$api" pnpm --filter @twin/web build
           # The origin is inlined into the bundle; not finding it there is the bug above.
           grep -rqF "$api" apps/web/dist/assets || { echo "::error::$api is not in the built bundle"; exit 1; }
@@ -441,6 +441,13 @@ jobs:
           grep -qxF "TILE_PROXY_HOST = \"${host}\"" wrangler.toml \
             || { echo "::error::could not write TILE_PROXY_HOST into wrangler.toml"; exit 1; }
           echo "the tile proxy serves https://${host} and nothing else."
+      - name: Pin the sign-in proxy to the API's Neon Auth
+        run: |
+          set -euo pipefail
+          url=$(sed -n 's/^ *CUSTOMER_AUTH_BASE_URL *= *"\(.*\)"/\1/p' fly.toml | head -1)
+          sed -i "s|^NEON_AUTH_URL = .*$|NEON_AUTH_URL = \"${url}\"|" wrangler.toml
+          grep -qxF "NEON_AUTH_URL = \"${url}\"" wrangler.toml \
+            || { echo "::error::could not write NEON_AUTH_URL into wrangler.toml"; exit 1; }
       # wrangler from npm rather than a third-party action, for the reason flyctl is
       # installed by hand above. `--branch main` marks this a production deployment;
       # without it wrangler infers a preview from the current branch name.

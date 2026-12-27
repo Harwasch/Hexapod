@@ -804,6 +804,7 @@ article,
   display: flex;
   gap: 7px;
   align-items: center;
+  min-height: 44px;
   padding: 8px 14px;
   border-radius: 9px;
   border: 1px solid #353c46;
