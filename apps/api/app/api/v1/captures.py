@@ -6,6 +6,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, BackgroundTasks, Query, Request, Response, status
 from fastapi.responses import RedirectResponse
+from sqlalchemy.orm import sessionmaker
 
 from app.api import gate
 from app.api.deps import (
@@ -44,6 +45,7 @@ from app.services import (
     browser_scan,
     bundle_segments,
     capture_bundles,
+    live_photos,
     phone_access,
     scan_build,
     upload_diff,
@@ -332,8 +334,10 @@ def complete_segment(
     db: DbSession,
     storage: Storage,
     request: Request,
+    background: BackgroundTasks,
+    settings: SettingsDep,
 ) -> SegmentRead:
-    return bundle_segments.finish(
+    done = bundle_segments.finish(
         db,
         storage,
         bundle_id,
@@ -342,6 +346,10 @@ def complete_segment(
         device_hash(request),
         phone=request.state.api_credential == "phone",
     )
+    if bundle_segments.photos_enabled():
+        factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
+        background.add_task(live_photos.publish, factory, storage, settings, bundle_id, segment_id)
+    return done
 
 
 @router.put(

@@ -54,6 +54,7 @@ def ensure_importable(directory: Path = PIPELINE_DIR) -> None:
 ensure_importable()
 
 import mesh_estimate  # noqa: E402
+import phone_depth  # noqa: E402
 from adapters import FakeAdapter, LocalTransfer, SubprocessAdapter  # noqa: E402
 from alignment import (  # noqa: E402
     DEFAULT_MAX_FRAMES as DEFAULT_ALIGN_MAX_FRAMES,
@@ -166,6 +167,7 @@ __all__ = [
     "mesh_estimate",
     "paint_gaps",
     "parse_quality_gate",
+    "phone_depth",
     "plan_recipe",
     "rates_from_env",
     "read_live_payload",
