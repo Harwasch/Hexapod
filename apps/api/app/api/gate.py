@@ -87,6 +87,7 @@ PUBLIC = _compile(
         ("GET", V1 + "/health/live"),
         ("GET", V1 + "/openapi.json"),
         ("GET", V1 + "/docs"),
+        ("POST", V1 + "/tapo/device"),
         ("POST", V1 + "/places/pairing/browser"),
         ("POST", V1 + "/places/pairing/browser/poll"),
         ("POST", V1 + "/public/parcels/near"),
@@ -131,7 +132,23 @@ _PLACE = V1 + "/places/{scene_id}"
 _SCAN = _SCENE + "/scans/{scan_id}"
 #: What a signed-in customer may do. Every id in these paths is owner-checked below,
 #: and list routes filter by owner (scenes.scenes, scenes.active_scenes).
+# A support grant or the live service's broad scene scope cannot install,
+# inspect or revoke someone's bridge. Preview precedes choosing the place.
+_BRIDGE_MANAGEMENT = [
+    ("POST", V1 + "/tapo/preview"),
+    ("GET", _SCENE + "/tapo"),
+    ("POST", _SCENE + "/tapo"),
+    ("DELETE", _SCENE + "/tapo"),
+    ("POST", _SCENE + "/tapo/device"),
+]
+_CALIBRATE = ("PUT", _SCENE + "/sensors/{sensor_id}/calibration")
+_OWNER_ONLY = _compile(_BRIDGE_MANAGEMENT)
+_PLACEMENT = _compile([_CALIBRATE])
+
 CUSTOMER_ROUTES = [
+    *_BRIDGE_MANAGEMENT,
+    _CALIBRATE,
+    ("POST", _PLACE + "/browser-camera"),
     ("GET", V1 + "/me"),
     ("DELETE", V1 + "/me"),
     ("POST", V1 + "/me/age"),
@@ -234,6 +251,8 @@ DEVICE_ROUTES = [
     ("GET", _SCAN + "/improve-options"),
     ("GET", _SCAN + "/progress"),
     ("POST", _SCAN + "/upload-progress"),
+    ("POST", V1 + "/tapo/poll"),
+    ("GET", V1 + "/tapo/status"),
     ("POST", V1 + "/tapo/exchange"),
     ("POST", V1 + "/tapo/lease"),
     ("POST", V1 + "/tapo/publish"),
@@ -511,13 +530,22 @@ def gate(
     if caller.kind == "place-key":
         assert caller.place_key is not None
         place_keys.allow(caller.place_key, method, path, request.path_params)
+    owner_only = _matches(_OWNER_ONLY, method, path)
+    placement = _matches(_PLACEMENT, method, path)
+    if (owner_only or (placement and caller.kind != "service")) and caller.kind not in (
+        "operator",
+        "customer",
+    ):
+        raise ForbiddenError("Only the place owner can do this.")
     if caller.kind == "service":
         if not _matches(SERVICE_SCOPES[caller.service or ""], method, path):
             raise ForbiddenError("Outside this service's scope.")
         return
     params = dict(request.path_params)
     if any(slot in params for slot in _SLOTS):
-        _check_owners(lazy(), caller, params, method, path)
+        _check_owners(
+            lazy(), caller, params, method, path, allow_support=not (owner_only or placement)
+        )
     if caller.kind == "customer":
         kind = next((k for k, routes in _COSTLY.items() if _matches(routes, method, path)), None)
         if kind is not None:
@@ -558,13 +586,19 @@ def _credential_holds(
 
 
 def _check_owners(
-    db: Session, caller: Caller, params: dict[str, object], method: str, path: str
+    db: Session,
+    caller: Caller,
+    params: dict[str, object],
+    method: str,
+    path: str,
+    *,
+    allow_support: bool = True,
 ) -> None:
     for slot, value, owner in owners_of(db, params):
         if owner == caller.owner_id:
             continue
         # The modeling worker runs on our personal plans: a support grant is not for it.
-        granted = caller.founder and caller.kind != "agent"
+        granted = allow_support and caller.founder and caller.kind != "agent"
         place = _place_of(db, slot, value) if granted else None
         grant = _grant(db, place, owner) if place is not None else None
         if grant is None:

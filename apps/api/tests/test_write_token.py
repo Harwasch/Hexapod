@@ -52,6 +52,8 @@ GATING_SCHEMES = {
 #: `POST /reports` is the /report page, asked for by the launch coordinator on 2026-12-27 as part
 #: of the public launch; its list is read with the write token too.
 PUBLIC_OPERATIONS = {
+    # Harrison's bridge flow starts before sign-in. Only the operator can approve.
+    "POST /api/v1/tapo/device",
     "POST /api/v1/places/pairing/browser",
     "POST /api/v1/places/pairing/browser/poll",
     "POST /api/v1/public/parcels/near",

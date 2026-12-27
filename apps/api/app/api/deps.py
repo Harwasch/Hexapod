@@ -311,6 +311,7 @@ _PHONE_OPERATION_PATTERNS = tuple(
 # Keep them out of PHONE_OPERATIONS: a phone key grants none of these rights.
 _TAPO_BEARER_LENGTHS = {
     "/api/v1/tapo/exchange": 32,
+    "/api/v1/tapo/poll": 43,
     "/api/v1/tapo/publish": 43,
     "/api/v1/tapo/lease": 43,
 }

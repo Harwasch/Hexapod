@@ -628,9 +628,18 @@ def retire(scene_id: UUID, sensor_id: UUID, db: DbSession) -> None:
 
 @router.put("/{scene_id}/sensors/{sensor_id}/calibration", dependencies=operator)
 def calibrate(
-    scene_id: UUID, sensor_id: UUID, value: s.CalibrationCreate, db: DbSession
+    request: Request,
+    scene_id: UUID,
+    sensor_id: UUID,
+    value: s.CalibrationCreate,
+    db: DbSession,
+    expected_version: Annotated[int | None, Query(alias="expectedVersion", ge=0)] = None,
 ) -> s.CalibrationRead:
     row = sensor(db, scene_id, sensor_id, lock=True)
+    if gate.caller_of(request).kind == "service" and value.method == "manual":
+        raise ForbiddenError("Only the place owner can save a manual pose.")
+    if expected_version is not None and row.calibration_version != expected_version:
+        raise ConflictError("Calibration changed")
     row.calibration_version += 1
     cal = Calibration(sensor_id=row.id, version=row.calibration_version, data=value.model_dump())
     db.add(cal)
@@ -850,6 +859,7 @@ def revise(scene_id: UUID, value: s.RevisionCreate, db: DbSession) -> s.Revision
 def snapshot(
     scene_id: UUID,
     db: SnapshotReader,
+    settings: SettingsDep,
     at: AwareDatetime | None = None,
     as_believed_at: AwareDatetime | None = None,
 ) -> s.Snapshot:
@@ -962,6 +972,7 @@ def snapshot(
         result.quality = current.quality if current else None
         result.build_job_id = current.build_job_id if current else None
     return s.Snapshot(
+        browser_camera_enabled=settings.browser_camera_enabled,
         scans=ordered,
         scene=result,
         sensors=[sensor for sensor in roster if sensor.id not in moved_later],

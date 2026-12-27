@@ -3238,6 +3238,19 @@
             "title": "Quality",
             "type": "number"
           },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
           "registration": {
             "anyOf": [
               {
@@ -3360,6 +3373,19 @@
             "minimum": 0.0,
             "title": "Quality",
             "type": "number"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
           },
           "registration": {
             "anyOf": [
@@ -6062,6 +6088,23 @@
         "title": "Comparison",
         "type": "object"
       },
+      "Computer": {
+        "additionalProperties": false,
+        "properties": {
+          "computer": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9 _-]+$",
+            "title": "Computer",
+            "type": "string"
+          }
+        },
+        "required": [
+          "computer"
+        ],
+        "title": "Computer",
+        "type": "object"
+      },
       "ConsistencyRequest": {
         "additionalProperties": false,
         "properties": {
@@ -6844,6 +6887,37 @@
           "betterAvailable"
         ],
         "title": "DatumShift",
+        "type": "object"
+      },
+      "Decision": {
+        "additionalProperties": false,
+        "properties": {
+          "approve": {
+            "title": "Approve",
+            "type": "boolean"
+          },
+          "confirmDifferentNetwork": {
+            "default": false,
+            "title": "Confirmdifferentnetwork",
+            "type": "boolean"
+          },
+          "requestId": {
+            "maxLength": 43,
+            "minLength": 43,
+            "title": "Requestid",
+            "type": "string"
+          },
+          "wordMatches": {
+            "default": false,
+            "title": "Wordmatches",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "requestId",
+          "approve"
+        ],
+        "title": "Decision",
         "type": "object"
       },
       "DedupeRequest": {
@@ -11378,6 +11452,38 @@
           "stale"
         ],
         "title": "InvestigationRead",
+        "type": "object"
+      },
+      "Invitation": {
+        "additionalProperties": false,
+        "properties": {
+          "computer": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9 _-]+$",
+            "title": "Computer",
+            "type": "string"
+          },
+          "poll": {
+            "title": "Poll",
+            "type": "string"
+          },
+          "requestId": {
+            "title": "Requestid",
+            "type": "string"
+          },
+          "word": {
+            "title": "Word",
+            "type": "string"
+          }
+        },
+        "required": [
+          "computer",
+          "word",
+          "requestId",
+          "poll"
+        ],
+        "title": "Invitation",
         "type": "object"
       },
       "InvitationCreate": {
@@ -18498,6 +18604,38 @@
           "ref"
         ],
         "title": "MaskReference",
+        "type": "object"
+      },
+      "Match": {
+        "additionalProperties": false,
+        "properties": {
+          "ageSeconds": {
+            "title": "Ageseconds",
+            "type": "integer"
+          },
+          "computer": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9 _-]+$",
+            "title": "Computer",
+            "type": "string"
+          },
+          "differentNetwork": {
+            "title": "Differentnetwork",
+            "type": "boolean"
+          },
+          "word": {
+            "title": "Word",
+            "type": "string"
+          }
+        },
+        "required": [
+          "computer",
+          "word",
+          "differentNetwork",
+          "ageSeconds"
+        ],
+        "title": "Match",
         "type": "object"
       },
       "MatchScan": {
@@ -29322,6 +29460,11 @@
       "Snapshot": {
         "additionalProperties": false,
         "properties": {
+          "browserCameraEnabled": {
+            "default": false,
+            "title": "Browsercameraenabled",
+            "type": "boolean"
+          },
           "elements": {
             "items": {
               "$ref": "#/components/schemas/ElementRead"
@@ -32095,6 +32238,22 @@
         "title": "TextEmbedding",
         "type": "object"
       },
+      "Ticket": {
+        "additionalProperties": false,
+        "properties": {
+          "requestId": {
+            "maxLength": 43,
+            "minLength": 43,
+            "title": "Requestid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "requestId"
+        ],
+        "title": "Ticket",
+        "type": "object"
+      },
       "TilePart": {
         "additionalProperties": false,
         "properties": {
@@ -32659,6 +32818,37 @@
           "revision"
         ],
         "title": "VersionReference",
+        "type": "object"
+      },
+      "Waiting": {
+        "additionalProperties": false,
+        "properties": {
+          "state": {
+            "enum": [
+              "pending",
+              "denied",
+              "expired",
+              "approved"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "Waiting",
         "type": "object"
       },
       "WeakArea": {
@@ -59763,6 +59953,23 @@
               "title": "Sensor Id",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "expectedVersion",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expectedversion"
+            }
           }
         ],
         "requestBody": {
@@ -60247,6 +60454,87 @@
           }
         ],
         "summary": "Pair",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/scenes/{scene_id}/tapo/device": {
+      "post": {
+        "operationId": "decide_api_v1_scenes__scene_id__tapo_device_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scene_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scene Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Decision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Decide",
         "tags": [
           "scenes"
         ]
@@ -62199,6 +62487,77 @@
         ]
       }
     },
+    "/api/v1/tapo/device": {
+      "post": {
+        "operationId": "start_device_api_v1_tapo_device_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Computer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invitation"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "summary": "Start Device",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
     "/api/v1/tapo/exchange": {
       "post": {
         "operationId": "exchange_api_v1_tapo_exchange_post",
@@ -62324,6 +62683,148 @@
         ]
       }
     },
+    "/api/v1/tapo/poll": {
+      "post": {
+        "operationId": "poll_device_api_v1_tapo_poll_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Waiting"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "tapoCode": []
+          }
+        ],
+        "summary": "Poll Device",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/tapo/preview": {
+      "post": {
+        "operationId": "preview_api_v1_tapo_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Ticket"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Match"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "writeToken": []
+          }
+        ],
+        "summary": "Preview",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
     "/api/v1/tapo/publish": {
       "post": {
         "operationId": "publish_api_v1_tapo_publish_post",
@@ -62389,6 +62890,72 @@
           }
         ],
         "summary": "Publish",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/tapo/status": {
+      "get": {
+        "operationId": "device_status_api_v1_tapo_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Paired"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "tapoBridge": []
+          }
+        ],
+        "summary": "Device Status",
         "tags": [
           "scenes"
         ]
