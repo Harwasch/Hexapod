@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from datetime import UTC, datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -41,10 +42,19 @@ def test_anyone_reports_and_only_the_write_token_reads(client: TestClient) -> No
     assert client.get(URL).status_code == 401
     listed = client.get(URL, headers=AUTH)
     assert listed.headers["cache-control"] == "private, no-store"
-    assert [(r["place"], r["reason"], r["email"]) for r in listed.json()] == [
+    # Both rows share the test transaction's clock, so their order is tested below.
+    assert {(r["place"], r["reason"], r["email"]) for r in listed.json()} == {
         ("", "Broken", "ada@example.com"),
         ("Old barn", "My house\nis in it", None),
-    ]
+    }
+
+
+def test_the_newest_report_is_listed_first(client: TestClient, db: Session) -> None:
+    for day in (2, 3, 1):
+        db.add(Report(reason=str(day), created_at=datetime(2026, 12, day, tzinfo=UTC)))
+    db.commit()
+    listed = client.get(URL, headers=AUTH, params={"limit": 2}).json()
+    assert [r["reason"] for r in listed] == ["3", "2"]
 
 
 def test_the_list_is_closed_with_no_token_configured(db: Session, clock: Clock) -> None:

@@ -47,10 +47,13 @@ GATING_SCHEMES = {
 #: POST only because its body is a GeoJSON point; it reads county services and writes nothing.
 #: `POST /scan-requests` is the landing page's request form, approved by Harrison on 2026-10-20
 #: ("scan requests go to our own API and database"); its list is read with the write token.
+#: `POST /reports` is the /report page, asked for by the launch coordinator on 2026-12-27 as part
+#: of the public launch; its list is read with the write token too.
 PUBLIC_OPERATIONS = {
     "POST /api/v1/places/pairing/browser",
     "POST /api/v1/places/pairing/browser/poll",
     "POST /api/v1/public/parcels/near",
+    "POST /api/v1/reports",
     "POST /api/v1/scan-requests",
 }
 
