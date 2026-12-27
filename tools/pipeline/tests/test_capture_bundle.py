@@ -389,7 +389,9 @@ def test_seed_uses_database_image_ids_and_per_frame_calibration(tmp_path: Path) 
     np.testing.assert_array_equal(np.frombuffer(params, dtype="<f8"), [600, 520, 160, 120])
 
 
-def normalized_bundle(tmp_path: Path, records: list[dict[str, Any]], **params: Any) -> Path:
+def normalized_bundle(
+    tmp_path: Path, records: list[dict[str, Any]], impl: str = "ffmpeg_frames", **params: Any
+) -> Path:
     from test_normalize import make_clip
 
     from conftest import make_recipe
@@ -417,7 +419,7 @@ def normalized_bundle(tmp_path: Path, records: list[dict[str, Any]], **params: A
         [
             {
                 "id": "normalize",
-                "impl": "ffmpeg_frames",
+                "impl": impl,
                 "params": {"capture_bundle": True, **params},
             }
         ],
@@ -455,6 +457,22 @@ def test_normalize_keeps_every_frame_at_native_size(tmp_path: Path) -> None:
     )
     assert stages._sole_location(ctx, ()) == (37.002, -122, 102)
     assert stages._video_location_accuracy(ctx) == 5
+
+
+def test_phone_frames_also_saves_the_lidar_of_each_kept_frame(tmp_path: Path) -> None:
+    records = [frame(i) for i in range(4)]
+    out = normalized_bundle(tmp_path, records, impl="phone_frames")
+    names = [f["name"] for f in json.loads((out / "frames_meta.json").read_text())["frames"]]
+    with_depth = {
+        Path(name).stem
+        for name, record in zip(names, records, strict=True)
+        if isinstance(record.get("depth"), dict)
+    }
+    assert with_depth
+    with np.load(out / "lidar.npz") as lidar:
+        assert {key.split(".")[0] for key in lidar.files} == with_depth
+        one = sorted(with_depth)[0]
+        assert lidar[f"{one}.depth"].shape == lidar[f"{one}.confidence"].shape
 
 
 def moving(index: int, x: float, yaw_deg: float = 0.0) -> dict[str, Any]:

@@ -142,7 +142,7 @@ def test_progress_walks_the_step_bar(client: TestClient, db: Session) -> None:
     rows = [
         JobStep(job_id=job.id, stage_id=stage, ordinal=i, impl=impl, status=RunStatus.NOT_STARTED)
         for i, (stage, impl) in enumerate(
-            [("normalize", "ffmpeg_frames"), ("pose", "colmap"), ("mesh", "textured_mesh_lods")]
+            [("normalize", "phone_frames"), ("pose", "colmap"), ("mesh", "textured_mesh_lods")]
         )
     ]
     db.add_all(rows)
@@ -852,7 +852,7 @@ def test_a_cancelled_build_names_the_step_it_stopped_in(
     )
     db.add(job)
     db.flush()
-    stages = [("normalize", "ffmpeg_frames"), ("pose", "colmap"), ("mesh", "textured_mesh_lods")]
+    stages = [("normalize", "phone_frames"), ("pose", "colmap"), ("mesh", "textured_mesh_lods")]
     for i, (stage, impl) in enumerate(stages):
         status = (
             RunStatus.COMPLETE

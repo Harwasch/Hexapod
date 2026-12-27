@@ -3,8 +3,9 @@
 #
 # Frames from the scan video, bounded for a 3-5 minute phone scan (`max_frames`, after a
 # motion gate), ARKit poses refined by COLMAP (the model-reconstruct pose stage), then
-# OpenMVS dense cloud, surface, refinement and texture (`model_scan.openmvs`) packed as web
-# GLB levels (`mesh_lods.py`). The API worker publishes `real/real.json` into the scan's
+# OpenMVS depth maps with their holes filled from the phone's LiDAR, a surface built at the
+# published size and its texture (`model_scan.openmvs`), packed as web GLB levels
+# (`mesh_lods.py`). The API worker publishes `real/real.json` into the scan's
 # place as `layer: real, class: mesh-lod` elements (apps/api/app/worker/mesh_publish.py).
 #
 # Make it better (apps/api/app/services/scan_improve.py, tools/pipeline/mesh_estimate.py)
@@ -18,7 +19,8 @@ inputs: [upload]
 
 stages:
   - id: normalize
-    impl: ffmpeg_frames
+    # The video frames, plus each one's LiDAR for the mesh stage.
+    impl: phone_frames
     params:
       capture_bundle: true
       max_frames: 350
@@ -40,6 +42,12 @@ stages:
     impl: textured_mesh_lods
     params:
       backend: openmvs
+      fill_lidar: true
+      # The size the web gets, built directly and not refined: refining a bigger surface and
+      # simplifying it afterwards left thousands of pinholes.
+      surface_triangles: 1000000
+      refine: false
+      threads: 8
       # Depth at half the 1920x1440 frame; full resolution is the Make it better detail.
       densify_resolution_level: 1
       refine_resolution_level: 1

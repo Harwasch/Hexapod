@@ -159,7 +159,7 @@ def test_gpu_functions_reserve_cpu_and_size_their_thread_pools_to_it() -> None:
     assert cores >= 2.0 and memory >= 4096
     source = APP.read_text(encoding="utf-8")
     assert source.count("cpu=GPU_CPU_CORES") == 2
-    assert source.count("cpu=(GPU_CPU_CORES, 4)") == 1
+    assert source.count("cpu=(GPU_CPU_CORES, 8)") == 1
     assert source.count("memory=GPU_MEMORY_MIB") == 3
     assert "**THREAD_ENV" in source
     for variable in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):

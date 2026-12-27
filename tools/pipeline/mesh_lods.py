@@ -298,7 +298,7 @@ def build(ctx: StageContext) -> StageOutcome:
                 "--max-texture-size",
                 str(coarse_texture),
                 "--max-threads",
-                "4",
+                str(int(ctx.param("threads", 4))),
             ]
         )
         single_atlas(work / "coarse.obj", work / "lod0.obj", coarse_texture)
