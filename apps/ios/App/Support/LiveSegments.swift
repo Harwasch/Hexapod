@@ -51,7 +51,7 @@ actor LiveSegments {
   private let now: @Sendable () -> ContinuousClock.Instant
   private let sleep: @Sendable (Duration) async throws -> Void
   private var pending: [String] = []
-  private let photos: Bool
+  nonisolated let phoneOptedIn: Bool
   private let startedAt: ContinuousClock.Instant
   private var advertised = false
   private var abandoned = false
@@ -74,7 +74,7 @@ actor LiveSegments {
     policy: Policy = Policy(), photos: Bool = false,
     now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
     sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
-    self.photos = photos
+    phoneOptedIn = photos
     self.bundle = bundle
     base = api.appendingPathComponent("captures/bundles/" + bundleID.uuidString.lowercased() + "/segments")
     self.token = token
@@ -303,7 +303,7 @@ actor LiveSegments {
     let (started, beginReply) = try await transport.data(for: begin)
     try Self.check(beginReply.statusCode)
     let reply = try JSONDecoder().decode(Started.self, from: started)
-    if photos, !stopped, !abandoned {
+    if phoneOptedIn, !stopped, !abandoned {
       advertised = beginReply.value(forHTTPHeaderField: "X-Hex-Phone-Photos") == "1"
       if !advertised {
         clearPhotos()

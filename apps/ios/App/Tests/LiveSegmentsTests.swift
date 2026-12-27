@@ -232,6 +232,22 @@ private func drain(_ live: LiveSegments, until count: Int) async throws {
 }
 
 @Test(arguments: [false, true], [false, true])
+func recordingOffersOnlyEligibleFramesWithBothSwitches(phone: Bool, server: Bool) {
+  func offers(_ frame: CaptureFrame, model: Bool = false, video: Bool = true) -> Bool {
+    shouldOfferScanPhoto(frame, model: model, recordVideo: video, phone: phone, server: server)
+  }
+  var frame = depthFrame(0)
+  #expect(offers(frame) == (phone && server))
+  #expect(!offers(frame, model: true))
+  #expect(!offers(frame, video: false))
+  frame.trackingState = "limited"
+  #expect(!offers(frame))
+  frame.trackingState = "normal"
+  frame.depth = nil
+  #expect(!offers(frame))
+}
+
+@Test(arguments: [false, true], [false, true])
 func livePhotoRequiresBothSwitches(phone: Bool, server: Bool) async throws {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   defer { try? FileManager.default.removeItem(at: root) }

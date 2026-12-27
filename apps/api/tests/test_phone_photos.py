@@ -74,6 +74,21 @@ def test_diff_pins_optional_objects_without_reading_or_omitting_them(
     assert db.commit.call_count == int(pin)
 
 
+def test_diff_off_leaves_even_a_complete_photo_set_unpromised(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("HEX_PHONE_PHOTOS", raising=False)
+    photos = [segment(str(i), i) for i in range(120)]
+    monkeypatch.setattr(upload_diff, "owns_segments", Mock(return_value=True))
+    monkeypatch.setattr(bundle_segments, "complete", Mock(return_value=photos))
+    db, storage = Mock(), Mock()
+    files = [BundleMember(path="depth_00000012.u8", bytes=30, sha256="a" * 64)]
+    assert upload_diff.held(db, storage, uuid.uuid4(), files, "mine", phone=True) == []
+    assert not any(photo.promised for photo in photos)
+    db.commit.assert_not_called()
+    assert not storage.mock_calls
+
+
 @pytest.mark.parametrize(
     "enabled,recipe,count,expected",
     [

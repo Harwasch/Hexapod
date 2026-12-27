@@ -1,3 +1,10 @@
+import Capture
+
+func shouldOfferScanPhoto(_ frame: Capture.CaptureFrame, model: Bool, recordVideo: Bool,
+  phone: Bool, server: Bool) -> Bool {
+  phone && server && !model && recordVideo && frame.depth != nil && frame.trackingState == "normal"
+}
+
 enum ModelStillEncoding {
   static let jpegQuality = 0.95
 }
@@ -10,7 +17,6 @@ enum ModelStillEncoding {
   import CoreVideo
   import ImageIO
   import PhoneTrain
-  import Capture
   import Foundation
 
   /// ARFrame and pixel buffers are immutable snapshots. Only a reserved queue slot retains one.
@@ -377,8 +383,8 @@ enum ModelStillEncoding {
       segments?.closed(files.map(\.name))
       // Never wait on scoring, encoding or the network. Keep at most the
       // current scorer and one possible peak alive alongside the recorder.
-      if !model, recordVideo, metadata.depth != nil, metadata.trackingState == "normal",
-        let live = segments, live.acceptsPhotos {
+      if let live = segments, shouldOfferScanPhoto(metadata, model: model, recordVideo: recordVideo,
+        phone: live.phoneOptedIn, server: live.acceptsPhotos) {
         if photos == nil {
           let encoder = CameraPhotoEncoder()
           photos = BackgroundWriter(capacity: 1) { photo in await encoder.offer(photo, to: live) }
