@@ -25,8 +25,6 @@ from contracts import StageContext, StageOutcome
 from global_sfm import KEEP
 
 MIN_TRACKED_FRAMES = 10
-
-
 MIN_PHONE_PHOTOS = 120
 MAX_PHONE_PHOTOS = 350
 
@@ -59,30 +57,33 @@ def _phone_photos(ctx: StageContext, capture: bundle.Bundle, frames: Path) -> li
     if os.getenv("HEX_PHONE_PHOTOS") != "1":
         ctx.log("normalize: video (phone photos disabled)")
         return None
-    if ctx.param("focus") is not None:
-        ctx.log("normalize: video (focus selection requested)")
-        return None
     try:
         live = ctx.input("upload") / bundle.LIVE_DIR
         paths = sorted(live.glob("*.hexphoto"))
         if not MIN_PHONE_PHOTOS <= len(paths) <= MAX_PHONE_PHOTOS:
             raise ValueError(f"{len(paths)} photos outside admission range")
         # No optional bytes can leak into video fallback, even on the last bad JPEG.
-        with tempfile.TemporaryDirectory(dir=frames.parent) as tmp:
+        with tempfile.TemporaryDirectory(dir=frames.parent, ignore_cleanup_errors=True) as tmp:
             staging = Path(tmp)
             seen: set[int] = set()
+            digests: set[str] = set()
             for path in paths:
-                index, jpeg = bundle.phone_photo(path, capture)
-                if index in seen:
-                    raise ValueError("duplicate phone photo index")
+                index, digest, jpeg = bundle.phone_photo(path, capture)
+                if index in seen or digest in digests:
+                    raise ValueError("duplicate phone photo or frame index")
                 seen.add(index)
+                digests.add(digest)
                 (staging / str(index)).write_bytes(jpeg)
             indices = sorted(seen)
-            limit = int(ctx.param("max_frames", MAX_PHONE_PHOTOS))
-            if limit < MIN_PHONE_PHOTOS:
-                raise ValueError("frame budget below photo threshold")
-            if limit < len(indices):
-                indices = [indices[i] for i in np.linspace(0, len(indices) - 1, limit, dtype=int)]
+            selected = select_frames(
+                [capture.frames[i] for i in indices],
+                int(ctx.param("max_frames", MAX_PHONE_PHOTOS)),
+                focus=focus_of(ctx.param("focus")),
+                reach_m=float(ctx.param("focus_reach_m", FOCUS_REACH_M)),
+            )
+            indices = [indices[i] for i in selected]
+            if len(indices) < MIN_PHONE_PHOTOS:
+                raise ValueError("too few photos after focus and frame limits")
             _coverage(capture, indices)
             ready = staging / "ready"
             ready.mkdir()

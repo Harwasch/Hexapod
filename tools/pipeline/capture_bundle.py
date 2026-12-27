@@ -757,7 +757,7 @@ def segment_members(data: bytes) -> dict[str, bytes]:
     raise ValueError("missing segment trailer")
 
 
-def phone_photo(path: Path, capture: Bundle) -> tuple[int, bytes]:
+def phone_photo(path: Path, capture: Bundle) -> tuple[int, str, bytes]:
     """Read one optional segment. Only the validated archive supplies camera/depth data."""
     if path.is_symlink() or not path.is_file():
         raise ValueError("invalid photo segment")
@@ -782,7 +782,8 @@ def phone_photo(path: Path, capture: Bundle) -> tuple[int, bytes]:
     ):
         raise ValueError("photo does not match a tracked RGB-D frame")
     jpeg = members[name]
-    if metadata.get("sha256") != hashlib.sha256(jpeg).hexdigest():
+    digest = hashlib.sha256(jpeg).hexdigest()
+    if metadata.get("sha256") != digest:
         raise ValueError("photo digest mismatch")
     with Image.open(io.BytesIO(jpeg), formats=["JPEG"]) as image:
         if (
@@ -794,7 +795,7 @@ def phone_photo(path: Path, capture: Bundle) -> tuple[int, bytes]:
         ):
             raise ValueError("photo is not native sensor RGB")
         image.load()
-    return index, jpeg
+    return index, digest, jpeg
 
 
 def fill_from_segments(

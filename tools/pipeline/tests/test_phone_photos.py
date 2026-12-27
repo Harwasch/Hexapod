@@ -24,7 +24,8 @@ def photo(path: Path, row: dict[str, Any], fault: str = "") -> bytes:
     buffer = io.BytesIO()
     i = row["index"]
     size = (32, 24) if fault == "dimensions" else (320, 240)
-    Image.new("RGB", size, (i, 100, 50)).save(buffer, "JPEG")
+    color = 1 if fault == "repeated" else i
+    Image.new("RGB", size, (color, color, color)).save(buffer, "JPEG", quality=100)
     data = buffer.getvalue()
     if fault == "decode":
         data = data[:-150]
@@ -90,12 +91,15 @@ def run(root: Path, fault: str = "", video: bool = False) -> tuple[Path, str, by
                 first = jpeg
         if fault == "duplicate":
             photo(live / "another.hexphoto", rows[1])
+    params: dict[str, Any] = {"capture_bundle": True, "max_frames": 130}
+    if fault == "focus":
+        params["focus"] = {"center": [5, 0, 0], "radiusM": 10}
     recipe = make_recipe(
         [
             {
                 "id": "normalize",
                 "impl": "ffmpeg_frames",
-                "params": {"capture_bundle": True, "max_frames": 130},
+                "params": params,
             }
         ],
         inputs=["upload"],
@@ -142,6 +146,7 @@ def test_switch_off_matches_legacy_outputs(tmp_path: Path, monkeypatch: pytest.M
         "decode",
         "digest",
         "revisit",
+        "repeated",
     ],
 )
 def test_inconsistent_set_falls_back_without_mixed_frames(
@@ -153,3 +158,11 @@ def test_inconsistent_set_falls_back_without_mixed_frames(
     assert len(list((out / "frames").iterdir())) == 130
     assert not list((out / "frames").glob("*.jpg"))
     assert json.loads((out / "frames_meta.json").read_text())["frames"][0]["original"] == "rgb.mov"
+
+
+def test_focus_with_enough_views_keeps_photos(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HEX_PHONE_PHOTOS", "1")
+    _, log, _ = run(tmp_path / "focused", "focus")
+    assert "phone photos" in log
