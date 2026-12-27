@@ -1,7 +1,7 @@
 """Browser camera geometry on an L4: cameras and depth for one window of video frames.
 
 Depth Anything 3 (Apache-2.0 checkpoints only: DA3-BASE for the window's cameras and
-depth, DA3METRIC-LARGE for metres). The larger DA3 checkpoints are CC BY-NC 4.0 and
+depth, DA3METRIC-LARGE for metres). The larger DA3 checkpoints bar commercial use and
 must not be used here. The room worker (tools/live/vision) keeps credentials, the
 track and every write; this function sees only JPEG frames and returns arrays.
 """
