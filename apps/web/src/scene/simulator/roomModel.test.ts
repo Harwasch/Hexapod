@@ -33,6 +33,17 @@ it("keeps only the scanned side of a rough patch", () => {
   expect(box.max.y).toBeCloseTo(1);
 });
 
+it("draws a desk foot from every side", () => {
+  const foot = [0, 0, 0, 0.1, 0, 0, 0, 0.1, 0, 0.1, 0.1, 0, 0, 0, 0.7, 0.1, 0.1, 0.7, 0.1, 0, 0.7];
+  const box = bounds(roomModel([{ type: "mesh", solid: true, vertices: [...foot, 0, 0.1, 0.7] }]));
+  expect(
+    box
+      .getSize(new T.Vector3())
+      .toArray()
+      .map((v) => +v.toFixed(3)),
+  ).toEqual([0.1, 0.7, 0.1]);
+});
+
 it("puts each ground height at its own corner", () => {
   const ground = roomModel([
     {

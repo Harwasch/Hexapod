@@ -15,6 +15,8 @@ export interface BoxGeom {
 export interface MeshGeom {
   type: "mesh";
   vertices: number[];
+  /** Seen from all around (a desk foot), not one surface with padding behind it. */
+  solid?: boolean;
 }
 export interface HfieldGeom {
   type: "hfield";
