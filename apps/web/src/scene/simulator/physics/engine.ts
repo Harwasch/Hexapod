@@ -143,6 +143,7 @@ type Mode = { kind: "drive" } | { kind: "back"; until: number } | { kind: "over"
 export class Engine {
   readonly robot: RobotSpec;
   readonly result: Result;
+  readonly live: Set<string>;
   private model: MjModel;
   private data: MjData;
   private grid!: Grid;
@@ -176,7 +177,8 @@ export class Engine {
   ) {
     this.robot = spec(input.robot);
     this.girth = this.robot;
-    const { manifest, poses, hidden } = withSandbox(input.scene, input.objects ?? []);
+    const { manifest, poses, hidden, live } = withSandbox(input.scene, input.objects ?? []);
+    this.live = live;
     const start = toPhysics(input.job.from.at);
     this.floorZ = start[2];
     const yaw = input.job.from.yaw ?? 0;
@@ -452,7 +454,7 @@ export class Engine {
     }
     if (this.links.length) setMotors(data, STOWED, 0);
     mj.mj_forward(model, data);
-    // Each try starts from the scan as built; bumper blocks from earlier tries are kept, as a
+    // Each try starts from the same resolved poses; bumper blocks from earlier tries are kept, as a
     // real robot would remember them... but its route is planned fresh.
     this.mode = { kind: "drive" };
     this.bumps = 0;

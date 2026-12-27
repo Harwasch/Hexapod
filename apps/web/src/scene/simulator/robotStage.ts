@@ -38,7 +38,8 @@ export function robotStage(
     room?.geometry.dispose();
     room?.material.dispose();
     room = undefined;
-    const shell = robotRun.getState().scene?.shell;
+    const { snapshot, scene } = robotRun.getState();
+    const shell = (snapshot?.scene ?? scene)?.shell;
     if (modelled || !shell?.length) return;
     room = roomModel(shell);
     cutaway?.apply(room.material);
@@ -52,7 +53,6 @@ export function robotStage(
     const { run, robot: name } = robotRun.getState();
     if (robot) release(robot);
     robot = undefined;
-    carry?.([]);
     if (!run || !name) return sync();
     const engine = await physics();
     const model = await engine?.robotModel(name).catch(() => undefined);
@@ -78,7 +78,9 @@ export function robotStage(
     if (loose.length) carry?.(loose);
   }
   const off = robotRun.subscribe((state, before) => {
-    if (state.scene !== before.scene) drawRoom();
+    if ((state.snapshot?.scene ?? state.scene) !== (before.snapshot?.scene ?? before.scene))
+      drawRoom();
+    if (state.snapshot !== before.snapshot) carry?.([]);
     if (state.run !== before.run) void attach();
     if (state.at !== before.at || state.frames !== before.frames) pose();
     if (state.path !== before.path) {

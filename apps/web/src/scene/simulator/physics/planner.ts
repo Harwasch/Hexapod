@@ -79,21 +79,28 @@ export function polyDistance(poly: Pt[], x: number, y: number) {
   return inside ? 0 : best;
 }
 
+interface Footprint {
+  id?: string;
+  poly: Pt[];
+  zlo: number;
+  zhi: number;
+}
+
 /** Solids as 2D footprints with a height range, physics frame. */
 export function footprints(
   manifest: Manifest,
   poses: Map<string, PhysicsPose>,
   hidden: Set<string>,
 ) {
-  const out: { poly: Pt[]; zlo: number; zhi: number }[] = [];
-  const add = (pts: [number, number, number][]) => {
+  const out: Footprint[] = [];
+  const add = (pts: [number, number, number][], id?: string) => {
     let zlo = Infinity,
       zhi = -Infinity;
     for (const p of pts) {
       zlo = Math.min(zlo, p[2]);
       zhi = Math.max(zhi, p[2]);
     }
-    out.push({ poly: hull2d(pts.map((p) => [p[0], p[1]] as Pt)), zlo, zhi });
+    out.push({ id, poly: hull2d(pts.map((p) => [p[0], p[1]] as Pt)), zlo, zhi });
   };
   for (const g of manifest.shell) {
     if (g.type === "hfield") continue; // ground: `floorAt` reads its height
@@ -127,10 +134,52 @@ export function footprints(
         const r = rotate(pose.quat, [at(part, i), at(part, i + 1), at(part, i + 2)]);
         pts.push([r[0] + pose.pos[0], r[1] + pose.pos[1], r[2] + pose.pos[2]]);
       }
-      add(pts);
+      add(pts, o.id);
     }
   }
   return out;
+}
+
+// Roundoff from the two quaternion products and the projection, scaled to
+// the coordinates in metres. This is numerical contact, not a safety margin.
+const roundoff = 32 * Number.EPSILON;
+
+// hull2d walks counterclockwise. A separating edge has the other hull entirely
+// on its right. Touching is allowed, including contact with the floor.
+function separates(a: Pt[], b: Pt[]) {
+  return a.some(([x, y], i) => {
+    const next = a[(i + 1) % a.length];
+    if (!next) return false;
+    const dx = next[0] - x,
+      dy = next[1] - y;
+    if (!dx && !dy) return false;
+    const epsilon = roundoff * Math.max(1, Math.abs(x), Math.abs(y)) * Math.hypot(dx, dy);
+    return b.every(([u, v]) => dx * (v - y) - dy * (u - x) <= epsilon);
+  });
+}
+
+/** Conservative for tilted solids. Check each convex piece separately, including
+ * fixed furniture, before MuJoCo has a chance to push anything out of the way. */
+export function conflicts(
+  manifest: Manifest,
+  poses: Map<string, PhysicsPose>,
+  hidden: Set<string>,
+  live: Set<string>,
+) {
+  const parts = footprints(manifest, poses, hidden);
+  const rejected = new Set<string>();
+  for (const a of parts) {
+    if (!a.id || !live.has(a.id) || rejected.has(a.id)) continue;
+    for (const b of parts) {
+      const epsilon = roundoff * Math.max(1, Math.abs(a.zlo), Math.abs(b.zlo));
+      if (a.id === b.id || a.zlo >= b.zhi - epsilon || b.zlo >= a.zhi - epsilon) continue;
+      if (!separates(a.poly, b.poly) && !separates(b.poly, a.poly)) {
+        rejected.add(a.id);
+        break;
+      }
+    }
+  }
+  return rejected;
 }
 
 /**

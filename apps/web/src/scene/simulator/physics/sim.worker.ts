@@ -36,6 +36,7 @@ async function run(input: StartInput, speed: number) {
     type: "ready",
     path: engine.result.path,
     approximate: engine.result.approximate,
+    live: [...engine.live],
     loadSeconds: (performance.now() - t0) / 1000,
   });
   // Keep simulated time level with wall time x speed; each new try restarts the clock.

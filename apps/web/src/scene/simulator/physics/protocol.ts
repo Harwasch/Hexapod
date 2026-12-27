@@ -4,7 +4,7 @@ import type { Frame, Result, SimEvent, StartInput } from "./engine";
 export type ToWorker = { type: "start"; input: StartInput; speed: number } | { type: "stop" };
 
 export type FromWorker =
-  | { type: "ready"; path: Vec3[]; approximate: string[]; loadSeconds: number }
+  | { type: "ready"; path: Vec3[]; approximate: string[]; live: string[]; loadSeconds: number }
   | { type: "frame"; frame: Frame }
   | { type: "path"; path: Vec3[] }
   | { type: "event"; event: SimEvent }

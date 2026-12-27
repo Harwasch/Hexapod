@@ -187,6 +187,7 @@ export function RobotCard({ id }: { id: string }) {
         </button>
       )}
       <Playback />
+      {!running && state.snapshot && <button onClick={stop}>Exit playback</button>}
       {state.failed && <Failed />}
       {result && (
         <div className="robot-result" aria-label="Result">

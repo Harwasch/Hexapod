@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { simulatorObjects } from "./objects";
+import { simulatorObjects, type SimObject } from "./objects";
 
 import type { Manifest } from "./physics/manifest";
 import type * as Engine from "./physics";
@@ -98,6 +98,12 @@ interface State {
   speed: number;
   failed: boolean;
   run?: Run;
+  /** Frozen at Run, including through playback. Only the worker resolves collisions. */
+  snapshot?: {
+    scene: Manifest;
+    objects: Map<string, Pick<SimObject, "offset" | "liveOffset" | "hidden">>;
+    live?: Set<string>;
+  };
   last?: Summary;
   previous?: Summary;
   focus?: Vec3;
@@ -131,17 +137,30 @@ export function pickSpot(at: Vec3, yaw = 0, object?: string) {
 
 export async function run(tries = 3) {
   const state = robotRun.getState();
-  const engine = await physics();
-  if (!engine || !state.scene || !state.robot || !state.from || !state.to) return;
+  if (!state.scene || !state.robot || !state.from || !state.to) return;
   if (state.job === "pick" && !state.object) return;
+  const objects = simulatorObjects();
+  const snapshot = {
+    scene: state.scene,
+    objects: new Map(
+      objects.map(({ id, offset, liveOffset, hidden }) => [id, { offset, liveOffset, hidden }]),
+    ),
+  };
   state.run?.stop();
+  state.set({ snapshot, run: undefined, phase: "running", frames: [], at: 0 });
+  const engine = await physics();
+  if (robotRun.getState().snapshot !== snapshot) return;
+  if (!engine) {
+    state.set({ snapshot: undefined, phase: "idle", failed: true });
+    return;
+  }
   const started = performance.now();
   // A minute or more of driving and reaching: shown at the 4x the speed button then says.
   const speed = state.job === "pick" ? 4 : 1;
   const current = engine.start(
     {
       scene: state.scene,
-      objects: simulatorObjects(),
+      objects,
       robot: state.robot,
       job: {
         kind: state.job,
@@ -158,6 +177,7 @@ export async function run(tries = 3) {
     ...{ frames: [], at: 0, playing: true, speed, failed: false },
   });
   current.subscribe((update) => {
+    if (robotRun.getState().run !== current) return;
     if ("frame" in update) {
       const { playing, at, set } = robotRun.getState();
       const frames = current.frames.slice();
@@ -166,7 +186,11 @@ export async function run(tries = 3) {
         t: update.frame.t,
         at: playing && at >= frames.length - 3 ? frames.length - 1 : at,
       });
-    } else if ("ready" in update) robotRun.getState().set({ path: update.ready.path });
+    } else if ("ready" in update)
+      state.set({
+        path: update.ready.path,
+        snapshot: { ...snapshot, live: new Set(update.ready.live) },
+      });
     else if ("path" in update) robotRun.getState().set({ path: update.path });
     else if ("event" in update && update.event.code !== "done")
       robotRun.getState().set({ misses: [...robotRun.getState().misses, update.event] });
@@ -175,7 +199,7 @@ export async function run(tries = 3) {
   const now = robotRun.getState();
   if (now.run !== current) return;
   if (!result) {
-    now.set({ phase: "idle", run: undefined, failed: true });
+    now.set({ phase: "idle", run: undefined, snapshot: undefined, failed: true });
     return;
   }
   now.set({
@@ -194,7 +218,15 @@ export async function run(tries = 3) {
 export function stop() {
   const { run: current, set } = robotRun.getState();
   current?.stop();
-  set({ run: undefined, phase: "idle" });
+  set({
+    run: undefined,
+    snapshot: undefined,
+    phase: "idle",
+    frames: [],
+    at: 0,
+    path: [],
+    misses: [],
+  });
 }
 
 /** Leaving the place or the view: nothing of this run may show up in another place. */

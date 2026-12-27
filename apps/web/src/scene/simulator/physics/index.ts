@@ -23,7 +23,7 @@ export type RunMessage =
   | { frame: Frame; seek?: boolean }
   | { path: Vec3[] }
   | { event: SimEvent }
-  | { ready: { path: Vec3[]; approximate: string[]; loadSeconds: number } }
+  | { ready: { path: Vec3[]; approximate: string[]; live: string[]; loadSeconds: number } }
   | { result: Result }
   | { error: string };
 
@@ -90,7 +90,14 @@ export function start(input: StartInput, options: StartOptions = {}): Run {
       run.events.push(m.event);
       send({ event: m.event });
     } else if (m.type === "ready") {
-      send({ ready: { path: m.path, approximate: m.approximate, loadSeconds: m.loadSeconds } });
+      send({
+        ready: {
+          path: m.path,
+          approximate: m.approximate,
+          live: m.live,
+          loadSeconds: m.loadSeconds,
+        },
+      });
     } else if (m.type === "result") {
       run.result = m.result;
       send({ result: m.result });

@@ -14,7 +14,13 @@ import { provide, triangles as flatten, type SimObject } from "../simulator/obje
 import { pickSpot, robotRun, type Vec3 } from "../simulator/robots";
 import { robotStage } from "../simulator/robotStage";
 
-type Drawn = Item & { node: T.Group; live?: Entry; delta?: T.Matrix4; abort?: AbortController };
+type Drawn = Item & {
+  node: T.Group;
+  pending?: T.Group;
+  live?: Entry;
+  delta?: T.Matrix4;
+  abort?: AbortController;
+};
 interface Override {
   offset?: Offset;
   hidden?: boolean;
@@ -129,7 +135,7 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
     steps.push(new Map(Array.from(overrides, ([k, v]) => [k, { ...v }])));
     if (steps.length > 100) steps.shift();
   }
-  const editable = () => !isBrowserSession();
+  const editable = () => !isBrowserSession() && !robotRun.getState().snapshot;
   const edits = editor(read);
   function select(key?: string) {
     selected = key;
@@ -145,10 +151,14 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
     };
   }
   function place(row: Drawn) {
-    const { offset, hidden: gone } = current(row);
+    const snapshot = robotRun.getState().snapshot;
+    const start = snapshot?.objects.get(row.element.id);
+    const { offset, hidden: gone } = start ?? current(row);
+    const accepted = snapshot?.live?.has(row.element.id);
     row.node.matrixAutoUpdate = false;
-    matrix(offset, row.node.matrix);
-    if (row.delta && !overrides.has(row.element.id)) row.node.matrix.premultiply(row.delta);
+    matrix(accepted && start?.liveOffset ? start.liveOffset : offset, row.node.matrix);
+    if (!snapshot && row.delta && !overrides.has(row.element.id))
+      row.node.matrix.premultiply(row.delta);
     row.node.matrixWorldNeedsUpdate = true;
     row.node.visible = !gone;
   }
@@ -348,6 +358,7 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
   const robots = robotStage(group, invalidate, nearest, cutaway, (bodies) => {
     // A run shows the objects where it has them; the sandbox itself is untouched.
     if (!bodies.length) {
+      dirty = true;
       for (const row of items.values()) place(row);
       return;
     }
@@ -376,8 +387,12 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
   }
   // Physics reads the sandbox (saved version + unsaved edits), never writes it.
   const shapes = new WeakMap<T.Object3D, ReturnType<typeof flatten>>();
-  const unprovide = provide(() =>
-    Array.from(items.values(), (row): SimObject => {
+  let clock = Infinity;
+  const unprovide = provide(() => {
+    // A second Run can start directly from playback. Read the latest scene
+    // at the selected time without using the previous run's body matrices.
+    reconcile(state.at(clock).elements);
+    return Array.from(items.values(), (row): SimObject => {
       let shape = shapes.get(row.node);
       if (!shape) shapes.set(row.node, (shape = flatten(row.node)));
       const { offset, hidden: gone } = current(row);
@@ -394,8 +409,8 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
         version: row.element.version,
         ...shape,
       };
-    }),
-  );
+    });
+  });
   host.addEventListener("pointerdown", pointer, { capture: true });
   canvas.addEventListener("click", pick);
   window.addEventListener("keydown", key);
@@ -417,13 +432,11 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
             return;
           }
           cutaway?.apply(surface.material);
-          release(row.node);
-          row.node = new T.Group();
-          row.node.name = element.id;
-          row.node.add(surface);
-          place(row);
-          group.add(row.node);
-          dirty = true;
+          // The worker may have already built stand-ins from the envelope.
+          // Reconcile the detailed mesh only outside playback or on a new Run.
+          row.pending = new T.Group();
+          row.pending.name = element.id;
+          row.pending.add(surface);
           invalidate();
         })
         .catch(() => {
@@ -431,55 +444,71 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
         });
     }
   }
+  function reconcile(elements: Entry[]) {
+    const active = new Map(elements.filter(committed).map((e) => [e.id, e]));
+    for (const [id, own] of overrides) {
+      const row = active.get(id);
+      if (!row || (own.saved && row.version > own.on)) overrides.delete(id);
+    }
+    for (const [id, item] of items) {
+      if (active.get(id)?.version !== item.element.version) {
+        item.abort?.abort();
+        release(item.node);
+        if (item.pending) release(item.pending);
+        items.delete(id);
+        dirty = true;
+      }
+    }
+    const poses = new Map<string, Entry>(
+      elements.flatMap((e) => (e.livePose ? [[modelPrefix + e.livePose.key, e] as const] : [])),
+    );
+    for (const [id, e] of active) {
+      if (!items.has(id)) {
+        add(e);
+        dirty = true;
+      }
+      const row = items.get(id);
+      if (!row) continue;
+      if (row.pending) {
+        release(row.node);
+        row.node = row.pending;
+        row.pending = undefined;
+        group.add(row.node);
+        place(row);
+        dirty = true;
+      }
+      const live = poses.get(id);
+      if (row.live !== live) {
+        row.live = live;
+        row.delta = objectDelta(e, live);
+        if (!robotRun.getState().snapshot) place(row);
+        dirty = true;
+      }
+    }
+  }
   return {
     group,
     frame(ms) {
       clearTimeout(ageTimer);
+      clock = ms;
       const elements = state.at(ms).elements;
-      const active = new Map(elements.filter(committed).map((e) => [e.id, e]));
       // The dimmed chip reflects the current belief even while this layer is off.
-      host.dataset.agentEmpty = String(!active.size);
+      host.dataset.agentEmpty = String(!elements.some(committed));
       panel.hidden = !group.visible;
       if (!group.visible) return;
-      for (const [id, own] of overrides) {
-        const row = active.get(id);
-        if (!row || (own.saved && row.version > own.on)) overrides.delete(id);
-      }
-      for (const [id, item] of items) {
-        if (active.get(id)?.version !== item.element.version) {
-          item.abort?.abort();
-          release(item.node);
-          items.delete(id);
-          dirty = true;
-        }
-      }
-      const poses = new Map<string, Entry>(
-        elements.flatMap((e) => (e.livePose ? [[modelPrefix + e.livePose.key, e] as const] : [])),
-      );
-      for (const [id, e] of active) {
-        if (!items.has(id)) {
-          add(e);
-          dirty = true;
-        }
-        const row = items.get(id);
-        if (!row) continue;
-        const live = poses.get(id);
-        if (row.live !== live) {
-          row.live = live;
-          row.delta = objectDelta(e, live);
-          if (!robotRun.getState().run) place(row);
-          dirty = true;
-        }
-      }
+      const snapshot = robotRun.getState().snapshot;
+      if (!snapshot) reconcile(elements);
       const chosen = selected ? items.get(selected) : undefined;
-      const nextLabel =
-        !robotRun.getState().run &&
-        chosen?.live &&
-        chosen.delta &&
-        !overrides.has(chosen.element.id)
-          ? liveLabel(chosen.live, ms)
-          : undefined;
-      if (nextLabel && !Number.isFinite(ms)) ageTimer = setTimeout(invalidate, 1000);
+      let nextLabel: string | undefined;
+      if (snapshot) {
+        if (selected && snapshot.objects.get(selected)?.liveOffset && snapshot.live)
+          nextLabel = snapshot.live.has(selected)
+            ? "Simulated · Live start"
+            : "Simulated · Model position · Not live";
+      } else if (chosen?.live && chosen.delta && !overrides.has(chosen.element.id)) {
+        nextLabel = liveLabel(chosen.live, ms);
+        if (nextLabel && !Number.isFinite(ms)) ageTimer = setTimeout(invalidate, 1000);
+      }
       if (nextLabel !== label) {
         label = nextLabel;
         dirty = true;
@@ -535,6 +564,7 @@ export const agent: Factory = ({ renderer, camera, state, invalidate, preview, c
       items.forEach((item) => {
         item.abort?.abort();
         release(item.node);
+        if (item.pending) release(item.pending);
       });
       items.clear();
       highlight.dispose();

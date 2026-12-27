@@ -3,6 +3,8 @@
  * metres), and the same MJCF that its `to_mjcf` makes. Keep the two in step: the test in
  * manifest.test.ts compares against an XML the Python side wrote.
  */
+import { modelPrefix } from "../../store";
+import { conflicts } from "./planner";
 import type { SimObject } from "../objects";
 import { at, quatToPhysics, toPhysics } from "./frame";
 
@@ -206,16 +208,22 @@ function flat(p: number[]) {
  * here (marked approximate). Objects the sandbox doesn't list keep their as-built place.
  */
 export function withSandbox(manifest: Manifest, sandbox: SimObject[]) {
-  const poses = new Map<string, PhysicsPose>();
+  const baseline = new Map<string, PhysicsPose>();
+  const live = new Set<string>();
   const hidden = new Set<string>();
+  const rebuilt = new Set<string>();
   const byId = new Map(manifest.objects.map((o) => [o.id, o]));
   const objects: ManifestObject[] = [...manifest.objects];
   for (const s of sandbox) {
     if (s.hidden) hidden.add(s.id);
     const built = byId.get(s.id);
-    const seed = built?.version === s.version && !s.hidden ? s.liveOffset : undefined;
-    poses.set(s.id, physicsPose(seed ?? s.offset));
-    if (built && (built.version === undefined || built.version === s.version)) continue;
+    baseline.set(s.id, physicsPose(s.offset));
+    if (
+      built &&
+      built.version !== 0 &&
+      (built.version === undefined || built.version === s.version)
+    )
+      continue;
     const parts = partsFromTriangles(s.positions, s.indices);
     if (!parts.length) continue;
     const fresh: ManifestObject = {
@@ -231,6 +239,32 @@ export function withSandbox(manifest: Manifest, sandbox: SimObject[]) {
     const at = objects.findIndex((o) => o.id === s.id);
     if (at >= 0) objects[at] = fresh;
     else objects.push(fresh);
+    rebuilt.add(s.id);
   }
-  return { manifest: { ...manifest, objects }, poses, hidden };
+
+  const poses = new Map(baseline);
+  // Version zero invalidates the converter's parts. Only use a live transform
+  // after successfully rebuilding those parts from this element's own mesh.
+  for (const s of sandbox) {
+    if (!s.liveOffset || s.hidden || !s.id.startsWith(modelPrefix) || s.id === modelPrefix)
+      continue;
+    const built = byId.get(s.id);
+    if (!built || (built.version === 0 ? !rebuilt.has(s.id) : built.version !== s.version))
+      continue;
+    poses.set(s.id, physicsPose(s.liveOffset));
+    live.add(s.id);
+  }
+  const resolved = { ...manifest, objects };
+  // Reject both participants together. Returning one object to its model
+  // position can invalidate another live start. Each pass removes at least one.
+  while (live.size) {
+    const rejected = conflicts(resolved, poses, hidden, live);
+    if (!rejected.size) break;
+    for (const id of rejected) {
+      live.delete(id);
+      const model = baseline.get(id);
+      if (model) poses.set(id, model);
+    }
+  }
+  return { manifest: resolved, poses, hidden, live };
 }
