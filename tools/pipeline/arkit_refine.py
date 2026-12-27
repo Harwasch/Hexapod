@@ -184,6 +184,7 @@ def bundle_adjust(
     original: Any,
     scale_checks: list[dict[str, Any]],
     phase: str,
+    iterations: int = 150,
 ) -> None:
     """Anchor the metric gauge to all original ARKit centres, in both BA passes.
 
@@ -200,7 +201,7 @@ def bundle_adjust(
     options.ceres.loss_function_type = pycolmap.LossFunctionType.SOFT_L1
     options.ceres.loss_function_scale = 1.0
     options.ceres.solver_options.num_threads = 4
-    options.ceres.solver_options.max_num_iterations = 150
+    options.ceres.solver_options.max_num_iterations = iterations
     options.ceres.solver_options.function_tolerance = 1e-7
     config = pycolmap.BundleAdjustmentConfig()
     priors = []
@@ -372,6 +373,13 @@ def refine(
         scale_checks=report["gauge"]["scaleChecks"],
         phase="final",
     )
+    return finish(pycolmap, original, model, output, lens, report)
+
+
+def finish(
+    pycolmap: Any, original: Any, model: Any, output: Path, lens: bool, report: dict[str, Any]
+) -> dict[str, Any]:
+    """Put both long and quick adjustments through the same gauge and quality gates."""
     ids = sorted(original.reg_image_ids())
     if model.num_points3D() == 0:
         raise ValueError("refinement lost every triangulated point")
