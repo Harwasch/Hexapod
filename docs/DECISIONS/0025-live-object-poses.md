@@ -1,10 +1,14 @@
 # 0025. Keep live object poses separate from the owner's model
 
-Proposed 2026-12-27 for review by the coordinator, modeling and Simulator teams.
+Modeling changes approved 2026-12-27. Simulator conversion and reset timing await review.
 All scene routes below are relative to `/api/v1/scenes/{id}`.
 
 Use only visible floor objects from the latest committed [agent model](../mcp-tools.md#objects)
-with `movable: true`, `hinge: null`, a box and a footprint. Exclude the shell.
+with a box and a footprint. Exclude shell, hidden, hinged and `movable: false`
+objects. Treat class, movable and hinge as agent guesses unless pinned by the
+owner. Class is a label only. A hinge hint disqualifies free floor motion.
+Allow `movable: true` for observation and `movable: null` only on evidence
+of an actual move.
 A plain scan has zero candidates. Even if a camera sees a change, emit no
 object observations or move claims there.
 
@@ -20,6 +24,10 @@ OpenAPI and TypeScript at implementation time. No SQL migration or backfill.
   `agentVersion` (integer model number when linked) and `elementVersion`
   (integer scene revision of that agent element). The live row gets its own
   scene `version`. Unrelated model changes leave the link valid.
+  Store that revision's exact `box` in `livePose`. Box yaw is a smallest-area
+  fit, ambiguous on near-square objects. It conveys no front direction and
+  can flip 90° and swap width and depth on a reshape. Solve turns relative
+  to that exact box. Never compare yaw across element revisions.
 - Element `pose` is the absolute oriented box centre and rotation in right-handed
   place metres, seven finite numbers `[x,y,z,0,sin(a/2),0,cos(a/2)]`. Yaw
   `a` ranges over `[-π,π)` radians and turns +X toward −Z about +Y. Zero aligns local
@@ -52,19 +60,18 @@ move. Agreement refreshes `lastSeen` and evidence silently. Conflicting views
 or lost calibration set an existing row to `unsure`. Fresh confirmation of
 the last pose restores `observed`. Never infer removal from occlusion.
 
-On publication or restore, keep unchanged rows. A reshaped key becomes
-`unsure` and needs a new baseline. A missing key becomes `orphaned`. Compare
-its last linked **model** geometry with unclaimed eligible keys of the same
-class. Require a unique one-to-one match. Propose intersection over union
-≥ 0.8 for both oriented box volume and XZ footprint area, subject to validation
-on development rebuilds. Leave ambiguous matches orphaned. Atomically mark
-the old key `retired` and the new one `relinked`, recording both in the event.
-A returning key must pass the same checks to become `relinked`. Require a
-fresh `observed` baseline before applying either match. Never transfer edits
-or count a rebuild as movement.
+While `unsure`, keep displaying the last confirmed pose marked old, with age
+from `lastSeen`. Uncertainty never moves the object back.
 
-An owner edit retires the affected overlay in the same transaction. Hidden,
-fixed or manually positioned objects stay excluded while that override holds.
+On publication or restore keep unchanged elements. Retire a changed or
+missing element's live record immediately. Version one has no re-linking,
+`orphaned` or `relinked` state. Even a 0.5 m chair shifted 3 cm on both
+axes scores only 0.79 overlap. Wait for a fresh sighting of the new model's
+key, even when a key returns. Never count a rebuild as movement.
+
+An owner edit retires the affected overlay in the same transaction. The
+edited object becomes the new baseline and tracking continues from there
+unless excluded (including hidden or `movable: false`).
 Only the owner controls `offset` and `POST /agent/versions/{n}/edits`. Live
 and simulated poses never enter that save path.
 
@@ -95,11 +102,15 @@ transition time for `effectiveAt`, commit time for knowledge. After commit,
 broadcast reliable worker [`state`](../live-protocol.md) upserts and events in
 revision order. Fetch a snapshot on join, seek, gap or model change.
 
-Web and Simulator join by key and element revision. Only `observed` and
-`moved` reposition the object. Show the owner Live, time and confidence,
-or the unresolved state alongside the unchanged model. Apply
-`livePoseTransform × inverse(modelBoxTransform)` once to the offset-adjusted
-mesh from `GET /agent/versions/{n}/elements/{key}/mesh`. For matching as-built
+Web and Simulator join by key and element revision. Show Live, age and confidence
+for `observed` and `moved`, and mark the held pose old for `unsure`.
+Apply `livePoseTransform × inverse(elementBoxTransform)` once to the
+offset-adjusted mesh from `GET /agent/versions/{n}/elements/{key}/mesh`.
+Both box and route already include the offset. Web draws built geometry
+with the offset as its node matrix, so use delta × offset × geometry there.
+Never apply the offset twice. Ignore a live pose while that object has an
+unsaved Simulator edit. Show the gap behind it without inventing a surface.
+For matching as-built
 `GET /sim/manifest` parts, compose that delta after the owner offset and
 convert to physics coordinates `(x,−z,y)`. Seed once at reset. Label runs Simulated.
 
@@ -119,5 +130,5 @@ Freeze thresholds before testing unseen rooms, cameras and objects. For
 single-camera turns, report wrapped yaw error and count abstentions as misses.
 Allow **at most one false move per simulated day** under traffic, occlusion,
 lighting changes and rebuilds, and **zero object claims on zero-object places**.
-Exercise consent withdrawal, racing edits, relinks, replay, and that people expiry leaves objects intact. Keep
+Exercise consent withdrawal, racing edits, retirement and fresh sightings, replay, and that people expiry leaves objects intact. Keep
 the flag off until all gates pass.
