@@ -54337,6 +54337,89 @@
         ]
       }
     },
+    "/api/v1/scenes/starts": {
+      "get": {
+        "description": "Short overlapping window for visible lists. No room RPC or snapshot reads.",
+        "operationId": "scan_starts_api_v1_scenes_starts_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "prefixItems": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      }
+                    ],
+                    "type": "array"
+                  },
+                  "title": "Response Scan Starts Api V1 Scenes Starts Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Missing or wrong write token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Validation error"
+          }
+        },
+        "security": [
+          {
+            "sceneViewer": []
+          }
+        ],
+        "summary": "Scan Starts",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
     "/api/v1/scenes/{place_id}/restore": {
       "post": {
         "operationId": "restore_place_api_v1_scenes__place_id__restore_post",

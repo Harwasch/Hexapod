@@ -12,12 +12,23 @@ export function depthPatch(data: ArrayBuffer) {
     fy = view.getFloat32(12, true);
   const cx = view.getFloat32(16, true),
     cy = view.getFloat32(20, true);
+  const k = [fx, fy, cx, cy] as const;
+  const geometry = depthGrid(w, h, k, (i) => view.getUint16(24 + i * 2, true));
+  return { geometry, jpeg: data.slice(end), k };
+}
+
+export function depthGrid(
+  w: number,
+  h: number,
+  [fx, fy, cx, cy]: readonly [number, number, number, number],
+  mm: (i: number) => number,
+) {
   if (![fx, fy, cx, cy].every(Number.isFinite) || fx <= 0 || fy <= 0) throw Error("Invalid camera");
   const position: number[] = [],
     uv: number[] = [],
     index: number[] = [];
   function depth(i: number) {
-    return view.getUint16(24 + i * 2, true) / 1000;
+    return mm(i) / 1000;
   }
   function face(a: number, b: number, c: number) {
     const near = Math.min(depth(a), depth(b), depth(c)),
@@ -41,7 +52,7 @@ export function depthPatch(data: ArrayBuffer) {
   geometry.setAttribute("position", new T.Float32BufferAttribute(position, 3));
   geometry.setAttribute("uv", new T.Float32BufferAttribute(uv, 2));
   geometry.setIndex(index);
-  return { geometry, jpeg: data.slice(end), k: [fx, fy, cx, cy] as const };
+  return geometry;
 }
 
 /**

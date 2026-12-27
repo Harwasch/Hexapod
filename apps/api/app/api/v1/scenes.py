@@ -436,6 +436,32 @@ async def room_sensors(settings: SettingsDep) -> list[tuple[UUID, UUID]]:
     return present
 
 
+@router.get("/starts")
+def scan_starts(device: Scope, db: DbSession, response: Response) -> list[tuple[UUID, UUID]]:
+    """Short overlapping window for visible lists. No room RPC or snapshot reads."""
+    response.headers["Cache-Control"] = "no-store"
+    stmt = (
+        select(SceneScan.scene_id, SceneScan.id)
+        .join(Scene, Scene.id == SceneScan.scene_id)
+        .join(Sensor, Sensor.id == SceneScan.sensor_id)
+        .where(
+            Scene.deleted_at.is_(None),
+            SceneScan.deleted_at.is_(None),
+            SceneScan.stopped_at.is_(None),
+            SceneScan.started_at >= utcnow() - timedelta(seconds=8),
+            (SceneScan.result != "pending") | SceneScan.joined,
+            Sensor.scene_id == Scene.id,
+            Sensor.kind == "phone",
+            ~Sensor.retired,
+        )
+        .order_by(SceneScan.started_at.desc(), SceneScan.id.desc())
+        .limit(16)
+    )
+    if device:
+        stmt = stmt.where(Scene.id.in_(browser_pairing.places(device)))
+    return [(place, scan) for place, scan in db.execute(stmt)]
+
+
 @router.get("/active")
 def active_scenes(
     request: Request,

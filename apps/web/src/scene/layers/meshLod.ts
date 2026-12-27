@@ -4,14 +4,16 @@ import type { Cutaway } from "../cutaway";
 
 /**
  * The built textured mesh (contracts.md §5): elements `layer: "real", class: "mesh-lod"`,
- * `lod: 0` one coarse GLB for the whole place, `lod: 1..n` finer tiles, each with its
+ * `lod: 0` one coarse GLB for the whole scan, `lod: 1..n` finer tiles, each with its
  * GLB url and bounds. A newer build supersedes an older one through `supersededAt`.
  *
- * Proposed fields until the API publishes the schema: `lod` and `url` on the element.
- * Also read from `attrs` or `asset`, and the url from a GLB path in `evidenceRefs`.
+ * Legacy rows may supply `lod` and `url` in `attrs` or `asset`, or a GLB path in `evidenceRefs`.
  */
 export interface LodRow {
+  id: string;
+  version: number;
   key: string;
+  element: Element;
   lod: number;
   url: string;
   centre: T.Vector3;
@@ -46,30 +48,87 @@ export function lodRows(elements: readonly Element[]): LodRow[] {
             ((b[2] ?? 0) + (b[5] ?? 0)) / 2,
           )
         : new T.Vector3();
-    rows.push({ key: e.id + "@" + String(e.version), lod, url, centre });
+    rows.push({
+      id: e.id,
+      version: e.version,
+      element: e,
+      key: e.id + "@" + String(e.version),
+      lod,
+      url,
+      centre,
+    });
   }
   return rows;
 }
+
+function publisher(row: LodRow) {
+  const [kind, sensor, part] = row.id.split(":");
+  if (part === "focus") return undefined; // A focus tile covers only part of the scan.
+  return kind === "real" && sensor ? sensor : "";
+}
+
+/** A whole-scan build replaces only its publisher's earlier revisions. A revisit
+ * can start before the previous build publishes. Legacy levels have no publisher. */
+export function buildCoverage(rows: readonly LodRow[], elements: readonly Element[]) {
+  const versions = new Map<string, number>();
+  for (const row of rows) {
+    const key = publisher(row);
+    if (key !== undefined) versions.set(key, Math.max(versions.get(key) ?? 0, row.version));
+  }
+  const legacy = versions.get("") ?? 0;
+  // mesh:<sensor>:<anchor>, kf:<sensor>:<frame> and the room's live anchor keys.
+  const builtThrough = (id: string) => versions.get(id.split(":")[1] ?? "") ?? legacy;
+  const live = elements.filter(
+    (e) => (e.layer === "mesh" || e.layer === "photo") && e.version > builtThrough(e.id),
+  );
+  // Win depth ties even against the finest built tile, without drawing through walls.
+  const offset = -1 - Math.max(...rows.map((row) => row.lod));
+  return { live, builtThrough, offset };
+}
+export type BuildCoverage = ReturnType<typeof buildCoverage>;
 
 /**
  * What to draw and fetch. The live textured mesh stays until the whole coarsest level is
  * drawn, so there is never a blank frame; a level stays until the next finer level is
  * complete; fetches go coarse first, nearest the camera first within a level.
  */
-export function plan(rows: readonly LodRow[], drawn: ReadonlySet<string>, eye: T.Vector3) {
-  const levels = [...new Set(rows.map((r) => r.lod))].sort((a, b) => a - b);
-  const complete = (lod: number) => rows.every((r) => r.lod !== lod || drawn.has(r.key));
+export function plan(
+  rows: readonly LodRow[],
+  loaded: ReadonlySet<string>,
+  eye: T.Vector3,
+  drawn = loaded,
+) {
+  // A fine level replaces only its own scan's coarse tiles. A second scan
+  // may still be loading, or may never publish that fine level at all.
+  const scans = new Map<string, LodRow[]>();
+  for (const row of rows) {
+    const key = publisher(row) ?? row.id.replace(/:lod\d+$/, "");
+    const scan = scans.get(key) ?? [];
+    scan.push(row);
+    scans.set(key, scan);
+  }
   const visible = new Set<number>();
-  levels.forEach((lod, i) => {
-    const finer = levels[i + 1];
-    const any = rows.some((r) => r.lod === lod && drawn.has(r.key));
-    if (any && (finer === undefined || !complete(finer))) visible.add(lod);
-  });
+  const visibleKeys = new Set<string>();
+  const covered: LodRow[] = [];
+  for (const scan of scans.values()) {
+    const levels = [...new Set(scan.map((r) => r.lod))].sort((a, b) => a - b);
+    const complete = (lod: number) => scan.every((r) => r.lod !== lod || drawn.has(r.key));
+    levels.forEach((lod, i) => {
+      if (i === 0 && complete(lod)) covered.push(...scan);
+      const finer = levels[i + 1];
+      if (finer !== undefined && complete(finer)) return;
+      for (const row of scan) {
+        if (row.lod !== lod || !loaded.has(row.key)) continue;
+        visible.add(lod);
+        visibleKeys.add(row.key);
+      }
+    });
+  }
   const next = rows
-    .filter((r) => !drawn.has(r.key))
+    .filter((r) => !loaded.has(r.key))
     .sort((a, b) => a.lod - b.lod || a.centre.distanceTo(eye) - b.centre.distanceTo(eye));
-  const first = levels[0];
-  return { visible, next, liveHidden: first !== undefined && complete(first) };
+  const liveHidden = rows.length > 0 && covered.length === rows.length;
+  return { visible, visibleKeys, next, liveHidden, covered };
 }
 
 /** Photo textures are already lit: draw them unlit, finer levels in front of coarser. */
