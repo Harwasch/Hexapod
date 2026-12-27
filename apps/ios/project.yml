@@ -117,11 +117,11 @@ targets:
         HEX_API_PHONE_TOKEN: $(HEX_API_PHONE_TOKEN)
         HEX_API_BASE_URL: $(HEX_API_BASE_URL)
         HEX_WEB_BASE_URL: $(HEX_WEB_BASE_URL)
-        NSMotionUsageDescription: Hex checks camera steadiness during scans.
-        NSCameraUsageDescription: Hex uses the camera to scan your surroundings.
-        NSMicrophoneUsageDescription: Hex uses the microphone while you hold the talk button.
-        NSSpeechRecognitionUsageDescription: Hex transcribes your spoken requests.
-        NSLocationWhenInUseUsageDescription: Hex places captures at their geographic location.
+        NSMotionUsageDescription: Checks how steady the phone is so your scans come out sharp.
+        NSCameraUsageDescription: Uses the camera and LiDAR to build a 3D model of the place you scan.
+        NSMicrophoneUsageDescription: Listens only while you hold the talk button.
+        NSSpeechRecognitionUsageDescription: Turns what you say into text to answer your question.
+        NSLocationWhenInUseUsageDescription: Uses your location to put scans on the map and list nearby places first.
         UIRequiredDeviceCapabilities:
           - arkit
         # iOS signs upload part windows again with the app closed (App/Support/UploadRefresh.swift).

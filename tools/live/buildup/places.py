@@ -77,7 +77,10 @@ async def follow(writer: Writer) -> None:
             try:
                 async with http.get(writer.scene + "/sensors") as response:
                     response.raise_for_status()
-                    phones = {row["id"] for row in await response.json() if row["kind"] == "phone"}
+                    roster = await response.json()
+                    writer.roster = {row["id"] for row in roster}
+                    writer.roster_until = asyncio.get_running_loop().time() + 6
+                    phones = {row["id"] for row in roster if row["kind"] == "phone"}
                 if phones != previous:
                     if previous is not None:
                         writer.retired.update(previous - phones)
@@ -93,6 +96,6 @@ async def follow(writer: Writer) -> None:
                 ValueError,
                 struct.error,
             ):
+                writer.roster.clear()
                 # A concurrent correction can win. Re-read durable inputs on retry.
-                pass
             await asyncio.sleep(3)

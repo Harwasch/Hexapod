@@ -39,9 +39,9 @@ W, D, H = 8.0, 6.0, 3.0  # house footprint x, z and wall height, metres
 def boxes() -> list[Box]:
     items = []
     # Ground in 4 m tiles, so no two sides share one texture.
-    for x in np.arange(-10, 10, 4):
-        for z in np.arange(-10, 10, 4):
-            items.append(Box("ground", (x + 2, -0.05, z + 2), (4, 0.1, 4), 0x7B8A5C))
+    for gx in range(-10, 10, 4):
+        for gz in range(-10, 10, 4):
+            items.append(Box("ground", (gx + 2, -0.05, gz + 2), (4, 0.1, 4), 0x7B8A5C))
     # One slab per facade, each its own surface. Inside faces are never seen.
     items += [
         Box("facade", (0, H / 2, D / 2), (W, H, 0.1), 0xD8CBB4),

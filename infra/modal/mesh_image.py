@@ -61,6 +61,12 @@ base = (
         # PLY writer's handling of that case in SaveOBJ.
         "sed -i 's/const auto texIdx = faceTexindices\\[idxFace\\];/const auto texIdx = faceTexindices.empty() ? 0 : faceTexindices[idxFace];/' /mvs/libs/MVS/Mesh.cpp && "
         "grep -q 'const auto texIdx = faceTexindices.empty()' /mvs/libs/MVS/Mesh.cpp && "
+        # Licences: IBFS (the default max-flow solver) is research-only and TRWS is
+        # Microsoft Research non-commercial. Use Boost's Boykov-Kolmogorov max-flow
+        # (same minimum cut) and fail the build if either is switched on.
+        "sed -i 's|^#define DELAUNAY_MAXFLOW_IBFS|// &|' /mvs/libs/MVS/SceneReconstruct.cpp && "
+        "! grep -Eq '^[[:space:]]*#define[[:space:]]+DELAUNAY_MAXFLOW_IBFS' /mvs/libs/MVS/SceneReconstruct.cpp && "
+        "grep -Eq '^[[:space:]]*#define[[:space:]]+TEXOPT_INFERENCE[[:space:]]+TEXOPT_INFERENCE_LBP' /mvs/libs/MVS/SceneTexture.cpp && "
         "cmake -S /mvs -B /build -DCMAKE_BUILD_TYPE=Release -DOpenMVS_BUILD_VIEWER=OFF "
         "-DOpenMVS_MAX_CUDA_COMPATIBILITY=OFF -DOpenMVS_USE_PYTHON=OFF -DOpenMVS_USE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89 "
         "-DVCG_ROOT=/vcglib -DCMAKE_LIBRARY_PATH=/usr/local/cuda/lib64/stubs && "

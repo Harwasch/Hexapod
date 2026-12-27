@@ -2,7 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from threading import Barrier
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.models.base import utcnow
-from app.models.scene import BrowserSession
+from app.models.scene import BrowserSession, Sensor
 from app.services import browser_pairing
 from app.services.errors import GoneError
 from app.services.keyframes import READ_FIX_MARK
@@ -301,3 +301,24 @@ def test_browser_reads_progress_and_asks_make_it_better_only_for_its_scans(
         )
     assert codes == {"own": (200, 200, 409), "other": (404, 404, 404)}
     assert keys.get(f"{path}/activity", headers=browser).status_code == 200
+
+
+def test_scan_signal_is_scoped_to_the_paired_browser(keys: TestClient, db: Session) -> None:
+    owner, place = paired(keys)
+    browser = sign_in(keys, owner)
+    foreign, other_place = paired(keys)
+    other = sign_in(keys, foreign)
+    scan = str(uuid4())
+    body = {"name": "Visit", "scanId": scan, "placeId": place, "provisional": True}
+    assert keys.post(ROOT + "/phone", headers=owner, json=body).status_code == 201
+    path = ROOT + "/starts"
+    assert keys.get(path).status_code == 401
+    assert keys.get(path, headers=other).json() == []
+    assert keys.get(path, headers=browser).json() == [[place, scan]]
+
+    # A stale scan link must not announce a sensor belonging to another room.
+    sensor = db.scalars(select(Sensor).where(Sensor.scene_id == UUID(place))).one()
+    sensor.scene_id = UUID(other_place)
+    db.commit()
+    assert keys.get(path, headers=browser).json() == []
+    assert keys.get(path, headers=other).json() == []
