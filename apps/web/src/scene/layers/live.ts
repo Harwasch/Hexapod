@@ -126,6 +126,7 @@ export const live: Factory = (context) => {
   group.add(moving.group, projection.group);
   const figures = new Map<string, ReturnType<typeof figure>>();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  group.addEventListener("removed", () => clearTimeout(timer));
   const changes = new Map<string, { version: number; group: T.Group }>();
   return {
     group,
@@ -151,9 +152,9 @@ export const live: Factory = (context) => {
           let opacity;
           if (e.id.startsWith("seen-")) {
             const age = ms - Date.parse(e.createdAt);
-            if (age >= 16000) continue;
-            opacity = Math.min(1, (16000 - age) / 12000);
-            redraw = Math.min(redraw, Math.max(250, 4000 - age));
+            if (age >= 60000) continue;
+            opacity = age < 4000 ? 1 : 0.45;
+            redraw = Math.min(redraw, (age < 4000 ? 4000 : 60000) - age);
           }
           let item = figures.get(e.id);
           if (!item) {
@@ -185,8 +186,11 @@ export const live: Factory = (context) => {
           release(item.group);
           changes.delete(id);
         }
-      if (redraw < Infinity && group.visible && !state.store.getState().review)
-        timer = setTimeout(context.invalidate, redraw);
+      const watching = () => group.visible && !state.store.getState().review;
+      if (redraw < Infinity && watching())
+        timer = setTimeout(() => {
+          if (watching()) context.invalidate();
+        }, redraw);
       group.userData.moved = changes.size;
     },
     dispose() {
