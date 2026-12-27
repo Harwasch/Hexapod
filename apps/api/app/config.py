@@ -63,10 +63,10 @@ class Settings(BaseSettings):
     # woken with a GET of its origin and discovery always asks it.
     live_room_fly_token: str | None = Field(default=None, repr=False)
     live_room_app: str = "hex-scene-room"
-    # Live-preview L4 seconds per UTC day across all scenes (POST /live/gpu). 0: CPU only.
     # Builds of scans still being recorded (app/services/live_build.py), all scans together
     # in 24 h. 0 turns them off. A round costs a few cents; a scan has at most four.
     live_mesh_daily: int = Field(default=0, ge=0)
+    # Live-preview L4 seconds per UTC day across all scenes (POST /live/gpu). 0: CPU only.
     live_gpu_daily_seconds: float = Field(default=7200.0, ge=0)
     app_name: str = "Digital Twin API"
     environment: str = Field(default="development", alias="APP_ENV")
