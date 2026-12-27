@@ -292,6 +292,6 @@ export default defineConfig({
     // worker imports is found on the worker's first load instead, re-bundled, and the open
     // page reloaded: on a cold server, the first scan drawn under PlayCanvas reloaded the
     // app mid-test (e2e cameraRest.spec.ts in CI). Listed here, they are bundled at start.
-    include: ["cesium", "@spz-loader/core"],
+    include: ["cesium", "@spz-loader/core", "@mujoco/mujoco"],
   },
 });
