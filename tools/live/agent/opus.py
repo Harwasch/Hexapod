@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import shutil
 import sys
 
 from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, query
@@ -11,7 +10,6 @@ from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, query
 async def main() -> None:
     args = json.load(sys.stdin)
     options = ClaudeAgentOptions(
-        cli_path=shutil.which("claude"),
         model=args["model"],
         max_turns=args["turns"],
         max_budget_usd=args["budget"],
