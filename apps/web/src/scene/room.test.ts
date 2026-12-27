@@ -1,4 +1,8 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, test, vi } from "vitest";
+import { SensorPanel } from "./SensorPanel";
+import type { Sensor } from "./room";
 import type { Context } from "./layers/layer";
 import type { Snapshot } from "./store";
 
@@ -241,6 +245,44 @@ const browser = {
     pose: [0, 0, 0, 0, 0, 0, 1],
   },
 };
+
+test("browser thumbnails replay independently of projection access and only bridges say Live only", async () => {
+  serve(scene, [
+    browser,
+    { id: "t", name: "Simulated bridge", simulated: true, kind: "tapo", bridge: true },
+  ]);
+  let roster: Sensor[] = [];
+  const session = join(
+    document.createElement("div"),
+    snapshot,
+    (_, sensors) => {
+      roster = sensors;
+    },
+    vi.fn(),
+  );
+  try {
+    await vi.waitFor(() => expect(roster).toHaveLength(2));
+    for (const sensor of roster) {
+      const bridge = sensor.id === "t";
+      expect.soft(sensor.replayable).toBe(!bridge);
+      // The label is known even before a replay buffer is ready.
+      const panel = renderToStaticMarkup(
+        createElement(SensorPanel, {
+          sensor: { ...sensor, replayable: undefined },
+          members: [sensor],
+          cursor: Date.now(),
+          session,
+          editing: false,
+          edit: vi.fn(),
+          hidden: false,
+        }),
+      );
+      expect.soft(panel).toContain(bridge ? "Live only" : "Replay");
+    }
+  } finally {
+    session.dispose();
+  }
+});
 
 test("browser access is checked once per minute across roster polls, including denials and errors", async () => {
   vi.useFakeTimers();

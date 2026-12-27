@@ -261,7 +261,7 @@ export function join(
       item.kind = info.kind;
       item.name = info.name;
       item.bridge = info.bridge;
-      item.replayable = !info.bridge && info.kind !== "browser";
+      item.replayable = !info.bridge;
       item.simulated = info.simulated ?? false;
       item.color = info.kind === "phone" ? 0xffb400 : 0x4389ff;
       item.deviceId = (info as { deviceId?: string | null }).deviceId ?? null;
