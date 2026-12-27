@@ -1,0 +1,467 @@
+"""Time and score mesh builds of ONE real scan. Reads R2 inside Modal; publishes nothing.
+
+    modal run infra/modal/mesh_bench.py --frames runs/<job>/.../normalize/frames/ \
+        --poses runs/<job>/.../pose/poses/ --meta runs/<job>/.../normalize/frames_meta.json \
+        --upload captures/<...>/  [--variants old,new,nofill]
+
+Every tenth frame is held out of the pose model the build sees, so it reaches neither
+depth nor texture. Photo depth is estimated once and shared. Each variant runs the real
+stage (`mesh_lods.build`), and what is scored is the published lod 1 GLB:
+
+- picture: PSNR of the held-out photos over pixels every variant covers, and over all
+  pixels (a hole is black), so a variant cannot win by leaving holes;
+- shape: the held-out frames' own confident LiDAR against the surface's depth.
+
+The scan lives only in an ephemeral volume that Modal deletes when the run ends. One L4
+container with 8 cores and 32 GiB is about $1.45/h at list price; the timeout caps it.
+"""
+
+import json
+import sys
+import time
+from pathlib import Path
+
+import modal
+
+HERE = Path(__file__).resolve().parent
+app = modal.App("hex-mesh-bench")
+IGNORE = [
+    ".venv",
+    "tests",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+]
+PINS = (
+    "boto3==1.43.94",
+    "pillow==13.0.0",
+    "pyyaml==6.0.3",
+    "imageio-ffmpeg==0.6.0",
+    "opencv-python-headless==4.10.0.84",
+)
+if modal.is_local():
+    sys.path.insert(0, str(HERE))
+    from mesh_image import base
+
+    ROOT = HERE.parents[1]
+
+    def _code(image: modal.Image) -> modal.Image:
+        return (
+            image.env({"PYTHONUNBUFFERED": "1", "QT_QPA_PLATFORM": "offscreen"})
+            .add_local_dir(ROOT / "tools/pipeline", "/opt/pipeline", ignore=IGNORE)
+            .add_local_dir(ROOT / "tools/captures", "/opt/captures", ignore=IGNORE)
+        )
+
+    build_image = _code(base.pip_install("numpy==2.5.3", *PINS))
+    score_image = _code(
+        modal.Image.debian_slim("3.12")
+        .apt_install("libgl1", "libgomp1", "libglib2.0-0", "libx11-6")
+        .pip_install("pycolmap==4.2.0", "open3d==0.19.0", "trimesh", *PINS)
+    )
+else:
+    build_image = score_image = None
+
+SECRET = modal.Secret.from_name("twin-object-storage")
+DATA = Path("/data")
+VARIANTS = {
+    # Today's recipe, but with the bench container's cores.
+    "old": {},
+    "new": {"fill_lidar": True, "surface_triangles": 1_000_000, "refine": False},
+    "nofill": {"surface_triangles": 1_000_000, "refine": False},
+    "refined": {"fill_lidar": True, "surface_triangles": 1_000_000},
+}
+RECIPE = {
+    "densify_resolution_level": 1,
+    "refine_resolution_level": 1,
+    "texture_resolution_level": 0,
+    "max_texture_size": 4096,
+    "coarse_resolution_level": 1,
+    "fine_texture": 4096,
+    "threads": 8,
+}
+
+
+def _download(prefix, target):
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+
+    import boto3
+
+    client = boto3.client(
+        "s3",
+        endpoint_url=os.environ["OBJECT_STORAGE_ENDPOINT_URL"],
+        aws_access_key_id=os.environ["OBJECT_STORAGE_ACCESS_KEY"],
+        aws_secret_access_key=os.environ["OBJECT_STORAGE_SECRET_KEY"],
+        region_name=os.environ.get("OBJECT_STORAGE_REGION", "auto"),
+    )
+    bucket = os.environ["OBJECT_STORAGE_BUCKET"]
+    pages = client.get_paginator("list_objects_v2").paginate(
+        Bucket=bucket, Prefix=prefix
+    )
+    keys = [o["Key"] for page in pages for o in page.get("Contents", [])]
+    if not keys:
+        raise ValueError(f"nothing under {prefix}")
+
+    def get(key):
+        rest = key[len(prefix) :] if prefix.endswith("/") else Path(key).name
+        out = target / rest
+        out.parent.mkdir(parents=True, exist_ok=True)
+        client.download_file(bucket, key, str(out))
+
+    with ThreadPoolExecutor(16) as pool:
+        list(pool.map(get, keys))
+    return len(keys)
+
+
+@app.function(
+    image=score_image,
+    secrets=[SECRET],
+    cpu=4,
+    memory=16384,
+    timeout=2400,
+    ephemeral_disk=524288,
+)
+def prepare(volume_id, frames, poses, meta, upload):
+    """Frames, a pose model without the held-out frames, and the kept frames' LiDAR."""
+    sys.path[:0] = ["/opt/pipeline", "/opt/captures"]
+    import shutil
+
+    import capture_bundle
+    import fill_depth
+    import pycolmap
+
+    volume = modal.Volume.from_id(volume_id)
+    work = Path("/tmp/scan")
+    counts = {
+        "frames": _download(frames, work / "frames"),
+        "poses": _download(poses, work / "poses"),
+        "meta": _download(meta, work / "meta"),
+        "upload": _download(upload, work / "upload"),
+    }
+    document = json.loads((work / "meta/frames_meta.json").read_text())
+    archive, segments = capture_bundle.bundle_input(work / "upload")
+    capture_bundle.unpack(archive, work / "bundle", segments)
+    names = [f["name"] for f in document["frames"]]
+    counts["lidar"] = fill_depth.save_lidar(
+        work / "bundle", document["arkit"], names, work / "lidar.npz"
+    )
+    model = pycolmap.Reconstruction(str(work / "poses"))
+    held = sorted(i.name for i in model.images.values() if i.has_pose)[5::10]
+    for image in list(model.images.values()):
+        if image.name in held:
+            model.deregister_frame(image.frame_id)
+    (work / "train").mkdir()
+    model.write_binary(str(work / "train"))
+    (work / "held.json").write_text(json.dumps(held))
+    counts["held"] = len(held)
+    shutil.rmtree(work / "bundle")
+    shutil.rmtree(work / "upload")
+    with volume.batch_upload() as batch:
+        for name in ("frames", "poses", "train"):
+            batch.put_directory(str(work / name), f"/{name}")
+        for name in ("lidar.npz", "held.json"):
+            batch.put_file(str(work / name), f"/{name}")
+    return counts
+
+
+@app.function(
+    image=build_image,
+    gpu="L4",
+    cpu=8,
+    memory=32768,
+    timeout=2 * 3600,
+    retries=0,
+    single_use_containers=True,
+    ephemeral_disk=524288,
+)
+def build(volume_id, variants):
+    sys.path[:0] = ["/opt/pipeline", "/opt/captures"]
+    import shutil
+    import subprocess
+
+    import fill_depth
+    import mesh_lods
+
+    volume = modal.Volume.from_id(volume_id)
+    local = Path("/tmp/bench")
+    subprocess.run(["mkdir", "-p", str(local)], check=True)
+
+    def pull(entry):
+        target = local / entry
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("wb") as handle:
+            for chunk in volume.read_file(entry):
+                handle.write(chunk)
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    entries = [
+        e.path for e in volume.listdir("/", recursive=True) if e.type.name == "FILE"
+    ]
+    with ThreadPoolExecutor(16) as pool:
+        list(pool.map(pull, entries))
+    saved = local / "dmaps"
+    saved.mkdir()
+    results = {}
+    for name in variants:
+        work, out = local / name / "work", local / name / "out"
+        work.mkdir(parents=True)
+        params = {**RECIPE, **VARIANTS[name]}
+        steps = []
+
+        class Context:
+            work_dir = work
+            checkpoint_dir = local / name / "checkpoint"
+            log_path = local / name / "log.txt"
+            attempt = 1
+            seen: list = []
+
+            def __init__(self, params):
+                self.params = params
+
+            def param(self, key, default=None):
+                return self.params.get(key, default)
+
+            def has_input(self, key):
+                return key == fill_depth.LIDAR
+
+            def input(self, key):
+                return local / {"poses": "train"}.get(key, key)
+
+            def output(self, key, out=out):
+                (out / key).mkdir(parents=True, exist_ok=True)
+                return out / key
+
+            def log(self, line):
+                print(line)
+                self.seen.append(line)
+
+            def run(self, argv, steps=steps, work=work):
+                argv = list(argv)
+                label = argv[0]
+                estimated = any(saved.glob("depth*.dmap"))
+                if label == "DensifyPointCloud" and "--geometric-iters" not in argv:
+                    label = "estimate"
+                    only = "--fusion-mode" in argv
+                    if estimated:
+                        for path in saved.glob("depth*.dmap"):
+                            shutil.copyfile(path, work / path.name)
+                        if only:
+                            return
+                        label = "DensifyPointCloud"
+                        argv += ["--geometric-iters", "0", "--postprocess-dmaps", "0"]
+                began = time.monotonic()
+                with self.log_path.open("a") as log:
+                    done = subprocess.run(argv, cwd=work, stdout=log, stderr=log)
+                steps.append([label, round(time.monotonic() - began, 1)])
+                print(name, *steps[-1], flush=True)
+                if done.returncode:
+                    print(self.log_path.read_text()[-4000:])
+                    raise RuntimeError(f"{argv[0]} exited {done.returncode}")
+                if label == "estimate":
+                    for path in work.glob("depth*.dmap"):
+                        shutil.copyfile(path, saved / path.name)
+
+        # The first variant must estimate depth maps alone, before any fill or fusion
+        # touches them, so every variant starts from the same files.
+        ctx = Context(params)
+        mesh_lods.live_payload.observe = lambda context: context
+        began = time.monotonic()
+        try:
+            outcome = mesh_lods.build(ctx)
+        except Exception as error:  # one variant's failure must not lose the others
+            results[name] = {"error": repr(error), "steps": steps}
+            continue
+        total = time.monotonic() - began
+        fine = out / "real" / "lod1.glb"
+        fine = fine if fine.exists() else out / "real" / "lod0.glb"
+        plain = local / f"{name}.glb"
+        subprocess.run(
+            ["gltfpack", "-i", str(fine), "-o", str(plain), "-noq"], check=True
+        )
+        with volume.batch_upload(force=True) as batch:
+            batch.put_file(str(plain), f"/meshes/{name}.glb")
+        results[name] = {
+            "seconds": round(total, 1),
+            "steps": steps,
+            "surface": mesh_lods.ply_faces(work / "high.ply"),
+            "metrics": dict(outcome.metrics),
+            "log": [line for line in ctx.seen if line.startswith("lidar fill")][-1:],
+        }
+        shutil.rmtree(work)
+        print(name, json.dumps(results[name]), flush=True)
+    return results
+
+
+@app.function(image=score_image, cpu=8, memory=32768, timeout=2400)
+def score(volume_id, variants):
+    """Per-variant picture and shape numbers, and three side-by-side pictures (JPEG)."""
+    sys.path[:0] = ["/opt/pipeline", "/opt/captures"]
+    import io
+
+    import cv2
+    import numpy as np
+    import open3d as o3d
+    import pycolmap
+    import trimesh
+    from PIL import Image
+
+    volume = modal.Volume.from_id(volume_id)
+    local = Path("/tmp/score")
+
+    def pull(entry):
+        target = local / entry
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("wb") as handle:
+            for chunk in volume.read_file(entry):
+                handle.write(chunk)
+        return target
+
+    held = json.loads(pull("held.json").read_text())
+    for entry in volume.listdir("/poses", recursive=True):
+        if entry.type.name == "FILE":
+            pull(entry.path)
+    model = pycolmap.Reconstruction(str(local / "poses"))
+    by_name = {i.name: i for i in model.images.values()}
+    lidar = np.load(pull("lidar.npz"))
+    meshes = {}
+    for name in variants:
+        loaded = trimesh.load(pull(f"meshes/{name}.glb"), force="scene").to_geometry()
+        parts = loaded if isinstance(loaded, list) else [loaded]
+        scene = o3d.t.geometry.RaycastingScene()
+        kept = []
+        for part in parts:
+            scene.add_triangles(
+                o3d.core.Tensor(np.asarray(part.vertices, np.float32)),
+                o3d.core.Tensor(np.asarray(part.faces, np.uint32)),
+            )
+            material = part.visual.material
+            texture = getattr(material, "baseColorTexture", None) or material.image
+            kept.append(
+                (part.faces, part.visual.uv, np.asarray(texture.convert("RGB")))
+            )
+        meshes[name] = (scene, kept)
+
+    def render(name, origin, directions):
+        scene, parts = meshes[name]
+        rays = np.concatenate(
+            [np.broadcast_to(origin, directions.shape), directions], -1
+        )
+        hit = scene.cast_rays(o3d.core.Tensor(rays.astype(np.float32)))
+        depth = hit["t_hit"].numpy()
+        geometry = hit["geometry_ids"].numpy()
+        face, bary = hit["primitive_ids"].numpy(), hit["primitive_uvs"].numpy()
+        colour = np.zeros((*depth.shape, 3), np.float32)
+        for index, (faces, uv, texture) in enumerate(parts):
+            here = np.isfinite(depth) & (geometry == index)
+            corners = uv[faces[face[here]]]
+            b = bary[here]
+            weights = np.stack([1 - b.sum(1), b[:, 0], b[:, 1]], 1)
+            at = (corners * weights[..., None]).sum(1)
+            height, width = texture.shape[:2]
+            map_x = np.full(depth.shape, -1, np.float32)
+            map_y = np.full(depth.shape, -1, np.float32)
+            map_x[here] = at[:, 0] * width - 0.5
+            # trimesh flips v on load, so v = 0 is the bottom row again.
+            map_y[here] = (1 - at[:, 1]) * height - 0.5
+            drawn = cv2.remap(
+                texture, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE
+            )
+            colour[here] = drawn[here]
+        return colour, depth
+
+    rows = {
+        name: {"all": [], "both": [], "cover": [], "gap": [], "hit": []}
+        for name in variants
+    }
+    pictures = []
+    for number, name in enumerate(held):
+        image = by_name[name]
+        camera = model.cameras[image.camera_id]
+        size = (camera.width // 2, camera.height // 2)
+        photo = np.asarray(
+            Image.open(pull(f"frames/{name}"))
+            .convert("RGB")
+            .resize(size, Image.Resampling.BOX)
+        ).astype(np.float32)
+        k = camera.calibration_matrix()
+        distortion = (
+            np.array(camera.params[4:8]) if len(camera.params) >= 8 else np.zeros(4)
+        )
+        gx, gy = np.meshgrid(np.arange(size[0]) + 0.5, np.arange(size[1]) + 0.5)
+        pixels = np.stack([gx, gy], -1).reshape(-1, 1, 2) * [
+            camera.width / size[0],
+            camera.height / size[1],
+        ]
+        flat = cv2.undistortPoints(pixels.astype(np.float64), k, distortion).reshape(
+            -1, 2
+        )
+        local_rays = np.concatenate([flat, np.ones((len(flat), 1))], 1)
+        pose = image.cam_from_world()
+        rotation = pose.rotation.matrix()
+        origin = -rotation.T @ pose.translation
+        # Unnormalised: t_hit is then the camera's z depth.
+        directions = (local_rays @ rotation).reshape(size[1], size[0], 3)
+        drawn = {v: render(v, origin, directions) for v in variants}
+        shared = np.logical_and.reduce([np.isfinite(d) for _, d in drawn.values()])
+        stem = Path(name).stem
+        truth = None
+        if f"{stem}.depth" in lidar:
+            raw = lidar[f"{stem}.depth"].astype(np.float32)
+            sure = (lidar[f"{stem}.confidence"] >= 2) & (raw > 0.15) & (raw < 4)
+            truth = cv2.resize(
+                np.where(sure, raw, 0), size, interpolation=cv2.INTER_NEAREST
+            )
+        for variant, (colour, depth) in drawn.items():
+            row = rows[variant]
+            error = ((colour - photo) ** 2).mean(-1)
+            row["all"].append(-10 * np.log10(error.mean() / 65025))
+            row["both"].append(-10 * np.log10(error[shared].mean() / 65025))
+            row["cover"].append(np.isfinite(depth).mean())
+            if truth is not None:
+                known = truth > 0
+                gap = np.abs(np.where(np.isfinite(depth), depth, 1e3) - truth)[known]
+                row["gap"].append(np.median(gap))
+                row["hit"].append((gap < 0.02).mean())
+        if number in {len(held) // 4, len(held) // 2, 3 * len(held) // 4}:
+            strip = np.concatenate([photo, *(c for c, _ in drawn.values())], 1)
+            data = io.BytesIO()
+            Image.fromarray(strip.clip(0, 255).astype(np.uint8)).save(
+                data, "JPEG", quality=85
+            )
+            pictures.append(data.getvalue())
+    table = {
+        name: {
+            "psnr": round(float(np.mean(r["all"])), 2),
+            "psnrShared": round(float(np.mean(r["both"])), 2),
+            "covered": round(float(np.mean(r["cover"])), 4),
+            "lidarMedianMm": round(1000 * float(np.mean(r["gap"])), 1)
+            if r["gap"]
+            else None,
+            "within2cm": round(float(np.mean(r["hit"])), 4) if r["hit"] else None,
+        }
+        for name, r in rows.items()
+    }
+    return table, pictures
+
+
+@app.local_entrypoint()
+def main(frames, poses, meta, upload, variants="new,nofill,old", out="mesh-bench"):
+    names = variants.split(",")
+    target = Path(out)
+    target.mkdir(parents=True, exist_ok=True)
+    with modal.Volume.ephemeral() as volume:
+        volume_id = volume.object_id
+        print("prepared", prepare.remote(volume_id, frames, poses, meta, upload))
+        results = build.remote(volume_id, names)
+        (target / "build.json").write_text(json.dumps(results, indent=1))
+        built = [
+            name for name in names if "error" not in results.get(name, {"error": 1})
+        ]
+        print(json.dumps(results, indent=1))
+        table, pictures = score.remote(volume_id, built)
+        (target / "score.json").write_text(json.dumps(table, indent=1))
+        for index, picture in enumerate(pictures):
+            (target / f"held-{index}.jpg").write_bytes(picture)
+        print(json.dumps(table, indent=1))
