@@ -52,6 +52,11 @@ test("cutaway, on by default, opens the camera-facing walls and ceiling of the O
     )
     .toBe(true);
   expect(Number(last.split("/")[0])).toBeGreaterThan(0);
+  // A finished place opens from its best corner, where few walls are in the way. Look from the
+  // view this test was measured in, with the walls between the camera and the room.
+  await page.evaluate(() => {
+    window.sceneBench.look([6.1, 6.3, 8.2], [0, 0.9, 0]);
+  });
   const button = page.getByRole("button", { name: "Cutaway" });
   const shot = async (name: string) => {
     await page.waitForTimeout(500);
