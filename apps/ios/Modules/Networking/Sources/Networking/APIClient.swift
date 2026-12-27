@@ -44,10 +44,42 @@ public enum RetryPolicy {
 
 public protocol APITransport: Sendable {
   func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse)
+  func data(for request: URLRequest, onProgress: @escaping @Sendable () -> Void)
+    async throws -> (Data, HTTPURLResponse)
+}
+
+extension APITransport {
+  public func data(for request: URLRequest, onProgress: @escaping @Sendable () -> Void)
+    async throws -> (Data, HTTPURLResponse) {
+    try await data(for: request)
+  }
+}
+
+private final class UploadProgress: NSObject, URLSessionTaskDelegate {
+  let notify: @Sendable () -> Void
+
+  init(_ notify: @escaping @Sendable () -> Void) { self.notify = notify }
+
+  func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+    totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+    if bytesSent > 0 { notify() }
+  }
 }
 
 public struct URLSessionAPITransport: APITransport {
   public init() {}
+
+  public func data(for request: URLRequest, onProgress: @escaping @Sendable () -> Void)
+    async throws -> (Data, HTTPURLResponse) {
+    guard let body = request.httpBody else { return try await data(for: request) }
+    var upload = request
+    upload.httpBody = nil
+    let (data, response) = try await APISession.shared.upload(
+      for: upload, from: body, delegate: UploadProgress(onProgress))
+    guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+    return (data, http)
+  }
+
   public func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
     let (data, response) = try await APISession.shared.data(for: request)
     guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }

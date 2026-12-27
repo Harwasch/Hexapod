@@ -20,6 +20,25 @@ private actor SegmentServer: APITransport {
   func releasePhoto() { hold?.resume(); hold = nil }
   var rejectPhoto = false
   func rejectPhotos() { rejectPhoto = true }
+  enum Stage { case registration, upload }
+  private var pause: Stage?
+  private var progress: (@Sendable () -> Void)?
+  var paused: Bool { progress != nil }
+  func pause(at stage: Stage) { pause = stage }
+  func advanceUpload() { progress?() }
+  func resume() { pause = nil }
+
+  func data(for request: URLRequest, onProgress: @escaping @Sendable () -> Void)
+    async throws -> (Data, HTTPURLResponse) {
+    let stage: Stage = request.url?.host == "bucket.example.invalid" ? .upload : .registration
+    if pause == stage {
+      progress = onProgress
+      defer { progress = nil }
+      while pause != nil { try await Task.sleep(for: .milliseconds(5)) }
+    }
+    return try await respond(to: request)
+  }
+
   var uploads: [Data] = []
   private var lostReplies = 0
   func loseCompletions(_ count: Int) { lostReplies = count }
@@ -39,6 +58,10 @@ private actor SegmentServer: APITransport {
   }
 
   func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    try await data(for: request, onProgress: {})
+  }
+
+  private func respond(to request: URLRequest) async throws -> (Data, HTTPURLResponse) {
     inFlight += 1
     maxInFlight = max(maxInFlight, inFlight)
     defer { inFlight -= 1 }
@@ -718,4 +741,90 @@ private actor StalledSegments: APITransport {
   await live.enqueue(names)
   #expect(await live.idle)
   #expect(await server.distinctIDs == 8)
+}
+
+@Test func tighterBudgetLetsRegisteredMovieFinishAndDefersNextPiece() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let (folder, _, names) = try recording(root, frames: 1)
+  let server = SegmentServer(videoPieces: true)
+  let live = uploader(folder, server, maxBytes: 8 << 20)
+  await live.enqueue(names)
+  try await drain(live, until: 2)
+  await server.pause(at: .registration)
+  let file = try FileHandle(forWritingTo: folder.appendingPathComponent("rgb.mov"))
+  try file.truncate(atOffset: 16 << 20)
+  try file.close()
+  await live.enqueue([])
+  for _ in 0..<200 where !(await server.paused) { try await Task.sleep(for: .milliseconds(5)) }
+  #expect(await server.paused)
+  live.uplink.budget.withLock { $0.lowPower = true }
+  await live.enqueue([])
+  await server.resume()
+  for _ in 0..<200 where await live.sent.count < 3 { try await Task.sleep(for: .milliseconds(5)) }
+  await live.stop()
+  #expect(await live.sent == names + ["rgb.mov.part_00000000"])
+  #expect(await server.distinctIDs == 2)
+}
+
+@Test func pressureAndSlowProgressPreservePutUntilTenIdleSecondsThenRetry() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let (folder, _, names) = try recording(root, frames: 1)
+  let server = SegmentServer()
+  let clock = ScanClock()
+  let live = LiveSegments(bundle: folder, bundleID: UUID(), api: api, token: { "k" },
+    transport: server, phone: PhoneInstance(store: MemoryInstances()),
+    policy: .init(batchDelay: .zero), now: { clock.now })
+  await server.pause(at: .upload)
+  await live.enqueue(names)
+  for _ in 0..<200 where !(await server.paused) { try await Task.sleep(for: .milliseconds(5)) }
+  #expect(await server.paused)
+  clock.advance(.seconds(9))
+  await server.advanceUpload()
+  clock.advance(.seconds(9))
+  live.uplink.budget.withLock { $0.pressure(seconds: 4) }
+  await live.enqueue([])
+  try await Task.sleep(for: .milliseconds(30))
+  #expect(await server.paused)
+  clock.advance(.seconds(1))
+  for _ in 0..<200 where await server.paused { try await Task.sleep(for: .milliseconds(5)) }
+  #expect(await server.paused == false)
+  await server.resume()
+  live.uplink.budget.withLock { $0.pressure(seconds: 0) }
+  clock.advance(.seconds(2))
+  for _ in 0..<200 where await live.sent.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+  await live.stop()
+  #expect(await live.sent == names)
+  #expect(await server.distinctIDs == 2)
+}
+
+@Test(arguments: [false, true])
+func lostPathOrCriticalHeatCancelsThenRetriesAfterRecovery(heat: Bool) async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let (folder, _, names) = try recording(root, frames: 1)
+  let server = SegmentServer()
+  let clock = ScanClock()
+  let live = LiveSegments(bundle: folder, bundleID: UUID(), api: api, token: { "k" },
+    transport: server, phone: PhoneInstance(store: MemoryInstances()),
+    policy: .init(batchDelay: .zero), now: { clock.now })
+  await server.pause(at: .upload)
+  await live.enqueue(names)
+  for _ in 0..<200 where !(await server.paused) { try await Task.sleep(for: .milliseconds(5)) }
+  #expect(await server.paused)
+  if heat { live.uplink.budget.withLock { $0.heat = .critical } }
+  else { live.uplink.pathSatisfied.withLock { $0 = false } }
+  for _ in 0..<200 where await server.paused { try await Task.sleep(for: .milliseconds(5)) }
+  #expect(await server.paused == false)
+  await server.resume()
+  clock.advance(.seconds(2))
+  await live.enqueue([])
+  #expect(await server.distinctIDs == 1)
+  live.uplink.budget.withLock { $0.heat = .nominal }
+  live.uplink.pathSatisfied.withLock { $0 = true }
+  for _ in 0..<200 where await live.sent.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+  await live.stop()
+  #expect(await live.sent == names)
+  #expect(await server.distinctIDs == 2)
 }

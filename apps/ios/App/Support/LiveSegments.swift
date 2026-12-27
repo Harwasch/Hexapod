@@ -71,7 +71,11 @@ actor LiveSegments {
   private var movieRetries: [Retry<MoviePiece>] = []
   private var retrying: Bool { !depthRetries.isEmpty || !movieRetries.isEmpty }
   private var nextStart: ContinuousClock.Instant?
-  private var active: [UUID: (task: Task<Void, Never>, movie: Bool)] = [:]
+  private final class Progress: Sendable {
+    let last: Mutex<ContinuousClock.Instant>
+    init(_ time: ContinuousClock.Instant) { last = Mutex(time) }
+  }
+  private var active: [UUID: (task: Task<Void, Never>, progress: Progress)] = [:]
   private var wake: Task<Void, Never>?
   private var watcher: Task<Void, Never>?
   var idle: Bool {
@@ -236,11 +240,16 @@ actor LiveSegments {
   private func pump(flush: Bool = false) {
     guard !stopped else { return }
     let plan = uplink.plan
-    for job in active.values where !plan.depth || (job.movie && !plan.movie) {
-      job.task.cancel()
+    // A tighter budget controls admission only. Stop, critical heat, a lost
+    // path or ten seconds without forward progress can interrupt a transfer.
+    let suspend = plan.stopped || !uplink.pathSatisfied.withLock { $0 }
+    let time = now()
+    for job in active.values {
+      let stalled = job.progress.last.withLock { time - $0 >= .seconds(10) }
+      if suspend || stalled { job.task.cancel() }
     }
     if !plan.sharp { nextPhoto = nil }
-    guard plan.depth else {
+    guard !suspend, plan.depth else {
       if !pending.isEmpty { wakeAfter(.seconds(1)) }
       return
     }
@@ -289,15 +298,16 @@ actor LiveSegments {
         nextStart = now() + .seconds(Double(Self.wireSize(batch)) / rate)
       } else { nextStart = nil }
       if windowStart == nil { windowStart = now() }
+      let progress = Progress(now())
       let task = Task { [batch, photo, delays] in
-        await transfer(id: id, batch: batch, photo: photo, delays: delays)
+        await transfer(id: id, batch: batch, photo: photo, delays: delays, progress: progress)
       }
-      active[id] = (task, batch.last?.piece != nil)
+      active[id] = (task, progress)
       watch()
     }
   }
 
-  /// Room and thermal feedback must preempt even a stalled PUT.
+  /// Watch active transfers and wake retries even when no new frames arrive.
   private func watch() {
     guard watcher == nil else { return }
     watcher = Task {
@@ -313,7 +323,8 @@ actor LiveSegments {
     batch.reduce(1024) { $0 + 512 + $1.bytes + UInt64(CaptureArchive.padding($1.bytes)) }
   }
 
-  private func transfer(id: UUID, batch: [Item], photo: Data?, delays: Delays) async {
+  private func transfer(id: UUID, batch: [Item], photo: Data?, delays: Delays,
+    progress: Progress) async {
     defer {
       active[id] = nil
       if active.isEmpty {
@@ -325,7 +336,7 @@ actor LiveSegments {
     let began = now()
     do {
       try Task.checkCancellation()
-      let bytes = try await send(batch, body: photo)
+      let bytes = try await send(batch, body: photo, progress: progress)
       try Task.checkCancellation()
       guard !stopped else { return }
       sent += batch.map(\.name)
@@ -437,7 +448,9 @@ actor LiveSegments {
     return data
   }
 
-  private func send(_ batch: [Item], body: Data? = nil) async throws -> Int {
+  private func send(_ batch: [Item], body: Data?, progress: Progress) async throws -> Int {
+    let advanced: @Sendable () -> Void = { [now] in progress.last.withLock { $0 = now() } }
+
     let payload = try body ?? Self.body(batch, in: bundle)
     let url = base.appendingPathComponent(UUID().uuidString.lowercased())
     var begin = SceneHTTP.request(url, token: token(), method: "PUT")
@@ -445,7 +458,8 @@ actor LiveSegments {
     begin.setValue(device, forHTTPHeaderField: PhoneHistory.header)
     begin.httpBody = try JSONEncoder().encode(Begin(
       members: batch.map { Member(path: $0.name, bytes: $0.bytes) }, bytes: UInt64(payload.count)))
-    let (started, beginReply) = try await transport.data(for: begin)
+    let (started, beginReply) = try await transport.data(for: begin, onProgress: advanced)
+    advanced()
     try Self.check(beginReply.statusCode)
     let reply = try JSONDecoder().decode(Started.self, from: started)
     if reply.segment.videoPieces == true { videoPieces = true }
@@ -465,11 +479,11 @@ actor LiveSegments {
     put.httpMethod = "PUT"
     put.timeoutInterval = 60
     if batch.last?.piece != nil {
-      guard uplink.plan.movie else { throw CancellationError() }
       put.allowsCellularAccess = uplink.budget.withLock { $0.allowCellular }
     }
     put.httpBody = payload
-    let (_, putReply) = try await transport.data(for: put)
+    let (_, putReply) = try await transport.data(for: put, onProgress: advanced)
+    advanced()
     guard (200..<300).contains(putReply.statusCode),
       let etag = putReply.value(forHTTPHeaderField: "ETag"), !etag.isEmpty
     else { throw URLError(.badServerResponse) }
@@ -477,7 +491,7 @@ actor LiveSegments {
     var done = SceneHTTP.request(url.appendingPathComponent("complete"), token: token())
     done.setValue(device, forHTTPHeaderField: PhoneHistory.header)
     done.httpBody = try JSONEncoder().encode(Done(parts: [Finished(partNumber: part.partNumber, etag: etag)]))
-    let (_, doneReply) = try await transport.data(for: done)
+    let (_, doneReply) = try await transport.data(for: done, onProgress: advanced)
     try Self.check(doneReply.statusCode)
     return payload.count
   }

@@ -10,11 +10,13 @@ import Synchronization
 /// Only scalar observations cross the lock, never I/O or a suspension.
 final class ScanUplink: Sendable {
   let budget: Mutex<UplinkBudget>
+  let pathSatisfied = Mutex(true)
   #if os(iOS)
     private let monitor = NWPathMonitor()
     deinit { monitor.cancel() }
 
     func monitorPath() {
+      pathSatisfied.withLock { $0 = false }
       budget.withLock {
         $0.cellular = true  // fail closed until the first path arrives
         $0.allowCellular = UserDefaults.standard.bool(forKey: ScanPreferences.cellularUploads)
@@ -24,6 +26,7 @@ final class ScanUplink: Sendable {
           $0.cellular =
             path.status != .satisfied || path.usesInterfaceType(.cellular) || path.isExpensive
         }
+        self?.pathSatisfied.withLock { $0 = path.status == .satisfied }
       }
       monitor.start(queue: DispatchQueue(label: "hex.scan.uplink"))
     }
