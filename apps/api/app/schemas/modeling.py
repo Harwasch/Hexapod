@@ -257,12 +257,21 @@ class ModelVersion(CamelModel):
     comparison: Comparison | None = None
 
 
+class AgentSwitch(CamelModel):
+    enabled: StrictBool
+    #: Where the person flipped it, for the consent record.
+    source: Literal["simulator", "web", "api"] = "api"
+
+
 class AgentEnabled(CamelModel):
     enabled: StrictBool
+    #: The latest consent record (a yes or a withdrawal); null before the first switch.
+    consent_at: AwareDatetime | None = None
+    consent_source: Literal["simulator", "web", "api"] | None = None
 
 
 class AgentStatus(CamelModel):
-    agent_enabled: bool = True
+    agent_enabled: bool = False
     tasks: list[Task] = []
     #: The newest 50 steps, oldest first. `stepsBefore`, when set, pages to older ones.
     steps: list[StepRecord] = []

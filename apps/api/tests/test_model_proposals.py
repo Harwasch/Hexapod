@@ -13,12 +13,13 @@ from app.services.errors import ConflictError
 from app.services.model_judge import UnavailableJudge
 from app.services.model_proposals import feedback, propose
 from app.storage import S3Storage, get_storage
-from tests.modeling_fixtures import ROOT, FakeJudge, box, frames
+from tests.modeling_fixtures import ROOT, FakeJudge, agent_on, box, frames
 
 
 def new_place(client: TestClient, storage: S3Storage) -> tuple[str, UUID, dict[str, list[str]]]:
     client.app.dependency_overrides[get_storage] = lambda: storage  # type: ignore[attr-defined]
     scene = ROOT + "/" + client.post(ROOT, json={"name": "Desk"}).json()["id"]
+    agent_on(client, scene)
     return scene, UUID(scene.rsplit("/", 1)[1]), frames(client, scene)
 
 
@@ -110,6 +111,7 @@ def test_proposal_gates(client: TestClient, db: Session, storage: S3Storage) -> 
 def test_proposal_needs_both_sides(client: TestClient, db: Session, storage: S3Storage) -> None:
     client.app.dependency_overrides[get_storage] = lambda: storage  # type: ignore[attr-defined]
     sid = UUID(client.post(ROOT, json={"name": "Empty"}).json()["id"])
+    agent_on(client, f"{ROOT}/{sid}")
     refused("no_frames", db, storage, FakeJudge(), sid, objects("lamp"))
 
 

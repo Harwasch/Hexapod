@@ -170,6 +170,34 @@
       "AgentEnabled": {
         "additionalProperties": false,
         "properties": {
+          "consentAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Consentat"
+          },
+          "consentSource": {
+            "anyOf": [
+              {
+                "enum": [
+                  "simulator",
+                  "web",
+                  "api"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Consentsource"
+          },
           "enabled": {
             "title": "Enabled",
             "type": "boolean"
@@ -185,7 +213,7 @@
         "additionalProperties": false,
         "properties": {
           "agentEnabled": {
-            "default": true,
+            "default": false,
             "title": "Agentenabled",
             "type": "boolean"
           },
@@ -264,6 +292,30 @@
           }
         },
         "title": "AgentStatus",
+        "type": "object"
+      },
+      "AgentSwitch": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "source": {
+            "default": "api",
+            "enum": [
+              "simulator",
+              "web",
+              "api"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "AgentSwitch",
         "type": "object"
       },
       "AlignmentCapRead": {
@@ -26254,7 +26306,7 @@
         "additionalProperties": false,
         "properties": {
           "agentEnabled": {
-            "default": true,
+            "default": false,
             "title": "Agentenabled",
             "type": "boolean"
           },
@@ -54640,6 +54692,7 @@
         ]
       },
       "put": {
+        "description": "The person's yes or withdrawal. Every call is recorded in agent_consents.\n\nOnly the owner's write token reaches this (the modeling worker's token and place keys\nare refused), so the actor is the owner; \"open\" marks a development API with no token.",
         "operationId": "set_enabled_api_v1_scenes__scene_id__agent_enabled_put",
         "parameters": [
           {
@@ -54657,7 +54710,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/AgentEnabled"
+                "$ref": "#/components/schemas/AgentSwitch"
               }
             }
           },

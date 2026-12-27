@@ -1,3 +1,4 @@
+from app.models.agent_consent import AgentConsent
 from app.models.agent_step import AgentStep
 from app.models.ask import AskRun, ScanEntity
 from app.models.asset import Asset
@@ -73,6 +74,7 @@ from app.models.site import Site
 from app.models.workspace import Membership, Workspace, WorkspaceInvitation, WorkspaceProfile
 
 __all__ = [
+    "AgentConsent",
     "AgentStep",
     "Artifact",
     "ArtifactKind",

@@ -9,12 +9,14 @@ from pytest import MonkeyPatch
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
+from tests.modeling_fixtures import agent_on
 
 ROOT = "/api/v1/scenes"
 
 
 def test_leased_review_and_history(client: TestClient, monkeypatch: MonkeyPatch) -> None:
     scene = ROOT + "/" + client.post(ROOT, json={"name": "Desk"}).json()["id"]
+    agent_on(client, scene)
     url = scene + "/agent"
     task = client.post(url + "/tasks", json={"text": "Adjust lamp"}).json()["tasks"][0]["id"]
     claim = dict(region="west", fingerprint="first", scan=None, task=task)
@@ -168,6 +170,7 @@ def test_leased_review_and_history(client: TestClient, monkeypatch: MonkeyPatch)
 def test_stop_fences_in_flight_work(client: TestClient) -> None:
     scan = str(uuid4())
     scene = ROOT + "/" + client.post(ROOT, json={"name": "Place", "scanId": scan}).json()["id"]
+    agent_on(client, scene)
     url = scene + "/agent"
     claim = dict(region="east", fingerprint="first", scan=scan)
     lease = client.post(url + "/claim", json=claim).json()["lease"]["id"]
@@ -185,6 +188,7 @@ def test_stop_fences_in_flight_work(client: TestClient) -> None:
 def test_agent_claim_uses_only_visible_visits(client: TestClient) -> None:
     scan = str(uuid4())
     scene = ROOT + "/" + client.post(ROOT, json={"name": "Room", "scanId": scan}).json()["id"]
+    agent_on(client, scene)
     assert client.post(ROOT + "/phone/" + scan + "/stop").is_success
     assert client.delete(scene + "/scans/" + scan).is_success
     assert client.get(scene + "/snapshot").json()["scans"] == []
@@ -194,6 +198,7 @@ def test_agent_claim_uses_only_visible_visits(client: TestClient) -> None:
 
 def test_agent_namespace_requires_model_publication(client: TestClient) -> None:
     scene = ROOT + "/" + client.post(ROOT, json={"name": "Desk"}).json()["id"]
+    agent_on(client, scene)
     element = {
         "id": "ordinary",
         "class": "chair",
@@ -224,6 +229,8 @@ def test_legacy_script_rows_are_hidden_even_in_replay(client: TestClient, db: Se
     from app.models.scene import Element
 
     scene = ROOT + "/" + client.post(ROOT, json={"name": "Legacy"}).json()["id"]
+
+    agent_on(client, scene)
     item = {
         "id": "agent:shell:5",
         "class": "wall",
@@ -251,15 +258,23 @@ def test_agent_switch_is_per_place_and_revokes_work(client: TestClient) -> None:
     scene = ROOT + "/" + place["id"]
     agent = scene + "/agent"
     switch = agent + "/enabled"
-    assert client.get(switch).json() == {"enabled": True}
-    assert place["agentEnabled"] and client.get(agent).json()["agentEnabled"]
+    # Off until the person says yes (legal requirement B1).
+    assert client.get(switch).json() == {"enabled": False, "consentAt": None, "consentSource": None}
+    assert not place["agentEnabled"] and not client.get(agent).json()["agentEnabled"]
+    refused = client.post(agent + "/claim", json=dict(region="west", fingerprint="o", scan=None))
+    assert refused.status_code == 409 and refused.json()["code"] == "agent_disabled"
+    yes = client.put(switch, json={"enabled": True, "source": "simulator"}).json()
+    assert yes["enabled"] and yes["consentSource"] == "simulator" and yes["consentAt"]
+    assert place["agentEnabled"] is False and client.get(agent).json()["agentEnabled"]
+    agent_on(client, ROOT + "/" + other["id"])
     task = client.post(agent + "/tasks", json={"text": "Lamp"}).json()["tasks"][0]["id"]
     claim = dict(region="west", fingerprint="one", scan=None, task=task)
     lease = client.post(agent + "/claim", json=claim).json()["lease"]["id"]
     step = dict(lease=lease, action="reserve", reserveCents=25)
     assert client.post(agent + "/steps", json=step).is_success
-    assert client.put(switch, json={"enabled": False}).json() == {"enabled": False}
-    assert client.get(switch).json() == {"enabled": False}
+    withdrawn = client.put(switch, json={"enabled": False, "source": "web"}).json()
+    assert not withdrawn["enabled"] and withdrawn["consentSource"] == "web"
+    assert client.get(switch).json() == withdrawn
     assert client.get(scene).json()["agentEnabled"] is False
     enabled = {row["id"]: row["agentEnabled"] for row in client.get(ROOT).json()}
     assert enabled == {place["id"]: False, other["id"]: True}
@@ -275,7 +290,7 @@ def test_agent_switch_is_per_place_and_revokes_work(client: TestClient) -> None:
     assert not state["agentEnabled"] and state["lease"] is None and state["retryAt"] is None
     assert state["reservedCents"] == {place["id"]: 25}
     assert not state["completed"] and state["tasks"][0]["id"] == task
-    assert client.put(switch, json={"enabled": True}).json() == {"enabled": True}
+    assert client.put(switch, json={"enabled": True}).json()["consentSource"] == "api"
     assert client.post(agent + "/steps", json=step).status_code == 409
     resumed = client.post(agent + "/claim", json=claim).json()
     assert resumed["agentEnabled"] and resumed["lease"]["id"] != lease
@@ -286,13 +301,14 @@ def test_agent_switch_is_per_place_and_revokes_work(client: TestClient) -> None:
 
 def test_agent_switch_requires_operator(client: TestClient, monkeypatch: MonkeyPatch) -> None:
     scene = ROOT + "/" + client.post(ROOT, json={"name": "Desk"}).json()["id"]
+    agent_on(client, scene)
     url = scene + "/agent/enabled"
     token = str(uuid4())
     monkeypatch.setattr(get_settings(), "api_write_token", token)
     auth = {"Authorization": "Bearer " + token}
     assert client.get(url).status_code == 401
     assert client.put(url, json={"enabled": False}).status_code == 401
-    assert client.get(url, headers=auth).json() == {"enabled": True}
+    assert client.get(url, headers=auth).json()["enabled"] is True
     assert client.put(url, json={"enabled": "false"}, headers=auth).status_code == 422
     assert client.put(url, json={"enabled": False}, headers=auth).is_success
 
@@ -300,6 +316,7 @@ def test_agent_switch_requires_operator(client: TestClient, monkeypatch: MonkeyP
 def test_office_paired_gate_and_evidence(client: TestClient, monkeypatch: MonkeyPatch) -> None:
     """Use the Office aggregate scores with synthetic per-camera variation."""
     scene = ROOT + "/" + client.post(ROOT, json={"name": "Office"}).json()["id"]
+    agent_on(client, scene)
     pose = [0, 0, 0, 0, 0, 0, 1]
     bounds = [-1] * 3 + [1] * 3
     held = ["kf:a", "kf:b", "kf:c", "kf:d"]

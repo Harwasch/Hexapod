@@ -83,8 +83,15 @@ def publish(
     return response
 
 
+def agent_on(client: TestClient, scene: str, source: str = "api") -> None:
+    """The person's yes: places start with the agent off (legal requirement B1)."""
+    switch = client.put(scene + "/agent/enabled", json={"enabled": True, "source": source})
+    assert switch.is_success, switch.text
+
+
 def place(client: TestClient, objects: list[dict[str, Any]] | None = None) -> str:
     scene = ROOT + "/" + client.post(ROOT, json={"name": "Desk"}).json()["id"]
+    agent_on(client, scene)
     for ref in ("kf:1", "kf:2"):
         keyframe(client, scene, ref)
     first = publish(client, scene, objects or [box("lamp"), box("chair", 3)], parent=0, psnr=10)

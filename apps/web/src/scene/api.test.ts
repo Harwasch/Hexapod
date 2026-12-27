@@ -43,6 +43,11 @@ test("the place switch authenticates reads and sends a literal false by PUT", as
     body: '{"enabled":false}',
   });
   expect(await setAgentEnabled("my/place", true).catch(failure)).toBe("token");
+  request.mockResolvedValueOnce(Response.json({ enabled: true }));
+  await setAgentEnabled("my/place", true, signal, "simulator");
+  expect((request.mock.lastCall?.[1] as RequestInit).body).toBe(
+    '{"enabled":true,"source":"simulator"}',
+  );
 });
 
 test("the Simulator calls run, page, compare, edit and restore on the place's agent", async () => {

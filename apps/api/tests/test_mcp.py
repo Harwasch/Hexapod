@@ -16,7 +16,7 @@ from app.config import get_settings
 from app.models.agent_step import AgentStep
 from app.services.model_judge import get_judge
 from app.storage import S3Storage, get_storage
-from tests.modeling_fixtures import ROOT, FakeJudge, box, frames
+from tests.modeling_fixtures import ROOT, FakeJudge, agent_on, box, frames
 
 MCP = "/api/v1/mcp"
 TOOLS = {
@@ -84,6 +84,7 @@ def place(
     client: TestClient, db: Session, *scopes: str
 ) -> tuple[str, UUID, dict[str, list[str]], str]:
     scene = ROOT + "/" + client.post(ROOT, json={"name": "Desk"}).json()["id"]
+    agent_on(client, scene)
     sid = UUID(scene.rsplit("/", 1)[1])
     sides = frames(client, scene, held=2, train=3)
     key, _ = issue(

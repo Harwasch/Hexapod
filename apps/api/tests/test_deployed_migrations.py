@@ -151,7 +151,12 @@ def test_released_0043_data_upgrades_to_head(
         legacy_scene(db, id=k["after"], name="After", scan_id=k["after_scan"])
         after = visit(db, k["after_scan"])
         assert after is not None and after["scene_id"] == k["after"]
-        assert db.execute(text("SELECT bool_and(agent_enabled) FROM scenes")).scalar_one() is True
+        # Places from before 0061 keep their switch; an old writer's new place starts off.
+        enabled = {
+            row[0]: row[1] for row in db.execute(text("SELECT id, agent_enabled FROM scenes"))
+        }
+        assert enabled.pop(k["after"]) is False
+        assert all(enabled.values())
         assert db.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
-            "0060_mcp_tools"
+            "0061_agent_consent"
         )

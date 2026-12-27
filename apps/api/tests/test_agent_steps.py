@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from alembic import command
 from app.api.v1.modeling import record_step
+from tests.modeling_fixtures import agent_on
 
 ROOT = "/api/v1/scenes"
 
@@ -32,6 +33,7 @@ def test_status_pages_fifty_steps_in_constant_queries(
     client: TestClient, db: Session, engine: Engine
 ) -> None:
     scene = client.post(ROOT, json={"name": "Desk"}).json()["id"]
+    agent_on(client, f"{ROOT}/{scene}")
     url = f"{ROOT}/{scene}/agent"
     lease = client.post(url + "/claim", json=dict(region="r", fingerprint="f", scan=None)).json()
     building = client.post(url + "/steps", json=dict(lease=lease["lease"]["id"], action="building"))
@@ -73,6 +75,7 @@ def test_status_pages_fifty_steps_in_constant_queries(
 
 def test_simulator_nudge_needs_no_text(client: TestClient) -> None:
     scene = client.post(ROOT, json={"name": "Desk"}).json()["id"]
+    agent_on(client, f"{ROOT}/{scene}")
     url = f"{ROOT}/{scene}/agent/tasks"
     task = client.post(url, json={"source": "simulator"}).json()["tasks"][-1]
     assert task["source"] == "simulator" and task["text"] == "Simulator run"
@@ -86,6 +89,7 @@ def test_0060_moves_record_steps_into_rows_and_back(
     client: TestClient, db: Session, engine: Engine, alembic_config: Config
 ) -> None:
     scene = client.post(ROOT, json={"name": "Desk"}).json()["id"]
+    agent_on(client, f"{ROOT}/{scene}")
     url = f"{ROOT}/{scene}/agent"
     lease = client.post(url + "/claim", json=dict(region="r", fingerprint="f", scan=None)).json()
     for action in ("building", "checking"):

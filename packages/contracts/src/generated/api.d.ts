@@ -3268,7 +3268,13 @@ export interface paths {
         };
         /** Get Enabled */
         get: operations["get_enabled_api_v1_scenes__scene_id__agent_enabled_get"];
-        /** Set Enabled */
+        /**
+         * Set Enabled
+         * @description The person's yes or withdrawal. Every call is recorded in agent_consents.
+         *
+         *     Only the owner's write token reaches this (the modeling worker's token and place keys
+         *     are refused), so the actor is the owner; "open" marks a development API with no token.
+         */
         put: operations["set_enabled_api_v1_scenes__scene_id__agent_enabled_put"];
         post?: never;
         delete?: never;
@@ -5301,6 +5307,10 @@ export interface components {
         };
         /** AgentEnabled */
         AgentEnabled: {
+            /** Consentat */
+            consentAt?: string | null;
+            /** Consentsource */
+            consentSource?: ("simulator" | "web" | "api") | null;
             /** Enabled */
             enabled: boolean;
         };
@@ -5308,7 +5318,7 @@ export interface components {
         AgentStatus: {
             /**
              * Agentenabled
-             * @default true
+             * @default false
              */
             agentEnabled?: boolean;
             /**
@@ -5345,6 +5355,17 @@ export interface components {
              * @default []
              */
             versions?: components["schemas"]["ModelVersion"][];
+        };
+        /** AgentSwitch */
+        AgentSwitch: {
+            /** Enabled */
+            enabled: boolean;
+            /**
+             * Source
+             * @default api
+             * @enum {string}
+             */
+            source?: "simulator" | "web" | "api";
         };
         /**
          * AlignmentCapRead
@@ -14338,7 +14359,7 @@ export interface components {
         SceneRead: {
             /**
              * Agentenabled
-             * @default true
+             * @default false
              */
             agentEnabled?: boolean;
             /** Buildjobid */
@@ -16650,6 +16671,7 @@ export type SchemaActivity = components['schemas']['Activity'];
 export type SchemaActivitySpan = components['schemas']['ActivitySpan'];
 export type SchemaAgentEnabled = components['schemas']['AgentEnabled'];
 export type SchemaAgentStatus = components['schemas']['AgentStatus'];
+export type SchemaAgentSwitch = components['schemas']['AgentSwitch'];
 export type SchemaAlignmentCapRead = components['schemas']['AlignmentCapRead'];
 export type SchemaAnchor = components['schemas']['Anchor'];
 export type SchemaAppearancePackage = components['schemas']['AppearancePackage'];
@@ -30903,7 +30925,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AgentEnabled"];
+                "application/json": components["schemas"]["AgentSwitch"];
             };
         };
         responses: {

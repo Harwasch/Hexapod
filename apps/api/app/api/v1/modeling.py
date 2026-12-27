@@ -8,8 +8,9 @@ from fastapi import APIRouter, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.deps import DbSession, Storage
+from app.api.deps import DbSession, SettingsDep, Storage
 from app.api.v1.scenes import append, operator, scene
+from app.models.agent_consent import AgentConsent
 from app.models.agent_step import AgentStep
 from app.models.base import utcnow
 from app.models.scene import Scene, SceneScan
@@ -143,24 +144,54 @@ def read(
     return status(db, scene(db, scene_id), steps_before)
 
 
+def consent(db: Session, scene_id: UUID, enabled: bool) -> m.AgentEnabled:
+    row = db.scalar(
+        select(AgentConsent)
+        .where(AgentConsent.scene_id == scene_id)
+        .order_by(AgentConsent.seq.desc())
+        .limit(1)
+    )
+    return m.AgentEnabled(
+        enabled=enabled,
+        consent_at=row.at if row else None,
+        consent_source=row.source if row else None,
+    )
+
+
 @router.get("/enabled")
 def get_enabled(scene_id: UUID, db: DbSession) -> m.AgentEnabled:
-    return m.AgentEnabled(enabled=scene(db, scene_id).agent_enabled)
+    return consent(db, scene_id, scene(db, scene_id).agent_enabled)
 
 
 @router.put("/enabled")
-def set_enabled(scene_id: UUID, value: m.AgentEnabled, db: DbSession) -> m.AgentEnabled:
+def set_enabled(
+    scene_id: UUID, value: m.AgentSwitch, db: DbSession, settings: SettingsDep
+) -> m.AgentEnabled:
+    """The person's yes or withdrawal. Every call is recorded in agent_consents.
+
+    Only the owner's write token reaches this (the modeling worker's token and place keys
+    are refused), so the actor is the owner; "open" marks a development API with no token.
+    """
     head = scene(db, scene_id, lock=True)
     head.agent_enabled = value.enabled
+    db.add(
+        AgentConsent(
+            scene_id=scene_id,
+            at=utcnow(),
+            enabled=value.enabled,
+            actor_kind="owner_token" if settings.api_write_token else "open",
+            source=value.source,
+        )
+    )
     if not value.enabled:
         # Fence even a rapid off/on cycle. Keep pending tasks, scores and reservations.
         state = status(db, head)
         if state.lease:
             state.lease = None
             save(db, scene_id, state)
-            return value
+            return consent(db, scene_id, value.enabled)
     db.commit()
-    return value
+    return consent(db, scene_id, value.enabled)
 
 
 @router.post("/tasks")
