@@ -303,6 +303,48 @@ async def test_a_flush_writes_the_mesh_in_a_few_batch_requests() -> None:
 
 
 @pytest.mark.asyncio
+async def test_saves_share_one_connection_and_survive_it_closing() -> None:
+    from unittest.mock import MagicMock
+
+    from aiohttp import web
+
+    from buildup.worker import Writer
+
+    peers = set()
+
+    async def save(request: web.Request) -> web.Response:
+        assert request.transport
+        peers.add(request.transport.get_extra_info("peername"))
+        values = await request.json()
+        row = {"version": 5, "createdAt": "2026-12-27T16:28:00+00:00"}
+        return web.json_response([row for _ in values] if isinstance(values, list) else row)
+
+    app = web.Application()
+    app.router.add_post("/scene/versions", save)
+    app.router.add_post("/scene/versions/batch", save)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+    room = MagicMock()
+    room.isconnected.return_value = False
+    writer = Writer(f"http://127.0.0.1:{port}/scene", room)
+    try:
+        tile = {"id": "tile:1", "evidenceRefs": []}
+        await writer.commit(tile, b"a")
+        await writer.batch([{"op": "remove", "id": "a"}])
+        await writer.remove("tile:1")
+        assert len(peers) == 1
+        await writer.close()
+        await writer.commit(tile, b"b")
+        assert len(peers) == 2
+    finally:
+        await writer.close()
+        await runner.cleanup()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("lost", [False, True])
 async def test_writer_batch_posts_once_and_announces_each_revision(lost: bool) -> None:
     from unittest.mock import AsyncMock, MagicMock
@@ -343,6 +385,7 @@ async def test_writer_batch_posts_once_and_announces_each_revision(lost: bool) -
         archive.offer("phone", remove(2))
         await archive.flush()
         assert not archive.pending
+        await writer.close()
     finally:
         await runner.cleanup()
     assert len(seen) == 1 and [v["op"] for v in seen[0]] == ["upsert", "remove"]
