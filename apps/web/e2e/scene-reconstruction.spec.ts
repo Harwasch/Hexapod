@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { deflateSync } from "node:zlib";
 import { randomUUID } from "node:crypto";
 import type { Element } from "../src/scene/store";
+import { pick as pickView } from "./sceneViews";
 
 // Substitute only the room transport. The viewer still subscribes, decodes v1
 // packets, attaches a real MediaStream and consumes the worker's state delta.
@@ -128,9 +129,7 @@ test("a place builds up from recorded frames and a live phone", async ({ page })
   };
   const stage = page.locator(".stage");
   const canvas = stage.locator("canvas");
-  const toggle = async (name: string) => {
-    await page.locator("nav").getByRole("button", { name, exact: true }).click();
-  };
+  const toggle = (name: string) => pickView(page, name);
   await page.goto("/scene.html#" + scene.id);
   await expect(page.getByRole("slider", { name: "Time" })).toBeVisible();
   await expect(canvas).toHaveAttribute("data-photo-at", /\d+/);
@@ -206,10 +205,10 @@ test("a place builds up from recorded frames and a live phone", async ({ page })
     .poll(() => page.locator("video").evaluate((v) => (v as HTMLVideoElement).videoWidth))
     .toBeGreaterThan(0);
   await drawn("live");
+  // The phone's picture stays: Live has no button any more, so only its 3D layer goes off here.
   await toggle("Live");
-  await expect(page.locator("video")).toBeHidden();
   await expect(
-    page.locator("nav").getByRole("button", { name: "Model", exact: true }),
+    page.locator("nav").getByRole("button", { name: "Simulator", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
   // Empty until an agent model commits: no words, a dimmed chip.
   await expect(stage).toHaveAttribute("data-agent-empty", "true");

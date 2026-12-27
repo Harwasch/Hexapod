@@ -66,9 +66,9 @@ export function isLandRequest(request: Request): boolean {
   );
 }
 
-/** Reads the write token gates because they hold contact details: the scan requests visitors
- * send from the landing page (`GET /api/v1/scan-requests`, read in the admin console). */
-const PRIVATE_READS = ["/api/v1/scan-requests"];
+/** Reads the write token gates because they hold contact details: the scan requests and
+ * reports visitors send, read in the admin console. */
+const PRIVATE_READS = ["/api/v1/scan-requests", "/api/v1/reports"];
 
 function isPrivateRead(request: Request): boolean {
   const path = new URL(request.url).pathname;

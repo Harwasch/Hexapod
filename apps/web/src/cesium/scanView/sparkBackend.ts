@@ -874,7 +874,7 @@ export function createBackend(
     settled: () =>
       !spark.sorting &&
       !spark.sortDirty &&
-      spark.sortTimeoutId === -1 &&
+      spark.sortTimeoutId === undefined &&
       spark.display === spark.current,
     instanceTiles: () => {
       let matched = 0;

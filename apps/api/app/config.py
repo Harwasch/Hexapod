@@ -108,6 +108,9 @@ class Settings(BaseSettings):
     #: Machine keys narrower than the write token: "live=<sha256 hex of the key>,...".
     #: Only the hash is configured here. Scopes are in app.api.gate.SERVICE_SCOPES.
     api_service_keys: str | None = Field(default=None, repr=False)
+    # Lets any browser join a place as a camera (camera.html, POST /places/{id}/browser-camera).
+    # Off until its estimated positions are shown accurate enough on real scans.
+    browser_camera_enabled: bool = False
     # Separate credential scoped to the modeling service (app.api.deps).
     agent_write_token: str | None = Field(default=None, repr=False)
     # The deployed Modal app whose `judge_place` scores proposals from a customer's own
@@ -131,6 +134,8 @@ class Settings(BaseSettings):
     #: later: a cap the per-process rate limits cannot give, and a bound on how fast the table
     #: can grow (app/services/scan_requests.py).
     scan_requests_daily_cap: int = Field(default=200, ge=1)
+    #: Reports stored in any 24 hours, across all clients (app/services/reports.py).
+    reports_daily_cap: int = Field(default=500, ge=1)
     #: How long dissolving a request's outline in PostGIS may take (ms) before it is refused.
     scan_request_clean_timeout_ms: int = Field(default=1_500, ge=1)
     land_oidc_issuer: str | None = None
@@ -379,6 +384,26 @@ class Settings(BaseSettings):
     # period (30 days), a grace longer than a cold start (10 min). A secret: logs redact it.
     queue_check_url: str | None = None
 
+    # --- Where builds run (app/services/build_dispatch.py, infra/modal/builds.py) -----
+    # `fly`: queueing a job starts the Fly worker machine, which runs builds one at a
+    # time. `modal`: queueing a job spawns one Modal CPU container per job (many at once);
+    # the Fly worker is not started. Research always stays on Fly.
+    build_runner: Literal["fly", "modal"] = "fly"
+    # The Modal app and function `modal` spawns (infra/modal/builds.py).
+    build_modal_app: str = "twin-builds"
+    build_modal_function: str = "run_build"
+    # The Modal environment it is deployed in; None is the workspace's default. A test
+    # copy uses its own (e.g. `staging`), never production's.
+    build_modal_environment: str | None = None
+    # Write finished models to object storage instead of their database row
+    # (app/services/blob_store.py). Code older than migration 0059 cannot read such a
+    # model, so turn it on only once a release that has it is staying.
+    preview_offload: bool = False
+    # A finished model kept in object storage (app/services/blob_store.py) is answered
+    # with a 307 to a short-lived bucket link instead of being streamed through the API.
+    # Off until the web viewer is checked against the bucket's CORS rule.
+    preview_redirect: bool = False
+
     api_host: str = "0.0.0.0"  # noqa: S104 - container default, documented in DEPLOYMENT.md
     api_port: int = 8000
 
@@ -391,6 +416,25 @@ class Settings(BaseSettings):
     sentry_dsn: str | None = None
     # The share of requests traced for performance. 0 sends errors only.
     sentry_traces_sample_rate: float = Field(default=0.0, ge=0.0, le=1.0)
+
+    # --- Daily database copy (app/services/db_backup.py) ----------------------------
+    # A bucket of its own, with a key that opens only that bucket: a bug or a stolen
+    # app key that deletes customer files must not reach the copies too. Unset, the API
+    # takes no copies (Neon's own restore window is then the only backup). The endpoint
+    # and region default to OBJECT_STORAGE_*'s, which is the same R2 account.
+    backup_bucket: str | None = None
+    # Without a bucket of its own: put the copies in the app's private bucket, with the
+    # app's key. Covers losing the database, not losing the storage key.
+    backup_to_storage: bool = False
+    backup_access_key: str | None = None
+    backup_secret_key: str | None = None
+    backup_endpoint_url: str | None = None
+    # Hours between copies. The API checks the newest copy's age once an hour (a listing
+    # in R2, so the database stays asleep) and takes one only when it is older than this.
+    backup_every_h: float = Field(default=24.0, gt=0)
+    # A healthchecks.io-style URL: `/start` when a copy begins, `<url>` when it is saved,
+    # `/fail` when it is not. Period 1 day, grace 2 hours. A secret: logs redact it.
+    backup_check_url: str | None = None
 
     @field_validator("log_level", "log_format", mode="before")
     @classmethod
@@ -414,7 +458,31 @@ class Settings(BaseSettings):
 
     @property
     def is_production(self) -> bool:
-        return self.environment.lower() in {"production", "prod"}
+        """Production, or the test copy: `staging` keeps every production guard (a write
+        token, real storage, JSON logs), because a test copy that is laxer than what it
+        tests passes changes that production then refuses. Sentry and the check URLs
+        tell the two apart by `environment` itself."""
+        return self.environment.lower() in {"production", "prod", "staging"}
+
+    @property
+    def is_staging(self) -> bool:
+        return self.environment.lower() == "staging"
+
+    @property
+    def backup_target(self) -> str | None:
+        """The bucket the daily database copy goes to; None takes no copies."""
+        if self.backup_bucket_configured:
+            return self.backup_bucket
+        return self.object_storage_bucket if self.backup_to_storage else None
+
+    @property
+    def backup_bucket_configured(self) -> bool:
+        return bool(
+            self.backup_bucket
+            and self.backup_access_key
+            and self.backup_secret_key
+            and (self.backup_endpoint_url or self.object_storage_endpoint_url)
+        )
 
     @property
     def tiles_source_configured(self) -> bool:

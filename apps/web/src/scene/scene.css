@@ -1393,6 +1393,83 @@ footer .quiet {
   font-size: 12px;
   white-space: nowrap;
 }
+.stage[data-context-lost="true"] canvas {
+  opacity: 0.35;
+  transition: opacity 0.3s;
+}
+.legal-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  padding: 8px 10px 2px;
+  border-top: 1px solid #36404e;
+  font-size: 13px;
+}
+.legal-links a {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #b9c6d9;
+}
+.legal-links svg {
+  width: 14px;
+  height: 14px;
+}
+.robot-card {
+  display: grid;
+  gap: 8px;
+}
+.robot-card .simulated {
+  margin-left: auto;
+  font-weight: 500;
+  color: #ffcf70;
+}
+.robot-card select {
+  width: 100%;
+  padding: 8px 10px;
+  font: inherit;
+  color: #e4eaf3;
+  background: #0d1118;
+  border: 1px solid #354253;
+  border-radius: 10px;
+}
+.robot-jobs,
+.robot-spots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.robot-jobs button {
+  display: grid;
+  justify-items: start;
+  text-align: left;
+}
+.robot-jobs button[aria-checked="true"],
+.robot-spots button[aria-pressed="true"] {
+  background: #334662;
+  color: white;
+}
+.robot-jobs small,
+.robot-previous {
+  color: #9aa7b8;
+}
+.robot-result {
+  display: grid;
+  gap: 4px;
+}
+.robot-miss {
+  text-align: left;
+  color: #ff8581;
+}
+.agent-ask {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0;
+}
+.agent-ask p {
+  margin: 0;
+  color: #c3ccd8;
+}
 
 .stage[data-aligning]::after {
   content: "Aligning scan";
@@ -1404,4 +1481,30 @@ footer .quiet {
   color: white;
   font-size: 12px;
   pointer-events: none;
+}
+.robot-playback {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.robot-playback input {
+  position: static;
+  flex: 1;
+  min-width: 0;
+  height: 4px;
+  border-radius: 2px;
+  background: #465261;
+}
+.robot-playback input::-webkit-slider-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #74abff;
+}
+.robot-playback input::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border: 0;
+  border-radius: 50%;
+  background: #74abff;
 }

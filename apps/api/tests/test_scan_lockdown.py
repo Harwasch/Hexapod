@@ -223,6 +223,8 @@ def test_signed_out_reaches_only_public_routes(locked: TestClient, world: World)
         if path.startswith("/v1/"):
             continue
         status = call(locked, method, fill(path, alices_ids(world)), {})
+        if (method, path) == ("POST", "/api/v1/reports"):
+            continue  # sending one is public; reading them is not
         if status != 401 and not path.startswith(
             (
                 "/healthz",

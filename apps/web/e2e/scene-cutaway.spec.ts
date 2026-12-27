@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { captureUX } from "./sceneShots";
 import { hasOffice, serveOffice } from "./officeFixture";
+import { pick as pickView } from "./sceneViews";
 
 const shots = process.env.CUTAWAY_SHOTS;
 test.use({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: shots ? 2 : 1 });
@@ -23,12 +24,11 @@ test("cutaway, off by default, opens the camera-facing walls and ceiling of the 
   const stage = page.locator(".stage");
   const canvas = stage.locator("canvas");
   await page.goto("/scene.html#" + scene.id);
-  await expect(page.getByRole("button", { name: "Real", exact: true })).toHaveAttribute(
+  await expect(page.getByRole("button", { name: "Scan", exact: true })).toHaveAttribute(
     "aria-pressed",
     "true",
   );
-  for (const name of ["Trail", "Live"])
-    await page.locator("nav").getByRole("button", { name, exact: true }).click();
+  for (const name of ["Trail", "Live"]) await pickView(page, name);
   const chunks = elements.filter((e) => e.layer === "mesh").length;
   await expect(stage).toHaveAttribute("data-mesh", String(chunks), { timeout: 60000 });
   await expect(canvas).toHaveAttribute("data-photo-at", /\d+/, { timeout: 60000 });

@@ -1,0 +1,80 @@
+:root {
+  color-scheme: dark;
+}
+body {
+  margin: 0;
+  background: #11161d;
+  color: #dfe8f5;
+  font:
+    17px/1.5 system-ui,
+    -apple-system,
+    sans-serif;
+}
+main {
+  max-width: 520px;
+  margin: auto;
+  padding: 48px 20px 80px;
+}
+h1 {
+  font-size: 34px;
+  margin: 0 0 24px;
+}
+form {
+  display: grid;
+  gap: 6px;
+}
+form[hidden] {
+  display: none;
+}
+label:not(:first-child) {
+  margin-top: 14px;
+}
+input,
+textarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 11px 13px;
+  border: 1px solid #5b6b82;
+  border-radius: 10px;
+  background: #19212c;
+  color: inherit;
+  font: inherit;
+}
+textarea {
+  resize: vertical;
+}
+[aria-invalid="true"] {
+  border-color: #ff9b85;
+}
+:focus-visible {
+  outline: 2px solid #85baff;
+  outline-offset: 2px;
+}
+.trap {
+  position: absolute;
+  left: -9999px;
+}
+#error {
+  min-height: 1.5em;
+  margin: 6px 0;
+  color: #ffb9a8;
+}
+#sent:focus {
+  outline: none;
+}
+button {
+  justify-self: start;
+  min-height: 44px;
+  padding: 0 24px;
+  border: 0;
+  border-radius: 10px;
+  background: #85baff;
+  color: #0c1118;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

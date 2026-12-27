@@ -3,8 +3,6 @@
 Everything that exists belongs to the founder account. The column default keeps
 today's writers (operator token, phone key, paired browsers: all the founder's)
 working unchanged; customer routes set the owner explicitly.
-
-down_revision is 0055 on this branch. Rebase onto 0056_mesh_reuse when that lands.
 """
 
 import sqlalchemy as sa

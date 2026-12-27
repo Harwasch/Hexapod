@@ -179,7 +179,7 @@ enum ProviderError: Error, CustomStringConvertible {
     globeSources.register("fake") { FakeGlobeDataSource() }
     globeSources.register("real") {
       guard let root = config.apiRoot else { throw ProviderError.unavailable("API URL") }
-      return APIGlobeDataSource(baseURL: root)
+      return APIGlobeDataSource(baseURL: root, transport: PhoneReads.Transport(configuration: config))
     }
     globe.register("real") { [globeSources] in
       GlobeProbe(source: try globeSources.resolve("real"))

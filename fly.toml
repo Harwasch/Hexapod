@@ -156,6 +156,10 @@ kill_timeout = "30s"
   # whatever the interval.
   WORKER_IDLE_MAX_S = "4"
   RESEARCH_IDLE_EXIT_S = "300"
+  # The API copies the database into the private bucket once a day and keeps 35 days
+  # (app/services/db_backup.py). Neon's plan keeps 6 hours of history and no schedule.
+  # BACKUP_BUCKET with a key of its own, once set, takes over (docs/OPERATIONS.md).
+  BACKUP_TO_STORAGE = "true"
   # Search by meaning (GET /api/v1/text-embeddings): SigLIP 2's text tower, loaded by the
   # API on the first search (~1 s; ~880 MB resident after, 1.03 GB peak while loading), so
   # it needs the 2 GB app machine below. App-wide like the rest of [env]; the worker and

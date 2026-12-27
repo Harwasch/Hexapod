@@ -2,9 +2,11 @@
 
 import asyncio
 import base64
+import hmac
 import logging
 import re
 from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Annotated, Any
 from uuid import UUID, uuid4
@@ -28,7 +30,8 @@ from sqlalchemy.orm import Session, defer, sessionmaker
 
 from app.api import gate
 from app.api.deps import DbSession, RequireWriteOrPhoneKey, SettingsDep, require_scene_operator
-from app.api.scene_access import RequireBuild, Scope, viewer
+from app.api.scene_access import RequireBuild, Scope, Viewer, viewer
+from app.config import Settings
 from app.models import Capture
 from app.models.base import utcnow
 from app.models.scene import (
@@ -44,9 +47,11 @@ from app.models.scene import (
 from app.schemas import scene as s
 from app.services import (
     activity,
+    blob_store,
     browser_pairing,
     held_split,
     keyframes,
+    live_builders,
     live_wake,
     place_graph,
     place_lod,
@@ -466,6 +471,42 @@ def scan_starts(
     return [(place, scan) for place, scan in db.execute(stmt)]
 
 
+@dataclass(frozen=True)
+class LiveBuilder:
+    name: str
+    slots: int
+    held: frozenset[UUID]
+
+
+def live_builder(
+    request: Request, settings: SettingsDep, credentials: Viewer
+) -> LiveBuilder | None:
+    """The scene services machine polling, if it is one (tools/live/supervisor).
+
+    Read from the raw headers, not declared: this is between two of our own services, not
+    part of the public contract. Only the write token, or the live services' own key once
+    the sign-in gate has checked it (`caller.service`), may take scans. From anyone else
+    the headers mean nothing.
+    """
+    name = request.headers.get("x-live-builder")
+    if name is None or credentials is None or not settings.api_write_token:
+        return None
+    if getattr(
+        getattr(request.state, "caller", None), "service", None
+    ) != "live" and not hmac.compare_digest(
+        credentials.credentials.encode(), settings.api_write_token.encode()
+    ):
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name):
+        raise InvalidInputError("Invalid builder")
+    try:
+        slots = int(request.headers.get("x-live-builder-slots", "1"))
+        held = request.headers.get("x-live-builder-scenes", "")
+        return LiveBuilder(name, slots, frozenset(UUID(i) for i in held.split(",") if i))
+    except ValueError:
+        raise InvalidInputError("Invalid builder") from None
+
+
 @router.get("/active")
 def active_scenes(
     request: Request,
@@ -473,14 +514,12 @@ def active_scenes(
     db: DbSession,
     present: Annotated[list[tuple[UUID, UUID]], Depends(room_sensors)],
     response: Response,
+    settings: SettingsDep,
+    builder: Annotated[LiveBuilder | None, Depends(live_builder)],
 ) -> list[UUID]:
-    # The supervisor stays up for its idle window after the last wake (live_wake).
-    age = live_wake.WAKER.wanted_age()
-    if age is not None:
-        response.headers["X-Live-Wanted-Age"] = str(int(age))
-    # stopped_at ends recording only. A parked phone or fixed camera may still observe.
     if not present:
-        return []
+        return assigned(builder, [], response, settings)
+    # stopped_at ends recording only. A parked phone or fixed camera may still observe.
     stmt = (
         select(Sensor.scene_id)
         .join(Scene, Scene.id == Sensor.scene_id)
@@ -497,7 +536,27 @@ def active_scenes(
     stmt = owned(stmt, request, db)
     if device:
         stmt = stmt.where(Scene.id.in_(browser_pairing.places(device)))
-    return list(db.scalars(stmt))
+    return assigned(builder, list(db.scalars(stmt)), response, settings)
+
+
+def assigned(
+    builder: LiveBuilder | None, active: list[UUID], response: Response, settings: Settings
+) -> list[UUID]:
+    """What this caller is told: a builder only its own scans, anyone else all of them."""
+    keep_warm = True
+    if builder:
+        # One builder per scan (live_builders). The echo tells it so; without it a pool
+        # would all build the same scans.
+        response.headers["X-Live-Builder"] = builder.name
+        mine = live_builders.BUILDERS.assign(builder.name, builder.slots, builder.held, active)
+        if mine.short:
+            live_wake.WAKER.nudge(settings)
+        active, keep_warm = mine.scenes, mine.spare
+    # The supervisor stays up for its idle window after the last wake (live_wake).
+    age = live_wake.WAKER.wanted_age()
+    if age is not None and keep_warm:
+        response.headers["X-Live-Wanted-Age"] = str(int(age))
+    return active
 
 
 @router.delete("/{scene_id}", dependencies=operator, status_code=204)
@@ -915,7 +974,7 @@ def mint(
     settings: SettingsDep,
     scene_id: UUID,
     role: str,
-    participant: UUID,
+    participant: UUID | str,
     *,
     can_subscribe: bool = True,
 ) -> s.Grant:
@@ -941,6 +1000,12 @@ def mint(
     return s.Grant(url=settings.livekit_url, token=token, identity=identity, scene_id=scene_id)
 
 
+def operator_token(request: Request, settings: SettingsDep) -> bool:
+    supplied = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+    expected = settings.api_write_token or ""
+    return bool(expected) and hmac.compare_digest(supplied.encode(), expected.encode())
+
+
 @router.post("/{scene_id}/token", dependencies=viewer)
 def room_grant(
     scene_id: UUID, value: s.GrantRequest, db: DbSession, settings: SettingsDep, request: Request
@@ -957,7 +1022,10 @@ def room_grant(
         raise ForbiddenError("Viewer only")
     if caller.place_key is not None and value.role != "sensor":
         raise ForbiddenError("This key can only join as a camera.")
-    participant = uuid4()
+    if value.worker and (value.role != "worker" or not operator_token(request, settings)):
+        # The operator token the live services hold; never a phone, browser or agent.
+        raise ForbiddenError("Only the live services join as a named worker.")
+    participant: UUID | str = value.worker or uuid4()
     if value.role == "sensor":
         if not value.sensor_id:
             raise InvalidInputError("Missing sensorId")
@@ -989,7 +1057,7 @@ def visible_preview(
 
 def preview_pixels(db: Session, row: ScenePreview) -> bytes:
     scene_id, version = row.scene_id, row.version
-    content = row.content
+    content = blob_store.read(row)
     if content[:4] == b"T2KF":
         # Old video keyframes are turned and clipped; every reader gets sensor pixels.
         element = db.scalar(
@@ -1012,9 +1080,17 @@ def preview(
     scene_id: UUID,
     version: int,
     db: DbSession,
+    settings: SettingsDep,
     max: Annotated[int | None, Query(ge=32, le=place_lod.PHOTO_MAX)] = None,
 ) -> Response:
-    row = visible_preview(db, scene_id, version, lazy=max is not None)
+    redirect = settings.preview_redirect
+    row = visible_preview(db, scene_id, version, lazy=max is not None or redirect)
+    if redirect and (url := blob_store.presigned_url(row)):
+        # A finished model in object storage: the browser fetches it from the bucket,
+        # not through this machine. The link lasts minutes; nothing caches it.
+        return Response(
+            status_code=307, headers={"Location": url, "Cache-Control": "private, no-store"}
+        )
     built = keyframes.peek((str(scene_id), version, max)) if max else None
     content = built if built is not None else preview_pixels(db, row)
     if built is None and max and content.startswith(b"T2KF"):

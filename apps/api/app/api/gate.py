@@ -189,6 +189,7 @@ CUSTOMER_ROUTES = [
     ("POST", _SCENE + "/agent/versions/{version}/edits"),
     ("POST", _SCENE + "/agent/versions/{version}/restore"),
     ("POST", _SCENE + "/agent/rollback/{version}"),
+    ("GET", _SCENE + "/sim/manifest"),
 ]
 #: Where a phone key, handoff token, Tapo code or browser session is worth presenting: the
 #: handlers of exactly these routes verify it. On any other route an unrecognised bearer is
@@ -264,6 +265,7 @@ BROWSER_ROUTES = [
     ("GET", _SCENE + "/sensors"),
     ("GET", _SCENE + "/sensors/{sensor_id}"),
     ("GET", _SCENE + "/sensors/{sensor_id}/calibration"),
+    ("GET", _SCENE + "/sim/manifest"),
     ("GET", _SCENE + "/snapshot"),
     ("GET", _SCENE + "/thumbnail/{version}"),
     ("POST", _SCENE + "/token"),

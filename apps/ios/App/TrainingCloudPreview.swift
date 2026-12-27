@@ -66,7 +66,8 @@
       webView.load(URLRequest(url: origin.page))
       guard let apiRoot else { failed = true; return }
       do {
-        let value = try await APIGlobeDataSource(baseURL: apiRoot).snapshot(siteID: route.siteID)
+        let value = try await APIGlobeDataSource(
+          baseURL: apiRoot, transport: PhoneReads.Transport()).snapshot(siteID: route.siteID)
         try Task.checkCancellation()
         guard generation == requestID else { return }
         snapshot = value.resolvingAssetURLs(relativeTo: origin.page)

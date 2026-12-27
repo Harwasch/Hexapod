@@ -31,6 +31,10 @@ import { mountFilmingGuide } from "./filmingGuide";
 import { mountOptions, type OptionsPanel, paramsFor, previewParamsFor } from "./options";
 import { forecast, qualityOf, refineAdvice, summary } from "./quality";
 
+import { startErrorReporting } from "@/lib/errorReport";
+
+startErrorReporting();
+
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "";
 
 /** Where the phone key is remembered. Only on this phone, only in this browser. */

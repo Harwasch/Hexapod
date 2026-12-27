@@ -14,6 +14,10 @@ import "@/shared/product.css";
 
 import { AdminApp } from "./AdminApp";
 
+import { startErrorReporting } from "@/lib/errorReport";
+
+startErrorReporting();
+
 const container = document.getElementById("root");
 if (!container) throw new Error("#root element missing");
 

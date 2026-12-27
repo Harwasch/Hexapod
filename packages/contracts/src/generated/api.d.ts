@@ -2320,6 +2320,23 @@ export interface paths {
         patch: operations["update_place_api_v1_places__scene_id__patch"];
         trace?: never;
     };
+    "/api/v1/places/{scene_id}/browser-camera": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Join Browser Camera */
+        post: operations["join_browser_camera_api_v1_places__scene_id__browser_camera_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/places/{scene_id}/keys": {
         parameters: {
             query?: never;
@@ -2869,6 +2886,30 @@ export interface paths {
         get: operations["get_catalogue_api_v1_recipes_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Reports
+         * @description The most recent reports first. Write token required: they hold contact details.
+         */
+        get: operations["list_reports_api_v1_reports_get"];
+        put?: never;
+        /**
+         * Create
+         * @description Report a problem with a place. No token. Answered `received` whether stored or not.
+         */
+        post: operations["create_api_v1_reports_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3933,6 +3974,28 @@ export interface paths {
         get: operations["calibrations_api_v1_scenes__scene_id__sensors__sensor_id__calibration_get"];
         /** Calibrate */
         put: operations["calibrate_api_v1_scenes__scene_id__sensors__sensor_id__calibration_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/scenes/{scene_id}/sim/manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Manifest
+         * @description What a simulated robot can drive on and bump into here. The first read of a place, or of
+         *     one that changed, queues the conversion: 404 `sim_pending` until it is done, then ask again.
+         *     `X-Sim-Pending: 1` marks an answer whose changed objects are still being converted.
+         */
+        get: operations["manifest_api_v1_scenes__scene_id__sim_manifest_get"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -6280,6 +6343,25 @@ export interface components {
             south: number;
             /** West */
             west: number;
+        };
+        /** BrowserCamera */
+        BrowserCamera: {
+            grant: components["schemas"]["Grant"];
+            /**
+             * Sensorid
+             * Format: uuid
+             */
+            sensorId: string;
+        };
+        /** BrowserCameraJoin */
+        BrowserCameraJoin: {
+            /** Device */
+            device: string;
+            /**
+             * Name
+             * @default Browser camera
+             */
+            name?: string;
         };
         /** BrowserChallenge */
         BrowserChallenge: {
@@ -9083,6 +9165,8 @@ export interface components {
             role: "viewer" | "sensor" | "worker";
             /** Sensorid */
             sensorId?: string | null;
+            /** Worker */
+            worker?: "vision" | null;
         };
         /**
          * GroundSample
@@ -13840,6 +13924,57 @@ export interface components {
             opacity?: number;
         };
         /**
+         * ReportCreate
+         * @description What the /report page sends (apps/web/src/report/form.ts).
+         */
+        ReportCreate: {
+            /** Email */
+            email?: string | null;
+            /**
+             * Place
+             * @default
+             */
+            place?: string;
+            /** Reason */
+            reason: string;
+            /**
+             * Website
+             * @default
+             */
+            website?: string;
+        };
+        /** ReportRead */
+        ReportRead: {
+            /**
+             * Createdat
+             * Format: date-time
+             */
+            createdAt: string;
+            /** Email */
+            email: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Place */
+            place: string;
+            /** Reason */
+            reason: string;
+        };
+        /**
+         * ReportReceived
+         * @description The one answer to every accepted report, stored or not: nothing to probe.
+         */
+        ReportReceived: {
+            /**
+             * Status
+             * @default received
+             * @constant
+             */
+            status?: "received";
+        };
+        /**
          * Representation
          * @enum {string}
          */
@@ -15224,6 +15359,94 @@ export interface components {
              * @default 0.8
              */
             threshold?: number;
+        };
+        /** SimBox */
+        SimBox: {
+            /** Pos */
+            pos: number[];
+            /** Quat */
+            quat: number[];
+            /** Size */
+            size: number[];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "box";
+        };
+        /** SimGround */
+        SimGround: {
+            /** Elevation */
+            elevation: number[];
+            /** Ncol */
+            ncol: number;
+            /** Nrow */
+            nrow: number;
+            /** Pos */
+            pos: number[];
+            /** Size */
+            size: number[];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "hfield";
+        };
+        /** SimManifest */
+        SimManifest: {
+            /** Objects */
+            objects: components["schemas"]["SimObject"][];
+            /** Report */
+            report?: {
+                [key: string]: unknown;
+            } | null;
+            /** Shell */
+            shell: (components["schemas"]["SimBox"] | components["schemas"]["SimMesh"] | components["schemas"]["SimGround"])[];
+            /**
+             * Units
+             * @constant
+             */
+            units: "m";
+            /**
+             * Up
+             * @constant
+             */
+            up: "z";
+            /**
+             * Version
+             * @constant
+             */
+            version: 1;
+        };
+        /** SimMesh */
+        SimMesh: {
+            /**
+             * Solid
+             * @default false
+             */
+            solid?: boolean;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "mesh";
+            /** Vertices */
+            vertices: number[];
+        };
+        /** SimObject */
+        SimObject: {
+            /** Friction */
+            friction: number;
+            /** Id */
+            id: string;
+            /** Mass */
+            mass: number;
+            /** Movable */
+            movable: boolean;
+            /** Parts */
+            parts: number[][];
+            /** Version */
+            version: number;
         };
         /**
          * SiteBoundarySource
@@ -17045,6 +17268,8 @@ export type SchemaBoundarySourceReference = components['schemas']['BoundarySourc
 export type SchemaBoundarySplit = components['schemas']['BoundarySplit'];
 export type SchemaBoundarySplitResult = components['schemas']['BoundarySplitResult'];
 export type SchemaBoundingBox = components['schemas']['BoundingBox'];
+export type SchemaBrowserCamera = components['schemas']['BrowserCamera'];
+export type SchemaBrowserCameraJoin = components['schemas']['BrowserCameraJoin'];
 export type SchemaBrowserChallenge = components['schemas']['BrowserChallenge'];
 export type SchemaBrowserDetails = components['schemas']['BrowserDetails'];
 export type SchemaBrowserPoll = components['schemas']['BrowserPoll'];
@@ -17425,6 +17650,9 @@ export type SchemaReferenceGenerationRequest = components['schemas']['ReferenceG
 export type SchemaReferencesRequest = components['schemas']['ReferencesRequest'];
 export type SchemaRenderConfig = components['schemas']['RenderConfig'];
 export type SchemaRenderMetadata = components['schemas']['RenderMetadata'];
+export type SchemaReportCreate = components['schemas']['ReportCreate'];
+export type SchemaReportRead = components['schemas']['ReportRead'];
+export type SchemaReportReceived = components['schemas']['ReportReceived'];
 export type SchemaRepresentation = components['schemas']['Representation'];
 export type SchemaResearchArtifactDetail = components['schemas']['ResearchArtifactDetail'];
 export type SchemaResearchArtifactRead = components['schemas']['ResearchArtifactRead'];
@@ -17490,6 +17718,11 @@ export type SchemaSignatureSimilarityRead = components['schemas']['SignatureSimi
 export type SchemaSignatureZone = components['schemas']['SignatureZone'];
 export type SchemaSignatureZonesRead = components['schemas']['SignatureZonesRead'];
 export type SchemaSignatureZonesRequest = components['schemas']['SignatureZonesRequest'];
+export type SchemaSimBox = components['schemas']['SimBox'];
+export type SchemaSimGround = components['schemas']['SimGround'];
+export type SchemaSimManifest = components['schemas']['SimManifest'];
+export type SchemaSimMesh = components['schemas']['SimMesh'];
+export type SchemaSimObject = components['schemas']['SimObject'];
 export type SchemaSiteBoundarySource = components['schemas']['SiteBoundarySource'];
 export type SchemaSiteCreate = components['schemas']['SiteCreate'];
 export type SchemaSiteFrameRead = components['schemas']['SiteFrameRead'];
@@ -27515,6 +27748,68 @@ export interface operations {
             };
         };
     };
+    join_browser_camera_api_v1_places__scene_id__browser_camera_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BrowserCameraJoin"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrowserCamera"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     keys_api_v1_places__scene_id__keys_get: {
         parameters: {
             query?: never;
@@ -29636,6 +29931,152 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Problem"];
                 };
+            };
+        };
+    };
+    list_reports_api_v1_reports_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportRead"][];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No write token is configured on this server */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    create_api_v1_reports_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportReceived"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body is larger than this route accepts */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many reports from this client; see Retry-After */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The day's reports are all in; see Retry-After */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -33814,6 +34255,64 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CalibrationRead"];
+                };
+            };
+            /** @description Missing or wrong write token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    manifest_api_v1_scenes__scene_id__sim_manifest_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimManifest"];
                 };
             };
             /** @description Missing or wrong write token */

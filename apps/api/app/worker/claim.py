@@ -33,7 +33,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.models import Job
 from app.models.enums import RunStatus
-from app.services import scan_build
+from app.services import scan_build, sim_scenes
 
 log = logging.getLogger("app.worker")
 
@@ -156,7 +156,11 @@ def anything_claimable(db: Session) -> bool:
     purpose: a worker exits as a whole, so a job any of its slots could take keeps it up.
     """
     # A photo pass can end between polls, leaving only a deferred upgrade.
-    ready = exists().where(claimable()) | scan_build.waiting_upgrades().exists()
+    ready = (
+        exists().where(claimable())
+        | scan_build.waiting_upgrades().exists()
+        | sim_scenes.waiting().exists()
+    )
     found = bool(db.scalar(select(ready)))
     db.commit()
     return found

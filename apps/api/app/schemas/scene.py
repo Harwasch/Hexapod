@@ -231,6 +231,9 @@ class Snapshot(CamelModel):
 class GrantRequest(CamelModel):
     role: Literal["viewer", "sensor", "worker"]
     sensor_id: UUID | None = None
+    # A named worker joins as `worker:<name>`: buildup trusts `worker:vision` alone to
+    # send estimated geometry for another participant (protocol v1.10).
+    worker: Literal["vision"] | None = None
 
 
 class Suggestion(CamelModel):

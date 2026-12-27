@@ -15,8 +15,8 @@ from sqlalchemy.orm import Session
 
 from app.models.account import FOUNDER_ACCOUNT_ID
 from app.models.base import utcnow
-from app.models.scene import Element, Revision, Scene, SceneEvent, ScenePreview, SceneScan, Sensor
-from app.services import full_delete
+from app.models.scene import Element, Revision, Scene, SceneEvent, SceneScan, Sensor
+from app.services import blob_store, full_delete
 from app.services.errors import ConflictError, GoneError
 from app.storage import ObjectStorage
 
@@ -131,11 +131,8 @@ def purge(
             versions = select(Revision.version).where(
                 Revision.scene_id == scan.scene_id, Revision.element_id.in_(ids)
             )
-            db.execute(
-                delete(ScenePreview).where(
-                    ScenePreview.scene_id == scan.scene_id, ScenePreview.version.in_(versions)
-                )
-            )
+            # Rows now, a model's object once the caller commits.
+            blob_store.delete_previews(db, scan.scene_id, list(db.scalars(versions)))
             db.execute(
                 delete(Element).where(Element.scene_id == scan.scene_id, Element.id.in_(ids))
             )

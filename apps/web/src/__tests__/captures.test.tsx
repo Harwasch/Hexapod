@@ -343,16 +343,20 @@ describe("the write token", () => {
     }
   });
 
-  it("authenticates the scan-request list, which holds contact details", async () => {
-    useSettings.getState().set({ writeToken: "console-token" });
-    const onRequest = auth.onRequest as (input: {
-      request: Request;
-    }) => Promise<Request | undefined> | Request | undefined;
-    const request = new Request("https://api.invalid/api/v1/scan-requests?limit=200");
-    expect((await onRequest({ request }))?.headers.get("Authorization")).toBe(
-      "Bearer console-token",
-    );
-  });
+  it.each(["scan-requests", "reports"])(
+    "authenticates %s, which holds contact details",
+    async (path) => {
+      useSettings.getState().set({ writeToken: "console-token" });
+      const onRequest = auth.onRequest as (input: {
+        request: Request;
+      }) => Promise<Request | undefined> | Request | undefined;
+      const request = new Request(`https://api.invalid/api/v1/${path}?limit=200`);
+      expect((await onRequest({ request }))?.headers.get("Authorization")).toBe(
+        "Bearer console-token",
+      );
+    },
+  );
+
   it("rides on reads and writes, and is asked for only after a write gets a 401", async () => {
     useSettings.getState().set({ writeToken: "s3cret" });
     const read = new Request("https://api.invalid/api/v1/captures");

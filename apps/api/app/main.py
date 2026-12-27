@@ -96,6 +96,8 @@ def _problem(
 PUBLIC_BODY_LIMITS: dict[str, int] = {
     "/api/v1/places/pairing/browser": 1024,
     "/api/v1/public/": 4_096,
+    # 2,000 characters of reason, each up to 12 bytes as escaped JSON, and the short fields.
+    "/api/v1/reports": 32_768,
     "/api/v1/scan-requests": 262_144,
 }
 BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
@@ -107,6 +109,7 @@ PUBLIC_RATE_LIMITS: dict[str, str] = {
     "/api/v1/places/pairing/browser": "browser_create",
     "/api/v1/places/pairing/browser/poll": "browser_poll",
     "/api/v1/public/parcels/near": "public_parcels",
+    "/api/v1/reports": "reports",
     "/api/v1/scan-requests": "scan_requests",
 }
 
@@ -183,6 +186,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     warm = app.state.settings.api_warm_start
     if warm:
         await warm_routes(app)
+    backups = None
+    if app.state.settings.backup_target and app.state.settings.is_production:
+        # Production and the test copy only: a checkout's database is nobody's to keep.
+        from app.services.db_backup import Scheduler
+
+        backups = Scheduler(app.state.settings)
+        backups.start()
     async with worlds_lifespan(app):
         if app.state.settings.livekit_url:
             await asyncio.to_thread(warm_admission)
@@ -199,6 +209,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         finally:
             if purging is not None:
                 purging.set()
+            if backups:
+                backups.stop()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -375,7 +387,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(NotFoundError)
     async def not_found_handler(_: Request, exc: NotFoundError) -> JSONResponse:
-        return _problem(status.HTTP_404_NOT_FOUND, "Not found", str(exc))
+        return _problem(status.HTTP_404_NOT_FOUND, "Not found", str(exc), code=exc.code)
 
     @app.exception_handler(ConflictError)
     async def conflict_handler(_: Request, exc: ConflictError) -> JSONResponse:

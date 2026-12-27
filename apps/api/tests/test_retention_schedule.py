@@ -6,7 +6,7 @@ That a pass sweeps every store and writes a receipt is test_scan_lockdown's.
 from __future__ import annotations
 
 import threading
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -16,7 +16,7 @@ from app.models import Scene
 from app.models.account import FOUNDER_ACCOUNT_ID, Account
 from app.models.base import utcnow
 from app.models.scene import SceneScan
-from app.services import place_retention, retention_schedule
+from app.services import db_backup, full_delete, place_retention, retention_schedule
 
 
 def test_the_loop_runs_only_in_production() -> None:
@@ -69,3 +69,15 @@ def test_a_second_pass_waits_while_one_holds_the_lock(db: Session) -> None:
         other.rollback()
         other.close()
     assert retention_schedule.sweep(db, [], write=False) is not None
+
+
+def test_a_receipt_never_promises_backups_clear_before_they_do() -> None:
+    copies: list[db_backup.Copy] = []
+    oldest = timedelta()
+    for day in range(200):
+        now = datetime(2026, 1, 1, 3, tzinfo=UTC) + timedelta(days=day)
+        copies.append(db_backup.Copy(key=str(day), taken_at=now))
+        for gone in db_backup.to_prune(copies):
+            copies.remove(gone)
+        oldest = max(oldest, now - min(c.taken_at for c in copies))
+    assert oldest < full_delete.BACKUPS_KEEP

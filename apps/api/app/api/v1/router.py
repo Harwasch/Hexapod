@@ -11,6 +11,7 @@ from app.api.v1 import (
     artifacts,
     ask,
     assets,
+    browser_camera,
     browser_pairing,
     captures,
     imagery,
@@ -37,11 +38,13 @@ from app.api.v1 import (
     plans,
     public,
     recipes,
+    reports,
     research,
     scan_requests,
     scenarios,
     scene_library,
     scenes,
+    sim,
     sites,
     storage,
     system,
@@ -95,6 +98,7 @@ api_v1.include_router(workspaces.router)
 api_v1.include_router(workspace_missions.router)
 api_v1.include_router(research.router)
 api_v1.include_router(public.router)
+api_v1.include_router(reports.router)
 api_v1.include_router(scan_requests.router)
 
 api_v1.include_router(scenarios.router)
@@ -122,8 +126,10 @@ api_v1.include_router(tapo.router)
 api_v1.include_router(scene_library.router)
 api_v1.include_router(modeling.router)
 api_v1.include_router(modeling.shared)
+api_v1.include_router(sim.router)
 api_v1.include_router(places.router)
 api_v1.include_router(browser_pairing.router)
+api_v1.include_router(browser_camera.router)
 api_v1.include_router(places.place_router)
 api_v1.include_router(place_records.router)
 api_v1.include_router(place_records.scene_router)

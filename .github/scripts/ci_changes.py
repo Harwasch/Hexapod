@@ -111,7 +111,7 @@ INPUTS: dict[str, str] = {
         [
             r"apps/api/",
             r"functions/",
-            r"tools/(pipeline|captures)/",
+            r"tools/(pipeline|captures|sim)/",
             r"packages/(contracts|geo|world)/",
             r"apps/web/src/(missions|upload)/",
             r"infra/(modal|cors|postgis)/",
@@ -124,7 +124,7 @@ INPUTS: dict[str, str] = {
     "image": "|".join(
         [
             r"apps/api/",
-            r"tools/(pipeline|captures)/",
+            r"tools/(pipeline|captures|sim)/",
             r"infra/(api\.Dockerfile$|modal/|cors/)",
             r"fly\.toml$",
             r"\.github/scripts/check_fly_toml\.py$",
@@ -146,7 +146,7 @@ INPUTS: dict[str, str] = {
     ),
     # Pipeline · imports tools/captures, builds infra/modal/app.py, renders data/tiles; its
     # tests read apps/api (test_experiments.py, test_cloud_stops.py).
-    "pipeline": r"tools/(pipeline|captures)/|infra/modal/|data/tiles/|apps/api/",
+    "pipeline": r"tools/(pipeline|captures|sim)/|infra/modal/|data/tiles/|apps/api/",
     # Trainer · infra/modal's requirements and check, against tools/pipeline's argv.
     "trainer": r"tools/pipeline/|infra/modal/",
     # Worlds · the worker, scripts/ (its tests and the capabilities sync), and the web and

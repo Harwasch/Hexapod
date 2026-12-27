@@ -25,11 +25,12 @@ from app.models.account import Account, DeletionReceipt, PlaceKey, SupportGrant
 from app.models.base import utcnow
 from app.models.scene import Scene, SceneScan
 from app.services.bundle_segments import bundle_of
+from app.services.db_backup import KEEP_DAILY, KEEP_WEEKLY
 from app.storage import ObjectStorage
 
-#: Neon's restore window plus the daily copies (set by the backups work). Kept in one
-#: place so the receipt and the help page agree.
-BACKUPS_KEEP = timedelta(days=30)
+#: How old the oldest backup copy gets (db_backup.to_prune): the daily copies, then the
+#: newest of each earlier week. Longer than Neon's own restore window. A day to spare.
+BACKUPS_KEEP = timedelta(days=KEEP_DAILY + 7 * (KEEP_WEEKLY - 1) + 1)
 
 
 def place_captures(db: Session, scene_ids: Sequence[uuid.UUID]) -> list[Capture]:

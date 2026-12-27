@@ -10,7 +10,7 @@ from sqlalchemy.dialects import postgresql
 from alembic import op
 
 revision = "0060_mcp_tools"
-down_revision = "0058_place_keys_grants_receipts"
+down_revision = "0059_preview_objects"
 branch_labels = None
 depends_on = None
 

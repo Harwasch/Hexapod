@@ -64,6 +64,7 @@ from app.models.land_view import LandView
 from app.models.layer import Layer
 from app.models.live_gpu import LiveGpuDay
 from app.models.plan import Plan, PlanRevision
+from app.models.report import Report
 from app.models.research import (
     Evidence,
     Finding,
@@ -78,6 +79,7 @@ from app.models.scan_request import ScanRequest
 from app.models.scenario import LandScenario, LandScenarioRevision
 from app.models.scene import Scene
 from app.models.scene_library import LibraryEntry
+from app.models.sim_scene import SimScene
 from app.models.site import Site
 from app.models.workspace import Membership, Workspace, WorkspaceInvitation, WorkspaceProfile
 
@@ -151,6 +153,7 @@ __all__ = [
     "PlaceKey",
     "Plan",
     "PlanRevision",
+    "Report",
     "Representation",
     "ResearchArtifact",
     "ResearchEvent",
@@ -162,6 +165,7 @@ __all__ = [
     "ScanEntity",
     "ScanRequest",
     "Scene",
+    "SimScene",
     "Site",
     "SiteCheckTarget",
     "SiteFrame",

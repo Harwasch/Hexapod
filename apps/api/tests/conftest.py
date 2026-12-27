@@ -41,6 +41,7 @@ TABLES = (
     "live_gpu_days",
     "scan_entities",
     "ask_runs",
+    "reports",
     "scan_requests",
     "land_research_workers",
     "land_views",
