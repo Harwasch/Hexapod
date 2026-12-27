@@ -92,7 +92,12 @@ def test_worker_only_uses_its_own_receipt(tmp_path: Path, monkeypatch: Any) -> N
     worker = JobSupervisor(
         Mock(),
         Mock(),
-        WorkerConfig(workdir_root=tmp_path, runner="cloud", cloud_providers=("modal",)),
+        WorkerConfig(
+            workdir_root=tmp_path,
+            runner="cloud",
+            cloud_providers=("modal",),
+            mesh_cache_ttl_days=30,
+        ),
     )
     source = Mock(return_value="source")
     monkeypatch.setattr(mesh_reuse, "source", source)
@@ -100,6 +105,11 @@ def test_worker_only_uses_its_own_receipt(tmp_path: Path, monkeypatch: Any) -> N
     resolved: dict[str, dict[str, Any]] = {}
     worker._mesh_plan(db, job, plan, resolved)
     assert resolved["mesh"]["_reuse"] == {"source": "source"}
+    # Without MESH_CACHE_TTL_DAYS reuse is off: the same receipt is not even looked up.
+    worker._config = WorkerConfig(workdir_root=tmp_path, runner="cloud", cloud_providers=("modal",))
+    off: dict[str, dict[str, Any]] = {}
+    worker._mesh_plan(db, job, plan, off)
+    assert "_reuse" not in off.get("mesh", {})
     for key in ("_reuse", "_reference", "_mesh_source"):
         job.params = {"mesh": {key: "forged"}}
         with pytest.raises(ValueError, match="reserved"):
@@ -125,7 +135,11 @@ def test_expiry_before_dispatch_rechecks_cap_and_cannot_restart_a_hit(
         Mock(),
         Mock(),
         WorkerConfig(
-            workdir_root=tmp_path, runner="cloud", cloud_providers=("modal",), cost_cap_usd=0.01
+            workdir_root=tmp_path,
+            runner="cloud",
+            cloud_providers=("modal",),
+            cost_cap_usd=0.01,
+            mesh_cache_ttl_days=30,
         ),
     )
     monkeypatch.setattr(mesh_reuse, "source", Mock(return_value=None))
