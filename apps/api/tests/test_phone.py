@@ -382,7 +382,10 @@ def test_a_finished_capture_downloads_its_placed_splat(client: TestClient, db: S
     mine = client.post("/api/v1/phone/captures", json={}, headers=PHONE).json()["capture"]
     capture_id = uuid.UUID(mine["id"])
     url = f"/api/v1/captures/{capture_id}/splat.ply"
-    assert client.get(url, follow_redirects=False).status_code == 404
+    owner = {"Authorization": f"Bearer {WRITE}"}
+    assert client.get(url, follow_redirects=False, headers=owner).status_code == 404
+    # Signed out, the file is not served at all.
+    assert client.get(url, follow_redirects=False).status_code == 401
 
     job = Job(capture_id=capture_id, recipe="photo-reconstruct", recipe_version="7", params={})
     job.status = RunStatus.COMPLETE
@@ -401,7 +404,7 @@ def test_a_finished_capture_downloads_its_placed_splat(client: TestClient, db: S
         db.add(Artifact(job_step_id=step.id, kind=kind, storage_key=key, bytes=1))
     db.commit()
 
-    response = client.get(url, follow_redirects=False)
+    response = client.get(url, follow_redirects=False, headers=owner)
     assert response.status_code == 307
     assert "runs/x/place/canonical.ply" in response.headers["location"]
 

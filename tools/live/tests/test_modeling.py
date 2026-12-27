@@ -537,6 +537,8 @@ async def test_touches_have_separate_limits_but_still_need_both_gates(
             await job.build(Workspace(tmp_path))
     else:
         await job.build(Workspace(tmp_path))
+    payload = json.loads(sessions[0].stdin.write.call_args.args[0])
+    assert payload["model"] == "claude-opus-5-6"
 
     drafts = [c.args[1] for c in room.api.await_args_list if c.args[0] == "/agent/versions"]
     assert [d["author"] for d in drafts] == (

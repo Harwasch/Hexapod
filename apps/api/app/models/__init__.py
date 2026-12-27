@@ -1,3 +1,14 @@
+from app.models.account import (
+    FOUNDER_ACCOUNT_ID,
+    AccessLog,
+    Account,
+    DeletionReceipt,
+    PlaceKey,
+    SupportGrant,
+    UsageEvent,
+)
+from app.models.agent_consent import AgentConsent
+from app.models.agent_step import AgentStep
 from app.models.ask import AskRun, ScanEntity
 from app.models.asset import Asset
 from app.models.base import Base
@@ -53,6 +64,7 @@ from app.models.land_view import LandView
 from app.models.layer import Layer
 from app.models.live_gpu import LiveGpuDay
 from app.models.plan import Plan, PlanRevision
+from app.models.report import Report
 from app.models.research import (
     Evidence,
     Finding,
@@ -67,10 +79,16 @@ from app.models.scan_request import ScanRequest
 from app.models.scenario import LandScenario, LandScenarioRevision
 from app.models.scene import Scene
 from app.models.scene_library import LibraryEntry
+from app.models.sim_scene import SimScene
 from app.models.site import Site
 from app.models.workspace import Membership, Workspace, WorkspaceInvitation, WorkspaceProfile
 
 __all__ = [
+    "FOUNDER_ACCOUNT_ID",
+    "AccessLog",
+    "Account",
+    "AgentConsent",
+    "AgentStep",
     "Artifact",
     "ArtifactKind",
     "AskRun",
@@ -86,6 +104,7 @@ __all__ = [
     "CaptureKind",
     "CaptureStatus",
     "CheckTargetRole",
+    "DeletionReceipt",
     "Epoch",
     "EpochJoinMethod",
     "EpochMap",
@@ -131,8 +150,10 @@ __all__ = [
     "LiveGpuDay",
     "Membership",
     "ObservedAtSource",
+    "PlaceKey",
     "Plan",
     "PlanRevision",
+    "Report",
     "Representation",
     "ResearchArtifact",
     "ResearchEvent",
@@ -144,11 +165,14 @@ __all__ = [
     "ScanEntity",
     "ScanRequest",
     "Scene",
+    "SimScene",
     "Site",
     "SiteCheckTarget",
     "SiteFrame",
     "SiteFrameSource",
+    "SupportGrant",
     "UploadStatus",
+    "UsageEvent",
     "Workspace",
     "WorkspaceInvitation",
     "WorkspaceProfile",

@@ -70,7 +70,8 @@ def test_default_deny_for_every_other_write() -> None:
         ("POST", "/api/v1/captures/{capture_id}/files"),
     } <= writes
     with TestClient(app, headers=bearer(token)) as agent:
-        assert agent.get("/credential").json() == "agent"
+        # An unlisted read is closed to it too, though its bearer never reaches the handler.
+        forbidden(agent.get("/credential"))
         assert agent.get("/healthz").is_success
         for method, template in sorted(writes - WRITES):
             path = re.sub(r"\{[^}]+\}", str(uuid4()), template)
@@ -133,6 +134,17 @@ def test_agent_room_and_scene_access(client: TestClient, monkeypatch: MonkeyPatc
     grant = client.post(scene + "/token", json={"role": "worker"}).json()
     claims = jwt.decode(grant["token"], secret, algorithms=["HS256"])
     assert claims["sub"].startswith("worker:")
+    # Only the live services' operator token may join as the trusted vision worker.
+    forbidden(client.post(scene + "/token", json={"role": "worker", "worker": "vision"}))
+    named = client.post(
+        scene + "/token", headers=bearer(owner), json={"role": "worker", "worker": "vision"}
+    ).json()
+    assert jwt.decode(named["token"], secret, algorithms=["HS256"])["sub"] == "worker:vision"
+    forbidden(
+        client.post(
+            scene + "/token", headers=bearer(owner), json={"role": "viewer", "worker": "vision"}
+        )
+    )
     assert claims["video"]["canPublishData"]
     assert not claims["video"]["canPublish"]
     assert not claims["video"]["canSubscribe"]

@@ -19,6 +19,7 @@ the URL with the generation taken out.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 
 from sqlalchemy import Select, select
 from sqlalchemy.orm import Session, selectinload
@@ -87,6 +88,7 @@ def list_artifacts(
     unreferenced: bool | None = None,
     limit: int = 100,
     offset: int = 0,
+    owners: Sequence[uuid.UUID],
 ) -> list[ArtifactRow]:
     """Artifacts newest first, each carrying its run and what points at it.
 
@@ -95,7 +97,7 @@ def list_artifacts(
     rows examined as well as returned, which is honest for a console page and would not be
     for an API meant to be paged through to the end.
     """
-    stmt = _rows().limit(limit).offset(offset)
+    stmt = _rows().where(Capture.owner_id.in_(owners)).limit(limit).offset(offset)
     if kind is not None:
         stmt = stmt.where(Artifact.kind == kind)
     if job_id is not None:

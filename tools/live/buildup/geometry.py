@@ -73,6 +73,27 @@ def full_range_rgb(y: np.ndarray, u: np.ndarray, v: np.ndarray) -> np.ndarray:
     return cv2.cvtColor(np.dstack((y, cr, cb)), cv2.COLOR_YCrCb2RGB)
 
 
+#: What a browser's encoder made of its canvas (the notice's `color`): Kr, Kb, video range.
+COLORS = {"bt709-full": (0.2126, 0.0722, False), "bt601-video": (0.299, 0.114, True)}
+
+
+def decoded_rgb(planes: tuple[np.ndarray, np.ndarray, np.ndarray], color: str) -> np.ndarray:
+    """I420 planes to RGB by the matrix and range the sender's notice names. LiveKit's own
+    conversion always assumes video-range BT.601, which is wrong for Chromium."""
+    kr, kb, video = COLORS[color]
+    y, u, v = planes
+    size = (y.shape[1], y.shape[0])
+    luma = y.astype(np.float32)
+    cb = cv2.resize(u, size, interpolation=cv2.INTER_LINEAR).astype(np.float32) - 128
+    cr = cv2.resize(v, size, interpolation=cv2.INTER_LINEAR).astype(np.float32) - 128
+    if video:
+        luma, cb, cr = (luma - 16) * (255 / 219), cb * (255 / 224), cr * (255 / 224)
+    r = luma + 2 * (1 - kr) * cr
+    b = luma + 2 * (1 - kb) * cb
+    g = (luma - kr * r - kb * b) / (1 - kr - kb)
+    return np.clip(np.dstack((r, g, b)).round(), 0, 255).astype(np.uint8)
+
+
 def mark(jpeg: bytes) -> bytes:
     """Insert the sensor comment right after SOI. Decoders skip COM segments."""
     segment = b"\xff\xfe" + struct.pack(">H", len(SENSOR_MARK) + 2) + SENSOR_MARK

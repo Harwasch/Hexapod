@@ -168,7 +168,9 @@ def test_a_handoff_token_uploads_to_its_own_capture(client: TestClient) -> None:
     assert completed.json()["status"] == "complete"
 
     # And the capture is now ready to process — which the phone still cannot start.
-    assert client.get(f"/api/v1/captures/{capture_id}").json()["status"] == "not-started"
+    assert (
+        client.get(f"/api/v1/captures/{capture_id}", headers=AUTH).json()["status"] == "not-started"
+    )
 
 
 def test_an_authorised_upload_response_carries_the_next_token(client: TestClient) -> None:
@@ -256,7 +258,7 @@ def test_the_same_token_is_refused_against_a_different_capture(client: TestClien
     assert refused.status_code == 401
     assert refused.headers["WWW-Authenticate"] == "Bearer"
     # Nothing was created on the capture it was pointed at.
-    assert client.get(f"/api/v1/captures/{theirs}").json()["files"] == []
+    assert client.get(f"/api/v1/captures/{theirs}", headers=AUTH).json()["files"] == []
 
 
 def test_an_expired_token_is_refused(client: TestClient) -> None:
@@ -316,7 +318,7 @@ def test_a_tampered_token_is_refused(client: TestClient) -> None:
             headers=bearer(candidate),
         )
         assert response.status_code == 401, f"accepted a tampered token: {candidate!r}"
-    assert client.get(f"/api/v1/captures/{capture_id}").json()["files"] == []
+    assert client.get(f"/api/v1/captures/{capture_id}", headers=AUTH).json()["files"] == []
 
 
 def test_a_token_signed_with_another_key_is_refused(client: TestClient) -> None:
@@ -365,8 +367,8 @@ def test_a_handoff_token_reaches_no_other_mutating_endpoint(
     response = client.request(method, url, json=body, headers=phone)
     assert response.status_code == 401, f"{method.upper()} {url} -> {response.status_code}"
     # And it created nothing on the way past.
-    assert client.get("/api/v1/captures").json()[0]["id"] == capture_id
-    assert len(client.get("/api/v1/captures").json()) == 1
+    assert client.get("/api/v1/captures", headers=AUTH).json()[0]["id"] == capture_id
+    assert len(client.get("/api/v1/captures", headers=AUTH).json()) == 1
 
 
 def test_the_write_token_still_works_on_the_upload_endpoints(client: TestClient) -> None:

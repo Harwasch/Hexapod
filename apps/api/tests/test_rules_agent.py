@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.models.scene import Element
+from tests.modeling_fixtures import agent_on
 
 SENSOR = "045246d7-0965-4a2f-a877-0c33764a0907"
 POSE = [0, 0, 0, 0, 0, 0, 1]
@@ -75,6 +76,7 @@ def test_rules_shapes_hidden_and_harness_commits_shown(client: TestClient, db: S
     for key in (train, held):
         frame = element(key, "photo", [], **{"class": "keyframe"})
         assert client.post(path + "/versions", json=dict(op="upsert", element=frame)).is_success
+    agent_on(client, path)
     claim = dict(region="room", fingerprint="scan", scan=None)
     lease = client.post(path + "/agent/claim", json=claim).json()["lease"]["id"]
     before = dict(psnr=12, lpips=0.5, depthMm=300)

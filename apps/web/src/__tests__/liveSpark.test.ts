@@ -8,8 +8,8 @@ function state() {
     autoUpdate: true,
     enableDriveLod: true,
     enableLod: true,
-    updateTimeoutId: -1,
-    sortTimeoutId: -1,
+    updateTimeoutId: undefined as ReturnType<typeof setTimeout> | undefined,
+    sortTimeoutId: undefined as ReturnType<typeof setTimeout> | undefined,
     sorting: false,
     sortDirty: false,
     current: accumulator,
@@ -32,8 +32,8 @@ describe("console Spark lifecycle", () => {
     const readback = vi.fn(() => {
       throw new Error("No target");
     });
-    spark.updateTimeoutId = window.setTimeout(readback, 1);
-    spark.sortTimeoutId = window.setTimeout(readback, 20);
+    spark.updateTimeoutId = setTimeout(readback, 1);
+    spark.sortTimeoutId = setTimeout(readback, 20);
     spark.sortDirty = true;
     await quiesceSpark(spark);
     expect(spark.autoUpdate).toBe(false);

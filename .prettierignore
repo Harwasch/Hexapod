@@ -15,6 +15,8 @@ data/tiles
 # Derived capture fixtures (compact JSON, written by tools)
 packages/world/fixtures/*.json
 packages/world/fixtures/**/*.json
+# Physics scene fixtures (compact JSON, written by tools/sim/scripts/web_fixture.py)
+apps/web/src/scene/simulator/physics/fixtures
 # Local scratch scripts that are never committed
 *.tmp.*
 

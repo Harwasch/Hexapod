@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
+import { pick as pickView } from "./sceneViews";
 
 const live = resolve(import.meta.dirname, "../../../tools/live");
 const measure = process.env.SCENE_BENCH === "1";
@@ -33,7 +34,7 @@ async function benchmark(page: Page) {
   const results = [];
   if (process.env.SCENE_PROFILE) {
     const stage = page.locator(".stage");
-    await page.locator("nav").getByRole("button", { name: "Model" }).click();
+    await page.locator("nav").getByRole("button", { name: "Simulator" }).click();
     await expect(stage).toHaveAttribute("data-photo-visible", "false");
   }
   for (const level of ["Idle", "Watch", "Live", "Scan"]) {
@@ -136,8 +137,7 @@ test("scene room draws the scanning phone and the RTSP camera", async ({ page })
         quality: 68,
       });
     }
-    const pick = (name: string) =>
-      page.locator("nav").getByRole("button", { name, exact: true }).click();
+    const pick = (name: string) => pickView(page, name);
     await pick("Trail");
     await pick("Live");
     await pick("Model");

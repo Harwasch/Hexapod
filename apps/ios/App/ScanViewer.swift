@@ -365,7 +365,7 @@
 
     // Published PLY may be gigabytes. Download to disk and map only for ingestion.
     static func cloud(_ source: ViewerSource, room: RoomCutaway?, files: ScanSidecars, refresh: Bool) async throws -> ViewerScene {
-      let metadata = try? await URLSession.shared.data(from: source.catalog)
+      let metadata = try? await URLSession.shared.data(for: PhoneReads.request(source.catalog))
       let frame = CloudSplatFrame(catalog: metadata?.0)
       try Task.checkCancellation()
       let file = try await source.asset(in: files, refresh: refresh)

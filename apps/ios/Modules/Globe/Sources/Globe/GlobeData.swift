@@ -174,7 +174,7 @@ public struct URLSessionGlobeTransport: GlobeTransport {
 }
 
 public struct APIGlobeDataSource: GlobeDataSource {
-  /// API root including /api/v1. No token is needed for the existing public reads.
+  /// API root including /api/v1. The transport carries any credential.
   public let baseURL: URL
   private let transport: any GlobeTransport
   public init(baseURL: URL, transport: any GlobeTransport = URLSessionGlobeTransport()) {

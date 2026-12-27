@@ -342,3 +342,30 @@
   height: 23px;
   color: var(--muted);
 }
+.sign-in form {
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.sign-in form.failed input {
+  outline: 1px solid #ff6b6b;
+}
+.sign-in .sign-google {
+  background: white;
+  color: #1f1f1f;
+}
+.sign-in .sign-age {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+}
+
+.account-menu .place-options {
+  right: 0;
+  left: auto;
+}
+
+.account-menu,
+.account-sign-in {
+  margin-left: auto;
+}

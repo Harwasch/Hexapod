@@ -183,6 +183,7 @@ def test_model_adapter_sends_image_blocks_and_bounds_input(monkeypatch: pytest.M
     def parse(**kwargs: Any) -> SimpleNamespace:
         messages.extend(kwargs["messages"])
         return SimpleNamespace(
+            stop_reason="end_turn",
             parsed_output=ResearchDecision(
                 progress="Inspected", action=CompleteAction(kind="complete", summary="Fixture")
             ),

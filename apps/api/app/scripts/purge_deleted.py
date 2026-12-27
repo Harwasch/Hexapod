@@ -1,7 +1,7 @@
 """Purge places and visits soft-deleted more than seven days ago, and expire stale uploads.
 
 Read-only unless --apply. Run from apps/api: `heavy uv run python -m app.scripts.purge_deleted`.
-No cron: the worker or an operator runs it.
+The API also runs this pass on its own every few hours (services/retention_schedule.py).
 """
 
 import argparse
@@ -9,8 +9,7 @@ import json
 import sys
 
 from app.db import get_session_factory
-from app.services import captures, place_retention
-from app.storage.factory import get_storage
+from app.services import retention_schedule
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -18,15 +17,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args(argv)
     with get_session_factory()() as db:
-        counts = place_retention.purge(db, write=args.apply)
-        if args.apply:
-            db.commit()
-            # Commits one locked batch. Needs the configured bucket to abort multiparts.
-            counts["expiredUploads"] = captures.expire_stale_uploads(
-                db, get_storage(), limit=10_000
-            )
-        else:
-            db.rollback()
+        counts = retention_schedule.sweep(db, retention_schedule.stores(), write=args.apply)
+    if counts is None:
+        sys.exit("another purge holds the lock; try again shortly")
     sys.stdout.write(json.dumps({**counts, "applied": args.apply}) + "\n")
 
 

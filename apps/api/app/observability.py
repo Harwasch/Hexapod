@@ -102,6 +102,8 @@ class Redactor:
                 settings.anthropic_api_key,
                 settings.cesium_ion_server_token,
                 settings.sentry_dsn,
+                settings.backup_access_key,
+                settings.backup_secret_key,
                 *_worlds_secrets(),
                 *_token_parts(settings.fly_api_token),
                 *_token_parts(settings.live_services_fly_token),
@@ -109,6 +111,7 @@ class Redactor:
                 *_database_password(settings.database_url),
                 *_url_secrets(settings.worker_heartbeat_url),
                 *_url_secrets(settings.queue_check_url),
+                *_url_secrets(settings.backup_check_url),
             ]
         )
 

@@ -19,6 +19,8 @@ dependencies = [
 ]
 
 [dependency-groups]
+# The scene supervisor's vision worker calls the deployed GPU class (infra/modal/live_vision.py).
+vision = ["modal>=1,<2"]
 # The home runner needs the model clients. The --no-dev scene supervisor does not.
 modeling = [
   "claude-agent-sdk>=0.2.201",

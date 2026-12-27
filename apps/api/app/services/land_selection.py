@@ -451,7 +451,9 @@ def interpret(payload: SelectionInstruction, settings: Settings) -> SelectionInt
     try:
         response = client.messages.parse(
             model=settings.anthropic_model,
-            max_tokens=2000,
+            # Thinking counts here too, and can't be turned off.
+            max_tokens=8000,
+            output_config={"effort": "low"},
             system="Interpret a land selection instruction using only the supplied candidate IDs. "
             "Propose select, union, or a corridor with total width in meters. "
             "Never invent a feature or claim ownership. If the reference or width is ambiguous, "
@@ -461,11 +463,13 @@ def interpret(payload: SelectionInstruction, settings: Settings) -> SelectionInt
             messages=[{"role": "user", "content": json.dumps(context)}],
             output_format=SelectionInterpretation,
         )
-    except anthropic.APIError as error:
+    except (anthropic.APIError, ValidationError) as error:
+        # ValidationError: cut off, declined or schema_enforcement_failed (a 200 whose text
+        # is not the schema's JSON).
         raise InvalidInputError(
             "The selection model is unavailable. Select a candidate directly or retry."
         ) from error
-    result = response.parsed_output
+    result = response.parsed_output if response.stop_reason == "end_turn" else None
     if result is None or any(identifier not in known for identifier in result.candidate_ids):
         raise InvalidInputError(
             "The agent could not ground its proposal in the current map candidates."

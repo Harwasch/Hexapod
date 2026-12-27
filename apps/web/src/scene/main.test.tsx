@@ -12,6 +12,11 @@ import { join } from "./room";
 import { memory, type Snapshot } from "./store";
 
 vi.mock("./room", () => ({ join: vi.fn() }));
+const gl = vi.hoisted(() => ({ ok: true }));
+vi.mock("./webgl", async (original) => ({
+  ...(await original<object>()),
+  has3D: () => gl.ok,
+}));
 
 const scene = { id: "one", name: "Studio", createdAt: "2026-12-19T13:00:00Z", version: 0 };
 const snapshot: Snapshot = { scene, sensors: [], elements: [], events: [] };
@@ -799,4 +804,17 @@ test("a place opens with the cutaway off, so no wall looks lost", async () => {
   };
   expect(session.view.cutaway).not.toHaveBeenCalledWith(true);
   expect(screen.getByRole("button", { name: "Cutaway" })).toHaveAttribute("aria-pressed", "false");
+});
+
+test("a browser without WebGL2 gets one clear message, not a blank place", async () => {
+  gl.ok = false;
+  try {
+    location.hash = "#somewhere";
+    render(<App />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("3D unavailable");
+    expect(vi.mocked(join)).not.toHaveBeenCalled();
+  } finally {
+    gl.ok = true;
+    location.hash = "";
+  }
 });

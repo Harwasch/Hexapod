@@ -61,7 +61,8 @@ extension ViewerSource {
       let url = cached(in: files)
       let fm = FileManager.default
       if !refresh && fm.fileExists(atPath: url.path) { return url }
-      let (file, response) = try await URLSession.shared.download(from: download)
+      let (file, response) = try await URLSession.shared.download(
+        for: PhoneReads.request(download), delegate: PhoneReads.Redirects())
       defer { try? fm.removeItem(at: file) }
       guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
       try Task.checkCancellation()

@@ -73,7 +73,7 @@ vi.mock("@sparkjsdev/spark", async () => {
     generated = 0;
     sorting = false;
     sortDirty = false;
-    sortTimeoutId = -1;
+    sortTimeoutId: ReturnType<typeof setTimeout> | undefined = undefined;
     // Spark draws `display` and generates into `current`: the same here, one mapping.
     readonly display = {};
     readonly current = this.display;
