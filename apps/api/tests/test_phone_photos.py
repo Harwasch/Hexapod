@@ -16,12 +16,12 @@ from app.worker.config import WorkerConfig
 from app.worker.runner import JobSupervisor
 
 
-def segment(key: str = "photo") -> BundleSegment:
+def segment(key: str = "photo", index: int = 12) -> BundleSegment:
     return BundleSegment(
         id=uuid.uuid4(),
         storage_key=key,
         promised=False,
-        members=[{"path": "photo_00000012." + ext, "bytes": 30} for ext in ("jpg", "json")],
+        members=[{"path": f"photo_{index:08d}." + ext, "bytes": 30} for ext in ("jpg", "json")],
     )
 
 
@@ -54,27 +54,43 @@ def test_off_refuses_photos_and_on_rejects_mixed_segments(monkeypatch: pytest.Mo
         )
 
 
+@pytest.mark.parametrize(
+    "count,pin", [(1, False), (119, False), (120, True), (350, True), (351, False)]
+)
 def test_diff_pins_optional_objects_without_reading_or_omitting_them(
     monkeypatch: pytest.MonkeyPatch,
+    count: int,
+    pin: bool,
 ) -> None:
     monkeypatch.setenv("HEX_PHONE_PHOTOS", "1")
-    photo = segment()
+    photos = [segment(str(i), i) for i in range(count)]
     monkeypatch.setattr(upload_diff, "owns_segments", Mock(return_value=True))
-    monkeypatch.setattr(bundle_segments, "complete", Mock(return_value=[photo]))
+    monkeypatch.setattr(bundle_segments, "complete", Mock(return_value=photos))
     db, storage = Mock(), Mock()
     files = [BundleMember(path="depth_00000012.u8", bytes=30, sha256="a" * 64)]
     assert upload_diff.held(db, storage, uuid.uuid4(), files, "mine", phone=True) == []
-    assert photo.promised
+    assert all(photo.promised == pin for photo in photos)
     storage.get_object_range.assert_not_called()
-    db.commit.assert_called_once()
+    assert db.commit.call_count == int(pin)
 
 
 @pytest.mark.parametrize(
-    "enabled,recipe,expected",
-    [(False, "photo-mesh", False), (True, "photo-mesh", True), (True, "photo-reconstruct", False)],
+    "enabled,recipe,count,expected",
+    [
+        (False, "photo-mesh", 120, False),
+        (True, "photo-mesh", 119, False),
+        (True, "photo-mesh", 120, True),
+        (True, "photo-mesh", 351, False),
+        (True, "photo-reconstruct", 120, False),
+    ],
 )
 def test_only_mesh_fetches_optional_segments(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, enabled: bool, recipe: str, expected: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    enabled: bool,
+    recipe: str,
+    count: int,
+    expected: bool,
 ) -> None:
     monkeypatch.setenv("HEX_PHONE_PHOTOS", "1" if enabled else "0")
     scan = uuid.uuid4()
@@ -83,15 +99,16 @@ def test_only_mesh_fetches_optional_segments(
     db.get.side_effect = lambda model, key: (
         capture if model is Capture else CaptureDevice(device_hash="mine")
     )
-    photo = segment()
-    photo.promised = True
+    photos = [segment(str(i), i) for i in range(count - 1)] + [segment("lost", count)]
+    # Include an older promise and rows from a timed-out diff.
+    photos[0].promised = True
     depth = BundleSegment(
         id=uuid.uuid4(),
         storage_key="depth",
         promised=True,
         members=[{"path": "depth_00000012.u8", "bytes": 30}],
     )
-    complete = Mock(return_value=[depth, photo, segment("lost")])
+    complete = Mock(return_value=[depth, *photos])
     monkeypatch.setattr(bundle_segments, "complete", complete)
     storage = Mock()
 
@@ -107,6 +124,7 @@ def test_only_mesh_fetches_optional_segments(
     )
     complete.assert_called_with(db, scan, "mine")
     assert [p.read_text() for p in tmp_path.rglob("*.hexseg")] == ["depth"]
-    assert [p.read_text() for p in tmp_path.rglob("*.hexphoto")] == (["photo"] if expected else [])
-    assert storage.download_file.call_count == (3 if expected else 1)
+    downloaded = {p.read_text() for p in tmp_path.rglob("*.hexphoto")}
+    assert downloaded == ({str(i) for i in range(count - 1)} if expected else set())
+    assert storage.download_file.call_count == 1 + (count if expected else 0)
     storage.head_object.assert_not_called()

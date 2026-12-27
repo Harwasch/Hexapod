@@ -103,7 +103,7 @@ def held(
     # Pin optional photos for later rebuilds. Never spend the archive diff's
     # storage deadline downloading JPEGs, or vouch for them as archive bytes.
     photos = [segment for segment in segments if bundle_segments.is_photo(segment)]
-    pin = 0 < len(photos) <= bundle_segments.MAX_PHOTOS and bundle_segments.photos_enabled()
+    pin = bundle_segments.usable_photos(len(photos))
     if pin:
         for segment in photos:
             segment.promised = True

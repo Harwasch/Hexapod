@@ -25,8 +25,6 @@ from contracts import StageContext, StageOutcome
 from global_sfm import KEEP
 
 MIN_TRACKED_FRAMES = 10
-MIN_PHONE_PHOTOS = 120
-MAX_PHONE_PHOTOS = 350
 
 
 def _coverage(capture: bundle.Bundle, indices: list[int]) -> None:
@@ -46,7 +44,7 @@ def _coverage(capture: bundle.Bundle, indices: list[int]) -> None:
     for n in range(len(indices)):
         if not close[n, distinct].any():
             distinct.append(n)
-    if len(distinct) < MIN_PHONE_PHOTOS:
+    if len(distinct) < bundle.MIN_PHONE_PHOTOS:
         raise ValueError("too few distinct viewpoints")
 
 
@@ -60,7 +58,7 @@ def _phone_photos(ctx: StageContext, capture: bundle.Bundle, frames: Path) -> li
     try:
         live = ctx.input("upload") / bundle.LIVE_DIR
         paths = sorted(live.glob("*.hexphoto"))
-        if not MIN_PHONE_PHOTOS <= len(paths) <= MAX_PHONE_PHOTOS:
+        if not bundle.usable_photo_count(len(paths)):
             raise ValueError(f"{len(paths)} photos outside admission range")
         # No optional bytes can leak into video fallback, even on the last bad JPEG.
         with tempfile.TemporaryDirectory(dir=frames.parent, ignore_cleanup_errors=True) as tmp:
@@ -77,12 +75,12 @@ def _phone_photos(ctx: StageContext, capture: bundle.Bundle, frames: Path) -> li
             indices = sorted(seen)
             selected = select_frames(
                 [capture.frames[i] for i in indices],
-                int(ctx.param("max_frames", MAX_PHONE_PHOTOS)),
+                int(ctx.param("max_frames", bundle.MAX_PHONE_PHOTOS)),
                 focus=focus_of(ctx.param("focus")),
                 reach_m=float(ctx.param("focus_reach_m", FOCUS_REACH_M)),
             )
             indices = [indices[i] for i in selected]
-            if len(indices) < MIN_PHONE_PHOTOS:
+            if len(indices) < bundle.MIN_PHONE_PHOTOS:
                 raise ValueError("too few photos after focus and frame limits")
             _coverage(capture, indices)
             ready = staging / "ready"

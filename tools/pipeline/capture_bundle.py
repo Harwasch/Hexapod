@@ -677,6 +677,13 @@ def read_bundle(directory: Path) -> Bundle:
 
 #: Where the worker puts live segments beside the archive (apps/api bundle_segments).
 LIVE_DIR = "live"
+MIN_PHONE_PHOTOS = 120
+MAX_PHONE_PHOTOS = 350
+
+
+def usable_photo_count(count: int) -> bool:
+    """Count gate shared by the archive diff, worker and normalize."""
+    return MIN_PHONE_PHOTOS <= count <= MAX_PHONE_PHOTOS
 
 
 def bundle_input(upload: Path) -> tuple[Path, list[Path]]:

@@ -43,7 +43,6 @@ CONTENT_TYPE = "application/x-hex-capture-segment"
 MAX_BYTES = captures.LEGACY_PART_SIZE_BYTES
 #: At most 32 GiB of live segments per bundle.
 MAX_SEGMENTS = 4096
-MAX_PHOTOS = 350
 RESERVED = {".", "..", "manifest.json"}
 #: The upload input's subfolder for segments, next to capture.hexcap.
 LIVE_DIR = "live"
@@ -58,6 +57,15 @@ FULL_ARCHIVE = "fullArchive"
 
 def photos_enabled() -> bool:
     return os.getenv("HEX_PHONE_PHOTOS") == "1"
+
+
+def usable_photos(count: int) -> bool:
+    if not count or not photos_enabled():
+        return False
+    # API-only hosts need no pipeline installation for ordinary archive diffs.
+    from app.worker.pipeline_bridge import usable_photo_count
+
+    return usable_photo_count(count)
 
 
 def _photo_names(names: list[str]) -> bool:
@@ -322,8 +330,7 @@ def members_for(
         for segment in complete(db, bundle_id, bound.device_hash if bound else None)
         if (photos or segment.promised) and is_photo(segment) == photos
     ]
-    if photos and len(selected) > MAX_PHOTOS:
-        logging.getLogger(__name__).warning("Ignoring oversized phone photo set")
+    if photos and not usable_photos(len(selected)):
         return []
     return selected
 

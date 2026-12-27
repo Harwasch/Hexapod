@@ -399,10 +399,11 @@ picker follows the measured upload rate, allowing for depth and idle time.
 If the remaining budget becomes insufficient, the recorder stops sending
 photos for that scan. Stop discards unfinished photos.
 
-The archive diff pins completed photo segments for rebuilds without
-returning them in `have`. They never fill archive holes. After a failed
-diff, complete photos remain usable until the ordinary unused segment
-sweep. The worker downloads available photos beside required segments as
+The archive diff pins only sets of 120–350 complete photos for rebuilds
+when enabled. Other sets expire with unused segments. Photos never appear
+in `have` or fill archive holes. After a failed diff, complete sets remain
+usable until the ordinary sweep. The worker applies the same count gate
+before downloading photos beside required segments as
 `live/<segment-id>.hexphoto` for `photo-mesh` only. Missing optional
 objects never trigger archive recovery. See the [selection and fallback
 rules](CAPTURE_BUNDLE.md#optional-scan-photos-for-real).
